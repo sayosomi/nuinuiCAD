@@ -243,6 +243,13 @@ describe("root LLM reference generator", () => {
     ]);
   });
 
+  it("ends llms.txt with exactly one newline", () => {
+    const index = renderLlmsIndex(buildDslReferenceFacts());
+
+    expect(index.endsWith("\n")).toBe(true);
+    expect(index.endsWith("\n\n")).toBe(false);
+  });
+
   it("aggregates all 12 source documents in order and preserves their examples, IDs, and provenance", () => {
     const facts = buildDslReferenceFacts();
     const projected = applyGeneratedRegions(readReferenceDocuments(), facts);

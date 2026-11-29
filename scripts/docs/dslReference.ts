@@ -718,7 +718,6 @@ export const renderLlmsIndex = (
       if (!document) throw new Error(`search aliases reference unknown DSL reference ID ${id}.`);
       return `- ${terms.map((term) => `\`${term}\``).join(" / ")} → \`${id}\` — [\`${document}\`](${publicReferenceUrlFor(document)})`;
     }),
-    "",
   ];
   return `${lines.join("\n")}\n`;
 };

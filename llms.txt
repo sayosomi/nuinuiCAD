@@ -125,4 +125,3 @@ Stable IDs map to the linked source document for each section.
 ## Search aliases
 
 - `共通接線` / `2円に接する直線` / `common tangent` → `dsl-ref:construction:line/commonTangent` — [`docs/dsl/en/constructions.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/constructions.md)
-
