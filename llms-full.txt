@@ -1,0 +1,3224 @@
+# nuinuiCAD — full DSL reference
+
+> Deterministic aggregation of the official English DSL reference. Each source document is included in `REFERENCE_DOCUMENTS` order; source links and classifications are retained.
+
+<!-- Source document: docs/dsl/en/index.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/index.md -->
+
+# nuinuiCAD DSL Reference
+
+This is the user-facing reference for the implemented `nui 1` language used by
+nuinuiCAD. It explains the source language, its deterministic evaluation model,
+and the geometry and output declarations that are currently available. The
+`.nui` source text is the canonical document representation.
+
+## Language-wide rules
+
+- Lengths and coordinates are expressed in millimetres. Drafting coordinates
+  use Y-up: positive Y is upward.
+- The first meaningful statement is `nui 1`. Other nui major versions are not
+  part of the implemented language.
+- Legal declarations are resolved by lexical scope and evaluated through the
+  compiler's dependency graph. Unrelated source positions do not impose order;
+  missing, unavailable, invalid, and cyclic dependencies remain diagnostics.
+- Every element and container has `visible`, `hidden`, or `disabled` activity.
+  Visible values evaluate and draw, hidden values evaluate and can be
+  referenced but do not draw, and disabled values do not evaluate or become
+  available to later references.
+- Ordinary references use bare names. Qualified module values use `::`, and
+  geometry properties use `.`. Choice values use `@option` while option names
+  in `choice(...)` declarations remain unprefixed.
+- Arguments are normally written as `name: value`, separated by commas. A
+  trailing comma is accepted in multiline calls. The generated catalogs on
+  the construction and builtin pages own exact signatures and parameter
+  metadata; the prose around them explains behavior and restrictions.
+
+## Reference map
+
+- [Syntax](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/syntax.md) — document structure, comments, names, and lexical scope.
+- [Types](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/types.md) — scalar, geometry, array, and record types.
+- [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md) — literals, operators, references, and
+  interpolation.
+- [Declarations](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/declarations.md) — immutable `const` declarations.
+- [Constructions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/constructions.md) — geometry constructions, transformation
+  recipes, and
+  their argument behavior.
+- [Control flow](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/control-flow.md) — groups, conditions, ranges, and immutable carries.
+- [Modules](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modules.md) — module definitions, instances, parameters, and
+  exports.
+- [Records](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/records.md) — nominal source-only record values.
+- [Styles](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md) — drawing Styles and property-wise cascade.
+- [Output](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/output.md) — layouts, print output, and SVG output.
+- [Builtins](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/builtins.md) — scalar and geometry measurement functions.
+
+Reference identities in the linked pages are stable language-neutral metadata.
+They are not derived from English headings and can be reused by another
+localized reference tree. Generated tables remain machine-owned; edit the
+surrounding explanations when the user-facing wording needs improvement.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point A = coordinate(x: 0, y: 0)
+point B = coordinate(x: 100, y: 0)
+line AB = segment(start: A, end: B)
+```
+
+<!-- Source document: docs/dsl/en/syntax.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/syntax.md -->
+
+# Syntax
+
+The implemented language is a line-oriented document language with nested
+blocks. Whitespace and line breaks may format calls, so a long construction can
+be written across several lines without changing its meaning. Ordinary
+comments begin with `//` and continue to the end of the line; block comments
+use `/* ... */`. The `#` character does not start a comment.
+
+The first meaningful statement must be `nui 1`; comments and blank lines may
+come before it. Names follow the DSL identifier grammar, including non-ASCII
+names. Identifiers are always unquoted; quoted identifiers, including names
+with spaces, are not valid. Double-quoted string values and quoted import paths
+remain strings. Ordinary references use bare names: `Front` names a
+declaration, `Front::Hem` selects a module export, `Line[0]` selects an explicit
+generated occurrence, and `Line[0].length` reads a property from that
+occurrence. Choice literals use `@option`; `choice(left, right)` declarations
+keep their option names unprefixed. See [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md) for the
+rules that make a reference available.
+
+## Statement spellings
+
+The following table lists the statement words currently recognized by the
+language. It is generated from the parser's vocabulary, so it is a spelling
+reference rather than a second place to edit parser behavior.
+
+<!-- dsl-ref:generated:start statements -->
+<!-- This region is generated from packages/nui-language/src/dsl/dslStatementKeywords.ts. -->
+| Parser spelling | Reference identity |
+| --- | --- |
+<!-- dsl-ref:statement:nui -->
+| `nui` | `dsl-ref:statement:nui` |
+<!-- dsl-ref:statement:for -->
+| `for` | `dsl-ref:statement:for` |
+<!-- dsl-ref:statement:place -->
+| `place` | `dsl-ref:statement:place` |
+<!-- dsl-ref:statement:role -->
+| `role` | `dsl-ref:statement:role` |
+<!-- dsl-ref:statement:extract -->
+| `extract` | `dsl-ref:statement:extract` |
+<!-- dsl-ref:statement:transformCopy -->
+| `transformCopy` | `dsl-ref:statement:transformCopy` |
+<!-- dsl-ref:statement:view -->
+| `view` | `dsl-ref:statement:view` |
+<!-- dsl-ref:statement:activeView -->
+| `activeView` | `dsl-ref:statement:activeView` |
+<!-- dsl-ref:statement:layout -->
+| `layout` | `dsl-ref:statement:layout` |
+<!-- dsl-ref:statement:print -->
+| `print` | `dsl-ref:statement:print` |
+<!-- dsl-ref:statement:svg -->
+| `svg` | `dsl-ref:statement:svg` |
+<!-- dsl-ref:statement:if -->
+| `if` | `dsl-ref:statement:if` |
+<!-- dsl-ref:statement:const -->
+| `const` | `dsl-ref:statement:const` |
+<!-- dsl-ref:statement:carry -->
+| `carry` | `dsl-ref:statement:carry` |
+<!-- dsl-ref:statement:next -->
+| `next` | `dsl-ref:statement:next` |
+<!-- dsl-ref:statement:reverse -->
+| `reverse` | `dsl-ref:statement:reverse` |
+<!-- dsl-ref:statement:edge -->
+| `edge` | `dsl-ref:statement:edge` |
+<!-- dsl-ref:statement:extend -->
+| `extend` | `dsl-ref:statement:extend` |
+<!-- dsl-ref:statement:move -->
+| `move` | `dsl-ref:statement:move` |
+<!-- dsl-ref:statement:mirrorMove -->
+| `mirrorMove` | `dsl-ref:statement:mirrorMove` |
+<!-- dsl-ref:statement:point -->
+| `point` | `dsl-ref:statement:point` |
+<!-- dsl-ref:statement:line -->
+| `line` | `dsl-ref:statement:line` |
+<!-- dsl-ref:statement:path -->
+| `path` | `dsl-ref:statement:path` |
+<!-- dsl-ref:statement:curve -->
+| `curve` | `dsl-ref:statement:curve` |
+<!-- dsl-ref:statement:arc -->
+| `arc` | `dsl-ref:statement:arc` |
+<!-- dsl-ref:statement:text -->
+| `text` | `dsl-ref:statement:text` |
+<!-- dsl-ref:statement:image -->
+| `image` | `dsl-ref:statement:image` |
+<!-- dsl-ref:statement:group -->
+| `group` | `dsl-ref:statement:group` |
+<!-- dsl-ref:statement:module -->
+| `module` | `dsl-ref:statement:module` |
+<!-- dsl-ref:statement:record -->
+| `record` | `dsl-ref:statement:record` |
+<!-- dsl-ref:statement:style -->
+| `style` | `dsl-ref:statement:style` |
+<!-- dsl-ref:statement:instance -->
+| `instance` | `dsl-ref:statement:instance` |
+<!-- dsl-ref:statement:import -->
+| `import` | `dsl-ref:statement:import` |
+<!-- dsl-ref:statement:export -->
+| `export` | `dsl-ref:statement:export` |
+<!-- dsl-ref:generated:end statements -->
+
+## Document structure
+
+Named geometry declarations use a category, a name, an equals sign, and a
+construction. The category determines the value interface exposed to later
+expressions; the construction determines how the value is computed:
+
+```text
+point Name = coordinate(x: 0, y: 0)
+```
+
+Transformation clauses such as `move A (...)` select an existing design object
+with a bare owner/branch selector; their targets are part of the clause header,
+not ordinary call arguments. A `group` has a name and contains
+declarations; `if`, `for`, `module`, and `layout`
+introduce their own block rules. Blocks use braces and preserve authored order.
+Declarations in the same legal lexical scope are resolved declaratively, so a
+reference may name a declaration written later in that scope. Evaluation then
+follows the resolved dependency graph; only transformation recipes retain their
+authored local order.
+
+`next` is allowed only where a statement-for carry is in scope. Geometry
+construction calls and builtin calls use named arguments unless the generated
+catalog or the relevant page says otherwise. Named arguments may be reordered;
+duplicate, missing, or unknown names are errors.
+
+## File imports and cross-file names
+
+Each `.nui` file is an independent `nui 1` document; imported files are not
+concatenated. A top-level import requires an alias:
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+nui 1
+import "./library.nui" as lib
+
+instance front = lib::Panel(width: 60)
+export lib::Panel
+```
+
+Import paths are filesystem paths relative to the importing file. They must
+start with `./` or `../` and end with `.nui`; package search, URLs, absolute
+paths, and extension inference are not supported. Imports are resolved in their
+legal lexical scope, so an alias may be referenced before its import statement.
+The alias is an ordinary lexical name, and `alias::Name` traverses an imported
+public name.
+
+Only the imported document's explicit public API is available through its alias.
+The current production foundation supplies that API through top-level exported
+Modules; this generic section does not imply support for importing arbitrary
+top-level scalar or geometry declarations. Nested imports are supported, but
+their names are not transitively visible; import each dependency directly when
+it is used. The generic re-export spelling is `export alias::Name`. It
+preserves the original declaration identity rather than creating another
+declaration. Rename-style re-exports and export-all are not supported.
+Declarations in different files retain document-qualified identities even when
+their names are the same.
+
+Imported semantics come from the dependency's saved disk contents. A dirty open
+dependency buffer does not change an importer. Missing, unreadable, invalid,
+stale, or cyclic dependencies fail closed, without using last-good imported
+semantics.
+
+## VS Code snippets
+
+nuinuiCAD uses VS Code's standard user snippets. In the Command Palette, run
+**Snippets: Configure Snippets** and select `nui` to create or edit the
+current profile's `nui.json`. For a workspace, create
+`.vscode/pattern.code-snippets`; set each entry's `scope` to `nui` so it is
+available in `.nui` files. These files belong to you and are not changed by
+extension updates.
+
+Here is a small profile `nui.json` entry:
+
+```json
+{
+  "Choice and reference": {
+    "prefix": "nui-choice-reference",
+    "body": [
+      "const side: choice(left, right) = @left",
+      "const selected: choice(left, right) = side"
+    ],
+    "description": "Choice literal and ordinary reference"
+  }
+}
+```
+
+For the same entry in a workspace `.code-snippets` file, add `"scope": "nui"`
+to the entry. Its expansion uses `@left` for a choice literal and the
+bare name `side` for an ordinary reference. Run VS Code's built-in **Insert
+Snippet** command from a writable `.nui` editor to choose a configured entry.
+Tab moves through its editable placeholders; insertion uses the current caret
+or replaces the current selection, even while surrounding source is
+incomplete.
+
+Previously copied legacy nuinuiCAD snippets remain user-owned and are not
+automatically migrated, replaced, or cleaned up. Update those files manually:
+ordinary references use bare names, while choice values and choice match arms
+keep the `@option` form. See [VS Code's snippet documentation](https://code.visualstudio.com/docs/editing/userdefinedsnippets)
+for the standard snippet syntax and file locations.
+
+## Multiline right-hand-side expressions
+
+A `const` initializer or `next` expression can continue without parentheses
+after `=` or a binary operator. These two forms require no additional
+indentation. A new line starting with a binary operator continues a completed
+expression only when its indentation is deeper than the owning declaration:
+it must begin with that declaration's exact spaces/tabs prefix and contain at
+least one additional horizontal whitespace character. Tabs are not converted
+to columns, and the previous continuation line is not the indentation baseline.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const result: number =
+  1 + 2
+const leading: number = 1
+  + 2
+const trailing: number = 1 +
+  2
+const parenthesized: number =
+  (1)
+```
+
+The first three results are `3`; `parenthesized` is `1`. The same rules apply
+to `next name = expression` inside a legal statement-for carry body. Arithmetic,
+comparison/equality, `??`, `and`, and `or` retain their existing types,
+precedence, and associativity. Word operators match whole tokens. Leading
+`+`/`-` after a completed expression are binary; unary operators do not create
+another continuation opportunity.
+
+Ordinary trailing `//`, ordinary comment-only lines, and closed `/* ... */`
+comments are preserved and can occur between continued fragments. An empty
+line or `///` documentation comment ends bare continuation. An unfinished RHS
+is diagnosed without swallowing the next declaration, unknown statement, or
+structural boundary. A leading operator at the declaration's own indentation
+is an independent invalid statement, not continuation. Existing multiline
+calls/lists and `if`/`match`/`for` value-flow rules remain unchanged. Diagnostics,
+completion replacements and source edits refer to real physical source
+positions; folding stops at the expression's last physical line.
+
+## Source order and formatting
+
+Blank lines and comments do not create statements. A comma separates call
+arguments, and a trailing comma is accepted in a multiline call. Parentheses,
+brackets, and braces must balance; strings and comments may contain punctuation
+without changing that structure. A reference must resolve in the current legal
+lexical scope and its dependency must be available at evaluation time. A hidden
+value is available; an invalid or disabled value is not.
+
+In VS Code, the standard **Format Document** and **Format Selection** operations
+format `.nui` source using the editor's tab or space and indentation-width
+settings. Multi-argument named calls use one argument per line, keep a trailing
+comma, and align the closing parenthesis with the call. Nested blocks and
+already-multiline arrays are indented to match their nesting. Formatting keeps
+authored tokens, declaration order, comments, quoted strings, and intentional
+blank lines. A statement with an incomplete call or missing argument value is
+left as written while other safe statements can still be formatted. Saving
+formats the document only when VS Code's standard `editor.formatOnSave` setting
+is enabled.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+// Comments preserve source layout and do not change evaluation.
+point A = coordinate(
+  x: 0,
+  y: 0,
+)
+```
+
+The following is a syntax shape rather than an executable document.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+category Name = construction(
+  required: value,
+  optional: value,
+)
+```
+
+<!-- dsl-example: expected-diagnostic code=missing-declared-type -->
+```nui
+nui 1
+const missing = 5
+```
+
+<!-- Source document: docs/dsl/en/types.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/types.md -->
+
+# Types
+
+## Scalar types
+
+The scalar types are `number`, `boolean`, `string`, and `choice(...)`. There
+are no implicit conversions. A choice type includes its option identities and
+their order; a choice value must be one of those options. Use
+[`string`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/builtins.md) when a concrete choice must become text.
+Write a choice value as `@option`. Option names stay unprefixed in the
+`choice(...)` type declaration.
+
+`number` values are unitless at the expression level, but each API documents
+the unit it expects. Ordinary lengths and coordinates are millimetres; angles
+are degrees; drawing widths are pixels; image dimensions and source resolution
+use pixels and DPI. A numeric type can carry editor metadata:
+`number(step: 0.5, min: 0, max: 20)`. `step` must be positive, `min` and `max`
+must be finite, and `min` cannot exceed `max`. These options constrain the
+typed value editor; they do not round or clamp runtime expressions.
+
+Boolean operators are `and`, `or`, and `not`. A `choice(...)` declaration must
+have at least one unique, unquoted option identifier; option order is part of
+the type identity, so `choice(left, right)` and `choice(right, left)` are
+different types.
+
+## Optional values
+
+Every immutable value type can use one postfix optional suffix: `T?` means a
+value of `T` or the reserved absence value `none`. `none` is accepted only when
+an expected optional type establishes its underlying type, for example:
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+const note: string? = none
+const count: number? = 10
+```
+
+`T` is assignable to `T?`, but `T?` is not implicitly assignable to `T`.
+Repeated suffixes such as `T??` are rejected, and `none` cannot be a
+`choice(...)` option. Optionality uses the same canonical value-type rule for
+scalars, geometry, nominal records, and collections. With one-dimensional
+arrays, `T?[]` is an array whose members are optional, while `T[]?` is one
+optional array value. Module parameters use this same model: write
+`name: T?`; the retired `name?: T` spelling is rejected. Omission without a
+default and explicit `none` both produce the ordinary `none` value, while a
+supplied `T` widens to `T?`. Defaults remain governed by the existing
+parameter-kind eligibility rules, so optionality does not grant defaults to
+ineligible parameter families.
+
+Optional member access uses `?.`: for a value of type `T?`, `value?.member`
+with an ordinary member result `U` produces `U?`. `none` propagates as
+`none`, a present receiver reads the ordinary member, and an already-optional
+member result stays one optional layer. There is no implicit unwrapping for
+ordinary `.` access. See [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md) for the supported
+member/property families.
+
+## Geometry types
+
+The module geometry interfaces are `point`, `line`, and `path`. A `line` is a
+strict line value. A `path` is the broad line-like interface and accepts lines,
+arcs, and Bezier curves. The declaration categories `point`, `line`, `curve`,
+and `arc` describe what a construction creates; they are not interchangeable
+with the module parameter interfaces. For example, a `curve` can be passed to
+a `path` parameter but not to a strict `line` parameter.
+
+Geometry values use ordinary bare references and must be available at the
+source position where they are used. Geometry properties are separately typed;
+only properties documented as numeric or as a specific choice can be read in a
+scalar expression. See [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md).
+
+Typed declarations may hold one immutable geometry value:
+
+```text
+const origin: point = A
+const edge: line = AB
+const outline: path = edge
+const originPoint: point = coordinate(x: 0, y: 0)
+const measuredEdge: line = segment(start: originPoint, end: (10, 0))
+const broadEdge: path = segment(start: originPoint, end: (10, 0))
+const polarPoint: point = polar(from: originPoint, angle: 90, distance: 20)
+const middlePoint: point = between(start: originPoint, end: (10, 0), ratio: 0.5)
+const polarLine: line = polar(start: polarPoint, angle: 30, length: 100)
+const fromEnd: point = onLine(from: polarLine.end, distance: 25)
+const polarPath: path = polarLine
+const roundedEdge: path = arc(center: originPoint, radius: 10, start: 0, end: 90)
+const throughEdge: path = through(point1: originPoint, point2: (10, 10), point3: (20, 0))
+const selectedPoint: point = if (enabled) { originPoint } else { coordinate(x: 0, y: 0) }
+const selectedPath: path = match side { @left => edge @right => segment(start: originPoint, end: (10, 0)) }
+```
+
+The initializer may be an existing geometry reference such as `originPoint` or
+one of the implemented pure construction forms. `coordinate`, `between`,
+`onLine`, and `intersection` produce `point`; `segment` and line `polar`
+produce strict `line`; direct `arc` produces broad `path`; and `through`
+produces an immutable non-drawable `path` by fitting a circle through
+`point1`, `point2`, and `point3`. `through` accepts optional `start` and `end`
+angles, defaulting to 0 and 90 degrees, and is counterclockwise. Duplicate or
+collinear points fail at runtime through the value-owned geometry diagnostic
+channel. A strict `line` is also assignable to `path`. These values are
+source-level values, not drawable elements or scalar runtime values. The
+declared type remains the public type through alias chains: `point` accepts
+only `point`, `line` accepts only `line`, and `path` accepts `line` or `path`.
+Single-geometry values are `const`-only. Pure `bezier(...)` is a supported
+`path` initializer and stores identity-free cubic segments. Pure
+`polyline(...)` is also a `path` initializer using the drawable `points` and
+`closed` arguments; it stores ordered identity-free line segments, preserves
+duplicate points, and requires at least two open points or three closed points.
+`join(paths: ..., closed: ...)` is a `path` initializer and accepts `path[]`
+(or covariant `line[]`), preserving source order, duplicates, exact primitive
+geometry, and degenerate segments while validating the specified connections.
+A named `transformCopy` member can be assigned to a `path` const or
+materialized with `path ... = from(...)`.
+Point and path `offset(...)` are also implemented pure
+initializers; they reuse the corresponding drawable offset geometry and remain
+consumable by existing point/path-compatible readers. Pure point and line
+`polar(...)` initializers likewise share the drawable polar geometry and
+defaults; the strict pure line participates in the existing `line` to `path`
+assignability rule. Pure `between(...)` requires exactly one `distance` or
+`ratio`; distance advances from `start` toward `end`, and ratio `0`/`1` denote
+the endpoints while allowing directed extrapolation. Pure `onLine(...)`
+requires exactly one of the same modes and retains the full line/path target
+plus the referenced endpoint direction. Missing or simultaneous modes are
+invalid, and these pure forms allocate no drawable identity. `corner` and other
+deferred constructions remain unsupported.
+
+Geometry values also support expression-local value control flow. `if` requires
+a boolean condition and geometry-compatible present branches; an omitted `else`
+is legal only for an optional geometry result. `match` accepts an exhaustive
+`choice(...)` or optional scrutinee; optional matches use `none` and
+`some <binder>` arms. Every arm is resolved and checked, while only the selected
+branch is evaluated at runtime. Branches may use existing geometry references
+or the pure construction forms listed above.
+
+Pure `intersection(line1: ..., line2: ..., index: ..., extensions: ...)` is an
+identity-free `point` initializer accepting line-like `line` or `path` inputs.
+`index` defaults to `0` and `extensions` defaults to `false`; same-source,
+parallel, unavailable, and out-of-range cases fail through the occurrence-owned
+geometry-value diagnostic channel.
+
+Pure `tangentOffset(line: ..., base: ..., angle: ..., curveSide: ..., distance: ...)`
+is an identity-free `point` initializer. Angle mode accepts line-like `line` or
+`path` inputs and defaults `angle` to `0` when neither mode is supplied.
+`curveSide` accepts `@convex` or `@concave` for evaluated Bezier curves and
+nonempty `joinedPath` values containing only cubic Bezier segments, including
+single- and multi-segment `extract` results and pure values. Empty or mixed
+paths and `offsetLine` results remain unsupported, even if an offset contains
+Bezier data. The base must be on the curve within `0.001 mm` and the distance
+must be nonnegative. Zero distance still validates tangent, curvature, and
+unambiguous joins. Concave points toward the curvature center, convex away;
+extraction and reversed traversal preserve the physical side. Runtime failures
+are occurrence-owned.
+
+`bezierExtremePoint(source: ..., segmentIndex: ..., direction: ...)` and
+`bezierBulgePoint(source: ..., segmentIndex: ...)` are identity-free pure
+`point` initializers. Their source must be a computed Bezier curve, either
+drawable or a pure `bezier(...)` path value. `segmentIndex` defaults to `0`;
+extreme directions use the existing normalized degree semantics, and a bulge
+segment with coincident endpoints fails through the occurrence-owned diagnostic
+channel.
+
+## One-dimensional arrays
+
+Array literals accept an optional trailing comma, including whitespace or a
+newline before the closing `]`. Empty members between commas remain errors.
+
+The immutable named collection type is one-dimensional `T[]`. `T` may be
+`number`, `string`, `boolean`, `choice(...)`, `point`, `line`, `path`, or an
+already-valid nominal record type. Arrays require an explicit declaration type
+and `const`; nested arrays such as `T[][]` are rejected.
+
+Assignability is intentionally narrow: `point[]` to `point[]`, `line[]` to
+`line[]`, `path[]` to `path[]`, and `line[]` to `path[]` are valid. The reverse
+`path[]` to `line[]` conversion is not. Array literals preserve authored order
+and duplicates. Empty literals use the declared element type, and whole-value
+references retain their resolved source identity. Scalar, choice, geometry, and
+nominal-record members use the existing element assignability rules. Scalar and
+record collections are source-semantic values in this slice. Scalar literal
+members may use typed expressions such as `[7 + 12, width + 10]`. Members
+are evaluated only when requested, so an unselected member or collection
+branch does not evaluate an invalid dependency.
+
+Geometry members in `line[]` and `path[]` capture their initializer's preceding
+recipe prefix, retaining their source interface and occurrence identity.
+Endpoint references such as `L.start` are derived points and belong in
+`point[]`. Obsolete stage paths and other geometry properties are rejected.
+
+```text
+const vertices: point[] = [A, B]
+const edges: line[] = [AB]
+const outline: path[] = [AB, Arc]
+const widths: number[] = [10, 20]
+const labels: string[] = ["front", "back"]
+const sides: choice(left, right)[] = [@left, @right]
+const copiedWidths: number[] = widths
+```
+
+Scalar, choice, geometry, and nominal-record arrays support a lazy value-for
+mapping from an existing whole-value collection. The result type remains the
+explicit one-dimensional declaration type:
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+const doubled: number[] = for value in widths { value * 2 }
+```
+
+The binder is immutable and body-local, has the exact source element type, and
+produces one result for every source member in source order. Duplicates and
+empty sources are preserved. `.length` reads source cardinality without
+evaluating the body; indexing evaluates only the requested mapped member.
+For nominal records, source and result types must have exact nominal identity,
+and the body is a record value expression checked against the result record.
+Record field bodies remain scalar and are evaluated lazily when that field is
+read. For example:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+record Pair(
+  x: number,
+  label: string,
+)
+const first: Pair = Pair(x: 1, label: "one")
+const second: Pair = Pair(x: 2, label: "two")
+const pairs: Pair[] = [first, second]
+const shifted: Pair[] = for item in pairs { Pair(x: item.x + 10, label: item.label) }
+const selected: Pair = shifted[1]
+const selectedX: number = selected.x
+```
+
+Every collection exposes the read-only numeric property `.length`. It reports
+the authored member count, including duplicates, for literals and for all
+whole-value alias chains. It does not project or materialize a selected member.
+
+Collections support first-class zero-based indexing with `collection[index]`.
+The index is a normal typed `number` expression, for example
+`marks[0]` or `marks[index + 1]`, and the result has the collection's exact
+element type. This preserves order, duplicates, aliases, nominal record
+identity, and pure geometry value identity without creating a drawable element
+identity. Optional Module collection parameters must be resolved through the
+general optional-value operations. The index must be finite, integral, at least `0`,
+and less than the collection length; invalid dynamic indexes are evaluation
+errors and are never clamped or wrapped.
+
+Collection-valued `if` and exhaustive choice/optional `match` are lazy value expressions.
+All branches or arms must resolve to the same declared one-dimensional
+collection type, while cardinalities may differ. The selected branch determines
+`.length` and indexed members, and an unselected branch is not evaluated.
+Collection values retain their scalar, choice, geometry, or nominal-record
+element identity, so assignable `point[]`, `line[]`, and `path[]` values can be
+passed to existing geometry consumers. Omitted optional-result branches use
+ordinary `none`; nested arrays remain deferred or unsupported.
+
+## Records
+
+Records are nominal source-only types whose fields must be scalar. See
+[Records](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/records.md) for their declaration and constructor syntax. Modules
+may accept and export records, but a record type is still the exact named
+record definition rather than structural field matching.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point A = coordinate(x: 0, y: 0)
+point B = coordinate(x: 10, y: 0)
+const points: point[] = [A, B]
+const label: string = "front"
+const visible: boolean = true
+const side: choice(left, right) = @left
+```
+
+<!-- Source document: docs/dsl/en/expressions.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md -->
+
+# Expressions
+
+Expressions are typed and checked at the place where they are used. There is
+no implicit conversion between numbers, strings, booleans, choices, or
+geometry. References resolve in the legal lexical namespace; a reference
+outside the scope, or a reference to a disabled or invalid value, is a
+diagnostic. Required dependencies are scheduled through the dependency graph.
+
+## Operators
+
+Numeric expressions support `+`, `-`, `*`, `/`, `%`, and `^`. Comparisons are
+`<`, `<=`, `>`, and `>=`; equality uses `==` and `!=`. Logical expressions use
+`and`, `or`, and `not`. Comparisons and equality require compatible operand
+types and return `boolean`; equality does not coerce its operands.
+
+Remainder `%` shares multiplicative precedence with `*` and `/`, is
+left-associative, and is a remainder rather than a percentage. Exponentiation
+`^` is right-associative and binds more tightly than unary signs. Thus
+`2 ^ 3 ^ 2` is `512`, `-2 ^ 2` is `-4`, and `-5 % 3` is `-2`.
+
+The coalescing operator `lhs ?? rhs` has the loosest binary precedence. The
+left side must have type `T?`; a present value is returned without evaluating
+the right side, while `none` evaluates the right side. The right side must be
+assignable to `T`, and the result type is `T`. Optionality is the canonical
+immutable value type used by scalar expressions; it is not a Module-only slot
+flag.
+
+The reserved `none` literal is legal only in an expected optional type, such as
+`const note: string? = none`. It has no independent scalar or choice type and
+cannot be authored as a `choice(...)` option. Repeated optional suffixes such as
+`T??` are invalid.
+
+A choice value is written `@option`, while the option names in a
+`choice(left, right)` declaration remain unprefixed. Choice `match` arms also
+use `@option`; optional `none` and `some <binder>` arms remain unprefixed.
+
+Value-producing `if` expressions may omit `else` only when the expected result
+type is optional. The omitted branch is the ordinary `none` value of that type;
+a non-optional value-producing `if` still requires an explicit `else`.
+
+An optional value uses an exhaustive `none`/`some <binder>` match:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const label: string? = "front"
+const text: string = match label { none => "no label" some value => value }
+```
+
+The binder is branch-local and has the underlying non-optional type. Optional
+matches use the same lazy result families as choice matches, including scalar,
+geometry, nominal-record, and one-dimensional collection values.
+
+### Optional member access
+
+Use `?.` to read an existing member or property through an optional value:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const present: path = polyline(points: [(0, 0), (10, 0)], closed: false)
+const outline: path? = present
+const outlineLength: number? = outline?.length
+```
+
+For an optional receiver `T?` and an ordinary member result `U`, the result is
+`U?`. A `none` receiver produces `none` and does not evaluate the underlying
+member read; a present receiver reads the same member or property as ordinary
+access. If that result is already optional, propagation is flattened to the
+same single `U?` layer. Optional chaining does not unwrap a value for ordinary
+`.` access, and it does not create members that the underlying value does not
+already expose. This includes existing nominal record fields, geometry
+properties, and collection properties such as `length`; for example,
+`piece.outline?.length` chains through an optional `outline` field.
+
+The canonical lowercase numeric constant `pi` is available wherever a number
+operand is valid. It follows the ordinary number-literal path; `PI` is not an
+alias, `pi()` is not a function call, and `pi` cannot be declared as a user
+binding.
+
+Division or remainder by zero, invalid numeric operations, and non-finite
+numeric results are evaluation errors. Examples include `0 ^ -1`, a negative
+input to `sqrt`, and a non-integral real result such as `(-1) ^ 0.5`.
+
+## References and properties
+
+A bare `name` reads a declaration in the current scope. `instance::name`
+reads an exported module value, and `value.property` reads a property that
+the referenced value publishes. Collection values expose the read-only numeric
+property `length`; it counts authored members, including duplicates, after
+whole-value aliases are resolved. Reads resolve to the selected immutable value
+or captured prefix. Hidden geometry remains readable; disabled, failed, or unavailable
+geometry is unavailable.
+
+Collection `.length` is also available directly in numeric construction inputs.
+For a collection-valued conditional, it reads the current selected branch's
+cardinality without evaluating the unselected branch.
+
+Generated drawable occurrences from a `for` statement use an explicit
+zero-based occurrence suffix after the resolved source reference:
+`Mark[0]` or `Mark[i]`. The bracket expression is a typed numeric scalar;
+it must be finite, integral, non-negative, in range, and available at the
+reference position. A property follows the occurrence suffix, for example
+`Mark[1].length`. The brackets are not part of a qualified `::` path and are
+never recovered from a generated runtime id. A source/template drawable has
+one ordered occurrence collection across its materialized loop instances;
+nested loops retain their occurrence paths. Bare `Mark` is valid only when
+exactly one occurrence is available, so it cannot silently select occurrence
+zero when several exist. The same authored occurrence spelling is used for
+geometry targets, scalar geometry-property reads, and generated-candidate
+insertion.
+
+### Construction-input members
+
+An accessible geometry declaration exposes supported single-geometry
+construction inputs through a dedicated `input` member namespace:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point A = coordinate(x: 0, y: 0)
+point B = offset(from: A, dx: 10, dy: 0)
+point C = offset(from: B.input.from, dx: 5, dy: 0)
+```
+
+The indexed form is also supported for generated geometry:
+`B[0].input.from`. The owner is resolved lexically (including Module privacy
+and export rules) before the input name is checked. `B.input` is incomplete.
+Only construction inputs with one static geometry value are exposed, and the
+static type remains exactly `point`, `line`, or `path`; scalar, boolean,
+string, choice, collection, transformation, gate, and style inputs are not
+reflected. An unknown key and an existing-but-unsupported key produce
+different diagnostics.
+
+An input member aliases the original construction expression. It does not read
+the owner's later transformations or final geometry, and `visible` or
+`enabled` does not rewrite the alias. The resolved dependency is scheduled by
+the normal document graph, including ordinary unavailable and cycle errors.
+Serialization preserves the authored `B.input.from` spelling. Construction
+inputs of private Module implementation geometry are not exposed through a
+public or materialized Module geometry.
+
+## Geometry and collection properties
+
+Only numeric computed properties and schema-declared choice properties are
+available as scalar reads. A line can expose measurements such as `.length`,
+while an arc's `.direction` is a choice whose exact type is documented by the
+construction. Bezier intermediate points use 1-based current traversal
+indexes: each proven index exposes `.x`, `.y`, `.incomingHandleAngleDeg`,
+`.incomingHandleLength`, `.outgoingHandleAngleDeg`, and
+`.outgoingHandleLength`. These handle values come from the current evaluated
+cubic controls at the join, in Y-up degrees and millimetres; a zero-length
+handle uses the opposite finite direction when available, and both angles are
+unavailable when both handles are zero. String and boolean element properties
+are not general scalar geometry-property reads. A property must also be valid
+for the value's interface and available at the read position.
+
+Line and path values, including named `transformCopy` members
+results, expose endpoint coordinates as `.startPoint.x`, `.startPoint.y`,
+`.endPoint.x`, and `.endPoint.y` alongside `.length`, `.startAngleDeg`, and
+`.endAngleDeg`.
+
+For every implemented one-dimensional collection type (`number[]`, `string[]`,
+`boolean[]`, `choice(...)[]`, `point[]`, `line[]`, `path[]`, and nominal-record
+arrays), `.length` is a read-only `number`. Empty literals have length `0`; a
+non-empty literal counts every authored member in order, including duplicates.
+Whole-value aliases and Module collection parameters/exports preserve the same
+cardinality. Optional Module parameters must be resolved through the general
+optional-value operations before `.length` is read.
+
+Declared collections also support first-class zero-based indexing:
+`collection[index]`. The index is a normal typed numeric expression, so both
+`marks[0]` and `marks[index + 1]` are valid. The result has exactly the
+collection element type, including nominal record identity. Order, duplicates,
+aliases, and pure geometry value identity are preserved; indexing does not
+create a drawable element identity, and nested arrays remain unsupported.
+Root values, aliases, Module parameters, locals, exports, qualified exports,
+and cross-document exports use the same lexical and export rules as
+whole collection references. An optional collection parameter needs
+optional-value resolution before indexing.
+
+The index must evaluate to a finite integer from `0` through one less than the
+collection length. Negative, fractional, non-finite, or out-of-range indexes
+are evaluation errors. Runtime validation is authoritative for dynamic
+indexes, and never clamps, wraps, coerces, or fabricates a value.
+
+An `if`, exhaustive choice `match`, or exhaustive optional `match` can produce a collection value when all
+branches or arms have the same declared one-dimensional collection type. The
+selected branch determines `.length` and indexed values; different branches
+may have different cardinalities. The condition or scrutinee is evaluated
+first, and the unselected branch or arm remains lazy. Collection values keep
+their element identity, including geometry assignability and nominal-record
+identity.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const marks: number[] = [10, 20, 30]
+const index: number = 1
+const selected: number = marks[index + 1]
+```
+
+## Function calls and interpolation
+
+Builtin calls use a bare function name followed by typed expressions in
+parentheses. Calls may be nested. Existing builtins are positional except for
+the named-only `spreadAngle`; see [Builtins](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/builtins.md) for signatures and
+semantics. Named-only calls may reorder their named arguments, but positional
+and named arguments cannot be mixed.
+
+Text templates use `${...}`. A hole may evaluate to a string, number, or
+boolean. Booleans render as lowercase `true` or `false` inside a template;
+that rendering rule is local to templates and is not a general implicit
+conversion. A choice must first be converted with `string(...)`.
+Typed boolean holes can compare available geometry properties directly, such
+as `${Arc.direction == @clockwise}`; the result renders as `true` or `false`.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point A = coordinate(x: 0, y: 0)
+point B = coordinate(x: 100, y: 0)
+line AB = segment(start: A, end: B)
+const length: number = AB.length
+const twice: number = length * 2
+text note = label(text: "length=${length}", anchor: A, size: 3)
+```
+
+<!-- Source document: docs/dsl/en/declarations.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/declarations.md -->
+
+# Declarations
+
+## Extract named path intervals
+
+`extract` keeps an open source path and creates independent named drawable
+intervals. For example:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+layer draft
+layer finished
+line L in draft = segment(start: (0, 0), end: (100, 0))
+point Cut = coordinate(x: 40, y: 0)
+extract E in finished(
+  source: L,
+  parts: [
+    lower: start..Cut,
+    upper: Cut..end,
+  ],
+)
+move E::upper(from: (0, 0), to: (0, 20))
+```
+
+Use `E::lower` and `E::upper` to reference the parts. `E` itself has no
+drawable geometry, and the original `L` remains independently visible and
+exportable. Use Canvas layer toggles to hide drafting geometry while editing;
+choose explicit output layers in SVG/Print separately.
+
+Sources may be open straight lines, arcs, cubic Beziers, offsets, polylines,
+joined paths, or typed path captures. Boundaries are `start`, `end`, or explicit
+point references. Referenced points must lie uniquely on the captured source
+(within 0.001 mm). Closed paths, ambiguous repeated coordinates, off-path
+points, non-finite geometry, and zero intervals produce diagnostics. Reversing
+the two boundaries reverses the result. Middle-only intervals, gaps, and
+overlaps are allowed. Curves retain their exact controls and arc parameters.
+
+The source is captured at the extract declaration's transformation prefix;
+later transformations of the original or one part leave the other owners
+independent. Changes to original construction parameters reevaluate the parts.
+Part names are local to the extract namespace, including inside Modules and
+loops. A head may use `[Style]`, `in layer`, `enabled`, and `visible`; each part
+may use `[Style]` and `in layer` before `:`. Style properties cascade from
+group to head to part. Source Style/visibility/layer are not inherited. Layer
+precedence is part, head, then built-in `default`.
+
+One invalid boundary retains a part-specific diagnostic and healthy siblings.
+An export checks the selected dependency closure, so an invalid unselected part
+does not block an unrelated healthy layer or placement. Layout group placement
+uses each part's actual enclosing group; the source can be placed separately.
+
+In Source, use **Create Geometry** to build Extract declarations, including
+one-middle, two-part, and three-part forms. VS Code's built-in **Insert
+Snippet** command is available for snippets that you configure in your profile
+`nui.json` or workspace `.vscode/*.code-snippets` file; see [VS Code snippets](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/syntax.md#vs-code-snippets).
+Completion, definition, references, F2 rename and independent Reference Pick
+slots cover the source and both boundaries, including an unfinished right
+boundary. Canvas selection can show an editing-only dashed original-source
+helper and existing Bezier handles; these helpers are omitted from output.
+Save/reopen preserves the authored text.
+
+## Typed values
+
+Typed scalar declarations use an explicit type annotation and initializer:
+
+- `const name: type = expression` creates a read-only scalar, geometry value, nominal record value, or one-dimensional `T[]` collection.
+- `const name: point|line|path = reference` creates a read-only, non-drawable
+  geometry value. The initializer may be an existing geometry reference or, in
+  the implemented pure-value subset, `coordinate(x: ..., y: ...)` for `point`,
+  `polar(from: ..., angle: ..., distance: ...)` for `point`,
+  `between(start: ..., end: ..., distance: ...)` or `between(start: ..., end: ..., ratio: ...)` for `point`,
+  `onLine(from: ..., distance: ...)` or `onLine(from: ..., ratio: ...)` for `point`,
+  `intersection(line1: ..., line2: ..., index: ..., extensions: ...)` for `point`,
+  `tangentOffset(line: ..., base: ..., angle: ..., curveSide: ..., distance: ...)` for `point`,
+  `segment(start: ..., end: ...)` for `line` or `path`, `polar(start: ...,
+  angle: ..., length: ...)` for `line` or `path`, and
+  `commonTangent(first: ..., second: ..., kind: ..., side: ...)` for `line`
+  or `path`, and direct
+  `arc(center: ..., radius: ..., start: ..., end: ..., direction: ...)` for
+  `path`. `bezierExtremePoint(source: ..., segmentIndex: ..., direction: ...)`
+  and `bezierBulgePoint(source: ..., segmentIndex: ...)` are also pure `point`
+  initializers. Their source must evaluate to Bezier geometry, including a pure
+  `bezier(...)` path value; `segmentIndex` defaults to `0`, extreme direction
+  uses normalized degree semantics, and coincident bulge endpoints fail through
+  the occurrence-owned geometry-value diagnostic channel. `direction` defaults
+  to `@counterclockwise` only for direct `arc`.
+  `commonTangent` requires both inputs and both choices: `kind` is `@external`
+  or `@internal`, and `side` is `@left` or `@right`. Its inputs must evaluate to
+  arcs at runtime, including direct or through pure arc values; failures are
+  reported through the occurrence-owned geometry-value diagnostic channel.
+  `tangentOffset` angle mode uses a line-like source and defaults `angle` to
+  `0` when both modes are omitted. Its `curveSide` mode accepts `@convex` or
+  `@concave` for evaluated Bezier curves and nonempty all-cubic Bezier
+  `joinedPath` values, including single- and multi-segment `extract` results.
+  Empty or mixed paths and `offsetLine` remain unsupported, even when an offset
+  contains Bezier data. The base must be on the curve within `0.001 mm`, and
+  distance must be nonnegative. Zero distance still validates tangent,
+  curvature, and unambiguous joins. Concave points toward the curvature center,
+  convex away, independently of extraction or reversed traversal; failures
+  remain occurrence-owned.
+All declarations are immutable. An immutable declaration may use one postfix optional type suffix. `T?` is a
+value of `T` or `none`; `T` is assignable to `T?`, but optional values are not
+implicitly unwrapped. `none` requires the declaration's expected optional type:
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+const note: string? = none
+const maybeWidth: number? = 10
+```
+
+`T?[]` means optional collection members and `T[]?` means an optional whole
+collection. `T??` is rejected, and `none` is reserved from `choice(...)`
+options. Module parameters use the same postfix form, such as
+`height: number?`; the retired `height?: number` spelling is rejected.
+
+Geometry declarations have their own category-and-construction form and are
+described in [Constructions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/constructions.md). Records are also `const`-only;
+see [Records](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/records.md). A declaration is visible only after its source
+position and only within its lexical scope. Names cannot be used to reorder
+evaluation.
+
+`line` aliases can be used where `path` is expected, but a `path` alias cannot
+be used where `line` is required.
+
+Collection declarations require an explicit element type and use `const`:
+`number[]`, `string[]`, `boolean[]`, `choice(...)[]`, `point[]`, `line[]`,
+`path[]`, and arrays of already-valid nominal record values are supported.
+Array literals preserve order and duplicates; `[]` uses the declared element
+type, and a whole-value `reference` keeps its resolved collection identity.
+Nested arrays such as `T[][]` are rejected.
+
+Pure geometry constructions are source values, not drawable declarations. They
+do not create an element or drawable identity. `through` is an implemented pure
+`path` initializer taking `point1`, `point2`, and `point3`, with optional
+`start` and `end` angles defaulting to 0 and 90 degrees and using a
+counterclockwise sweep. Duplicate or collinear points fail at runtime through
+the occurrence-owned geometry-value diagnostic channel. Direct arc values
+continue to expose the common path geometry surface and preserve their
+evaluated center, endpoints, radius, directed sweep, and length without a
+drawable identity. Pure `bezier(...)` is also a `path` initializer with the
+drawable constructor's `start`, `end`, endpoint handle, and optional
+intermediate-point arguments. It produces identity-free cubic segments and
+remains consumable by existing path-compatible readers. `polyline(...)` is an
+implemented pure `path` initializer using the drawable `points` and `closed`
+arguments; it preserves authored order and requires at least two open points
+or three closed points. Point `offset(...)` is an implemented pure `point`
+initializer, and path `offset(...)` is an implemented pure `path` initializer;
+both reuse the corresponding drawable offset geometry and preserve the same
+defaults and validation. Runtime failures remain owned by the value occurrence
+and do not create a drawable identity. `corner` and other deferred
+constructions remain unsupported as pure value initializers.
+`join(paths: ..., closed: ...)` is also an implemented pure `path` initializer.
+Its `paths` argument is `path[]` (with the existing `line[]` to `path[]`
+covariance), and it preserves authored order, duplicates, exact source
+primitives, and degenerate segments. Each adjacent source must meet the
+current chain end; only the computed view is reversed when the authored end
+matches. `closed: true` validates the final-to-first connection without adding
+a segment. The same construction creates a drawable `joinedPath` element in a
+`line` declaration, with actionable errors for empty lists and discontinuity.
+
+Point `polar(...)` is an identity-free pure point initializer with the same
+degree-angle and `distance` semantics and defaults (`angle: 0`, `distance: 0`)
+as drawable point `polar`. Line `polar(...)` is an identity-free pure strict
+line initializer with the same semantics and defaults (`angle: 0`,
+`length: 100`) as drawable line `polar`; its `line` result is also assignable to
+`path`. Neither pure form creates a drawable element or identity.
+
+Point `between(...)` and `onLine(...)` are also identity-free pure point
+initializers. Each requires exactly one of `distance` or `ratio`; omitting both
+or supplying both is invalid. `between` measures distance from `start` toward
+`end`, while `onLine` measures from the referenced `start` or `end` endpoint
+using the complete line/path geometry. Pure forms do not create a drawable
+element, computed drawable entry, or synthetic identity.
+
+Pure `intersection(...)` accepts line-like `line` or `path` inputs and uses
+`index: 0` and `extensions: false` when omitted. It returns an identity-free
+point; same-source, parallel, unavailable, and out-of-range inputs remain
+occurrence-owned geometry-value runtime errors.
+
+Loop-local immutable accumulation uses statement-for `carry` and `next`; see
+[Control flow](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/control-flow.md). A `next` expression is value-producing and
+does not introduce a mutable binding or a source-ordered version history.
+
+### Scalar, choice, geometry, and record value-if
+
+Scalar, choice, geometry, and nominal-record declarations may use a
+value-producing conditional with a required `else` branch:
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+const amount: number = if (flag) { 10 } else { 20 }
+const side: choice(left, right) =
+  if (flag) {
+    @left
+  } else {
+    @right
+  }
+const selectedPoint: point = if (flag) { origin } else { coordinate(x: 0, y: 0) }
+const selectedPair: Pair = if (flag) { Pair(x: 10, label: "left") } else { fallback }
+```
+
+The condition must be boolean. Both branches are parsed, resolved, and
+typechecked against the declaration's scalar, choice, geometry interface, or
+exact nominal record type; `@option` values are resolved using that exact
+declared choice type. Record branches must each be a constructor, whole-record
+reference, or supported indexed record-collection member of the same nominal
+type. At runtime the condition is evaluated first and only the selected branch
+is evaluated. Geometry branches may be existing references or implemented
+pure geometry constructions. Collection-valued `if` and exhaustive `match` are
+supported. An omitted `else` is legal only when the expected declaration type
+is optional and contributes ordinary `none`.
+
+### Exhaustive value-match
+
+Scalar, choice, geometry, and nominal-record declarations may also select a
+value with an exhaustive
+`match` over a concrete `choice(...)` or optional expression:
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+const amount: number = match size { @small => 5 @large => 10 }
+const side: choice(left, right) =
+  match size {
+    @small => @left
+    @large => @right
+  }
+const selectedPath: path = match side {
+  @left => edge
+  @right => segment(start: origin, end: (10, 0))
+}
+const selectedPair: Pair = match side {
+  @left => Pair(x: 10, label: "left")
+  @right => fallback
+}
+```
+
+For a concrete `choice(...)` scrutinee, each declared option
+must appear exactly once as an `@option` case label: impossible labels, duplicate
+labels, and missing labels are deterministic diagnostics. There is no wildcard
+or default arm. Every arm result is parsed and typechecked; results may be
+`number`, `string`, `boolean`, or `choice(...)` and must share the declaration's
+exact type. Choice result literals use `@option` and the declaration's exact
+choice type.
+At runtime the scrutinee is evaluated first and only the matching arm is
+evaluated. Geometry arms must share the declaration's `point`, `line`, or
+`path` interface and may contain existing references or implemented pure
+constructions. Record arms must share the declared record definition's exact
+nominal identity and may use constructors, whole-record references, or
+supported indexed record-collection members. Collection match values are
+supported recursively. An optional scrutinee instead uses exactly one `none`
+arm and one `some <binder>` arm; the binder is branch-local and has the
+underlying non-optional type.
+
+### Collection value-if and value-match
+
+An `if` or exhaustive choice/optional `match` may produce a one-dimensional collection
+when every branch or arm has the same declared collection type:
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+const widths: number[] = if (wide) { [20, 30] } else { [10] }
+const sideMarks: choice(left, right)[] = match side {
+  @left => [@left]
+  @right => [@right, @right]
+}
+```
+
+The selected branch or arm determines `.length` and indexed members. A
+conditional collection may feed existing point, line, or path consumers when
+its element type is assignable to the required geometry interface. Nominal
+record collections preserve their declared record identity and indexed field
+consumption. Collection control flow is lazy: the unselected branch or arm is
+not evaluated. Nested arrays remain outside the current language surface.
+
+### Collection value-for
+
+An immutable one-dimensional scalar, choice, geometry, or nominal-record
+collection can be produced by mapping an existing whole-value collection:
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+const doubled: number[] =
+  for x in values {
+    x * 2
+  }
+
+const sides: choice(left, right)[] =
+  for value in choices {
+    @left
+  }
+
+const points: point[] = for item in origins { item }
+const paths: path[] = for edge in edges { edge }
+
+record Pair(
+  x: number,
+  label: string,
+)
+const first: Pair = Pair(x: 1, label: "one")
+const pairs: Pair[] = [first]
+const shifted: Pair[] = for item in pairs {
+  Pair(x: item.x + 10, label: item.label)
+}
+```
+
+The source must be a collection already declared and visible at this source
+position. Scalar and nominal-record collection fields, such as `packet.xs`,
+may be used directly as the source. The immutable binder has the source element's exact scalar, choice,
+geometry, or nominal-record type and is visible only in the body. The body is
+checked against the declared result element type, so scalar kinds may change,
+geometry interfaces must be assignable, bare choice literals use the declared
+result choice identity and order, and record source/result types must retain
+exact nominal identity. Mapping emits one member per source member in authored
+order, preserves duplicates, and maps an empty source to an empty result. It is
+lazy: `.length` reports source cardinality without evaluating the body, and
+indexing evaluates only the requested member or record field.
+
+Whole-value aliases, Module locals, exports, parameters, and per-instance
+namespace rules retain the collection identity. This implemented surface does
+not support nested arrays, filtering, folding, scanning, or mutable
+accumulation. Geometry mapping supports `point[]`,
+`line[]`, and `path[]`, including the existing `line[] -> path[]`
+assignability; a `path` result is not assignable to `line`.
+
+## Numeric editor metadata
+
+`number` may include positive `step` and finite `min`/`max` metadata, for
+example `number(step: 0.5, min: 0, max: 20)`. `min` cannot exceed `max`.
+These options describe the typed value editor. They do not implicitly round,
+clamp, or convert an expression at runtime. Units still come from the API
+that consumes the number: ordinary construction distances are millimetres,
+angles are degrees, and drawing widths are pixels.
+
+## Examples
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const allowance: number = 5
+const width: number(step: 0.5, min: 0, max: 20) = 5
+const showDetail: boolean = true
+const side: choice(left, right) = @right
+```
+
+<!-- Source document: docs/dsl/en/constructions.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/constructions.md -->
+
+# Constructions
+
+A named geometry declaration has the form `category Name = construction(...)`.
+The generated catalog below is the authoritative syntax and argument reference
+for every implemented construction. Its tables intentionally contain only
+machine-owned signatures and parameter metadata. The human-authored sections
+after the catalog explain what each construction does, how its values are
+interpreted, and where its restrictions matter.
+
+<!-- dsl-ref:generated:start constructions -->
+<!-- This region is generated from packages/nui-language/src/dsl/dslConstructions.ts and packages/nui-language/src/parameters/parameterDefinitions.ts. -->
+<!-- dsl-ref:construction:point/coordinate -->
+### `point / coordinate`
+
+**Syntax**: `point Name = coordinate(...)`
+
+**Pure value interface**: `point`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `x` | number | no | no | — |
+| `y` | number | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:point/from -->
+### `point / from`
+
+**Syntax**: `point Name = from(...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `source` | point | yes | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:point/offset -->
+### `point / offset`
+
+**Syntax**: `point Name = offset(...)`
+
+**Pure value interface**: `point`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `from` | point | yes | no | — |
+| `dx` | number | no | no | — |
+| `dy` | number | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:point/polar -->
+### `point / polar`
+
+**Syntax**: `point Name = polar(...)`
+
+**Pure value interface**: `point`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `from` | point | yes | no | — |
+| `angle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
+| `distance` | number | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:point/between -->
+### `point / between`
+
+**Syntax**: `point Name = between(...)`
+
+**Pure value interface**: `point`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `start` | point | yes | no | — |
+| `end` | point | yes | no | — |
+| `distance` | number | no | no | — |
+| `ratio` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:point/onLine -->
+### `point / onLine`
+
+**Syntax**: `point Name = onLine(...)`
+
+**Pure value interface**: `point`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `from` | point | yes | no | — |
+| `distance` | number | no | no | — |
+| `ratio` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:point/intersection -->
+### `point / intersection`
+
+**Syntax**: `point Name = intersection(...)`
+
+**Pure value interface**: `point`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `line1` | path | yes | no | — |
+| `line2` | path | yes | no | — |
+| `index` | number | no | no | — |
+| `extensions` | boolean | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:point/tangentOffset -->
+### `point / tangentOffset`
+
+**Syntax**: `point Name = tangentOffset(...)`
+
+**Pure value interface**: `point`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `line` | path | yes | no | — |
+| `base` | point | yes | no | — |
+| `angle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
+| `curveSide` | choice(convex, concave) | no | no | — |
+| `distance` | number | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:point/bezierExtremePoint -->
+### `point / bezierExtremePoint`
+
+**Syntax**: `point Name = bezierExtremePoint(...)`
+
+**Pure value interface**: `point`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `source` | path | yes | no | — |
+| `segmentIndex` | number | no | no | — |
+| `direction` | number; steps: 0.1, 1, 15, 60, 90 | yes | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:point/bezierBulgePoint -->
+### `point / bezierBulgePoint`
+
+**Syntax**: `point Name = bezierBulgePoint(...)`
+
+**Pure value interface**: `point`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `source` | path | yes | no | — |
+| `segmentIndex` | number | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:line/segment -->
+### `line / segment`
+
+**Syntax**: `line Name = segment(...)`
+
+**Pure value interface**: `line`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `start` | point; coordinates allowed | yes | no | — |
+| `end` | point; coordinates allowed | yes | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:line/from -->
+### `line / from`
+
+**Syntax**: `line Name = from(...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `source` | line | yes | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:line/polar -->
+### `line / polar`
+
+**Syntax**: `line Name = polar(...)`
+
+**Pure value interface**: `line`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `start` | point; coordinates allowed | yes | no | — |
+| `angle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
+| `length` | number | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:line/commonTangent -->
+### `line / commonTangent`
+
+**Syntax**: `line Name = commonTangent(...)`
+
+**Pure value interface**: `line`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `first` | path | yes | no | — |
+| `second` | path | yes | no | — |
+| `kind` | choice(external, internal) | yes | no | — |
+| `side` | choice(left, right) | yes | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:line/offset -->
+### `line / offset`
+
+**Syntax**: `line Name = offset(...)`
+
+**Pure value interface**: `path`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `sources` | path[] | yes | no | — |
+| `distance` | number | no | no | — |
+| `side` | choice(right, left) | no | no | — |
+| `closed` | boolean | no | no | — |
+| `suppressTrimWarnings` | boolean | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:line/join -->
+### `line / join`
+
+**Syntax**: `line Name = join(...)`
+
+**Pure value interface**: `path`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `paths` | path[] | yes | no | — |
+| `closed` | boolean | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:line/polyline -->
+### `line / polyline`
+
+**Syntax**: `line Name = polyline(...)`
+
+**Pure value interface**: `path`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `points` | — | yes | no | points |
+| `closed` | boolean | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:line/split -->
+### `line / split`
+
+**Syntax**: `line Name = split(...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `source` | path | yes | no | — |
+| `at` | point | yes | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:line/mirrorCopy -->
+### `line / mirrorCopy`
+
+**Syntax**: `line Name = mirrorCopy(...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `axis1` | point | yes | no | — |
+| `axis2` | point | yes | no | — |
+| `baseLines` | path[] | yes | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:path/from -->
+### `path / from`
+
+**Syntax**: `path Name = from(...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `source` | path | yes | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:curve/bezier -->
+### `curve / bezier`
+
+**Syntax**: `curve Name = bezier(...)`
+
+**Pure value interface**: `path`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `start` | point; coordinates allowed | yes | no | — |
+| `end` | point; coordinates allowed | yes | no | — |
+| `startAngle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
+| `startLength` | number | no | no | — |
+| `endAngle` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
+| `endLength` | number | no | no | — |
+| `intermediates` | — | no | no | intermediates |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:arc/arc -->
+### `arc / arc`
+
+**Syntax**: `arc Name = arc(...)`
+
+**Pure value interface**: `path`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `center` | point; coordinates allowed | yes | no | — |
+| `radius` | number | no | no | — |
+| `start` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
+| `end` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
+| `direction` | choice(counterclockwise, clockwise) | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:arc/through -->
+### `arc / through`
+
+**Syntax**: `arc Name = through(...)`
+
+**Pure value interface**: `path`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `point1` | point; coordinates allowed | yes | no | — |
+| `point2` | point; coordinates allowed | yes | no | — |
+| `point3` | point; coordinates allowed | yes | no | — |
+| `start` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
+| `end` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:arc/corner -->
+### `arc / corner`
+
+**Syntax**: `arc Name = corner(...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `end1` | point | yes | no | — |
+| `end2` | point | yes | no | — |
+| `radius` | number | no | no | — |
+| `index` | number | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:text/label -->
+### `text / label`
+
+**Syntax**: `text Name = label(...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `text` | string | yes | no | — |
+| `anchor` | point?; coordinates allowed | no | no | — |
+| `size` | number | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:image/image -->
+### `image / image`
+
+**Syntax**: `image Name = image(...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `source` | string | yes | no | — |
+| `origin` | point; coordinates allowed | yes | no | — |
+| `naturalWidthPx` | number | no | no | — |
+| `naturalHeightPx` | number | no | no | — |
+| `sourceDpi` | number | no | no | — |
+| `targetPixelsPerMm` | number | no | no | — |
+| `scale` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
+| `angleDeg` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
+| `mirrorX` | boolean | no | no | — |
+| `enabled` | boolean | no | no | — |
+| `visible` | boolean | no | no | — |
+| `steps` | — | no | no | steps |
+| `id` | — | no | no | id |
+| `roles` | — | no | no | roles |
+| `parent` | — | no | no | parent |
+| `branch` | — | no | no | branch |
+
+<!-- dsl-ref:construction:transformation/edge -->
+### `transformation / edge`
+
+**Syntax**: `edge target (...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `index` | number | no | no | — |
+| `enabled` | — | no | no | — |
+
+<!-- dsl-ref:construction:transformation/extend -->
+### `transformation / extend`
+
+**Syntax**: `extend target (...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `to` | point | yes | no | — |
+| `enabled` | — | no | no | — |
+
+<!-- dsl-ref:construction:transformation/move -->
+### `transformation / move`
+
+**Syntax**: `move target (...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `from` | point | yes | no | — |
+| `to` | point | yes | no | — |
+| `scale` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
+| `angleDeg` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
+| `mirrorX` | boolean | no | no | — |
+| `enabled` | — | no | no | — |
+
+<!-- dsl-ref:construction:transformation/mirrorMove -->
+### `transformation / mirrorMove`
+
+**Syntax**: `mirrorMove target (...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `axis1` | point | yes | no | — |
+| `axis2` | point | yes | no | — |
+| `enabled` | — | no | no | — |
+
+<!-- dsl-ref:construction:transformation/reverse -->
+### `transformation / reverse`
+
+**Syntax**: `reverse target (...)`
+
+**Arguments**:
+
+| Spelling | Kind and constraints | Required | Positional | Special |
+| --- | --- | --- | --- | --- |
+| `enabled` | — | no | no | — |
+
+<!-- dsl-ref:generated:end constructions -->
+
+Transformation headers use bare references for targets: `extend AB.end(...)`,
+`edge [AB.end, CD.start](...)`, `move [AB, CD](...)`,
+`mirrorMove [AB, CD](...)`, and `reverse AB()`. Headers select drawable owners
+and occurrences. Arguments read the preceding recipe prefix. Public stages,
+transformation `as`, `.base`, `.final` and stage branches are rejected.
+
+Create Geometry emits an editable header target hole. Pick from Canvas works
+in that empty hole, in an incomplete target list, or on an existing target.
+Extend selects one explicit endpoint, Edge selects two ordered endpoints,
+Move/Mirror Move select one or more paths, and Reverse selects one path. Pick
+replaces the header target while preserving arguments and comments, using the
+existing cancellation, revision and Undo/Redo boundaries.
+
+## How to use the catalog
+
+Each generated entry above supplies the exact **Syntax** and **Arguments** (the
+construction's parameter list) for one construction. The following sections
+supply the user-facing **Description**, **Example**, and **Notes** without
+repeating generated signatures or editor-owned parameter metadata.
+Construction arguments are
+named unless the catalog marks a positional argument. Common `enabled`/`visible`
+gates and Style metadata are described in [Styles](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md).
+
+## Points
+
+### `coordinate`, `offset`, and `polar`
+
+**Description:** `coordinate` creates a free point at its `x` and `y`
+coordinates. `offset` adds `dx` and `dy` millimetres to a referenced
+point-compatible value. It is available both as a drawable point construction
+and as an identity-free pure `point` initializer in `const` declarations.
+`polar` adds a distance at an angle in degrees from a referenced point. It is
+available both as a drawable point construction and as an identity-free pure
+`point` initializer; both forms default `angle` and `distance` to `0`.
+
+**Notes:** Point references are valid inputs to later constructions. Angles are
+measured in the Y-up drafting coordinate system; ordinary distances are in
+millimetres.
+
+### `between` and `onLine`
+
+**Description:** `between` places a point along the directed segment from
+`start` to `end`. Supply exactly one of `distance` or `ratio`: distance is a
+millimetre offset from `start`, while ratio `0` is `start` and ratio `1` is
+`end`. Ratios outside that interval continue along the same line. `onLine`
+does the corresponding operation from a referenced line endpoint; its
+`distance` or `ratio` also selects exactly one mode.
+
+Both constructions are available as identity-free pure `point` initializers
+in `const` declarations as well as drawable point constructions. Pure
+`between` measures along the directed start-to-end vector. Pure `onLine`
+retains the complete line/path geometry and the selected `start` or `end`
+orientation for path-distance traversal. Neither pure form creates a drawable
+element, computed drawable entry, or synthetic identity.
+
+**Notes:** A missing or simultaneous `distance` and `ratio` is invalid. The
+referenced endpoint must be available at the source position. Coincident
+endpoints are invalid for pure distance placement; pure ratio placement keeps
+the existing coincident-point behavior. Unusable or degenerate pure `onLine`
+geometry reports an occurrence-owned geometry-value runtime error.
+
+### `intersection`
+
+**Description:** `intersection` returns one intersection of two referenced
+lines. `index` chooses among multiple intersections when the line-like
+geometry provides them. `extensions: true` permits the infinite extensions of
+the two lines; otherwise the construction uses the supported finite geometry
+intersection rules.
+
+As an immutable geometry value, `const name: point = intersection(...)` accepts
+line-like `line` or `path` values, defaults `index` to `0` and `extensions` to
+`false`, and creates no drawable identity. Parallel, unavailable, same-source,
+or otherwise non-intersecting inputs produce an occurrence-owned invalid point
+rather than a guessed result; an unavailable index is also an error.
+
+### `tangentOffset`
+
+**Description:** `tangentOffset` starts at `base` on `line` and creates a point
+at the requested `distance` along a tangent direction. Use `angle` for an
+explicit tangent angle, or `curveSide: @convex` / `@concave` for a curvature-side
+offset on an evaluated Bezier curve or all-cubic Bezier `joinedPath`. The same
+construction is available as an identity-free `point` initializer in `const`
+geometry values.
+
+**Notes:** `angle` and `curveSide` are mutually exclusive. With neither, the
+construction uses the existing angle mode with angle `0`. Angle mode accepts
+line-like geometry, including pure `line` and `path` values. Curvature-side
+mode accepts computed Bezier curves (including split, trim, extend, reverse,
+and pure Bezier results) and nonempty `joinedPath` results whose every segment
+is cubic Bezier, including single- and multi-segment `extract` output. Empty
+or mixed paths, lines, arcs, polylines, and `offsetLine` results are rejected,
+even if an offset contains Bezier segments. Concave is the curvature-center
+side and convex is the opposite physical side; extraction and reversed
+traversal preserve that side. The base point must lie on the curve within
+`0.001 mm`, distance must be nonnegative, and zero/undefined tangents,
+zero/near-flat curvature, and ambiguous/corner internal joins fail explicitly.
+Degenerate, ambiguous, or off-curve cases are occurrence-owned
+geometry-value errors for pure values; drawable errors remain attached to the
+drawable element. Distance `0` is valid after those checks.
+
+### `bezierExtremePoint` and `bezierBulgePoint`
+
+**Description:** These constructions inspect a computed cubic Bezier. The
+extreme-point form returns the point with the greatest projection in the
+requested direction. The bulge-point form returns the point with the greatest
+unsigned distance from the curve's chord, considering both sides.
+
+**Notes:** `segmentIndex` defaults to `0` and must select a valid segment. The
+source must be Bezier geometry at runtime, not merely a declaration whose
+category once happened to be `curve`. A degenerate chord is invalid for the
+bulge calculation. These constructions are also supported as identity-free
+pure `point` initializers; their source may be a drawable Bezier or a pure
+`bezier(...)` path value. Pure failures belong to the value occurrence and do
+not create drawable identity. Ties use the point nearest the segment midpoint,
+then the smaller curve parameter.
+
+**Example:**
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point A = coordinate(x: 0, y: 0)
+point B = coordinate(x: 100, y: 0)
+point C = coordinate(x: 100, y: 80)
+line AB = segment(start: A, end: B)
+line BC = segment(start: B, end: C)
+point Offset = offset(from: A, dx: 10, dy: 5)
+point Polar = polar(from: A, angle: 90, distance: 20)
+point Mid = between(start: A, end: B, ratio: 0.5)
+point On = onLine(from: AB.start, ratio: 0.5)
+point Cross = intersection(line1: AB, line2: BC)
+point Tangent = tangentOffset(line: AB, base: A, angle: 90, distance: 10)
+curve Bow = bezier(start: A, end: C, startAngle: 90, startLength: 20, endAngle: 180, endLength: 20)
+point High = bezierExtremePoint(source: Bow, direction: 90)
+point Bulge = bezierBulgePoint(source: Bow)
+```
+
+## Lines and curves
+
+### `segment` and line `polar`
+
+**Description:** `segment` joins two points with a strict straight line.
+Line `polar` starts at a point and extends for a millimetre `length` at a
+degree `angle`. It is available both as a drawable strict line construction
+and as an identity-free pure strict-line initializer; both forms default
+`angle` to `0` and `length` to `100`. A zero-length result is not a usable
+strict line for line measurements. The pure line result remains assignable to
+the existing broad `path` interface, and neither pure form allocates a
+drawable identity.
+
+### `commonTangent`
+
+**Description:** `commonTangent` constructs a tangent line between two
+computed arcs. `kind` chooses `@external` or `@internal` and `side` chooses
+`@left` or `@right`. It is also available as an identity-free
+pure strict `line` initializer in `const` declarations; that result remains
+assignable to `path`.
+
+**Notes:** Both inputs must be valid arcs with positive radii at runtime. The
+language accepts line/path-compatible references, including drawable arcs and
+pure `arc`/`through` values. Concentric, degenerate, or otherwise unavailable
+tangent solutions are occurrence-owned geometry-value errors for pure values.
+
+### `offset`
+
+**Description:** `offset` offsets one or more ordered line-like sources by a
+millimetre `distance`. `side: @right` and `side: @left` select the side of the
+source direction. `closed` closes the resulting chain when requested.
+
+**Notes:** Sources are supplied as a `path[]`-compatible list, so lines, arcs,
+and Bezier paths may participate. Offset trimming can produce warnings;
+`suppressTrimWarnings` controls those warnings, not the geometry calculation.
+The same construction is available as an identity-free pure `path` initializer
+in `const` declarations. Pure and drawable forms share the same ordering,
+offset geometry, validation, and trimming behavior; pure runtime failures are
+owned by the value occurrence and do not allocate a drawable identity.
+
+### `polyline`
+
+**Description:** `polyline` connects an ordered `point[]` into a line-like
+path. With `closed: true`, it adds the final-to-first connection when needed.
+
+**Notes:** An open polyline requires at least two points; a closed polyline
+requires at least three. The authored order and duplicate points are retained.
+The same construction is available as an immutable, non-drawable pure `path`
+value in `const` geometry-value initializers; runtime failures remain owned by
+the value occurrence and do not allocate a drawable identity.
+
+### `join`
+
+**Description:** `join` concatenates an ordered `path[]` of line-like sources
+into one path. `line[]` is accepted through the existing directional
+assignability rule. It is available as a drawable `joinedPath` line element
+and as an identity-free pure `path` initializer.
+
+**Notes:** Each later source must meet the current chain end at its authored
+start, or the computed view is reversed when its authored end meets. Sources
+are never reordered, snapped, trimmed, simplified, deduplicated, or connected
+with synthesized geometry. `closed: true` validates the last-to-first
+connection without adding a closing segment. Empty lists and discontinuities
+are errors; source primitive order and degenerate geometry are preserved.
+
+### `split`
+
+**Description:** `split` divides a referenced line-like value at an available
+point and returns the resulting split line value. The split point must satisfy
+the source geometry's supported split rules.
+
+### `transformCopy`
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+transformCopy Copied(startPoint: A, endPoint: D, parts: [bottom: Bottom, side: Side])
+```
+
+Every named part is an independent path. For example, use `Copied::bottom`
+as the operand to a compatible path command. Omitting `endPoint` uses the
+evaluated `startPoint`. Translation is followed by optional vertical
+reflection, positive scaling and Y-up rotation about the destination.
+Defaults are `scale: 1`, `angleDeg: 0` and `mirrorX: false`.
+The declaration head owns no drawable. Parts can override its Style and Layer.
+
+### `mirrorCopy`
+
+`mirrorCopy` declares a live, display-only symmetric preview. The mirror axis
+must be defined by two distinct available points. `mirrorCopy.baseLines`
+accepts individual line-like references and named `path[]` values; a literal
+`@Group` selector is also accepted there and recursively selects the group's
+line-like descendants. Group selectors may be mixed with individual inputs,
+but are not general `path[]` values. Separate source geometries remain
+separate, preserving their segment order and orientation, Bezier controls, arc
+radius, and signed sweep. The preview has no referenceable geometry identity
+and is not editable, pickable, or referenceable. The evaluated reflection
+appears in Output Preview, SVG, PDF, and printing when its owner is inside a
+placed Group and the owner's effective output Layer is selected. The owner
+supplies the output layer and stroke; source groups with an element identity
+also follow that source's semantic visibility. Canvas filters do not affect
+output. The old pure `const X: path = mirrorCopy(...)` form is rejected.
+
+### `bezier`
+
+**Description:** `bezier` creates a cubic Bezier path between its start and end
+points. Handle angles are in degrees and handle lengths are millimetres.
+Optional intermediate points split the path into ordered cubic segments:
+`intermediates: [knot(point: B, angle: 45, incoming: 20, outgoing: 25),
+knot(point: C, angle: 60, incoming: 15, outgoing: 30)]`.
+The array is comma-delimited and may be empty. All four named fields are
+required; their order inside a knot is unrestricted. `point` follows existing
+point-reference/coordinate rules. The three numeric fields accept ordinary
+expressions and references. `angle` points outward toward the outgoing control
+in Y-up degrees; incoming points 180 degrees oppositely. Incoming and outgoing
+lengths are independent millimetre values. Missing, duplicate, unknown or
+mistyped fields are errors. Old colon/semicolon records are rejected, with no
+compatibility parser or automatic migration. `knot` is exclusive to this array
+and adds no general record type or public ID field. Their public computed properties use 1-based current
+traversal indexes: `.intermediatePoints[n].x`, `.y`,
+`.incomingHandleAngleDeg`, `.incomingHandleLength`, `.outgoingHandleAngleDeg`,
+and `.outgoingHandleLength`. The handle values are derived from the current
+join controls rather than authored metadata; a zero-length handle takes the
+opposite finite direction when possible, while both angles are unavailable
+when both handles are zero.
+
+**Notes:** Bezier geometry is broad `path` geometry. It can be consumed by
+`path[]` operations and by the Bezier-specific point constructions when the
+computed result remains a Bezier. The same argument contract is available in
+an immutable typed `path` declaration such as
+`const outline: path = bezier(start: (0, 0), end: (10, 0))`; that form stores
+identity-free computed cubic segments and does not create a drawable element.
+
+### `arc`
+
+**Description:** `arc` creates a directed circular arc from a center, radius,
+start angle, and end angle. Angles are degrees. `direction` may be
+`@counterclockwise` or `@clockwise`; omitting it is the same as
+`@counterclockwise`.
+
+**Notes:** `radius` must resolve to a value greater than zero. Zero or negative
+values produce a deterministic geometry evaluation error and no computed arc;
+runtime geometry properties such as `.radius`, `.length`, and endpoint or center
+coordinates are consequently unavailable. Equal start and end angles produce
+zero sweep. An explicitly authored full turn such as `0` to `360` produces a
+full positive or negative turn according to direction. The readable
+`.direction` property is the corresponding choice value; see
+[Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md).
+
+### `through`
+
+**Description:** `through` creates a circular arc through three points. The
+points determine the circle and the optional start/end angles select its
+directed portion.
+
+**Notes:** `through` is also an implemented pure `path` value construction when
+used as `const name: path = through(...)`. It takes `point1`, `point2`, and
+`point3`, with optional `start` and `end` angles defaulting to 0 and 90; the
+pure value is immutable, non-drawable, and counterclockwise. Collinear or
+duplicate defining points cannot determine a circle and produce an
+occurrence-owned geometry-value runtime error. This construction has no
+`direction` argument; its geometry determines the resulting sweep.
+
+### `corner`
+
+**Description:** `corner` creates a radius arc at the intersection of two
+referenced line endpoints. `radius` controls the fillet size and `index`
+selects the relevant intersection when the inputs provide alternatives.
+
+**Notes:** The source lines must provide a valid corner and enough room for the
+requested radius. The construction trims the adjoining geometry as part of
+the corner result; impossible, parallel, or degenerate corners are errors.
+Both source trims and the resulting arc are published together. If either
+source would collapse or the arc is invalid, the construction preserves both
+sources and publishes no arc. Curve/path trimming uses sampled approximation
+and may produce line segments.
+
+**Example:**
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point A = coordinate(x: 0, y: 0)
+point B = coordinate(x: 100, y: 0)
+point C = coordinate(x: 100, y: 80)
+point D = coordinate(x: 0, y: 80)
+point Mid = between(start: A, end: B, ratio: 0.5)
+line Bottom = segment(start: A, end: B)
+line Right = segment(start: B, end: C)
+curve Sweep = bezier(start: A, end: C, startAngle: 90, startLength: 20, endAngle: 0, endLength: 20)
+arc Quarter = arc(center: A, radius: 40, start: 0, end: 90, direction: @counterclockwise)
+arc Through = through(point1: A, point2: B, point3: C, start: 0, end: 90)
+line Shifted = offset(sources: [Bottom], distance: 5, side: @right, closed: false)
+line Outline = polyline(points: [A, B, C, D], closed: true)
+line Half = split(source: Bottom, at: Mid)
+transformCopy Copy(startPoint: A, endPoint: D, parts: [bottom: Bottom])
+group HalfPattern {
+  line MirrorBottom = segment(start: A, end: B)
+  line MirrorSide = segment(start: B, end: C)
+}
+line Mirror = mirrorCopy(axis1: A, axis2: D, baseLines: [@HalfPattern])
+```
+
+## Text and images
+
+### `label`
+
+**Description:** `label` creates a text element. Its `text` may be a literal
+or a template using `${...}` holes. `anchor` has the optional `point?` type, so
+it may be an available point or the ordinary absence value `none`; `size` is
+the font size used for drawing.
+
+**Notes:** A template hole accepts a string, number, or boolean. Choices must
+be made explicit with `string(...)`; see [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md).
+
+### `image`
+
+**Description:** `image` places an image asset from `source` at `origin`.
+Optional natural width/height and source DPI describe the asset's physical
+size; `targetPixelsPerMm` can specify a target resolution. `scale`, `angleDeg`,
+and `mirrorX` control display transformation.
+
+**Notes:** Natural dimensions, DPI, target resolution, and scale must be
+positive when supplied. The DSL stores the source and display parameters; it
+does not turn image data into geometry.
+
+## Transformation recipes
+
+Transformations apply ordered operations to drawable owners. `enabled: false`
+skips only that operation. A value reference such as `L` or `L.start` reads
+the recipe prefix preceding its source use; arguments inside a recipe observe
+the pre-recipe state, including for coupled operations.
+
+A geometry `const` captures that owner, occurrence and prefix permanently. It
+reevaluates parametrically with upstream edits. Aliases, arrays and Module
+arguments retain the capture. `from(source: saved)` creates an independent
+drawable owner. Const values themselves are not drawn.
+
+Public `as` checkpoints, `.base`, `.final` and named branches are unavailable.
+`Shape.input.source` construction reflection and import `as` are unchanged.
+
+### `edge`
+
+**Description:** `edge [A.end, B.start] (...)` trims or joins two
+line endpoints at the selected intersection. `index` selects an alternative
+intersection when one is available.
+
+**Notes:** The endpoints must be available line endpoints and the requested
+intersection must be geometrically valid.
+
+### `extend`
+
+**Description:** `extend A.end (...)` extends or trims the selected
+line endpoint toward a point. The point is used as the target on the line or
+its supported extension.
+
+**Notes:** The operation reports an invalid geometry result when the endpoint,
+target, or source type cannot support the requested extension.
+
+### `move`
+
+**Description:** `move A (...)` maps `from` to `to` and applies
+optional positive `scale`, rotation `angleDeg`, and `mirrorX` settings. A list
+such as `move [A, B] (...)` applies the same operation to coupled owners.
+
+### `mirrorMove`
+
+**Description:** `mirrorMove [A, B] (...)` reflects the selected
+owners across the axis from `axis1` to `axis2`. The axis points must be
+distinct and available.
+
+### `reverse`
+
+**Description:** `reverse A (...)` reverses the selected line-like
+owner. Later value reads see reversed traversal; earlier captures keep their
+selected prefix.
+
+**Example:**
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point A = coordinate(x: 0, y: 0)
+point B = coordinate(x: 100, y: 0)
+line Base = segment(start: A, end: B)
+reverse Base ()
+```
+
+The following shows a coupled target list without claiming a particular
+geometric result.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+move [EarlierLine] (
+  from: A,
+  to: B,
+  scale: 1,
+  angleDeg: 0,
+  mirrorX: false,
+)
+```
+
+<!-- Source document: docs/dsl/en/control-flow.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/control-flow.md -->
+
+# Control flow
+
+Control-flow blocks preserve authored order and introduce lexical scopes. A
+`group` creates a named container, and named group/container members can be
+reached through a qualified namespace path such as `Front::Hem`, subject to
+the usual lexical and activity rules. `if` and `for` create unnamed
+lexical scopes; their children have no user-visible `::` path and follow the
+normal block-scope rules. Modules are closed scopes: callers can reach only
+declarations marked `export`, through an instance path such as `front::Hem`.
+
+```text
+group Front {
+  ...
+}
+
+if (condition) {
+  ...
+} else {
+  ...
+}
+
+for i in range(min: 0, max: 2, step: 1) {
+  ...
+}
+```
+
+The `if` condition is a boolean expression. Its true branch is evaluated when
+the condition is true; an `else` branch, when present, is evaluated otherwise.
+The branches are separate scopes, and a declaration in one branch is not
+available in the other.
+
+The `for` iteration variable is an immutable, body-only `number` binding and is
+referenced as `i` in typed expressions. `min`, `max`, and `step` are required
+numeric expressions. The range is ascending only: `min` must be less than or
+equal to `max`, and `step` must be greater than zero. Values are generated as
+`min + n * step` while they are less than or equal to `max`; the final value is
+never clamped to `max`, so `max` is included only when the sequence reaches it
+exactly. Equal bounds produce one value, and a step larger than the interval
+still produces `min` once. Invalid, non-finite, or over-limit ranges are
+evaluation diagnostics. The canonical spacing is `range(min: ..., max: ...,
+step: ...)`. The variable is not added to the surrounding scope.
+`showGenerated` remains a for-control option; it controls whether generated
+rows are shown and does not change the range values.
+
+### Immutable carries
+
+A statement-for may iterate either an ascending range or an existing
+one-dimensional collection. Range binders have type `number`; collection
+binders have the collection's exact element type, including scalar, choice,
+geometry, and nominal-record values:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const values: number[] = [1, 2, 3]
+for item in values carry total: number = 0 {
+  next total = total + item
+}
+text Result = label(text: "${total}", anchor: none, size: 3)
+```
+
+Each `carry name: Type = initializer` is one immutable binding with two
+lexical views. Inside an iteration, `name` is the value at that iteration's
+start. After the loop, `name` is the final escaped value. The initializer is
+also the result for an empty range or collection. Each carry must have exactly
+one `next name = expression` in its owning loop. All `next` right-hand sides
+are evaluated against the same iteration-start snapshot, so swaps and other
+multiple-carry updates are simultaneous:
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+for i in range(min: 0, max: 1, step: 1)
+  carry a: number = 1
+  carry b: number = 2 {
+  next a = b
+  next b = a
+}
+```
+
+`next` belongs to the nearest statement-for carry scope. An inner loop cannot
+target an outer carry directly. Propagate state through an inner carry
+initializer and use the inner carry's final escaped value in the outer loop's
+own `next` expression. Carry values support the accepted immutable scalar,
+choice, geometry, collection, and nominal-record families; geometry properties
+materialized during the iteration may feed a `next` expression.
+
+Drawable declarations inside a `for` create ordered runtime occurrences under
+their source/template declaration. Use `Name[index]` to address one
+occurrence, where `index` is a finite, integral, non-negative numeric
+expression; `Name[index].property` reads a property from that occurrence.
+Nested statement-for expansions preserve the complete occurrence path. A bare
+`Name` is accepted only when exactly one occurrence is available and otherwise
+reports an unavailable/ambiguous occurrence rather than choosing zero.
+
+A geometry collection binder may supply `from(source: item)` inside its
+statement-for body. Each iteration materializes the current collection member
+as a separate drawable occurrence. For a mapped collection, this is the mapped
+geometry, with the map's source order and duplicates preserved.
+
+Containers inherit their ancestors' `enabled`/`visible` gates and Styles. A
+disabled container prevents child evaluation and later references; a hidden
+container still evaluates children but does not draw them. See [Styles](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md).
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const show: boolean = true
+group Front {
+  point A = coordinate(x: 0, y: 0)
+}
+if (show) {
+  point B = coordinate(x: 10, y: 0)
+}
+for i in range(min: 0, max: 1, step: 1) {
+  point Notch = coordinate(x: i * 10, y: 5)
+}
+```
+
+The following is a non-executable shape for an optional branch.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+if (condition) {
+  declarations
+} else {
+  declarations
+}
+```
+
+<!-- Source document: docs/dsl/en/modules.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modules.md -->
+
+# Modules
+
+## Definition and instance
+
+`module` defines a reusable, closed lexical body. `instance` creates a module
+occurrence from that definition. A module never implicitly captures an outer
+scalar, geometry value, group member, or loop binding; anything it needs must
+be declared as a parameter. Definitions and instances are resolved in their
+legal lexical scopes, and runtime dependencies use the document dependency
+graph.
+
+Module parameters may use scalar types, `point`, `line`, `path`, record types
+(including exported imported types such as `seam::SeamSettings`),
+or the immutable one-dimensional collection type `T[]` for any currently valid
+non-array element type. The singular geometry interfaces are read-only inside
+a module. Collection parameters and locals use the same source semantic owner
+for literals and whole-value references; geometry arrays can be forwarded to
+the existing list-taking constructions. See [Types](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/types.md).
+
+Collection parameters, locals, and exports support the read-only numeric
+property `.length`. An optional collection parameter must first be resolved
+through the general optional-value operations before its length is read.
+
+Collection parameters, locals, and exports can be indexed with the same
+zero-based `collection[index]` expression as root collections. The index is a
+normal typed number expression, and the result keeps the declared element type
+and value identity. Optional collection parameters require optional-value
+resolution before indexing. A non-finite, fractional,
+negative, or out-of-range index is an evaluation error.
+
+Module parameters use the general optional-value syntax `name: T?`. The older
+`name?: T` spelling is rejected. `T?` is an ordinary immutable value of either
+`T` or `none`: omission of a parameter without a default produces `none`, an
+explicit `none` also produces `none`, and a supplied `T` is assignable to `T?`.
+Resolve an optional value with `??`, an optional `match` using `none` and
+`some <binder>`, an optional-result `if`, or `?.` where the result family
+supports it. A direct use of `T?` where `T` is required is an error.
+
+Defaults remain orthogonal to optionality. Existing default-eligibility rules
+are unchanged: optionality does not make geometry, collection, or record
+parameters default-eligible. For an eligible optional scalar such as
+`height: number? = 10`, omission evaluates the default, explicit `none`
+preserves `none`, and an explicit number is used as supplied. Scalar defaults
+are evaluated in the module's parameter context and do not capture values from
+the module's caller.
+
+## Arguments and exports
+
+Module arguments are named and may be supplied in any order. A simple relative
+reference may use same-name shorthand: `Foo(width)` means `Foo(width: width)`.
+Only a single unqualified binding name is allowed in this form. Use explicit
+`name: value` form for qualified references, properties, indexes, literals,
+choice values such as `@left`, and compound expressions. Positional arguments
+are not supported. Unknown, duplicate, missing, or mixed-style arguments are
+errors.
+
+Module bodies can export geometry, collections, scalar values, and records.
+Exports are private to the instance until explicitly declared with `export`.
+An external reference uses `instance::export`; an exported record field can
+then be read with `.`, for example `front::measure.height`. When the instance
+is inside an ordinary group, include that namespace prefix, for example
+`Pieces::front::measure.height`; the record retains its original nominal type.
+A module instance
+may carry direct `enabled` and `visible` options. `enabled: false` prevents
+the instance body from evaluating/materializing; `visible: false` evaluates the
+instance and its exports but hides its presentation. Both options accept
+boolean literals or shared boolean references.
+
+Module locals and exports may use the scalar, choice, geometry, and nominal-record
+collection value-for form.
+The source collection and the mapped result keep the Module's normal lexical,
+privacy, and export rules. Each Module instance remaps the
+immutable binder and body references independently, so one instance cannot
+observe another instance's mapped members. Root consumers can read an
+exported mapped collection's `.length` or index it normally. Nominal-record
+maps preserve exact source/result record identity and evaluate each requested
+record field lazily within the Module instance. Each instance keeps its own
+binder and mapped body state.
+
+Module collection locals and exports may also use collection-valued `if` and
+exhaustive choice `match`. Each instance evaluates its own condition or
+scrutinee and materializes only the selected collection branch, so `.length`,
+indexing, and existing geometry consumers observe the instance-local result.
+
+## Library modules
+
+Use `export module` at the document top level to publish a Module from a `.nui`
+library file:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+export module Panel(width: number = 40) {
+}
+module Helper() {
+}
+```
+
+The generic [file-import and cross-file name rules](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/syntax.md#file-imports-and-cross-file-names)
+apply to Module libraries. An ordinary top-level `module` is private to its
+defining document. Nested Module definitions are never file declarations, and
+`export module` inside a Module body is rejected. Import a library with an alias
+and call a public Module by its qualified name:
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+nui 1
+import "./library.nui" as lib
+instance front = lib::Panel(width: 60)
+```
+
+For a Module library, `export module` is the explicit public API. A file-level
+`export lib::Panel` follows the generic re-export rule and preserves the
+original public Module identity; it does not create a second Module declaration.
+Private, missing, wrong-family, invalid, stale, or cyclic Module dependency
+targets fail closed. Imported Module arguments are checked in the caller's
+lexical context, while defaults, body names, private helpers, exports, and
+nested calls remain owned by the defining document.
+
+## Documentation comments
+
+A `///` documentation group can document the following module definition, the
+following parameter inside a module parameter list, or the following export
+declaration inside a module body. Association is forward. Blank lines and
+ordinary `//` or `/* ... */` comments do not break it, but intervening DSL code
+or a declaration consumes or terminates the pending association; documentation
+never jumps over code. Multiple groups for one declaration are concatenated in
+source order. A trailing `///` on a declaration does not attach backward.
+
+`/// @<locale>` starts an explicit locale section. Locale identifiers are
+arbitrary supported IDs, not a fixed `en`/`ja` list. Repeated non-empty sections
+for the same locale are concatenated in source order; empty sections are
+ignored. Payload before the first explicit locale marker does not receive an
+inferred locale. Malformed or locale-less documentation metadata is ignored and
+does not make an otherwise-valid document fail compilation or evaluation.
+
+The payload is source-semantic Markdown metadata. It does not change runtime
+geometry, module arguments, or evaluation behavior.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point A = coordinate(x: 0, y: 0)
+/// @en
+/// Creates a **marker** from an origin point.
+/// @ja
+/// 原点からマーカーを作ります。
+module Marker(
+  /// @en
+  /// The marker origin.
+  origin: point,
+  /// @ja
+  /// 表示用ラベル。
+  label: string?
+) {
+  /// @en
+  /// The exported **tip** point.
+  export point Tip = offset(from: origin, dx: 10, dy: 0)
+}
+instance Front = Marker(origin: A)
+```
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point A = coordinate(x: 0, y: 0)
+module Marker(origin: point, label: string?) {
+  export point Tip = offset(from: origin, dx: 10, dy: 0)
+}
+instance Front = Marker(origin: A)
+```
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+module Name(
+  required: type,
+  optional: type?,
+  defaulted: type = value,
+) {
+  export declaration
+}
+```
+
+<!-- Source document: docs/dsl/en/records.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/records.md -->
+
+# Records
+
+## Syntax
+
+`record` defines an immutable, nominal, source-only value type. A record
+definition is top-level and its fields use the shared immutable value types:
+
+```text
+record Name(
+  field: type,
+)
+```
+
+## Parameters and fields
+
+Record constructors are named-only. Every non-optional field must be supplied
+exactly once, with the declared type. An optional field may be supplied once or
+omitted; omission materializes ordinary `none` of that field's `T?` type. Fields
+may be scalar or `choice(...)`,
+`point`, `line`, `path`, a supported one-dimensional collection such as
+`number[]`, `point[]`, or `Metadata[]`, or another named record type. Collection
+element types cannot themselves be arrays. Field defaults are not supported,
+and omission does not create field-specific presence state. A
+record definition's original defining-document identity is its nominal type
+identity: two definitions with the same name and fields are still different types.
+
+## Sharing types between saved documents
+
+A top-level `export record` publishes a type. A plain `record` remains private.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+export record SeamSettings(width: number, cornerAngle: number)
+```
+
+Save that definition in `seam.nui`. In another saved document, qualify both the
+type and its constructor with the import alias. Keep value references bare.
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+nui 1
+import "./seam.nui" as seam
+const s: seam::SeamSettings = seam::SeamSettings(width: 5, cornerAngle: 45)
+const width: number = s.width
+```
+
+A facade can write `export seam::SeamSettings`; downstream constructors and
+Module arguments still use the original type. Different files' same-shaped
+records remain incompatible. Qualified types work in fields, Module parameters,
+locals and exports, and legal optional/array forms such as `seam::SeamSettings?`
+and `seam::SeamSettings[]`. The existing one-dimensional and optional wrapper
+rules apply. Imports use saved dependency contents, and never publish private
+or transitive names implicitly. See [Modules](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modules.md) for value forwarding.
+
+## Description and access
+
+Record values and nested members are immutable `const` values. Declare one with
+a record name and a named-field constructor, or copy an existing whole record
+with `name`. Read a field with `.`, and continue member access through nested
+records, collection indexing, and geometry properties where those properties
+are supported. Export the record from a module when callers need it. A module
+parameter or export must use the exact nominal record type; see [Modules](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modules.md).
+
+A literal-selected record member in an array-valued field can supply scalar
+constructor fields before the resulting record is passed to a Module. This also
+applies to imported nominal records and wrappers whose only field is an array.
+Renaming a public Module preserves the original identity of its record types.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+record Pair(
+  x: number,
+  label: string,
+)
+const first: Pair = Pair(
+  x: 10,
+  label: "first",
+)
+const second: Pair = first
+const name: string = first.label
+```
+
+Geometry, collection, and nested record fields use the same named constructor
+form:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point A = coordinate(x: 0, y: 0)
+point B = coordinate(x: 10, y: 0)
+const outline: path = polyline(points: [(0, 0), (10, 0)], closed: false)
+const vertices: point[] = [A, B]
+record Metadata(label: string)
+record Piece(
+  outline: path,
+  points: point[],
+  metadata: Metadata,
+)
+const piece: Piece = Piece(
+  outline: polyline(points: [(0, 0), (10, 0)], closed: false),
+  points: vertices,
+  metadata: Metadata(label: "front"),
+)
+const label: string = piece.metadata.label
+```
+
+## Value-producing control flow
+
+Record values may use the shared scalar value-producing `if` and exhaustive
+`match` forms. The declaration's record type is nominal: every branch or arm
+must resolve to the exact same record definition, even when another record has
+the same fields.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+record Pair(
+  x: number,
+  label: string,
+)
+const fallback: Pair = Pair(x: 2, label: "right")
+const flag: boolean = true
+const side: choice(left, right) = @left
+const selected: Pair = if (flag) {
+  Pair(x: 10, label: "left")
+} else {
+  fallback
+}
+const matched: Pair = match side {
+  @left => Pair(x: 11, label: "left")
+  @right => fallback
+}
+const x: number = selected.x
+```
+
+The condition or scrutinee is checked by the ordinary scalar expression
+analyzer. Both record branches are resolved and typechecked, while runtime
+evaluates the condition or scrutinee first and evaluates only the selected
+record leaf. Record leaves may be constructors, whole-record references, or
+supported statically indexed members of a nominal record collection. Optional
+values use the same immutable value model, including branch-local
+`none`/`some <binder>` matches.
+
+## Collection value-for
+
+Nominal-record collections support the same lazy, value-producing `for` form as
+scalar, choice, and geometry collections. The source and result element types
+must be exact nominal record identities. The binder has the source record type
+and is visible only in the body. A requested result member evaluates only its
+corresponding scalar field body.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+record Pair(
+  x: number,
+  label: string,
+)
+const first: Pair = Pair(x: 1, label: "one")
+const second: Pair = Pair(x: 2, label: "two")
+const pairs: Pair[] = [first, second]
+const shifted: Pair[] = for item in pairs { Pair(x: item.x + 10, label: item.label) }
+const selected: Pair = shifted[1]
+const selectedLabel: string = selected.label
+```
+
+The map preserves source order, duplicates, and empty-source cardinality.
+Record collection `.length` does not evaluate field bodies, and indexing is
+zero-based with the normal runtime bounds checks. Nested arrays remain
+unsupported.
+
+A collection-valued field on a selected record can be indexed with the same
+zero-based collection rules. The first index selects the record; the second
+selects an item from that record's field contents:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+record Bundle(xs: number[])
+const source: Bundle = Bundle(xs: [3, 5])
+const values: Bundle[] = [source]
+module Read(items: Bundle[]) {
+  const mapped: Bundle[] = for item in items { item }
+  export const first: number = mapped[0].xs[0]
+  export const second: number = mapped[0].xs[1]
+}
+instance Use = Read(items: values)
+```
+
+## Notes
+
+Record values group immutable data; they do not become geometry elements or a
+general-purpose object type. Optional record Module parameters use the same
+ordinary `T?` value model as other Module parameters and must be resolved
+before a required record value is read.
+
+<!-- Source document: docs/dsl/en/modifiers.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md -->
+
+# Styles
+
+## Style properties
+
+`style` defines reusable drawing properties. Properties cascade independently
+from outer groups to inner groups and elements, with later assigned Styles
+overriding only the properties they provide.
+
+The common properties are:
+
+- `visible`: a boolean presentation value.
+- `width`: a finite non-negative decimal stroke width in pixels, written with
+  the required `px` suffix. `0px` and `0.0px` suppress ordinary strokes while
+  preserving geometry; fill remains independent for eligible closed paths.
+- `lineType`: `solid`, `dashed`, or `dotted`.
+- `color`: a theme role such as `foreground`, or a literal `#RRGGBB`.
+- `fill`: a theme role, a literal `#RRGGBB`, or `none`; `none` clears an inherited fill.
+- `fillOpacity`: a finite number from `0` through `1`.
+
+The older combined `stroke` syntax is not part of `nui 1`. The normal drawing
+defaults are `1px`, `solid`, and `foreground` when no more-specific value
+overrides them. An omitted width keeps the `1px` default, and later positive
+widths override zero normally. Negative, non-finite, unitless, and unsupported
+unit values are invalid. Legacy `profile` declarations and Profile override
+blocks are rejected.
+
+## Inheritance and activity
+
+Multiple Style owners cascade from outer group to inner group to element in
+source/list order. Each property merges independently; a later value overrides
+only the property it supplies.
+
+Computation and presentation are separate from styling. `enabled: false`
+prevents evaluation/materialization; `visible: false` evaluates but is not
+drawn. Ancestor gates cannot be overridden by children, and Style `visible`
+cannot override a direct or ancestor `visible: false`. See [Control flow](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/control-flow.md)
+and [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md).
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+style SeamLine {
+  visible: true,
+  width: 1px,
+  lineType: solid,
+  color: foreground,
+  fill: none,
+  fillOpacity: 1,
+}
+```
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+style Name {
+  visible: true,
+  width: 1px,
+  lineType: dashed,
+  color: #RRGGBB,
+  fill: accent,
+  fillOpacity: 0.5,
+}
+```
+
+<!-- Source document: docs/dsl/en/output.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/output.md -->
+
+# Output
+
+## Layouts and placement
+
+`layout` is a named top-level declaration containing direct `place` entries.
+Each `place` selects a group and can set an origin, position, scale, angle, and
+mirror flag. Layouts cannot contain arbitrary geometry declarations. `print`
+and `svg` are bodyless output declarations that refer to a layout in the same
+legal lexical scope.
+
+The defaults are layout scale `1`, the selected group's local origin, place
+scale inherited from the layout, angle `0`, and `mirror: false`. Literal scales
+must be finite and positive. Literal angles are normalized to `[0, 360)`.
+Placement `enabled`/`visible` gates and drawing Styles still apply to the placed
+group; see [Styles](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md).
+
+## Print and SVG
+
+Print supports paper sizes `a4` and `a3`, orientations `portrait` and
+`landscape`, and a required finite,
+non-negative `overlap`. Both print and SVG require a nonempty `layers: [layer,
+...]` selector. Layer references resolve through the ordinary lexical namespace
+to declaration identities; `default` is selectable explicitly. A drawable is
+included only when its source layer is selected, independently of Canvas
+visibility. A valid selector that matches no drawable produces an explicit
+empty output. Missing, malformed, empty, unresolved, inaccessible, ambiguous,
+and non-layer references are source errors. Legacy `profile:` output arguments
+are rejected. `overlap` is the retained glue allowance / safe-edge inset in
+millimetres. For paper width `W` and height `H`, the usable dimensions are
+`W - 2 * overlap` and `H - 2 * overlap`; both must be positive. The page stride
+uses those usable dimensions, so overlap reduces the stride and adjacent
+sheets physically overlap.
+
+For nonempty print output, positive coordinates of selected, placed output
+geometry determine the page count. The page-count extent excludes path stroke
+expansion and uses the existing exact line, Bezier, arc, and composite-path
+extrema; text keeps its existing text bounds. Stroke-inclusive
+`renderedBounds` remain unchanged for rendering, SVG bounds, and physical-paper
+containment. The first usable-area origin is always global `(0, 0)` and page
+origins never move with the rendered minimum bounds:
+
+```text
+strideX = W - 2 * overlap
+strideY = H - 2 * overlap
+tol(a, b) = 64 * 2^-52 * max(1, abs(a), abs(b)) mm
+columns = max(1, ceil((geometryBounds.maxX - tol(geometryBounds.maxX, strideX)) / strideX))
+rows    = max(1, ceil((geometryBounds.maxY - tol(geometryBounds.maxY, strideY)) / strideY))
+pageOriginX = column * strideX - overlap
+pageOriginY = row * strideY - overlap
+```
+
+`tol` absorbs only floating-point rounding scale at a computed boundary. At
+554 mm it is less than `8e-12 mm`, over 100 million times smaller than a real
+`0.001 mm` crossing.
+
+Page indices start at zero and are ordered left-to-right, then bottom-to-top.
+The first physical sheet starts at `(-overlap, -overlap)`. For A4 portrait
+with 10 mm overlap, the stride is 190 by 277 mm and the second column starts
+at `(180, -10)`. Negative coordinates do not add pages in the negative
+direction. A nonempty output has at least one page per axis, including when
+all selected geometry is negative; empty output still has zero pages.
+
+For nonempty print output, Output Preview warns only when stroke-inclusive
+`renderedBounds` exceed the physical union of the finalized page grid beyond
+`tol`:
+
+```text
+paperMinX = paperMinY = -overlap
+paperMaxX = columns * strideX + overlap
+paperMaxY = rows * strideY + overlap
+```
+
+The warning applies to all four edges. Physical-edge contact and geometry
+inside an overlap strip do not warn. It does not block editing, PDF export, or
+printing. The PDF output clips to each physical sheet rectangle, and portions
+beyond that rectangle may be omitted. Output Preview keeps off-paper geometry
+visible for placement correction. The warning clears when rendered bounds
+return inside the physical paper union. Inset guides are advisory only.
+
+When overlap is zero, the stride is the full paper size and no joining guides
+or labels are emitted. With positive overlap, guides are placed at the inset
+safe edges and joining labels appear only where a neighboring page exists.
+Print does not accept `margin`.
+
+An output with no drawable in the selected layers has zero bounds and no print
+pages. It does not select another layer or add geometry.
+
+SVG uses `margin` in millimetres, defaulting to `0`. Its margin affects the SVG
+canvas around the rendered bounds; it is independent of print overlap.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+layer finished
+layer markings
+group Front {
+  point A = coordinate(x: 0, y: 0)
+}
+layout Pattern {
+  place Front(at: (0, 0), angle: 0, mirror: false)
+}
+print HomeA4(layout: Pattern, layers: [finished, markings], paper: a4, orientation: portrait, overlap: 10)
+svg Preview(layout: Pattern, layers: [finished], margin: 5)
+```
+
+<!-- dsl-example: syntax-fragment -->
+```nui
+layout Name(scale: number) {
+  place Group(origin: Group::Origin, at: (x, y), angle: 0, mirror: false)
+}
+```
+
+<!-- Source document: docs/dsl/en/builtins.md -->
+<!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/builtins.md -->
+
+# Builtins
+
+The generated catalog below is the source of truth for builtin function names,
+scalar constant spellings, signatures, calling styles, parameter types, and
+return types. The sections after it describe what each argument means, its
+units, and its runtime restrictions. Positional and named-only calling styles are distinct;
+`spreadAngle` and `pathDistance` are named-only; other listed builtins are
+positional.
+
+<!-- dsl-ref:generated:start builtins -->
+<!-- This region is generated from packages/nui-language/src/scalars/builtinFunctions.ts and packages/nui-language/src/scalars/builtinConstants.ts. -->
+| Builtin | Signatures | Reference identity |
+| --- | --- | --- |
+<!-- dsl-ref:builtin:abs -->
+| `abs` | abs(number) -> number | `dsl-ref:builtin:abs` |
+<!-- dsl-ref:builtin:min -->
+| `min` | min(number, number) -> number | `dsl-ref:builtin:min` |
+<!-- dsl-ref:builtin:max -->
+| `max` | max(number, number) -> number | `dsl-ref:builtin:max` |
+<!-- dsl-ref:builtin:sqrt -->
+| `sqrt` | sqrt(number) -> number | `dsl-ref:builtin:sqrt` |
+<!-- dsl-ref:builtin:round -->
+| `round` | round(number) -> number \| round(number, number) -> number | `dsl-ref:builtin:round` |
+<!-- dsl-ref:builtin:floor -->
+| `floor` | floor(number) -> number \| floor(number, number) -> number | `dsl-ref:builtin:floor` |
+<!-- dsl-ref:builtin:ceil -->
+| `ceil` | ceil(number) -> number \| ceil(number, number) -> number | `dsl-ref:builtin:ceil` |
+<!-- dsl-ref:builtin:roundTo -->
+| `roundTo` | roundTo(number, number) -> number | `dsl-ref:builtin:roundTo` |
+<!-- dsl-ref:builtin:isClose -->
+| `isClose` | isClose(number, number, number) -> boolean | `dsl-ref:builtin:isClose` |
+<!-- dsl-ref:builtin:sin -->
+| `sin` | sin(number) -> number | `dsl-ref:builtin:sin` |
+<!-- dsl-ref:builtin:cos -->
+| `cos` | cos(number) -> number | `dsl-ref:builtin:cos` |
+<!-- dsl-ref:builtin:tan -->
+| `tan` | tan(number) -> number | `dsl-ref:builtin:tan` |
+<!-- dsl-ref:builtin:asin -->
+| `asin` | asin(number) -> number | `dsl-ref:builtin:asin` |
+<!-- dsl-ref:builtin:acos -->
+| `acos` | acos(number) -> number | `dsl-ref:builtin:acos` |
+<!-- dsl-ref:builtin:atan -->
+| `atan` | atan(number) -> number | `dsl-ref:builtin:atan` |
+<!-- dsl-ref:builtin:atan2 -->
+| `atan2` | atan2(number, number) -> number | `dsl-ref:builtin:atan2` |
+<!-- dsl-ref:builtin:spreadAngle -->
+| `spreadAngle` | spreadAngle(length: number, spread: number) -> number | `dsl-ref:builtin:spreadAngle` |
+<!-- dsl-ref:builtin:string -->
+| `string` | string(choice(...)) -> string | `dsl-ref:builtin:string` |
+<!-- dsl-ref:builtin:distance -->
+| `distance` | distance(point, point) -> number | `dsl-ref:builtin:distance` |
+<!-- dsl-ref:builtin:angle -->
+| `angle` | angle(point, point) -> number | `dsl-ref:builtin:angle` |
+<!-- dsl-ref:builtin:pathDistance -->
+| `pathDistance` | pathDistance(path: path, point1: point, point2: point) -> number | `dsl-ref:builtin:pathDistance` |
+<!-- dsl-ref:builtin:lineDistance -->
+| `lineDistance` | lineDistance(point, line) -> number | `dsl-ref:builtin:lineDistance` |
+<!-- dsl-ref:builtin:lineAngle -->
+| `lineAngle` | lineAngle(endpoint, endpoint) -> number | `dsl-ref:builtin:lineAngle` |
+
+### Scalar constants
+
+| Constant | Type | Value | Reference identity |
+| --- | --- | --- | --- |
+<!-- dsl-ref:builtin-constant:pi -->
+| `pi` | number | 3.141592653589793 | `dsl-ref:builtin-constant:pi` |
+<!-- dsl-ref:generated:end builtins -->
+
+`pi` is the canonical lowercase numeric constant. It is a number literal in
+expressions and evaluates to the binary64 value `3.141592653589793`. `PI` is
+not an alias, `pi()` is not a function call, and `pi` cannot be declared as a
+user binding.
+
+## Scalar arithmetic
+
+**Description:** `abs`, `min`, `max`, and `sqrt` operate on finite numbers and
+return numbers. `sqrt` rejects a negative input. Invalid arguments and
+non-finite results are evaluation errors; there is no numeric coercion.
+
+**Parameters:** `min` and `max` compare their two values. `sqrt` takes one
+value. `abs` returns the non-negative magnitude of its value.
+
+**Example:**
+
+```text
+const magnitude: number = abs(-12)
+const lower: number = min(magnitude, 20)
+const root: number = sqrt(lower)
+```
+
+## Rounding and comparison
+
+**Description:** `round`, `floor`, and `ceil` take an optional integer decimal
+digit position. With no second argument they operate at the unit position.
+`round` uses an away-from-zero midpoint rule, so `round(1.5)` is `2` and
+`round(-1.5)` is `-2`. `roundTo(value, step)` rounds to a positive step, using
+the same away-from-zero midpoint rule. `isClose(a, b, tolerance)` returns
+whether `abs(a - b) <= tolerance`.
+
+**Parameters and errors:** The precision argument must be an integer; `step`
+must be positive; and `tolerance` must be non-negative. Finite inputs are
+required and non-finite results are evaluation errors.
+
+## Trigonometry
+
+**Description:** `sin`, `cos`, and `tan` take degree inputs. `asin`, `acos`,
+and `atan` return degree outputs. `asin` and `acos` accept only `[-1, 1]`.
+`tan` reports an evaluation error for an exact odd multiple of `90` degrees.
+
+`atan2(y, x)` returns a normalized degree in `0 <= result < 360`: right is
+`0`, up is `90`, left is `180`, and down is `270`. `atan2(0, 0)` returns `0`.
+Non-finite inputs are invalid and non-finite results are evaluation errors.
+
+## `spreadAngle`
+
+**Description:** `spreadAngle(length: ..., spread: ...)` returns the central
+angle subtended by a chord. `spread` is a chord length, not an arc length. The
+result is `2 * asin(spread / (2 * length))` in degrees.
+
+**Parameters:** `length` must be positive and `spread` must satisfy
+`0 <= spread <= 2 * length`. The result is in `0..180` degrees; the endpoints
+map to `0` and `180`. Arguments are named-only, may be supplied in either
+order, and are evaluated using the canonical `length`, then `spread` order.
+Invalid or non-finite arguments are evaluation errors.
+
+## Choices and geometry measurements
+
+`string(choiceValue)` is the explicit choice-to-string conversion. It returns
+the selected canonical option token exactly as stored by the choice type. A
+number, boolean, string, or context-free bare choice literal is not accepted.
+Choice types remain nominal by option identity and order; see
+[Types](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/types.md).
+
+The measurement builtins use the geometry interfaces described in
+[Types](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/types.md):
+
+- `distance(first, second)` returns the Euclidean distance between two points
+  in millimetres.
+- `angle(first, second)` returns the directed point-to-point angle in degrees,
+  normalized to `0 <= result < 360`. Identical points return `0`.
+- `lineDistance(point, line)` returns the perpendicular distance to the
+  infinite extension of a strict line, not the finite segment. A line whose
+  length is at most `1e-9` mm is invalid.
+- `lineAngle(first, second)` requires two explicit geometry endpoints such as
+  `lineAngle(CurveA.end, CurveB.start)`. It returns the directionless
+  smaller angle between their endpoint tangents, in the inclusive range
+  `0..90` degrees. Line and path geometry are supported. Reversing either
+  tangent or swapping the arguments does not change the result. An endpoint
+  without a finite, nonzero tangent is invalid.
+
+Each operand keeps its selected prefix and occurrence through immutable aliases,
+carry snapshots, indexed geometry collections, and nested Module exports.
+Collection selectors read the current typed numeric binding; a conditional
+`next` reads only its selected branch from the iteration-start carry snapshot.
+
+## `pathDistance`
+
+`pathDistance(path: Route, point1: B, point2: C)` measures the length along
+the selected evaluated route in millimetres. It accepts `path` and compatible
+`line` values, and two typed points. Arguments are named-only and may appear in
+any order. It measures the route, so a quarter-circle of radius 10 returns
+`5 * pi`, rather than its chord length.
+
+Open routes return the same interval length in either point order. Closed
+routes return the shorter of the two intervals: a 70 mm interval around a
+100 mm perimeter returns 30 mm. Coincident points at a unique station return
+zero. Adjacent shared endpoints and the usual closed seam count as one station.
+
+All evaluated line, arc, cubic Bezier, polyline, offset, join and extract results
+are supported, including the prefix captured before later transformations.
+Point origin does not matter: coordinates from `onLine`, `intersection`, knots,
+endpoints, explicit points, Modules or typed collections follow the same rules.
+Curve measurements use the existing geometric length precision independently
+of Canvas display sampling.
+
+A point outside the path's 0.001 mm station tolerance produces an evaluation
+error identifying `point1` or `point2`. A self-crossing or retraced coordinate
+with several traversal positions is ambiguous and produces an error; it is
+never silently projected or assigned to one branch. Disabled, failed,
+non-finite or degenerate inputs also fail explicitly. Choose an on-path point
+with a unique position, or repair the referenced geometry.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+line Route = segment(start: (0, 0), end: (100, 0))
+point B = onLine(from: Route, distance: 20)
+point C = coordinate(x: 70, y: 0)
+const along: number = pathDistance(path: Route, point1: B, point2: C)
+point Result = coordinate(x: along, y: 0)
+```
+
+`along` is 50 mm. Executable open/closed/Bezier examples and Human verification
+steps are in [the pathDistance fixture](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/testing/path-distance/README.md).
+
+## Where calls are valid
+
+Scalar-only builtins can be used in typed declarations, `next` expressions,
+conditions, text-template holes, scalar properties, and scalar module
+expressions. Geometry measurement builtins can be called directly in typed
+declaration initializers, `next` right-hand sides, and module scalar
+expressions, and numeric arguments of point, line, path, curve, and arc
+constructions. Arithmetic around a call is allowed, including coordinate
+components and Bezier intermediate handle values. For example:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point Corner = coordinate(x: 0, y: 0)
+point B = coordinate(x: 30, y: 40)
+point P = between(start: Corner, end: B, distance: distance(Corner, B) / 3 + 5)
+```
+
+`P` is `(13, 52/3)` mm. Geometry operands keep their typed reference,
+endpoint, transformation-prefix, and Module identities. Their dependencies
+are evaluated before the construction, independently of unrelated source
+positions. Invalid or unavailable geometry and dependency cycles remain errors.
+
+To use a measurement in a scalar
+property, a text hole, or a layout/output numeric field, first assign it to a
+typed `number` and reference that binding.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const seam: number = 5
+const rounded: number = round(seam, 1)
+const closeEnough: boolean = isClose(seam, 5, 0.5)
+const side: choice(left, right) = @right
+const sideText: string = string(side)
+const turn: number = atan2(1, 0)
+const chordAngle: number = spreadAngle(length: 20, spread: 10)
+```

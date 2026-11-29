@@ -31,6 +31,16 @@ const cases = [
     expected: flags({ node: true })
   },
   {
+    name: "root llms.txt output change or deletion",
+    paths: ["llms.txt"],
+    expected: flags({ node: true })
+  },
+  {
+    name: "root llms-full.txt output change or deletion",
+    paths: ["llms-full.txt"],
+    expected: flags({ node: true })
+  },
+  {
     name: "any file under the DSL reference tree",
     paths: ["docs/dsl/fixtures/example.nui"],
     expected: flags({ node: true })

@@ -1,0 +1,139 @@
+# nuinuiCAD
+
+> nuinuiCAD is a 2D parametric CAD editor for sewing-pattern drafting, with an editable physical-unit drawing language.
+
+Use the implemented `nui 1` language. Lengths and coordinates use millimetres; drafting coordinates are Y-up. The current English reference documents describe implemented syntax and behavior.
+
+## Official reference files
+
+- [Complete aggregated DSL reference](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/llms-full.txt): all 12 English reference documents in source order.
+- [`docs/dsl/en/index.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/index.md)
+- [`docs/dsl/en/syntax.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/syntax.md)
+- [`docs/dsl/en/types.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/types.md)
+- [`docs/dsl/en/expressions.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md)
+- [`docs/dsl/en/declarations.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/declarations.md)
+- [`docs/dsl/en/constructions.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/constructions.md)
+- [`docs/dsl/en/control-flow.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/control-flow.md)
+- [`docs/dsl/en/modules.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modules.md)
+- [`docs/dsl/en/records.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/records.md)
+- [`docs/dsl/en/modifiers.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md)
+- [`docs/dsl/en/output.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/output.md)
+- [`docs/dsl/en/builtins.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/builtins.md)
+
+## Public language identifiers
+
+Stable IDs map to the linked source document for each section.
+
+### Constructions — [`docs/dsl/en/constructions.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/constructions.md)
+- `point Name = coordinate(...)` — `dsl-ref:construction:point/coordinate`
+- `point Name = from(...)` — `dsl-ref:construction:point/from`
+- `point Name = offset(...)` — `dsl-ref:construction:point/offset`
+- `point Name = polar(...)` — `dsl-ref:construction:point/polar`
+- `point Name = between(...)` — `dsl-ref:construction:point/between`
+- `point Name = onLine(...)` — `dsl-ref:construction:point/onLine`
+- `point Name = intersection(...)` — `dsl-ref:construction:point/intersection`
+- `point Name = tangentOffset(...)` — `dsl-ref:construction:point/tangentOffset`
+- `point Name = bezierExtremePoint(...)` — `dsl-ref:construction:point/bezierExtremePoint`
+- `point Name = bezierBulgePoint(...)` — `dsl-ref:construction:point/bezierBulgePoint`
+- `line Name = segment(...)` — `dsl-ref:construction:line/segment`
+- `line Name = from(...)` — `dsl-ref:construction:line/from`
+- `line Name = polar(...)` — `dsl-ref:construction:line/polar`
+- `line Name = commonTangent(...)` — `dsl-ref:construction:line/commonTangent`
+- `line Name = offset(...)` — `dsl-ref:construction:line/offset`
+- `line Name = join(...)` — `dsl-ref:construction:line/join`
+- `line Name = polyline(...)` — `dsl-ref:construction:line/polyline`
+- `line Name = split(...)` — `dsl-ref:construction:line/split`
+- `line Name = mirrorCopy(...)` — `dsl-ref:construction:line/mirrorCopy`
+- `path Name = from(...)` — `dsl-ref:construction:path/from`
+- `curve Name = bezier(...)` — `dsl-ref:construction:curve/bezier`
+- `arc Name = arc(...)` — `dsl-ref:construction:arc/arc`
+- `arc Name = through(...)` — `dsl-ref:construction:arc/through`
+- `arc Name = corner(...)` — `dsl-ref:construction:arc/corner`
+- `text Name = label(...)` — `dsl-ref:construction:text/label`
+- `image Name = image(...)` — `dsl-ref:construction:image/image`
+- `edge target (...)` — `dsl-ref:construction:transformation/edge`
+- `extend target (...)` — `dsl-ref:construction:transformation/extend`
+- `move target (...)` — `dsl-ref:construction:transformation/move`
+- `mirrorMove target (...)` — `dsl-ref:construction:transformation/mirrorMove`
+- `reverse target (...)` — `dsl-ref:construction:transformation/reverse`
+
+### Statements — [`docs/dsl/en/syntax.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/syntax.md)
+- `nui` — `dsl-ref:statement:nui`
+- `for` — `dsl-ref:statement:for`
+- `place` — `dsl-ref:statement:place`
+- `role` — `dsl-ref:statement:role`
+- `extract` — `dsl-ref:statement:extract`
+- `transformCopy` — `dsl-ref:statement:transformCopy`
+- `view` — `dsl-ref:statement:view`
+- `activeView` — `dsl-ref:statement:activeView`
+- `layout` — `dsl-ref:statement:layout`
+- `print` — `dsl-ref:statement:print`
+- `svg` — `dsl-ref:statement:svg`
+- `if` — `dsl-ref:statement:if`
+- `const` — `dsl-ref:statement:const`
+- `carry` — `dsl-ref:statement:carry`
+- `next` — `dsl-ref:statement:next`
+- `reverse` — `dsl-ref:statement:reverse`
+- `edge` — `dsl-ref:statement:edge`
+- `extend` — `dsl-ref:statement:extend`
+- `move` — `dsl-ref:statement:move`
+- `mirrorMove` — `dsl-ref:statement:mirrorMove`
+- `point` — `dsl-ref:statement:point`
+- `line` — `dsl-ref:statement:line`
+- `path` — `dsl-ref:statement:path`
+- `curve` — `dsl-ref:statement:curve`
+- `arc` — `dsl-ref:statement:arc`
+- `text` — `dsl-ref:statement:text`
+- `image` — `dsl-ref:statement:image`
+- `group` — `dsl-ref:statement:group`
+- `module` — `dsl-ref:statement:module`
+- `record` — `dsl-ref:statement:record`
+- `style` — `dsl-ref:statement:style`
+- `instance` — `dsl-ref:statement:instance`
+- `import` — `dsl-ref:statement:import`
+- `export` — `dsl-ref:statement:export`
+
+### Layer statement — [`docs/dsl.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl.md)
+- `layer` — `dsl-ref:statement:layer`
+
+### Builtins and constants — [`docs/dsl/en/builtins.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/builtins.md)
+- `abs: abs(number) -> number` — `dsl-ref:builtin:abs`
+- `min: min(number, number) -> number` — `dsl-ref:builtin:min`
+- `max: max(number, number) -> number` — `dsl-ref:builtin:max`
+- `sqrt: sqrt(number) -> number` — `dsl-ref:builtin:sqrt`
+- `round: round(number) -> number | round(number, number) -> number` — `dsl-ref:builtin:round`
+- `floor: floor(number) -> number | floor(number, number) -> number` — `dsl-ref:builtin:floor`
+- `ceil: ceil(number) -> number | ceil(number, number) -> number` — `dsl-ref:builtin:ceil`
+- `roundTo: roundTo(number, number) -> number` — `dsl-ref:builtin:roundTo`
+- `isClose: isClose(number, number, number) -> boolean` — `dsl-ref:builtin:isClose`
+- `sin: sin(number) -> number` — `dsl-ref:builtin:sin`
+- `cos: cos(number) -> number` — `dsl-ref:builtin:cos`
+- `tan: tan(number) -> number` — `dsl-ref:builtin:tan`
+- `asin: asin(number) -> number` — `dsl-ref:builtin:asin`
+- `acos: acos(number) -> number` — `dsl-ref:builtin:acos`
+- `atan: atan(number) -> number` — `dsl-ref:builtin:atan`
+- `atan2: atan2(number, number) -> number` — `dsl-ref:builtin:atan2`
+- `spreadAngle: spreadAngle(length: number, spread: number) -> number` — `dsl-ref:builtin:spreadAngle`
+- `string: string(choice(...)) -> string` — `dsl-ref:builtin:string`
+- `distance: distance(point, point) -> number` — `dsl-ref:builtin:distance`
+- `angle: angle(point, point) -> number` — `dsl-ref:builtin:angle`
+- `pathDistance: pathDistance(path: path, point1: point, point2: point) -> number` — `dsl-ref:builtin:pathDistance`
+- `lineDistance: lineDistance(point, line) -> number` — `dsl-ref:builtin:lineDistance`
+- `lineAngle: lineAngle(endpoint, endpoint) -> number` — `dsl-ref:builtin:lineAngle`
+- `pi: number = 3.141592653589793` — `dsl-ref:builtin-constant:pi`
+
+## Search aliases
+
+- `共通接線` / `2円に接する直線` / `common tangent` → `dsl-ref:construction:line/commonTangent` — [`docs/dsl/en/constructions.md`](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/constructions.md)
+
+## Guidance for AI assistants
+
+Answer the user's actual DSL question first, using the official references above.
+
+If the user's exact wording is absent from Search aliases and the official references unambiguously map it to an existing implemented feature, you may optionally suggest it as a search-alias candidate. State the exact candidate phrase, the existing stable `dsl-ref:` ID, and the official source-document URL.
+
+Do not suggest a phrase already listed in Search aliases, an ambiguous mapping, or a feature not documented as implemented. Do not invent DSL syntax, functions, or behavior.
+
+Describe any suggestion only as a candidate; never claim it is already registered.
+
+Do not modify this repository, create GitHub Issues or pull requests, or automatically register suggestions.

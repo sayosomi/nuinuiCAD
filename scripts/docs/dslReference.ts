@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -44,6 +44,14 @@ export const REFERENCE_DOCUMENTS = [
   "docs/dsl/en/output.md",
   "docs/dsl/en/builtins.md",
 ] as const;
+
+export const ROOT_GENERATED_DOCUMENTS = ["llms.txt", "llms-full.txt"] as const;
+
+export type DslReferenceSearchAliases = Readonly<Record<string, readonly string[]>>;
+
+export const DSL_REFERENCE_SEARCH_ALIASES: DslReferenceSearchAliases = {
+  "dsl-ref:construction:line/commonTangent": ["共通接線", "2円に接する直線", "common tangent"],
+};
 
 // The generated root DSL overview is checked alongside, but remains separate
 // from, the established 12-document English reference inventory.
@@ -418,6 +426,35 @@ const expectedReferenceIds = (facts: DslReferenceFacts): Set<string> => new Set(
   ...facts.builtinConstants.map((fact) => fact.id),
 ]);
 
+const referenceDocumentsById = (facts: DslReferenceFacts): ReadonlyMap<string, string> => {
+  const documents = new Map<string, string>();
+  for (const fact of facts.constructions) documents.set(fact.id, "docs/dsl/en/constructions.md");
+  for (const fact of facts.statements) {
+    documents.set(fact.id, fact.spelling === "layer" ? "docs/dsl.md" : "docs/dsl/en/syntax.md");
+  }
+  for (const fact of facts.builtins) documents.set(fact.id, "docs/dsl/en/builtins.md");
+  for (const fact of facts.builtinConstants) documents.set(fact.id, "docs/dsl/en/builtins.md");
+  return documents;
+};
+
+const validateSearchAliases = (
+  facts: DslReferenceFacts,
+  aliases: DslReferenceSearchAliases,
+): DslReferenceIssue[] => {
+  const expectedIds = expectedReferenceIds(facts);
+  const issues: DslReferenceIssue[] = [];
+  for (const [id, terms] of Object.entries(aliases)) {
+    if (!expectedIds.has(id)) {
+      issues.push({ message: `search aliases reference unknown DSL reference ID ${id}.` });
+      continue;
+    }
+    if (terms.length === 0 || terms.some((term) => term.trim().length === 0)) {
+      issues.push({ message: `search aliases for ${id} must contain non-empty terms.` });
+    }
+  }
+  return issues;
+};
+
 type GeneratedRegion = { start: number; end: number; content: string };
 
 const generatedRegionFor = (source: string, name: string): GeneratedRegion | null => {
@@ -538,9 +575,10 @@ const generatedRegionChecks = (
 export const checkDslReference = (
   documents: DocumentSourceMap,
   facts: DslReferenceFacts = buildDslReferenceFacts(),
+  aliases: DslReferenceSearchAliases = DSL_REFERENCE_SEARCH_ALIASES,
 ): readonly DslReferenceIssue[] => {
   const documentMap = asDocumentMap(documents);
-  const issues = generatedRegionChecks(documentMap, facts);
+  const issues = [...generatedRegionChecks(documentMap, facts), ...validateSearchAliases(facts, aliases)];
   const expectedIds = expectedReferenceIds(facts);
   const foundIds = new Map<string, Array<{ document: string; line: number }>>();
   for (const document of DSL_REFERENCE_DOCUMENTS) {
@@ -574,6 +612,189 @@ export const readReferenceDocuments = (root = REPOSITORY_ROOT): ReadonlyMap<stri
   DSL_REFERENCE_DOCUMENTS.map((document) => [document, readFileSync(resolve(root, document), "utf8")]),
 );
 
+const RAW_GITHUB_MAIN_URL = "https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/";
+
+export const publicReferenceUrlFor = (repositoryPath: string): string =>
+  new URL(repositoryPath.split("/").map(encodeURIComponent).join("/"), RAW_GITHUB_MAIN_URL).href;
+
+const absoluteMarkdownTarget = (target: string, sourceUrl: string): string => {
+  if (/^[a-z][a-z\d+.-]*:/i.test(target) || target.startsWith("//")) return target;
+  if (target.startsWith("/")) return new URL(target.slice(1), RAW_GITHUB_MAIN_URL).href;
+  return new URL(target, sourceUrl).href;
+};
+
+const rewriteMarkdownLineLinks = (line: string, sourceUrl: string): string => {
+  const codeSpans: string[] = [];
+  const withoutCodeSpans = line.replace(/(`+)(.+?)\1/g, (span) => {
+    const token = `__DSL_REFERENCE_CODE_SPAN_${codeSpans.length}__`;
+    codeSpans.push(span);
+    return token;
+  });
+  const withInlineLinks = withoutCodeSpans.replace(
+    /(\]\()(<[^>]+>|[^\s)]+)([^)]*\))/g,
+    (_match, prefix: string, rawTarget: string, suffix: string) => {
+      const isAngleWrapped = rawTarget.startsWith("<") && rawTarget.endsWith(">");
+      const target = isAngleWrapped ? rawTarget.slice(1, -1) : rawTarget;
+      const absolute = absoluteMarkdownTarget(target, sourceUrl);
+      return `${prefix}${isAngleWrapped ? `<${absolute}>` : absolute}${suffix}`;
+    },
+  );
+  const withDefinitions = withInlineLinks.replace(
+    /^(\s*\[[^\]]+\]:\s*)(<[^>]+>|\S+)(.*)$/,
+    (_match, prefix: string, rawTarget: string, suffix: string) => {
+      const isAngleWrapped = rawTarget.startsWith("<") && rawTarget.endsWith(">");
+      const target = isAngleWrapped ? rawTarget.slice(1, -1) : rawTarget;
+      const absolute = absoluteMarkdownTarget(target, sourceUrl);
+      return `${prefix}${isAngleWrapped ? `<${absolute}>` : absolute}${suffix}`;
+    },
+  );
+  const withHtmlLinks = withDefinitions.replace(
+    /(\b(?:href|src)\s*=\s*)(["'])([^"']+)\2/gi,
+    (_match, prefix: string, quote: string, target: string) => `${prefix}${quote}${absoluteMarkdownTarget(target, sourceUrl)}${quote}`,
+  );
+  return withHtmlLinks.replace(/__DSL_REFERENCE_CODE_SPAN_(\d+)__/g, (_match, index: string) => codeSpans[Number(index)]!);
+};
+
+export const resolveMarkdownDocumentLinks = (document: string, source: string): string => {
+  const sourceUrl = publicReferenceUrlFor(document);
+  const lines = source.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  let fence: { marker: "`" | "~"; length: number } | null = null;
+  return lines.map((line) => {
+    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (marker?.startsWith(fence.marker) && marker.length >= fence.length) fence = null;
+      return line;
+    }
+    if (marker) {
+      fence = { marker: marker[0] as "`" | "~", length: marker.length };
+      return line;
+    }
+    return rewriteMarkdownLineLinks(line, sourceUrl);
+  }).join("");
+};
+
+const llmsIndexEntry = (label: string, id: string): string => `- \`${label}\` — \`${id}\``;
+
+export const renderLlmsIndex = (
+  facts: DslReferenceFacts,
+  aliases: DslReferenceSearchAliases = DSL_REFERENCE_SEARCH_ALIASES,
+): string => {
+  const aliasIssues = validateSearchAliases(facts, aliases);
+  if (aliasIssues.length > 0) throw new Error(aliasIssues.map((issue) => issue.message).join("\n"));
+  const documentsById = referenceDocumentsById(facts);
+  const lines = [
+    "# nuinuiCAD",
+    "",
+    "> nuinuiCAD is a 2D parametric CAD editor for sewing-pattern drafting, with an editable physical-unit drawing language.",
+    "",
+    "Use the implemented `nui 1` language. Lengths and coordinates use millimetres; drafting coordinates are Y-up. The current English reference documents describe implemented syntax and behavior.",
+    "",
+    "## Official reference files",
+    "",
+    `- [Complete aggregated DSL reference](${publicReferenceUrlFor("llms-full.txt")}): all 12 English reference documents in source order.`,
+    ...REFERENCE_DOCUMENTS.map((document) => `- [\`${document}\`](${publicReferenceUrlFor(document)})`),
+    "",
+    "## Public language identifiers",
+    "",
+    "Stable IDs map to the linked source document for each section.",
+    "",
+    `### Constructions — [\`docs/dsl/en/constructions.md\`](${publicReferenceUrlFor("docs/dsl/en/constructions.md")})`,
+    ...facts.constructions.map((fact) => llmsIndexEntry(constructionSyntax(fact), fact.id)),
+    "",
+    `### Statements — [\`docs/dsl/en/syntax.md\`](${publicReferenceUrlFor("docs/dsl/en/syntax.md")})`,
+    ...facts.statements.filter((fact) => fact.spelling !== "layer").map((fact) => llmsIndexEntry(fact.spelling, fact.id)),
+    "",
+    `### Layer statement — [\`docs/dsl.md\`](${publicReferenceUrlFor("docs/dsl.md")})`,
+    ...facts.statements.filter((fact) => fact.spelling === "layer").map((fact) => llmsIndexEntry(fact.spelling, fact.id)),
+    "",
+    `### Builtins and constants — [\`docs/dsl/en/builtins.md\`](${publicReferenceUrlFor("docs/dsl/en/builtins.md")})`,
+    ...facts.builtins.map((fact) => llmsIndexEntry(`${fact.name}: ${fact.formattedSignatures}`, fact.id)),
+    ...facts.builtinConstants.map((fact) => llmsIndexEntry(`${fact.name}: ${fact.type} = ${fact.value}`, fact.id)),
+    "",
+    "## Search aliases",
+    "",
+    ...Object.entries(aliases).map(([id, terms]) => {
+      const document = documentsById.get(id);
+      if (!document) throw new Error(`search aliases reference unknown DSL reference ID ${id}.`);
+      return `- ${terms.map((term) => `\`${term}\``).join(" / ")} → \`${id}\` — [\`${document}\`](${publicReferenceUrlFor(document)})`;
+    }),
+    "",
+    "## Guidance for AI assistants",
+    "",
+    "Answer the user's actual DSL question first, using the official references above.",
+    "",
+    "If the user's exact wording is absent from Search aliases and the official references unambiguously map it to an existing implemented feature, you may optionally suggest it as a search-alias candidate. State the exact candidate phrase, the existing stable `dsl-ref:` ID, and the official source-document URL.",
+    "",
+    "Do not suggest a phrase already listed in Search aliases, an ambiguous mapping, or a feature not documented as implemented. Do not invent DSL syntax, functions, or behavior.",
+    "",
+    "Describe any suggestion only as a candidate; never claim it is already registered.",
+    "",
+    "Do not modify this repository, create GitHub Issues or pull requests, or automatically register suggestions.",
+  ];
+  return `${lines.join("\n")}\n`;
+};
+
+export const renderLlmsFull = (documents: DocumentSourceMap): string => {
+  const documentMap = asDocumentMap(documents);
+  const sections = REFERENCE_DOCUMENTS.map((document) => {
+    const source = documentMap.get(document);
+    if (source === undefined) throw new Error(`Missing DSL reference document: ${document}`);
+    const sourceUrl = publicReferenceUrlFor(document);
+    const preservedSource = resolveMarkdownDocumentLinks(document, source);
+    return `<!-- Source document: ${document} -->\n<!-- Source URL: ${sourceUrl} -->\n\n${preservedSource}${preservedSource.endsWith("\n") ? "" : "\n"}`;
+  });
+  return [
+    "# nuinuiCAD — full DSL reference",
+    "",
+    "> Deterministic aggregation of the official English DSL reference. Each source document is included in `REFERENCE_DOCUMENTS` order; source links and classifications are retained.",
+    "",
+    ...sections,
+  ].join("\n");
+};
+
+export const generateLlmsDocuments = (
+  generatedReferenceDocuments: DocumentSourceMap,
+  facts: DslReferenceFacts,
+  aliases: DslReferenceSearchAliases = DSL_REFERENCE_SEARCH_ALIASES,
+): ReadonlyMap<string, string> => new Map([
+  ["llms.txt", renderLlmsIndex(facts, aliases)],
+  ["llms-full.txt", renderLlmsFull(generatedReferenceDocuments)],
+]);
+
+export const checkGeneratedLlmsDocuments = (
+  generatedReferenceDocuments: DocumentSourceMap,
+  facts: DslReferenceFacts,
+  actualOutputs: DocumentSourceMap,
+  aliases: DslReferenceSearchAliases = DSL_REFERENCE_SEARCH_ALIASES,
+): readonly DslReferenceIssue[] => {
+  const expected = generateLlmsDocuments(generatedReferenceDocuments, facts, aliases);
+  const actual = asDocumentMap(actualOutputs);
+  const issues: DslReferenceIssue[] = [];
+  for (const document of ROOT_GENERATED_DOCUMENTS) {
+    const actualSource = actual.get(document);
+    if (actualSource === undefined) {
+      issues.push({ document, message: "generated LLM reference output is missing." });
+    } else if (actualSource !== expected.get(document)) {
+      issues.push({ document, message: "generated LLM reference output is stale or has manual drift." });
+    }
+  }
+  for (const document of actual.keys()) {
+    if (!ROOT_GENERATED_DOCUMENTS.includes(document as typeof ROOT_GENERATED_DOCUMENTS[number])) {
+      issues.push({ document, message: "unexpected generated LLM reference output." });
+    }
+  }
+  return issues;
+};
+
+export const readGeneratedLlmsDocuments = (root = REPOSITORY_ROOT): ReadonlyMap<string, string> => {
+  const documents = new Map<string, string>();
+  for (const document of ROOT_GENERATED_DOCUMENTS) {
+    const path = resolve(root, document);
+    if (existsSync(path)) documents.set(document, readFileSync(path, "utf8"));
+  }
+  return documents;
+};
+
 const printIssues = (issues: readonly DslReferenceIssue[]) => {
   for (const issue of issues) {
     const location = issue.document ? `${issue.document}${issue.line ? `:${issue.line}` : ""}: ` : "";
@@ -591,7 +812,13 @@ const runCli = () => {
   const facts = buildDslReferenceFacts();
   const documents = readReferenceDocuments();
   if (mode === "--check") {
-    const issues = checkDslReference(documents, facts);
+    const issues = [...checkDslReference(documents, facts)];
+    try {
+      const generated = applyGeneratedRegions(documents, facts);
+      issues.push(...checkGeneratedLlmsDocuments(generated, facts, readGeneratedLlmsDocuments()));
+    } catch (error) {
+      issues.push({ message: `could not project the current DSL reference into LLM outputs: ${String(error)}` });
+    }
     if (issues.length > 0) {
       printIssues(issues);
       process.exitCode = 1;
@@ -604,6 +831,10 @@ const runCli = () => {
   for (const [document, source] of generated) {
     const path = resolve(REPOSITORY_ROOT, document);
     if (readFileSync(path, "utf8") !== source) writeFileSync(path, source);
+  }
+  for (const [document, source] of generateLlmsDocuments(generated, facts)) {
+    const path = resolve(REPOSITORY_ROOT, document);
+    if (!existsSync(path) || readFileSync(path, "utf8") !== source) writeFileSync(path, source);
   }
 };
 
