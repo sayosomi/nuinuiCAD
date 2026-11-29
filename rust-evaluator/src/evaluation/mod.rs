@@ -3337,20 +3337,11 @@ fn evaluate_document_input_with_scalar_program(
             .into_iter()
             .filter(|id| evaluated_ids.contains(id))
             .collect();
-    let mut base_effective_enabled_ids: HashSet<ElementId> =
+    let base_effective_enabled_ids: HashSet<ElementId> =
         effective_element_ids(&state.elements, &gated_activities, false)
             .into_iter()
             .filter(|id| evaluated_ids.contains(id))
             .collect();
-    base_effective_enabled_ids.extend(
-        input
-            .allow_disabled_element_ids
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .filter(|id| evaluated_ids.contains(*id))
-            .cloned(),
-    );
     let original_elements = state.elements.clone();
     let source_effective_drawing_modifier_strokes =
         effective_drawing_modifier_stroke_by_runtime(&source_effective_drawing_modifier_runtime);

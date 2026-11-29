@@ -120,8 +120,6 @@ export type EvaluateElementsOptions = {
   transformationRecipes?: readonly TransformationRecipe[];
   /** Compiler-owned recipe/stage readiness facts shared with Rust. */
   transformationDependencyPlans?: readonly TypedTransformationDependencyPlan[];
-  /** Bake-only evaluation escape hatch; normal evaluation leaves disabled elements unevaluated. */
-  allowDisabledElementIds?: ReadonlySet<ElementId>;
   /** Compiled document-level drawing style definitions. */
   drawingModifiers?: readonly DrawingModifierDefinition[];
   /**
@@ -341,9 +339,6 @@ export const evaluateElements = (
     .filter((element) => evaluatedElementIds.has(element.id) &&
       activityAllowsEvaluation(effectiveElementActivity(element, activities).activity))
     .map((element) => element.id));
-  for (const elementId of options.allowDisabledElementIds ?? []) {
-    if (evaluatedElementIds.has(elementId)) baseEffectiveEnabledIds.add(elementId);
-  }
   let disabledByGroupId = new Map<ElementId, ElementId>(
     elements.flatMap((element) => {
       const disabledBy = effectiveElementActivity(element, activities).disabledByElementId;
@@ -728,9 +723,6 @@ export const evaluateElements = (
     .filter((element) => evaluatedElementIds.has(element.id) &&
       activityAllowsEvaluation(effectiveElementActivity(element, activities).activity))
     .map((element) => element.id));
-  for (const elementId of options.allowDisabledElementIds ?? []) {
-    if (evaluatedElementIds.has(elementId)) baseEffectiveEnabledIds.add(elementId);
-  }
   disabledByGroupId = new Map<ElementId, ElementId>(
     elements.flatMap((element) => {
       const disabledBy = effectiveElementActivity(element, activities).disabledByElementId;

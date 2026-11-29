@@ -12,8 +12,8 @@ import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess, resolveRustEvaluationBinaryPath } from "../src/node/rustEvaluationProcess";
 import { initialCadDocumentState, useCadDocumentStore } from "../src/state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../src/state/cadUiStore";
-import { applyBakePlan, planBakeGeometry, type BakePlan } from "../src/commands/bakeGeometry";
 import { applyCoordinatePointConversionPlan, coordinatePointConversionBaseCandidates, planCoordinatePointConversion } from "../src/commands/coordinatePointConversion";
+import { dispatchCommand } from "../src/commands/commands";
 import { cases, type Action, type Oracle } from "./fixtures/issue-1464/cases";
 import { reducers } from "./fixtures/issue-1464/reducers";
 import { extensions } from "./fixtures/issue-1464/extensions";
@@ -212,6 +212,15 @@ const assertOracle = (oracle: Oracle, scalars: Record<string,number>, payload: E
     closeMatch((evaluation as { value: { value: number } }).value.value,value);
   }
 };
+type SnapshotGeometryOracle = { elementId: string; expected: Record<string, unknown> };
+const assertSnapshotGeometryOracles = (oracles: readonly SnapshotGeometryOracle[], payload: EvaluationPayload) => {
+  expect(payload.errors).toEqual([]);
+  for (const oracle of oracles) {
+    const matching = payload.computedGeometry.filter(({ elementId }) => elementId === oracle.elementId);
+    expect(matching, `snapshot element ID ${oracle.elementId}`).toHaveLength(1);
+    closeMatch(matching[0], oracle.expected);
+  }
+};
 const remap = (oracle: Oracle, from: string, to: string): Oracle => Object.fromEntries(Object.entries(oracle).map(([path,value]) => [path===from || path.startsWith(from+"::") ? to+path.slice(from.length) : path,value]));
 const renameSplices = (plan: Extract<ReturnType<typeof planDslRenameEditsResult>,{status:"ok"}>["plan"]) => {
   const compiled=state().doc;
@@ -223,12 +232,136 @@ const renameSplices = (plan: Extract<ReturnType<typeof planDslRenameEditsResult>
   if (!projected.ok) throw new Error(projected.reason);
   return projected.splices;
 };
-const bakePlan = (target: string, payload: EvaluationPayload) => {
-  const plan=planBakeGeometry({ mode:"current", compiled:state().doc, elements:state().doc.document.elements, evaluation:evaluationPayloadToResult(payload), selectedElementIds:[elementId(target)] });
-  expect(plan?.successfulTargetCount).toBe(1);
-  expect(plan?.skippedTargets).toEqual([]);
-  if (!plan) throw new Error("missing Bake plan");
-  return plan;
+type SnapshotInvocation = {
+  context: NonNullable<Parameters<typeof dispatchCommand>[1]>;
+  selectedElementId: string;
+  compiled: LastGoodDslDocument;
+  sourceText: string;
+  sourceRevision: number;
+  compiledDocumentRevision: number;
+  evaluation: ReturnType<typeof evaluationPayloadToResult>;
+};
+const snapshotInvocation = (target: string, payload: EvaluationPayload): SnapshotInvocation => {
+  const selectedElementId = elementId(target);
+  const eligibleIds = new Set(state().doc.document.elements.map(({ id }) => id));
+  useCadUiStore.getState().setCanvasSelectionEligibility(state().doc.document.elements, eligibleIds);
+  useCadUiStore.getState().setSelectedElementIds([selectedElementId], selectedElementId);
+  const captured = state();
+  const capturedUi = useCadUiStore.getState();
+  const selectedElementIds = [...capturedUi.selectedElementIds];
+  const compiled = captured.doc;
+  const sourceText = captured.sourceText;
+  const sourceRevision = captured.sourceRevision;
+  const compiledDocumentRevision = captured.compiledDocumentRevision;
+  const evaluation = evaluationPayloadToResult(payload);
+  const selectionIsCurrent = () => {
+    const current = useCadUiStore.getState();
+    return current.selectionSubject.kind === "elements" &&
+      current.selectedElementIds.length === selectedElementIds.length &&
+      current.selectedElementIds.every((id, index) => id === selectedElementIds[index]);
+  };
+  const authorityIsCurrent = () => {
+    const current = state();
+    return current.doc === compiled && current.sourceText === sourceText && current.docText === sourceText &&
+      current.sourceRevision === sourceRevision &&
+      current.doc.statementMap.sourceRevision === compiled.statementMap.sourceRevision &&
+      current.compiledDocumentRevision === compiledDocumentRevision && selectionIsCurrent();
+  };
+  return {
+    selectedElementId,
+    compiled,
+    sourceText,
+    sourceRevision,
+    compiledDocumentRevision,
+    evaluation,
+    context: {
+      evaluation,
+      baseEvaluation: evaluation,
+      evaluationIsCurrent: authorityIsCurrent(),
+      duplicateSnapshotSelectedElementIds: selectedElementIds,
+      duplicateSnapshotAuthorityIsCurrent: authorityIsCurrent,
+      duplicateSnapshotSelectionIsCurrent: selectionIsCurrent,
+      recordSelectionHistory: true
+    }
+  };
+};
+const dispatchSnapshot = (invocation: SnapshotInvocation) =>
+  dispatchCommand("duplicateAsSnapshot", invocation.context);
+const commitSnapshot = async (
+  target: string,
+  expected: Record<string, unknown>,
+  payload: EvaluationPayload,
+  verifyUndoRedo = false
+) => {
+  const invocation = snapshotInvocation(target, payload);
+  const before = state();
+  const beforeIds = new Set(before.doc.document.elements.map(({ id }) => id));
+  const result = dispatchSnapshot(invocation);
+  expect(result).toMatchObject({ status: "applied" });
+  atomic(before, true);
+  clean();
+  const committedSource = state().sourceText;
+  expect(committedSource.startsWith(before.sourceText)).toBe(true);
+  expect(useCadUiStore.getState().selectedElementIds).toEqual([invocation.selectedElementId]);
+  const added = state().doc.document.elements.filter(({ id }) => !beforeIds.has(id));
+  expect(added).toHaveLength(2);
+  const root = added.find(({ type }) => type === "group");
+  const child = added.find(({ id }) => id !== root?.id);
+  expect(root).toBeDefined();
+  expect(child).toBeDefined();
+  let committedRootId = root!.id;
+  let committedChildId = child!.id;
+  expect(root).toMatchObject({ name: "" });
+  expect(child).toMatchObject({ name: "", parentGroupId: root!.id });
+  expect(root?.modifierNames ?? []).toEqual([]);
+  expect(child?.modifierNames ?? []).toEqual([]);
+  for (const key of ["styleId", "layerId", "style", "layer"]) {
+    expect(root).not.toHaveProperty(key);
+    expect(child).not.toHaveProperty(key);
+  }
+  const appendedSource = committedSource.slice(before.sourceText.length);
+  expect(appendedSource).not.toMatch(/\[[^\]]+\]/);
+  expect(appendedSource).not.toMatch(/\b(?:style|layer)\s*:/i);
+  for (const id of beforeIds) expect(state().doc.document.elements.some((element) => element.id === id)).toBe(true);
+
+  const evaluated = await production();
+  expect(evaluated.payload.errors).toEqual([]);
+  expect(evaluated.reference.errors).toEqual([]);
+  const rustGeometry = evaluated.payload.computedGeometry.find(({ elementId }) => elementId === child!.id);
+  const referenceGeometry = evaluated.reference.computedGeometry.find(({ elementId }) => elementId === child!.id);
+  expect(rustGeometry).toBeDefined();
+  expect(referenceGeometry).toBeDefined();
+  closeMatch(rustGeometry, expected);
+  closeMatch(referenceGeometry, expected);
+
+  if (verifyUndoRedo) {
+    state().undo();
+    expect(state().sourceText).toBe(before.sourceText);
+    expect(state().doc.document.elements.some(({ id }) => id === root!.id)).toBe(false);
+    state().redo();
+    expect(state().sourceText).toBe(committedSource);
+    const redoneElements = state().doc.document.elements;
+    const redoneAdded = redoneElements.filter(({ id }) => !beforeIds.has(id));
+    expect(redoneAdded).toHaveLength(2);
+    const redoneRoot = redoneAdded.find(({ type }) => type === "group");
+    expect(redoneRoot).toMatchObject({ name: "" });
+    const redoneChild = redoneAdded.find(({ parentGroupId }) => parentGroupId === redoneRoot?.id);
+    expect(redoneChild).toMatchObject({ name: "", parentGroupId: redoneRoot!.id });
+    expect(redoneRoot?.modifierNames ?? []).toEqual([]);
+    expect(redoneChild?.modifierNames ?? []).toEqual([]);
+    for (const key of ["styleId", "layerId", "style", "layer"]) {
+      expect(redoneRoot).not.toHaveProperty(key);
+      expect(redoneChild).not.toHaveProperty(key);
+    }
+    const redoneEvaluation = await production();
+    expect(redoneEvaluation.payload.errors).toEqual([]);
+    expect(redoneEvaluation.reference.errors).toEqual([]);
+    closeMatch(redoneEvaluation.payload.computedGeometry.find(({ elementId }) => elementId === redoneChild!.id), expected);
+    closeMatch(redoneEvaluation.reference.computedGeometry.find(({ elementId }) => elementId === redoneChild!.id), expected);
+    committedRootId = redoneRoot!.id;
+    committedChildId = redoneChild!.id;
+  }
+  return { rootId: committedRootId, childId: committedChildId, committedSource };
 };
 
 describe("Issue #1464 frozen composite transformations", () => {
@@ -242,16 +375,23 @@ describe("Issue #1464 frozen composite transformations", () => {
     let oracle={...row.oracle};
     let scalars={...row.scalars};
     let referenceOracle=[...references[row.id]];
-    let staleBake: BakePlan | undefined;
+    const snapshotGeometryOracles: SnapshotGeometryOracle[] = [];
+    let staleSnapshot: SnapshotInvocation | undefined;
     let rejected=false;
+    const evaluateWithOracles = async () => {
+      const result = await production();
+      assertOracle(oracle, scalars, result.payload);
+      assertOracle(oracle, scalars, result.reference);
+      assertSnapshotGeometryOracles(snapshotGeometryOracles, result.payload);
+      assertSnapshotGeometryOracles(snapshotGeometryOracles, result.reference);
+      return result;
+    };
     try {
       const frozen=freeze.units.find(unit=>unit.id===row.id)!;
       expect(hash(row.source)).toBe(frozen.sourceSha256);
       expect(hash(JSON.stringify([row.actions,row.oracle,row.scalars,references[row.id]]))).toBe(frozen.oracleSha256);
       clean();
-      let evaluated=await production();
-      assertOracle(oracle,scalars,evaluated.payload);
-      assertOracle(oracle,scalars,evaluated.reference);
+      let evaluated=await evaluateWithOracles();
       assertReferences(referenceOracle);
       record.initial={ identities:identities(), occurrences:occurrences(), payload:evaluated.payload };
       // Sensitivity is a wrong source reference/value, never a corrupted production evaluator.
@@ -287,7 +427,7 @@ describe("Issue #1464 frozen composite transformations", () => {
           step.plan=plan;
           if (action.rejectedCode) {
             expect(plan).toMatchObject({status:"rejected",code:action.rejectedCode}); atomic(before,false);
-            evaluated=await production(); assertOracle(oracle,scalars,evaluated.payload); assertOracle(oracle,scalars,evaluated.reference);
+            evaluated=await evaluateWithOracles();
             step.result="SUPPORTED_REJECTION"; step.unreachableFollowup="generated instance is absent after atomic Extract rejection"; rejected=true; break;
           }
           expect(plan.status).toBe("planned");
@@ -307,7 +447,14 @@ describe("Issue #1464 frozen composite transformations", () => {
           if (action.skipped) { expect(plan.targets).toMatchObject([{status:"skipped",code:action.skipped}]); expect(plan.splices).toEqual([]); rejected=true; }
           else expect(plan.targets).toMatchObject([{status:"inlined"}]);
           commit(plan.splices);
-          if (staleBake) { const current=state(); expect(applyBakePlan(staleBake).status).toBe("rejected"); atomic(current,false); step.staleBake="rejected"; staleBake=undefined; }
+          if (staleSnapshot) {
+            expect(useCadUiStore.getState().selectedElementIds).toEqual([staleSnapshot.selectedElementId]);
+            const current = state();
+            expect(dispatchSnapshot(staleSnapshot)).toMatchObject({ status: "rejected" });
+            atomic(current, false);
+            step.staleSnapshot = "rejected after source revision change";
+            staleSnapshot = undefined;
+          }
         } else if (action.kind==="rename") {
           const stmt=state().doc.statements[statementAt(action.target)];
           const declaration=occurrences().find(o=>o.kind==="declaration" && o.from>=stmt.documentRange.from && o.to<=stmt.documentRange.to && o.text===action.target.split("::").at(-1));
@@ -318,7 +465,7 @@ describe("Issue #1464 frozen composite transformations", () => {
           if (action.rejectedReason) {
             expect(plan).toMatchObject({status:"rejected",rejection:{reason:action.rejectedReason}}); atomic(before,false);
             step.result="SUPPORTED_REJECTION"; rejected=true;
-            evaluated=await production(); assertOracle(oracle,scalars,evaluated.payload); assertOracle(oracle,scalars,evaluated.reference);
+            evaluated=await evaluateWithOracles();
             continue;
           }
           expect(plan.status).toBe("ok");
@@ -371,8 +518,9 @@ describe("Issue #1464 frozen composite transformations", () => {
           const n=state().sourceText.replace(/\r\n/g,"\n").split("\n").length;
           commit([{startLine:n+1,endLine:n,replacementLines:canonicalRegressionSource(action.text).split("\n")}]); oracle={...oracle,...action.oracle};
         } else if (action.kind==="bake" || action.kind==="staleBake" || action.kind==="history") {
-          let plan=bakePlan(action.target,evaluated.payload); step.plan=plan;
-          if (action.kind==="staleBake") { staleBake=plan; atomic(before,false); continue; }
+          step.operation = "duplicateAsSnapshot";
+          const invocation = snapshotInvocation(action.target, evaluated.payload);
+          if (action.kind==="staleBake") { staleSnapshot=invocation; atomic(before,false); continue; }
           if (action.kind==="history") {
             const oldText=state().sourceText;
             const oldRevision=state().doc.statementMap.sourceRevision;
@@ -380,16 +528,24 @@ describe("Issue #1464 frozen composite transformations", () => {
             state().undo(); expect(state().sourceText).not.toBe(oldText);
             state().redo(); expect(state().sourceText).toBe(oldText);
             expect(state().doc.statementMap.sourceRevision).toBeGreaterThan(oldRevision);
-            const restored=state(); expect(applyBakePlan(plan).status).toBe("rejected"); atomic(restored,false);
-            evaluated=await production(); assertOracle(oracle,scalars,evaluated.payload);
-            plan=bakePlan(action.target,evaluated.payload); step.freshPlan=plan;
+            const currentTargetId = elementId(action.target);
+            expect(currentTargetId).toBe(invocation.selectedElementId);
+            const currentElements = state().elements;
+            useCadUiStore.getState().setCanvasSelectionEligibility(
+              currentElements,
+              new Set(currentElements.map(({ id }) => id))
+            );
+            useCadUiStore.getState().setSelectedElementIds([currentTargetId], currentTargetId);
+            expect(useCadUiStore.getState().selectedElementIds).toEqual([invocation.selectedElementId]);
+            const restored=state();
+            expect(dispatchSnapshot(invocation)).toMatchObject({ status: "rejected" });
+            atomic(restored,false);
+            step.staleSnapshotAfterUndoRedo = "rejected despite restored source text";
+            evaluated=await evaluateWithOracles();
           }
-          const current=state(); expect(applyBakePlan(plan).status).toBe("applied"); atomic(current,true); clean();
-          const generated=state().doc.document.elements.find(e=>e.id===plan.generatedElementIds[0]);
-          expect(generated).toBeDefined();
-          if (action.kind==="bake" && action.generatedName)expect(generated!.name).toBe(action.generatedName);
-          const parent=action.target.split("::").slice(0,-1);
-          oracle[[...parent,generated!.name].join("::")]=action.expected;
+          const committedSnapshot = await commitSnapshot(action.target, action.expected, evaluated.payload, action.kind === "history");
+          snapshotGeometryOracles.push({ elementId: committedSnapshot.childId, expected: action.expected });
+          step.snapshotGeneratedElementIds = [committedSnapshot.rootId, committedSnapshot.childId];
         }
         clean();
         for (const text of row.protected??[]) expect(state().sourceText).toContain(canonicalRegressionSource(text));
@@ -411,8 +567,7 @@ describe("Issue #1464 frozen composite transformations", () => {
           return {before:old,after:identities().find(d=>d.path===path)??null,allowedMove:moved,allowedReplacement:replaced};
         });
         step.identityCorrespondence=correspondence;
-        evaluated=await production(); step.payload=evaluated.payload;
-        assertOracle(oracle,scalars,evaluated.payload); assertOracle(oracle,scalars,evaluated.reference);
+        evaluated=await evaluateWithOracles(); step.payload=evaluated.payload;
         referenceOracle=expectedReferences; assertReferences(referenceOracle);
         step.result="PASS";
       }

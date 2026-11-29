@@ -29,7 +29,6 @@ import type {
   VscodeModulePreviewReferencePickResult,
   VscodeModulePreviewReferencePickStartRequest,
   VscodeCanvasCommandId,
-  VscodeBakeSettings,
   VscodeToExtensionMessage
 } from "../../src/vscode/protocol";
 import {
@@ -82,11 +81,6 @@ const nonWritingCanvasCommands = new Set<VscodeCanvasCommandId>([
   "toggleCanvasPoints"
 ]);
 
-const bakeCanvasCommands = new Set<VscodeCanvasCommandId>([
-  "bakeCurrentShape",
-  "bakeBaseShape"
-]);
-
 type ModulePreviewPendingTarget =
   | {
       kind: "target";
@@ -134,7 +128,6 @@ type ModulePreviewValueMessage =
 
 export type ModulePreviewFeature = vscode.Disposable & {
   postCanvasCommandIfActive: (commandId: VscodeCanvasCommandId) => boolean;
-  postBakeCommandIfActive: (commandId: VscodeCanvasCommandId, settings: VscodeBakeSettings) => boolean;
   handoffNativeHistoryIfActive: (direction: OutputPreviewHistoryDirection) => boolean;
 };
 
@@ -144,9 +137,6 @@ export type RegisterModulePreviewFeatureOptions = {
   webviewHtml: (panel: vscode.WebviewPanel) => string;
   canvasGridSettings?: () => CanvasGridSettings;
   evaluateWithRust: (input: unknown) => Promise<unknown>;
-  presentBakeOperationResult?: (
-    message: Extract<VscodeToExtensionMessage, { type: "bakeOperationResult" }>
-  ) => Promise<void> | void;
   displayLanguageFor?: () => string;
 };
 
@@ -371,7 +361,6 @@ export const registerModulePreviewFeature = ({
   webviewHtml,
   canvasGridSettings = () => DEFAULT_CANVAS_GRID_SETTINGS,
   evaluateWithRust,
-  presentBakeOperationResult,
   displayLanguageFor = vscodeDisplayLanguage
 }: RegisterModulePreviewFeatureOptions): ModulePreviewFeature => {
   const sessions = new Map<string, ModulePreviewSession>();
@@ -1372,10 +1361,6 @@ export const registerModulePreviewFeature = ({
 
     session.disposables.push(panel.webview.onDidReceiveMessage(async (message: VscodeToExtensionMessage) => {
       if (sessions.get(session.documentUri) !== session) return;
-      if (message.type === "bakeOperationResult") {
-        await presentBakeOperationResult?.(message);
-        return;
-      }
       if (isModulePreviewModelPatchRequest(message)) {
         await applyModulePreviewModelPatch(session, message);
         return;
@@ -1554,17 +1539,6 @@ export const registerModulePreviewFeature = ({
       const session = [...sessions.values()].find((candidate) => candidate.panel.active);
       if (!session) return false;
       void session.panel.webview.postMessage({ type: "canvasCommand", commandId } satisfies ExtensionToVscodeMessage);
-      return true;
-    },
-    postBakeCommandIfActive: (commandId, settings) => {
-      if (!bakeCanvasCommands.has(commandId)) return false;
-      const session = [...sessions.values()].find((candidate) => candidate.panel.active);
-      if (!session) return false;
-      void session.panel.webview.postMessage({
-        type: "canvasCommand",
-        commandId,
-        ...settings
-      } satisfies ExtensionToVscodeMessage);
       return true;
     },
     handoffNativeHistoryIfActive,

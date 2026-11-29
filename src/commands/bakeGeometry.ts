@@ -9,7 +9,7 @@ import type {
 } from "../types/geometry";
 import { directedSweepDegrees } from "../geometry/evaluateGeometryPrimitives";
 
-export type BakePrimitive =
+export type GeometryPrimitive =
   | { kind: "point"; point: { x: number; y: number } }
   | { kind: "line"; start: { x: number; y: number }; end: { x: number; y: number } }
   | { kind: "arc"; center: { x: number; y: number }; radius: number; startAngleDeg: number; endAngleDeg: number; direction: "counterclockwise" | "clockwise" }
@@ -21,13 +21,13 @@ export type BakePrimitive =
       end: { x: number; y: number };
     };
 
-export type BakePrimitiveFailure =
+export type GeometryPrimitiveFailure =
   | { code: "unsupported-geometry-kind"; geometryKind: ComputedGeometry["kind"] }
   | { code: "not-losslessly-representable"; geometryKind: ComputedGeometry["kind"]; detail?: string };
 
-export type BakePrimitiveConversion =
-  | { status: "ok"; primitives: BakePrimitive[] }
-  | { status: "failed"; reason: BakePrimitiveFailure };
+export type GeometryPrimitiveConversion =
+  | { status: "ok"; primitives: GeometryPrimitive[] }
+  | { status: "failed"; reason: GeometryPrimitiveFailure };
 
 const EPSILON = 1e-7;
 
@@ -43,7 +43,7 @@ const exactArc = (
   startAngleDeg: number,
   endAngleDeg: number,
   sweepAngleDeg: number
-): BakePrimitive | null => {
+): GeometryPrimitive | null => {
   if (!Number.isFinite(radius) || radius <= 0 || !Number.isFinite(sweepAngleDeg) || Math.abs(sweepAngleDeg) <= EPSILON) return null;
   const direction = sweepAngleDeg < 0 ? "clockwise" : "counterclockwise";
   if (Math.abs(directedSweepDegrees(startAngleDeg, endAngleDeg, direction) - sweepAngleDeg) > EPSILON) return null;
@@ -55,17 +55,17 @@ const bezierPrimitive = (segment: {
   control1: { x: number; y: number };
   control2: { x: number; y: number };
   end: { x: number; y: number };
-}): BakePrimitive => ({ kind: "bezier", ...segment });
+}): GeometryPrimitive => ({ kind: "bezier", ...segment });
 
 const notLosslesslyRepresentable = (
   geometryKind: ComputedGeometry["kind"],
   detail: string
-): BakePrimitiveConversion => ({
+): GeometryPrimitiveConversion => ({
   status: "failed",
   reason: { code: "not-losslessly-representable", geometryKind, detail }
 });
 
-const primitiveForOffsetSegment = (segment: ComputedOffsetLineSegment): BakePrimitive | null => {
+const primitiveForOffsetSegment = (segment: ComputedOffsetLineSegment): GeometryPrimitive | null => {
   if (segment.kind === "line") return { kind: "line", start: segment.start, end: segment.end };
   if (segment.kind === "bezier") return bezierPrimitive(segment);
   return exactArc(
@@ -77,7 +77,7 @@ const primitiveForOffsetSegment = (segment: ComputedOffsetLineSegment): BakePrim
   );
 };
 
-export const primitivesForGeometry = (geometry: ComputedGeometry): BakePrimitiveConversion => {
+export const primitivesForGeometry = (geometry: ComputedGeometry): GeometryPrimitiveConversion => {
   switch (geometry.kind) {
     case "point":
       return { status: "ok", primitives: [{ kind: "point", point: { x: geometry.x, y: geometry.y } }] };
@@ -105,7 +105,7 @@ export const primitivesForGeometry = (geometry: ComputedGeometry): BakePrimitive
       if (geometry.closed) {
         return notLosslesslyRepresentable("offsetLine", "closed offset cannot be represented exactly");
       }
-      const primitives: BakePrimitive[] = [];
+      const primitives: GeometryPrimitive[] = [];
       for (const segment of geometry.segments) {
         const primitive = primitiveForOffsetSegment(segment);
         if (!primitive) {
@@ -125,9 +125,9 @@ export const primitivesForGeometry = (geometry: ComputedGeometry): BakePrimitive
     }
     case "joinedPath": {
       if (geometry.closed) {
-        return notLosslesslyRepresentable("joinedPath", "closed joined path is outside the v1 bake boundary");
+        return notLosslesslyRepresentable("joinedPath", "closed joined path is outside the v1 primitive conversion boundary");
       }
-      const primitives: BakePrimitive[] = [];
+      const primitives: GeometryPrimitive[] = [];
       for (const segment of geometry.segments) {
         const primitive = primitiveForOffsetSegment(segment);
         if (!primitive) {
@@ -151,7 +151,7 @@ export const primitivesForGeometry = (geometry: ComputedGeometry): BakePrimitive
 const angleForVector = (dx: number, dy: number) => Math.atan2(dy, dx) * 180 / Math.PI;
 
 export const primitiveToElement = (
-  primitive: BakePrimitive,
+  primitive: GeometryPrimitive,
   id: ElementId,
   name = ""
 ): CadElement => {

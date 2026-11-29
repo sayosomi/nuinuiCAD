@@ -44,7 +44,6 @@ fn evaluate(program: Value) -> EvaluationPayload {
         source_statement_indices: None,
         elements: vec![],
         evaluation_limit_index: None,
-        allow_disabled_element_ids: None,
         drawing_modifiers: None,
         scalar_expression_payload: None,
         scalar_program: Some(program),

@@ -546,7 +546,6 @@ group Outer {
     const languageSession = createLanguageAnalysisSession(source);
     const pickResolution = vi.spyOn(nuiLanguage, "queryDslReferencePickTargetResolution");
     const revealQuery = vi.spyOn(nuiLanguage, "queryDslCanvasRevealSourceTarget");
-    const bakeQuery = vi.spyOn(nuiLanguage, "queryDslCanvasSourceTarget");
     const outputRevealQuery = vi.spyOn(nuiLanguage, "queryDslOutputPreviewRevealSourceTarget");
     const feature = registerVscodeReferencePickFeature({
       languageAnalysisSessionFor: () => languageSession,
@@ -556,23 +555,20 @@ group Outer {
     await flush();
     expect(pickResolution).not.toHaveBeenCalled();
     expect(revealQuery).toHaveBeenCalledTimes(1);
-    expect(bakeQuery).toHaveBeenCalledTimes(1);
     expect(outputRevealQuery).toHaveBeenCalledTimes(1);
-    expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "setContext")).toHaveLength(4);
+    expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "setContext")).toHaveLength(3);
 
     for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
     await flush();
 
     expect(pickResolution).not.toHaveBeenCalled();
     expect(revealQuery).toHaveBeenCalledTimes(1);
-    expect(bakeQuery).toHaveBeenCalledTimes(1);
     expect(outputRevealQuery).toHaveBeenCalledTimes(1);
-    expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "setContext")).toHaveLength(4);
+    expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "setContext")).toHaveLength(3);
 
     feature.dispose();
     pickResolution.mockRestore();
     revealQuery.mockRestore();
-    bakeQuery.mockRestore();
     outputRevealQuery.mockRestore();
   });
 
@@ -706,7 +702,7 @@ group Outer {
       try {
         await flush();
         expect(graphResolvers).toHaveLength(1);
-        expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "setContext")).toHaveLength(4);
+        expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "setContext")).toHaveLength(3);
         revealWriteOrder.length = 0;
 
         const graphSnapshot = await graphSemanticSnapshotFor(importedEditor, importedSession);
@@ -739,7 +735,7 @@ group Outer {
           "write:false"
         ]));
         await vi.waitFor(() => expect(mocks.executeCommand.mock.calls
-          .filter(([command]) => command === "setContext")).toHaveLength(12));
+          .filter(([command]) => command === "setContext")).toHaveLength(9));
         const revealValues = mocks.executeCommand.mock.calls
           .filter(([command, key]) => command === "setContext" && key === VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY)
           .map(([, , value]) => value);

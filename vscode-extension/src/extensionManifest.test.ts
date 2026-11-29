@@ -579,8 +579,6 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD: Toggle Grid Snap",
       "nuinuiCAD: Toggle Grid",
       "nuinuiCAD: Configure Canvas Grid…",
-      "Current Shape",
-      "Base Shape",
       "Duplicate as Snapshot",
       "Clear Selection",
       "Reset View",
@@ -1185,7 +1183,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(39);
+    expect(keybindings).toHaveLength(37);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",

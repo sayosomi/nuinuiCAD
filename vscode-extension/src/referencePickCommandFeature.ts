@@ -9,7 +9,6 @@ import { evaluatePreparedRust, type RustEvaluationTransport } from "../../src/ge
 import * as vscode from "vscode";
 import {
   projectDslRevealRuntimeStatementOwner,
-  queryDslCanvasSourceTarget,
   queryDslCanvasRevealSourceTarget,
   type CompiledDslDocument,
   type DslRevealRuntimeStatementOwnerProjection
@@ -60,7 +59,6 @@ export const VSCODE_REFERENCE_PICK_COMMAND_ID = "nuinuiCAD.pickReferenceFromCanv
 export const VSCODE_REFERENCE_PICK_CONTEXT_KEY = "nuinuiCAD.referencePickSourceTarget";
 export const VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY = "nuinuiCAD.revealInCanvasSourceTarget";
 export const VSCODE_REVEAL_IN_OUTPUT_PREVIEW_SOURCE_TARGET_CONTEXT_KEY = "nuinuiCAD.revealInOutputPreviewSourceTarget";
-export const VSCODE_BAKE_SOURCE_TARGET_CONTEXT_KEY = "nuinuiCAD.bakeSourceTarget";
 
 const vscodeDisplayLanguage = (): string => {
   try {
@@ -115,7 +113,6 @@ export type VscodeSourceTargetAvailability = {
   referencePickSourceOffset: number | null;
   revealInCanvas: boolean;
   revealInOutputPreview: boolean;
-  bake: boolean;
 };
 
 export type VscodeCanvasRevealSourceTarget = {
@@ -138,7 +135,6 @@ const unavailableSourceTargets = (): VscodeSourceTargetAvailability => ({
   referencePickSourceOffset: null,
   revealInCanvas: false,
   revealInOutputPreview: false,
-  bake: false
 });
 
 type ReferencePickEditorState = {
@@ -588,11 +584,6 @@ const sourceTargetAvailabilityFromState = (
   const { source, normalizedSourceOffset, semantic } = state;
   const referencePickSourceOffset = normalizedSourceOffset;
   const revealInCanvas = localRevealTarget.status === "resolved";
-  const bake = queryDslCanvasSourceTarget({
-    source,
-    compiled: semantic.compiled,
-    position: normalizedSourceOffset
-  }) !== null;
   const outputPreviewRevealTarget = outputGraph === undefined ? outputPreviewRevealSourceTargetFromSnapshot({
     source,
     semantic,
@@ -603,7 +594,7 @@ const sourceTargetAvailabilityFromState = (
       target: outputPreviewRevealTarget.target,
       compiled: semantic.compiled
     }));
-  return { referencePickSourceOffset, revealInCanvas, revealInOutputPreview, bake };
+  return { referencePickSourceOffset, revealInCanvas, revealInOutputPreview };
 };
 
 type LocalSourceTargetContext = {
@@ -763,7 +754,6 @@ export const registerVscodeReferencePickFeature = ({
       availability.referencePickSourceOffset !== null,
       availability.revealInCanvas,
       availability.revealInOutputPreview,
-      availability.bake
     ]);
     if (key === appliedContextKey && !pendingContextUpdate && !inFlightContextUpdate) return;
     pendingContextUpdate = { availability, key, isCurrent };
@@ -782,7 +772,6 @@ export const registerVscodeReferencePickFeature = ({
         const entries: readonly [string, boolean][] = [
           [VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY, next.availability.revealInCanvas],
           [VSCODE_REVEAL_IN_OUTPUT_PREVIEW_SOURCE_TARGET_CONTEXT_KEY, next.availability.revealInOutputPreview],
-          [VSCODE_BAKE_SOURCE_TARGET_CONTEXT_KEY, next.availability.bake],
           [VSCODE_REFERENCE_PICK_CONTEXT_KEY, next.availability.referencePickSourceOffset !== null]
         ];
         try {

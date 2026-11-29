@@ -25,7 +25,6 @@ fn evaluate_text(font_size: f64) -> EvaluationPayload {
             "fontSize": font_size
         })],
         evaluation_limit_index: None,
-        allow_disabled_element_ids: None,
         drawing_modifiers: None,
         scalar_expression_payload: None,
         scalar_program: None,

@@ -66,7 +66,6 @@ fn module_instance_is_an_activity_container_and_a_geometry_noop() {
         module_materialization: None,
         elements,
         evaluation_limit_index: None,
-        allow_disabled_element_ids: None,
         drawing_modifiers: None,
         scalar_expression_payload: None,
         scalar_program: None,
@@ -106,45 +105,22 @@ fn module_instance_is_preserved_as_the_disabled_activity_source() {
 }
 
 #[test]
-fn bake_sandbox_can_evaluate_disabled_geometry_without_changing_normal_evaluation() {
-    let elements = vec![json!({
-        "id": "disabled",
-        "name": "Disabled",
-        "type": "freePoint",
-        "activity": "disabled",
-        "x": 3,
-        "y": 4
-    })];
-    let normal = evaluate_document_input(super::types::EvaluationInput {
+fn normal_evaluation_skips_disabled_geometry() {
+    let result = evaluate_document_input(super::types::EvaluationInput {
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
         geometry_value_program: None,
         module_materialization: None,
-        elements: elements.clone(),
+        elements: vec![json!({
+            "id": "disabled",
+            "name": "Disabled",
+            "type": "freePoint",
+            "activity": "disabled",
+            "x": 3,
+            "y": 4
+        })],
         evaluation_limit_index: None,
-        allow_disabled_element_ids: None,
-        drawing_modifiers: None,
-        scalar_expression_payload: None,
-        scalar_program: None,
-        binding_versions: None,
-        property_bindings: None,
-        control_boolean_bindings: None,
-        condition_expressions: None,
-        text_templates: None,
-        text_property_bindings: None,
-        transformation_recipes: None,
-        source_statement_indices: None,
-    });
-    let sandbox = evaluate_document_input(super::types::EvaluationInput {
-        evaluation_order: None,
-        geometry_input_targets: None,
-        geometry_collection_nodes: None,
-        geometry_value_program: None,
-        module_materialization: None,
-        elements,
-        evaluation_limit_index: None,
-        allow_disabled_element_ids: Some(vec!["disabled".to_owned()]),
         drawing_modifiers: None,
         scalar_expression_payload: None,
         scalar_program: None,
@@ -158,27 +134,22 @@ fn bake_sandbox_can_evaluate_disabled_geometry_without_changing_normal_evaluatio
         source_statement_indices: None,
     });
 
-    assert!(normal.computed_geometry.is_empty());
-    assert!(!normal
-        .effective_enabled_element_ids
-        .iter()
-        .any(|id| id == "disabled"));
-    assert_eq!(sandbox.computed_geometry.len(), 1);
-    assert!(sandbox
+    assert!(result.computed_geometry.is_empty());
+    assert!(!result
         .effective_enabled_element_ids
         .iter()
         .any(|id| id == "disabled"));
 }
 
 #[test]
-fn bake_sandbox_does_not_enable_a_disabled_dependency_that_is_not_a_target() {
+fn enabled_geometry_reports_a_disabled_dependency_as_unavailable() {
     let elements = vec![
         json!({
             "id": "dependency", "name": "Dependency", "type": "freePoint",
             "activity": "disabled", "x": 0, "y": 0
         }),
         json!({
-            "id": "target", "name": "Target", "type": "line", "activity": "disabled",
+            "id": "target", "name": "Target", "type": "line", "activity": "visible",
             "startPoint": { "mode": "reference", "pointId": "dependency" },
             "endPoint": { "mode": "coordinate", "x": 10, "y": 0 }
         }),
@@ -191,7 +162,6 @@ fn bake_sandbox_does_not_enable_a_disabled_dependency_that_is_not_a_target() {
         module_materialization: None,
         elements,
         evaluation_limit_index: None,
-        allow_disabled_element_ids: Some(vec!["target".to_owned()]),
         drawing_modifiers: None,
         scalar_expression_payload: None,
         scalar_program: None,
@@ -210,7 +180,7 @@ fn bake_sandbox_does_not_enable_a_disabled_dependency_that_is_not_a_target() {
         .errors
         .iter()
         .find(|error| error.element_id == "target")
-        .expect("target should retain the unavailable dependency error");
+        .expect("enabled target should report its disabled dependency");
     assert_eq!(error.missing_dependency_id, "dependency");
 }
 
@@ -335,7 +305,6 @@ fn generated_rows_receive_the_template_stroke_without_id_parsing() {
             }),
         ],
         evaluation_limit_index: None,
-        allow_disabled_element_ids: None,
         drawing_modifiers: Some(json!([
             { "name": "Guide", "widthPx": 1.25, "lineType": "dashed", "color": { "kind": "themeRole", "role": "info" } }
         ])),
@@ -378,7 +347,6 @@ fn drawing_modifier_activity_uses_compiled_definitions_for_evaluation() {
             json!({ "id": "shown", "type": "freePoint", "activity": "visible", "modifierNames": ["Show"], "x": 2, "y": 0 }),
         ],
         evaluation_limit_index: None,
-        allow_disabled_element_ids: None,
         drawing_modifiers: Some(json!([
             { "name": "Hide", "visible": false },
             { "name": "Disable", "visible": true },
@@ -440,7 +408,6 @@ fn directly_disabled_dependency_reports_evaluation_off() {
             }),
         ],
         evaluation_limit_index: None,
-        allow_disabled_element_ids: None,
         drawing_modifiers: None,
         scalar_expression_payload: None,
         scalar_program: None,

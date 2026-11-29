@@ -1,6 +1,6 @@
 import type { VscodeCanvasImageResources } from "./protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { emptyEvaluationResult, evaluateElementsWithRust } from "../geometry/evaluationEngine";
+import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElementsWithEngine } from "../geometry/evaluationEngineRouting";
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
 import type { RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
@@ -30,7 +30,6 @@ import { parseCssColor, readVSCodeCanvasTheme } from "./vscodeCanvasTheme";
 import { createCanvasTextWidthMeasurer } from "../components/canvasTextMeasurement";
 import {
   queryDslCanvasSourceDefinition,
-  queryDslCanvasSourceTarget,
   sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
 import { queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
@@ -53,9 +52,7 @@ import {
   type VscodeCanvasRibbonPositions
 } from "./vscodeCanvasRibbonConfig";
 import { getSelectedElementIds } from "../commands/commandRuntime";
-import { resolveDisabledBakeTargetIds } from "../commands/bakeGeometry";
 import { replaceCanvasSelection, resolveOwningModuleInstanceId } from "../commands/selectionCommands";
-import { vscodeBakeOperationResultFromCommand } from "./vscodeBakeOperationResult";
 import { canvasObservationSnapshot } from "./canvasObservation";
 import { canvasNavigationContainerTarget } from "./canvasNavigationContainerTarget";
 import {
@@ -225,11 +222,6 @@ type PendingCoordinatePointConversionSelection = {
   expectedDocumentGeneration: number;
 };
 
-type DeferredSourceBakeRequest = {
-  message: Extract<ExtensionToVscodeMessage, { type: "bakeSourceRequest" }>;
-  compiledDocumentRevision: number;
-};
-
 type PendingCanvasSourceCommit = {
   operationId: number | null;
   expectedDocumentVersion: number;
@@ -356,7 +348,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const deferredInlineModuleSelectionRequestRef = useRef<
     Extract<ExtensionToVscodeMessage, { type: "inlineModuleSelectionRequest" }> | null
   >(null);
-  const deferredSourceBakeRequestRef = useRef<DeferredSourceBakeRequest | null>(null);
   const pendingCanvasFocusRequestRef = useRef<number | null>(null);
   const pendingCanvasFreePointCommitRef = useRef<PendingCanvasFreePointCommit | null>(null);
   const pendingCanvasFreePointSelectionRef = useRef<PendingCanvasFreePointSelection | null>(null);
@@ -1351,30 +1342,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     });
   }, [api, coordinatePointCreationActive]);
 
-  const discardDeferredSourceBake = useCallback(() => {
-    const deferred = deferredSourceBakeRequestRef.current;
-    if (!deferred) return;
-    deferredSourceBakeRequestRef.current = null;
-    api.postMessage({
-      type: "bakeSourceResult",
-      requestId: deferred.message.requestId,
-      status: "stale"
-    });
-  }, [api]);
-
-  useEffect(() => {
-    const deferred = deferredSourceBakeRequestRef.current;
-    if (!deferred) return;
-    const current = currentAuthoritativeDocument(deferred.message.documentVersion);
-    if (!current || current.state.compiledDocumentRevision !== deferred.compiledDocumentRevision) {
-      discardDeferredSourceBake();
-      return;
-    }
-    if (!evaluationStateIsCurrentFor(evaluationState, deferred.compiledDocumentRevision)) return;
-    deferredSourceBakeRequestRef.current = null;
-    window.dispatchEvent(new MessageEvent("message", { data: deferred.message }));
-  }, [currentAuthoritativeDocument, discardDeferredSourceBake, evaluationState]);
-
   const currentReferencePickAuthorityFor = useCallback((expectedDocumentVersion: number) => {
     const currentHostSource = currentHostSourceAuthorityFor(expectedDocumentVersion);
     return currentHostSource
@@ -1775,95 +1742,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       completePendingCanvasSourceCommit();
     };
 
-    const runCanvasBake = async (
-      message: Extract<ExtensionToVscodeMessage, { type: "canvasCommand" }>
-    ) => {
-      if (message.commandId !== "bakeCurrentShape" && message.commandId !== "bakeBaseShape") return;
-      const expectedDocumentVersion = latestHostDocumentVersionRef.current;
-      if (expectedDocumentVersion === null) return;
-      const initialState = useCadDocumentStore.getState();
-      const initialCompiled = effectiveCompiledDocument(initialState);
-      const initialElements = effectiveElements(initialState);
-      const initialCompiledDocumentRevision = initialState.compiledDocumentRevision;
-      const selectedElementIds = getSelectedElementIds();
-      const disabledTargetIds = message.includeDisabledGeometry
-        ? resolveDisabledBakeTargetIds({
-            compiled: initialCompiled,
-            elements: initialElements,
-            selectedElementIds
-          })
-        : [];
-      const capturedEvaluation = evaluationRef.current;
-      const commandId = message.commandId;
-      const dispatchBake = (sandbox?: {
-        evaluation: typeof capturedEvaluation;
-        targetIds: readonly string[];
-        compiledDocumentRevision: number;
-      }) => {
-        const result = dispatchCommand(commandId, {
-          evaluation: capturedEvaluation,
-          baseEvaluation: capturedEvaluation,
-          evaluationIsCurrent: evaluationStateIsCurrentFor(
-            evaluationStateRef.current,
-            initialCompiledDocumentRevision
-          ),
-          bakeSelectedElementIds: selectedElementIds,
-          includeHiddenGeometry: message.includeHiddenGeometry,
-          includeDisabledGeometry: message.includeDisabledGeometry,
-          emitSkippedComments: message.emitSkippedComments,
-          ...(sandbox ? {
-            bakeDisabledEvaluation: sandbox.evaluation,
-            bakeDisabledEvaluationTargetIds: sandbox.targetIds,
-            bakeDisabledEvaluationIsCurrent: true
-          } : {}),
-          getCanvasViewportRect: () => canvasFocusRef.current?.getBoundingClientRect() ?? null,
-          measureCanvasTextWidth,
-          recordSelectionHistory: true,
-          selectInstance: selectActiveCanvasInstance,
-          finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
-          canvasHistory: requestCanvasHistory
-        });
-        const operationResult = vscodeBakeOperationResultFromCommand(result);
-        if (!operationResult) return;
-        if (operationResult.status === "applied") postCanvasCommit();
-        api.postMessage({
-          type: "bakeOperationResult",
-          surface: "canvas",
-          mode: commandId === "bakeCurrentShape" ? "current" : "base",
-          ...operationResult
-        });
-      };
-
-      if (disabledTargetIds.length === 0) {
-        dispatchBake();
-        return;
-      }
-
-      let sandboxEvaluation;
-      try {
-        sandboxEvaluation = await evaluateElementsWithRust(initialElements, {
-          ...buildEvaluationOptions({
-            compiledDocument: initialCompiled,
-            evaluationLimitIndex: effectiveEvaluationLimitIndex(initialState)
-          }),
-          allowDisabledElementIds: new Set(disabledTargetIds)
-        }, rustTransport.transport);
-      } catch {
-        return;
-      }
-      const current = currentAuthoritativeDocument(expectedDocumentVersion);
-      if (
-        !current ||
-        current.state.compiledDocumentRevision !== initialCompiledDocumentRevision ||
-        !evaluationStateIsCurrentFor(evaluationStateRef.current, initialCompiledDocumentRevision)
-      ) return;
-      dispatchBake({
-        evaluation: sandboxEvaluation,
-        targetIds: disabledTargetIds,
-        compiledDocumentRevision: initialCompiledDocumentRevision
-      });
-    };
-
     const runCanvasDuplicateAsSnapshot = (
       message: Extract<ExtensionToVscodeMessage, { type: "canvasCommand" }>
     ) => {
@@ -2019,118 +1897,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           ? { rootDocumentId: graphAuthority.rootDocumentId, graphRevision: graphAuthority.graphRevision }
           : undefined);
       }
-    };
-
-    const runSourceBake = async (
-      message: Extract<ExtensionToVscodeMessage, { type: "bakeSourceRequest" }>
-    ) => {
-      const current = currentAuthoritativeDocument(message.documentVersion);
-      const currentEvaluation = evaluationRef.current;
-      const currentEvaluationIsCurrent = current && evaluationStateIsCurrentFor(
-        evaluationStateRef.current,
-        current.state.compiledDocumentRevision
-      );
-      const target = current
-        ? queryDslCanvasSourceTarget({
-            source: current.source,
-            compiled: current.compiled,
-            position: message.normalizedSourceOffset
-          })
-        : null;
-      if (!current) {
-        api.postMessage({ type: "bakeSourceResult", requestId: message.requestId, status: "stale" });
-        return;
-      }
-      if (!target) {
-        api.postMessage({ type: "bakeSourceResult", requestId: message.requestId, status: "rejected" });
-        return;
-      }
-      if (!currentEvaluationIsCurrent) {
-        const deferred = deferredSourceBakeRequestRef.current;
-        if (deferred && deferred.message.requestId !== message.requestId) {
-          api.postMessage({ type: "bakeSourceResult", requestId: deferred.message.requestId, status: "stale" });
-        }
-        deferredSourceBakeRequestRef.current = {
-          message,
-          compiledDocumentRevision: current.state.compiledDocumentRevision
-        };
-        return;
-      }
-      const initialCompiledDocumentRevision = current.state.compiledDocumentRevision;
-      const initialElements = effectiveElements(current.state);
-      const disabledTargetIds = message.includeDisabledGeometry
-        ? resolveDisabledBakeTargetIds({
-            compiled: current.compiled,
-            elements: initialElements,
-            sourceStatementIndex: target.sourceStatementIndex
-          })
-        : [];
-      const dispatchBake = (sandbox?: {
-        evaluation: typeof currentEvaluation;
-        targetIds: readonly string[];
-        compiledDocumentRevision: number;
-      }) => {
-        const result = dispatchCommand(message.mode === "current" ? "bakeCurrentShape" : "bakeBaseShape", {
-          evaluation: currentEvaluation,
-          baseEvaluation: currentEvaluation,
-          evaluationIsCurrent: true,
-          sourceStatementIndex: target.sourceStatementIndex,
-          emitSkippedComments: message.emitSkippedComments,
-          includeHiddenGeometry: message.includeHiddenGeometry,
-          includeDisabledGeometry: message.includeDisabledGeometry,
-          ...(sandbox ? {
-            bakeDisabledEvaluation: sandbox.evaluation,
-            bakeDisabledEvaluationTargetIds: sandbox.targetIds,
-            bakeDisabledEvaluationIsCurrent: true
-          } : {})
-        });
-        const operationResult = vscodeBakeOperationResultFromCommand(result);
-        const applied = operationResult?.status === "applied";
-        if (applied) postCanvasCommit();
-        if (operationResult) {
-          api.postMessage({
-            type: "bakeOperationResult",
-            surface: "source",
-            requestId: message.requestId,
-            mode: message.mode,
-            ...operationResult
-          });
-        }
-        api.postMessage({ type: "bakeSourceResult", requestId: message.requestId, status: applied ? "applied" : "nothing" });
-      };
-
-      if (disabledTargetIds.length === 0) {
-        dispatchBake();
-        return;
-      }
-
-      let sandboxEvaluation;
-      try {
-        sandboxEvaluation = await evaluateElementsWithRust(initialElements, {
-          ...buildEvaluationOptions({
-            compiledDocument: current.compiled,
-            evaluationLimitIndex: effectiveEvaluationLimitIndex(current.state)
-          }),
-          allowDisabledElementIds: new Set(disabledTargetIds)
-        }, rustTransport.transport);
-      } catch {
-        api.postMessage({ type: "bakeSourceResult", requestId: message.requestId, status: "rejected" });
-        return;
-      }
-      const revalidated = currentAuthoritativeDocument(message.documentVersion);
-      if (
-        !revalidated ||
-        revalidated.state.compiledDocumentRevision !== initialCompiledDocumentRevision ||
-        !evaluationStateIsCurrentFor(evaluationStateRef.current, initialCompiledDocumentRevision)
-      ) {
-        api.postMessage({ type: "bakeSourceResult", requestId: message.requestId, status: "stale" });
-        return;
-      }
-      dispatchBake({
-        evaluation: sandboxEvaluation,
-        targetIds: disabledTargetIds,
-        compiledDocumentRevision: initialCompiledDocumentRevision
-      });
     };
 
     const runCanvasFreePointAtPointer = (
@@ -2554,10 +2320,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         setCanvasGridSettings(normalizeCanvasGridSettings(message.settings));
       } else if (message.type === "canvasCommand") {
         if (!canvasModalCanvasCommandAllowed(message.commandId, canvasModalMode())) return;
-        if (message.commandId === "bakeCurrentShape" || message.commandId === "bakeBaseShape") {
-          void runCanvasBake(message);
-          return;
-        }
         if (message.commandId === "duplicateAsSnapshot") {
           runCanvasDuplicateAsSnapshot(message);
           return;
@@ -2580,9 +2342,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
           canvasHistory: requestCanvasHistory
         });
-      } else if (message.type === "bakeSourceRequest") {
-        void runSourceBake(message);
-        return;
       } else if (message.type === "canvasHistoryResult") {
         completeCanvasHistoryResult(message);
       } else if (message.type === "canvasSourceDefinitionRequest") {
@@ -2968,7 +2727,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         latestCanvasNavigationRequestRef.current = null;
         deferredCanvasNavigationRequestRef.current = null;
         deferredInlineModuleSelectionRequestRef.current = null;
-        discardDeferredSourceBake();
         latestHostDocumentVersionRef.current = message.documentVersion;
         setLatestHostDocumentVersion(message.documentVersion);
         multiDocumentGraphPublicationRef.current = null;
@@ -3016,7 +2774,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         latestCanvasNavigationRequestRef.current = null;
         deferredCanvasNavigationRequestRef.current = null;
         deferredInlineModuleSelectionRequestRef.current = null;
-        discardDeferredSourceBake();
         latestHostDocumentVersionRef.current = message.documentVersion;
         setLatestHostDocumentVersion(message.documentVersion);
         multiDocumentGraphPublicationRef.current = null;
@@ -3164,7 +2921,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, discardDeferredSourceBake, invalidateCanvasHistory, measureCanvasTextWidth, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, measureCanvasTextWidth, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   const canvasUpdateGraphIsTerminal = Boolean(
     canvasUpdateProgress &&

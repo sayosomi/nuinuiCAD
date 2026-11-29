@@ -36,17 +36,9 @@ import type { DslDiagnosticPresentation } from "@nuinuicad/nui-language";
 import { queryModulePreviewTarget } from "../dsl/modulePreviewTarget";
 import { useEvaluationEngine } from "../geometry/useEvaluationEngine";
 import { evaluationStateIsCurrentFor } from "../geometry/useEvaluationEngine";
-import { evaluateElementsWithRust } from "../geometry/evaluationEngine";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { applyLineSplices } from "@nuinuicad/nui-language/document";
-import {
-  planBakeGeometry,
-  resolveDisabledBakeTargetIds,
-  resolveModulePreviewBakeTargets,
-  type BakeResolvedTarget
-} from "../commands/bakeGeometry";
-import { bakeOperationSummaryForPlan } from "../commands/bakeOperationResult";
 import { buildModuleOwnerElementPatch } from "@nuinuicad/nui-language/document";
 import { moveBezierHandleByDeltaInElements, movePointElementByDeltaInElements } from "../model/elementDragTransforms";
 import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
@@ -79,8 +71,6 @@ import {
 import type {
   ExtensionToVscodeMessage,
   VscodeCanvasCommandId,
-  VscodeBakeOperationResult,
-  VscodeBakeSettings,
   VscodeModulePreviewModelPatchRequest,
   VscodeModulePreviewValueSnapshot,
   VscodeModulePreviewValueUnavailable,
@@ -161,18 +151,6 @@ type ModulePreviewAuthority = {
   evaluationRequestRevision: number;
 };
 
-type ModulePreviewBakeProof = ModulePreviewAuthority & {
-  selectedRuntimeElementIds: string[];
-  resolvedTargets: BakeResolvedTarget[];
-  sourceOwners: ModulePreviewSourceOwnerProof[];
-};
-
-type PendingModulePreviewBakeResult = {
-  operationId: number;
-  mode: "current" | "base";
-  result: VscodeBakeOperationResult;
-};
-
 type PendingModulePreviewModelPatch = {
   operationId: number;
   expectedDocumentVersion: number;
@@ -208,21 +186,6 @@ const authoredModulePreviewCandidateContextFor = (
     return null;
   }
 };
-
-const bakeTargetsSignature = (targets: readonly BakeResolvedTarget[]) => JSON.stringify(
-  targets.map((target) => ({
-    targetId: target.targetId,
-    runtimeElementIds: target.runtimeElementIds,
-    sourceElementId: target.sourceElementId,
-    instanceBaseId: target.instanceBaseId,
-    insertionStatementIndex: target.insertionStatementIndex,
-    insertionParentGroupId: target.insertionParentGroupId,
-    sourceLabel: target.sourceLabel,
-    wholeInstance: target.wholeInstance
-  }))
-);
-
-const sourceOwnersSignature = (owners: readonly ModulePreviewSourceOwnerProof[]) => JSON.stringify(owners);
 
 type ModulePreviewStatusMessage =
   | { kind: "text"; key: string; fallback: string }
@@ -350,7 +313,6 @@ export const ModulePreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const dragProofRef = useRef<ModulePreviewDragProof | null>(null);
   const nextModelPatchOperationIdRef = useRef(1);
   const pendingModelPatchRef = useRef<PendingModulePreviewModelPatch | null>(null);
-  const pendingBakeResultRef = useRef<PendingModulePreviewBakeResult | null>(null);
   const [statusMessages, setStatusMessages] = useState<ModulePreviewStatusMessage[]>([
     statusText("modulePreview.initial", "Open Module Preview from a Module definition in the Source Editor.")
   ]);
@@ -450,7 +412,6 @@ export const ModulePreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const clearPendingModelPatch = useCallback(() => {
     pendingModelPatchRef.current = null;
-    pendingBakeResultRef.current = null;
   }, []);
 
   const currentModulePreviewReferencePickContext = useCallback((
@@ -1068,222 +1029,6 @@ export const ModulePreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     return { status: "pending" };
   }, [api, clearEphemeralPreview, clearPendingModelPatch, proofIsCurrent, sourceOwnerForDrag, transformedElementsFor, webviewPresentation]);
 
-  const sourceOwnersForBakeTargets = useCallback((
-    authority: ModulePreviewAuthority,
-    targets: readonly BakeResolvedTarget[]
-  ): ModulePreviewSourceOwnerProof[] | null => {
-    const sourceOwnershipDocument = {
-      statementMap: authority.authoredCompiled.statementMap,
-      moduleMaterialization: authority.materialization,
-      moduleRuntimeContext: authority.authoredCompiled.moduleRuntimeContext
-    };
-    const runtimeElementIds = [...new Set(targets.flatMap((target) => [
-      target.targetId,
-      ...target.runtimeElementIds
-    ]))];
-    const owners: ModulePreviewSourceOwnerProof[] = [];
-    for (const runtimeElementId of runtimeElementIds) {
-      const owner = sourceOwnerForRuntimeElementId(sourceOwnershipDocument, runtimeElementId);
-      if (!owner) return null;
-      owners.push({ runtimeElementId, sourceStatementId: owner.sourceStatementId });
-    }
-    return owners;
-  }, []);
-
-  const captureBakeProof = useCallback((): ModulePreviewBakeProof | null => {
-    const authority = currentPreviewAuthority();
-    if (!authority) return null;
-    const selectedRuntimeElementIds = [...useCadUiStore.getState().selectedElementIds];
-    const resolvedTargets = resolveModulePreviewBakeTargets({
-      authoredCompiled: authority.authoredCompiled,
-      previewMaterialization: authority.materialization,
-      elements: authority.elements,
-      selectedElementIds: selectedRuntimeElementIds
-    });
-    const sourceOwners = sourceOwnersForBakeTargets(authority, resolvedTargets);
-    if (!sourceOwners) return null;
-    return {
-      ...authority,
-      selectedRuntimeElementIds,
-      resolvedTargets,
-      sourceOwners
-    };
-  }, [currentPreviewAuthority, sourceOwnersForBakeTargets]);
-
-  const bakeProofIsCurrent = useCallback((proof: ModulePreviewBakeProof): boolean => {
-    const authority = currentPreviewAuthority();
-    if (!authority) return false;
-    const selectedRuntimeElementIds = [...useCadUiStore.getState().selectedElementIds];
-    if (
-      authority.sessionId !== proof.sessionId ||
-      authority.documentUri !== proof.documentUri ||
-      authority.documentVersion !== proof.documentVersion ||
-      authority.normalizedSource !== proof.normalizedSource ||
-      authority.sourceRevision !== proof.sourceRevision ||
-      authority.targetDefinitionStatementId !== proof.targetDefinitionStatementId ||
-      authority.previewRevision !== proof.previewRevision ||
-      authority.materialization !== proof.materialization ||
-      authority.evaluation !== proof.evaluation ||
-      authority.evaluationRevision !== proof.evaluationRevision ||
-      authority.evaluationRequestRevision !== proof.evaluationRequestRevision ||
-      selectedRuntimeElementIds.length !== proof.selectedRuntimeElementIds.length ||
-      selectedRuntimeElementIds.some((id, index) => id !== proof.selectedRuntimeElementIds[index])
-    ) return false;
-    const resolvedTargets = resolveModulePreviewBakeTargets({
-      authoredCompiled: authority.authoredCompiled,
-      previewMaterialization: authority.materialization,
-      elements: authority.elements,
-      selectedElementIds: selectedRuntimeElementIds
-    });
-    const sourceOwners = sourceOwnersForBakeTargets(authority, resolvedTargets);
-    return sourceOwners !== null &&
-      bakeTargetsSignature(resolvedTargets) === bakeTargetsSignature(proof.resolvedTargets) &&
-      sourceOwnersSignature(sourceOwners) === sourceOwnersSignature(proof.sourceOwners);
-  }, [currentPreviewAuthority, sourceOwnersForBakeTargets]);
-
-  const executeModulePreviewBake = useCallback(async (
-    commandId: Extract<VscodeCanvasCommandId, "bakeCurrentShape" | "bakeBaseShape">,
-    settings: VscodeBakeSettings
-  ): Promise<void> => {
-    const proof = captureBakeProof();
-    if (!proof) {
-      setStatusMessages([statusText("modulePreview.bakeNotCurrent", "Module Preview Bake was rejected because its state is not exact-current.")]);
-      return;
-    }
-    if (proof.resolvedTargets.length === 0) {
-      setStatusMessages([statusText("modulePreview.noWritableOwner", "Module Preview has no writable authored geometry selected for Bake.")]);
-      return;
-    }
-
-    const mode = commandId === "bakeCurrentShape" ? "current" : "base";
-    const disabledTargetIds = settings.includeDisabledGeometry
-      ? resolveDisabledBakeTargetIds({
-          compiled: proof.authoredCompiled,
-          elements: proof.elements,
-          resolvedTargets: proof.resolvedTargets
-        })
-      : [];
-    let bakeDisabledEvaluation: EvaluationResult | undefined;
-    if (disabledTargetIds.length > 0) {
-      try {
-        bakeDisabledEvaluation = await evaluateElementsWithRust(
-          proof.elements,
-          {
-            ...proof.evaluationOptions,
-            allowDisabledElementIds: new Set(disabledTargetIds)
-          },
-          rustTransport.transport
-        );
-      } catch {
-        setStatusMessages([statusText("modulePreview.bakeDisabledEvaluationFailed", "Module Preview Bake could not evaluate disabled geometry.")]);
-        return;
-      }
-      if (!bakeProofIsCurrent(proof)) {
-        setStatusMessages([statusText("modulePreview.editStale", "Module Preview edit became stale and was rejected.")]);
-        return;
-      }
-      const currentAuthority = currentPreviewAuthority();
-      if (!currentAuthority) {
-        setStatusMessages([statusText("modulePreview.editStale", "Module Preview edit became stale and was rejected.")]);
-        return;
-      }
-      const currentTargets = resolveModulePreviewBakeTargets({
-        authoredCompiled: currentAuthority.authoredCompiled,
-        previewMaterialization: currentAuthority.materialization,
-        elements: currentAuthority.elements,
-        selectedElementIds: proof.selectedRuntimeElementIds
-      });
-      const currentDisabledTargetIds = resolveDisabledBakeTargetIds({
-        compiled: currentAuthority.authoredCompiled,
-        elements: currentAuthority.elements,
-        resolvedTargets: currentTargets
-      });
-      if (
-        disabledTargetIds.length !== currentDisabledTargetIds.length ||
-        disabledTargetIds.some((id, index) => id !== currentDisabledTargetIds[index])
-      ) {
-        setStatusMessages([statusText("modulePreview.bakeDisabledTargetsStale", "Module Preview Bake was rejected because its disabled targets became stale.")]);
-        return;
-      }
-    }
-
-    if (!bakeProofIsCurrent(proof)) {
-      setStatusMessages([statusText("modulePreview.editStale", "Module Preview edit became stale and was rejected.")]);
-      return;
-    }
-    const document = automationDocumentRef.current;
-    if (!document) return;
-    const plan = planBakeGeometry({
-      mode,
-      elements: proof.elements,
-      evaluation: proof.evaluation,
-      baseEvaluation: proof.evaluation,
-      ...(bakeDisabledEvaluation ? { bakeDisabledEvaluation } : {}),
-      compiled: proof.authoredCompiled,
-      resolvedTargets: proof.resolvedTargets,
-      emitSkippedComments: settings.emitSkippedComments,
-      includeHiddenGeometry: settings.includeHiddenGeometry,
-      includeDisabledGeometry: settings.includeDisabledGeometry
-    });
-    if (!plan) {
-      setStatusMessages([statusText("modulePreview.noWritableOwner", "Module Preview has no writable authored geometry selected for Bake.")]);
-      return;
-    }
-    const operationResult: VscodeBakeOperationResult = {
-      status: plan.splices.length > 0 ? "applied" : "nothing",
-      summary: bakeOperationSummaryForPlan(plan)
-    };
-    if (plan.splices.length === 0) {
-      if (operationResult.summary.skippedTargetCount > 0) {
-        api.postMessage({
-          type: "bakeOperationResult",
-          surface: "modulePreview",
-          mode,
-          ...operationResult
-        });
-        return;
-      }
-      setStatusMessages([statusText("modulePreview.noWritableOwner", "Module Preview has no writable authored geometry selected for Bake.")]);
-      return;
-    }
-    let expectedPatchedSource: string;
-    try {
-      expectedPatchedSource = applyLineSplices(document.getSource(), plan.splices);
-    } catch (error) {
-      setStatusMessages([{ kind: "raw", message: error instanceof Error ? error.message : String(error) }]);
-      return;
-    }
-    const operationId = nextModelPatchOperationIdRef.current++;
-    const request: VscodeModulePreviewModelPatchRequest = {
-      type: "modulePreviewModelPatch",
-      operationId,
-      sessionId: proof.sessionId,
-      documentUri: proof.documentUri,
-      expectedDocumentVersion: proof.documentVersion,
-      normalizedSource: proof.normalizedSource,
-      sourceRevision: proof.sourceRevision,
-      targetDefinitionStatementId: proof.targetDefinitionStatementId,
-      previewRevision: proof.previewRevision,
-      sourceOwners: proof.sourceOwners,
-      splices: plan.splices,
-      expectedPatchedSource
-    };
-    clearEphemeralPreview();
-    clearPendingModelPatch();
-    pendingModelPatchRef.current = {
-      operationId,
-      expectedDocumentVersion: request.expectedDocumentVersion,
-      expectedPatchedSource: request.expectedPatchedSource
-    };
-    pendingBakeResultRef.current = { operationId, mode, result: operationResult };
-    try {
-      api.postMessage(request);
-    } catch (error) {
-      clearPendingModelPatch();
-      setStatusMessages([{ kind: "raw", message: error instanceof Error ? error.message : String(error) }]);
-    }
-  }, [api, bakeProofIsCurrent, captureBakeProof, clearEphemeralPreview, clearPendingModelPatch, currentPreviewAuthority, rustTransport.transport]);
-
   const executeSharedCanvasCommand = useCallback((commandId: VscodeCanvasCommandId) => {
     if (!nonWritingCanvasCommands.has(commandId)) return;
     drawingCanvasRef.current?.finalizeCanvasInteraction();
@@ -1435,18 +1180,8 @@ export const ModulePreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
           message.documentUri !== sessionDocumentUriRef.current ||
           message.operationId !== pendingModelPatch?.operationId
         ) return;
-        const pendingBakeResult = pendingBakeResultRef.current;
         clearPendingModelPatch();
         clearEphemeralPreview();
-        if (message.status === "applied" && pendingBakeResult?.operationId === message.operationId) {
-          api.postMessage({
-            type: "bakeOperationResult",
-            surface: "modulePreview",
-            mode: pendingBakeResult.mode,
-            ...pendingBakeResult.result
-          });
-          return;
-        }
         if (message.status !== "applied") {
           setStatusMessages([
             message.status === "stale"
@@ -1466,14 +1201,6 @@ export const ModulePreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         return;
       }
       if (message.type === "canvasCommand") {
-        if (message.commandId === "bakeCurrentShape" || message.commandId === "bakeBaseShape") {
-          void executeModulePreviewBake(message.commandId, {
-            emitSkippedComments: message.emitSkippedComments ?? true,
-            includeHiddenGeometry: message.includeHiddenGeometry ?? false,
-            includeDisabledGeometry: message.includeDisabledGeometry ?? false
-          });
-          return;
-        }
         executeSharedCanvasCommand(message.commandId);
       }
     };
@@ -1481,7 +1208,7 @@ export const ModulePreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applySessionSnapshot, applyValueEdit, clearEphemeralPreview, clearPendingModelPatch, compileTargetAt, executeModulePreviewBake, executeSharedCanvasCommand, previewSession, publishValueUnavailable, rustTransport]);
+  }, [api, applySessionSnapshot, applyValueEdit, clearEphemeralPreview, clearPendingModelPatch, compileTargetAt, executeSharedCanvasCommand, previewSession, publishValueUnavailable, rustTransport]);
 
   useEffect(() => {
     api.postMessage({ type: "webviewReady" });

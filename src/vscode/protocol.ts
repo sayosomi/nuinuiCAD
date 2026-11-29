@@ -1,4 +1,3 @@
-import type { BakeOperationSummary } from "../commands/bakeOperationResult";
 import type { BenchmarkFixtureManifestEntry } from "../performance/benchmarkFixtureManifest";
 import type { BenchmarkMachine, BenchmarkRenderSurface } from "../performance/benchmarkResultSchema";
 import type { CanvasOpenFrameRejectReason, CanvasOpenPanelConfig } from "../performance/canvasOpenCapture";
@@ -159,12 +158,6 @@ export type VscodeCanvasDisplayState = {
   canvasGridSnapEnabled?: boolean;
 };
 
-export type VscodeBakeSettings = {
-  emitSkippedComments: boolean;
-  includeHiddenGeometry: boolean;
-  includeDisabledGeometry: boolean;
-};
-
 export const vscodeCanvasPointerContextKeys = {
   x: "nuinuiCAD.canvasPointerWorldX",
   y: "nuinuiCAD.canvasPointerWorldY"
@@ -244,11 +237,6 @@ export type VscodeRustEvaluationRequest = {
 
 export type VscodeDocumentChangeReason = "edit" | "undo" | "redo";
 
-export type VscodeBakeOperationResult = {
-  status: "applied" | "nothing";
-  summary: BakeOperationSummary;
-};
-
 export type VscodeCanvasNavigationResult =
   | { type: "canvasNavigationResult"; requestId: number; status: "resolved"; degradations: readonly DslCanvasRevealDegradation[] }
   | { type: "canvasNavigationResult"; requestId: number; status: "failed"; reason: DslCanvasRevealFailureReason }
@@ -326,10 +314,6 @@ export type VscodeToExtensionMessage =
       range: NormalizedSourceRange | null;
     }
   | VscodeCanvasNavigationResult
-  | { type: "bakeSourceResult"; requestId: number; status: "applied" | "nothing" | "stale" | "rejected" }
-  | ({ type: "bakeOperationResult"; surface: "source"; requestId: number; mode: "current" | "base" } & VscodeBakeOperationResult)
-  | ({ type: "bakeOperationResult"; surface: "canvas"; mode: "current" | "base" } & VscodeBakeOperationResult)
-  | ({ type: "bakeOperationResult"; surface: "modulePreview"; mode: "current" | "base" } & VscodeBakeOperationResult)
   | VscodeRustEvaluationRequest
   | {
       type: "canvasPointerPublication";
@@ -419,8 +403,6 @@ export type VscodeCanvasCommandId =
   /** @deprecated Compatibility alias for Point Names. */
   | "toggleCanvasElementNames"
   | "toggleCanvasPoints"
-  | "bakeCurrentShape"
-  | "bakeBaseShape"
   | "duplicateAsSnapshot";
 
 export type VscodeBenchmarkConfig = {
@@ -500,16 +482,6 @@ export type ExtensionToVscodeMessage =
   | {
       type: "canvasCommand";
       commandId: VscodeCanvasCommandId;
-    } & Partial<VscodeBakeSettings>
-  | {
-      type: "bakeSourceRequest";
-      requestId: number;
-      documentVersion: number;
-      normalizedSourceOffset: number;
-      mode: "current" | "base";
-      emitSkippedComments: boolean;
-      includeHiddenGeometry: boolean;
-      includeDisabledGeometry: boolean;
     }
   | { type: "rustEvaluationResponse"; id: number; payload: unknown }
   | { type: "rustEvaluationError"; id: number; error: string }

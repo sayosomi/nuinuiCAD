@@ -428,8 +428,8 @@ Node client/protocol implementation and Rust evaluator.
 Runtime-to-source operations use compiler/reconciler-owned source identity and
 structured runtime provenance.
 
-Commands such as Bake, Canvas edits, navigation, and Module Preview edits do not
-recover source ownership by parsing runtime IDs or searching source text.
+Commands such as Snapshot, Canvas edits, navigation, and Module Preview edits do
+not recover source ownership by parsing runtime IDs or searching source text.
 
 ## Output architecture
 
@@ -568,7 +568,7 @@ Webview owns preview-only parameter/context state, last-good preview state, and
 runtime presentation.
 
 Preview parameter/context changes do not mutate canonical source. Source-writing
-interactions such as committed geometry edits or Bake resolve real authored
+interactions such as committed geometry edits or Snapshot resolve real authored
 source ownership and return through the normal source-patch/TextDocument
 boundary.
 

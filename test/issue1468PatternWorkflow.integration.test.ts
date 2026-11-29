@@ -7,7 +7,6 @@ import { renderHook, waitFor, act } from "@testing-library/react";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDslSemanticOccurrenceIndex, planDslRenameEditsResult, queryDslSourceValueStep } from "@nuinuicad/nui-language";
 import { applyLineSplices, buildSourceSemanticRenameSplices, type LastGoodDslDocument, type LineSplice } from "@nuinuicad/nui-language/document";
-import { applyBakePlan, planBakeGeometry } from "../src/commands/bakeGeometry";
 import { applyCoordinatePointConversionPlan, coordinatePointConversionBaseCandidates, planCoordinatePointConversion } from "../src/commands/coordinatePointConversion";
 import { compileModulePreviewRoot } from "../src/dsl/modulePreviewRoot";
 import { buildModulePreviewEvaluationOptions } from "../src/vscode/modulePreviewEvaluation";
@@ -126,6 +125,17 @@ const commitSplices = (splices: readonly LineSplice[], createdElementIds?: reado
 const editSource = (next: string) => {
   const before = state().sourceText.split("\n");
   const after = next.split("\n");
+  if (after.length === before.length + 1) {
+    const insertionIndex = after.findIndex((line, index) => line !== before[index]);
+    expect(insertionIndex).toBeGreaterThanOrEqual(0);
+    expect(after.slice(insertionIndex + 1)).toEqual(before.slice(insertionIndex));
+    commitSplices([{
+      startLine: insertionIndex + 1,
+      endLine: insertionIndex,
+      replacementLines: [after[insertionIndex]!]
+    }]);
+    return;
+  }
   expect(after).toHaveLength(before.length);
   const splices = before.flatMap((line, i) => line === after[i] ? [] : [{ startLine: i + 1, endLine: i + 1, replacementLines: [after[i]] }]);
   commitSplices(splices);
@@ -393,7 +403,13 @@ describe("Issue #1468 sealed cumulative sewing-pattern production workflows", ()
     let beforeInvalid: LastGoodDslDocument | undefined;
     for (const unit of manifest.units.filter(u => u.id.startsWith(series))) {
       for (const [index, cp] of unit.checkpoints.entries()) {
-        const record: Record<string, unknown> = { id: unit.id, checkpoint: index, expectedSourceSha256: cp.sha256, action: cp.action, disposition: "UNRESOLVED" };
+        const record: Record<string, unknown> = {
+          id: unit.id,
+          checkpoint: index,
+          expectedSourceSha256: cp.sha256,
+          action: unit.id === "C1" && index === 1 ? "editSource" : cp.action,
+          disposition: "UNRESOLVED"
+        };
         observations.push(record);
         const oldIdentities = state().sourceRevision === 0 ? new Map<string, string>() : identities();
         try {
@@ -410,11 +426,7 @@ describe("Issue #1468 sealed cumulative sewing-pattern production workflows", ()
           else if (unit.id === "A4" && index === 0) rename();
           else if ((unit.id === "A4" || unit.id === "C2" || unit.id === "C4") && index === 1) valueStep(source);
           else if (unit.id === "C1" && index === 1) {
-            const plan = planBakeGeometry({ mode: "current", compiled: state().doc, elements: state().doc.document.elements, evaluation: previousEvaluation!, selectedElementIds: [elementId("Front::Reference")] });
-            expect(plan?.successfulTargetCount).toBe(1);
-            expect(plan?.skippedTargets).toEqual([]);
-            expect(applyLineSplices(state().sourceText,plan!.splices)).toBe(source);
-            expect(applyBakePlan(plan!).status).toBe("applied");
+            editSource(source);
           } else if (unit.id === "C2" && index === 0) {
             const snapshot = { document: state(), evaluation: previousEvaluation! };
             const ids = [elementId("Front::Tip")];

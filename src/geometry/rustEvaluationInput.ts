@@ -41,7 +41,6 @@ export type EvaluateDocumentInput = {
   transformationDependencyPlans?: readonly import("@nuinuicad/nui-language").TypedTransformationDependencyPlan[];
   sourceStatementIndices?: Array<{ elementId: ElementId; statementIndex: number }>;
   evaluationLimitIndex?: number;
-  allowDisabledElementIds?: readonly ElementId[];
   drawingModifiers?: readonly DrawingModifierDefinition[];
   scalarProgram?: EvaluateElementsOptions["scalarProgram"];
   scalarExpressionPayload?: {
@@ -115,9 +114,6 @@ export const buildRustEvaluationInput = (
         }
       : {}),
     evaluationLimitIndex: options.evaluationLimitIndex,
-    ...(options.allowDisabledElementIds?.size
-      ? { allowDisabledElementIds: Array.from(options.allowDisabledElementIds) }
-      : {}),
     drawingModifiers: options.drawingModifiers ?? [],
     ...(mutationPayload
       ? { bindingVersions: mutationPayload }
