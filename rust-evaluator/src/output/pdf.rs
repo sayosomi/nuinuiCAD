@@ -599,7 +599,7 @@ fn push_drawable(
             ..
         } => push_text(
             content,
-            text,
+            &text.replace("\r\n", "\n").replace('\r', "\n"),
             PdfTextPlacement {
                 anchor: *anchor,
                 font_size_mm: *font_size_mm,
@@ -1690,6 +1690,7 @@ mod tests {
                 width_mm: 8.0,
                 line_widths_mm,
                 line_advances_mm,
+                line_cluster_lengths: vec![vec![1, 1], vec![1, 1]],
                 line_height_mm,
                 rotation_deg: 30.0,
                 mirror_x: true,
@@ -1757,6 +1758,7 @@ mod tests {
             width_mm: 4.0,
             line_widths_mm: vec![4.0],
             line_advances_mm: vec![vec![4.0]],
+            line_cluster_lengths: vec![vec![1]],
             line_height_mm: 4.8,
             rotation_deg: 0.0,
             mirror_x: false,

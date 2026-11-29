@@ -12,13 +12,32 @@ import { prepareRustEvaluation, evaluatePreparedRust } from "../geometry/rustEva
 import { RustEvaluationProcess } from "../node/rustEvaluationProcess";
 import type { EvaluationPayload } from "../geometry/evaluationPayload";
 import { evaluateOutputPlan, type OutputPlan } from "./outputCore";
+import { resolveLogicalTextLayout } from "../geometry/textLayout";
 
 type Point = [number, number];
 type Shape = { type: "line" | "cubic" | "arc" | "contour" | "text" | "mixed"; points: Point[]; segments?: Shape[]; width: number; color: string; dash: string; fill?: string; opacity?: number; segmented?: boolean; closed?: boolean; center?: Point; radius?: number; start?: number; sweep?: number; value?: string; size?: number; angle?: number; mirror?: boolean; widths?: number[] };
 type Frozen = { id: string; variant: string; source: string; sha256: string; shapes: Shape[]; bounds: [number, number, number, number]; margin: number; paper: Point; overlap: number; columns: number; rows: number; error?: string; encodeError?: string };
 
 const root = "test/fixtures/issue-1458/";
-const cases: Frozen[] = JSON.parse(readFileSync(`${root}cases.json`, "utf8"));
+const frozenCases: Frozen[] = JSON.parse(readFileSync(`${root}cases.json`, "utf8"));
+// The frozen text points are the prior plan's transformed authored anchor.
+// Derive the new first-baseline point and translated text bounds from the
+// approved logical ascent while leaving the fixture bytes and source hash intact.
+const cases: Frozen[] = frozenCases.map((c) => {
+  const text = c.shapes.find((shape) => shape.type === "text");
+  if (!text) return c;
+  const ascent = text.size! * 0.8;
+  const angle = text.angle! * Math.PI / 180;
+  const dx = ascent * Math.sin(angle);
+  const dy = -ascent * Math.cos(angle);
+  return {
+    ...c,
+    bounds: [c.bounds[0] + dx, c.bounds[1] + dy, c.bounds[2] + dx, c.bounds[3] + dy],
+    shapes: c.shapes.map((shape) => shape.type === "text"
+      ? { ...shape, points: shape.points.map((point) => [point[0] + dx, point[1] + dy] as Point) }
+      : shape)
+  };
+});
 const pt = 72 / 25.4;
 const tolerance = .00051; // Each encoded numeric field rounds to 0.001 mm (SVG) or pt (PDF).
 const near = (a: number, b: number, tol = tolerance) => expect(Math.abs(a - b), `${a} != ${b}`).toBeLessThan(tol);
@@ -142,17 +161,28 @@ const checkSvg = (bytes: Buffer, c: Frozen) => {
       // before drafting rotation; local glyph axes already use SVG's Y-down.
       const ascent = s.size! * .8;
       eqNumbers(svgTextPoint(transform, [0, -ascent]), [anchor[0] + ascent * Math.sin(angle), anchor[1] - ascent * Math.cos(angle)]);
-      const rows = s.value!.split("\n");
-      expect(node.children).toHaveLength(rows.length);
-      let baseline = 0;
-      [...node.children].forEach((span, j) => {
-        expect(span.tagName).toBe("tspan"); expect(span.textContent).toBe(rows[j]);
-        if (span.hasAttribute("y")) baseline = Number(span.getAttribute("y"));
-        baseline += Number(span.getAttribute("dy") ?? 0);
-        near(Number(span.getAttribute("textLength")), s.widths![j]);
-        const dy = j * s.size! * 1.2;
-        eqNumbers(svgTextPoint(transform, [0, baseline]), [anchor[0] - dy * Math.sin(angle), anchor[1] + dy * Math.cos(angle)]);
+      expect(node.getAttribute("xml:space")).toBe("preserve");
+      const layout = resolveLogicalTextLayout(s.value!, s.size!);
+      const expectedRuns: Array<{
+        run: (typeof layout.lines)[number]["graphemeRuns"][number] | null;
+        lineIndex: number;
+      }> = [];
+      layout.lines.forEach((line, lineIndex) => {
+        if (line.graphemeRuns.length === 0) expectedRuns.push({ run: null, lineIndex });
+        else line.graphemeRuns.forEach((run) => expectedRuns.push({ run, lineIndex }));
       });
+      const spans = [...node.children];
+      expect(spans).toHaveLength(expectedRuns.length);
+      spans.forEach((span, index) => {
+        const { run, lineIndex } = expectedRuns[index]!;
+        expect(span.tagName).toBe("tspan");
+        expect(Number(span.getAttribute("x"))).toBeCloseTo(run?.startX ?? 0, 3);
+        expect(Number(span.getAttribute("y"))).toBeCloseTo(lineIndex * s.size! * 1.2, 3);
+        expect(span.textContent).toBe(run?.text ?? "");
+        if (run && run.advance > 0) near(Number(span.getAttribute("textLength")), run.advance);
+        else expect(span.hasAttribute("textLength")).toBe(false);
+      });
+      expect(layout.lines.map((line) => line.width)).toEqual(s.widths);
       return;
     }
     expect(node.tagName).toBe("path");
@@ -352,7 +382,10 @@ const sensitivity = (bytes: Buffer, c: Frozen, kind: "svg" | "pdf") => {
       const text = svg.firstElementChild!;
       text.setAttribute("transform", text.getAttribute("transform")!.replace(/scale\(([-\d]+) 1\)/, "scale($1 -1)"));
     }));
-    if (c.id === "X4") reject("lost blank-row baseline advance", () => xmlFault(svg => { svg.querySelectorAll("tspan")[1].setAttribute("dy", "0"); }));
+    if (c.id === "X4") reject("lost blank-row baseline advance", () => xmlFault(svg => {
+      const blankLine = [...svg.querySelectorAll("tspan")].find(span => span.textContent === "")!;
+      blankLine.setAttribute("y", "0");
+    }));
   } else {
     if (c.id === "P2") {
       const layout = fixedPrintLayout(c);
@@ -468,6 +501,6 @@ describe("Issue 1458 actual production encoded physical artifacts", () => {
         } catch (error) { failures.push(`${c.variant}/${kind}: ${String(error)}`); }
       }
     }
-    expect(failures).toEqual([]);
+    expect(failures, failures.join("\n")).toEqual([]);
   }, 60000);
 });

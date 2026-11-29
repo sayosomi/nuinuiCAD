@@ -31,12 +31,18 @@ import { isFillEligibleClosedPath } from "../geometry/linePaths";
 import { isSelfIntersectingClosedPath } from "../geometry/lineIntersections";
 import { isContainerElementType } from "@nuinuicad/nui-language";
 import { projectEffectiveDrawableLayers, type SourceLayerAssignment } from "../model/effectiveDrawableLayer";
+import {
+  resolveLogicalTextLayout,
+  TEXT_LAYOUT_ASCENT_EM,
+  TEXT_LAYOUT_DESCENT_EM,
+  TEXT_LAYOUT_LINE_HEIGHT_EM
+} from "../geometry/textLayout";
 
 export const PX_TO_MM = 25.4 / 96;
 export const OUTPUT_TEXT_NOMINAL_FONT_SIZE_MM = 3;
-export const OUTPUT_TEXT_LINE_HEIGHT = 1.2;
-export const OUTPUT_TEXT_ASCENT = 0.8;
-export const OUTPUT_TEXT_DESCENT = 0.2;
+export const OUTPUT_TEXT_LINE_HEIGHT = TEXT_LAYOUT_LINE_HEIGHT_EM;
+export const OUTPUT_TEXT_ASCENT = TEXT_LAYOUT_ASCENT_EM;
+export const OUTPUT_TEXT_DESCENT = TEXT_LAYOUT_DESCENT_EM;
 export const OUTPUT_TEXT_FONT_FAMILY = "HeiseiKakuGo-W5";
 
 /**
@@ -140,6 +146,7 @@ export type OutputText = {
   widthMm: number;
   lineWidthsMm: number[];
   lineAdvancesMm: number[][];
+  lineClusterLengths: number[][];
   lineHeightMm: number;
   rotationDeg: number;
   mirrorX: boolean;
@@ -444,13 +451,6 @@ const polylineSegments = (geometry: ComputedPolyline): OutputPathSegment[] => ge
   end: pointOf(segment.end)
 }));
 
-const normalizedTextLines = (text: string) => text.replace(/\r\n?/g, "\n").split("\n");
-
-const textAdvanceRatio = (character: string) => {
-  if (/\p{Mark}/u.test(character)) return 0;
-  return character.codePointAt(0)! > 0x2e80 ? 1 : 0.62;
-};
-
 export type DeterministicTextLayout = {
   lineWidthsMm: number[];
   lineAdvancesMm: number[][];
@@ -462,9 +462,10 @@ export type DeterministicTextLayout = {
  * neither browser layout nor an OS font installation owns output geometry.
  */
 export const deterministicTextLayout = (text: string, fontSizeMm: number): DeterministicTextLayout => {
-  const lineAdvancesMm = normalizedTextLines(text).map((line) => [...line].map((character) => textAdvanceRatio(character) * fontSizeMm));
-  const lineWidthsMm = lineAdvancesMm.map((advances) => advances.reduce((width, advance) => width + advance, 0));
-  return { lineWidthsMm, lineAdvancesMm, widthMm: Math.max(...lineWidthsMm, 0) };
+  const layout = resolveLogicalTextLayout(text, fontSizeMm);
+  const lineAdvancesMm = layout.lines.map((line) => [...line.codepointAdvances]);
+  const lineWidthsMm = layout.lines.map((line) => line.width);
+  return { lineWidthsMm, lineAdvancesMm, widthMm: layout.width };
 };
 
 export const deterministicTextWidthMm = (text: string, fontSizeMm: number) => deterministicTextLayout(text, fontSizeMm).widthMm;
@@ -622,18 +623,28 @@ const outputGeometryFor = (
     return segments.length ? [{ kind: "polyline", elementId, name, segments, closed: geometry.closed, stroke: finalStroke, ...presentation }] : [];
   }
   if (geometry.kind === "text" && geometry.anchor) {
-    const fontSizeMm = finitePositive(geometry.fontSize, `font size for ${elementId}`) * transform.scale;
-    const textLayout = deterministicTextLayout(geometry.text, fontSizeMm);
+    const authoredFontSizeMm = finitePositive(geometry.fontSize, `font size for ${elementId}`);
+    const fontSizeMm = authoredFontSizeMm * transform.scale;
+    const textLayout = resolveLogicalTextLayout(geometry.text, fontSizeMm);
+    const authoredAnchor = pointOf(geometry.anchor);
     return [{
       kind: "text",
       elementId,
       name,
-      text: geometry.text.replace(/\r\n?/g, "\n"),
-      anchor: transformPoint(pointOf(geometry.anchor), transform.origin, transform.at, transform.scale, transform.angleDeg, transform.mirror),
+      text: geometry.text,
+      anchor: transformPoint(
+        { x: authoredAnchor.x, y: authoredAnchor.y - authoredFontSizeMm * TEXT_LAYOUT_ASCENT_EM },
+        transform.origin,
+        transform.at,
+        transform.scale,
+        transform.angleDeg,
+        transform.mirror
+      ),
       fontSizeMm,
-      widthMm: textLayout.widthMm,
-      lineWidthsMm: textLayout.lineWidthsMm,
-      lineAdvancesMm: textLayout.lineAdvancesMm,
+      widthMm: textLayout.width,
+      lineWidthsMm: textLayout.lines.map((line) => line.width),
+      lineAdvancesMm: textLayout.lines.map((line) => [...line.codepointAdvances]),
+      lineClusterLengths: textLayout.lines.map((line) => line.graphemeRuns.map((run) => run.codepointLength)),
       lineHeightMm: fontSizeMm * OUTPUT_TEXT_LINE_HEIGHT,
       rotationDeg: transform.angleDeg,
       mirrorX: transform.mirror,

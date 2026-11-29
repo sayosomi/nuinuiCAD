@@ -60,20 +60,17 @@ const profile = defaultVisibilityProfile();
 const geometryFor = ({
   groupId = "group",
   elements,
-  evaluation,
-  measureCanvasTextWidth
+  evaluation
 }: {
   groupId?: string;
   elements: CadElement[];
   evaluation: EvaluationResult;
-  measureCanvasTextWidth?: (text: string, fontSize: number) => number | null;
 }) => groupCanvasGeometry({
   groupId,
   elements,
   evaluation,
   visibilityProfiles: [profile],
-  activeVisibilityProfileId: profile.id,
-  measureCanvasTextWidth
+  activeVisibilityProfileId: profile.id
 });
 
 describe("groupCanvasGeometry", () => {
@@ -169,7 +166,7 @@ describe("groupCanvasGeometry", () => {
     });
   });
 
-  it("fails bounds closed when a visible text descendant cannot be measured", () => {
+  it("uses the shared text block when a group contains only a label", () => {
     const text: ComputedGeometry = {
       kind: "text",
       elementId: "text",
@@ -184,7 +181,7 @@ describe("groupCanvasGeometry", () => {
     });
 
     expect(result?.renderableDescendantIds).toEqual(["text"]);
-    expect(result?.bounds).toBeNull();
+    expect(result?.bounds).toEqual({ minX: 1, minY: -3, maxX: 35.1, maxY: 2 });
   });
 
   it("returns null for an ordinary geometry identity", () => {

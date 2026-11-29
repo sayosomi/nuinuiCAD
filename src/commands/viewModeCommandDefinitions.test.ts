@@ -428,7 +428,7 @@ instance M = Mark()
     expect(useCadUiStore.getState().canvasViewport).toEqual({ panX: -84, panY: -56, zoom: 7 });
   });
 
-  it("fits a text-only drawing using measured width and 32px safe padding", () => {
+  it("fits a text-only drawing using shared logical bounds and 32px safe padding", () => {
     useCadDocumentStore.setState({ elements: [textElement()] });
     useCadUiStore.getState().setCanvasViewport({ panX: 12, panY: -8, zoom: 7 });
 
@@ -439,34 +439,15 @@ instance M = Mark()
         visibilityProfiles: [],
         activeVisibilityProfileId: null
       }),
-      getCanvasViewportRect: () => ({ width: 400, height: 300 } as DOMRect),
-      measureCanvasTextWidth: (line, fontSize) => {
-        expect(line).toBe("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
-        expect(fontSize).toBe(5);
-        return 40;
-      }
+      getCanvasViewportRect: () => ({ width: 400, height: 300 } as DOMRect)
     });
 
-    expect(useCadUiStore.getState().canvasViewport).toEqual({
-      panX: -252,
-      panY: 147,
-      zoom: 8.4
-    });
+    const fitted = useCadUiStore.getState().canvasViewport;
+    expect(fitted.zoom).toBeCloseTo(336 / 80.6, 12);
+    expect(fitted.panX).toBeCloseTo(-50.3 * fitted.zoom, 12);
+    expect(fitted.panY).toBeCloseTo(17.5 * fitted.zoom, 12);
   });
 
-  it.each([null, Number.NaN, -1])("does not change the viewport when text measurement returns %s", (measuredWidth) => {
-    const initialViewport = { panX: 12, panY: -8, zoom: 7 };
-    useCadDocumentStore.setState({ elements: [textElement()] });
-    useCadUiStore.getState().setCanvasViewport(initialViewport);
-
-    viewModeCommandDefinitions.fitDrawing.run({
-      evaluation: evaluationFor([textGeometry()], ["text"]),
-      getCanvasViewportRect: () => ({ width: 400, height: 300 } as DOMRect),
-      measureCanvasTextWidth: () => measuredWidth
-    });
-
-    expect(useCadUiStore.getState().canvasViewport).toEqual(initialViewport);
-  });
 });
 
 describe("Canvas identity-label visibility commands", () => {

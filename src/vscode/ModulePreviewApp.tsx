@@ -23,7 +23,6 @@ import {
   normalizeCanvasGridSettings,
   type CanvasGridSettings
 } from "../components/canvasGrid";
-import { createCanvasTextWidthMeasurer } from "../components/canvasTextMeasurement";
 import type { ModulePreviewRootResult } from "../dsl/modulePreviewRoot";
 import {
   createModulePreviewSession,
@@ -324,12 +323,6 @@ export const ModulePreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const showCanvasPointNames = useCadUiStore((state) => state.showCanvasPointNames);
   const showCanvasGeometryNames = useCadUiStore((state) => state.showCanvasGeometryNames);
   const showCanvasPoints = useCadUiStore((state) => state.showCanvasPoints);
-  const measureCanvasTextWidth = useMemo(
-    () => createCanvasTextWidthMeasurer(() =>
-      document.querySelector<HTMLElement>('[data-canvas-viewport="true"]')
-    ),
-    []
-  );
   const rustTransport = useMemo(() => new VscodeRustTransport(api.postMessage), [api]);
   useEffect(() => () => rustTransport.dispose(), [rustTransport]);
 
@@ -1040,13 +1033,12 @@ export const ModulePreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         activeVisibilityProfileId: preview?.root.compileResult.activeVisibilityProfileId ?? null
       }),
       getCanvasViewportRect: () => canvasFocusRef.current?.getBoundingClientRect() ?? null,
-      measureCanvasTextWidth,
       recordSelectionHistory: false,
       finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
       focusCanvas: () => canvasFocusRef.current?.focus()
     });
     canvasFocusRef.current?.focus();
-  }, [measureCanvasTextWidth, preview, renderElements]);
+  }, [preview, renderElements]);
 
   useEffect(() => {
     const refreshCanvasTheme = () => setCanvasTheme(readVSCodeCanvasTheme());
@@ -1281,7 +1273,6 @@ export const ModulePreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       statementInfoByElementId: authoredPickContext.compiled.statementMap?.byElementId
     } : {}),
     canvasModuleMaterialization: modulePreviewPickCompiled?.moduleMaterialization,
-    measureCanvasTextWidth,
     selectedElementId,
     selectedElementIds,
     selectionAnchorElementId,
@@ -1401,7 +1392,6 @@ export const ModulePreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     modulePreviewPickModeSession,
     modulePreviewPickCursor,
     modulePreviewPickRequestId,
-    measureCanvasTextWidth,
     preview,
     dispatchPreviewGeometry,
     previewCanvasSelection,

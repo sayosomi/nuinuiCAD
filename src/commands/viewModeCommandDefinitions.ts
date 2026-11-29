@@ -49,8 +49,7 @@ const fitDrawing = (context?: CommandContext) => {
     evaluation: fitEvaluation,
     visibilityProfiles,
     activeVisibilityProfileId,
-    canvasLayerPresentation: presentation?.canvasLayerPresentation,
-    measureCanvasTextWidth: context?.measureCanvasTextWidth
+    canvasLayerPresentation: presentation?.canvasLayerPresentation
   });
   if (!bounds) return;
 

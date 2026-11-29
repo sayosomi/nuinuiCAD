@@ -1,6 +1,5 @@
 import type {
   ReactNode } from "react";
-import type { CanvasTextWidthMeasurer } from "../geometry/canvasDrawingBounds";
 import type { BezierHandleRole } from "../model/elementDragTransforms";
 import type { ModuleSemanticCandidateContext } from "../model/moduleSemanticCandidateBoundary";
 import type { CanvasRectangleSelectionUpdateMode } from "../commands/canvasRectangleSelectionCommands";
@@ -117,7 +116,6 @@ export type CanvasHostAdapter = {
   canvasModuleMaterialization?: CanvasModuleMaterialization;
   /** Shared layer projection for rendering, hit-testing, and ordinary selection. */
   canvasLayerPresentation?: CanvasLayerPresentation;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
   selectedElementId: ElementId | null;
   selectedElementIds: ElementId[];
   selectionAnchorElementId?: ElementId | null;

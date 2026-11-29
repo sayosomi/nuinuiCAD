@@ -9,6 +9,7 @@ import type {
   ElementId
 } from "../types/geometry";
 import type { NumericMeasurementKey } from "../geometry/numericExpressions";
+import { resolveLogicalTextLayout } from "../geometry/textLayout";
 import {
   compareCanvasBaseDrawOrder,
   type CanvasIdentityKind
@@ -202,13 +203,12 @@ export const textHitBounds = (
 ): ScreenTextHitBounds => {
   const screen = safeScreenPoint(item.screen);
   const fontSizePx = Number.isFinite(item.fontSizePx) && item.fontSizePx > 0 ? item.fontSizePx : 0;
-  const lines = item.text.split(/\r?\n/);
-  const maxLineLength = Math.max(1, ...lines.map((line) => Array.from(line).length));
+  const layout = resolveLogicalTextLayout(item.text, fontSizePx);
   return {
     left: screen.x,
     top: screen.y,
-    width: maxLineLength * fontSizePx * 0.62,
-    height: Math.max(1, lines.length) * fontSizePx * 1.2
+    width: layout.width,
+    height: layout.height
   };
 };
 

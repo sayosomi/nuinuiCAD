@@ -75,22 +75,19 @@ const geometryFor = ({
   instanceId,
   elements,
   evaluation,
-  materialization,
-  measureCanvasTextWidth
+  materialization
 }: {
   instanceId: string;
   elements: CadElement[];
   evaluation: EvaluationResult;
   materialization: ModuleMaterialization;
-  measureCanvasTextWidth?: (text: string, fontSize: number) => number | null;
 }) => moduleInstanceCanvasGeometry({
   instanceId,
   elements,
   evaluation,
   moduleMaterialization: materialization,
   visibilityProfiles: profiles,
-  activeVisibilityProfileId: profiles[0]!.id,
-  measureCanvasTextWidth
+  activeVisibilityProfileId: profiles[0]!.id
 });
 
 describe("moduleInstanceCanvasGeometry", () => {
@@ -211,7 +208,7 @@ describe("moduleInstanceCanvasGeometry", () => {
     })?.descendantIds).toEqual(["inner-line"]);
   });
 
-  it("fails bounds closed when a visible text descendant cannot be measured", () => {
+  it("uses the shared text block when a Module contains only a label", () => {
     const text: ComputedGeometry = {
       kind: "text",
       elementId: "text",
@@ -232,7 +229,7 @@ describe("moduleInstanceCanvasGeometry", () => {
     });
 
     expect(result?.renderableDescendantIds).toEqual(["text"]);
-    expect(result?.bounds).toBeNull();
+    expect(result?.bounds).toEqual({ minX: 1, minY: -3, maxX: 44.4, maxY: 2 });
   });
 
   it("returns null when the concrete instance has no materialization snapshot", () => {

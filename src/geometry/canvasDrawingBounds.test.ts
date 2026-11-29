@@ -218,35 +218,32 @@ describe("visibleCanvasDrawingBounds", () => {
       elements: [element("text", "text")],
       evaluation: evaluationFor([textGeometry()], ["text"]),
       visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id,
-      measureCanvasTextWidth: () => 5
-    })).toEqual({ minX: 10, minY: 15, maxX: 15, maxY: 20 });
+      activeVisibilityProfileId: profiles[0]!.id
+    })).toEqual({ minX: 10, minY: 15, maxX: 13.1, maxY: 20 });
   });
 
-  it("uses the supplied measured width for ASCII-heavy text", () => {
+  it("uses fixed physical advances for ASCII-heavy text", () => {
     const profiles = [defaultVisibilityProfile()];
     const bounds = visibleCanvasDrawingBounds({
       elements: [element("text", "text")],
       evaluation: evaluationFor([textGeometry({ text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", fontSize: 4 })], ["text"]),
       visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id,
-      measureCanvasTextWidth: () => 18
+      activeVisibilityProfileId: profiles[0]!.id
     });
 
-    expect(bounds).toEqual({ minX: 10, minY: 16, maxX: 28, maxY: 20 });
+    expect(bounds).toEqual({ minX: 10, minY: 16, maxX: 74.48, maxY: 20 });
   });
 
-  it("uses the longest measured line for mixed ASCII and CJK text", () => {
+  it("uses the shared longest logical line for mixed ASCII and CJK text", () => {
     const profiles = [defaultVisibilityProfile()];
     const bounds = visibleCanvasDrawingBounds({
       elements: [element("text", "text")],
       evaluation: evaluationFor([textGeometry({ text: "ASCII\n日本語", fontSize: 4 })], ["text"]),
       visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id,
-      measureCanvasTextWidth: (line) => line === "ASCII" ? 12 : 27
+      activeVisibilityProfileId: profiles[0]!.id
     });
 
-    expect(bounds).toEqual({ minX: 10, minY: 11.2, maxX: 37, maxY: 20 });
+    expect(bounds).toEqual({ minX: 10, minY: 11.2, maxX: 22.4, maxY: 20 });
   });
 
   it("uses the CanvasOverlay line advance for multiline text", () => {
@@ -255,11 +252,10 @@ describe("visibleCanvasDrawingBounds", () => {
       elements: [element("text", "text")],
       evaluation: evaluationFor([textGeometry({ text: "first\nsecond\nthird", fontSize: 10 })], ["text"]),
       visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id,
-      measureCanvasTextWidth: (line) => ({ first: 40, second: 60, third: 50 })[line] ?? 0
+      activeVisibilityProfileId: profiles[0]!.id
     });
 
-    expect(bounds).toEqual({ minX: 10, minY: -14, maxX: 70, maxY: 20 });
+    expect(bounds).toEqual({ minX: 10, minY: -14, maxX: 47.2, maxY: 20 });
   });
 
   it("excludes hidden and disabled text from Fit Drawing bounds", () => {
@@ -276,11 +272,10 @@ describe("visibleCanvasDrawingBounds", () => {
         textGeometry({ elementId: "disabled", x: 1000, y: -1000, text: "disabled" })
       ], ["visible", "hidden", "disabled"]),
       visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id,
-      measureCanvasTextWidth: () => 5
+      activeVisibilityProfileId: profiles[0]!.id
     });
 
-    expect(bounds).toEqual({ minX: 0, minY: -5, maxX: 5, maxY: 0 });
+    expect(bounds).toEqual({ minX: 0, minY: -5, maxX: 3.1, maxY: 0 });
   });
 
   it("ignores malformed text geometry without producing non-finite bounds", () => {
@@ -304,20 +299,7 @@ describe("visibleCanvasDrawingBounds", () => {
     expect(Object.values(bounds ?? {}).every(Number.isFinite)).toBe(true);
   });
 
-  it.each([null, Number.NaN, -1])("fails closed when visible text measurement returns %s", (measuredWidth) => {
-    const profiles = [defaultVisibilityProfile()];
-    const bounds = visibleCanvasDrawingBounds({
-      elements: [element("text", "text")],
-      evaluation: evaluationFor([textGeometry()], ["text"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id,
-      measureCanvasTextWidth: () => measuredWidth
-    });
-
-    expect(bounds).toBeNull();
-  });
-
-  it("fails closed when visible text has no measurement capability", () => {
+  it("resolves text bounds without browser measurement capability", () => {
     const profiles = [defaultVisibilityProfile()];
 
     expect(visibleCanvasDrawingBounds({
@@ -325,7 +307,7 @@ describe("visibleCanvasDrawingBounds", () => {
       evaluation: evaluationFor([textGeometry()], ["text"]),
       visibilityProfiles: profiles,
       activeVisibilityProfileId: profiles[0]!.id
-    })).toBeNull();
+    })).toEqual({ minX: 10, minY: 15, maxX: 13.1, maxY: 20 });
   });
 });
 

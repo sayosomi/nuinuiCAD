@@ -155,6 +155,7 @@ mod tests {
                         "widthMm": 4.0,
                         "lineWidthsMm": [4.0],
                         "lineAdvancesMm": [[4.0]],
+                        "lineClusterLengths": [[1]],
                         "lineHeightMm": 4.8,
                         "rotationDeg": 0.0,
                         "mirrorX": false,

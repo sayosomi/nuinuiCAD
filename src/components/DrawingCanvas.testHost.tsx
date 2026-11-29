@@ -8,7 +8,6 @@ import {
   previewCanvasSelection
 } from "../commands/selectionCommands";
 import { sourceEditSession } from "../editor/sourceEditSession";
-import type { CanvasTextWidthMeasurer } from "../geometry/canvasDrawingBounds";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
 import { effectiveElements, useCadDocumentStore } from "../state/cadDocumentStore";
 import { useCadUiStore } from "../state/cadUiStore";
@@ -23,7 +22,6 @@ type DrawingCanvasTestHostProps = {
   evaluation: EvaluationResult;
   evaluationState?: EvaluationEngineState;
   canvasFocusRef: RefObject<HTMLDivElement | null>;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
   commandContext?: CommandContext;
   /** Retained only so existing integration-test call sites do not need host-specific plumbing. */
   leftPanelDockRef?: RefObject<HTMLDivElement | null>;
@@ -42,7 +40,6 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
     evaluation,
     evaluationState,
     canvasFocusRef,
-    measureCanvasTextWidth,
     commandContext = {}
   }, ref) {
     const elements = useCadDocumentStore(effectiveElements);
@@ -116,7 +113,6 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
       visibilityProfiles: canvasPresentation.visibilityProfiles,
       activeVisibilityProfileId: canvasPresentation.activeVisibilityProfileId,
       moduleSemanticContext: canvasPresentation.moduleSemanticContext,
-      measureCanvasTextWidth,
       selectedElementId,
       selectedElementIds,
       selectionAnchorElementId,
@@ -186,7 +182,6 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
       commandContext,
       commandLineSession,
       compiledDocumentRevision,
-      measureCanvasTextWidth,
       selectedElementId,
       selectedElementIds,
       selectionAnchorElementId,

@@ -1,8 +1,5 @@
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
-import type {
-  CanvasDrawingBounds,
-  CanvasTextWidthMeasurer
-} from "../geometry/canvasDrawingBounds";
+import type { CanvasDrawingBounds } from "../geometry/canvasDrawingBounds";
 import { groupCanvasGeometry } from "../geometry/groupCanvasGeometry";
 import { moduleInstanceCanvasGeometry } from "../geometry/moduleInstanceCanvasGeometry";
 import { isGroupElement } from "@nuinuicad/nui-language";
@@ -36,8 +33,7 @@ export const canvasNavigationContainerTarget = ({
   moduleMaterialization,
   canvasLayerPresentation,
   visibilityProfiles,
-  activeVisibilityProfileId,
-  measureCanvasTextWidth
+  activeVisibilityProfileId
 }: {
   runtimeElementIds: readonly ElementId[];
   elements: readonly CadElement[];
@@ -47,7 +43,6 @@ export const canvasNavigationContainerTarget = ({
   canvasLayerPresentation?: CanvasLayerPresentation;
   visibilityProfiles: readonly VisibilityProfile[];
   activeVisibilityProfileId: string | null;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
 }): CanvasNavigationContainerTarget => {
   const elementById = new Map(elements.map((element) => [element.id, element]));
   const moduleInstanceId = runtimeElementIds.find(
@@ -72,8 +67,7 @@ export const canvasNavigationContainerTarget = ({
         moduleMaterialization,
         canvasLayerPresentation,
         visibilityProfiles,
-        activeVisibilityProfileId,
-        measureCanvasTextWidth
+        activeVisibilityProfileId
       })
     : groupCanvasGeometry({
         groupId: containerId,
@@ -81,8 +75,7 @@ export const canvasNavigationContainerTarget = ({
         evaluation,
         canvasLayerPresentation,
         visibilityProfiles,
-        activeVisibilityProfileId,
-        measureCanvasTextWidth
+        activeVisibilityProfileId
       });
 
   if (!geometry?.bounds || geometry.renderableDescendantIds.length === 0) {

@@ -7,7 +7,6 @@ import type {
   VisibilityProfile
 } from "../types/geometry";
 import { canvasPresentationEligibleElementIds } from "./canvasDrawingBounds";
-import type { CanvasTextWidthMeasurer } from "./canvasDrawingBounds";
 import { groupCanvasGeometry } from "./groupCanvasGeometry";
 import { moduleInstanceCanvasGeometry } from "./moduleInstanceCanvasGeometry";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
@@ -30,8 +29,7 @@ export const canvasSelectionEligibleElementIds = ({
   visibilityProfiles,
   activeVisibilityProfileId,
   showCanvasPoints,
-  canvasLayerPresentation,
-  measureCanvasTextWidth
+  canvasLayerPresentation
 }: {
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
@@ -40,7 +38,6 @@ export const canvasSelectionEligibleElementIds = ({
   activeVisibilityProfileId: string | null;
   showCanvasPoints: boolean;
   canvasLayerPresentation?: CanvasLayerPresentation;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
 }): Set<ElementId> => {
   const ordinaryIds = canvasPresentationEligibleElementIds({
     elements,
@@ -59,8 +56,7 @@ export const canvasSelectionEligibleElementIds = ({
       evaluation,
       visibilityProfiles: [...visibilityProfiles],
       activeVisibilityProfileId,
-      canvasLayerPresentation,
-      measureCanvasTextWidth
+      canvasLayerPresentation
     });
     if (geometry?.renderableDescendantIds.length && geometry.bounds) {
       eligibleIds.add(element.id);

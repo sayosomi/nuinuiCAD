@@ -85,7 +85,7 @@ describe("CanvasOverlay text rendering", () => {
     expect(textNodes[1]).toHaveStyle({ fontSize: "30px" });
     expect(textNodes[0]).toHaveAttribute("x", "20");
     expect(textNodes[0]).toHaveAttribute("y", "30");
-    expect(textNodes[1].querySelectorAll("tspan")[1]).toHaveAttribute("dy", "36");
+    expect(textNodes[1].querySelectorAll('tspan[y="90"]')).toHaveLength(11);
   });
 
   it("updates the final SVG font size when Canvas zoom changes", () => {

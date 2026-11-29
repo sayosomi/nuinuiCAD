@@ -667,9 +667,9 @@ describe("Output Preview application", () => {
     expect(labels).toHaveLength(3);
     expect(new Set(labels.map(({ elementId }) => elementId)).size).toBe(1);
     expect(labels.map(({ anchor }) => anchor)).toEqual([
-      { x: 20, y: 35 },
-      { x: 20, y: 35 },
-      { x: 20, y: 35 }
+      { x: 20, y: 32.6 },
+      { x: 20, y: 32.6 },
+      { x: 20, y: 32.6 }
     ]);
 
     const svg = await renderPublishedOutputPlan(overlappingOutputRoot, publication, plan);

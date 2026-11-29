@@ -6,7 +6,6 @@ import type {
   MeasurementPointSlot
 } from "../state/cadUiStore";
 import type { NumericMeasurementKey } from "@nuinuicad/nui-language";
-import type { CanvasTextWidthMeasurer } from "../geometry/canvasDrawingBounds";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { ModuleSemanticTarget } from "@nuinuicad/nui-language";
@@ -217,7 +216,6 @@ export type CommandContext = {
   /** Current host-owned Canvas presentation used by Fit Drawing, when the host has one. */
   getCanvasFitDrawingPresentation?: () => CanvasFitDrawingPresentation | null;
   getCanvasViewportRect?: () => DOMRect | null;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
   elementId?: ElementId;
   insertionIndex?: number;
   targetParentGroupId?: ElementId | null;
