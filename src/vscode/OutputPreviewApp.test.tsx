@@ -71,6 +71,32 @@ const source = [
 
 const printSourceWithoutB = source.slice(0, source.indexOf("svg B("));
 const sourceWithThreeOutputs = `${source}\nsvg C(\n  layout: L,\n  layers: [default],\n  margin: 2,\n)`;
+const fillContourSource = [
+  "nui 1",
+  "style Fill {",
+  "  color: warning,",
+  "  width: 2px,",
+  "  lineType: dashed,",
+  "  fill: #abcdef,",
+  "  fillOpacity: 0.25,",
+  "}",
+  "group G {",
+  "  line Square [Fill] = polyline(points: [(0, 0), (10, 0), (10, 10), (0, 10)], closed: true)",
+  "  line Triangle [Fill] = polyline(points: [(15, 0), (20, 0), (17, 5)], closed: true)",
+  "  line Plain = polyline(points: [(25, 0), (30, 0), (30, 5)], closed: true)",
+  "  line Open [Fill] = polyline(points: [(35, 0), (40, 0), (35, 0)], closed: false)",
+  "  line A = segment(start: (45, 0), end: (55, 10))",
+  "  line B = segment(start: (55, 10), end: (45, 10))",
+  "  line C = segment(start: (45, 10), end: (55, 0))",
+  "  line D = segment(start: (55, 0), end: (45, 0))",
+  "  line Crossing [Fill] = join(paths: [A, B, C, D], closed: true)",
+  "}",
+  "layout L {",
+  "  place G(at: (100, 20), scale: 2, angle: 90, mirror: true)",
+  "}",
+  "print A(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
+  "svg B(layout: L, layers: [default], margin: 0)"
+].join("\n");
 const coldRevealSource = [
   "nui 1",
   "group G {",
@@ -3780,6 +3806,141 @@ describe("Output Preview application", () => {
       .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
+  it("renders one fill contour beneath unchanged strokes in SVG and Print previews", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const acceptedPlans = new Map<string, OutputPlan>();
+    mocks.evaluateOutputPlan.mockImplementation(async ({
+      compiledDocument,
+      output
+    }: { compiledDocument: LastGoodDslDocument; output: TestOutput }) => {
+      const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
+      const plan = await actual.evaluateOutputPlan({
+        compiledDocument,
+        output: output as Parameters<typeof actual.evaluateOutputPlan>[0]["output"]
+      });
+      acceptedPlans.set(`${plan.kind}:${plan.outputName}`, plan);
+      return plan;
+    });
+    renderFixture(fillContourSource);
+
+    const selector = screen.getByRole("combobox") as HTMLSelectElement;
+    const assertPlanSvg = (kind: "print" | "svg", name: string) => {
+      const plan = acceptedPlans.get(`${kind}:${name}`);
+      if (!plan) throw new Error(`missing accepted ${kind} plan`);
+      const svg = screen.getByLabelText("Output preview");
+      const paths = [...svg.querySelectorAll<SVGPathElement>('path[data-output-preview-layer="geometry"]')];
+      const expectedNodeRoles: Array<{ role: "fill" | "stroke"; drawable: OutputPlan["drawables"][number] }> = [];
+      for (const drawable of plan.drawables) {
+        if (drawable.kind === "text") continue;
+        const hasResolvedFill = drawable.fill !== undefined &&
+          (drawable.kind === "joinedPath" || drawable.kind === "offsetLine" || drawable.kind === "polyline");
+        if (hasResolvedFill) expectedNodeRoles.push({ role: "fill", drawable });
+        expectedNodeRoles.push({ role: "stroke", drawable });
+      }
+
+      expect(paths).toHaveLength(expectedNodeRoles.length);
+      expect(paths.map((path) => path.getAttribute("d"))).toEqual(expectedNodeRoles.map(({ role, drawable }) =>
+        role === "fill" ? expect.stringMatching(/^M(?:\s|$).*\sZ$/) : outputPreviewPathDataFor(
+          drawable,
+          { width: viewportRect.width, height: viewportRect.height },
+          fitOutputPreviewViewport(
+            outputPreviewFitBoundsFor(plan)!,
+            { width: viewportRect.width, height: viewportRect.height }
+          )
+        )
+      ));
+
+      let pathIndex = 0;
+      for (const drawable of plan.drawables) {
+        if (drawable.kind === "text") continue;
+        const resolvedFill = drawable.fill !== undefined &&
+          (drawable.kind === "joinedPath" || drawable.kind === "offsetLine" || drawable.kind === "polyline");
+        if (resolvedFill) {
+          const fillPath = paths[pathIndex++];
+          expect(fillPath).toHaveAttribute("fill", drawable.fill!.colorHex);
+          expect(fillPath).toHaveAttribute("fill-opacity", String(drawable.fill!.opacity));
+          expect(fillPath).toHaveAttribute("stroke", "none");
+          expect((fillPath?.getAttribute("d")?.match(/\bM\b/g) ?? [])).toHaveLength(1);
+          expect(fillPath?.getAttribute("d")).toMatch(/\sZ$/);
+        }
+        const strokePath = paths[pathIndex++];
+        expect(strokePath).toHaveAttribute("fill", "none");
+        expect(strokePath).toHaveAttribute("stroke", drawable.stroke.widthMm > 0 ? drawable.stroke.colorHex : "none");
+        expect(strokePath).toHaveAttribute("stroke-width", String(drawable.stroke.widthMm * fitOutputPreviewViewport(
+          outputPreviewFitBoundsFor(plan)!,
+          { width: viewportRect.width, height: viewportRect.height }
+        ).zoom));
+        if (drawable.stroke.style === "dashed") expect(strokePath).toHaveAttribute("stroke-dasharray", "6 4");
+        else expect(strokePath).not.toHaveAttribute("stroke-dasharray");
+        expect(strokePath).toHaveAttribute("stroke-linecap", "round");
+        expect(strokePath).toHaveAttribute("stroke-linejoin", "round");
+      }
+
+      expect(plan.drawables.find(({ name }) => name === "Plain")).not.toHaveProperty("fill");
+      expect(plan.drawables.find(({ name }) => name === "Open")).not.toHaveProperty("fill");
+      expect(plan.drawables.find(({ name }) => name === "Crossing")).not.toHaveProperty("fill");
+      expect(paths.filter((path) => path.getAttribute("stroke") === "none" && path.getAttribute("fill") !== "none"))
+        .toHaveLength(2);
+      expect([...svg.querySelectorAll('[data-output-preview-layer="geometry"]')].map((node) => node.tagName.toLowerCase()))
+        .toEqual(expectedNodeRoles.map(() => "path"));
+      return { plan, svg, paths };
+    };
+
+    await waitFor(() => expect(selector).toHaveValue(outputKeyFor("print", "A")));
+    await waitFor(() => expect(acceptedPlans.has("print:A")).toBe(true));
+    const printResult = assertPlanSvg("print", "A");
+    const initialPrintStrokePaths = printResult.paths.filter((path) => path.getAttribute("fill") === "none");
+    const initialPrintPathData = printResult.paths.map((path) => path.getAttribute("d"));
+    const viewport = document.querySelector(".output-preview-viewport");
+    if (!(viewport instanceof HTMLElement)) throw new Error("missing filled output preview viewport");
+    fireEvent.wheel(viewport, { deltaY: -100, clientX: 250, clientY: 150 });
+    await waitFor(() => expect(printResult.paths[0]?.getAttribute("d")).not.toBe(initialPrintPathData[0]));
+    expect([...printResult.svg.querySelectorAll<SVGPathElement>('path[data-output-preview-layer="geometry"]')])
+      .toEqual(printResult.paths);
+    expect(printResult.paths.map((path) => path.getAttribute("d"))).not.toEqual(initialPrintPathData);
+    expect(printResult.svg.querySelectorAll('[data-output-preview-layer="page-boundary"]')).not.toHaveLength(0);
+    expect(printResult.svg.querySelectorAll('[data-output-preview-layer="overlap-guide"]')).toHaveLength(0);
+
+    const placeHandle = document.querySelector<HTMLButtonElement>("button[data-place-id]");
+    if (!placeHandle) throw new Error("missing filled output placement handle");
+    fireEvent.pointerEnter(placeHandle);
+    await waitFor(() => expect(printResult.svg.querySelectorAll('[data-output-preview-layer="place-highlight"]')).not.toHaveLength(0));
+    const highlightedPath = printResult.svg.querySelector('[data-output-preview-layer="place-highlight"]')!;
+    expect(printResult.svg.compareDocumentPosition(highlightedPath) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    const placeOverlay = document.querySelector('[data-output-preview-layer="place-overlay"]');
+    expect(placeOverlay).not.toBeNull();
+    expect(printResult.svg.compareDocumentPosition(placeOverlay!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    postWindowMessage({ type: "replaceTextDocument", sourceText: fillContourSource, documentVersion: 11 });
+    postWindowMessage({
+      type: "outputPreviewReveal",
+      requestId: 1790,
+      documentVersion: 11,
+      normalizedSourceOffset: fillContourSource.indexOf("print A(") + 2
+    });
+    await waitFor(() => expect(revealResultMessages()).toContainEqual(expect.objectContaining({
+      requestId: 1790,
+      status: "resolved",
+      outputKey: outputKeyFor("print", "A")
+    })));
+    const revealSvg = await waitFor(() => {
+      const current = screen.getByLabelText("Output preview");
+      expect(current.querySelectorAll('[data-output-preview-layer="reveal-highlight"]')).not.toHaveLength(0);
+      return current;
+    });
+    expect(revealSvg.querySelectorAll('[data-output-preview-layer="geometry"]')).toHaveLength(printResult.paths.length);
+
+    fireEvent.change(selector, { target: { value: outputKeyFor("svg", "B") } });
+    await waitFor(() => expect(selector).toHaveValue(outputKeyFor("svg", "B")));
+    await waitFor(() => expect(acceptedPlans.has("svg:B")).toBe(true));
+    const svgResult = assertPlanSvg("svg", "B");
+    const svgStrokePaths = svgResult.paths.filter((path) => path.getAttribute("fill") === "none");
+    expect(svgStrokePaths).toHaveLength(initialPrintStrokePaths.length);
+    expect([...svgResult.svg.querySelectorAll('[data-output-preview-layer="place-overlay"]')]).toHaveLength(0);
+    expect(document.querySelector('[data-output-preview-layer="place-overlay"]')).not.toBeNull();
+  });
+
   it("renders zero-width output geometry with no ordinary stroke while retaining fill attributes", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const acceptedPlan: { current: OutputPlan | null } = { current: null };
@@ -3819,10 +3980,12 @@ describe("Output Preview application", () => {
       "svg B(layout: L, layers: [default], margin: 5)"
     ].join("\n"));
 
-    const geometry = await waitFor(() => {
-      const element = screen.getByLabelText("Output preview").querySelector('[data-output-preview-layer="geometry"]');
-      expect(element).not.toBeNull();
-      return element as SVGPathElement;
+    const geometryPaths = await waitFor(() => {
+      const elements = [...screen.getByLabelText("Output preview").querySelectorAll<SVGPathElement>(
+        'path[data-output-preview-layer="geometry"]'
+      )];
+      expect(elements).toHaveLength(2);
+      return elements;
     });
     expect(acceptedPlan.current?.drawables[0]).toMatchObject({
       kind: "polyline",
@@ -3830,10 +3993,12 @@ describe("Output Preview application", () => {
       stroke: { widthMm: 0 },
       fill: { colorHex: "#abcdef", opacity: 0.25 }
     });
-    expect(geometry).toHaveAttribute("stroke", "none");
-    expect(geometry).toHaveAttribute("stroke-width", "0");
-    expect(geometry).toHaveAttribute("fill", "#abcdef");
-    expect(geometry).toHaveAttribute("fill-opacity", "0.25");
+    expect(geometryPaths[0]).toHaveAttribute("fill", "#abcdef");
+    expect(geometryPaths[0]).toHaveAttribute("fill-opacity", "0.25");
+    expect(geometryPaths[0]).toHaveAttribute("stroke", "none");
+    expect(geometryPaths[1]).toHaveAttribute("fill", "none");
+    expect(geometryPaths[1]).toHaveAttribute("stroke", "none");
+    expect(geometryPaths[1]).toHaveAttribute("stroke-width", "0");
   });
 
   it("accepts exact physical spans for semantic diagnostic targets and fails closed otherwise", () => {

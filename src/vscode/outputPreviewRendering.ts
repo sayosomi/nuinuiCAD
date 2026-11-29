@@ -108,6 +108,30 @@ const pathDataForSegment = (
   }).join(" ");
 };
 
+const pathContinuationDataForSegment = (
+  segment: OutputPathSegment,
+  project: (point: OutputPoint) => OutputPreviewScreenPoint
+): string => {
+  if (segment.kind === "line") {
+    const end = project(segment.end);
+    return `L ${end.x} ${end.y}`;
+  }
+  if (segment.kind === "bezier") {
+    const control1 = project(segment.control1);
+    const control2 = project(segment.control2);
+    const end = project(segment.end);
+    return `C ${control1.x} ${control1.y}, ${control2.x} ${control2.y}, ${end.x} ${end.y}`;
+  }
+  const sampleCount = Math.max(2, Math.ceil(Math.abs(segment.sweepAngleDeg) / 4));
+  return Array.from({ length: sampleCount }, (_, index) => {
+    const point = project(arcPointAt(
+      segment,
+      segment.startAngleDeg + segment.sweepAngleDeg * (index + 1) / sampleCount
+    ));
+    return `L ${point.x} ${point.y}`;
+  }).join(" ");
+};
+
 export const outputPreviewPathDataFor = (
   drawable: OutputDrawable,
   size: OutputPreviewViewportSize,
@@ -117,6 +141,32 @@ export const outputPreviewPathDataFor = (
   if (drawable.kind === "text") return null;
   if (drawable.kind === "offsetLine" || drawable.kind === "joinedPath" || drawable.kind === "polyline") return drawable.segments.map((segment) => pathDataForSegment(segment, project)).join(" ");
   return pathDataForSegment(drawable, project);
+};
+
+/**
+ * Builds one fill contour from the output plan's already-resolved path segments.
+ * Stroke paths intentionally keep their established segment-separated data.
+ */
+export const outputPreviewFillContourPathDataFor = (
+  drawable: OutputDrawable,
+  size: OutputPreviewViewportSize,
+  viewport: OutputPreviewViewport
+): string | null => {
+  if (drawable.kind !== "offsetLine" && drawable.kind !== "joinedPath" && drawable.kind !== "polyline") return null;
+  if (!drawable.fill || drawable.segments.length === 0) return null;
+
+  const project = (point: OutputPoint) => outputPreviewScreenPointFor(point, size, viewport);
+  const firstSegment = drawable.segments[0]!;
+  const firstPoint = firstSegment.kind === "arc"
+    ? arcPointAt(firstSegment, firstSegment.startAngleDeg)
+    : firstSegment.start;
+  const projectedStart = project(firstPoint);
+  const commands = [
+    `M ${projectedStart.x} ${projectedStart.y}`,
+    ...drawable.segments.map((segment) => pathContinuationDataForSegment(segment, project)),
+    "Z"
+  ].filter(Boolean);
+  return commands.join(" ");
 };
 
 export const outputPreviewTextTransformFor = (
