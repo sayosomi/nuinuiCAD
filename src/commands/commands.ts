@@ -5,7 +5,6 @@ import { pickCommandDefinitions } from "./pickCommandDefinitions";
 import { selectionCommandDefinitions } from "./selectionCommandDefinitions";
 import { viewModeCommandDefinitions } from "./viewModeCommandDefinitions";
 import { sourceEditorCommandDefinitions } from "./sourceEditorCommandDefinitions";
-import { bakeCommandDefinitions } from "./bakeCommands";
 import { duplicateAsSnapshotCommandDefinitions } from "./duplicateAsSnapshot";
 import type { Command, CommandContext, CommandId } from "./commandTypes";
 import { sourceEditSession } from "../editor/sourceEditSession";
@@ -21,7 +20,6 @@ export const commands = {
   ...creationCommandDefinitions,
   ...commandLineCommandDefinitions,
   ...sourceEditorCommandDefinitions,
-  ...bakeCommandDefinitions,
   ...duplicateAsSnapshotCommandDefinitions
 } as Record<CommandId, Command>;
 

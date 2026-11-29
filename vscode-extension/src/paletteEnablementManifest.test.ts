@@ -34,7 +34,6 @@ const sourceOrCanvasWhen = `(${sourceWhen}) || ${canvasWhen}`;
 const sourceOrModulePreviewWhen = `(${sourceWhen}) || ${modulePreviewWhen}`;
 const canvasSelectionEnablement = `${canvasWhen} && nuinuiCAD.canvasHasSelection`;
 const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasHasSelection`;
-const bakeEnablement = `(${sourceWhen} && nuinuiCAD.bakeSourceTarget) || ((activeWebviewPanelId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.modulePreview') && nuinuiCAD.canvasHasSelection)`;
 const coordinatePointConversionExplorerWhen = "view == nuinuiCAD.elements && viewItem == 'nuinuiCAD.coordinatePointConversionTarget'";
 
 const expectedCommandEnablement = new Map<string, string>([
@@ -55,8 +54,6 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.clearCanvasSelection", canvasSelectionEnablement],
   ["nuinuiCAD.selectParentGroup", canvasSelectionEnablement],
   ["nuinuiCAD.selectInstance", `${canvasWhen} && nuinuiCAD.canvasCanSelectInstance`],
-  ["nuinuiCAD.bakeCurrentShape", bakeEnablement],
-  ["nuinuiCAD.bakeBaseShape", bakeEnablement],
   ["nuinuiCAD.duplicateAsSnapshot", duplicateSnapshotEnablement]
 ]);
 
@@ -78,8 +75,6 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.clearCanvasSelection", canvasWhen],
   ["nuinuiCAD.selectParentGroup", canvasWhen],
   ["nuinuiCAD.selectInstance", canvasWhen],
-  ["nuinuiCAD.bakeCurrentShape", sourceOrCanvasWhen],
-  ["nuinuiCAD.bakeBaseShape", sourceOrCanvasWhen],
   ["nuinuiCAD.duplicateAsSnapshot", activeCanvasTabWhen],
   ["nuinuiCAD.createFreePointAtPointer", coordinatePointCreationPaletteWhen]
 ]);

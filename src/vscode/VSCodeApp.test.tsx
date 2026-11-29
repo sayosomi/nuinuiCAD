@@ -74,8 +74,6 @@ const drawingCanvasProps = vi.hoisted(() => ({
   canvasUpdateTerminal: null as "failed" | "unavailable" | null,
   fitDrawingOperation: vi.fn(),
   currentReferencePickAuthorityFor: null as VscodeReferencePickAuthorityFor | null,
-  bakeSandboxTargetIds: null as string[] | null,
-  bakeSandboxPromise: null as Promise<unknown> | null,
   multiDocumentRuntimePresentation: null as VscodeMultiDocumentCanvasRuntimePresentation | null,
   hostRootDocumentId: null as string | null,
   hostDocumentEpoch: 0,
@@ -95,7 +93,6 @@ const evaluationTransportCapture = vi.hoisted(() => ({
   local: null as unknown,
   localActive: true,
   multiDocument: null as unknown,
-  bake: null as unknown
 }));
 
 const completeGraphSnapshotEvaluationFor = (elements: readonly CadElement[]): EvaluationResult => ({
@@ -128,12 +125,6 @@ vi.mock("../geometry/evaluationEngine", () => ({
     effectiveEnabledElementIds: new Set(),
     effectiveVisibleElementIds: new Set()
   }),
-  evaluateElementsWithRust: vi.fn(async (_elements: unknown, options: { allowDisabledElementIds?: ReadonlySet<string> }, transport: unknown) => {
-    drawingCanvasProps.bakeSandboxTargetIds = [...(options.allowDisabledElementIds ?? [])];
-    evaluationTransportCapture.bake = transport;
-    if (drawingCanvasProps.bakeSandboxPromise) return drawingCanvasProps.bakeSandboxPromise;
-    return {};
-  })
 }));
 
 vi.mock("../geometry/useEvaluationEngine", () => ({
@@ -526,8 +517,6 @@ describe("VSCodeApp Canvas history coordinator", () => {
     drawingCanvasProps.postCanvasCommit = null;
     drawingCanvasProps.postCanonicalSourceText = null;
     drawingCanvasProps.currentReferencePickAuthorityFor = null;
-    drawingCanvasProps.bakeSandboxTargetIds = null;
-    drawingCanvasProps.bakeSandboxPromise = null;
     drawingCanvasProps.multiDocumentRuntimePresentation = null;
     drawingCanvasProps.canvasGridSettings = null;
     drawingCanvasProps.onToggleCanvasGrid = null;
@@ -545,7 +534,6 @@ describe("VSCodeApp Canvas history coordinator", () => {
     evaluationTransportCapture.local = null;
     evaluationTransportCapture.localActive = true;
     evaluationTransportCapture.multiDocument = null;
-    evaluationTransportCapture.bake = null;
   });
 
   afterEach(() => vi.restoreAllMocks());
@@ -4563,41 +4551,6 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(useCadUiStore.getState().canvasViewport).toEqual(beforeViewport);
   });
 
-  it("does not use an ineligible Module instance for a target-scoped Bake sandbox", async () => {
-    const source = [
-      "nui 1",
-      "module M() {",
-      "  point Broken = coordinate(x: 0, y: 0, enabled: false)",
-      "}",
-      "instance A = M()"
-    ].join("\n");
-    const api = { postMessage: vi.fn() };
-    render(<VSCodeAppForTest api={api} />);
-
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
-      }));
-    });
-    const instance = useCadDocumentStore.getState().elements.find((element) => element.name === "A")!;
-    selectElement(instance.id, "replace", true);
-
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: {
-          type: "canvasCommand",
-          commandId: "bakeCurrentShape",
-          emitSkippedComments: true,
-          includeHiddenGeometry: false,
-          includeDisabledGeometry: true
-        }
-      }));
-      await Promise.resolve();
-    });
-
-    expect(drawingCanvasProps.bakeSandboxTargetIds).toBeNull();
-  });
-
   it("synchronizes a successful Duplicate as Snapshot through current host authority", async () => {
     const source = "nui 1\nline AB = segment(start: (2, 4), end: (12, 4))";
     const api = { postMessage: vi.fn() };
@@ -4997,212 +4950,6 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(useCadDocumentStore.getState().selectionPast).toEqual(selectionPastBefore);
     expect(useCadDocumentStore.getState().selectionFuture).toEqual(selectionFutureBefore);
     expect(useCadUiStore.getState().selectedElementIds).toEqual(selectionBefore);
-  });
-
-  it("uses the resolved Source Bake target for a target-scoped sandbox", async () => {
-    const source = [
-      "nui 1",
-      "point Dependency = coordinate(x: 0, y: 0, enabled: false)",
-      "line Broken = segment(start: Dependency, end: (10, 0), enabled: false)"
-    ].join("\n");
-    const immediateEvaluate = vi.spyOn(VscodeRustTransport.prototype, "evaluate");
-    const api = { postMessage: vi.fn() };
-    render(<VSCodeAppForTest api={api} />);
-
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
-      }));
-    });
-    const broken = useCadDocumentStore.getState().elements.find((element) => element.name === "Broken")!;
-
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: {
-          type: "bakeSourceRequest",
-          requestId: 20,
-          documentVersion: 1,
-          normalizedSourceOffset: source.indexOf("Broken"),
-          mode: "current",
-          emitSkippedComments: true,
-          includeHiddenGeometry: false,
-          includeDisabledGeometry: true
-        }
-      }));
-      await Promise.resolve();
-    });
-
-    expect(drawingCanvasProps.bakeSandboxTargetIds).toEqual([broken.id]);
-    expect(api.postMessage).toHaveBeenCalledWith({
-      type: "bakeSourceResult",
-      requestId: 20,
-      status: "nothing"
-    });
-    expect(evaluationTransportCapture.bake).toBeTypeOf("function");
-    const bakeTransport = evaluationTransportCapture.bake as (input: { elements: [] }) => Promise<unknown>;
-    const pendingEvaluation = bakeTransport({ elements: [] });
-    void pendingEvaluation.catch(() => undefined);
-    expect(immediateEvaluate).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(["current", "base"] as const)(
-    "retains an exact Source Bake %s request while its evaluation is not current",
-    async (mode) => {
-      const source = [
-        "nui 1",
-        "point A = coordinate(x: 0, y: 0)"
-      ].join("\n");
-      const api = { postMessage: vi.fn() };
-      const dispatchBake = vi.spyOn(commandRegistry, "dispatchCommand").mockReturnValue(false);
-      evaluationStateControl.isCurrent = false;
-      const view = render(<VSCodeAppForTest api={api} />);
-
-      await act(async () => {
-        window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
-        }));
-        window.dispatchEvent(new MessageEvent("message", {
-          data: {
-            type: "bakeSourceRequest",
-            requestId: mode === "current" ? 31 : 32,
-            documentVersion: 1,
-            normalizedSourceOffset: source.indexOf("A"),
-            mode,
-            emitSkippedComments: true,
-            includeHiddenGeometry: false,
-            includeDisabledGeometry: false
-          }
-        }));
-      });
-
-      const requestId = mode === "current" ? 31 : 32;
-      expect(api.postMessage).not.toHaveBeenCalledWith({
-        type: "bakeSourceResult",
-        requestId,
-        status: "stale"
-      });
-
-      await act(async () => {
-        window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
-        }));
-      });
-      expect(api.postMessage).not.toHaveBeenCalledWith({
-        type: "bakeSourceResult",
-        requestId,
-        status: "stale"
-      });
-
-      evaluationStateControl.isCurrent = true;
-      await act(async () => {
-        view.rerender(<VSCodeAppForTest api={api} />);
-        await Promise.resolve();
-      });
-
-      expect(api.postMessage.mock.calls.filter(([message]) =>
-        message?.type === "bakeSourceResult" && message.requestId === requestId
-      )).toHaveLength(1);
-      expect(dispatchBake).toHaveBeenCalledTimes(1);
-      expect(dispatchBake).toHaveBeenCalledWith(
-        mode === "current" ? "bakeCurrentShape" : "bakeBaseShape",
-        expect.objectContaining({ sourceStatementIndex: expect.any(Number) })
-      );
-      view.unmount();
-    }
-  );
-
-  it("fails closed when a deferred Source Bake loses document authority before evaluation is current", async () => {
-    const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
-    const newerSource = "nui 1\npoint Later = coordinate(x: 100, y: 0)";
-    const api = { postMessage: vi.fn() };
-    evaluationStateControl.isCurrent = false;
-    const view = render(<VSCodeAppForTest api={api} />);
-
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
-      }));
-      window.dispatchEvent(new MessageEvent("message", {
-        data: {
-          type: "bakeSourceRequest",
-          requestId: 33,
-          documentVersion: 1,
-          normalizedSourceOffset: source.indexOf("A"),
-          mode: "current",
-          emitSkippedComments: true,
-          includeHiddenGeometry: false,
-          includeDisabledGeometry: false
-        }
-      }));
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "commitText", sourceText: newerSource, documentVersion: 2, reason: "edit" }
-      }));
-    });
-
-    evaluationStateControl.isCurrent = true;
-    await act(async () => {
-      view.rerender(<VSCodeAppForTest api={api} />);
-      await Promise.resolve();
-    });
-
-    expect(api.postMessage).toHaveBeenCalledWith({
-      type: "bakeSourceResult",
-      requestId: 33,
-      status: "stale"
-    });
-    expect(api.postMessage.mock.calls.filter(([message]) =>
-      message?.type === "bakeOperationResult" && message.surface === "source" && message.requestId === 33
-    )).toHaveLength(0);
-    view.unmount();
-  });
-
-  it("rejects a stale Source Bake sandbox without mutating the newer document", async () => {
-    const source = [
-      "nui 1",
-      "point Dependency = coordinate(x: 0, y: 0, enabled: false)",
-      "line Broken = segment(start: Dependency, end: (10, 0), enabled: false)"
-    ].join("\n");
-    let resolveSandbox!: (value: unknown) => void;
-    drawingCanvasProps.bakeSandboxPromise = new Promise((resolve) => {
-      resolveSandbox = resolve;
-    });
-    const api = { postMessage: vi.fn() };
-    render(<VSCodeAppForTest api={api} />);
-
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
-      }));
-    });
-    const newerSource = `${source}\n// newer authoritative text`;
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: {
-          type: "bakeSourceRequest",
-          requestId: 21,
-          documentVersion: 1,
-          normalizedSourceOffset: source.indexOf("Broken"),
-          mode: "current",
-          emitSkippedComments: true,
-          includeHiddenGeometry: false,
-          includeDisabledGeometry: true
-        }
-      }));
-      await Promise.resolve();
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "commitText", sourceText: newerSource, documentVersion: 2, reason: "edit" }
-      }));
-      resolveSandbox({});
-      await Promise.resolve();
-    });
-
-    expect(useCadDocumentStore.getState().sourceText).toBe(newerSource);
-    expect(useCadDocumentStore.getState().sourceText).not.toContain("Bake skipped:");
-    expect(api.postMessage).toHaveBeenCalledWith({
-      type: "bakeSourceResult",
-      requestId: 21,
-      status: "stale"
-    });
   });
 
   it("selects a concrete Module instance when a descendant is presented", async () => {

@@ -192,7 +192,6 @@ const mocks = vi.hoisted(() => ({
   showQuickPick: vi.fn(),
   showSaveDialog: vi.fn(),
   createOutputChannel: vi.fn(),
-  bakeSettings: {} as Record<string, boolean>,
   showTextDocument: vi.fn(),
   openTextDocument: vi.fn(),
   applyEdit: vi.fn(),
@@ -559,7 +558,7 @@ vi.mock("./extractModuleCommandFeature", async (importOriginal) => {
   };
 });
 
-import { activate, registerModulePreviewBakeFallback, registerModulePreviewHistoryFallback } from "./extension";
+import { activate, registerModulePreviewHistoryFallback } from "./extension";
 
 const disposable = () => ({ dispose: vi.fn() });
 
@@ -994,9 +993,7 @@ const setup = (
         if (fullKey === CANVAS_GRID_SPACING_SETTING) return mocks.canvasGridSettings.spacingMm as T;
         if (fullKey === CANVAS_GRID_MAJOR_EVERY_SETTING) return mocks.canvasGridSettings.majorEvery as T;
         if (fullKey === CANVAS_GRID_SNAP_ENABLED_SETTING) return mocks.canvasGridSettings.snapEnabled as T;
-        return Object.hasOwn(mocks.bakeSettings, fullKey)
-          ? mocks.bakeSettings[fullKey] as T
-          : defaultValue as T;
+        return defaultValue as T;
       },
       inspect: (key: string) => [
         CANVAS_GRID_ENABLED_SETTING,
@@ -1219,7 +1216,6 @@ afterEach(() => {
   mocks.showQuickPick.mockReset();
   mocks.showSaveDialog.mockReset();
   mocks.createOutputChannel.mockReset();
-  mocks.bakeSettings = {};
   mocks.showTextDocument.mockReset();
   mocks.openTextDocument.mockReset();
   mocks.applyEdit.mockReset();
@@ -3846,290 +3842,6 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommand",
       commandId: "clearCanvasSelection"
     });
-  });
-
-  it("routes Bake Current Shape from a dynamic Canvas tab to Canvas", () => {
-    setup();
-    const panel = openPanelFor();
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
-
-    commandHandlerFor("nuinuiCAD.bakeCurrentShape")?.();
-
-    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "canvasCommand",
-      commandId: "bakeCurrentShape"
-    }));
-    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["current", "nuinuiCAD.bakeCurrentShape"],
-    ["base", "nuinuiCAD.bakeBaseShape"]
-  ] as const)("completes a cold-start Source Bake %s after one readiness cycle", async (mode, command) => {
-    const source = [
-      "nui 1",
-      "point A = coordinate(x: 0, y: 0)",
-      "point B = coordinate(x: 100, y: 0)",
-      "point Derived = between(",
-      "  start: A,",
-      "  end: B,",
-      "  ratio: 0.25,",
-      ")"
-    ].join("\n");
-    const document = documentFor("/tmp/cold-start-bake.nui", "file:///tmp/cold-start-bake.nui", source);
-    const editor = editorFor(document);
-    editor.selection.active = document.positionAt(source.indexOf("Derived"));
-    setup(false, editor, [document]);
-
-    commandHandlerFor(command)?.();
-
-    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);
-    const panel = mocks.panels[0]!;
-    expect(panel.reveal).toHaveBeenCalledWith(2, true);
-    expect(panel.webview.postMessage.mock.calls.filter(([message]) => message?.type === "bakeSourceRequest")).toHaveLength(0);
-
-    await messageHandlerFor(panel)({ type: "webviewReady" });
-    expect(panel.webview.postMessage.mock.calls.filter(([message]) => message?.type === "bakeSourceRequest")).toHaveLength(0);
-
-    await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
-    const requestsAfterReadiness = panel.webview.postMessage.mock.calls
-      .map(([message]) => message)
-      .filter((message) => message?.type === "bakeSourceRequest");
-    expect(requestsAfterReadiness).toHaveLength(1);
-    expect(requestsAfterReadiness[0]).toMatchObject({
-      type: "bakeSourceRequest",
-      documentVersion: document.version,
-      normalizedSourceOffset: source.indexOf("Derived"),
-      mode
-    });
-
-    panel.active = false;
-    mocks.activeTabInput = new mocks.TabInputText(document.uri);
-    commandHandlerFor(command)?.();
-
-    await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
-    await messageHandlerFor(panel)({ type: "webviewReady" });
-    await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
-    expect(panel.webview.postMessage.mock.calls.filter(([message]) => message?.type === "bakeSourceRequest")).toHaveLength(1);
-  });
-
-  it("drops a cold-start Source Bake when the Canvas document becomes stale before readiness", async () => {
-    const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
-    const document = documentFor("/tmp/stale-cold-start-bake.nui", "file:///tmp/stale-cold-start-bake.nui", source);
-    const editor = editorFor(document);
-    editor.selection.active = document.positionAt(source.indexOf("A"));
-    setup(false, editor, [document]);
-
-    commandHandlerFor("nuinuiCAD.bakeCurrentShape")?.();
-    const panel = mocks.panels[0]!;
-    document.version = 2;
-    document.setSourceText(`${source}\n// newer authoritative text`);
-    emitDocumentChange(document);
-
-    await messageHandlerFor(panel)({ type: "webviewReady" });
-    await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
-
-    expect(panel.webview.postMessage.mock.calls.filter(([message]) => message?.type === "bakeSourceRequest")).toHaveLength(0);
-  });
-
-  it("routes Go to Source Definition from a dynamic Canvas tab to Canvas", () => {
-    setup();
-    const panel = openPanelFor();
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
-
-    commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
-
-    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "canvasSourceDefinitionRequest"
-    }));
-    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
-  });
-
-  it("resolves the Canvas context command through a dynamic Canvas tab", () => {
-    setup();
-    const panel = openPanelFor();
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
-
-    // The webview/context contribution invokes this same registered command.
-    commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
-
-    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "canvasSourceDefinitionRequest"
-    }));
-  });
-
-  it("resolves all Bake settings in the Extension Host before Canvas routing", () => {
-    mocks.bakeSettings = {
-      "nuinuiCAD.bake.emitSkippedComments": false,
-      "nuinuiCAD.bake.includeHiddenGeometry": true,
-      "nuinuiCAD.bake.includeDisabledGeometry": true
-    };
-    setup();
-    const panel = openPanelFor();
-
-    commandHandlerFor("nuinuiCAD.bakeCurrentShape")?.();
-
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({
-      type: "canvasCommand",
-      commandId: "bakeCurrentShape",
-      emitSkippedComments: false,
-      includeHiddenGeometry: true,
-      includeDisabledGeometry: true
-    });
-  });
-
-  it.each([
-    ["current", "nuinuiCAD.bakeCurrentShape"],
-    ["base", "nuinuiCAD.bakeBaseShape"]
-  ] as const)("routes active Module Preview Bake %s with the existing settings", (mode, command) => {
-    mocks.bakeSettings = {
-      "nuinuiCAD.bake.emitSkippedComments": false,
-      "nuinuiCAD.bake.includeHiddenGeometry": true,
-      "nuinuiCAD.bake.includeDisabledGeometry": true
-    };
-    setup();
-    const canvasPanel = openPanelFor();
-    canvasPanel.active = false;
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.modulePreview");
-    const fallback = vi.fn(() => true);
-    const registration = registerModulePreviewBakeFallback(fallback);
-
-    commandHandlerFor(command)?.();
-
-    expect(fallback).toHaveBeenCalledWith(mode, {
-      emitSkippedComments: false,
-      includeHiddenGeometry: true,
-      includeDisabledGeometry: true
-    });
-    expect(canvasPanel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasCommand" }));
-    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
-    registration.dispose();
-  });
-
-  it("keeps active normal Canvas Bake precedence ahead of Module Preview fallback", () => {
-    setup();
-    const canvasPanel = openPanelFor();
-    const fallback = vi.fn(() => true);
-    const registration = registerModulePreviewBakeFallback(fallback);
-
-    commandHandlerFor("nuinuiCAD.bakeCurrentShape")?.();
-
-    expect(fallback).not.toHaveBeenCalled();
-    expect(canvasPanel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "canvasCommand",
-      commandId: "bakeCurrentShape"
-    }));
-    registration.dispose();
-  });
-
-  it("keeps Bake routed to the last active Canvas while the Command Palette owns focus", () => {
-    setup();
-    const sourceEditor = mocks.activeTextEditor!;
-    const panel = openPanelFor(sourceEditor);
-    const viewStateHandler = (panel as TestPanel & { viewStateHandler: () => void }).viewStateHandler;
-    viewStateHandler();
-    panel.canvasSelection = "NormalArc";
-
-    mocks.activeTextEditor = sourceEditor;
-    mocks.visibleTextEditors = [sourceEditor];
-    panel.active = false;
-    viewStateHandler();
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
-
-    commandHandlerFor("nuinuiCAD.bakeCurrentShape")?.();
-
-    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "canvasCommand",
-      commandId: "bakeCurrentShape"
-    }));
-    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
-      type: "bakeSourceRequest"
-    }));
-    expect(panel.canvasSelection).toBe("NormalArc");
-    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
-  });
-
-  it("routes Bake through Source after switching from Canvas while the Canvas remains visible", async () => {
-    const source = [
-      "nui 1",
-      "point A = coordinate(x: 0, y: 0)",
-      "point B = coordinate(x: 100, y: 0)",
-      "point Derived = between(",
-      "  start: A,",
-      "  end: B,",
-      "  ratio: 0.25,",
-      ")"
-    ].join("\n");
-    const document = documentFor("/tmp/routing.nui", "file:///tmp/routing.nui", source);
-    const editor = editorFor(document);
-    editor.selection.active = document.positionAt(source.indexOf("Derived"));
-    setup(false, editor, [document]);
-    const panel = openPanelFor(editor);
-    await messageHandlerFor(panel)({ type: "webviewReady" });
-    await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
-
-    panel.active = false;
-    panel.canvasSelection = "NormalArc";
-    mocks.activeTabInput = new mocks.TabInputText(document.uri);
-
-    commandHandlerFor("nuinuiCAD.bakeCurrentShape")?.();
-
-    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "bakeSourceRequest",
-      normalizedSourceOffset: source.indexOf("Derived")
-    }));
-    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
-      type: "canvasCommand",
-      commandId: "bakeCurrentShape"
-    }));
-    expect(panel.canvasSelection).toBe("NormalArc");
-  });
-
-  it("routes Case K through Source when Palette focus leaves a stale Canvas tab input", async () => {
-    const source = [
-      "nui 1",
-      "style Guide {",
-      "  visible: true,",
-      "}",
-      "module Reusable() {",
-      "  point P0 = coordinate(x: 0, y: 0)",
-      "  point P1 = coordinate(x: 100, y: 0)",
-      "  export line PublicEdge [Guide] = segment(",
-      "    start: P0,",
-      "    end: P1,",
-      "  )",
-      "}",
-      "instance InstanceOne = Reusable()"
-    ].join("\n");
-    const document = documentFor("/tmp/case-k.nui", "file:///tmp/case-k.nui", source);
-    const editor = editorFor(document);
-    editor.selection.active = document.positionAt(source.indexOf("start: P0"));
-    setup(false, editor, [document]);
-    const panel = openPanelFor(editor);
-    panel.canvasSelection = "InstanceOne::PublicEdge";
-    await messageHandlerFor(panel)({ type: "webviewReady" });
-    await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
-
-    (panel as TestPanel & { viewStateHandler: () => void }).viewStateHandler();
-    panel.active = true;
-    mocks.activeTextEditor = editor;
-    mocks.visibleTextEditors = [editor];
-    mocks.activeTabInput = new mocks.TabInputText(document.uri);
-    emitActiveEditorChange(editor);
-    panel.active = false;
-    (panel as TestPanel & { viewStateHandler: () => void }).viewStateHandler();
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
-
-    commandHandlerFor("nuinuiCAD.bakeCurrentShape")?.();
-
-    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "bakeSourceRequest"
-    }));
-    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
-      type: "canvasCommand",
-      commandId: "bakeCurrentShape"
-    }));
-    expect(document.getText()).toBe(source);
   });
 
   it("routes Canvas Undo/Redo to the active Canvas webview", () => {

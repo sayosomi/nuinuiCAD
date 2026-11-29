@@ -59,10 +59,6 @@ export const canvasPresentationTranslationCatalog = {
     en: "nuinuiCAD: Activate a .nui Source Editor or Canvas before running this command.",
     ja: "nuinuiCAD: 実行する前に .nui の Source Editor または Canvas をアクティブにしてください。"
   },
-  "canvas.noBakeTarget": {
-    en: "nuinuiCAD: No geometry is available to Bake at the current Source position.",
-    ja: "nuinuiCAD: 現在の Source 位置には Bake できるジオメトリがありません。"
-  },
   "canvas.matchingOutputPreview": {
     en: "nuinuiCAD: Open Canvas from the matching active Output Preview session.",
     ja: "nuinuiCAD: 対応するアクティブな Output Preview セッションから Canvas を開いてください。"

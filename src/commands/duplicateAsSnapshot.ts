@@ -24,7 +24,7 @@ import {
   primitivesForGeometry,
   primitiveToElement,
   serializedPrimitiveLines,
-  type BakePrimitive
+  type GeometryPrimitive
 } from "./bakeGeometry";
 
 type SnapshotPresentation = NonNullable<CommandContext["duplicateSnapshotCanvasPresentation"]>;
@@ -62,7 +62,7 @@ const finiteCoordinateAnchor = (anchor: { mode: string; x?: unknown; y?: unknown
   anchor.mode === "coordinate" && typeof anchor.x === "number" && Number.isFinite(anchor.x) &&
   typeof anchor.y === "number" && Number.isFinite(anchor.y);
 
-const finitePrimitive = (primitive: BakePrimitive) => {
+const finitePrimitive = (primitive: GeometryPrimitive) => {
   switch (primitive.kind) {
     case "point": return finitePoint(primitive.point);
     case "line": return finitePoint(primitive.start) && finitePoint(primitive.end);
@@ -213,7 +213,7 @@ const exactSourceOwner = (
   return Boolean(owner.sourceDocumentId && owner.sourceIdentity && owner.source && owner.sourceLocation);
 };
 
-const elementTypeForPrimitive = (primitive: BakePrimitive): CadElement["type"] =>
+const elementTypeForPrimitive = (primitive: GeometryPrimitive): CadElement["type"] =>
   primitive.kind === "point" ? "freePoint" : primitive.kind === "line" ? "line" :
     primitive.kind === "arc" ? "arcLine" : "bezierCurve";
 
@@ -316,7 +316,7 @@ export const planDuplicateAsSnapshot = ({
     ...compiled.statementMap.elementIdByStatementIndex.values()
   ]);
 
-  const primitives: BakePrimitive[] = [];
+  const primitives: GeometryPrimitive[] = [];
   for (const targetId of selectedElementIds) {
     const matches = elementIds.get(targetId) ?? [];
     if (matches.length !== 1) {
@@ -366,7 +366,7 @@ export const planDuplicateAsSnapshot = ({
   const sourceLines = ["group {"];
   for (const primitive of primitives) {
     const id = allocatedId(elementTypeForPrimitive(primitive), usedIds);
-    const element = primitiveToElement(primitive, id, "", undefined, undefined);
+    const element = primitiveToElement(primitive, id);
     if (!finiteSnapshotElement(element)) {
       return reject(null, "スナップショットの数値表現に有限でない値が含まれます。");
     }

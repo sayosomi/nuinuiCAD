@@ -75,7 +75,6 @@ vi.mock("./referencePickSourceBridge", () => ({
 import {
   outputPreviewRevealSourceTargetForEditor,
   registerVscodeReferencePickFeature,
-  VSCODE_BAKE_SOURCE_TARGET_CONTEXT_KEY,
   VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY,
   VSCODE_REVEAL_IN_OUTPUT_PREVIEW_SOURCE_TARGET_CONTEXT_KEY
 } from "./referencePickCommandFeature";
@@ -100,7 +99,7 @@ beforeEach(() => {
 });
 
 describe("Source target availability projection", () => {
-  it("reuses Reveal and Bake target semantics without conflating their hit areas", async () => {
+  it("reuses Reveal target semantics without conflating its hit areas", async () => {
     const source = [
       "nui 1",
       "group G {",
@@ -134,15 +133,12 @@ describe("Source target availability projection", () => {
     await flushContextUpdates();
     expect(contextValue(VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY)).toBe(true);
     expect(contextValue(VSCODE_REVEAL_IN_OUTPUT_PREVIEW_SOURCE_TARGET_CONTEXT_KEY)).toBe(true);
-    expect(contextValue(VSCODE_BAKE_SOURCE_TARGET_CONTEXT_KEY)).toBe(false);
 
-    mocks.executeCommand.mockClear();
     editor.selection = { active: { offset: source.indexOf("segment") } };
     for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
     await flushContextUpdates();
     expect(contextValue(VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY)).toBe(true);
     expect(contextValue(VSCODE_REVEAL_IN_OUTPUT_PREVIEW_SOURCE_TARGET_CONTEXT_KEY)).toBe(true);
-    expect(contextValue(VSCODE_BAKE_SOURCE_TARGET_CONTEXT_KEY)).toBe(true);
 
     mocks.executeCommand.mockClear();
     editor.selection = { active: { offset: 0 } };
@@ -150,7 +146,6 @@ describe("Source target availability projection", () => {
     await flushContextUpdates();
     expect(contextValue(VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY)).toBe(false);
     expect(contextValue(VSCODE_REVEAL_IN_OUTPUT_PREVIEW_SOURCE_TARGET_CONTEXT_KEY)).toBe(false);
-    expect(contextValue(VSCODE_BAKE_SOURCE_TARGET_CONTEXT_KEY)).toBe(false);
 
     feature.dispose();
   });
@@ -221,7 +216,6 @@ describe("Source target availability projection", () => {
     await flushContextUpdates();
     expect(contextValue(VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY)).toBe(true);
     expect(contextValue(VSCODE_REVEAL_IN_OUTPUT_PREVIEW_SOURCE_TARGET_CONTEXT_KEY)).toBe(false);
-    expect(contextValue(VSCODE_BAKE_SOURCE_TARGET_CONTEXT_KEY)).toBe(true);
 
     source = "nui 1\n// target removed";
     document.version += 1;
@@ -233,12 +227,10 @@ describe("Source target availability projection", () => {
     await flushContextUpdates();
     expect(contextValue(VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY)).toBe(false);
     expect(contextValue(VSCODE_REVEAL_IN_OUTPUT_PREVIEW_SOURCE_TARGET_CONTEXT_KEY)).toBe(false);
-    expect(contextValue(VSCODE_BAKE_SOURCE_TARGET_CONTEXT_KEY)).toBe(false);
 
     mocks.executeCommand.mockClear();
     feature.dispose();
     await flushContextUpdates();
     expect(contextValue(VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY)).toBe(false);
-    expect(contextValue(VSCODE_BAKE_SOURCE_TARGET_CONTEXT_KEY)).toBe(false);
   });
 });

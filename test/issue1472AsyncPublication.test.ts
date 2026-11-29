@@ -47,7 +47,7 @@ function handPayload(elements: CadElement[], options: EvaluateElementsOptions): 
   const limit = options.evaluationLimitIndex ?? elements.length;
   const geometries: ComputedGeometry[] = [];
   for (const e of elements.slice(0, limit)) {
-    if (e.enabled === false && !options.allowDisabledElementIds?.has(e.id)) continue;
+    if (e.enabled === false) continue;
     if (e.name === "A") geometries.push(point("A", elements.length === 1 ? 7 : 0, elements.length === 1 ? 9 : 0));
     if (e.name === "B") geometries.push(point("B", x, y));
     if (e.name === "AB") {
@@ -104,6 +104,10 @@ describe("#1472 frozen real React publication traces",()=>{
   }, 125000);
 
   it.each(manifest.units)("$id",async unit=>{
+    const retiredA5AllowEvents = unit.id === "A5" ? unit.events.slice(2) : [];
+    if (unit.id === "A5") {
+      expect(retiredA5AllowEvents.map(event => event.op)).toEqual(["allow", "resolve", "allow", "resolve"]);
+    }
     let requests: Deferred[]=[];
     let props: Props;
     let mode="rust";
@@ -142,7 +146,7 @@ describe("#1472 frozen real React publication traces",()=>{
       props={elements:current.elements,options,revision:current.compiledDocumentRevision,transport:props?.transport ?? transport()};
     }
     let ordinal=0;
-    for(const event of unit.events as Event[]) {
+    for(const event of (unit.id === "A5" ? unit.events.slice(0, 2) : unit.events) as Event[]) {
       ordinal++;
       const beforeRequests=requests.length;
       const beforeWarnings=warn.mock.calls.length;
@@ -159,9 +163,8 @@ describe("#1472 frozen real React publication traces",()=>{
         expect(requests).toHaveLength(1);
       } else if(event.op==="source") {
         update(event.file!);view!.rerender(props!);
-      } else if(event.op==="limit" || event.op==="allow") {
-        options={...options,...(event.op==="limit" ? {evaluationLimitIndex:event.value===null ? undefined : Number(event.value)}
-          : {allowDisabledElementIds:event.value ? new Set([props!.elements[0].id]) : undefined})};
+      } else if(event.op==="limit") {
+        options={...options,evaluationLimitIndex:event.value===null ? undefined : Number(event.value)};
         props={...props!,options};view!.rerender(props);
       } else if(event.op==="transport") {
         props={...props!,transport:transport()};view!.rerender(props);
@@ -204,6 +207,13 @@ describe("#1472 frozen real React publication traces",()=>{
           ids.set(expected.request,actual.evaluationRequestRevision);highest=actual.evaluationRequestRevision;
         }
         assertState(actual,expected,current.compiledDocumentRevision,ids.get(expected.request)!,mode);
+        if(unit.id==="A5" && event.op==="resolve" && event.request===1) {
+          const disabledIds=props!.elements.filter(element=>element.enabled===false).map(element=>element.id);
+          for(const id of disabledIds) {
+            expect(actual.evaluation.evaluatedElementIds).not.toContain(id);
+            expect(actual.evaluation.effectiveEnabledElementIds).not.toContain(id);
+          }
+        }
         // Existing Canvas presentation policy also removes authority for fatal editor text.
         const presentation=resolveRevisionCoherentCanvasPresentation({
           current:{elements:props!.elements,canonicalElements:props!.elements,evaluationLimitIndex:options.evaluationLimitIndex,

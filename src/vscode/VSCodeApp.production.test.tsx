@@ -5,11 +5,16 @@ import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
-import { publishTestCanvasSelectionEligibility } from "../test/canvasSelectionTestUtils";
+import type { EvaluationResult } from "../types/geometry";
 import { VSCodeApp } from "./VSCodeApp";
 
+const canvasCapture = vi.hoisted(() => ({ evaluation: null as unknown }));
+
 vi.mock("./VSCodeDrawingCanvas", () => ({
-  VSCodeDrawingCanvas: () => <div data-testid="production-canvas" />
+  VSCodeDrawingCanvas: (props: { evaluation?: unknown }) => {
+    canvasCapture.evaluation = props.evaluation;
+    return <div data-testid="production-canvas" />;
+  }
 }));
 
 vi.mock("./VSCodeBenchmarkCaptureRunner", () => ({
@@ -30,20 +35,6 @@ const source = [
   ")"
 ].join("\n");
 
-const baseSource = [
-  "nui 1",
-  "point BC0 = coordinate(x: 0, y: 140)",
-  "point BC1 = coordinate(x: 100, y: 140)",
-  "line BaseCurrent = segment(",
-  "  start: BC0,",
-  "  end: BC1,",
-  ")",
-  "move BaseCurrent (",
-  "  from: (0, 140),",
-  "  to: (20, 170),",
-  ")"
-].join("\n");
-
 const rustBinary = process.env.NUINUICAD_RUST_EVALUATION_BINARY ?? resolve(
   process.cwd(),
   "rust-evaluator/target/debug/evaluation_stdio"
@@ -58,111 +49,111 @@ const productionApi = () => {
         input: `${JSON.stringify({ id: message.id, input: message.input })}\n`
       })) as { id: number; payload: unknown };
       queueMicrotask(() => {
-        window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "rustEvaluationResponse", id: response.id, payload: response.payload }
-        }));
+        act(() => {
+          window.dispatchEvent(new MessageEvent("message", {
+            data: { type: "rustEvaluationResponse", id: response.id, payload: response.payload }
+          }));
+        });
       });
     })
   };
   return api;
 };
 
-const expectBakedSource = () => {
-  const lines = useCadDocumentStore.getState().sourceText.split("\n");
-  const derivedStartLine = lines.findIndex((line) => line === "point Derived [Guide] = between(");
-  const derivedEndLine = lines.findIndex((line, index) => index > derivedStartLine && line === ")");
-  expect(derivedEndLine).toBeGreaterThanOrEqual(0);
-  expect(lines[derivedEndLine + 1]).toBe("point Derived_bake [Guide] = coordinate(x: 25, y: 0)");
-};
-
-const expectBaseBakedSource = () => {
-  const lines = useCadDocumentStore.getState().sourceText.split("\n");
-  const baseStartLine = lines.findIndex((line) => line === "line BaseCurrent = segment(");
-  const baseEndLine = lines.findIndex((line, index) => index > baseStartLine && line === ")");
-  expect(baseEndLine).toBeGreaterThanOrEqual(0);
-  expect(lines[baseEndLine + 1]).toBe("line BaseCurrent_bake = segment(start: (0, 140), end: (100, 140))");
-  expect(lines[baseEndLine + 2]).toBe("move BaseCurrent (");
-};
-
-describe.skipIf(!existsSync(rustBinary))("VS Code production Bake path", () => {
+describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () => {
   beforeEach(() => {
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
+    canvasCapture.evaluation = null;
   });
 
-  const replaceSource = async (
-    api: ReturnType<typeof productionApi>,
-    sourceText = source,
-    expectedElementName = "Derived"
-  ) => {
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "replaceTextDocument", sourceText, documentVersion: 1 }
-      }));
-      await Promise.resolve();
-    });
-    await waitFor(() => expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "rustEvaluationRequest"
-    })));
-    await waitFor(() => expect(useCadDocumentStore.getState().elements.some((element) => element.name === expectedElementName)).toBe(true));
-  };
-
-  it("bakes the selected Derived point through Canvas using the production Rust response", async () => {
+  it("duplicates the selected Canvas geometry as an unnamed current-coordinate Snapshot with Undo and Redo", async () => {
     const api = productionApi();
     render(<VSCodeApp api={api} />);
-    await replaceSource(api);
-    const derived = useCadDocumentStore.getState().elements.find((element) => element.name === "Derived")!;
-    publishTestCanvasSelectionEligibility();
-    useCadUiStore.getState().setSelectedElementId(derived.id);
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasCommand", commandId: "bakeCurrentShape" }
+        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
       }));
       await Promise.resolve();
     });
 
-    expectBakedSource();
-  }, 30_000);
+    await waitFor(() => expect(useCadDocumentStore.getState().elements.some((element) => element.name === "Derived")).toBe(true));
+    const initialState = useCadDocumentStore.getState();
+    const originalSourceText = initialState.sourceText;
+    const derived = initialState.elements.find((element) => element.name === "Derived")!;
+    const originalIds = new Set(initialState.doc.document.elements.map(({ id }) => id));
+    const initialHistoryLength = initialState.past.length;
+    act(() => {
+      useCadUiStore.getState().setCanvasSelectionEligibility(
+        initialState.elements,
+        new Set(initialState.elements.map(({ id }) => id))
+      );
+      useCadUiStore.getState().setSelectedElementId(derived.id);
+    });
 
-  it("bakes the cursor-resolved Derived point through Source using the production Rust response", async () => {
-    const api = productionApi();
-    render(<VSCodeApp api={api} />);
-    await replaceSource(api);
+    await waitFor(() => {
+      const evaluation = canvasCapture.evaluation as EvaluationResult | null;
+      expect(evaluation?.computedGeometry.get(derived.id)).toMatchObject({ kind: "point", x: 25, y: 0 });
+    });
+    const initialRustRequestCount = api.postMessage.mock.calls
+      .filter(([message]) => message?.type === "rustEvaluationRequest").length;
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: {
-          type: "bakeSourceRequest",
-          requestId: 1,
-          documentVersion: 1,
-          normalizedSourceOffset: source.indexOf("Derived"),
-          mode: "current"
-        }
+        data: { type: "canvasCommand", commandId: "duplicateAsSnapshot" }
       }));
-      await Promise.resolve();
     });
 
-    expectBakedSource();
-  }, 30_000);
+    await waitFor(() => expect(useCadDocumentStore.getState().sourceText).not.toBe(source));
+    const committedSource = useCadDocumentStore.getState().sourceText;
+    expect(committedSource.startsWith(originalSourceText)).toBe(true);
+    expect(committedSource.slice(originalSourceText.length)).toBe("\n\ngroup {\n  point = coordinate(x: 25, y: 0)\n}");
+    expect(useCadDocumentStore.getState().past).toHaveLength(initialHistoryLength + 1);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([derived.id]);
+    const committedElements = useCadDocumentStore.getState().doc.document.elements;
+    const added = committedElements.filter(({ id }) => !originalIds.has(id));
+    expect(added).toHaveLength(2);
+    const root = added.find(({ type }) => type === "group");
+    const child = added.find(({ id }) => id !== root?.id);
+    expect(root).toMatchObject({ name: "" });
+    expect(child).toMatchObject({ name: "", parentGroupId: root!.id });
+    expect(root?.modifierNames ?? []).toEqual([]);
+    expect(child?.modifierNames ?? []).toEqual([]);
+    for (const key of ["styleId", "layerId", "style", "layer"]) {
+      expect(root).not.toHaveProperty(key);
+      expect(child).not.toHaveProperty(key);
+    }
+    for (const id of originalIds) expect(committedElements.some((element) => element.id === id)).toBe(true);
 
-  it("bakes the BaseCurrent pre-move snapshot through Source using the production Rust response", async () => {
-    const api = productionApi();
-    render(<VSCodeApp api={api} />);
-    await replaceSource(api, baseSource, "BaseCurrent");
-
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: {
-          type: "bakeSourceRequest",
-          requestId: 1,
-          documentVersion: 1,
-          normalizedSourceOffset: baseSource.indexOf("BaseCurrent"),
-          mode: "base"
-        }
-      }));
-      await Promise.resolve();
+    const commits = api.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message?.type === "canvasCommit");
+    expect(commits).toHaveLength(1);
+    expect(commits[0]).toMatchObject({
+      type: "canvasCommit",
+      expectedDocumentVersion: 1,
+      mutationKind: "model-patch",
+      sourceText: committedSource
     });
 
-    expectBaseBakedSource();
+    await waitFor(() => {
+      expect(api.postMessage.mock.calls.filter(([message]) => message?.type === "rustEvaluationRequest").length)
+        .toBeGreaterThan(initialRustRequestCount);
+      const evaluation = canvasCapture.evaluation as EvaluationResult | null;
+      expect(evaluation?.computedGeometry.get(child!.id)).toMatchObject({ kind: "point", x: 25, y: 0 });
+    });
+
+    act(() => useCadDocumentStore.getState().undo());
+    expect(useCadDocumentStore.getState().sourceText).toBe(originalSourceText);
+    expect(useCadDocumentStore.getState().doc.document.elements.some(({ id }) => id === root!.id)).toBe(false);
+    act(() => useCadDocumentStore.getState().redo());
+    expect(useCadDocumentStore.getState().sourceText).toBe(committedSource);
+    const redoneElements = useCadDocumentStore.getState().doc.document.elements;
+    const redoneAdded = redoneElements.filter(({ id }) => !originalIds.has(id));
+    expect(redoneAdded).toHaveLength(2);
+    const redoneRoot = redoneAdded.find(({ type }) => type === "group");
+    expect(redoneRoot).toMatchObject({ name: "" });
+    expect(redoneAdded.some(({ id }) => id !== redoneRoot?.id &&
+      redoneElements.find((element) => element.id === id)?.parentGroupId === redoneRoot?.id)).toBe(true);
   }, 30_000);
 });

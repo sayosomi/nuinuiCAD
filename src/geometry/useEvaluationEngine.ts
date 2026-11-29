@@ -76,7 +76,6 @@ export const useEvaluationEngine = (
   const transformationRecipes = options.transformationRecipes;
   const transformationDependencyPlans = options.transformationDependencyPlans;
   const transformationNumericBindingEntries = options.transformationNumericBindingEntries;
-  const allowDisabledElementIds = options.allowDisabledElementIds;
   const drawingModifiers = options.drawingModifiers;
   const scalarProgram = options.scalarProgram;
   const bindingVersions = options.bindingVersions;
@@ -106,7 +105,6 @@ export const useEvaluationEngine = (
       ...(transformationRecipes?.length ? { transformationRecipes } : {}),
       ...(transformationDependencyPlans?.length ? { transformationDependencyPlans } : {}),
       ...(transformationNumericBindingEntries?.length ? { transformationNumericBindingEntries } : {}),
-      ...(allowDisabledElementIds?.size ? { allowDisabledElementIds } : {}),
       ...(drawingModifiers?.length ? { drawingModifiers } : {}),
       ...(scalarProgram ? { scalarProgram } : {}),
       ...(statementInfoByElementId ? { statementInfoByElementId } : {}),
@@ -135,7 +133,6 @@ export const useEvaluationEngine = (
       transformationRecipes,
       transformationDependencyPlans,
       transformationNumericBindingEntries,
-      allowDisabledElementIds,
       drawingModifiers,
       scalarProgram,
       bindingVersions,
@@ -171,7 +168,6 @@ export const useEvaluationEngine = (
       transformationRecipes,
       transformationDependencyPlans,
       transformationNumericBindingEntries,
-      allowDisabledElementIds: allowDisabledElementIds ? Array.from(allowDisabledElementIds) : undefined,
       drawingModifiers,
       scalarProgram,
       bindingVersions,
@@ -216,7 +212,6 @@ export const useEvaluationEngine = (
       transformationRecipes,
       transformationDependencyPlans,
       transformationNumericBindingEntries,
-      allowDisabledElementIds,
       drawingModifiers,
       scalarProgram,
       bindingVersions,

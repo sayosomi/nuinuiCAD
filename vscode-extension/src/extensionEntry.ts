@@ -6,8 +6,6 @@ import {
   currentCanvasThemeGeneration,
   extensionDisplayLanguage,
   normalizedCanvasGridConfiguration,
-  presentModulePreviewBakeOperationResult,
-  registerModulePreviewBakeFallback,
   registerModulePreviewHistoryFallback,
   deactivate as deactivateExtension
 } from "./extension";
@@ -110,8 +108,7 @@ const registerModulePreview = (
     canvasThemeGeneration: currentCanvasThemeGeneration,
     webviewHtml: (panel) => modulePreviewWebviewHtml(panel, context),
     canvasGridSettings: normalizedCanvasGridConfiguration,
-    evaluateWithRust: (input) => rustProcessOwner.get().request(input),
-    presentBakeOperationResult: presentModulePreviewBakeOperationResult
+    evaluateWithRust: (input) => rustProcessOwner.get().request(input)
   });
   const closeListener = vscode.workspace.onDidCloseTextDocument((document) => {
     analysisSessions.delete(document.uri.toString());
@@ -121,10 +118,6 @@ const registerModulePreview = (
   };
   context.subscriptions.push(
     feature,
-    registerModulePreviewBakeFallback((mode, settings) => feature.postBakeCommandIfActive(
-      mode === "current" ? "bakeCurrentShape" : "bakeBaseShape",
-      settings
-    )),
     registerModulePreviewHistoryFallback((direction) => feature.handoffNativeHistoryIfActive(direction)),
     ...registerModulePreviewCommands(feature),
     closeListener,

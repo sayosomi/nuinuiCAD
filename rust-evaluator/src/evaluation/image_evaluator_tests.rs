@@ -35,7 +35,6 @@ fn evaluate_image(target_pixels_per_mm: Value) -> EvaluationPayload {
         source_statement_indices: None,
         elements: vec![image_element(target_pixels_per_mm)],
         evaluation_limit_index: None,
-        allow_disabled_element_ids: None,
         drawing_modifiers: None,
         scalar_expression_payload: None,
         scalar_program: None,

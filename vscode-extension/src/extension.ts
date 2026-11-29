@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import * as vscode from "vscode";
 import { applyLineSplices } from "@nuinuicad/nui-language/document";
-import { queryDslCanvasSourceTarget, type NormalizedSourceRange } from "@nuinuicad/nui-language";
+import type { NormalizedSourceRange } from "@nuinuicad/nui-language";
 import { RustEvaluationProcess } from "./rustEvaluationProcess";
 import { RustEvaluationProcessOwner } from "./rustEvaluationProcessOwner";
 import {
@@ -28,7 +28,6 @@ import {
 } from "./compilerDiagnostics";
 import {
   createLanguageAnalysisSession,
-  currentCompiledSemanticSnapshotFor,
   type NuiLanguageAnalysisSession
 } from "./languageAnalysisSession";
 import {
@@ -121,7 +120,6 @@ import { registerVscodeGenerateRandomNumberFeature } from "./generateRandomNumbe
 import type {
   ExtensionToVscodeMessage,
   VscodeCanvasCommandId,
-  VscodeBakeSettings,
   VscodeBenchmarkConfig,
   VscodeDocumentChangeReason,
   VscodeCanvasNavigationRequest,
@@ -178,7 +176,6 @@ import {
   type CanvasGridSettings
 } from "../../src/components/canvasGrid";
 import { normalizedOffsetFromRaw, normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
-import { presentBakeOperationResult } from "./bakeOperationPresentation";
 import { canvasPresentationTextFor } from "./canvasPresentationLocalization";
 import {
   diagnosticRelatedTextFor,
@@ -230,16 +227,6 @@ type DocumentSession = VscodeWebviewSessionBase & {
   webviewReady: boolean;
   authoritativeDocumentVersion: number | null;
   pendingCanvasNavigation: VscodeCanvasNavigationRequest | null;
-  pendingBake: {
-    requestId: number;
-    documentVersion: number;
-    normalizedSourceOffset: number;
-    mode: "current" | "base";
-    emitSkippedComments: boolean;
-    includeHiddenGeometry: boolean;
-    includeDisabledGeometry: boolean;
-    delivery: "pending" | "delivered";
-  } | null;
   inFlightCanvasNavigation: {
     requestId: number;
     documentVersion: number;
@@ -262,20 +249,6 @@ type DocumentSession = VscodeWebviewSessionBase & {
 };
 
 type WebviewSession = DocumentSession | OutputPreviewSession;
-
-type BakeOperationResultMessage = Extract<VscodeToExtensionMessage, { type: "bakeOperationResult" }>;
-
-let modulePreviewBakeOperationPresenter: ((
-  message: BakeOperationResultMessage
-) => Promise<void>) | null = null;
-
-export const presentModulePreviewBakeOperationResult = (
-  message: BakeOperationResultMessage
-): Promise<void> => modulePreviewBakeOperationPresenter?.(message) ?? Promise.resolve();
-
-type LastBakeSurface =
-  | { kind: "canvas"; session: DocumentSession }
-  | { kind: "source"; document: vscode.TextDocument };
 
 export const extensionDisplayLanguage = (): string => {
   try {
@@ -584,11 +557,7 @@ export const currentCanvasThemeGeneration = (): number => activeCanvasThemeGener
 type ModulePreviewHistoryDirection = "undo" | "redo";
 type ModulePreviewHistoryFallback = (direction: ModulePreviewHistoryDirection) => boolean;
 
-type ModulePreviewBakeMode = "current" | "base";
-type ModulePreviewBakeFallback = (mode: ModulePreviewBakeMode, settings: VscodeBakeSettings) => boolean;
-
 let modulePreviewHistoryFallback: ModulePreviewHistoryFallback | null = null;
-let modulePreviewBakeFallback: ModulePreviewBakeFallback | null = null;
 
 export const registerModulePreviewHistoryFallback = (
   fallback: ModulePreviewHistoryFallback
@@ -598,18 +567,6 @@ export const registerModulePreviewHistoryFallback = (
   return {
     dispose: () => {
       if (modulePreviewHistoryFallback === fallback) modulePreviewHistoryFallback = previous;
-    }
-  };
-};
-
-export const registerModulePreviewBakeFallback = (
-  fallback: ModulePreviewBakeFallback
-): vscode.Disposable => {
-  const previous = modulePreviewBakeFallback;
-  modulePreviewBakeFallback = fallback;
-  return {
-    dispose: () => {
-      if (modulePreviewBakeFallback === fallback) modulePreviewBakeFallback = previous;
     }
   };
 };
@@ -624,7 +581,6 @@ export const activate = (
   const compilerDiagnosticCollection = vscode.languages.createDiagnosticCollection("nuinuiCAD");
   const surfaceFeedbackDiagnostics = new SurfaceFeedbackDiagnostics();
   const operationFailureEventsBySession = new WeakMap<DocumentSession, Set<number>>();
-  let bakeOutputChannel: vscode.OutputChannel | null = null;
   const rustProcessOwner = new RustEvaluationProcessOwner((onTerminated) => new RustEvaluationProcess(rustBinaryPath(context), { onTerminated }));
   const benchmarkConfig = benchmarkConfigFromEnvironment();
   const canvasOpenConfig = canvasOpenCaptureConfigFromEnvironment();
@@ -680,13 +636,10 @@ export const activate = (
   let canvasHistoryHandoffSession: DocumentSession | null = null;
   let lastActiveCanvasSession: DocumentSession | null = null;
   const coordinatePointCreationModeRuns = new Map<DocumentSession, number>();
-  let lastBakeSurface: LastBakeSurface | null = null;
   const surfaceDiagnosticsByUri = new Map<string, vscode.Diagnostic[]>();
   const multiDocumentDiagnosticsByRoot = new Map<string, Map<string, vscode.Diagnostic[]>>();
-  const sourceBakeRequestsWithStructuredSkips = new Set<number>();
   let canvasHistoryHandoffContextUpdate: Promise<void> = Promise.resolve();
   let nextNavigationRequestId = 1;
-  let nextBakeRequestId = 1;
   let nextCoordinatePointCreationStartRequestId = 1;
   let refreshNativeColorProvider: () => void = () => undefined;
   let canvasFreePointAtPointerFeature: VscodeCanvasFreePointAtPointerFeature | null = null;
@@ -721,21 +674,6 @@ export const activate = (
       updateCoordinatePointCreationContext();
     }
   });
-
-  const bakeOutputChannelFor = (): vscode.OutputChannel => {
-    if (bakeOutputChannel) return bakeOutputChannel;
-    bakeOutputChannel = vscode.window.createOutputChannel("nuinuiCAD Bake");
-    context.subscriptions.push(bakeOutputChannel);
-    return bakeOutputChannel;
-  };
-
-  const presentBakeOperationResultFor = async (message: BakeOperationResultMessage): Promise<void> => {
-    await presentBakeOperationResult(message, bakeOutputChannelFor(), {
-      showWarningMessage: (notification, action) => vscode.window.showWarningMessage(notification, action),
-      showErrorMessage: (notification, action) => vscode.window.showErrorMessage(notification, action)
-    }, extensionDisplayLanguage());
-  };
-  modulePreviewBakeOperationPresenter = presentBakeOperationResultFor;
 
   const coordinatePointConversionOutputChannelFor = (): vscode.OutputChannel => {
     if (coordinatePointConversionOutputChannel) return coordinatePointConversionOutputChannel;
@@ -952,61 +890,6 @@ export const activate = (
 
   const activeOutputPreviewSessionForOpenCommand = (): OutputPreviewSession | null =>
     outputPreviewFeature.activeSessionForOpenCommand();
-
-  const rememberBakeCanvas = (session: DocumentSession): void => {
-    lastBakeSurface = { kind: "canvas", session };
-  };
-
-  const rememberBakeSource = (document: vscode.TextDocument): void => {
-    if (isSupportedNuiDocument(document)) lastBakeSurface = { kind: "source", document };
-  };
-
-  const activeCanvasSessionForBake = (): DocumentSession | null => {
-    const activeSession = sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active);
-    if (!activeSession) return null;
-    lastActiveCanvasSession = activeSession;
-    rememberBakeCanvas(activeSession);
-    return activeSession;
-  };
-
-  const sourceEditorForBakeDocument = (document: vscode.TextDocument): vscode.TextEditor | undefined => {
-    const visibleEditor = visibleEditorFor(document);
-    if (visibleEditor && isSupportedNuiDocument(visibleEditor.document)) return visibleEditor;
-    const activeEditor = activeNuiEditor();
-    return activeEditor && sameDocument(activeEditor.document, document) ? activeEditor : undefined;
-  };
-
-  const bakeSurfaceForCommand = (options: { skipActiveCanvas?: boolean } = {}):
-    | { kind: "canvas"; session: DocumentSession }
-    | { kind: "source"; editor: vscode.TextEditor }
-    | null => {
-    if (!options.skipActiveCanvas) {
-      const activeCanvas = activeCanvasSessionForBake();
-      if (activeCanvas) return { kind: "canvas", session: activeCanvas };
-    }
-
-    const activeSource = activeNuiTextEditorForCommand();
-    if (activeSource) {
-      rememberBakeSource(activeSource.document);
-      return { kind: "source", editor: activeSource };
-    }
-
-    if (lastBakeSurface?.kind === "canvas") {
-      const session = lastBakeSurface.session;
-      if (sessions.get(session.documentUri, "canvas") === session && session.panel.visible) return { kind: "canvas", session };
-      lastBakeSurface = null;
-    } else if (lastBakeSurface?.kind === "source") {
-      const document = lastBakeSurface.document;
-      if (isOpenDocument(document)) {
-        const editor = sourceEditorForBakeDocument(document);
-        if (editor) return { kind: "source", editor };
-      } else {
-        lastBakeSurface = null;
-      }
-    }
-
-    return null;
-  };
 
   const sourceIdentityKeyFor = (source: DocumentSourceIdentity): string => source.kind === "root-current"
     ? JSON.stringify([source.kind, String(source.documentId), source.sourceRevision])
@@ -1751,29 +1634,6 @@ export const activate = (
     void session.panel.webview.postMessage(pending satisfies ExtensionToVscodeMessage);
   };
 
-  const deliverPendingBake = (session: DocumentSession): void => {
-    const pending = session.pendingBake;
-    if (
-      !pending ||
-      pending.delivery !== "pending" ||
-      !session.webviewReady ||
-      session.authoritativeDocumentVersion !== session.document.version ||
-      session.inFlightCanvasHistory !== null ||
-      canvasHistoryHandoffSession !== null
-    ) return;
-    pending.delivery = "delivered";
-    void session.panel.webview.postMessage({
-      type: "bakeSourceRequest",
-      requestId: pending.requestId,
-      documentVersion: pending.documentVersion,
-      normalizedSourceOffset: pending.normalizedSourceOffset,
-      mode: pending.mode,
-      emitSkippedComments: pending.emitSkippedComments,
-      includeHiddenGeometry: pending.includeHiddenGeometry,
-      includeDisabledGeometry: pending.includeDisabledGeometry
-    } satisfies ExtensionToVscodeMessage);
-  };
-
   const handleCanvasSourceDefinitionResult = async (
     session: DocumentSession,
     message: Extract<VscodeToExtensionMessage, { type: "canvasSourceDefinitionResult" }>
@@ -2219,7 +2079,6 @@ export const activate = (
     sourceAuthoringPositionFeature.disposeSession(session, session.document);
     canvasFreePointAtPointerFeature?.disposeSession(session, session.document);
     if (lastActiveCanvasSession === session) lastActiveCanvasSession = null;
-    if (lastBakeSurface?.kind === "canvas" && lastBakeSurface.session === session) lastBakeSurface = null;
     session.inFlightCanvasHistory = null;
     session.pendingCanvasFocus = null;
     clearCanvasHistoryHandoff(session);
@@ -2318,7 +2177,6 @@ export const activate = (
       webviewReady: false,
       authoritativeDocumentVersion: null,
       pendingCanvasNavigation: null,
-      pendingBake: null,
       inFlightCanvasNavigation: null,
       pendingCanvasFocus: null,
       pendingSourceDefinitionRequest: null,
@@ -2363,7 +2221,6 @@ export const activate = (
     };
     sessions.set(session);
     updateActiveCanvasTabContext();
-    if (panel.active) rememberBakeCanvas(session);
     updatePanelTitles();
 
     const post = (message: ExtensionToVscodeMessage) => void panel.webview.postMessage(message);
@@ -2380,7 +2237,6 @@ export const activate = (
             sessionDocumentUri: session.documentUri
           });
           session.pendingCanvasNavigation = null;
-          session.pendingBake = null;
           session.pendingCanvasFocus = null;
           session.inFlightCanvasNavigation = null;
           session.pendingSourceDefinitionRequest = null;
@@ -2416,7 +2272,6 @@ export const activate = (
       updateActiveCanvasTabContext();
       if (panel.active) {
         lastActiveCanvasSession = session;
-        rememberBakeCanvas(session);
       }
       if (panel.active && session.inFlightCanvasHistory === null) clearCanvasHistoryHandoff(session);
       flushPendingCanvasFocus(session);
@@ -2643,7 +2498,6 @@ export const activate = (
         handleInlineModuleCanvasAuthoritativeDocumentReady(session.document, message.documentVersion);
         handleExtractModuleCanvasAuthoritativeDocumentReady(session.document, message.documentVersion);
         deliverPendingCanvasNavigation(session);
-        deliverPendingBake(session);
         sessions.replayLatestMultiDocumentGraphPublication(session);
         return;
       }
@@ -2653,25 +2507,6 @@ export const activate = (
       }
       if (message.type === "canvasNavigationResult") {
         handleCanvasNavigationResult(session, message);
-        return;
-      }
-      if (message.type === "bakeOperationResult") {
-        if (message.surface === "source") {
-          if (!session.pendingBake || session.pendingBake.requestId !== message.requestId) return;
-          if (message.summary.skippedTargetCount > 0) sourceBakeRequestsWithStructuredSkips.add(message.requestId);
-          else sourceBakeRequestsWithStructuredSkips.delete(message.requestId);
-        }
-        await presentBakeOperationResultFor(message);
-        return;
-      }
-      if (message.type === "bakeSourceResult") {
-        if (!session.pendingBake || session.pendingBake.requestId !== message.requestId) return;
-        session.pendingBake = null;
-        const hasStructuredSkips = sourceBakeRequestsWithStructuredSkips.delete(message.requestId);
-        if (message.status === "nothing" && !hasStructuredSkips) {
-          void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noBakeTarget", extensionDisplayLanguage()));
-        }
-        if (message.status === "stale") resync(session);
         return;
       }
       if (message.type === "canvasCommit") {
@@ -3290,81 +3125,6 @@ export const activate = (
     void session.panel.webview.postMessage({ type: "canvasCommand", commandId } satisfies ExtensionToVscodeMessage);
   };
 
-  const bakeSettings = () => {
-    const configuration = vscode.workspace.getConfiguration("nuinuiCAD");
-    return {
-      emitSkippedComments: configuration.get<boolean>("bake.emitSkippedComments", true),
-      includeHiddenGeometry: configuration.get<boolean>("bake.includeHiddenGeometry", false),
-      includeDisabledGeometry: configuration.get<boolean>("bake.includeDisabledGeometry", false)
-    };
-  };
-
-  const executeBakeCommand = (mode: "current" | "base"): void => {
-    const settings = bakeSettings();
-    const activeCanvas = activeCanvasSessionForBake();
-    if (activeCanvas) {
-      void activeCanvas.panel.webview.postMessage({
-        type: "canvasCommand",
-        commandId: mode === "current" ? "bakeCurrentShape" : "bakeBaseShape",
-        ...settings
-      } satisfies ExtensionToVscodeMessage);
-      return;
-    }
-    if (modulePreviewBakeFallback?.(mode, settings)) return;
-    const surface = bakeSurfaceForCommand({ skipActiveCanvas: true });
-    if (surface?.kind === "canvas") {
-      const canvasSession = surface.session;
-      void canvasSession.panel.webview.postMessage({
-        type: "canvasCommand",
-        commandId: mode === "current" ? "bakeCurrentShape" : "bakeBaseShape",
-        ...settings
-      } satisfies ExtensionToVscodeMessage);
-      return;
-    }
-    if (surface?.kind !== "source") {
-      void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.sourceOrCanvasRequired", extensionDisplayLanguage()));
-      return;
-    }
-    const editor = surface.editor;
-    const document = editor.document;
-    const analysis = languageAnalysisSessionFor(document);
-    const rawSource = document.getText();
-    if (analysis.getSource() !== rawSource) analysis.replaceSource(rawSource);
-    const source = {
-      normalizedSource: normalizedSourceFor(rawSource),
-      sourceRevision: analysis.getSourceRevision()
-    };
-    const normalizedSourceOffset = normalizedOffsetFromRaw(rawSource, document.offsetAt(editor.selection.active));
-    const semantic = currentCompiledSemanticSnapshotFor(analysis, source);
-    const target = semantic?.compiled
-      ? queryDslCanvasSourceTarget({
-          source,
-          compiled: semantic.compiled,
-          position: normalizedSourceOffset
-        })
-      : null;
-    if (!target) {
-      void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noBakeTarget", extensionDisplayLanguage()));
-      return;
-    }
-    const key = documentKey(document);
-    let session = sessions.get(key, "canvas");
-    if (canvasHistoryHandoffSession !== null || (session !== undefined && session.inFlightCanvasHistory !== null)) return;
-    if (session?.pendingBake?.delivery === "delivered") return;
-    if (!session) session = createCanvasPanel(editor.document, true);
-    if (!session) return;
-    session.pendingBake = {
-      requestId: nextBakeRequestId++,
-      documentVersion: document.version,
-      normalizedSourceOffset,
-      mode,
-      ...settings,
-      delivery: "pending"
-    };
-    session.panel.reveal(vscode.ViewColumn.Beside, true);
-    deliverPendingBake(session);
-  };
-
   const goToSourceDefinition = (): void => {
     const session = canvasSessionForCommand();
     if (
@@ -3537,22 +3297,11 @@ export const activate = (
   ].map(([command, commandId]) => vscode.commands.registerCommand(command, () => {
     executeCanvasCommand(commandId as VscodeCanvasCommandId);
   }));
-  const bakeCurrentShapeCommand = vscode.commands.registerCommand(
-    "nuinuiCAD.bakeCurrentShape",
-    () => executeBakeCommand("current")
-  );
-  const bakeBaseShapeCommand = vscode.commands.registerCommand(
-    "nuinuiCAD.bakeBaseShape",
-    () => executeBakeCommand("base")
-  );
   const webviewContextCommandAliases = registerWebviewContextCommandAliases();
   const sourceContextCommandAliases = registerSourceContextCommandAliases();
 
   const closeDocumentListener = vscode.workspace.onDidCloseTextDocument((document) => {
     canvasImageRuntime.closeDocument(documentKey(document));
-    if (lastBakeSurface?.kind === "source" && sameDocument(lastBakeSurface.document, document)) {
-      lastBakeSurface = null;
-    }
     observationFeature.removeDocument(documentKey(document));
     for (const session of sessions.forDocument(documentKey(document))) {
       if (sameDocument(session.document, document)) session.panel.dispose();
@@ -3563,8 +3312,6 @@ export const activate = (
       for (const session of [...sessions.values()]) disposeSession(session);
       sessions.clear();
       updateActiveCanvasTabContext();
-      sourceBakeRequestsWithStructuredSkips.clear();
-      lastBakeSurface = null;
     }
   };
   const disposeRustProcess = {
@@ -3590,8 +3337,6 @@ export const activate = (
     toggleCanvasGridSnapCommand,
     canvasGridCommandFeature,
     ...canvasCommandDisposables,
-    bakeCurrentShapeCommand,
-    bakeBaseShapeCommand,
     webviewContextCommandAliases,
     sourceContextCommandAliases,
     closeDocumentListener,
@@ -3624,18 +3369,13 @@ export const activate = (
     }
   }
 
-  const activeBakeSourceListener = vscode.window.onDidChangeActiveTextEditor((editor) => {
-    if (!editor || !isSupportedNuiDocument(editor.document)) return;
-    rememberBakeSource(editor.document);
-  });
   const activeCanvasTabContextListeners = vscode.Disposable.from(
     vscode.window.tabGroups.onDidChangeTabs(updateActiveCanvasTabContext),
     vscode.window.tabGroups.onDidChangeTabGroups(updateActiveCanvasTabContext)
   );
   updateActiveCanvasTabContext();
-  context.subscriptions.push(activeBakeSourceListener, activeCanvasTabContextListeners);
+  context.subscriptions.push(activeCanvasTabContextListeners);
 };
 
 export const deactivate = (): void => {
-  modulePreviewBakeOperationPresenter = null;
 };
