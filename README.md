@@ -52,7 +52,7 @@ nuinuiCAD is not yet distributed for general use. Development currently targets 
 
 ## Development status
 
-Current development work is publicly mirrored in [GitHub Issues](https://github.com/sayosomi/nuinuiCAD/issues).
+Current development work is tracked in [GitHub Issues](https://github.com/sayosomi/nuinuiCAD/issues).
 
 ## Documentation
 
@@ -61,15 +61,11 @@ Current development work is publicly mirrored in [GitHub Issues](https://github.
 
 ## Development
 
-nuinuiCAD uses a Codex-only development workflow. The Human decides product behavior, handles the native VS Code E2E, and approves exceptions. Codex performs Issue authoring, scoped implementation, independent review and environment setup through four dedicated skills.
-
-The canonical task contract is a GitHub Issue; the repository owns its durable engineering policy and the development workflow:
-
-- [Development workflow and Human E2E policy](docs/development/workflow.md)
-- [GitHub Issue authoring and labels](docs/development/github-issues.md)
-- [Agent engineering rules](AGENTS.md)
-
-Human E2E is performed by the Human, not by an MCP or agent-controlled product GUI. The default merge gate requires review, CI and required Human E2E PASS; only an explicitly declared away period allows merge with E2E pending and the Issue kept open.
+- [Product and engineering principles](AGENTS.md)
+- [Current architecture](ARCHITECTURE.md)
+- [Development workflow](docs/development/workflow.md)
+- [GitHub Issue conventions](docs/development/github-issues.md)
+- [Human E2E preparation](.agents/skills/nuinuicad-e2e/SKILL.md)
 
 ## Third-party licenses
 
