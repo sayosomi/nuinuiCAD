@@ -45,6 +45,7 @@ const FULL_NODE_FILES = new Set([
 
 const LIFECYCLE_STRESS_RUNNER = "scripts/ci/runLifecycleStress.mjs";
 const TEST_BACKED_DOCUMENTATION_PREFIX = "docs/module/manual-fixtures/";
+const DSL_REFERENCE_ROOT_FILES = new Set(["llms.txt", "llms-full.txt"]);
 
 const fullCheckFlags = () => ({
   node: true,
@@ -78,7 +79,7 @@ const isDocumentationPath = (path) =>
   [...POLICY_FILES].some((file) => path.endsWith(`/${file}`));
 
 const isDslReferencePath = (path) =>
-  path === "docs/dsl.md" || path.startsWith("docs/dsl/");
+  DSL_REFERENCE_ROOT_FILES.has(path) || path === "docs/dsl.md" || path.startsWith("docs/dsl/");
 
 const isParityTestPath = (path) =>
   path.startsWith("test/fixtures/evaluation/");
