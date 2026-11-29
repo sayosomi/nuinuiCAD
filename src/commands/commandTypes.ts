@@ -26,12 +26,6 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 
 export type { BezierHandleRole };
 
-export type BakeSandboxEvaluation = {
-  evaluation: EvaluationResult;
-  targetIds: readonly ElementId[];
-  compiledDocumentRevision: number;
-};
-
 export type CanvasFitDrawingPresentation = {
   elements: readonly CadElement[];
   visibilityProfiles: readonly VisibilityProfile[];
@@ -148,8 +142,6 @@ export type CommandId =
   | "addMove"
   | "addSymmetricMove"
   | "reverseSelectedPath"
-  | "bakeCurrentShape"
-  | "bakeBaseShape"
   | "duplicateAsSnapshot"
   | "addImage"
   | "addBezierIntermediatePoint"
@@ -234,15 +226,6 @@ export type CommandContext = {
   evaluationIsCurrent?: boolean;
   /** Source statement selected by a host-side source cursor query. */
   sourceStatementIndex?: number;
-  /** Bake-only selection captured before an asynchronous sandbox evaluation. */
-  bakeSelectedElementIds?: readonly ElementId[];
-  emitSkippedComments?: boolean;
-  includeHiddenGeometry?: boolean;
-  includeDisabledGeometry?: boolean;
-  /** Bake-only sandbox evaluation; accepted only with explicit target/current metadata. */
-  bakeDisabledEvaluation?: EvaluationResult;
-  bakeDisabledEvaluationTargetIds?: readonly ElementId[];
-  bakeDisabledEvaluationIsCurrent?: boolean;
   /** Exact Canvas selection captured with the source/evaluation authority for Duplicate as Snapshot. */
   duplicateSnapshotSelectedElementIds?: readonly ElementId[];
   /** Prevents a failed graph authority from falling back to local Canvas ownership. */
@@ -274,8 +257,6 @@ export type CommandContext = {
     showCanvasPoints: boolean;
     canvasLayerPresentation?: CanvasLayerPresentation;
   };
-  /** Optional on-demand Bake sandbox provider when a current precomputed sandbox evaluation is unavailable. */
-  prepareBakeSandbox?: (targetIds: readonly ElementId[]) => Promise<BakeSandboxEvaluation | null>;
   selectionMode?: "replace" | "add" | "toggle" | "range";
   /** Source Editor folded-block move: use elementId alone instead of the current multi-selection. */
   moveCursorElementOnly?: boolean;

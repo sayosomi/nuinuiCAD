@@ -38,10 +38,6 @@
         "label": "%submenu.convert%"
       },
       {
-        "id": "nuinuiCAD.sourceBake",
-        "label": "%submenu.source.bake%"
-      },
-      {
         "id": "nuinuiCAD.webview.canvasViewport",
         "label": "%submenu.webview.viewport%"
       },
@@ -60,10 +56,6 @@
       {
         "id": "nuinuiCAD.webview.convertPoint",
         "label": "%submenu.webview.convertPoint%"
-      },
-      {
-        "id": "nuinuiCAD.webview.bake",
-        "label": "%submenu.webview.bake%"
       }
     ],
     "keybindings": [
@@ -275,18 +267,6 @@
         "when": "editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
       },
       {
-        "command": "nuinuiCAD.bakeCurrentShape",
-        "key": "ctrl+shift+alt+s",
-        "mac": "ctrl+shift+s",
-        "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.bakeSourceTarget) || ((activeWebviewPanelId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.modulePreview') && nuinuiCAD.canvasHasSelection && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
-      },
-      {
-        "command": "nuinuiCAD.bakeBaseShape",
-        "key": "ctrl+shift+alt+b",
-        "mac": "ctrl+shift+b",
-        "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.bakeSourceTarget) || ((activeWebviewPanelId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.modulePreview') && nuinuiCAD.canvasHasSelection && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
-      },
-      {
         "command": "nuinuiCAD.pickReferenceFromCanvas",
         "key": "alt+enter",
         "mac": "alt+enter",
@@ -444,14 +424,6 @@
         {
           "command": "nuinuiCAD.toggleCanvasPoints",
           "when": "activeWebviewPanelId == 'nuinuiCAD.canvas'"
-        },
-        {
-          "command": "nuinuiCAD.bakeCurrentShape",
-          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.canvas'"
-        },
-        {
-          "command": "nuinuiCAD.bakeBaseShape",
-          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.canvas'"
         },
         {
           "command": "nuinuiCAD.duplicateAsSnapshot",
@@ -701,8 +673,8 @@
           "group": "1_modification@8"
         },
         {
-          "submenu": "nuinuiCAD.webview.bake",
-          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.modulePreview') && webviewSection == 'element' && nuinuiCAD.canvasHasSelection",
+          "command": "nuinuiCAD.duplicateAsSnapshot",
+          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection",
           "group": "1_modification@9"
         },
         {
@@ -874,20 +846,6 @@
           "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget"
         }
       ],
-      "nuinuiCAD.webview.bake": [
-        {
-          "command": "nuinuiCAD.bakeCurrentShape",
-          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.modulePreview') && webviewSection == 'element' && nuinuiCAD.canvasHasSelection"
-        },
-        {
-          "command": "nuinuiCAD.bakeBaseShape",
-          "when": "(webviewId == 'nuinuiCAD.canvas' || webviewId == 'nuinuiCAD.modulePreview') && webviewSection == 'element' && nuinuiCAD.canvasHasSelection"
-        },
-        {
-          "command": "nuinuiCAD.duplicateAsSnapshot",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection"
-        }
-      ],
       "editor/context": [
         {
           "command": "nuinuiCAD.createGeometry",
@@ -948,21 +906,6 @@
           "command": "nuinuiCAD.stepSourceValueBackward",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget",
           "group": "2_nuinuiCAD@10"
-        },
-        {
-          "submenu": "nuinuiCAD.sourceBake",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.bakeSourceTarget",
-          "group": "2_nuinuiCAD@11"
-        }
-      ],
-      "nuinuiCAD.sourceBake": [
-        {
-          "command": "nuinuiCAD.bakeCurrentShape",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.bakeSourceTarget"
-        },
-        {
-          "command": "nuinuiCAD.bakeBaseShape",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.bakeSourceTarget"
         }
       ]
     },
@@ -1188,20 +1131,6 @@
         "title": "%command.configureCanvasGrid.title%"
       },
       {
-        "command": "nuinuiCAD.bakeCurrentShape",
-        "title": "%command.bakeCurrentShape.title%",
-        "shortTitle": "%command.bakeCurrentShape.shortTitle%",
-        "category": "nuinuiCAD",
-        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.bakeSourceTarget) || ((activeWebviewPanelId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.modulePreview') && nuinuiCAD.canvasHasSelection)"
-      },
-      {
-        "command": "nuinuiCAD.bakeBaseShape",
-        "title": "%command.bakeBaseShape.title%",
-        "shortTitle": "%command.bakeBaseShape.shortTitle%",
-        "category": "nuinuiCAD",
-        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.bakeSourceTarget) || ((activeWebviewPanelId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.modulePreview') && nuinuiCAD.canvasHasSelection)"
-      },
-      {
         "command": "nuinuiCAD.duplicateAsSnapshot",
         "title": "%command.duplicateAsSnapshot.title%",
         "shortTitle": "%command.duplicateAsSnapshot.shortTitle%",
@@ -1350,21 +1279,6 @@
           "default": false,
           "scope": "application",
           "description": "%configuration.developer.mcpObservation.enabled.description%"
-        },
-        "nuinuiCAD.bake.emitSkippedComments": {
-          "type": "boolean",
-          "default": true,
-          "description": "%configuration.bake.emitSkippedComments.description%"
-        },
-        "nuinuiCAD.bake.includeHiddenGeometry": {
-          "type": "boolean",
-          "default": false,
-          "description": "%configuration.bake.includeHiddenGeometry.description%"
-        },
-        "nuinuiCAD.bake.includeDisabledGeometry": {
-          "type": "boolean",
-          "default": false,
-          "description": "%configuration.bake.includeDisabledGeometry.description%"
         },
         "nuinuiCAD.inlineModule.emitOmittedBranchComments": {
           "type": "boolean",

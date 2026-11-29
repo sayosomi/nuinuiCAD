@@ -366,7 +366,7 @@ export const planDuplicateAsSnapshot = ({
   const sourceLines = ["group {"];
   for (const primitive of primitives) {
     const id = allocatedId(elementTypeForPrimitive(primitive), usedIds);
-    const element = primitiveToElement(primitive, id, "", undefined, undefined);
+    const element = primitiveToElement(primitive, id);
     if (!finiteSnapshotElement(element)) {
       return reject(null, "スナップショットの数値表現に有限でない値が含まれます。");
     }
