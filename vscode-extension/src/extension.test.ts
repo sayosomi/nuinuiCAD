@@ -2658,38 +2658,8 @@ describe("VS Code production document lifecycle", () => {
       expect(hydrated.findIndex(message => message.type === "replaceTextDocument")).toBeLessThan(
         hydrated.findIndex(message => message.type === "multiDocumentGraphPublication" && !!message.outputPreview?.sourceEditing)
       );
-
-      let finishOpeningSource!: (value: TestEditor) => void;
-      mocks.showTextDocument.mockImplementationOnce(() => new Promise(resolve => { finishOpeningSource = resolve; }));
-      fireEvent.click(screen.getByRole("button", { name: "Insert Template…" }));
-      await waitFor(() => expect(mocks.showTextDocument).toHaveBeenCalledTimes(1));
-      diagnosticState = { status: "invalidated", documentVersion: 1, rootGeneration: 2 };
-      publish({ type: "multiDocumentGraphPublication", status: "invalidated", documentVersion: 1, hostDocumentUri: uri, graph: null });
-      await act(async () => { finishOpeningSource(editor); });
-      expect(mocks.executeCommand).not.toHaveBeenCalledWith("nuinuiCAD.insertTemplate", expect.anything());
-
-      await publishCurrent(2);
-      expect(await screen.findByRole("button", { name: "Insert Template…" })).toBeInTheDocument();
-      const insertSnippet = vi.fn(async () => true);
-      Object.assign(editor, { insertSnippet });
-      mocks.showTextDocument.mockImplementation(async () => {
-        mocks.activeTabInput = new mocks.TabInputText(document.uri);
-        return editor;
-      });
-      mocks.executeCommand.mockImplementation(async (command: string, ...args: unknown[]) => {
-        if (command === "nuinuiCAD.insertTemplate") return commandHandlerFor(command)?.(...args);
-        return undefined;
-      });
-      mocks.showQuickPick.mockImplementation(async (items: readonly unknown[]) => items[0]);
-      fireEvent.click(screen.getByRole("button", { name: "Insert Template…" }));
-      await waitFor(() => expect(mocks.executeCommand).toHaveBeenCalledWith("nuinuiCAD.insertTemplate", {
-        documentUri: uri, expectedDocumentVersion: 1, insertionOrigin: "document-end", preselectedFamilyId: "output-print",
-        graphAuthority: { hostDocumentUri: uri, documentVersion: 1, graphRevision: 2, rootSourceRevision: 1 }
-      }));
-      await waitFor(() => expect(insertSnippet).toHaveBeenCalledWith(
-        expect.objectContaining({ value: expect.stringContaining("\nlayout ") }),
-        document.positionAt(noOutputs.length)
-      ));
+      expect(screen.getByText("Add a print or svg declaration in the Source Editor.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /insert template/i })).toBeNull();
 
       document.version = 2;
       document.setSourceText(populated);
@@ -2768,7 +2738,7 @@ describe("VS Code production document lifecycle", () => {
 
   it.each([
     "unchanged", "dirty editor", "saved write", "saved delete", "pending plan",
-    "retained publication", "before save dialog", "Source Reveal", "template picker", "navigation", "placement commit"
+    "retained publication", "before save dialog", "Source Reveal", "navigation", "placement commit"
   ] as const)(
     "guards Output Preview against a saved dependency race (%s)",
     async (scenario) => {
@@ -2780,11 +2750,11 @@ describe("VS Code production document lifecycle", () => {
         "nui 1", 'import "./bridge.nui" as bridge',
         "group G {", "  instance dart = bridge::DartCenter()", "}"
       ];
-      const source = (scenario === "template picker" ? group : [
+      const source = [
         ...group,
         "layout L {", "  place G(at: (0, 0))", "}",
         "svg Probe(layout: L, layers: [default], margin: 1)"
-      ]).join("\n");
+      ].join("\n");
       await Promise.all([
         writeFile(rootPath, source),
         writeFile(join(directory, "bridge.nui"), 'nui 1\nimport "./dart.nui" as dart\nexport dart::DartCenter\n'),
@@ -2830,12 +2800,10 @@ describe("VS Code production document lifecycle", () => {
       const bridgeErrors: unknown[] = [];
       let finishNativeWait: ((selection?: unknown) => void) | undefined;
       let exportAvailable = false;
-      let graphAvailable = false;
       const api: VscodeWebviewApi = {
         postMessage: message => {
           if (message.type === "outputPreviewExportAvailability") {
             exportAvailable = message.format === "svg";
-            graphAvailable = message.graphAuthority !== undefined;
           }
           const request = messageHandlerFor(panel)(message).catch(error => { bridgeErrors.push(error); });
           pending.add(request);
@@ -2885,27 +2853,6 @@ describe("VS Code production document lifecycle", () => {
           expect(messages().some(message => message.type === "multiDocumentGraphPublication" &&
             message.status === "current" && message.outputPreview?.sourceEditing &&
             message.graph.nodes.some(node => node.source.normalizedSource === dependency(7)))).toBe(false);
-        } else if (scenario === "template picker") {
-          const insertSnippet = vi.fn(async () => true);
-          Object.assign(editor, { insertSnippet });
-          mocks.showTextDocument.mockImplementation(async () => {
-            mocks.activeTabInput = new mocks.TabInputText(document.uri);
-            return editor;
-          });
-          mocks.executeCommand.mockImplementation(async (id: string, ...args: unknown[]) =>
-            id === "nuinuiCAD.insertTemplate" ? commandHandlerFor(id)?.(...args) : undefined);
-          let choice: unknown;
-          mocks.showQuickPick.mockImplementation((items: readonly unknown[]) => new Promise(resolve => {
-            choice = items[0];
-            finishNativeWait = resolve;
-          }));
-          await waitFor(() => expect(graphAvailable).toBe(true));
-          fireEvent.click(screen.getByRole("button", { name: "Insert Template…" }));
-          await waitFor(() => expect(mocks.showQuickPick).toHaveBeenCalledOnce());
-          await changeSavedDependency();
-          await drainAction(() => finishNativeWait?.(choice));
-          expect(insertSnippet).not.toHaveBeenCalled();
-          expect(mocks.showErrorMessage).toHaveBeenCalled();
         } else {
           expect(await screen.findByLabelText(/^output preview$/i)).toBeInTheDocument();
           expect(planAt(7), "initial plan uses saved bytes").toBeDefined();

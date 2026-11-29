@@ -261,12 +261,6 @@
         "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.coordinatePointConversionSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
       },
       {
-        "command": "nuinuiCAD.insertTemplate",
-        "key": "ctrl+shift+alt+t",
-        "mac": "ctrl+shift+t",
-        "when": "editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
-      },
-      {
         "command": "nuinuiCAD.pickReferenceFromCanvas",
         "key": "alt+enter",
         "mac": "alt+enter",
@@ -472,17 +466,6 @@
         {
           "command": "nuinuiCAD.createGeometry",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
-        },
-        {
-          "command": "nuinuiCAD.insertTemplate",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
-        },
-        {
-          "command": "nuinuiCAD.configureOfficialSnippets"
-        },
-        {
-          "command": "nuinuiCAD.sourceContext.insertTemplate",
-          "when": "false"
         },
         {
           "command": "nuinuiCAD.sourceContext.insertModulePreviewInstance",
@@ -853,11 +836,6 @@
           "group": "2_nuinuiCAD@0"
         },
         {
-          "command": "nuinuiCAD.sourceContext.insertTemplate",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly",
-          "group": "2_nuinuiCAD@0.1"
-        },
-        {
           "command": "nuinuiCAD.revealInCanvas",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.revealInCanvasSourceTarget",
           "group": "2_nuinuiCAD@1"
@@ -1170,19 +1148,6 @@
       {
         "command": "nuinuiCAD.createGeometry",
         "title": "%command.createGeometry.title%"
-      },
-      {
-        "command": "nuinuiCAD.insertTemplate",
-        "title": "%command.insertTemplate.title%",
-        "category": "nuinuiCAD"
-      },
-      {
-        "command": "nuinuiCAD.configureOfficialSnippets",
-        "title": "%command.configureOfficialSnippets.title%"
-      },
-      {
-        "command": "nuinuiCAD.sourceContext.insertTemplate",
-        "title": "%command.sourceContext.insertTemplate.title%"
       },
       {
         "command": "nuinuiCAD.sourceContext.insertModulePreviewInstance",

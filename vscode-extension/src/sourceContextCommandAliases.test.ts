@@ -34,33 +34,10 @@ describe("Source context command aliases", () => {
 
   it("contains only the Source rows whose global command titles cannot be overridden per menu", () => {
     expect(SOURCE_CONTEXT_COMMAND_ALIASES).toEqual([
-      ["nuinuiCAD.sourceContext.insertTemplate", "nuinuiCAD.insertTemplate"],
       ["nuinuiCAD.sourceContext.insertModulePreviewInstance", "nuinuiCAD.insertModulePreviewInstance"]
     ]);
     expect(new Set(SOURCE_CONTEXT_COMMAND_ALIASES.map(([alias]) => alias)).size)
       .toBe(SOURCE_CONTEXT_COMMAND_ALIASES.length);
-  });
-
-  it("does not forward the native editor/context document Uri to Insert Template", () => {
-    const registration = registerSourceContextCommandAliases();
-    const alias = "nuinuiCAD.sourceContext.insertTemplate";
-    const handler = mocks.registerCommand.mock.calls.find(([command]) => command === alias)?.[1] as
-      (...args: unknown[]) => unknown;
-    const nativeDocumentUri = {
-      scheme: "file",
-      authority: "",
-      path: "/tmp/example.nui",
-      query: "",
-      fragment: "",
-      fsPath: "/tmp/example.nui",
-      toString: () => "file:///tmp/example.nui"
-    };
-
-    handler(nativeDocumentUri);
-
-    expect(mocks.executeCommand).toHaveBeenCalledWith("nuinuiCAD.insertTemplate");
-    expect(mocks.executeCommand).toHaveBeenCalledTimes(1);
-    expect(() => registration.dispose()).not.toThrow();
   });
 
   it("forwards insertModulePreviewInstance arguments to its canonical command", () => {

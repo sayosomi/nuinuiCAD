@@ -647,12 +647,12 @@ Transformation headers use bare references for targets: `extend AB.end(...)`,
 and occurrences. Arguments read the preceding recipe prefix. Public stages,
 transformation `as`, `.base`, `.final` and stage branches are rejected.
 
-Insert Template and Create Geometry emit an editable header target hole. Pick
-from Canvas works in that empty hole, in an incomplete target list, or on an
-existing target. Extend selects one explicit endpoint, Edge selects two ordered
-endpoints, Move/Mirror Move select one or more paths, and Reverse selects one
-path. Pick replaces the header target while preserving arguments and
-comments, using the existing cancellation, revision and Undo/Redo boundaries.
+Create Geometry emits an editable header target hole. Pick from Canvas works
+in that empty hole, in an incomplete target list, or on an existing target.
+Extend selects one explicit endpoint, Edge selects two ordered endpoints,
+Move/Mirror Move select one or more paths, and Reverse selects one path. Pick
+replaces the header target while preserving arguments and comments, using the
+existing cancellation, revision and Undo/Redo boundaries.
 
 ## How to use the catalog
 

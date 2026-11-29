@@ -112,8 +112,6 @@ const commandIds = [
   "nuinuiCAD.modulePreview.toggleGeometryNames",
   "nuinuiCAD.modulePreview.togglePoints",
   "nuinuiCAD.createGeometry",
-  "nuinuiCAD.insertTemplate",
-  "nuinuiCAD.configureOfficialSnippets",
   "nuinuiCAD.createFreePointAtPointer"
 ] as const;
 const webviewContextAliasIds = [
@@ -138,7 +136,6 @@ const webviewContextAliasIds = [
   "nuinuiCAD.webview.modulePreview.hidePoints"
 ] as const;
 const sourceContextAliasIds = [
-  "nuinuiCAD.sourceContext.insertTemplate",
   "nuinuiCAD.sourceContext.insertModulePreviewInstance"
 ] as const;
 const removedStaticWebviewAliasIds = [
@@ -188,8 +185,7 @@ const staticWebviewCanonicalCommandIds = [
 const canonicalCommandsWithCategory = new Set<string>([
   ...staticWebviewCanonicalCommandIds,
   "nuinuiCAD.zoomInCanvas",
-  "nuinuiCAD.zoomOutCanvas",
-  "nuinuiCAD.insertTemplate"
+  "nuinuiCAD.zoomOutCanvas"
 ]);
 const canonicalCommandShortTitles: Partial<Record<(typeof commandIds)[number], string>> = {
   "nuinuiCAD.openCanvas": "Open Canvas",
@@ -425,10 +421,6 @@ describe("VS Code extension manifest command contributions", () => {
       } else if (command.command === "nuinuiCAD.zoomInCanvas" || command.command === "nuinuiCAD.zoomOutCanvas") {
         expect(command.category).toBe("nuinuiCAD");
         expect(japanese[titleKey]).not.toMatch(/^nuinuiCAD: /);
-      } else if (command.command === "nuinuiCAD.insertTemplate") {
-        expect(command.category).toBe("nuinuiCAD");
-        expect(english[titleKey]).toBe("Insert Template…");
-        expect(japanese[titleKey]).toBe("テンプレートを挿入…");
       } else {
         expect(japanese[titleKey]).toMatch(/^nuinuiCAD: /);
       }
@@ -439,7 +431,7 @@ describe("VS Code extension manifest command contributions", () => {
     }
 
     const tShortcutText = /(?:ctrl|cmd|control|command|⌃|⌘)\s*\+\s*(?:shift|⇧)\s*\+\s*t/i;
-    for (const commandId of ["nuinuiCAD.insertTemplate", "nuinuiCAD.replaceGeometryReferences"] as const) {
+    for (const commandId of ["nuinuiCAD.replaceGeometryReferences"] as const) {
       const command = commands.find(({ command: id }) => id === commandId);
       expect(command).toBeDefined();
       expect(resolveNlsToken(command!.title, english)).not.toMatch(tShortcutText);
@@ -458,15 +450,12 @@ describe("VS Code extension manifest command contributions", () => {
 
     expect(aliases.map(({ command }) => command)).toEqual(sourceContextAliasIds);
     expect(aliases.map(({ command, title }) => [command, title])).toEqual([
-      ["nuinuiCAD.sourceContext.insertTemplate", "%command.sourceContext.insertTemplate.title%"],
       ["nuinuiCAD.sourceContext.insertModulePreviewInstance", "%command.sourceContext.insertModulePreviewInstance.title%"]
     ]);
     expect(aliases.map(({ title }) => resolveNlsToken(title, english))).toEqual([
-      "nuinuiCAD: Insert Template…",
       "nuinuiCAD: Insert Module Preview Instance"
     ]);
     expect(aliases.map(({ title }) => resolveNlsToken(title, japanese))).toEqual([
-      "nuinuiCAD: テンプレートを挿入…",
       "nuinuiCAD: Module Previewのインスタンスを挿入"
     ]);
     expect(commandPalette.filter(({ command }) => sourceContextAliasIds.some((id) => id === command)))
@@ -504,8 +493,7 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD.replaceGeometryReferences",
       "nuinuiCAD.stepSourceValueForward",
       "nuinuiCAD.stepSourceValueBackward",
-      "nuinuiCAD.createGeometry",
-      "nuinuiCAD.insertTemplate"
+      "nuinuiCAD.createGeometry"
     ];
     for (const id of sourcePaletteCommands) {
       expect(commandPalette.some(({ command }) => command === id), id).toBe(true);
@@ -587,8 +575,6 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD: Toggle Module Preview Geometry Names",
       "nuinuiCAD: Toggle Module Preview Points",
       "nuinuiCAD: Create Geometry…",
-      "Insert Template…",
-      "Configure Official Snippets…",
       "nuinuiCAD: Create Coordinate Points"
     ]);
     expect(commands.map(({ command, category }) => ({ command, category }))).toEqual(commandIds.map((command) => ({
@@ -968,8 +954,6 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.modulePreview.toggleGeometryNames", when: "false" },
       { command: "nuinuiCAD.modulePreview.togglePoints", when: "false" },
       { command: "nuinuiCAD.createGeometry", when: sourcePaletteWhen },
-      { command: "nuinuiCAD.insertTemplate", when: sourceCreationContextWhen },
-      { command: "nuinuiCAD.configureOfficialSnippets" },
       { command: "nuinuiCAD.createFreePointAtPointer", when: coordinatePointCreationPaletteWhen }
     ]);
     expect(commandPalette.find(({ command }) => command === "nuinuiCAD.openModulePreview")?.when)
@@ -980,7 +964,6 @@ describe("VS Code extension manifest command contributions", () => {
     const manifest = await readManifest();
     expect(manifest.contributes?.menus?.["editor/context"]).toEqual([
       { command: "nuinuiCAD.createGeometry", when: sourceCreationContextWhen, group: "2_nuinuiCAD@0" },
-      { command: "nuinuiCAD.sourceContext.insertTemplate", when: sourceCreationContextWhen, group: "2_nuinuiCAD@0.1" },
       { command: "nuinuiCAD.revealInCanvas", when: canvasRevealContextWhen, group: "2_nuinuiCAD@1" },
       { command: "nuinuiCAD.openCanvas", when: canvasOpenFallbackContextWhen, group: "2_nuinuiCAD@1" },
       { command: "nuinuiCAD.revealInOutputPreview", when: outputPreviewRevealContextWhen, group: "2_nuinuiCAD@2" },
@@ -1062,7 +1045,6 @@ describe("VS Code extension manifest command contributions", () => {
     const editorContextCommands = (manifest.contributes?.menus?.["editor/context"] ?? []).map(({ command, submenu }) => command ?? submenu);
     expect(editorContextCommands).toEqual([
       "nuinuiCAD.createGeometry",
-      "nuinuiCAD.sourceContext.insertTemplate",
       "nuinuiCAD.revealInCanvas",
       "nuinuiCAD.openCanvas",
       "nuinuiCAD.revealInOutputPreview",
@@ -1130,21 +1112,6 @@ describe("VS Code extension manifest command contributions", () => {
       command: "nuinuiCAD.createGeometry",
       when: sourcePaletteWhen
     }]);
-    expect(commands.filter(({ command }) => command === "nuinuiCAD.insertTemplate")).toEqual([{
-      command: "nuinuiCAD.insertTemplate",
-      title: "%command.insertTemplate.title%",
-      category: "nuinuiCAD"
-    }]);
-    expect(commandPalette.filter(({ command }) => command === "nuinuiCAD.insertTemplate")).toEqual([{
-      command: "nuinuiCAD.insertTemplate",
-      when: sourceCreationContextWhen
-    }]);
-    expect(manifest.contributes?.keybindings?.filter(({ command }) => command === "nuinuiCAD.insertTemplate")).toEqual([{
-      command: "nuinuiCAD.insertTemplate",
-      key: "ctrl+shift+alt+t",
-      mac: "ctrl+shift+t",
-      when: sourceCreationKeybindingWhen
-    }]);
     expect(manifest.contributes?.keybindings?.some(({ command }) => command === "nuinuiCAD.replaceGeometryReferences")).toBe(false);
     expect(commandPalette.some(({ command, when }) => command === "nuinuiCAD.createGeometry" && when === canvasPaletteWhen)).toBe(false);
     expect(webviewContext.some(({ command, submenu }) => command === "nuinuiCAD.createGeometry" || submenu === "nuinuiCAD.create")).toBe(false);
@@ -1157,24 +1124,27 @@ describe("VS Code extension manifest command contributions", () => {
     expect(webviewContext).toContainEqual({ command: "nuinuiCAD.createFreePointAtPointer", when: coordinatePointCreationCanvasBlankWhen, group: "1_create@0" });
   });
 
-  it("keeps official snippets user-owned and exposes configuration globally", async () => {
+  it("omits the retired template insertion and official snippet commands", async () => {
     const manifest = await readManifest();
     const commands = manifest.contributes?.commands ?? [];
     const commandPalette = manifest.contributes?.menus?.commandPalette ?? [];
     const editorContext = manifest.contributes?.menus?.["editor/context"] ?? [];
     const webviewContext = manifest.contributes?.menus?.["webview/context"] ?? [];
+    const keybindings = manifest.contributes?.keybindings ?? [];
+    const retiredCommands = [
+      "nuinuiCAD.insertTemplate",
+      "nuinuiCAD.configureOfficialSnippets",
+      "nuinuiCAD.sourceContext.insertTemplate"
+    ];
 
     expect(manifest.contributes?.snippets).toBeUndefined();
-    expect(commands.filter(({ command }) => command === "nuinuiCAD.configureOfficialSnippets")).toEqual([{
-      command: "nuinuiCAD.configureOfficialSnippets",
-      title: "%command.configureOfficialSnippets.title%"
-    }]);
-    expect(commandPalette.filter(({ command }) => command === "nuinuiCAD.configureOfficialSnippets")).toEqual([{
-      command: "nuinuiCAD.configureOfficialSnippets"
-    }]);
-    expect(manifest.contributes?.keybindings?.some(({ command }) => command === "nuinuiCAD.configureOfficialSnippets")).toBe(false);
-    expect(editorContext.some(({ command }) => command === "nuinuiCAD.configureOfficialSnippets")).toBe(false);
-    expect(webviewContext.some(({ command }) => command === "nuinuiCAD.configureOfficialSnippets")).toBe(false);
+    for (const command of retiredCommands) {
+      expect(commands.some(({ command: id }) => id === command), command).toBe(false);
+      expect(commandPalette.some(({ command: id }) => id === command), command).toBe(false);
+      expect(keybindings.some(({ command: id }) => id === command), command).toBe(false);
+      expect(editorContext.some(({ command: id }) => id === command), command).toBe(false);
+      expect(webviewContext.some(({ command: id }) => id === command), command).toBe(false);
+    }
   });
 });
 
@@ -1183,7 +1153,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(37);
+    expect(keybindings).toHaveLength(36);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",
@@ -1425,12 +1395,6 @@ describe("VS Code extension manifest keybindings", () => {
         key: "ctrl+shift+alt+p",
         mac: "ctrl+shift+p",
         when: coordinatePointConversionKeybindingWhen
-      },
-      {
-        command: "nuinuiCAD.insertTemplate",
-        key: "ctrl+shift+alt+t",
-        mac: "ctrl+shift+t",
-        when: sourceCreationKeybindingWhen
       },
       {
         command: "nuinuiCAD.pickReferenceFromCanvas",

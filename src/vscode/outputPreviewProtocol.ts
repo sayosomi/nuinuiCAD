@@ -101,7 +101,6 @@ export type VscodeOutputPreviewRevealResult = GraphBoundOutputPreviewAction & (
 export type VscodeOutputPreviewToExtensionMessage =
   | { type: "outputPreviewFit" }
   | { type: "outputPreviewResetView" }
-  | (GraphBoundOutputPreviewAction & { type: "outputPreviewInsertTemplate"; documentVersion: number })
   | VscodeOutputPreviewPlanRequest
   | VscodeOutputPreviewExportAvailability
   | VscodeOutputPreviewExportRequest

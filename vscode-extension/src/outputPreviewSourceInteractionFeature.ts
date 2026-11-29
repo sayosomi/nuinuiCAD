@@ -6,11 +6,6 @@ import {
 import type { VscodeToExtensionMessage } from "../../src/vscode/protocol";
 import type { VscodeOutputPreviewGraphAuthority } from "../../src/vscode/multiDocumentGraphTransport";
 import { normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
-import {
-  isWritableSourceDocument,
-  VSCODE_SOURCE_INSERT_TEMPLATE_COMMAND_ID,
-  type SourceCreationInternalInvocation
-} from "./sourceCreationCommandFeature";
 
 export type OutputPreviewSourceInteractionSession = {
   document: vscode.TextDocument;
@@ -18,21 +13,15 @@ export type OutputPreviewSourceInteractionSession = {
 };
 
 export type OutputPreviewSourceInteractionHost = {
-  isSessionCurrent: (session: OutputPreviewSourceInteractionSession) => boolean;
   isAuthorityCurrent: (session: OutputPreviewSourceInteractionSession, authority: VscodeOutputPreviewGraphAuthority | undefined) => boolean;
   revalidateAuthority: (session: OutputPreviewSourceInteractionSession, authority: VscodeOutputPreviewGraphAuthority) => Promise<boolean>;
   isOpenDocument: (document: vscode.TextDocument) => boolean;
-  sameDocument: (left: vscode.TextDocument, right: vscode.TextDocument) => boolean;
   isNormalizedRangeSafe: (document: vscode.TextDocument, range: NormalizedSourceRange) => boolean;
   visibleEditorFor: (document: vscode.TextDocument) => vscode.TextEditor | undefined;
   resyncOutputPreview: (session: OutputPreviewSourceInteractionSession) => void;
 };
 
 export type OutputPreviewSourceInteractionFeature = {
-  handleInsertTemplate: (
-    session: OutputPreviewSourceInteractionSession,
-    message: Extract<VscodeToExtensionMessage, { type: "outputPreviewInsertTemplate" }>
-  ) => Promise<void>;
   handleSourceNavigation: (
     session: OutputPreviewSourceInteractionSession,
     message: Extract<VscodeToExtensionMessage, { type: "outputPreviewSourceNavigation" }>
@@ -50,52 +39,6 @@ export type OutputPreviewSourceInteractionFeature = {
 export const createOutputPreviewSourceInteractionFeature = (
   host: OutputPreviewSourceInteractionHost
 ): OutputPreviewSourceInteractionFeature => ({
-  handleInsertTemplate: async (session, message) => {
-    if (
-      !session.panel.active ||
-      !host.isSessionCurrent(session) ||
-      !host.isAuthorityCurrent(session, message.graphAuthority) ||
-      !host.isOpenDocument(session.document) ||
-      session.document.version !== message.documentVersion ||
-      !isWritableSourceDocument(session.document)
-    ) return;
-    if (message.graphAuthority && !await host.revalidateAuthority(session, message.graphAuthority)) return;
-
-    const visibleEditor = host.visibleEditorFor(session.document);
-    const document = session.document;
-    let editor: vscode.TextEditor | undefined;
-    try {
-      const end = document.positionAt(document.getText().length);
-      editor = await vscode.window.showTextDocument(document, {
-        viewColumn: visibleEditor?.viewColumn ?? vscode.ViewColumn.Beside,
-        preserveFocus: false,
-        preview: false,
-        selection: new vscode.Selection(end, end)
-      });
-    } catch {
-      return;
-    }
-    if (message.graphAuthority && !await host.revalidateAuthority(session, message.graphAuthority)) return;
-    if (
-      !editor ||
-      !host.isSessionCurrent(session) ||
-      !host.isAuthorityCurrent(session, message.graphAuthority) ||
-      !host.isOpenDocument(document) ||
-      document.version !== message.documentVersion ||
-      !host.sameDocument(editor.document, document) ||
-      !isWritableSourceDocument(editor.document)
-    ) return;
-
-    const invocation: SourceCreationInternalInvocation = {
-      documentUri: document.uri.toString(),
-      expectedDocumentVersion: message.documentVersion,
-      insertionOrigin: "document-end",
-      preselectedFamilyId: "output-print",
-      ...(message.graphAuthority ? { graphAuthority: message.graphAuthority } : {})
-    };
-    await vscode.commands.executeCommand(VSCODE_SOURCE_INSERT_TEMPLATE_COMMAND_ID, invocation);
-  },
-
   handleSourceNavigation: async (session, message) => {
     if (
       !session.panel.active ||

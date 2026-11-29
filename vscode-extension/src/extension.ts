@@ -3048,11 +3048,8 @@ export const activate = (
     languageAnalysisSessionFor
   });
   const sourceCreationFeature = registerVscodeSourceCreationCommandFeature({
-    context,
     activeSourceEditor: activeNuiTextEditorForCommand,
-    displayLanguageFor: extensionDisplayLanguage,
-    languageAnalysisSessionFor,
-    revalidateOutputPreviewGraphAuthority
+    displayLanguageFor: extensionDisplayLanguage
   });
 
   const canvasFreePointEndpointFor = (session: DocumentSession): VscodeCanvasFreePointAtPointerEndpoint => {
