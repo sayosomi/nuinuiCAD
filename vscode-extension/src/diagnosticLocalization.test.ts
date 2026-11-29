@@ -762,6 +762,12 @@ describe("diagnostic presentation localization", () => {
     expect(diagnosticTextFor(diagnostic, "en")).not.toBe(diagnosticTextFor(diagnostic, "ja"));
   });
 
+  it("accepts zero style width through the production compiler path", () => {
+    const diagnostics = automationDiagnosticsFor("nui 1\nstyle Guide {\n  width: 0px,\n}\n");
+
+    expect(diagnostics.some((diagnostic) => diagnostic.code === "style-width-invalid")).toBe(false);
+  });
+
   it.each([
     {
       family: "Module parser",
@@ -877,10 +883,10 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "style width",
-      source: "nui 1\nstyle Guide {\n  width: 0px,\n}\n",
+      source: "nui 1\nstyle Guide {\n  width: -0.1px,\n}\n",
       code: "style-width-invalid",
-      english: "Style width must be a positive finite decimal px literal (for example, 1.5px).",
-      japanese: "style の width は正の有限な10進数pxリテラルで指定してください(例: 1.5px)。"
+      english: "Style width must be a finite, non-negative decimal pixel literal ending in px (for example, 0px or 1.5px).",
+      japanese: "style の width は末尾に px を付けた有限な非負の10進数リテラルで指定してください(例: 0px、1.5px)。"
     },
     {
       family: "style lineType",
