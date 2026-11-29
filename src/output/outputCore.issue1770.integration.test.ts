@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { parsePdf } from "../../test/pdfArtifactInspector";
 import { canvasDrawingBoundsForVisibleIds } from "../geometry/canvasDrawingBounds";
@@ -12,6 +14,7 @@ import type { EvaluationResult } from "../types/geometry";
 import { RustEvaluationProcess } from "../node/rustEvaluationProcess";
 import { canvasRectangleMemberIds } from "../components/canvasRectangleSelection";
 import { hitTestCanvasGeometry, textHitBounds } from "../components/DrawingCanvasHitTest";
+import { LabelTextRuns } from "../components/LabelTextRuns";
 import { evaluateOutputPlan, outputDrawableBounds, rebuildOutputPlanFromResolvedPlacements, type OutputPlan, type OutputText } from "./outputCore";
 
 const fixturePath = "test/fixtures/issue-1770/label-layout.nui";
@@ -486,6 +489,21 @@ describe("Issue 1770 Base contract reproduction", () => {
       mode: "crossing",
       texts: [selectionText]
     })).toEqual([]);
+  });
+
+  it("preserves decomposed Japanese as one shared Canvas and preview grapheme run", () => {
+    const text = "か\u3099";
+    const graphemes = [...new Intl.Segmenter("und", { granularity: "grapheme" }).segment(text)];
+    expect(graphemes.map(({ segment }) => segment)).toEqual([text]);
+    const markup = renderToStaticMarkup(createElement(LabelTextRuns, {
+      text,
+      fontSize: 4,
+      x: 20,
+      y: 30,
+      anchor: "top-left"
+    }));
+    expect(markup).toContain(`textLength="4" lengthAdjust="spacingAndGlyphs">${text}</tspan>`);
+    expect(markup.match(/<tspan\b/g)).toHaveLength(1);
   });
 
   it("uses logical label bounds for fit without browser font measurement", () => {
