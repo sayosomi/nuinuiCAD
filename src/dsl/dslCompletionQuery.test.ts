@@ -45,6 +45,39 @@ describe("queryDslCompletion", () => {
     expect(labels(result)).toContain("amount");
     expect(result?.replacementRange).toEqual({ from: source.lastIndexOf("am"), to: source.length });
   });
+  it("completes place mirror literals in empty, partial, and multiline value slots only", () => {
+    const partial = "nui 1\nlayout L {\n  place G(at: (0, 0), mirror: bo)\n}";
+    const partialQuery = exactQuery(partial, "bo");
+    expect(labels(partialQuery)).toEqual(["false", "true", "both"]);
+    expect(partialQuery?.replacementRange).toEqual({ from: partial.indexOf("bo"), to: partial.indexOf("bo") + 2 });
+
+    const empty = "nui 1\nlayout L {\n  place G(at: (0, 0), mirror: )\n}";
+    const emptyPosition = empty.indexOf(")\n}");
+    const emptyQuery = queryDslCompletion({ source: { normalizedSource: empty, sourceRevision: 1 }, position: emptyPosition });
+    expect(labels(emptyQuery)).toEqual(["false", "true", "both"]);
+    expect(emptyQuery?.replacementRange).toEqual({ from: emptyPosition, to: emptyPosition });
+
+    const multiline = "nui 1\nlayout L {\n  place G(\n    at: (0, 0),\n    mirror: bo\n  )\n}";
+    const multilineQuery = exactQuery(multiline, "bo");
+    expect(labels(multilineQuery)).toEqual(["false", "true", "both"]);
+    expect(multilineQuery?.replacementRange).toEqual({ from: multiline.indexOf("bo"), to: multiline.indexOf("bo") + 2 });
+
+    const outside = [
+      "nui 1",
+      "const enabled: boolean = true",
+      'const label: string = "both"',
+      "layout L {",
+      "  place G(at: (0, 0), angle: 10)",
+      "  place G(at: (0, 0), mirror: both) // both",
+      "}",
+      "group G {",
+      "  line L = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [L], mirrorX: true)",
+      "}"
+    ].join("\n");
+    for (const marker of ["angle: 10", "enabled: boolean = true", "label: string = \"both\"", "// both", "mirrorX: true"]) {
+      expect(labels(exactQuery(outside, marker)).includes("both")).toBe(false);
+    }
+  });
   it("offers measurement builtins and typed geometry operands in construction numbers", () => {
     for (const suffix of ["", "distance(A, B) / 3 + "]) {
       const source = `nui 1\npoint A = coordinate(x: 0, y: 0)\npoint B = coordinate(x: 30, y: 40)\npoint P = between(start: A, end: B, distance: ${suffix})`;

@@ -1143,6 +1143,100 @@ describe("Output Preview application", () => {
     expect(vi.mocked(api.postMessage).mock.calls.some(([message]) => message.type === "outputPreviewPlaceCommit")).toBe(false);
   });
 
+  it("keeps one mirror-both handle while highlighting and dragging both sides", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const mirrorBothSource = [
+      "nui 1",
+      "group G {",
+      "  line Overlap = segment(start: (-10, 0), end: (10, 0))",
+      "  text Label = label(text: \"ordinary side\", anchor: (0, 5), size: 4)",
+      "}",
+      "layout L {",
+      "  place G(at: (20, 30), mirror: both)",
+      "}",
+      "svg S(layout: L, layers: [default], margin: 2)"
+    ].join("\n");
+    const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
+    mocks.evaluateOutputPlan.mockImplementation(async ({ compiledDocument, output }: Parameters<typeof actual.evaluateOutputPlan>[0]) =>
+      actual.evaluateOutputPlan({ compiledDocument, output })
+    );
+    renderFixture(mirrorBothSource);
+    sendImportedSource(mirrorBothSource);
+    const fresh = compileFreshCanonicalText(mirrorBothSource);
+    if (fresh.status === "fatal") throw new Error("invalid mirror-both Preview fixture");
+    const acceptedPlan = await actual.evaluateOutputPlan({
+      compiledDocument: fresh.doc,
+      output: fresh.doc.document.svgOutputs[0]!
+    });
+    expect(acceptedPlan.placements).toHaveLength(1);
+    expect(acceptedPlan.placements[0]?.mirror).toBe("both");
+    expect(acceptedPlan.drawables).toHaveLength(3);
+    expect(acceptedPlan.drawables.filter(({ kind }) => kind === "text")).toHaveLength(1);
+    expect(acceptedPlan.drawables[0]).toMatchObject({ start: { x: 10, y: 30 }, end: { x: 30, y: 30 } });
+    expect(acceptedPlan.drawables[2]).toMatchObject({ start: { x: 30, y: 30 }, end: { x: 10, y: 30 } });
+
+    expect(await screen.findByLabelText("Output preview")).toBeInTheDocument();
+    const svg = screen.getByLabelText("Output preview");
+    const placeId = useCadDocumentStore.getState().layouts[0]!.placements[0]!.id;
+    const handles = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")];
+    expect(handles).toHaveLength(1);
+    expect(handles[0]?.dataset.placeId).toBe(placeId);
+    const originalPaths = geometryPathData();
+    expect(originalPaths).toHaveLength(2);
+    expect(svg.querySelectorAll('text[data-output-preview-layer="geometry"]')).toHaveLength(1);
+
+    fireEvent.pointerEnter(handles[0]!);
+    await waitFor(() => expect(svg.querySelectorAll('[data-output-preview-layer="place-highlight"]')).toHaveLength(3));
+    expect(svg.querySelectorAll('path[data-output-preview-layer="place-highlight"]')).toHaveLength(2);
+    expect(svg.querySelectorAll('text[data-output-preview-layer="place-highlight"]')).toHaveLength(1);
+
+    const currentHandle = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")].find((candidate) => candidate.dataset.placeId === placeId);
+    if (!currentHandle) throw new Error("missing source place handle");
+    await act(async () => {
+      fireEvent.pointerDown(currentHandle, { button: 0, buttons: 1, pointerId: 1800, clientX: 100, clientY: 100 });
+      fireEvent.pointerMove(currentHandle, { buttons: 1, pointerId: 1800, clientX: 120, clientY: 100 });
+    });
+    expect(geometryPathData()).not.toEqual(originalPaths);
+    expect(geometryPathData()).toHaveLength(2);
+    expect(placeCommitMessages()).toHaveLength(0);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(geometryPathData()).toEqual(originalPaths));
+    expect(placeCommitMessages()).toHaveLength(0);
+
+    const escapeSafeHandle = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")].find((candidate) => candidate.dataset.placeId === placeId);
+    if (!escapeSafeHandle) throw new Error("missing source place handle after Escape cancellation");
+    await act(async () => {
+      fireEvent.pointerDown(escapeSafeHandle, { button: 0, buttons: 1, pointerId: 1801, clientX: 100, clientY: 100 });
+      fireEvent.pointerMove(escapeSafeHandle, { buttons: 1, pointerId: 1801, clientX: 120, clientY: 100 });
+      fireEvent.pointerUp(escapeSafeHandle, { button: 0, buttons: 0, pointerId: 1801, clientX: 120, clientY: 100 });
+    });
+    expect(placeCommitMessages()).toHaveLength(1);
+    const placeCommit = placeCommitMessages()[0]!;
+    expect(placeCommit.documentVersion).toBe(1);
+    expect(placeCommit.normalizedSourceSnapshot).toBe(mirrorBothSource);
+    expect(mirrorBothSource.slice(placeCommit.statementRange.from, placeCommit.statementRange.to)).toContain("place G");
+    expect(placeCommit.patches.length).toBeGreaterThan(0);
+    expect(placeCommit.patches.every((patch) =>
+      placeCommit.statementRange.from <= patch.range.from && patch.range.to <= placeCommit.statementRange.to
+    )).toBe(true);
+
+    const currentSvg = screen.getByLabelText("Output preview");
+    const viewport = document.querySelector(".output-preview-viewport");
+    if (!(viewport instanceof HTMLElement)) throw new Error("missing Output Preview viewport");
+    const initialGeometryNodes = [...currentSvg.querySelectorAll('[data-output-preview-layer="geometry"]')];
+    for (let index = 0; index < 20; index += 1) {
+      fireEvent.wheel(viewport, { deltaY: index % 2 === 0 ? -100 : 100, clientX: 300, clientY: 250 });
+      fireEvent.pointerDown(viewport, { button: 1, buttons: 4, pointerId: 1776 + index, clientX: 300, clientY: 250 });
+      fireEvent.pointerMove(viewport, { button: 1, buttons: 4, pointerId: 1776 + index, clientX: 301, clientY: 249 });
+      fireEvent.pointerUp(viewport, { button: 1, buttons: 0, pointerId: 1776 + index, clientX: 301, clientY: 249 });
+    }
+    expect(currentSvg.querySelectorAll('[data-output-preview-layer="geometry"]')).toHaveLength(3);
+    expect([...currentSvg.querySelectorAll('[data-output-preview-layer="geometry"]')]).toEqual(initialGeometryNodes);
+    expect(geometryPathData()).toHaveLength(2);
+    expect(consoleError.mock.calls.map((args) => args.map(String).join(" ")).filter((message) => /same key/i.test(message))).toEqual([]);
+  });
+
   it("keeps a standalone projection through the guarded release and delayed canonical plan promotion", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");

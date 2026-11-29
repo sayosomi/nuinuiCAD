@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   queryDslGeometryHoverDeclarationRange,
-  queryDslGeometryHoverTarget
+  queryDslGeometryHoverTarget,
+  queryDslPlaceMirrorHoverTarget
 } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 
@@ -223,5 +224,43 @@ describe("queryDslGeometryHoverTarget", () => {
       elementId: element!.id,
       semantic: { sourceRevision: 3, compiled }
     })).toBeNull();
+  });
+});
+
+describe("queryDslPlaceMirrorHoverTarget", () => {
+  const query = (source: string, marker: string) => queryDslPlaceMirrorHoverTarget({
+    source: { normalizedSource: source, sourceRevision: 3 },
+    position: source.indexOf(marker) + Math.max(0, marker.length - 1)
+  });
+
+  it("documents ordinary, mirrored, and both-side behavior at the place key and bare values", () => {
+    const source = "nui 1\nlayout L {\n  place G(at: (0, 0), mirror: both)\n}";
+    const key = query(source, "mirror");
+    const value = query(source, "both");
+    expect(key?.range).toEqual({ from: source.indexOf("mirror"), to: source.indexOf("mirror") + 6 });
+    expect(value?.range).toEqual({ from: source.indexOf("both"), to: source.indexOf("both") + 4 });
+    expect(value?.markdown).toContain("ordinary side only");
+    expect(value?.markdown).toContain("mirrored side only");
+    expect(value?.markdown).toContain("ordinary side followed by mirrored side");
+    expect(value?.markdown).toContain("labels appear only on the ordinary side");
+  });
+
+  it("maps multiline values and excludes strings, comments, other attributes, and other statements", () => {
+    const source = [
+      "nui 1",
+      "layout L {",
+      "  place G(",
+      "    at: (0, 0),",
+      "    mirror: true,",
+      "  ) // mirror: both",
+      "}",
+      'const label: string = "both"',
+      "line Copy = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Copy], mirrorX: true)"
+    ].join("\n");
+    const value = query(source, "true,");
+    expect(value?.range).toEqual({ from: source.indexOf("true,"), to: source.indexOf("true,") + 4 });
+    for (const marker of ["// mirror: both", '"both"', "mirrorX: true", "at: (0, 0)"]) {
+      expect(query(source, marker)).toBeNull();
+    }
   });
 });

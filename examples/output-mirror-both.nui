@@ -1,0 +1,15 @@
+nui 1
+
+group Front {
+  point Origin = coordinate(x: 0, y: 0)
+  line Waist = segment(start: (0, 0), end: (80, 0))
+  line WaistMirror = mirrorCopy(axis1: (0, 0), axis2: (0, 50), baseLines: [Waist])
+  text Label = label(text: "前身頃 Front\nCut 2", anchor: (0, 8), size: 5)
+}
+
+layout CutPair {
+  place Front(origin: Front::Origin, at: (100, 120), scale: 1, angle: 0, mirror: both)
+}
+
+svg Preview(layout: CutPair, layers: [default], margin: 5)
+print HomeA4(layout: CutPair, layers: [default], paper: a4, orientation: portrait, overlap: 10)

@@ -1944,6 +1944,17 @@ inaccessible, ambiguous, and non-layer references are source errors. Legacy
 be finite and non-negative. It is the safe-edge inset / retained glue-tab width
 for print assembly. The stride uses the paper's usable dimensions:
 
+`place.mirror` accepts only the bare literals `false`, `true`, and `both`.
+`false` emits the ordinary side only and is the default; `true` emits the
+mirrored side only. `both` emits every ordinary-side drawable in authored
+order, followed by the eligible mirrored-side drawables in authored order.
+Each side uses the same authored origin, position, scale, and angle, with the
+mirrored side reflecting local X before rotation. Text labels are emitted only
+on the ordinary side and retain their ordinary-side position, angle, size, and
+alignment. Other drawable kinds, including `mirrorCopy`, are emitted on both
+sides. The two sides belong to the one authored `place` and do not deduplicate
+overlapping geometry.
+
 ```text
 usableWidth  = W - 2 * overlap
 usableHeight = H - 2 * overlap

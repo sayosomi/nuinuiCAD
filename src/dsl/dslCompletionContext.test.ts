@@ -291,9 +291,32 @@ describe("dslCompletionContextAt", () => {
       });
     });
 
-    it("returns null for unrelated place/output attributes", () => {
+    it("classifies only the place mirror value slot, including empty and partial input", () => {
+      const partial = "place Group1(at: (0, 0), mirror: bo)";
+      expect(dslCompletionContextAt(partial, at(partial, "bo"))).toEqual({
+        kind: "keyword",
+        options: ["false", "true", "both"],
+        candidateKind: "literal",
+        from: partial.indexOf("bo"),
+        to: partial.indexOf("bo") + 2
+      });
+      const empty = "place Group1(at: (0, 0), mirror: )";
+      const context = dslCompletionContextAt(empty, empty.indexOf(" )") + 1);
+      expect(context).toEqual({
+        kind: "keyword", options: ["false", "true", "both"], candidateKind: "literal",
+        from: empty.indexOf(" )") + 1, to: empty.indexOf(" )") + 1
+      });
+    });
+
+    it("does not classify other mirror fields, arbitrary values, or strings", () => {
       const line = "place Group1(at: (0, 0), mirror: true)";
-      expect(dslCompletionContextAt(line, at(line, "true"))).toBeNull();
+      expect(dslCompletionContextAt(line, at(line, "true"))).toMatchObject({ kind: "keyword", candidateKind: "literal" });
+      const quoted = 'place Group1(at: (0, 0), mirror: "bo")';
+      expect(dslCompletionContextAt(quoted, at(quoted, "bo"))).toBeNull();
+      const expression = "place Group1(at: (0, 0), mirror: both + other)";
+      expect(dslCompletionContextAt(expression, at(expression, "both"))).toBeNull();
+      const other = "line P = mirrorCopy(axis1: (0, 0), axis2: (0, 1), baseLines: [L])";
+      expect(dslCompletionContextAt(other, at(other, "mirrorCopy"))).not.toMatchObject({ candidateKind: "literal" });
       const layoutLine = "print Output(layout: Layout1, layers: [default], paper: a4, overlap: 0)";
       expect(dslCompletionContextAt(layoutLine, at(layoutLine, "a4"))).toBeNull();
     });

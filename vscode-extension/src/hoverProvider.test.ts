@@ -217,6 +217,29 @@ describe("VS Code native nui Hover provider", () => {
     expect(evaluateCurrent).not.toHaveBeenCalled();
   });
 
+  it("shows static place mirror documentation without runtime evaluation", async () => {
+    const source = "nui 1\nlayout L {\n  place G(at: (0, 0), mirror: both)\n}";
+    const document = documentFor(source);
+    const session = createLanguageAnalysisSession(source);
+    const evaluateCurrent = vi.fn();
+    const provider = createNuiHoverProvider(
+      () => session,
+      { evaluateCurrent } as unknown as NuiHoverRuntimeEvaluationService
+    );
+    const offset = source.indexOf("both") + 1;
+    const position = document.positionAt(offset);
+
+    const hover = await provider.provideHover(
+      document as vscode.TextDocument,
+      position,
+      tokenFor()
+    ) as vscode.Hover | undefined;
+
+    expect((hover?.contents as vscode.MarkdownString).value).toContain("ordinary side followed by mirrored side");
+    expect((hover?.contents as vscode.MarkdownString).value).toContain("labels appear only on the ordinary side");
+    expect(evaluateCurrent).not.toHaveBeenCalled();
+  });
+
   it("returns exact semantic theme-role Hover text without runtime evaluation", async () => {
     const source = ["nui 1", "style Guide {", "  color: accent,", "}"].join("\n");
     const document = documentFor(source);

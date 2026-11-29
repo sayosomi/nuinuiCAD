@@ -2232,6 +2232,151 @@ describe("SAY-64 output core", () => {
   });
 });
 
+describe("Issue 1766 ordinary-then-mirrored placement plans", () => {
+  const numericPlacementDocument = (angle: number) => sourceFor([
+    "nui 1",
+    "group Pattern {",
+    "  point Origin = coordinate(x: 2, y: 3)",
+    "  line Probe = segment(start: (7, 6), end: (8, 9))",
+    "}",
+    "layout L {",
+    `  place Pattern(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: ${angle}, mirror: both)`,
+    "}",
+    "svg S(layout: L, layers: [default], margin: 0)"
+  ]);
+
+  it("matches independent numeric transformation oracles at zero, quarter-turn, and arbitrary angles", () => {
+    const cases = [
+      { angle: 0, ordinary: { x: 50, y: 232 }, mirrored: { x: 30, y: 232 } },
+      { angle: 90, ordinary: { x: 34, y: 236 }, mirrored: { x: 34, y: 216 } },
+      {
+        angle: 37,
+        ordinary: { x: 44.375464961558, y: 236.809963291802 },
+        mirrored: { x: 28.402754760618, y: 224.773662828762 }
+      }
+    ] as const;
+
+    for (const testCase of cases) {
+      const doc = numericPlacementDocument(testCase.angle);
+      const plan = buildOutputPlan({
+        compiledDocument: doc,
+        output: doc.document.svgOutputs[0]!,
+        evaluation: evaluationFor(doc)
+      });
+      const [ordinary, mirrored] = plan.placements[0]!.drawables;
+      if (!ordinary || ordinary.kind !== "line" || !mirrored || mirrored.kind !== "line") throw new Error("missing placement oracle lines");
+      expect(ordinary.start.x).toBeCloseTo(testCase.ordinary.x, 10);
+      expect(ordinary.start.y).toBeCloseTo(testCase.ordinary.y, 10);
+      expect(mirrored.start.x).toBeCloseTo(testCase.mirrored.x, 10);
+      expect(mirrored.start.y).toBeCloseTo(testCase.mirrored.y, 10);
+      expect(plan.placements[0]).toMatchObject({ mirror: "both", origin: { x: 2, y: 3 }, at: { x: 40, y: 226 }, scale: 2 });
+    }
+  });
+
+  it("matches an independently authored two-place control, with ordinary-side labels only", () => {
+    const common = [
+      "nui 1",
+      "style Filled {",
+      "  width: 2px,",
+      "  color: #123456,",
+      "  fill: #abcdef,",
+      "  fillOpacity: 0.5,",
+      "}",
+      "style Hidden {",
+      "  visible: false,",
+      "}",
+      "layer chosen",
+      "layer ignored",
+      "module ImportedPanel() {",
+      "  line ImportedSeam = segment(start: (11, 3), end: (16, 9))",
+      "  text ImportedCaption = label(text: \"Imported\", anchor: (12, 7), size: 3)",
+      "}",
+      "group Pattern in chosen {",
+      "  point Origin = coordinate(x: 2, y: 3)",
+      "  line Main = segment(start: (7, 6), end: (8, 9))",
+      "  curve Bezier = bezier(start: (7, 6), end: (17, 6), startAngle: 90, startLength: 2, endAngle: 180, endLength: 3)",
+      "  arc Sweep = arc(center: (12, 10), radius: 4, start: 15, end: 105, direction: @counterclockwise)",
+      "  line Composite = polyline(points: [(7, 6), (12, 13), (17, 6)], closed: false)",
+      "  line FilledOutline [Filled] = polyline(points: [(7, 6), (17, 6), (17, 16), (7, 16)], closed: true)",
+      "  line HiddenLine [Hidden] = segment(start: (100, 100), end: (110, 100))",
+      "  line IgnoredLine in ignored = segment(start: (200, 200), end: (210, 200))",
+      "  line MirrorBase = segment(start: (7, 10), end: (15, 10))",
+      "  line MirrorPreview = mirrorCopy(axis1: (0, 0), axis2: (0, 20), baseLines: [MirrorBase])",
+      "  text SameA = label(text: \"same\", anchor: (7, 6), size: 4)",
+      "  text SameB = label(text: \"same\", anchor: (7, 6), size: 4)",
+      "  text Multi = label(text: \"胸囲 ABCDEFGHIJKLMN\\nASCII line\", anchor: (8, 9), size: 5)",
+      "  instance Imported = ImportedPanel()",
+      "}",
+      "layout Both {",
+      "  place Pattern(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: 37, mirror: both)",
+      "}",
+      "layout Control {",
+      "  place Pattern(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: 37, mirror: false)",
+      "  place Pattern(origin: Pattern::Origin, at: (40, 226), scale: 2, angle: 37, mirror: true)",
+      "}"
+    ];
+    const bothDoc = sourceFor([
+      ...common,
+      "svg BothOutput(layout: Both, layers: [chosen], margin: 4)",
+      "svg ControlOutput(layout: Control, layers: [chosen], margin: 4)",
+      "print P(layout: Both, layers: [chosen], paper: a4, overlap: 10)"
+    ]);
+    const controlDoc = bothDoc;
+    const bothEvaluation = evaluationFor(bothDoc);
+    const controlEvaluation = evaluationFor(controlDoc);
+    const bothSvg = buildOutputPlan({ compiledDocument: bothDoc, output: bothDoc.document.svgOutputs[0]!, evaluation: bothEvaluation });
+    const controlSvg = buildOutputPlan({ compiledDocument: controlDoc, output: controlDoc.document.svgOutputs[1]!, evaluation: controlEvaluation });
+    const bothPlacement = bothSvg.placements[0]!;
+    const controlOrdinary = controlSvg.placements[0]!;
+    const controlMirrored = controlSvg.placements[1]!;
+    const expectedDrawables = [
+      ...controlOrdinary.drawables,
+      ...controlMirrored.drawables.filter((drawable) => drawable.kind !== "text")
+    ];
+
+    expect(bothDoc.diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
+    expect(bothEvaluation.errors).toEqual([]);
+    expect(controlEvaluation.errors).toEqual([]);
+    expect(bothSvg.placements).toHaveLength(1);
+    expect(controlSvg.placements).toHaveLength(2);
+    expect(bothPlacement.id).toBe(bothDoc.document.layouts.find(({ name }) => name === "Both")!.placements[0]!.id);
+    expect(bothPlacement.mirror).toBe("both");
+    expect(bothSvg.drawables).toEqual(expectedDrawables);
+    expect(bothSvg.rustPayload.drawables).toEqual(bothSvg.drawables);
+    expect(bothSvg.drawables.some(({ name }) => name === "HiddenLine" || name === "IgnoredLine")).toBe(false);
+    expect(bothSvg.drawables.filter(({ name }) => name === "MirrorPreview")).toHaveLength(2);
+    expect(bothSvg.drawables.filter(({ name }) => name === "ImportedSeam")).toHaveLength(2);
+    expect(bothSvg.drawables.find(({ name }) => name === "FilledOutline")).toMatchObject({
+      kind: "polyline",
+      fill: { colorHex: "#abcdef", opacity: 0.5 },
+      stroke: { colorHex: "#123456", widthMm: 2 * PX_TO_MM }
+    });
+    expect(bothSvg.drawables.filter(({ name }) => name === "Sweep").map((drawable) =>
+      drawable.kind === "arc" ? drawable.sweepAngleDeg : null
+    )).toEqual([90, -90]);
+
+    const labels = bothSvg.drawables.filter((drawable): drawable is Extract<OutputDrawable, { kind: "text" }> => drawable.kind === "text");
+    expect(labels.map(({ name }) => name)).toEqual(["SameA", "SameB", "Multi", "ImportedCaption"]);
+    expect(new Set(labels.map(({ elementId }) => elementId)).size).toBe(4);
+    expect(labels.map(({ text }) => text)).toEqual(["same", "same", "胸囲 ABCDEFGHIJKLMN\nASCII line", "Imported"]);
+    expect(labels.every(({ mirrorX, rotationDeg, fontSizeMm }) => mirrorX === false && rotationDeg === 37 && fontSizeMm > 0)).toBe(true);
+    expect(labels.find(({ name }) => name === "Multi")?.lineWidthsMm[0]).toBeGreaterThan(labels.find(({ name }) => name === "Multi")?.lineWidthsMm[1] ?? Infinity);
+
+    const importedRuntimeIds = [...(bothDoc.moduleMaterialization?.originByRuntimeElementId ?? [])]
+      .filter(([, origin]) => origin.kind === "moduleBody" && origin.sourceDocumentId === undefined)
+      .map(([runtimeId]) => runtimeId);
+    expect(importedRuntimeIds).toContain(labels.find(({ name }) => name === "ImportedCaption")?.elementId);
+
+    const bothPrint = buildOutputPlan({ compiledDocument: bothDoc, output: bothDoc.document.printOutputs[0]!, evaluation: bothEvaluation });
+    expect(bothSvg.renderedBounds.width).toBeGreaterThan(0);
+    expect(bothSvg.svg?.widthMm).toBeCloseTo(bothSvg.renderedBounds.width + 8, 10);
+    expect(bothSvg.svg?.heightMm).toBeCloseTo(bothSvg.renderedBounds.height + 8, 10);
+    expect(bothPrint.print?.pages.length).toBeGreaterThan(0);
+    expect(bothPrint.print?.warning).toBeNull();
+    expect(bothPrint.rustPayload.drawables).toEqual(bothPrint.drawables);
+  });
+});
+
 describe("#1763 canonical print planning through actual Rust PDF export", () => {
   let rust: RustEvaluationProcess | undefined;
   let child: ChildProcessWithoutNullStreams | undefined;

@@ -9,6 +9,7 @@ export const placeOriginAttrKey = "origin";
 export const placeScaleAttrKey = "scale";
 export const placeAngleAttrKey = "angle";
 export const placeMirrorAttrKey = "mirror";
+export const placeMirrorValues = ["false", "true", "both"] as const;
 
 export const printOverlapAttrKey = "overlap";
 export const svgMarginAttrKey = "margin";

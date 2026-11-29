@@ -293,6 +293,47 @@ afterEach(() => {
 });
 
 describe("VS Code native nui completion provider", () => {
+  it("completes place mirror values with exact multiline replacement ranges", () => {
+    const source = [
+      "nui 1",
+      "layout L {",
+      "  place G(",
+      "    mirror: bo",
+      "  )",
+      "}"
+    ].join("\n");
+    const lineIndex = 3;
+    const cursor = source.split("\n")[lineIndex]!.length;
+    const items = itemsFor(source, lineIndex, cursor);
+    expect(items.map(({ label }) => label)).toEqual(["false", "true", "both"]);
+    for (const item of items) {
+      const range = item.range as vscode.Range;
+      expect(source.slice(normalizedOffsetAt(source, range.start), normalizedOffsetAt(source, range.end))).toBe("bo");
+    }
+    const both = items.find(({ label }) => label === "both")!;
+    expect(both.insertText).toBe("both");
+    const bothRange = both.range as vscode.Range;
+    const from = normalizedOffsetAt(source, bothRange.start);
+    const to = normalizedOffsetAt(source, bothRange.end);
+    expect(source.slice(0, from) + both.insertText + source.slice(to)).toContain("mirror: both");
+
+    const emptySource = "nui 1\nlayout L {\n  place G(mirror: )\n}";
+    const emptyLine = 2;
+    const emptyItems = itemsFor(emptySource, emptyLine, emptySource.split("\n")[emptyLine]!.indexOf(" )") + 1);
+    expect(emptyItems.map(({ label }) => label)).toEqual(["false", "true", "both"]);
+
+    for (const [otherSource, marker] of [
+      ['nui 1\nconst enabled: boolean = true', "true"],
+      ['nui 1\ntext T = label(text: "mirror: bo", anchor: (0, 0))', "bo"],
+      ['nui 1\n// place G(mirror: bo)', "bo"]
+    ] as const) {
+      const otherPosition = otherSource.lastIndexOf(marker) + marker.length;
+      const position = normalizedPositionAt(otherSource, otherPosition);
+      const otherItems = itemsFor(otherSource, position.line, position.character);
+      expect(otherItems.some(({ label }) => label === "both")).toBe(false);
+    }
+  });
+
   it("offers and inserts lineAngle endpoints in either argument after a geometry member dot", () => {
     const validSource = [
       "nui 1",
