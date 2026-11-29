@@ -1729,11 +1729,7 @@ export const buildSourceOutputModel = ({
       const mirrorToken = attr(member.attrs, placeMirrorAttrKey) ?? "false";
       const mirrorValue = mirrorToken === "both"
         ? "both"
-        : mirrorToken === "true"
-          ? true
-          : mirrorToken === "false"
-            ? false
-            : null;
+        : booleanValue(mirrorToken);
       if (mirrorValue === null) diagnostics.push(diagnostic(
         member.line,
         "place mirror は false / true / both で指定してください。",

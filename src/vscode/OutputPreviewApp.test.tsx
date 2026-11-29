@@ -3978,8 +3978,7 @@ describe("Output Preview application", () => {
     };
 
     await waitFor(() => expect(selector).toHaveValue(outputKeyFor("print", "A")));
-    await waitFor(() => expect(acceptedPlans.has("print:A")).toBe(true));
-    const printResult = assertPlanSvg("print", "A");
+    const printResult = await waitFor(() => assertPlanSvg("print", "A"));
     const initialPrintStrokePaths = printResult.paths.filter((path) => path.getAttribute("fill") === "none");
     const initialPrintPathData = printResult.paths.map((path) => path.getAttribute("d"));
     const viewport = document.querySelector(".output-preview-viewport");
@@ -4024,8 +4023,7 @@ describe("Output Preview application", () => {
 
     fireEvent.change(selector, { target: { value: outputKeyFor("svg", "B") } });
     await waitFor(() => expect(selector).toHaveValue(outputKeyFor("svg", "B")));
-    await waitFor(() => expect(acceptedPlans.has("svg:B")).toBe(true));
-    const svgResult = assertPlanSvg("svg", "B");
+    const svgResult = await waitFor(() => assertPlanSvg("svg", "B"));
     const svgStrokePaths = svgResult.paths.filter((path) => path.getAttribute("fill") === "none");
     expect(svgStrokePaths).toHaveLength(initialPrintStrokePaths.length);
     expect([...svgResult.svg.querySelectorAll('[data-output-preview-layer="place-overlay"]')]).toHaveLength(0);

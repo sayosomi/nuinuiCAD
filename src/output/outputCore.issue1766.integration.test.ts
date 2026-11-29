@@ -38,11 +38,11 @@ const rootSource = [
   "  text AsciiLabel = label(text: \"Wide Waist\\nPattern\", anchor: (12, 24), size: 5)",
   "}",
   "layout Both {",
-  "  place Placed(at: (45, 120), mirror: both)",
+  "  place Placed(at: (45, 120), angle: 37, mirror: both)",
   "}",
   "layout Control {",
-  "  place Placed(at: (45, 120), mirror: false)",
-  "  place Placed(at: (45, 120), mirror: true)",
+  "  place Placed(at: (45, 120), angle: 37, mirror: false)",
+  "  place Placed(at: (45, 120), angle: 37, mirror: true)",
   "}",
   "svg BothSvg(layout: Both, layers: [selected], margin: 5)",
   "svg ControlSvg(layout: Control, layers: [selected], margin: 5)",
@@ -56,6 +56,13 @@ let child: ChildProcessWithoutNullStreams | undefined;
 let childClosed: Promise<void> | undefined;
 let closure: { code: number | null; signal: NodeJS.Signals | null } | undefined;
 let childError: string | undefined;
+
+const expectedLabelPlacements = [
+  { name: "JapaneseLabel", text: "胸囲 ABCD\n半身頃", fontSizeMm: 4, anchor: { x: 46.574563895162, y: 131.203604265595 } },
+  { name: "AsciiLabel", text: "Wide Waist\nPattern", fontSizeMm: 5, anchor: { x: 40.140065564918, y: 146.38903251896 } }
+] as const;
+const near = (actual: number, expected: number, tolerance = 0.001) =>
+  expect(Math.abs(actual - expected), `${actual} != ${expected}`).toBeLessThanOrEqual(tolerance);
 
 const bounded = async <T,>(operation: Promise<T>, label: string, timeoutMs = 20_000): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -210,6 +217,20 @@ describe("Issue 1766 imported Module output and production artifacts", () => {
     expect(labels.map((drawable) => drawable.name)).toEqual(["JapaneseLabel", "AsciiLabel"]);
     expect(labels.map((drawable) => drawable.text)).toEqual(["胸囲 ABCD\n半身頃", "Wide Waist\nPattern"]);
     expect(labels.every((drawable) => drawable.kind === "text" && drawable.mirrorX === false)).toBe(true);
+    for (const [index, expectedLabel] of expectedLabelPlacements.entries()) {
+      const drawable = labels[index];
+      if (drawable?.kind !== "text") throw new Error(`missing ordinary-side ${expectedLabel.name}`);
+      expect(drawable).toMatchObject({
+        name: expectedLabel.name,
+        text: expectedLabel.text,
+        fontSizeMm: expectedLabel.fontSizeMm,
+        rotationDeg: 37,
+        mirrorX: false
+      });
+      near(drawable.anchor.x, expectedLabel.anchor.x);
+      near(drawable.anchor.y, expectedLabel.anchor.y);
+    }
+    expect(new Set(labels.map(({ elementId }) => elementId).values()).size).toBe(2);
     expect(importedRuntimeIds).toContain(bothSvg.drawables.find(({ name }) => name === "Seam")?.elementId);
     expect(printPlan.print?.pages.length).toBeGreaterThan(0);
     expect(printPlan.print?.warning).toBeNull();
@@ -231,24 +252,64 @@ describe("Issue 1766 imported Module output and production artifacts", () => {
       ["胸囲 ABCD", "半身頃"],
       ["Wide Waist", "Pattern"]
     ]);
+    const svgPayload = bothSvg.rustPayload;
+    if (svgPayload.kind !== "svg") throw new Error("BothSvg must use the SVG payload");
+    for (const [index, expectedLabel] of expectedLabelPlacements.entries()) {
+      const node = svgTexts[index]!;
+      expect(Number(node.getAttribute("font-size"))).toBe(expectedLabel.fontSizeMm);
+      const transform = node.getAttribute("transform");
+      const match = /^translate\(([-\d.]+) ([-\d.]+)\) rotate\(([-\d.]+) 0 0\) scale\(([-\d.]+) 1\)$/.exec(transform ?? "");
+      expect(match, `${expectedLabel.name} SVG transform`).not.toBeNull();
+      near(Number(match![1]), expectedLabel.anchor.x - svgPayload.contentOrigin.x);
+      near(Number(match![2]), svgPayload.heightMm - (expectedLabel.anchor.y - svgPayload.contentOrigin.y));
+      near(Number(match![3]), -37);
+      near(Number(match![4]), 1);
+    }
 
     const pdf = parsePdf(readFileSync(pdfPath));
     expect(pdf.pages).toHaveLength(printPlan.print!.pages.length);
     const pointsPerMm = 72 / 25.4;
     expect(pdf.pages[0]!.box[2]).toBeCloseTo(210 * pointsPerMm, 3);
     expect(pdf.pages[0]!.box[3]).toBeCloseTo(297 * pointsPerMm, 3);
-    const textRecords = pdf.pages.flatMap((page) => page.ops.flatMap((operation) => {
+    const textRecords = pdf.pages.flatMap((page, pageIndex) => page.ops.flatMap((operation, operationIndex) => {
       if (operation.op !== "TJ") return [];
       const values = operation.args.find(Array.isArray) as (string | number)[] | undefined;
       const codepoints = values?.filter((value): value is string => typeof value === "string" && /^<[0-9A-Fa-f]{4}>$/.test(value))
         .map((value) => Number.parseInt(value.slice(1, -1), 16)) ?? [];
-      return codepoints.length ? [codepoints] : [];
+      if (!codepoints.length) return [];
+      const previous = page.ops.slice(0, operationIndex).reverse();
+      const matrix = previous.find((candidate) => candidate.op === "Tm")?.args as number[] | undefined;
+      const font = previous.find((candidate) => candidate.op === "Tf")?.args as (string | number)[] | undefined;
+      return [{ pageIndex, codepoints, matrix, fontSizePt: font?.slice().reverse().find((value) => typeof value === "number") as number | undefined }];
     }));
-    expect(textRecords).toEqual([
-      [..."胸囲 ABCD"].map((character) => character.codePointAt(0)!),
-      [..."半身頃"].map((character) => character.codePointAt(0)!),
-      [..."Wide Waist"].map((character) => character.codePointAt(0)!),
-      [..."Pattern"].map((character) => character.codePointAt(0)!)
-    ]);
+    const expectedTextLines = expectedLabelPlacements.flatMap((label) => label.text.split("\n").map((line, lineIndex) => ({
+      label,
+      line,
+      lineIndex,
+      codepoints: [...line].map((character) => character.codePointAt(0)!)
+    })));
+    expect(textRecords).toHaveLength(expectedTextLines.length);
+    const pageOrigin = printPlan.print!.pages[0]!.origin;
+    const radians = 37 * Math.PI / 180;
+    const cosine = Math.cos(radians);
+    const sine = Math.sin(radians);
+    for (const expectedLine of expectedTextLines) {
+      const matches = textRecords.filter(({ codepoints }) => JSON.stringify(codepoints) === JSON.stringify(expectedLine.codepoints));
+      expect(matches, `${expectedLine.label.name} PDF line ${expectedLine.lineIndex}`).toHaveLength(1);
+      const record = matches[0]!;
+      expect(record.pageIndex).toBe(0);
+      expect(record.matrix).toHaveLength(6);
+      const lineY = -expectedLine.lineIndex * expectedLine.label.fontSizeMm * 1.2;
+      const expectedMatrix = [
+        cosine,
+        sine,
+        -sine,
+        cosine,
+        (expectedLine.label.anchor.x - sine * lineY - pageOrigin.x) * pointsPerMm,
+        (expectedLine.label.anchor.y + cosine * lineY - pageOrigin.y) * pointsPerMm
+      ];
+      record.matrix!.forEach((value, matrixIndex) => near(value, expectedMatrix[matrixIndex]!, 0.002));
+      near(record.fontSizePt!, expectedLine.label.fontSizeMm * pointsPerMm, 0.002);
+    }
   }, 60_000);
 });

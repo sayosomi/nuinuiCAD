@@ -118,8 +118,31 @@ describe("SAY-63 output layers DSL v1", () => {
     );
   });
 
+  it.each([
+    ["true", true], ["false", false],
+    ["1", true], ["0", false],
+    ["yes", true], ["no", false],
+    ["on", true], ["off", false],
+    ["TRUE", true], ["False", false],
+    ["YES", true], ["No", false],
+    ["ON", true], ["Off", false]
+  ] as const)("preserves existing place mirror boolean spelling %s", (value, expected) => {
+    const source = [
+      "nui 1",
+      "group G {",
+      "}",
+      "layout Layout {",
+      `  place G(at: (0, 0), mirror: ${value})`,
+      "}",
+      "svg Preview(layout: Layout, layers: [default])"
+    ].join("\n");
+    const compiled = compileDslDocument(source);
+    expect(errors(source)).toEqual([]);
+    expect(compiled.document?.layouts[0]?.placements[0]?.mirror).toBe(expected);
+  });
+
   it("rejects unsupported place mirror strings, identifiers, expressions, and numbers", () => {
-    for (const value of ['"both"', "other", "both + 0", "1"]) {
+    for (const value of ['"both"', '"yes"', "bothElse", "other", "both + 0", "2"]) {
       const source = [
         "nui 1",
         "group G {",
