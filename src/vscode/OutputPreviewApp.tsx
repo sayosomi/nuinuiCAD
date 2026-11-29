@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent } from "react";
 import { CommandRibbonView } from "../components/CommandRibbonView";
 import { canvasThemeCssVariables, LEGACY_CANVAS_THEME } from "../components/canvasTheme";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -59,6 +59,7 @@ import {
 } from "./outputPreviewViewport";
 import {
   outputPreviewGuideLinesFor,
+  outputPreviewFillContourPathDataFor,
   outputPreviewPageRectsFor,
   outputPreviewPathDataFor,
   outputPreviewTextTransformFor
@@ -252,19 +253,35 @@ const drawableSvg = (
   if (drawable.kind === "text") return outputTextSvg(drawable, size, viewport, occurrenceIndex);
   const path = outputPreviewPathDataFor(drawable, size, viewport);
   if (!path) return null;
-  return (
+  const key = `geometry-${occurrenceIndex}-${drawable.elementId}-${drawable.kind}`;
+  const fillContour = outputPreviewFillContourPathDataFor(drawable, size, viewport);
+  const hasSeparateFill = drawable.fill !== undefined && fillContour !== null;
+  const strokePath = (
     <path
-      key={`geometry-${occurrenceIndex}-${drawable.elementId}-${drawable.kind}`}
+      key={key}
       d={path}
       data-output-preview-layer="geometry"
-      fill={drawable.fill?.colorHex ?? "none"}
-      fillOpacity={drawable.fill?.opacity}
+      fill={hasSeparateFill ? "none" : drawable.fill?.colorHex ?? "none"}
+      fillOpacity={hasSeparateFill ? undefined : drawable.fill?.opacity}
       stroke={drawable.stroke.widthMm > 0 ? drawable.stroke.colorHex : "none"}
       strokeWidth={drawable.stroke.widthMm * viewport.zoom}
       strokeDasharray={drawable.stroke.style === "dashed" ? "6 4" : drawable.stroke.style === "dotted" ? "1 3" : undefined}
       strokeLinecap="round"
       strokeLinejoin="round"
     />
+  );
+  if (!hasSeparateFill || !drawable.fill || !fillContour) return strokePath;
+  return (
+    <Fragment key={key}>
+      <path
+        d={fillContour}
+        data-output-preview-layer="geometry"
+        fill={drawable.fill.colorHex}
+        fillOpacity={drawable.fill.opacity}
+        stroke="none"
+      />
+      {strokePath}
+    </Fragment>
   );
 };
 
