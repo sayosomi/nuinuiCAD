@@ -12,7 +12,7 @@ import type { EvaluationResult } from "../types/geometry";
 import { RustEvaluationProcess } from "../node/rustEvaluationProcess";
 import { canvasRectangleMemberIds } from "../components/canvasRectangleSelection";
 import { hitTestCanvasGeometry, textHitBounds } from "../components/DrawingCanvasHitTest";
-import { evaluateOutputPlan, outputDrawableBounds, type OutputPlan, type OutputText } from "./outputCore";
+import { evaluateOutputPlan, outputDrawableBounds, rebuildOutputPlanFromResolvedPlacements, type OutputPlan, type OutputText } from "./outputCore";
 
 const fixturePath = "test/fixtures/issue-1770/label-layout.nui";
 const fixture = readFileSync(fixturePath, "utf8");
@@ -89,6 +89,7 @@ let placementObservations: Array<{
 }> = [];
 let richObservation: Record<string, unknown> | undefined;
 let combiningObservation: Record<string, unknown> | undefined;
+let decomposedJapaneseObservation: Record<string, unknown> | undefined;
 
 const bounded = async <T,>(promise: Promise<T>, label: string, timeoutMs = 15_000): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -282,6 +283,15 @@ describe("Issue 1770 Base contract reproduction", () => {
     expect(combiningSvgText.lineClusterLengths).toEqual([[1, 2]]);
     const combiningSvgBytes = await exportArtifact("combining.svg", combiningSvgPlan);
     const combiningPdfBytes = await exportArtifact("combining.pdf", combiningPrintPlan);
+    const legacyBaseline = transformOracle({ x: 20, y: 30 }, placementCases[0]!);
+    const legacyBaselinePlacements = combiningPrintPlan.placements.map((placement) => ({
+      ...placement,
+      drawables: placement.drawables.map((drawable) => drawable.kind === "text"
+        ? { ...drawable, anchor: legacyBaseline }
+        : drawable)
+    }));
+    const legacyBaselineControl = rebuildOutputPlanFromResolvedPlacements(combiningPrintPlan, legacyBaselinePlacements);
+    const legacyBaselineControlPdfBytes = await exportArtifact("combining-legacy-baseline-control.pdf", legacyBaselineControl);
     const combiningSvgPayload = combiningSvgPlan.rustPayload;
     expect(combiningSvgPayload.kind).toBe("svg");
     if (combiningSvgPayload.kind !== "svg") throw new Error("Expected a combining SVG payload");
@@ -289,11 +299,16 @@ describe("Issue 1770 Base contract reproduction", () => {
       name: "combining",
       svgFile: "combining.svg",
       pdfFile: "combining.pdf",
+      legacyBaselineControlPdfFile: "combining-legacy-baseline-control.pdf",
+      legacyBaselineControlKind: "synthetic legacy-baseline placement using the candidate production PDF exporter; not a retained Base artifact",
       text: combiningPdfText.text,
       angle: 0,
       mirror: false,
       fontSizeMm: combiningPdfText.fontSizeMm,
       pageOrigin: combiningPrintPlan.print!.pages[0]!.origin,
+      lineWidthsMm: combiningPdfText.lineWidthsMm,
+      legacyBaselineWorld: legacyBaseline,
+      legacyBaselineControlPageOrigin: legacyBaselineControl.print!.pages[0]!.origin,
       svgLayout: { widthMm: combiningSvgPayload.widthMm, heightMm: combiningSvgPayload.heightMm, contentOrigin: combiningSvgPayload.contentOrigin },
       expectedLines: [{
         baseline: { x: 120, y: 126.8 },
@@ -302,7 +317,43 @@ describe("Issue 1770 Base contract reproduction", () => {
     };
     expect(combiningSvgBytes.length).toBeGreaterThan(0);
     expect(combiningPdfBytes.length).toBeGreaterThan(0);
+    expect(legacyBaselineControlPdfBytes.length).toBeGreaterThan(0);
     expect(parsePdf(combiningPdfBytes).pages).toHaveLength(1);
+
+    const decomposedJapaneseText = "か\u3099";
+    const decomposedJapaneseSource = placementSource(placementCases[0]!, decomposedJapaneseText);
+    const decomposedJapaneseSvgPlan = await planForSource(decomposedJapaneseSource, "svg", "decomposed Japanese SVG");
+    const decomposedJapanesePrintPlan = await planForSource(decomposedJapaneseSource, "print", "decomposed Japanese PDF rejection");
+    const decomposedJapaneseSvgText = decomposedJapaneseSvgPlan.drawables.find((drawable): drawable is OutputText => drawable.kind === "text")!;
+    expect(decomposedJapaneseSvgText.text).toBe(decomposedJapaneseText);
+    expect(decomposedJapaneseSvgText.lineAdvancesMm).toEqual([[4, 0]]);
+    expect(decomposedJapaneseSvgText.lineClusterLengths).toEqual([[2]]);
+    const decomposedJapaneseSvgBytes = await exportArtifact("decomposed-japanese.svg", decomposedJapaneseSvgPlan);
+    expect(decomposedJapaneseSvgBytes.length).toBeGreaterThan(0);
+    const protectedPdfPath = join(artifactDirectory, "decomposed-japanese-protected.pdf");
+    writeFileSync(protectedPdfPath, "preserve-existing-destination");
+    await expect(bounded(
+      rust!.exportOutput({ path: protectedPdfPath, payload: decomposedJapanesePrintPlan.rustPayload }),
+      "decomposed Japanese PDF rejection"
+    )).rejects.toThrow(/U\+3099/);
+    expect(readFileSync(protectedPdfPath, "utf8")).toBe("preserve-existing-destination");
+    const decomposedJapanesePayload = decomposedJapaneseSvgPlan.rustPayload;
+    expect(decomposedJapanesePayload.kind).toBe("svg");
+    if (decomposedJapanesePayload.kind !== "svg") throw new Error("Expected decomposed Japanese SVG payload");
+    decomposedJapaneseObservation = {
+      name: "decomposed-japanese",
+      svgFile: "decomposed-japanese.svg",
+      text: decomposedJapaneseSvgText.text,
+      angle: 0,
+      mirror: false,
+      fontSizeMm: decomposedJapaneseSvgText.fontSizeMm,
+      svgLayout: { widthMm: decomposedJapanesePayload.widthMm, heightMm: decomposedJapanesePayload.heightMm, contentOrigin: decomposedJapanesePayload.contentOrigin },
+      expectedLines: [{
+        baseline: { x: 120, y: 126.8 },
+        characterStarts: [0, 4].map((x) => ({ x: 120 + x, y: 126.8 }))
+      }],
+      pdfRejectedCodepoint: "U+3099"
+    };
 
     const lineEndingText = "AB\r\n日本\r";
     const lineEndingSource = placementSource(placementCases[0]!, lineEndingText);
@@ -340,10 +391,14 @@ describe("Issue 1770 Base contract reproduction", () => {
       placements: placementObservations,
       richWhitespace: richObservation,
       combining: combiningObservation,
+      decomposedJapanese: decomposedJapaneseObservation,
       lineEndings: lineEndingObservation,
       chromeCalibrationMm: { positions: [10, 12.48, 14.96, 18.96], baselineY: 20 },
-      pdfReaderPython: process.env.ISSUE1770_PYTHON ?? "/tmp/nuinui-1770-reader.fNY7ug/bin/python3",
-      expectedFontConditions: { svg: "Chrome 158 sans-serif fallback", pdf: "existing embedded HeiseiKakuGo-W5 output font" }
+      pdfReaderPython: process.env.ISSUE1770_PYTHON ?? null,
+      expectedFontConditions: {
+        svg: "requested HeiseiKakuGo-W5; actual Chrome platform fonts are recorded by the independent reader probe",
+        pdf: "existing non-embedded HeiseiKakuGo-W5 with UniJIS-UCS2-H encoding; no font or CMap changes"
+      }
     }, null, 2) + "\n", "utf8");
     const text = basePrintPlan.drawables.find((drawable): drawable is OutputText => drawable.kind === "text")!;
     const svgPayload = baseSvgPlan.rustPayload;

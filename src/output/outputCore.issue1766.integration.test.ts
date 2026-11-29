@@ -57,10 +57,44 @@ let childClosed: Promise<void> | undefined;
 let closure: { code: number | null; signal: NodeJS.Signals | null } | undefined;
 let childError: string | undefined;
 
-const expectedLabelPlacements = [
-  { name: "JapaneseLabel", text: "胸囲 ABCD\n半身頃", fontSizeMm: 4, anchor: { x: 46.574563895162, y: 131.203604265595 } },
-  { name: "AsciiLabel", text: "Wide Waist\nPattern", fontSizeMm: 5, anchor: { x: 40.140065564918, y: 146.38903251896 } }
-] as const;
+const authoredLabels = [...rootSource.matchAll(/text ([A-Za-z]+) = label\(text: ("(?:\\.|[^"])*"), anchor: \(([-\d.]+), ([-\d.]+)\), size: ([\d.]+)\)/g)].map((match) => ({
+  name: match[1]!,
+  text: JSON.parse(match[2]!) as string,
+  authoredAnchor: { x: Number(match[3]), y: Number(match[4]) },
+  fontSizeMm: Number(match[5])
+}));
+const sourcePlace = rootSource.match(/place Placed\(at: \(([-\d.]+), ([-\d.]+)\), angle: ([-\d.]+), mirror: both\)/);
+if (!sourcePlace) throw new Error("#1766 authored place transform is missing from the fixture");
+const placeAt = { x: Number(sourcePlace[1]), y: Number(sourcePlace[2]) };
+const placeAngleDeg = Number(sourcePlace[3]);
+const transformAuthoredPoint = (point: { x: number; y: number }) => {
+  const radians = placeAngleDeg * Math.PI / 180;
+  return {
+    x: placeAt.x + point.x * Math.cos(radians) - point.y * Math.sin(radians),
+    y: placeAt.y + point.x * Math.sin(radians) + point.y * Math.cos(radians)
+  };
+};
+const expectedLabelPlacements = authoredLabels.map(({ name, text, authoredAnchor, fontSizeMm }) => ({
+  name,
+  text,
+  fontSizeMm,
+  // OutputText.anchor remains the first baseline. Derive it from the authored
+  // top-left, then independently apply the ordinary side of the 37° place.
+  anchor: transformAuthoredPoint({ x: authoredAnchor.x, y: authoredAnchor.y - fontSizeMm * 0.8 })
+}));
+const codepointAdvanceMm = (character: string, fontSizeMm: number) => {
+  if (/\p{Mark}/u.test(character)) return 0;
+  return (character.codePointAt(0)! > 0x2e80 ? 1 : 0.62) * fontSizeMm;
+};
+const graphemeRunsForLine = (line: string, fontSizeMm: number) => {
+  let start = 0;
+  return [...new Intl.Segmenter("und", { granularity: "grapheme" }).segment(line)].map(({ segment }) => {
+    const advanceMm = [...segment].reduce((sum, character) => sum + codepointAdvanceMm(character, fontSizeMm), 0);
+    const run = { text: segment, x: start, advanceMm };
+    start += advanceMm;
+    return run;
+  });
+};
 const near = (actual: number, expected: number, tolerance = 0.001) =>
   expect(Math.abs(actual - expected), `${actual} != ${expected}`).toBeLessThanOrEqual(tolerance);
 
@@ -248,15 +282,44 @@ describe("Issue 1766 imported Module output and production artifacts", () => {
     expect(Number.parseFloat(svg.documentElement.getAttribute("height")!)).toBeCloseTo(bothSvg.svg!.heightMm, 2);
     const svgTexts = [...svg.querySelectorAll("text")];
     expect(svgTexts).toHaveLength(2);
-    expect(svgTexts.map((node) => [...node.querySelectorAll("tspan")].map((line) => line.textContent?.trim()))).toEqual([
-      ["胸囲 ABCD", "半身頃"],
-      ["Wide Waist", "Pattern"]
-    ]);
     const svgPayload = bothSvg.rustPayload;
     if (svgPayload.kind !== "svg") throw new Error("BothSvg must use the SVG payload");
     for (const [index, expectedLabel] of expectedLabelPlacements.entries()) {
       const node = svgTexts[index]!;
       expect(Number(node.getAttribute("font-size"))).toBe(expectedLabel.fontSizeMm);
+      expect(node.getAttribute("xml:space")).toBe("preserve");
+      const sourceLines = expectedLabel.text.split("\n");
+      const groupedRuns: { y: number; runs: { text: string; x: number; textLength: number | null; lengthAdjust: string | null }[] }[] = [];
+      for (const run of node.querySelectorAll(":scope > tspan")) {
+        const y = Number(run.getAttribute("y"));
+        const previous = groupedRuns.at(-1);
+        const value = {
+          text: run.textContent ?? "",
+          x: Number(run.getAttribute("x")),
+          textLength: run.hasAttribute("textLength") ? Number(run.getAttribute("textLength")) : null,
+          lengthAdjust: run.getAttribute("lengthAdjust")
+        };
+        if (!previous || previous.y !== y) groupedRuns.push({ y, runs: [value] });
+        else previous.runs.push(value);
+      }
+      expect(groupedRuns).toHaveLength(sourceLines.length);
+      expect(groupedRuns.map(({ runs }) => runs.map(({ text }) => text).join("")).join("\n")).toBe(expectedLabel.text);
+      for (const [lineIndex, line] of sourceLines.entries()) {
+        const actualLine = groupedRuns[lineIndex]!;
+        near(actualLine.y, lineIndex * expectedLabel.fontSizeMm * 1.2, 0.001);
+        const expectedRuns = graphemeRunsForLine(line, expectedLabel.fontSizeMm);
+        expect(actualLine.runs.map(({ text }) => text)).toEqual(expectedRuns.map(({ text }) => text));
+        for (const [runIndex, expectedRun] of expectedRuns.entries()) {
+          const actualRun = actualLine.runs[runIndex]!;
+          near(actualRun.x, expectedRun.x, 0.001);
+          if (expectedRun.advanceMm > 0) {
+            near(actualRun.textLength ?? Number.NaN, expectedRun.advanceMm, 0.001);
+            expect(actualRun.lengthAdjust).toBe("spacingAndGlyphs");
+          } else {
+            expect(actualRun.textLength).toBeNull();
+          }
+        }
+      }
       const transform = node.getAttribute("transform");
       const match = /^translate\(([-\d.]+) ([-\d.]+)\) rotate\(([-\d.]+) 0 0\) scale\(([-\d.]+) 1\)$/.exec(transform ?? "");
       expect(match, `${expectedLabel.name} SVG transform`).not.toBeNull();
