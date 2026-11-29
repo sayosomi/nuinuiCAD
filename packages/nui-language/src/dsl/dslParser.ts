@@ -128,9 +128,18 @@ const mergeRecordStatements = (
   for (const entry of merged) {
     if (entry.oldIndex !== null) {
       const enclosing = entry.statement.enclosing;
-      if (!enclosing) continue;
-      const remapped = newIndexByOldIndex.get(enclosing.statementIndex);
-      entry.statement.enclosing = remapped === undefined ? null : { ...enclosing, statementIndex: remapped };
+      if (enclosing) {
+        const remapped = newIndexByOldIndex.get(enclosing.statementIndex);
+        entry.statement.enclosing = remapped === undefined ? null : { ...enclosing, statementIndex: remapped };
+      }
+      if (entry.statement.kind === "element" && entry.statement.extractPart) {
+        const extractPart = entry.statement.extractPart;
+        const declarationIndex = newIndexByOldIndex.get(extractPart.declarationIndex);
+        if (declarationIndex === undefined) {
+          throw new Error("extract member declaration was not present during record insertion");
+        }
+        entry.statement.extractPart = { ...extractPart, declarationIndex };
+      }
       continue;
     }
     const enclosing = entry.record?.enclosingBeforeInsert;

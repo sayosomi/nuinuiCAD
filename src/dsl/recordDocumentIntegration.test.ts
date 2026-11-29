@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { compileDslDocument, createNuiLanguageSession, parseDsl, parseDslSnapshot } from "@nuinuicad/nui-language";
+import { AutomationDocument, compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
+import {
+  analyzeMultiDocumentModuleSemantics,
+  buildMultiDocumentImportGraph,
+  documentIdFromHost,
+  moduleDeclarationContributor,
+  savedSourceFingerprintFromHost
+} from "@nuinuicad/nui-language/workspace";
 
 const compile = (source: string) => {
   const parsed = parseDsl(source);
@@ -8,7 +15,233 @@ const compile = (source: string) => {
   return compileDslDocument(source, { preparsed: parsed, assignedStatementIds });
 };
 
+const declarationFixture = (declaration: "extract" | "transformCopy", record: "none" | "before" | "after") => {
+  const source = [
+    "nui 1",
+    ...(record === "before" ? ["record Settings(width: number)"] : []),
+    "line L = segment(start: (0, 0), end: (10, 0))",
+    "style Mark {",
+    "  color: foreground,",
+    "}",
+    declaration === "extract"
+      ? "extract E[Mark](source: L, parts: [part: start..end])"
+      : "transformCopy E[Mark](startPoint: (0, 0), endPoint: (20, 0), parts: [part: L])",
+    ...(record === "after" ? ["record Settings(width: number)"] : [])
+  ].join("\n");
+  return source;
+};
+
+const outcome = (run: () => unknown) => {
+  try {
+    run();
+    return "ok";
+  } catch (error) {
+    return error instanceof Error ? `throws:${error.message}` : `throws:${String(error)}`;
+  }
+};
+
+const declarationOwnerReport = (source: string, declaration: "extract" | "transformCopy") => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 });
+  const headIndex = parsed.statements.findIndex((statement) =>
+    statement.kind === "extract" && statement.name === "E" && statement.declaration === declaration
+  );
+  const memberIndex = parsed.statements.findIndex((statement) =>
+    statement.kind === "element" && statement.name === "part" && statement.extractPart?.declaration === declaration
+  );
+  const member = parsed.statements[memberIndex];
+  const byEnclosing = member?.enclosing ? parsed.statements[member.enclosing.statementIndex] : undefined;
+  const byExtractPart = member?.kind === "element" && member.extractPart
+    ? parsed.statements[member.extractPart.declarationIndex]
+    : undefined;
+  const ownerMatches = (statement: typeof byEnclosing) =>
+    statement?.kind === "extract" && statement.name === "E" && statement.declaration === declaration;
+  return {
+    headIndex,
+    memberIndex,
+    enclosingIndex: member?.enclosing?.statementIndex ?? null,
+    declarationIndex: member?.kind === "element" ? member.extractPart?.declarationIndex ?? null : null,
+    partIndex: member?.kind === "element" ? member.extractPart?.partIndex ?? null : null,
+    enclosingOwnerMatches: ownerMatches(byEnclosing),
+    extractPartOwnerMatches: ownerMatches(byExtractPart),
+    ownersMatch: headIndex >= 0 && memberIndex >= 0 &&
+      member?.enclosing?.statementIndex === (member?.kind === "element" ? member.extractPart?.declarationIndex : undefined) &&
+      ownerMatches(byEnclosing) && ownerMatches(byExtractPart)
+  };
+};
+
+const identityRowsFor = (compiled: ReturnType<typeof compileFreshCanonicalText>["doc"]) => {
+  const statements = compiled.statements;
+  const ids = compiled.statementMap.statementIdByStatementIndex ?? compiled.statementMap.elementIdByStatementIndex;
+  if (!ids) throw new Error("compiled statement identities are unavailable");
+  return statements.flatMap((statement, headIndex) => {
+    if (statement.kind !== "extract") return [];
+    const memberIndex = statements.findIndex((candidate) =>
+      candidate.kind === "element" && candidate.extractPart?.declarationIndex === headIndex && candidate.extractPart.partIndex === 0
+    );
+    const member = statements[memberIndex];
+    if (member?.kind !== "element" || !member.extractPart) return [{
+      head: statement.name,
+      declaration: statement.declaration,
+      headId: ids.get(headIndex) ?? null,
+      memberId: null,
+      ownerId: null
+    }];
+    return [{
+      head: statement.name,
+      declaration: statement.declaration,
+      headId: ids.get(headIndex) ?? null,
+      memberId: ids.get(memberIndex) ?? null,
+      ownerId: ids.get(member.extractPart.declarationIndex) ?? null
+    }];
+  });
+};
+
+const pairedDeclarationSource = (placement: "none" | "one-before" | "two-before" | "between" | "trailing") => {
+  const lines = ["nui 1", "line L = segment(start: (0, 0), end: (10, 0))"];
+  if (placement === "one-before") lines.push("record Before(width: number)");
+  if (placement === "two-before") lines.push("record Before(width: number)", "record Ease(value: number)");
+  lines.push("extract First(source: L, parts: [part: start..end, upper: start..end])");
+  if (placement === "between") lines.push("record Between(width: number)");
+  lines.push("transformCopy Second(startPoint: (20, 0), endPoint: (30, 0), parts: [part: L])");
+  if (placement === "trailing") lines.push("record After(width: number)");
+  return lines.join("\n");
+};
+
 describe("record source-semantic document integration", () => {
+  it.each(["extract", "transformCopy"] as const)(
+    "reports parser identity and fresh canonical/session outcomes for a leading record with %s",
+    (declaration) => {
+      const control = declarationFixture(declaration, "none");
+      const inserted = declarationFixture(declaration, "before");
+      const trailing = declarationFixture(declaration, "after");
+      const inspect = (source: string) => ({
+        parser: declarationOwnerReport(source, declaration),
+        freshCanonical: outcome(() => compileFreshCanonicalText(source)),
+        automationDocument: outcome(() => AutomationDocument.fromSource(source)),
+        languageSession: outcome(() => createNuiLanguageSession(source))
+      });
+
+      const actual = {
+        noRecord: inspect(control),
+        onePrecedingRecord: inspect(inserted),
+        trailingRecord: inspect(trailing)
+      };
+
+      expect(actual).toMatchObject({
+        noRecord: {
+          parser: { ownersMatch: true, partIndex: 0 },
+          freshCanonical: "ok",
+          automationDocument: "ok",
+          languageSession: "ok"
+        },
+        onePrecedingRecord: {
+          parser: { ownersMatch: true, partIndex: 0 },
+          freshCanonical: "ok",
+          automationDocument: "ok",
+          languageSession: "ok"
+        },
+        trailingRecord: {
+          parser: { ownersMatch: true, partIndex: 0 },
+          freshCanonical: "ok",
+          automationDocument: "ok",
+          languageSession: "ok"
+        }
+      });
+    }
+  );
+
+  it("preserves extract and transformCopy head/member identities across fresh and incremental record movement", () => {
+    const sources = ["one-before", "two-before", "between", "trailing", "none"] as const;
+    const initialSource = pairedDeclarationSource("none");
+    const document = AutomationDocument.fromSource(initialSource);
+    const session = createNuiLanguageSession(initialSource);
+    const initialRows = identityRowsFor(document.getState().doc);
+    const stableIdentities = initialRows.map(({ headId, memberId }) => ({ headId, memberId }));
+
+    expect(document.getState().status).toBe("valid");
+    expect(initialRows).toHaveLength(2);
+    expect(initialRows.map(({ head, declaration }) => ({ head, declaration }))).toEqual([
+      { head: "First", declaration: "extract" },
+      { head: "Second", declaration: "transformCopy" }
+    ]);
+    expect(initialRows.every((row) => row.headId !== null && row.memberId !== null && row.ownerId === row.headId)).toBe(true);
+
+    for (const placement of sources) {
+      const source = pairedDeclarationSource(placement);
+      const fresh = compileFreshCanonicalText(source);
+      expect(fresh.status, placement).toBe("valid");
+      const freshRows = identityRowsFor(fresh.doc);
+      expect(freshRows.map(({ head, declaration }) => ({ head, declaration })), placement).toEqual([
+        { head: "First", declaration: "extract" },
+        { head: "Second", declaration: "transformCopy" }
+      ]);
+      expect(freshRows.every((row) => row.headId !== null && row.memberId !== null && row.ownerId === row.headId), placement).toBe(true);
+
+      expect(() => document.replaceSource(source), placement).not.toThrow();
+      const incrementalRows = identityRowsFor(document.getState().doc);
+      expect(incrementalRows.map(({ headId, memberId }) => ({ headId, memberId })), placement).toEqual(stableIdentities);
+      expect(incrementalRows.every((row) => row.ownerId === row.headId), placement).toBe(true);
+
+      expect(() => session.replaceSource(source), placement).not.toThrow();
+      expect(session.getSource(), placement).toBe(source);
+    }
+  });
+
+  it("keeps imported Module extract ownership valid when its file also has a root record", async () => {
+    const rootId = documentIdFromHost("issue-1811-root");
+    const libraryId = documentIdFromHost("issue-1811-library");
+    const dependency = {
+      kind: "dependency-saved" as const,
+      documentId: libraryId,
+      savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:issue-1811-library"),
+      normalizedSource: [
+        "nui 1",
+        "record LibrarySettings(width: number)",
+        "export module Pocket() {",
+        "  line L = segment(start: (0, 0), end: (10, 0))",
+        "  extract E(source: L, parts: [part: start..end])",
+        "}"
+      ].join("\n")
+    };
+    const root = {
+      kind: "root-current" as const,
+      documentId: rootId,
+      sourceRevision: 1,
+      normalizedSource: [
+        "nui 1",
+        "record RootSettings(width: number)",
+        "import \"./library.nui\" as library",
+        "instance Imported = library::Pocket()"
+      ].join("\n")
+    };
+    const graph = await buildMultiDocumentImportGraph({
+      root,
+      loader: {
+        async loadSavedDependency(_importerDocumentId, relativePath) {
+          return relativePath === "./library.nui" ? { status: "loaded", snapshot: dependency } : { status: "failed", reason: "missing" };
+        }
+      },
+      declarationContributors: [moduleDeclarationContributor]
+    });
+    const analysis = analyzeMultiDocumentModuleSemantics(graph);
+    const imported = graph.nodes.get(libraryId)?.artifact.parsed;
+    const importedHeadIndex = imported?.statements.findIndex((statement) =>
+      statement.kind === "extract" && statement.name === "E" && statement.declaration === "extract"
+    ) ?? -1;
+    const importedMember = imported?.statements.find((statement) =>
+      statement.kind === "element" && statement.name === "part" && statement.extractPart?.declaration === "extract"
+    );
+
+    expect(graph.valid, JSON.stringify(graph.diagnostics)).toBe(true);
+    expect(analysis.valid, JSON.stringify(analysis.diagnostics)).toBe(true);
+    expect(graph.edges).toMatchObject([{ status: "resolved", alias: "library", targetDocumentId: libraryId }]);
+    expect(importedMember?.kind).toBe("element");
+    if (importedMember?.kind !== "element" || !importedMember.extractPart) throw new Error("imported extract member not parsed");
+    expect(importedMember.enclosing?.statementIndex).toBe(importedMember.extractPart.declarationIndex);
+    expect(importedMember.extractPart.declarationIndex).toBe(importedHeadIndex);
+    expect(imported?.statements[importedHeadIndex]).toMatchObject({ kind: "extract", name: "E", declaration: "extract" });
+  });
+
   it("builds the nominal source-semantic model for a record-definition-only document", () => {
     const compiled = compile([
       "nui 1",

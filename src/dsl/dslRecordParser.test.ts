@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDsl, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { parseDslRecordDefinitionStatement } from "@nuinuicad/nui-language";
 
 const spanText = (source: string, span: { start: number; end: number } | null) =>
@@ -10,7 +10,105 @@ const physicalText = (
   span: { segments: readonly { from: number; to: number }[] } | null | undefined
 ) => span ? span.segments.map((segment) => source.slice(segment.from, segment.to)).join("") : null;
 
+const extractDeclaration = (declaration: "extract" | "transformCopy", name: string, parts: string) =>
+  declaration === "extract"
+    ? `extract ${name}(source: L, parts: [${parts}])`
+    : `transformCopy ${name}(startPoint: (0, 0), endPoint: (20, 0), parts: [${parts}])`;
+
+const assertMemberOwners = (
+  source: string,
+  expected: readonly { head: string; declaration: "extract" | "transformCopy"; part: string; partIndex: number }[]
+) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 9 });
+  const members = parsed.statements.filter((statement) => statement.kind === "element" && statement.extractPart);
+  expect(members).toHaveLength(expected.length);
+
+  for (const item of expected) {
+    const memberIndex = parsed.statements.findIndex((statement) =>
+      statement.kind === "element" && statement.extractPart?.declaration === item.declaration &&
+      statement.extractPart.partIndex === item.partIndex && statement.name === item.part
+    );
+    const member = parsed.statements[memberIndex];
+    expect(member?.kind).toBe("element");
+    if (member?.kind !== "element" || !member.extractPart) throw new Error("extract member not parsed");
+    const head = parsed.statements[member.extractPart.declarationIndex];
+
+    expect(member.enclosing?.statementIndex).toBe(member.extractPart.declarationIndex);
+    expect(member.enclosing?.branch).toBe("then");
+    expect(member.extractPart).toMatchObject({ declaration: item.declaration, partIndex: item.partIndex });
+    expect(head).toMatchObject({ kind: "extract", name: item.head, declaration: item.declaration });
+    expect(physicalText(source, member.physicalSpan)).toBe(physicalText(source, head?.physicalSpan));
+    expect(source.slice(member.documentRange.from, member.documentRange.to)).toBe(
+      source.slice(head!.documentRange.from, head!.documentRange.to)
+    );
+  }
+};
+
 describe("record definition parser", () => {
+  it.each(["extract", "transformCopy"] as const)(
+    "keeps %s member declaration indexes aligned with their heads across root record positions",
+    (declaration) => {
+      const head = extractDeclaration(declaration, "E", "part: start..end");
+      const noRecords = ["nui 1", "line L = segment(start: (0, 0), end: (10, 0))", head].join("\n");
+      const oneBefore = ["nui 1", "record Settings(width: number)", "line L = segment(start: (0, 0), end: (10, 0))", head].join("\n");
+      const twoBefore = [
+        "nui 1",
+        "record Settings(width: number)",
+        "record Ease(value: number)",
+        "line L = segment(start: (0, 0), end: (10, 0))",
+        head
+      ].join("\n");
+      const trailing = ["nui 1", "line L = segment(start: (0, 0), end: (10, 0))", head, "record Settings(width: number)"].join("\n");
+
+      for (const source of [noRecords, oneBefore, twoBefore, trailing]) {
+        assertMemberOwners(source, [{ head: "E", declaration, part: "part", partIndex: 0 }]);
+      }
+    }
+  );
+
+  it("remaps both coexisting declarations when root records are inserted between them", () => {
+    const source = [
+      "nui 1",
+      "line L = segment(start: (0, 0), end: (10, 0))",
+      extractDeclaration("extract", "First", "part: start..end, upper: start..end"),
+      "record Settings(width: number)",
+      extractDeclaration("transformCopy", "Second", "part: L, duplicate: L")
+    ].join("\n");
+
+    assertMemberOwners(source, [
+      { head: "First", declaration: "extract", part: "part", partIndex: 0 },
+      { head: "First", declaration: "extract", part: "upper", partIndex: 1 },
+      { head: "Second", declaration: "transformCopy", part: "part", partIndex: 0 },
+      { head: "Second", declaration: "transformCopy", part: "duplicate", partIndex: 1 }
+    ]);
+  });
+
+  it("preserves root record indexes for extract members inside legal Group and Module bodies", () => {
+    const source = [
+      "nui 1",
+      "record Settings(width: number)",
+      "line L = segment(start: (0, 0), end: (10, 0))",
+      "group G {",
+      "  extract InGroup(source: L, parts: [part: start..end])",
+      "}",
+      "module M() {",
+      "  transformCopy InModule(startPoint: (20, 0), endPoint: (30, 0), parts: [part: L])",
+      "}"
+    ].join("\n");
+    const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 10 });
+    const groupIndex = parsed.statements.findIndex((statement) => statement.kind === "group" && statement.name === "G");
+    const moduleIndex = parsed.statements.findIndex((statement) => statement.kind === "moduleDefinition" && statement.name === "M");
+
+    assertMemberOwners(source, [
+      { head: "InGroup", declaration: "extract", part: "part", partIndex: 0 },
+      { head: "InModule", declaration: "transformCopy", part: "part", partIndex: 0 }
+    ]);
+    expect(parsed.statements.find((statement) => statement.kind === "extract" && statement.name === "InGroup")?.enclosing)
+      .toMatchObject({ statementIndex: groupIndex, branch: "then" });
+    expect(parsed.statements.find((statement) => statement.kind === "extract" && statement.name === "InModule")?.enclosing)
+      .toMatchObject({ statementIndex: moduleIndex, branch: "then" });
+  });
+
   it("parses required immutable value fields with exact logical spans", () => {
     const source = "record Measurements(bust: number, note: string, active: boolean)";
     const parsed = parseDslRecordDefinitionStatement(source);

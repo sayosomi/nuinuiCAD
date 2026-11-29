@@ -46,6 +46,24 @@ const expectEndpoints = (
 };
 
 describe("#1757 named transformCopy", () => {
+  it("keeps a record-prefixed transformCopy member bound to the declaration head", () => {
+    const source = `nui 1
+record Settings(width: number)
+line L = segment(start: (0, 0), end: (10, 0))
+style Mark {
+  color: foreground,
+}
+transformCopy E[Mark](startPoint: (0, 0), endPoint: (20, 0), parts: [part: L])`;
+    const fresh = compileFreshCanonicalText(source);
+    const evaluated = evaluate(source);
+
+    expect(fresh.currentCompiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    expect(evaluated.fixture.compiled!.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    expect(evaluated.result.errors).toEqual([]);
+    expect(evaluated.result.geometryValueErrors).toEqual([]);
+    expectEndpoints(evaluated, "part", [20, 0, 30, 0]);
+  });
+
   it.each([
     "shoulder: Shoulder, side: Side, dart[guide] in construction: Dart",
     "dart[guide] in construction: Dart, side: Side, shoulder: Shoulder"
@@ -108,6 +126,20 @@ transformCopy C(startPoint: (0, 0), endPoint: (100, 50), angleDeg: 90, parts: [C
 });
 
 describe("#1757 dependencies", () => {
+  it("keeps invalid transformCopy source diagnostics with a preceding root record", () => {
+    const evaluated = evaluate(`nui 1
+record Settings(width: number)
+line L = segment(start: (0, 0), end: (20, 0))
+transformCopy E(startPoint: (20, 0), endPoint: (40, 0), parts: [bad: Missing, good: L])`, 1);
+    const diagnostic = evaluated.fixture.compiled!.diagnostics.find((item) => item.isolatedExtractPart);
+    const bad = evaluated.fixture.elements.find((element) => element.name === "bad");
+
+    expect(evaluated.fixture.compiled!.diagnostics.filter((item) => item.severity === "error")).toHaveLength(1);
+    expect(diagnostic).toMatchObject({ severity: "error", isolatedExtractPart: { boundary: "source" } });
+    expectEndpoints(evaluated, "good", [20, 0, 40, 0]);
+    expect(bad && evaluated.result.computedGeometry.has(bad.id)).toBe(false);
+  });
+
   it.each(["before", "after"])("applies a copied member's later move with a scalar %s the declaration", (position) => {
     const angle = "const angle: number = -45";
     const evaluated = evaluate(`nui 1
