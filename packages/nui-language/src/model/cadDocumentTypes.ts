@@ -105,7 +105,7 @@ export type LayoutPlacement = {
   at: { x: NumericValue; y: NumericValue };
   scale?: NumericValue;
   angleDeg: NumericValue;
-  mirror: boolean;
+  mirror: boolean | "both";
 };
 
 export type Layout = {

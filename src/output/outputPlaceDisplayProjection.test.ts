@@ -402,4 +402,36 @@ describe("Output Preview place display projection", () => {
       delta: { x: 1, y: 0 }
     })).toBeNull();
   });
+
+  it("translates both sides and the ordinary label through one mirror-both placement", async () => {
+    const compiled = compileFreshCanonicalText([
+      "nui 1",
+      "group G {",
+      "  line Seam = segment(start: (-10, 0), end: (10, 0))",
+      "  text Label = label(text: \"label\", anchor: (0, 5), size: 4)",
+      "}",
+      "layout L {",
+      "  place G(at: (20, 30), mirror: both)",
+      "}",
+      "svg S(layout: L, layers: [default], margin: 3)"
+    ].join("\n"));
+    if (compiled.status === "fatal") throw new Error(JSON.stringify(compiled.diagnostics));
+    const accepted = await evaluateOutputPlan({ compiledDocument: compiled.doc, output: compiled.doc.document.svgOutputs[0]! });
+    const projected = projectOutputPlanForPlaceTranslation({
+      acceptedPlan: accepted,
+      placeId: compiled.doc.document.layouts[0]!.placements[0]!.id,
+      delta: { x: 5, y: -2 }
+    });
+    if (!projected) throw new Error("missing mirror-both live projection");
+
+    expect(projected.placements).toHaveLength(1);
+    expect(projected.placements[0]).toMatchObject({ at: { x: 25, y: 28 }, mirror: "both" });
+    expect(projected.drawables).toMatchObject([
+      { kind: "line", start: { x: 15, y: 28 }, end: { x: 35, y: 28 } },
+      { kind: "text", anchor: { x: 25, y: 33 }, mirrorX: false },
+      { kind: "line", start: { x: 35, y: 28 }, end: { x: 15, y: 28 } }
+    ]);
+    expect(projected.rustPayload.drawables).toEqual(projected.drawables);
+    expect(projected.svg?.widthMm).toBeCloseTo(projected.renderedBounds.width + 6, 10);
+  });
 });

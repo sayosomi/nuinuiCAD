@@ -1358,9 +1358,9 @@ describe("diagnostic presentation localization", () => {
       family: "invalid place mirror",
       source: "nui 1\ngroup G {\n}\nlayout L {\n  place G(at: (0, 0), mirror: maybe)\n}",
       code: "invalid-place-mirror",
-      fallback: "place mirror は true / false で指定してください。",
-      english: "Place mirror must be true or false.",
-      japanese: "place mirror は true / false で指定してください。",
+      fallback: "place mirror は false / true / both で指定してください。",
+      english: "Place mirror must be false, true, or both.",
+      japanese: "place mirror は false / true / both で指定してください。",
       diagnostics: automationDiagnosticsFor
     },
     {

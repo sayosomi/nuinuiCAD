@@ -1333,6 +1333,9 @@ const queryCandidates = (
   statementIndex: number,
   recovery: DslCompletionRecoveryInput | undefined
 ) => {
+  if (context.kind === "keyword" && context.candidateKind === "literal") {
+    return context.options.map((label) => ({ kind: "literal" as const, label }));
+  }
   if (context.kind === "layerReference") {
     if (context.prefix === null || !compiled || !exact || !compiled.sourceLexicalNamespace) return [];
     const prefix = context.prefix;

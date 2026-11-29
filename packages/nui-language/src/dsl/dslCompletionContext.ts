@@ -15,6 +15,8 @@ import { dslCompletionMetadataForType, dslStatementElementType, type DslCompleti
 import { expressionReferenceTokenEndingAt } from "./expressionReferenceToken";
 import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import {
+  placeMirrorAttrKey,
+  placeMirrorValues,
   placeCoordinateAttrKeys,
   placeNumericAttrKeys,
   layoutNumericAttrKeys,
@@ -49,7 +51,7 @@ export type DslCompletionContext =
   | { kind: "layerReference"; from: number; to: number; prefix: string | null }
   | { kind: "knotArgument"; from: number; to: number; used: ReadonlySet<string> }
   | { kind: "transformCopyArgument"; from: number; to: number; used: ReadonlySet<string> }
-  | { kind: "keyword"; from: number; to: number; options: readonly string[] }
+  | { kind: "keyword"; from: number; to: number; options: readonly string[]; candidateKind?: "literal" }
   | { kind: "construction"; from: number; to: number; category: DslConstructionCategory }
   | { kind: "argument"; from: number; to: number; spec: DslConstructionSpec; usedArgumentNames: ReadonlySet<string> }
   | { kind: "parameter"; from: number; to: number; parameter: DslCompletionParameter; extractBoundary?: true }
@@ -225,6 +227,8 @@ const dslIntermediatesFieldCompletionContext = (
  * scalar completion inside already-typed attribute VALUES is added.
  */
 const dslPrintLayoutCompletionContextAt = (code: string, pos: number, lineText: string): DslCompletionContext => {
+  const mirror = placeMirrorValueCompletionContextAt(code, pos);
+  if (mirror) return mirror;
   const statement = dslLinePrintLayoutStatement(lineText);
   if (!statement) return null;
 
@@ -258,6 +262,32 @@ const dslPrintLayoutCompletionContextAt = (code: string, pos: number, lineText: 
     return dslCoordinateLiteralCompletionContext(code, pos, span, parameter) ?? null;
   }
   return null;
+};
+
+const placeMirrorValueCompletionContextAt = (code: string, pos: number): DslCompletionContext => {
+  const head = /^\s*place\b/.exec(code);
+  if (!head) return null;
+  const open = code.indexOf("(", head[0].length);
+  if (open < 0 || pos <= open) return null;
+  const nesting = scanDslNesting(code, { start: open, end: code.length });
+  const close = nesting.matchedDelimiters.find((pair) => pair.open.index === open)?.close.index ?? code.length;
+  if (pos > close) return null;
+  const argument = scanCallArgs(code, { start: open + 1, end: close }).args
+    .find((candidate) => candidate.key === placeMirrorAttrKey);
+  if (!argument) return null;
+  const span = argument.valueSpan;
+  const raw = argument.rawValueSpan;
+  const emptyValue = span.start === span.end;
+  const active = emptyValue && raw
+    ? pos >= raw.start && pos <= raw.end
+    : pos >= span.start && pos <= span.end;
+  if (!active) return null;
+  if (code.slice(span.start, span.end).includes("\"") || code.slice(span.start, span.end).includes("'")) return null;
+  const token = code.slice(span.start, span.end);
+  if (token && !/^[\p{L}\p{N}_]*$/u.test(token)) return null;
+  if (!emptyValue) return { kind: "keyword", from: span.start, to: span.end, options: placeMirrorValues, candidateKind: "literal" };
+  const insertion = Math.max(raw?.start ?? span.start, Math.min(pos, raw?.end ?? span.end));
+  return { kind: "keyword", from: insertion, to: insertion, options: placeMirrorValues, candidateKind: "literal" };
 };
 
 /**

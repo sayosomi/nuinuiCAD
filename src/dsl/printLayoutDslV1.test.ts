@@ -80,6 +80,83 @@ describe("SAY-63 output layers DSL v1", () => {
     expect(compiled.document?.layouts[0]).toMatchObject({ name: "空レイアウト", scale: 1, placements: [] });
   });
 
+  it("accepts place mirror false, true, and both without changing stable source identity", () => {
+    const source = [
+      "nui 1",
+      "group G {",
+      "  line L = segment(start: (0, 0), end: (10, 0))",
+      "}",
+      "layout Layout {",
+      "  place G(at: (0, 0))",
+      "  place G(at: (10, 0), mirror: false)",
+      "  place G(at: (20, 0), mirror: true)",
+      "  place G(at: (30, 0), mirror: both)",
+      "}",
+      "svg Preview(layout: Layout, layers: [default])"
+    ].join("\n");
+    const compiled = compileWithStatementIds(source);
+    expect(errors(source)).toEqual([]);
+    const placements = compiled.document!.layouts[0]!.placements;
+    expect(placements.map(({ mirror }) => mirror)).toEqual([false, false, true, "both"]);
+
+    const serialized = serializeDocumentToDsl(compiled.document!, 1);
+    expect(serialized).toContain("mirror: both");
+    expect(serialized).not.toContain('mirror: "both"');
+    const originalStatements = parseDsl(source).statements;
+    const serializedStatements = parseDsl(serialized).statements;
+    const originalLayoutIndex = originalStatements.findIndex((statement) => statement.kind === "layout" && statement.name === "Layout");
+    const serializedLayoutIndex = serializedStatements.findIndex((statement) => statement.kind === "layout" && statement.name === "Layout");
+    const originalPlaceIndexes = originalStatements.flatMap((statement, index) => statement.kind === "place" ? [index] : []);
+    const serializedPlaceIndexes = serializedStatements.flatMap((statement, index) => statement.kind === "place" ? [index] : []);
+    const serializedIds = new Map<number, string>([[serializedLayoutIndex, `test:${originalLayoutIndex}`]]);
+    serializedPlaceIndexes.forEach((index, ordinal) => serializedIds.set(index, `test:${originalPlaceIndexes[ordinal]}`));
+    const recompiled = compileDslDocument(serialized, { assignedStatementIds: serializedIds });
+    expect(errors(serialized)).toEqual([]);
+    expect(recompiled.document!.layouts[0]!.id).toBe(compiled.document!.layouts[0]!.id);
+    expect(recompiled.document!.layouts[0]!.placements.map(({ id, mirror }) => ({ id, mirror }))).toEqual(
+      placements.map(({ id, mirror }) => ({ id, mirror }))
+    );
+  });
+
+  it.each([
+    ["true", true], ["false", false],
+    ["1", true], ["0", false],
+    ["yes", true], ["no", false],
+    ["on", true], ["off", false],
+    ["TRUE", true], ["False", false],
+    ["YES", true], ["No", false],
+    ["ON", true], ["Off", false]
+  ] as const)("preserves existing place mirror boolean spelling %s", (value, expected) => {
+    const source = [
+      "nui 1",
+      "group G {",
+      "}",
+      "layout Layout {",
+      `  place G(at: (0, 0), mirror: ${value})`,
+      "}",
+      "svg Preview(layout: Layout, layers: [default])"
+    ].join("\n");
+    const compiled = compileDslDocument(source);
+    expect(errors(source)).toEqual([]);
+    expect(compiled.document?.layouts[0]?.placements[0]?.mirror).toBe(expected);
+  });
+
+  it("rejects unsupported place mirror strings, identifiers, expressions, and numbers", () => {
+    for (const value of ['"both"', '"yes"', "bothElse", "other", "both + 0", "2"]) {
+      const source = [
+        "nui 1",
+        "group G {",
+        "}",
+        "layout Layout {",
+        `  place G(at: (0, 0), mirror: ${value})`,
+        "}",
+        "svg Preview(layout: Layout, layers: [default])"
+      ].join("\n");
+      const diagnostics = compileDslDocument(source).diagnostics;
+      expect(diagnostics.filter(({ severity }) => severity === "error").map(({ code }) => code)).toContain("invalid-place-mirror");
+    }
+  });
+
   it("accepts the canonical pi constant in layout, placement, print, and SVG numeric fields", () => {
     const source = [
       "nui 1",

@@ -48,7 +48,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.place-origin-outside-target-group": { en: "Place origin point '{reference}' is not inside the placed group.", ja: "origin の点は配置対象グループの内部にありません: {reference}" },
   "diagnostic.invalid-layout-scale": { en: "Layout scale must be a finite positive value.", ja: "layout scale は有限の正の値で指定してください。" },
   "diagnostic.place-position-required": { en: "Place requires `at: (x, y)`.", ja: "place には `at: (x, y)` が必要です。" },
-  "diagnostic.invalid-place-mirror": { en: "Place mirror must be true or false.", ja: "place mirror は true / false で指定してください。" },
+  "diagnostic.invalid-place-mirror": { en: "Place mirror must be false, true, or both.", ja: "place mirror は false / true / both で指定してください。" },
   "diagnostic.invalid-place-scale": { en: "Place scale must be a finite positive value.", ja: "place scale は有限の正の値で指定してください。" },
   "diagnostic.invalid-place-angle": { en: "Place angle must be finite.", ja: "place angle は有限の値で指定してください。" },
   "diagnostic.output-layout-unavailable": { en: "The print/svg layout declaration could not be resolved.", ja: "print/svg layout の宣言を取得できません。" },

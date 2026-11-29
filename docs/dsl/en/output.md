@@ -14,6 +14,16 @@ must be finite and positive. Literal angles are normalized to `[0, 360)`.
 Placement `enabled`/`visible` gates and drawing Styles still apply to the placed
 group; see [Styles](modifiers.md).
 
+`place.mirror` accepts the bare values `false`, `true`, and `both`. `false`
+emits the ordinary side only and is the default. `true` emits the mirrored side
+only. `both` emits all ordinary-side drawables in authored order, followed by
+eligible mirrored-side drawables in authored order. Both sides use the same
+origin, position, scale, and angle; the mirrored side reflects local X before
+rotation. Text labels appear only on the ordinary side, retaining their
+ordinary-side position, angle, size, and alignment. Other drawable kinds,
+including `mirrorCopy`, appear on both sides. `both` remains one authored
+placement and preserves legal overlapping geometry.
+
 ## Print and SVG
 
 Print supports paper sizes `a4` and `a3`, orientations `portrait` and
@@ -97,11 +107,14 @@ group Front {
   point A = coordinate(x: 0, y: 0)
 }
 layout Pattern {
-  place Front(at: (0, 0), angle: 0, mirror: false)
+  place Front(at: (0, 0), angle: 0, mirror: both)
 }
 print HomeA4(layout: Pattern, layers: [finished, markings], paper: a4, orientation: portrait, overlap: 10)
 svg Preview(layout: Pattern, layers: [finished], margin: 5)
 ```
+
+For a complete sewing-pattern sample with a label and `mirrorCopy`, see
+[`examples/output-mirror-both.nui`](../../../examples/output-mirror-both.nui).
 
 <!-- dsl-example: syntax-fragment -->
 ```nui

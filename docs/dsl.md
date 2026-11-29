@@ -25,6 +25,14 @@ part of a qualified path; bare `Mark` is not allowed to silently choose
 occurrence zero when multiple loop occurrences are available. Choice values use
 `@option`; their names remain unprefixed in `choice(...)` declarations.
 
+## Print Layout
+
+`place.mirror` accepts bare `false` (the default, ordinary side only), `true`
+(mirrored side only), or `both` (ordinary side followed by mirrored side).
+With `both`, labels appear only on the ordinary side; other drawables appear on
+both sides. See the [Print and SVG reference](dsl/en/output.md) for the full
+placement and output behavior.
+
 ## Layer declarations
 
 `layer NAME` declares a source layer at the document root or inside a `group`

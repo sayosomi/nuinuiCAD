@@ -10,6 +10,12 @@ import {
 } from "./dslSemanticOccurrenceIndex";
 import type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
 import { sourceOwnerByRuntimeElementId, type SourceOwner } from "./sourceOwnership";
+import {
+  logicalOffsetForPhysicalPosition,
+  physicalSpanForStatementRange,
+  singlePhysicalSegment,
+  statementProjectionAt
+} from "./dslStatementProjection";
 
 export type DslGeometryHoverRange = { from: number; to: number };
 
@@ -31,6 +37,11 @@ export type DslTransformationHoverTarget = {
   markdown: string;
 };
 
+export type DslPlaceMirrorHoverTarget = {
+  range: DslGeometryHoverRange;
+  markdown: string;
+};
+
 export type DslGeometryHoverQueryInput = {
   source: SourceSnapshot;
   position: number;
@@ -44,6 +55,43 @@ export type DslGeometryHoverDeclarationQueryInput = {
 };
 
 export type DslTransformationHoverQueryInput = DslGeometryHoverQueryInput;
+
+const placeMirrorHoverMarkdown = [
+  "**Place mirror**",
+  "",
+  "- `false` (the default): ordinary side only.",
+  "- `true`: mirrored side only.",
+  "- `both`: ordinary side followed by mirrored side.",
+  "",
+  "For `both`, labels appear only on the ordinary side."
+].join("\n");
+
+/** Static documentation for the `place.mirror` value; this query does not
+ * depend on evaluated geometry or expose docs on other mirror fields. */
+export const queryDslPlaceMirrorHoverTarget = ({
+  source,
+  position
+}: DslGeometryHoverQueryInput): DslPlaceMirrorHoverTarget | null => {
+  if (!Number.isInteger(position) || position < 0 || position > source.normalizedSource.length || source.normalizedSource.includes("\r")) return null;
+  const result = statementProjectionAt(source, position);
+  if (!result.ok || !result.value || result.value.statement.kind !== "place") return null;
+  const projection = result.value;
+  const logicalPosition = logicalOffsetForPhysicalPosition(projection, position);
+  if (logicalPosition === null) return null;
+  const attribute = projection.statement.attrs.find((candidate) => candidate.key === "mirror");
+  if (!attribute) return null;
+  const keyRange = { start: attribute.keyStart, end: attribute.keyStart + attribute.key.length };
+  const value = attribute.value;
+  const valueRange = { start: attribute.valueStart, end: attribute.valueEnd };
+  const onKey = logicalPosition >= keyRange.start && logicalPosition <= keyRange.end;
+  const onValue = /^(?:false|true|both)$/.test(value) &&
+    logicalPosition >= valueRange.start && logicalPosition <= valueRange.end;
+  if (!onKey && !onValue) return null;
+  const range = onValue ? valueRange : keyRange;
+  const physical = singlePhysicalSegment(source, physicalSpanForStatementRange(projection, range));
+  if (!physical.ok || !physical.value) return null;
+  return { range: physical.value, markdown: placeMirrorHoverMarkdown };
+};
 
 const semanticSourceText = (semantic: DslHoverSemanticSnapshot) =>
   semantic.sourceText ?? semantic.compiled?.spans.sourceMap.source;

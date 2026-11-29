@@ -27,7 +27,9 @@ import { queryDslFolding, type DslFoldingRange } from "./dsl/dslFoldingQuery";
 import {
   queryDslGeometryHoverDeclarationRange,
   queryDslGeometryHoverTarget,
+  queryDslPlaceMirrorHoverTarget,
   queryDslTransformationHoverTarget,
+  type DslPlaceMirrorHoverTarget,
   type DslGeometryHoverRange,
   type DslGeometryHoverTarget,
   type DslTransformationHoverTarget,
@@ -401,6 +403,11 @@ export class NuiLanguageSession {
     const source = exactSourceFor(this.getSource(), this.getSourceRevision());
     const semantic = completionSemanticFor(state, source) as DslHoverSemanticSnapshot | null;
     return queryDslTransformationHoverTarget({ source, position: offset, ...(semantic ? { semantic } : {}) });
+  }
+
+  placeMirrorHover(offset: number): DslPlaceMirrorHoverTarget | null {
+    const source = exactSourceFor(this.getSource(), this.getSourceRevision());
+    return queryDslPlaceMirrorHoverTarget({ source, position: offset });
   }
 
   hoverDeclarationRange(elementId: string): DslGeometryHoverRange | null {

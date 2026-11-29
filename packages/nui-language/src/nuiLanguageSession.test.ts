@@ -474,6 +474,14 @@ describe("NuiLanguageSession", () => {
     expect(signatureSession.signatureHelp(signatureSource.length)).toBeTruthy();
   });
 
+  it("provides place mirror documentation through the host-neutral session", () => {
+    const source = "nui 1\nlayout L {\n  place G(at: (0, 0), mirror: both)\n}";
+    const session = createNuiLanguageSession(source);
+    const hover = session.placeMirrorHover(source.indexOf("both") + 1);
+    expect(hover?.range).toEqual({ from: source.indexOf("both"), to: source.indexOf("both") + 4 });
+    expect(hover?.markdown).toContain("ordinary side followed by mirrored side");
+  });
+
   it("projects folding, document symbols, fixed/theme colors, and source value steps", () => {
     const source = [
       "nui 1",

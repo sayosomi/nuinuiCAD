@@ -164,6 +164,14 @@ export const createNuiHoverProvider = (
       );
     }
 
+    const placeMirror = session.placeMirrorHover(normalizedOffset);
+    if (placeMirror) {
+      return new vscode.Hover(
+        new vscode.MarkdownString(placeMirror.markdown),
+        vscodeRangeForNormalized(document, rawSource, placeMirror.range)
+      );
+    }
+
     const transformation = session.transformationHover(normalizedOffset);
     if (transformation) {
       return new vscode.Hover(

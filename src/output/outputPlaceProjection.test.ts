@@ -135,4 +135,32 @@ describe("SAY-108 output place projection", () => {
     expect(projection?.authored.angle).toBeUndefined();
     expect(projection?.authored.mirror).toBeUndefined();
   });
+
+  it("keeps one source projection and one source handle for both output sides", async () => {
+    const doc = compileSource([
+      "nui 1",
+      "group G {",
+      "  line Symmetric = segment(start: (-10, 0), end: (10, 0))",
+      "  text Label = label(text: \"label\", anchor: (0, 5))",
+      "}",
+      "layout L {",
+      "  place G(at: (20, 30), mirror: both)",
+      "}",
+      "svg S(layout: L, layers: [default])"
+    ]);
+    const plan = await evaluateOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[0]! });
+    const projections = projectOutputPlaces({ compiledDocument: doc, plan });
+    const authoredPlaceId = doc.document.layouts[0]!.placements[0]!.id;
+
+    expect(plan.placements).toHaveLength(1);
+    expect(plan.placements[0]).toMatchObject({ id: authoredPlaceId, mirror: "both" });
+    expect(projections).toHaveLength(1);
+    expect(projections[0]).toMatchObject({ placeId: authoredPlaceId, authored: { mirror: { text: "both" } } });
+    expect(projections[0]!.drawables).toHaveLength(3);
+    expect(projections[0]!.drawables.filter(({ kind }) => kind === "text")).toHaveLength(1);
+    const symmetric = projections[0]!.drawables.filter(({ name }) => name === "Symmetric");
+    expect(symmetric).toHaveLength(2);
+    expect(symmetric[0]).toMatchObject({ kind: "line", start: { x: 10, y: 30 }, end: { x: 30, y: 30 } });
+    expect(symmetric[1]).toMatchObject({ kind: "line", start: { x: 30, y: 30 }, end: { x: 10, y: 30 } });
+  });
 });

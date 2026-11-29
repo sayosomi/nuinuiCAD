@@ -173,7 +173,7 @@ export type OutputPlacementPlan = {
   at: OutputPoint;
   scale: number;
   angleDeg: number;
-  mirror: boolean;
+  mirror: boolean | "both";
   drawables: OutputDrawable[];
 };
 
@@ -1033,7 +1033,10 @@ const resolvedPlacement = (
     orderedItems.push({ kind: "mirrorCopy", order, ownerId, ownerSourceId, preview });
   }
   orderedItems.sort((left, right) => compareDrawingOrder(left.order, right.order));
-  const drawables: OutputDrawable[] = [];
+  const eligibleItems: Array<
+    | { kind: "geometry"; geometry: ComputedGeometry; name: string; stroke: OutputStroke; fill: OutputFill | undefined }
+    | { kind: "mirrorCopy"; ownerId: ElementId; name: string; stroke: OutputStroke; segments: OutputPathSegment[] }
+  > = [];
   for (const item of orderedItems) {
     if (item.kind === "mirrorCopy") {
       const { ownerId, ownerSourceId, preview } = item;
@@ -1054,9 +1057,9 @@ const resolvedPlacement = (
           }
           if (!evaluation.effectiveVisibleElementIds?.has(group.sourceElementId)) continue;
         }
-        const segments = offsetSegments(group).map((segment) => transformSegment(segment, origin, at, scale, angleDeg, placement.mirror));
+        const segments = offsetSegments(group);
         if (!segments.length) continue;
-        drawables.push({ kind: "joinedPath", elementId: ownerId, name, segments, stroke: { ...stroke } });
+        eligibleItems.push({ kind: "mirrorCopy", ownerId, name, stroke: { ...stroke }, segments });
       }
       continue;
     }
@@ -1073,15 +1076,38 @@ const resolvedPlacement = (
     }
     if (!selectedLayers.has(membership.layerIdentity)) continue;
     const name = sourceElement?.name ?? geometry.name;
-    drawables.push(...outputGeometryFor(
+    eligibleItems.push({
+      kind: "geometry",
       geometry,
-      geometry.elementId,
       name,
-      strokeFor(geometry.elementId, evaluation),
-      fillFor(geometry, geometry.elementId, evaluation),
-      { origin, at, scale, angleDeg, mirror: placement.mirror }
-    ));
+      stroke: strokeFor(geometry.elementId, evaluation),
+      fill: fillFor(geometry, geometry.elementId, evaluation)
+    });
   }
+
+  const drawablesForSide = (mirror: boolean, omitText: boolean): OutputDrawable[] => {
+    const side: OutputDrawable[] = [];
+    for (const item of eligibleItems) {
+      if (item.kind === "mirrorCopy") {
+        const segments = item.segments.map((segment) => transformSegment(segment, origin, at, scale, angleDeg, mirror));
+        side.push({ kind: "joinedPath", elementId: item.ownerId, name: item.name, segments, stroke: { ...item.stroke } });
+        continue;
+      }
+      if (omitText && item.geometry.kind === "text") continue;
+      side.push(...outputGeometryFor(
+        item.geometry,
+        item.geometry.elementId,
+        item.name,
+        item.stroke,
+        item.fill,
+        { origin, at, scale, angleDeg, mirror }
+      ));
+    }
+    return side;
+  };
+  const drawables: OutputDrawable[] = placement.mirror === "both"
+    ? [...drawablesForSide(false, false), ...drawablesForSide(true, true)]
+    : drawablesForSide(placement.mirror, false);
   return { id: placement.id, groupId: placement.groupId, origin, at, scale, angleDeg, mirror: placement.mirror, drawables };
 };
 
