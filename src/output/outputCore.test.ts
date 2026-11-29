@@ -221,6 +221,42 @@ describe("SAY-64 output core", () => {
     }
   });
 
+  it("keeps zero-width mirrorCopy owners in SVG and physical print output plans", () => {
+    const doc = sourceFor([
+      "nui 1",
+      "style NoOutline {",
+      "  width: 0px,",
+      "}",
+      "group G {",
+      "  line Base = segment(start: (2, 3), end: (6, 5))",
+      "  line Preview[NoOutline] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
+      "}",
+      "layout L {",
+      "  place G(at: (0, 0))",
+      "}",
+      "print P(layout: L, layers: [default], paper: a4, overlap: 0)",
+      "svg S(layout: L, layers: [default], margin: 5)"
+    ]);
+    const evaluation = evaluationFor(doc);
+    const previewOwnerId = doc.document.elements.find((element) => element.name === "Preview")!.id;
+
+    for (const output of [...doc.document.svgOutputs, ...doc.document.printOutputs]) {
+      const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
+      expect(plan.drawables.map((drawable) => drawable.name)).toEqual(["Base", "Preview"]);
+      expect(plan.rustPayload.drawables).toEqual(plan.drawables);
+      expect(plan.drawables[0]).toMatchObject({
+        kind: "line",
+        stroke: { widthMm: PX_TO_MM }
+      });
+      expect(plan.drawables[1]).toMatchObject({
+        kind: "joinedPath",
+        elementId: previewOwnerId,
+        segments: [{ kind: "line", start: { x: -2, y: 3 }, end: { x: -6, y: 5 } }],
+        stroke: { widthMm: 0 }
+      });
+    }
+  });
+
   it("fails closed when a selected visible placed mirrorCopy owner has no current result", () => {
     const doc = sourceFor([
       "nui 1",
@@ -842,6 +878,91 @@ describe("SAY-64 output core", () => {
     expect(plan.drawables.map((drawable) => drawable.name)).toEqual(["Cut"]);
     expect(plan.renderedBounds.maxX).toBeLessThan(21);
     expect(plan.print).toMatchObject({ columns: 1, rows: 1, pages: [expect.objectContaining({ column: 0, row: 0 })] });
+  });
+
+  it("keeps exact degenerate geometry bounds in margined SVG and physical print payloads", () => {
+    const cases = [
+      {
+        name: "Horizontal",
+        start: { x: 10, y: 20 },
+        end: { x: 30, y: 20 },
+        bounds: { minX: 10, minY: 20, maxX: 30, maxY: 20, width: 20, height: 0 },
+        svgSize: { widthMm: 30, heightMm: 10 }
+      },
+      {
+        name: "Vertical",
+        start: { x: 40, y: 10 },
+        end: { x: 40, y: 30 },
+        bounds: { minX: 40, minY: 10, maxX: 40, maxY: 30, width: 0, height: 20 },
+        svgSize: { widthMm: 10, heightMm: 30 }
+      }
+    ];
+
+    for (const testCase of cases) {
+      const doc = sourceFor([
+        "nui 1",
+        "style NoOutline {",
+        "  width: 0px,",
+        "}",
+        "group G {",
+        `  line ${testCase.name} [NoOutline] = segment(start: (${testCase.start.x}, ${testCase.start.y}), end: (${testCase.end.x}, ${testCase.end.y}))`,
+        "}",
+        "layout L {",
+        "  place G(at: (0, 0))",
+        "}",
+        "print P(layout: L, layers: [default], paper: a4, overlap: 0)",
+        "svg S(layout: L, layers: [default], margin: 5)"
+      ]);
+      const evaluation = evaluationFor(doc);
+      const lineId = doc.document.elements.find((element) => element.name === testCase.name)!.id;
+      const svg = buildOutputPlan({
+        compiledDocument: doc,
+        output: doc.document.svgOutputs[0]!,
+        evaluation
+      });
+      const print = buildOutputPlan({
+        compiledDocument: doc,
+        output: doc.document.printOutputs[0]!,
+        evaluation
+      });
+
+      for (const plan of [svg, print]) {
+        expect(plan.empty).toBe(false);
+        expect(plan.drawables).toHaveLength(1);
+        expect(plan.drawables[0]).toMatchObject({
+          kind: "line",
+          elementId: lineId,
+          name: testCase.name,
+          start: testCase.start,
+          end: testCase.end,
+          stroke: { widthMm: 0 }
+        });
+        expect(plan.renderedBounds).toEqual(testCase.bounds);
+        expect(plan.rustPayload.bounds).toEqual(testCase.bounds);
+        expect(plan.rustPayload.drawables).toEqual(plan.drawables);
+      }
+      expect(svg.svg).toEqual({
+        widthMm: testCase.svgSize.widthMm,
+        heightMm: testCase.svgSize.heightMm,
+        viewBox: {
+          x: 0,
+          y: 0,
+          width: testCase.svgSize.widthMm,
+          height: testCase.svgSize.heightMm
+        }
+      });
+      expect(svg.rustPayload).toMatchObject({
+        kind: "svg",
+        widthMm: testCase.svgSize.widthMm,
+        heightMm: testCase.svgSize.heightMm
+      });
+      expect(print.rustPayload).toMatchObject({
+        kind: "print",
+        paper: { widthMm: 210, heightMm: 297 },
+        stride: { x: 210, y: 297 }
+      });
+      expect(print.print?.pages.length).toBeGreaterThan(0);
+    }
   });
 
   it("returns a valid explicit empty result without inventing geometry", () => {

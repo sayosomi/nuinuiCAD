@@ -584,6 +584,112 @@ mod tests {
     }
 
     #[test]
+    fn encodes_single_horizontal_and_vertical_zero_width_lines_with_physical_margin() {
+        let zero_width = OutputStroke {
+            width_mm: 0.0,
+            ..stroke()
+        };
+        let cases = [
+            (
+                "horizontal",
+                OutputBounds {
+                    min_x: 0.0,
+                    min_y: 0.0,
+                    max_x: 10.0,
+                    max_y: 0.0,
+                    width: 10.0,
+                    height: 0.0,
+                },
+                OutputPoint { x: 0.0, y: 0.0 },
+                OutputPoint { x: 10.0, y: 0.0 },
+                20.0,
+                10.0,
+            ),
+            (
+                "vertical",
+                OutputBounds {
+                    min_x: 0.0,
+                    min_y: 0.0,
+                    max_x: 0.0,
+                    max_y: 10.0,
+                    width: 0.0,
+                    height: 10.0,
+                },
+                OutputPoint { x: 0.0, y: 0.0 },
+                OutputPoint { x: 0.0, y: 10.0 },
+                10.0,
+                20.0,
+            ),
+        ];
+
+        for (name, bounds, start, end, width_mm, height_mm) in cases {
+            let mut output = payload();
+            output.bounds = bounds;
+            output.width_mm = width_mm;
+            output.height_mm = height_mm;
+            output.content_origin = OutputPoint { x: -5.0, y: -5.0 };
+            output.drawables = vec![OutputDrawable::Line {
+                element_id: format!("{name}-zero"),
+                name: format!("{name}-zero"),
+                start,
+                end,
+                stroke: zero_width.clone(),
+                fill: None,
+            }];
+
+            assert_eq!(
+                output.bounds.width,
+                if name == "horizontal" { 10.0 } else { 0.0 }
+            );
+            assert_eq!(
+                output.bounds.height,
+                if name == "horizontal" { 0.0 } else { 10.0 }
+            );
+            assert!(output.width_mm > 0.0 && output.height_mm > 0.0);
+            assert!(validate_svg_payload(&output).is_ok());
+            let svg = encode_svg(&output).expect("margined zero-width SVG should encode");
+            assert!(svg.contains(&format!(
+                r#"width="{}mm" height="{}mm" viewBox="0 0 {} {}""#,
+                width_mm, height_mm, width_mm, height_mm
+            )));
+            assert!(!svg.contains("<path "));
+            assert!(!svg.contains("stroke-width="));
+
+            let mut positive_control = output.clone();
+            if let OutputDrawable::Line { stroke, .. } = &mut positive_control.drawables[0] {
+                stroke.width_mm = 0.18;
+            }
+            let positive_svg =
+                encode_svg(&positive_control).expect("positive-width SVG should encode");
+            assert!(positive_svg.contains(r##"stroke="#31322f" stroke-width="0.18""##));
+        }
+
+        let mut zero_physical_height = payload();
+        zero_physical_height.bounds = OutputBounds {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 10.0,
+            max_y: 0.0,
+            width: 10.0,
+            height: 0.0,
+        };
+        zero_physical_height.width_mm = 10.0;
+        zero_physical_height.height_mm = 0.0;
+        zero_physical_height.content_origin = OutputPoint { x: 0.0, y: 0.0 };
+        zero_physical_height.drawables = vec![OutputDrawable::Line {
+            element_id: "horizontal-zero".to_owned(),
+            name: "horizontal-zero".to_owned(),
+            start: OutputPoint { x: 0.0, y: 0.0 },
+            end: OutputPoint { x: 10.0, y: 0.0 },
+            stroke: zero_width,
+            fill: None,
+        }];
+        assert!(encode_svg(&zero_physical_height)
+            .expect_err("zero physical SVG height must remain invalid")
+            .contains("SVG height"));
+    }
+
+    #[test]
     fn preserves_segmented_stroke_topology_and_dash_attributes_with_fill() {
         for (style, dash_attribute) in [
             ("dashed", r##"stroke-dasharray="4 3""##),

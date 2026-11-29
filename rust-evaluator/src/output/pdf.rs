@@ -1406,6 +1406,77 @@ mod tests {
     }
 
     #[test]
+    fn encodes_horizontal_and_vertical_zero_width_lines_with_exact_print_bounds() {
+        let cases = [
+            (
+                "horizontal",
+                OutputBounds {
+                    min_x: 0.0,
+                    min_y: 0.0,
+                    max_x: 10.0,
+                    max_y: 0.0,
+                    width: 10.0,
+                    height: 0.0,
+                },
+                OutputPoint { x: 0.0, y: 0.0 },
+                OutputPoint { x: 10.0, y: 0.0 },
+                "28.346 28.346 m 56.693 28.346 l\nS\n",
+            ),
+            (
+                "vertical",
+                OutputBounds {
+                    min_x: 0.0,
+                    min_y: 0.0,
+                    max_x: 0.0,
+                    max_y: 10.0,
+                    width: 0.0,
+                    height: 10.0,
+                },
+                OutputPoint { x: 0.0, y: 0.0 },
+                OutputPoint { x: 0.0, y: 10.0 },
+                "28.346 28.346 m 28.346 56.693 l\nS\n",
+            ),
+        ];
+        let zero_width = OutputStroke {
+            width_mm: 0.0,
+            style: "solid".to_owned(),
+            color_hex: "#31322f".to_owned(),
+        };
+
+        for (name, bounds, start, end, stroke_path) in cases {
+            let mut output = payload();
+            output.bounds = bounds;
+            output.drawables = vec![OutputDrawable::Line {
+                element_id: format!("{name}-zero"),
+                name: format!("{name}-zero"),
+                start,
+                end,
+                stroke: zero_width.clone(),
+                fill: None,
+            }];
+
+            assert_eq!(output.bounds.width, bounds.width);
+            assert_eq!(output.bounds.height, bounds.height);
+            assert!(output.paper.width_mm > 0.0 && output.paper.height_mm > 0.0);
+            assert!(validate_print_payload(&output).is_ok());
+            let encoded = encode_pdf(&output).expect("zero-width print line should encode");
+            let text = String::from_utf8_lossy(&encoded);
+            assert!(!text.contains(stroke_path));
+            assert!(!text.contains(" 0 w"));
+            assert_eq!(text.matches("28.346 0 m 28.346 841.89 l S").count(), 2);
+
+            let mut positive_control = output.clone();
+            if let OutputDrawable::Line { stroke, .. } = &mut positive_control.drawables[0] {
+                stroke.width_mm = 0.18;
+            }
+            let positive_encoded =
+                encode_pdf(&positive_control).expect("positive-width print line should encode");
+            let positive_text = String::from_utf8_lossy(&positive_encoded);
+            assert!(positive_text.contains(stroke_path));
+        }
+    }
+
+    #[test]
     fn emits_each_pdf_fill_color_operator_once_without_a_duplicate_rg_operator() {
         let mut polyline = payload();
         polyline.pages.truncate(1);
