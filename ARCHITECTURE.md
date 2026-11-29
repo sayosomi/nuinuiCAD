@@ -568,7 +568,7 @@ Webview owns preview-only parameter/context state, last-good preview state, and
 runtime presentation.
 
 Preview parameter/context changes do not mutate canonical source. Source-writing
-interactions such as committed geometry edits or Snapshot resolve real authored
+interactions such as committed geometry edits resolve real authored
 source ownership and return through the normal source-patch/TextDocument
 boundary.
 

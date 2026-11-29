@@ -463,6 +463,42 @@ describe("registerModulePreviewFeature", () => {
     fixture.feature.dispose();
   });
 
+  it("applies multiple Module Preview source splices in one native undo transaction", async () => {
+    const fixture = openModulePatchFixture();
+    await fixture.panel.receive({ type: "webviewReady" });
+    await acknowledgeBootstrap(fixture.panel);
+    const expectedPatchedSource = fixture.source
+      .replace("x: 1", "x: 2")
+      .replace("x: 5", "x: 6");
+
+    await fixture.panel.receive(patchRequestFor(fixture, {
+      sourceOwners: [
+        { runtimeElementId: "preview-runtime-point", sourceStatementId: "authored-point" },
+        { runtimeElementId: "preview-runtime-point-2", sourceStatementId: "authored-point-2" }
+      ],
+      splices: [
+        { startLine: 3, endLine: 3, replacementLines: ["  point P = coordinate(x: 2, y: 0)"] },
+        { startLine: 4, endLine: 4, replacementLines: ["  point Q = coordinate(x: 6, y: 0)"] }
+      ],
+      expectedPatchedSource
+    }));
+
+    expect(fixture.document.getText()).toContain("point P = coordinate(x: 2, y: 0)");
+    expect(fixture.document.getText()).toContain("point Q = coordinate(x: 6, y: 0)");
+    expect(fixture.editor.edit).toHaveBeenCalledTimes(1);
+    expect(fixture.editor.edit).toHaveBeenCalledWith(expect.any(Function), {
+      undoStopBefore: true,
+      undoStopAfter: true
+    });
+    expect(fixture.panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "modulePreviewModelPatchResult",
+      operationId: 1,
+      status: "applied",
+      documentVersion: 2
+    }));
+    fixture.feature.dispose();
+  });
+
   it("fails closed for malformed multi-target ownership proofs", async () => {
     const fixture = openModulePatchFixture();
     await fixture.panel.receive({ type: "webviewReady" });
