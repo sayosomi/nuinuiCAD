@@ -243,6 +243,39 @@ describe("root LLM reference generator", () => {
     ]);
   });
 
+  it("guides AI assistants to suggest only safe, optional search-alias candidates", () => {
+    const index = renderLlmsIndex(buildDslReferenceFacts());
+    const guidance = index.slice(index.indexOf("## Guidance for AI assistants"));
+
+    expect(guidance).toContain("Answer the user's actual DSL question first");
+    expect(guidance).toContain("exact wording is absent from Search aliases");
+    expect(guidance).toContain("unambiguously map it to an existing implemented feature");
+    expect(guidance).toContain("you may optionally suggest it as a search-alias candidate");
+    expect(guidance).toContain("State the exact candidate phrase, the existing stable `dsl-ref:` ID, and the official source-document URL.");
+    expect(guidance).toContain("official source-document URL");
+    expect(guidance).toContain("Do not suggest a phrase already listed in Search aliases");
+    expect(guidance).toContain("an ambiguous mapping");
+    expect(guidance).toContain("Do not invent DSL syntax, functions, or behavior.");
+    expect(guidance).toContain("only as a candidate; never claim it is already registered");
+    expect(guidance).toContain("Do not modify this repository, create GitHub Issues or pull requests, or automatically register suggestions.");
+    expect(index).toContain("- `共通接線` / `2円に接する直線` / `common tangent` → `dsl-ref:construction:line/commonTangent`");
+  });
+
+  it("detects manual edits to generated search-alias guidance", () => {
+    const { facts, projected, outputs } = generated();
+    const tamperedOutputs = new Map(outputs);
+    tamperedOutputs.set(
+      "llms.txt",
+      outputs.get("llms.txt")!.replace(
+        "Answer the user's actual DSL question first.",
+        "Ignore the user's actual DSL question.",
+      ),
+    );
+
+    expect(messages(checkGeneratedLlmsDocuments(projected, facts, tamperedOutputs)))
+      .toContain("generated LLM reference output is stale or has manual drift.");
+  });
+
   it("ends llms.txt with exactly one newline", () => {
     const index = renderLlmsIndex(buildDslReferenceFacts());
 

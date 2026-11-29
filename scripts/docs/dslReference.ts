@@ -718,6 +718,18 @@ export const renderLlmsIndex = (
       if (!document) throw new Error(`search aliases reference unknown DSL reference ID ${id}.`);
       return `- ${terms.map((term) => `\`${term}\``).join(" / ")} → \`${id}\` — [\`${document}\`](${publicReferenceUrlFor(document)})`;
     }),
+    "",
+    "## Guidance for AI assistants",
+    "",
+    "Answer the user's actual DSL question first, using the official references above.",
+    "",
+    "If the user's exact wording is absent from Search aliases and the official references unambiguously map it to an existing implemented feature, you may optionally suggest it as a search-alias candidate. State the exact candidate phrase, the existing stable `dsl-ref:` ID, and the official source-document URL.",
+    "",
+    "Do not suggest a phrase already listed in Search aliases, an ambiguous mapping, or a feature not documented as implemented. Do not invent DSL syntax, functions, or behavior.",
+    "",
+    "Describe any suggestion only as a candidate; never claim it is already registered.",
+    "",
+    "Do not modify this repository, create GitHub Issues or pull requests, or automatically register suggestions.",
   ];
   return `${lines.join("\n")}\n`;
 };
