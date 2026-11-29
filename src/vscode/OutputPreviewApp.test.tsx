@@ -2499,7 +2499,7 @@ describe("Output Preview application", () => {
         locale: "ja",
         strings: {
           "output.noOutputs": "印刷またはSVGの出力がありません",
-          "output.insertTemplate": "テンプレートを挿入…"
+          "output.addDeclaration": "Source Editorにprintまたはsvg宣言を追加してください。"
         },
         diagnosticTemplates: {}
       }
@@ -2508,20 +2508,18 @@ describe("Output Preview application", () => {
     sendGraphPublication(publication);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("印刷またはSVGの出力がありません")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "テンプレートを挿入…" }));
-    expect(api.postMessage).toHaveBeenCalledWith({
-      type: "outputPreviewInsertTemplate",
-      documentVersion: 1,
-      graphAuthority: { hostDocumentUri: importedRootUri, documentVersion: 1, graphRevision: 1, rootSourceRevision: 1 }
-    });
+    expect(screen.getByText("Source Editorにprintまたはsvg宣言を追加してください。")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /insert template|テンプレートを挿入/i })).toBeNull();
+    expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "outputPreviewInsertTemplate" }));
   });
 
   it("opens the saved Module dependency by itself through standalone Output Preview", () => {
     render(<OutputPreviewApp api={api} />);
     sendImportedSource(importedDependency, 1, "file:///workspace/dart_seam.nui");
     expect(screen.getByText("No print or SVG outputs")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Insert Template…" }));
-    expect(api.postMessage).toHaveBeenCalledWith({ type: "outputPreviewInsertTemplate", documentVersion: 1 });
+    expect(screen.getByText("Add a print or svg declaration in the Source Editor.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /insert template/i })).toBeNull();
+    expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "outputPreviewInsertTemplate" }));
   });
 
   it("clears the old standalone plan when an import edit's graph message precedes its Source", async () => {
@@ -2540,7 +2538,8 @@ describe("Output Preview application", () => {
     sendImportedSource(importedRoot, 2);
     const { publication } = await importedGraphPublication(importedRoot, 2, 2);
     sendGraphPublication(publication);
-    expect(screen.getByRole("button", { name: "Insert Template…" })).toBeInTheDocument();
+    expect(screen.getByText("Add a print or svg declaration in the Source Editor.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /insert template/i })).toBeNull();
   });
 
   it("invalidates a pending plan through dependency builds and only accepts matching newer authorities", async () => {
@@ -2596,13 +2595,13 @@ describe("Output Preview application", () => {
     sendGraphPublication({ ...updated, outputPreview: { ...updated.outputPreview, sequence: 99 } });
     expect(screen.queryByRole("button", { name: "Insert Template…" })).toBeNull();
     sendGraphPublication({ ...undo, outputPreview: { ...undo.outputPreview, sequence: 7 } });
-    expect(screen.getByRole("button", { name: "Insert Template…" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /insert template/i })).toBeNull();
     sendGraphPublication({ ...redo, outputPreview: { ...redo.outputPreview, sequence: 8 } });
     commit(importedOutputRoot, 3, "redo");
     await waitFor(() => expect(currentPlanRequests()).toHaveLength(3));
     sendImportedSource(importedRoot, 1, "file:///workspace/other.nui");
     sendGraphPublication({ ...other, outputPreview: { ...other.outputPreview, sequence: 9 } });
-    expect(screen.getByRole("button", { name: "Insert Template…" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /insert template/i })).toBeNull();
   });
 
   it.each(["dependency fingerprint", "source map revision", "runtime identity"] as const)(
@@ -2625,7 +2624,7 @@ describe("Output Preview application", () => {
       expect(screen.getByRole("alert")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Insert Template…" })).toBeNull();
       sendGraphPublication((await importedGraphPublication(importedRoot, 1, 2)).publication);
-      expect(screen.getByRole("button", { name: "Insert Template…" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /insert template/i })).toBeNull();
     }
   );
 
@@ -2642,8 +2641,7 @@ describe("Output Preview application", () => {
               "output.selector.label": "出力",
               "output.selector.noOutputs": "出力なし",
               "output.noOutputs": "印刷またはSVGの出力がありません",
-              "output.addDeclaration": "Source Editorにprintまたはsvg宣言を追加してください。",
-              "output.insertTemplate": "テンプレートを挿入…"
+              "output.addDeclaration": "Source Editorにprintまたはsvg宣言を追加してください。"
             },
             diagnosticTemplates: {}
           }
@@ -2653,10 +2651,11 @@ describe("Output Preview application", () => {
 
     expect(screen.getByRole("combobox", { name: "出力" })).toBeInTheDocument();
     expect(screen.getByText("印刷またはSVGの出力がありません")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "テンプレートを挿入…" })).toBeInTheDocument();
+    expect(screen.getByText("Source Editorにprintまたはsvg宣言を追加してください。")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /テンプレートを挿入/i })).toBeNull();
   });
 
-  it("posts the authoritative document version when the no-output template affordance is activated", () => {
+  it("does not expose or dispatch the retired no-output template operation", () => {
     useCadDocumentStore.setState(initialCadDocumentState());
     render(<OutputPreviewApp api={api} />);
 
@@ -2666,14 +2665,12 @@ describe("Output Preview application", () => {
       }));
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Insert Template…" }));
-    expect(api.postMessage).toHaveBeenCalledWith({
-      type: "outputPreviewInsertTemplate",
-      documentVersion: 17
-    });
+    expect(screen.getByText("Add a print or svg declaration in the Source Editor.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /insert template/i })).toBeNull();
+    expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "outputPreviewInsertTemplate" }));
   });
 
-  it("does not show the no-output template affordance when output candidates exist", () => {
+  it("does not expose the retired template affordance when output candidates exist", () => {
     useCadDocumentStore.setState(initialCadDocumentState());
     renderFixture();
 

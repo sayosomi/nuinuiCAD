@@ -212,7 +212,6 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
   };
 
   const sourceInteraction = createOutputPreviewSourceInteractionFeature({
-    isSessionCurrent: (session) => host.registry.get(host.documentKey(session.document)) === session,
     isAuthorityCurrent: (session, authority) => {
       const current = host.registry.get(host.documentKey(session.document));
       return current === session && actionAuthorityIsCurrent(current, authority);
@@ -222,7 +221,6 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       return current === session && revalidateActionAuthority(current, authority);
     },
     isOpenDocument: host.isOpenDocument,
-    sameDocument: host.sameDocument,
     isNormalizedRangeSafe: host.isNormalizedRangeSafe,
     visibleEditorFor: host.visibleEditorFor,
     resyncOutputPreview: (session) => {
@@ -703,10 +701,6 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       }
       if (message.type === "outputPreviewExportRequest") {
         await handleExport(session, message);
-        return;
-      }
-      if (message.type === "outputPreviewInsertTemplate") {
-        await sourceInteraction.handleInsertTemplate(session, message);
         return;
       }
       if (message.type === "outputPreviewPlanRequest") {
