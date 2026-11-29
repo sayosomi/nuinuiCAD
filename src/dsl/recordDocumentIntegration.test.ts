@@ -69,31 +69,120 @@ const declarationOwnerReport = (source: string, declaration: "extract" | "transf
   };
 };
 
+const expectedIdentityDeclarations = [
+  {
+    head: "First",
+    declaration: "extract",
+    members: [{ name: "part", partIndex: 0 }, { name: "upper", partIndex: 1 }]
+  },
+  {
+    head: "Second",
+    declaration: "transformCopy",
+    members: [{ name: "part", partIndex: 0 }]
+  }
+] as const;
+
+const declarationRowsFor = (statements: ReturnType<typeof parseDslSnapshot>["statements"]) =>
+  expectedIdentityDeclarations.map((expected) => {
+    const headIndex = statements.findIndex((statement) =>
+      statement.kind === "extract" && statement.name === expected.head && statement.declaration === expected.declaration
+    );
+    const head = statements[headIndex];
+    return {
+      head: expected.head,
+      declaration: expected.declaration,
+      headIndex,
+      headMatches: head?.kind === "extract" && head.name === expected.head && head.declaration === expected.declaration,
+      members: expected.members.map((expectedMember) => {
+        const memberIndex = statements.findIndex((candidate) =>
+          candidate.kind === "element" &&
+          candidate.name === expectedMember.name &&
+          candidate.extractPart?.declaration === expected.declaration &&
+          candidate.extractPart.partIndex === expectedMember.partIndex
+        );
+        const member = statements[memberIndex];
+        const extractPart = member?.kind === "element" ? member.extractPart : undefined;
+        const declarationIndex = extractPart?.declarationIndex ?? null;
+        const enclosingIndex = member?.enclosing?.statementIndex ?? null;
+        const declarationOwner = declarationIndex === null ? undefined : statements[declarationIndex];
+        const enclosingOwner = enclosingIndex === null ? undefined : statements[enclosingIndex];
+        const ownerMatches = (statement: (typeof statements)[number] | undefined) =>
+          statement?.kind === "extract" &&
+          statement.name === expected.head &&
+          statement.declaration === expected.declaration;
+        return {
+          name: expectedMember.name,
+          partIndex: expectedMember.partIndex,
+          memberIndex,
+          memberName: member?.kind === "element" ? member.name : null,
+          memberDeclaration: extractPart?.declaration ?? null,
+          memberPartIndex: extractPart?.partIndex ?? null,
+          declarationIndex,
+          enclosingIndex,
+          declarationOwnerMatches: ownerMatches(declarationOwner),
+          enclosingOwnerMatches: ownerMatches(enclosingOwner)
+        };
+      })
+    };
+  });
+
+const expectDeclarationRows = (rows: ReturnType<typeof declarationRowsFor>, context: string) => {
+  expect(rows.map(({ head, declaration, members }) => ({
+    head,
+    declaration,
+    members: members.map(({ name, partIndex }) => ({ name, partIndex }))
+  })), context).toEqual(expectedIdentityDeclarations);
+
+  for (const row of rows) {
+    expect(row.headMatches, context).toBe(true);
+    for (const member of row.members) {
+      expect(member.memberName, `${context}: ${row.head}::${member.name}`).toBe(member.name);
+      expect(member.memberDeclaration, `${context}: ${row.head}::${member.name}`).toBe(row.declaration);
+      expect(member.memberPartIndex, `${context}: ${row.head}::${member.name}`).toBe(member.partIndex);
+      expect(member.declarationIndex, `${context}: ${row.head}::${member.name}`).toBe(row.headIndex);
+      expect(member.enclosingIndex, `${context}: ${row.head}::${member.name}`).toBe(row.headIndex);
+      expect(member.declarationOwnerMatches, `${context}: ${row.head}::${member.name}`).toBe(true);
+      expect(member.enclosingOwnerMatches, `${context}: ${row.head}::${member.name}`).toBe(true);
+    }
+  }
+};
+
 const identityRowsFor = (compiled: ReturnType<typeof compileFreshCanonicalText>["doc"]) => {
-  const statements = compiled.statements;
   const ids = compiled.statementMap.statementIdByStatementIndex ?? compiled.statementMap.elementIdByStatementIndex;
   if (!ids) throw new Error("compiled statement identities are unavailable");
-  return statements.flatMap((statement, headIndex) => {
-    if (statement.kind !== "extract") return [];
-    const memberIndex = statements.findIndex((candidate) =>
-      candidate.kind === "element" && candidate.extractPart?.declarationIndex === headIndex && candidate.extractPart.partIndex === 0
-    );
-    const member = statements[memberIndex];
-    if (member?.kind !== "element" || !member.extractPart) return [{
-      head: statement.name,
-      declaration: statement.declaration,
-      headId: ids.get(headIndex) ?? null,
-      memberId: null,
-      ownerId: null
-    }];
-    return [{
-      head: statement.name,
-      declaration: statement.declaration,
-      headId: ids.get(headIndex) ?? null,
-      memberId: ids.get(memberIndex) ?? null,
-      ownerId: ids.get(member.extractPart.declarationIndex) ?? null
-    }];
-  });
+  return declarationRowsFor(compiled.statements).map((row) => ({
+    ...row,
+    headId: ids.get(row.headIndex) ?? null,
+    members: row.members.map((member) => ({
+      ...member,
+      memberId: ids.get(member.memberIndex) ?? null,
+      ownerId: member.declarationIndex === null ? null : ids.get(member.declarationIndex) ?? null
+    }))
+  }));
+};
+
+const identitySnapshot = (rows: ReturnType<typeof identityRowsFor>) => rows.map(({ head, declaration, headId, members }) => ({
+  head,
+  declaration,
+  headId,
+  members: members.map(({ name, memberId }) => ({ name, memberId }))
+}));
+
+const expectIdentityRows = (rows: ReturnType<typeof identityRowsFor>, context: string) => {
+  expectDeclarationRows(rows, context);
+  const identities: (string | null)[] = [];
+  for (const row of rows) {
+    expect(row.headId, `${context}: ${row.head} head identity`).not.toBeNull();
+    identities.push(row.headId);
+    for (const member of row.members) {
+      expect(member.memberId, `${context}: ${row.head}::${member.name} identity`).not.toBeNull();
+      expect(member.ownerId, `${context}: ${row.head}::${member.name} owner identity`).toBe(row.headId);
+      identities.push(member.memberId);
+    }
+  }
+  expect(identities.every((identity) => typeof identity === "string" && identity.length > 0), context).toBe(true);
+  expect(new Set(identities).size, context).toBe(identities.length);
+  return identitySnapshot(rows);
 };
 
 const pairedDeclarationSource = (placement: "none" | "one-before" | "two-before" | "between" | "trailing") => {
@@ -156,34 +245,46 @@ describe("record source-semantic document integration", () => {
     const document = AutomationDocument.fromSource(initialSource);
     const session = createNuiLanguageSession(initialSource);
     const initialRows = identityRowsFor(document.getState().doc);
-    const stableIdentities = initialRows.map(({ headId, memberId }) => ({ headId, memberId }));
+    const stableIdentities = expectIdentityRows(initialRows, "initial");
+    const initialSessionSnapshot = session.runtimeEvaluationSnapshot();
+    expect(initialSessionSnapshot).not.toBeNull();
+    if (!initialSessionSnapshot) throw new Error("initial language session has no valid runtime snapshot");
+    const stableSessionIdentities = expectIdentityRows(
+      identityRowsFor(initialSessionSnapshot.compiled),
+      "initial language session"
+    );
 
     expect(document.getState().status).toBe("valid");
-    expect(initialRows).toHaveLength(2);
-    expect(initialRows.map(({ head, declaration }) => ({ head, declaration }))).toEqual([
-      { head: "First", declaration: "extract" },
-      { head: "Second", declaration: "transformCopy" }
-    ]);
-    expect(initialRows.every((row) => row.headId !== null && row.memberId !== null && row.ownerId === row.headId)).toBe(true);
 
     for (const placement of sources) {
       const source = pairedDeclarationSource(placement);
+      expectDeclarationRows(
+        declarationRowsFor(parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }).statements),
+        `${placement}: parser owner oracle`
+      );
       const fresh = compileFreshCanonicalText(source);
       expect(fresh.status, placement).toBe("valid");
       const freshRows = identityRowsFor(fresh.doc);
-      expect(freshRows.map(({ head, declaration }) => ({ head, declaration })), placement).toEqual([
-        { head: "First", declaration: "extract" },
-        { head: "Second", declaration: "transformCopy" }
-      ]);
-      expect(freshRows.every((row) => row.headId !== null && row.memberId !== null && row.ownerId === row.headId), placement).toBe(true);
+      expect(fresh.currentCompiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error"), placement).toEqual([]);
+      expectIdentityRows(freshRows, `${placement}: fresh compile`);
 
       expect(() => document.replaceSource(source), placement).not.toThrow();
-      const incrementalRows = identityRowsFor(document.getState().doc);
-      expect(incrementalRows.map(({ headId, memberId }) => ({ headId, memberId })), placement).toEqual(stableIdentities);
-      expect(incrementalRows.every((row) => row.ownerId === row.headId), placement).toBe(true);
+      const documentState = document.getState();
+      expect(documentState.status, placement).toBe("valid");
+      expect(documentState.sourceText, placement).toBe(source);
+      expect(documentState.currentCompiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error"), placement).toEqual([]);
+      const incrementalRows = identityRowsFor(documentState.doc);
+      expect(expectIdentityRows(incrementalRows, `${placement}: incremental compile`), placement).toEqual(stableIdentities);
 
       expect(() => session.replaceSource(source), placement).not.toThrow();
       expect(session.getSource(), placement).toBe(source);
+      expect(session.diagnostics().filter((diagnostic) => diagnostic.severity === "error"), placement).toEqual([]);
+      const sessionSnapshot = session.runtimeEvaluationSnapshot();
+      expect(sessionSnapshot, placement).not.toBeNull();
+      if (!sessionSnapshot) throw new Error(`${placement}: language session has no valid runtime snapshot`);
+      expect(sessionSnapshot.sourceText, placement).toBe(source);
+      expect(sessionSnapshot.sourceRevision, placement).toBe(session.getSourceRevision());
+      expect(expectIdentityRows(identityRowsFor(sessionSnapshot.compiled), `${placement}: language session`), placement).toEqual(stableSessionIdentities);
     }
   });
 
