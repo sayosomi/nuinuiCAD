@@ -33,6 +33,12 @@ With `both`, labels appear only on the ordinary side; other drawables appear on
 both sides. See the [Print and SVG reference](dsl/en/output.md) for the full
 placement and output behavior.
 
+Label anchors identify the top-left of the logical text block in Y-up
+coordinates. Layout uses deterministic physical advances and baselines, so
+Canvas selection and fitting agree with Module Preview, Output Preview, SVG,
+and PDF. Placement transforms the first baseline and each line's advances once.
+See the normative [nui1 text label layout contract](nui1/spec.md#text-label-layout).
+
 ## Layer declarations
 
 `layer NAME` declares a source layer at the document root or inside a `group`

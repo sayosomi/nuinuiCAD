@@ -1757,6 +1757,7 @@ describe("SAY-64 output core", () => {
       widthMm: guide.label.widthMm,
       lineWidthsMm: [guide.label.widthMm],
       lineAdvancesMm: [guide.label.advancesMm],
+      lineClusterLengths: [Array.from(guide.label.text, () => 1)],
       lineHeightMm: guide.label.fontSizeMm * OUTPUT_TEXT_LINE_HEIGHT,
       rotationDeg: guide.label.rotationDeg,
       mirrorX: false,
@@ -2124,7 +2125,7 @@ describe("SAY-64 output core", () => {
     };
     const touching = makeTextPlan(-10);
     const outside = makeTextPlan(-10.001);
-    expect(touching.drawables).toEqual([expect.objectContaining({ kind: "text", anchor: { x: -10, y: 20 } })]);
+    expect(touching.drawables).toEqual([expect.objectContaining({ kind: "text", anchor: { x: -10, y: 12 } })]);
     expect(touching.renderedBounds.minX).toBe(-10);
     expect(touching.print).toMatchObject({ columns: 1, rows: 1, warning: null });
     expect(outside.renderedBounds.minX).toBeCloseTo(-10.001, 10);
@@ -2212,12 +2213,14 @@ describe("SAY-64 output core", () => {
     const text = plan.drawables.find((drawable) => drawable.kind === "text");
     if (!text || text.kind !== "text") throw new Error("missing output text");
     const layout = deterministicTextLayout("AB\n日本", 4);
+    expect(text.anchor.x).toBeCloseTo(1.6, 12);
+    expect(text.anchor.y).toBeCloseTo(-2.7712812921102037, 12);
     expect(text).toMatchObject({
-      anchor: { x: 0, y: 0 },
       fontSizeMm: 4,
       widthMm: 8,
       lineWidthsMm: [4.96, 8],
       lineAdvancesMm: [[2.48, 2.48], [4, 4]],
+      lineClusterLengths: [[1, 1], [1, 1]],
       lineHeightMm: 4.8,
       rotationDeg: 30,
       mirrorX: true

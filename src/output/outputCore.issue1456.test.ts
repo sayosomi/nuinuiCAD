@@ -9,7 +9,7 @@ import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../geometry/evaluationPayload";
-import { buildOutputPlan, evaluateOutputPlan, type OutputJoiningLabel, type OutputPlan } from "./outputCore";
+import { buildOutputPlan, evaluateOutputPlan, outputDrawableBounds, type OutputJoiningLabel, type OutputPlan } from "./outputCore";
 
 const root = "test/fixtures/issue-1456/";
 
@@ -47,9 +47,50 @@ const projected = (plan: OutputPlan) => ({
 });
 const check = (plan: OutputPlan, c: Frozen) => {
   const expectedOutput = fixedOriginExpected(c);
-  const { critical: _critical, placements, error: _error, ...expected } = expectedOutput;
-  void _critical; void _error;
+  const { critical: _critical, criticalLineBaselines: _criticalLineBaselines, placements, error: _error, ...expected } = expectedOutput;
+  void _critical; void _criticalLineBaselines; void _error;
   agrees(projected(plan), expected);
+  if (c.id === "O7") {
+    const lineCorners = expectedOutput.critical as { x: number; y: number }[];
+    const lineBaselines = expectedOutput.criticalLineBaselines as { x: number; y: number }[];
+    const expectedText = (expectedOutput.drawables as Record<string, unknown>[])[0]!;
+    const expectedWidths = expectedText.lineWidthsMm as number[];
+    const expectedAdvances = expectedText.lineAdvancesMm as number[][];
+    const expectedLines = (expectedText.text as string).replace(/\r\n?/g, "\n").split("\n");
+    const minX = Math.min(...lineCorners.map(({ x }) => x));
+    const minY = Math.min(...lineCorners.map(({ y }) => y));
+    const maxX = Math.max(...lineCorners.map(({ x }) => x));
+    const maxY = Math.max(...lineCorners.map(({ y }) => y));
+    const text = plan.drawables[0];
+    expect(text?.kind).toBe("text");
+    if (text?.kind === "text") {
+      agrees(outputDrawableBounds(text), {
+        minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY
+      }, "O7 independently transformed rendered bounds");
+      for (const [lineIndex, line] of expectedLines.entries()) {
+        const corners = lineCorners.slice(lineIndex * 4, lineIndex * 4 + 4);
+        const lineMinX = Math.min(...corners.map(({ x }) => x));
+        const lineMinY = Math.min(...corners.map(({ y }) => y));
+        const lineMaxX = Math.max(...corners.map(({ x }) => x));
+        const lineMaxY = Math.max(...corners.map(({ y }) => y));
+        agrees(outputDrawableBounds({
+          ...text,
+          text: line,
+          anchor: lineBaselines[lineIndex]!,
+          widthMm: expectedWidths[lineIndex]!,
+          lineWidthsMm: [expectedWidths[lineIndex]!],
+          lineAdvancesMm: [expectedAdvances[lineIndex]!]
+        }), {
+          minX: lineMinX,
+          minY: lineMinY,
+          maxX: lineMaxX,
+          maxY: lineMaxY,
+          width: lineMaxX - lineMinX,
+          height: lineMaxY - lineMinY
+        }, `O7 independently transformed line ${lineIndex} region bounds`);
+      }
+    }
+  }
   for (const [i, p] of (placements as Record<string, unknown>[]).entries()) {
     const { target, ...transform } = p;
     agrees(plan.placements[i], transform);
@@ -59,9 +100,9 @@ const check = (plan: OutputPlan, c: Frozen) => {
     );
   }
   expect(new Set(plan.placements.map(p => p.id)).size).toBe(plan.placements.length);
-  agrees(plan.rustPayload.bounds, c.expected.renderedBounds);
+  agrees(plan.rustPayload.bounds, expectedOutput.renderedBounds);
   expect(plan.rustPayload.drawables).toEqual(plan.drawables);
-  if (plan.rustPayload.kind === "svg") agrees(plan.rustPayload, { widthMm: plan.svg!.widthMm, heightMm: plan.svg!.heightMm, contentOrigin: c.expected.contentOrigin });
+  if (plan.rustPayload.kind === "svg") agrees(plan.rustPayload, { widthMm: plan.svg!.widthMm, heightMm: plan.svg!.heightMm, contentOrigin: expectedOutput.contentOrigin });
   else {
     agrees(plan.rustPayload.paper, { widthMm: plan.print!.paperWidthMm, heightMm: plan.print!.paperHeightMm });
     agrees(plan.rustPayload.stride, { x: plan.print!.strideXmm, y: plan.print!.strideYmm });
@@ -86,6 +127,80 @@ type FrozenPrintExpectation = {
 };
 const fixedOriginExpected = (c: Frozen): Record<string, unknown> => {
   const expected = structuredClone(c.expected);
+  if (c.id === "O7") {
+    const label = c.source.match(/text Label = label\(text: ("(?:\\.|[^"])*"), anchor: \(([-\d.]+), ([-\d.]+)\), size: ([\d.]+)\)/);
+    const originSource = c.source.match(/point Origin = coordinate\(x: ([-\d.]+), y: ([-\d.]+)\)/);
+    const place = c.source.match(/place @G\(origin: @G::Origin, at: \(([-\d.]+), ([-\d.]+)\), scale: ([\d.]+), angle: ([-\d.]+), mirror: (true|false)\)/);
+    if (!label || !originSource || !place) throw new Error("O7 authored text/place inputs are missing from the frozen fixture");
+    const text = JSON.parse(label[1]!) as string;
+    const authoredAnchor = { x: Number(label[2]), y: Number(label[3]) };
+    const authoredSize = Number(label[4]);
+    const origin = { x: Number(originSource[1]), y: Number(originSource[2]) };
+    const at = { x: Number(place[1]), y: Number(place[2]) };
+    const scale = Number(place[3]);
+    const angleDeg = Number(place[4]);
+    const mirror = place[5] === "true";
+    const rotateLocal = (point: { x: number; y: number }, anchor: { x: number; y: number }) => {
+      const radians = angleDeg * Math.PI / 180;
+      const localX = point.x * (mirror ? -1 : 1);
+      return {
+        x: anchor.x + localX * Math.cos(radians) - point.y * Math.sin(radians),
+        y: anchor.y + localX * Math.sin(radians) + point.y * Math.cos(radians)
+      };
+    };
+    const transformPlace = (point: { x: number; y: number }) => {
+      const localX = (point.x - origin.x) * scale * (mirror ? -1 : 1);
+      const localY = (point.y - origin.y) * scale;
+      const radians = angleDeg * Math.PI / 180;
+      return {
+        x: at.x + localX * Math.cos(radians) - localY * Math.sin(radians),
+        y: at.y + localX * Math.sin(radians) + localY * Math.cos(radians)
+      };
+    };
+    const fontSizeMm = authoredSize * scale;
+    const firstBaseline = transformPlace({ x: authoredAnchor.x, y: authoredAnchor.y - authoredSize * 0.8 });
+    const lines = text.replace(/\r\n?/g, "\n").split("\n");
+    const lineAdvancesMm = lines.map((line) => [...line].map((character) => {
+      if (/\p{Mark}/u.test(character)) return 0;
+      return (character.codePointAt(0)! > 0x2e80 ? 1 : 0.62) * fontSizeMm;
+    }));
+    const lineWidthsMm = lineAdvancesMm.map((advances) => advances.reduce((sum, advance) => sum + advance, 0));
+    const lineHeightMm = fontSizeMm * 1.2;
+    const lineBaselines = lines.map((_, index) => rotateLocal({ x: 0, y: -index * lineHeightMm }, firstBaseline));
+    const lineCorners = lineWidthsMm.flatMap((width, index) => {
+      const baselineOffsetY = -index * lineHeightMm;
+      return [
+        { x: 0, y: baselineOffsetY - fontSizeMm * 0.2 },
+        { x: width, y: baselineOffsetY - fontSizeMm * 0.2 },
+        { x: 0, y: baselineOffsetY + fontSizeMm * 0.8 },
+        { x: width, y: baselineOffsetY + fontSizeMm * 0.8 }
+      ].map((point) => rotateLocal(point, firstBaseline));
+    });
+    const minX = Math.min(...lineCorners.map((point) => point.x));
+    const minY = Math.min(...lineCorners.map((point) => point.y));
+    const maxX = Math.max(...lineCorners.map((point) => point.x));
+    const maxY = Math.max(...lineCorners.map((point) => point.y));
+    const bounds = { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY };
+    const drawable = (expected.drawables as Record<string, unknown>[])[0]!;
+    Object.assign(drawable, {
+      anchor: firstBaseline,
+      fontSizeMm,
+      widthMm: Math.max(...lineWidthsMm),
+      lineWidthsMm,
+      lineAdvancesMm,
+      lineHeightMm
+    });
+    expected.renderedBounds = bounds;
+    expected.bounds = bounds;
+    expected.svg = {
+      widthMm: bounds.width,
+      heightMm: bounds.height,
+      viewBox: { x: 0, y: 0, width: bounds.width, height: bounds.height }
+    };
+    expected.contentOrigin = { x: minX, y: minY };
+    expected.critical = lineCorners;
+    expected.criticalLineBaselines = lineBaselines;
+  }
   const frozenPrint = expected.print as FrozenPrintExpectation | null | undefined;
   if (!frozenPrint) return expected;
   const bounds = expected.renderedBounds as { maxX: number; maxY: number };

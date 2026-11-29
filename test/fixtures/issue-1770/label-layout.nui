@@ -1,0 +1,14 @@
+nui 1
+group Pattern {
+  point Start = coordinate(x: 0, y: 30)
+  point Knee = coordinate(x: 20, y: 30)
+  point Top = coordinate(x: 20, y: 50)
+  line Horizontal = segment(start: Start, end: Knee)
+  line Vertical = segment(start: Knee, end: Top)
+  text Caption = label(text: "AB\n日本", anchor: (20, 30), size: 4)
+}
+layout Sheet {
+  place Pattern(at: (0, 0), scale: 1, angle: 0, mirror: false)
+}
+svg Vector(layout: Sheet, layers: [default], margin: 3)
+print Paper(layout: Sheet, layers: [default], paper: a4, orientation: portrait, overlap: 10)

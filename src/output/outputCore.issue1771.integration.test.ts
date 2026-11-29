@@ -98,9 +98,12 @@ const expectedPages = [
 ] as const;
 const cos30 = Math.sqrt(3) / 2;
 const expectedTextPlacements = [
-  { anchorMm: { x: 28, y: 110 }, rotationDeg: 0, mirrorX: false },
+  { anchorMm: { x: 28, y: 106.8 }, rotationDeg: 0, mirrorX: false },
   {
-    anchorMm: { x: 260 - 8 * cos30 - 40, y: 70 - 4 + 80 * cos30 },
+    anchorMm: {
+      x: 260 - 8 * cos30 - 40 + 1.6,
+      y: 70 - 4 + 80 * cos30 - 3.2 * cos30
+    },
     rotationDeg: 30,
     mirrorX: true
   }
@@ -239,7 +242,7 @@ const validatePlan = (plan: OutputPlan, label: string) => {
   expect(texts.map((text) => text.text)).toEqual([label, label]);
   expect(texts.map((text) => text.fontSizeMm)).toEqual([4, 4]);
   expect(texts.map((text) => text.colorHex)).toEqual(["#31322f", "#31322f"]);
-  expect(texts[0]?.anchor).toEqual({ x: 28, y: 110 });
+  expect(texts[0]?.anchor).toEqual({ x: 28, y: 106.8 });
   near(texts[1]!.anchor.x, expectedTextPlacements[1].anchorMm.x);
   near(texts[1]!.anchor.y, expectedTextPlacements[1].anchorMm.y);
   for (const text of texts) {
@@ -370,13 +373,46 @@ const verifySvg = (bytes: Buffer, plan: OutputPlan, label: string) => {
   expect(document.querySelector("parsererror")).toBeNull();
   const texts = [...document.querySelectorAll("text")];
   expect(texts).toHaveLength(2);
-  for (const node of texts) {
+  const plannedTexts = plan.drawables.filter((drawable): drawable is OutputText => drawable.kind === "text");
+  expect(plannedTexts).toHaveLength(texts.length);
+  for (const [textIndex, node] of texts.entries()) {
     expect(node.getAttribute("fill")).toBe("#31322f");
     near(Number(node.getAttribute("font-size")), 4);
-    expect([...node.querySelectorAll("tspan")].map((line) => line.textContent)).toEqual(label.split("\n"));
+    expect(node.getAttribute("xml:space")).toBe("preserve");
+    const plannedText = plannedTexts[textIndex]!;
+    const spans = [...node.querySelectorAll("tspan")];
+    const baselines = [...new Set(spans.map((span) => Number(span.getAttribute("y"))))];
+    expect(baselines).toHaveLength(label.split("\n").length);
+    const lines = baselines.map((baseline) => spans.filter((span) => Number(span.getAttribute("y")) === baseline));
+    expect(lines.map((runs) => runs.map((run) => run.textContent).join(""))).toEqual(label.split("\n"));
+    for (const [lineIndex, runs] of lines.entries()) {
+      expect(Math.abs(baselines[lineIndex]! - lineIndex * plannedText.lineHeightMm)).toBeLessThanOrEqual(0.001);
+      const clusterLengths = plannedText.lineClusterLengths[lineIndex]!;
+      const lineAdvances = plannedText.lineAdvancesMm[lineIndex]!;
+      if (clusterLengths.length === 0) {
+        expect(runs).toHaveLength(1);
+        expect(runs[0]!.textContent).toBe("");
+        expect(runs[0]!.hasAttribute("textLength")).toBe(false);
+        continue;
+      }
+      expect(runs).toHaveLength(clusterLengths.length);
+      let codepointOffset = 0;
+      let startX = 0;
+      for (const [runIndex, span] of runs.entries()) {
+        const clusterLength = clusterLengths[runIndex]!;
+        const runAdvance = lineAdvances.slice(codepointOffset, codepointOffset + clusterLength).reduce((sum, advance) => sum + advance, 0);
+        expect(Math.abs(Number(span.getAttribute("x")) - startX)).toBeLessThanOrEqual(0.001);
+        expect(span.textContent).toBe(Array.from(plannedText.text.replace(/\r\n?/g, "\n").split("\n")[lineIndex]!).slice(codepointOffset, codepointOffset + clusterLength).join(""));
+        if (runAdvance > 0) expect(Math.abs(Number(span.getAttribute("textLength")) - runAdvance)).toBeLessThanOrEqual(0.001);
+        else expect(span.hasAttribute("textLength")).toBe(false);
+        startX += runAdvance;
+        codepointOffset += clusterLength;
+      }
+      expect(codepointOffset).toBe(lineAdvances.length);
+    }
   }
   expect(plan.placements).toHaveLength(2);
-  return { text: texts.map((node) => [...node.querySelectorAll("tspan")].map((line) => line.textContent)), fills: texts.map((node) => node.getAttribute("fill")) };
+  return { text: texts.map((node) => [...node.querySelectorAll("tspan")].map((run) => run.textContent)), fills: texts.map((node) => node.getAttribute("fill")) };
 };
 
 describe("Issue 1771 Adobe Japanese PDF text support", () => {

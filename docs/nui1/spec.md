@@ -1891,6 +1891,21 @@ The old `{@name}` interpolation is removed. Ordinary `{` and `}` in text are
 literal characters; nui1 does not require a special escape merely to write
 literal braces.
 
+## Text label layout
+
+A label's authored `anchor` is the top-left corner of its logical text block in
+Y-up drafting coordinates. For font size `s`, the first baseline is at
+`anchor + (0, -0.8s)`; later line baselines are each `1.2s` farther down. The
+logical block extends from the anchor to the widest line and the final line's
+descent. These logical bounds are used consistently for Canvas geometry,
+selection, fitting, and physical output, regardless of installed browser fonts.
+
+Text advances are deterministic: Unicode Mark codepoints advance zero, codepoints
+above U+2E80 advance `s`, and other codepoints advance `0.62s`. Lines retain
+spaces and empty rows; CRLF and CR are treated as line breaks for layout. The
+authored source text itself remains unchanged. Placement transforms apply to
+the baseline and each line's advances exactly once.
+
 ## Print layout source model
 
 Print layout declarations are ordinary top-level source declarations. `layout`

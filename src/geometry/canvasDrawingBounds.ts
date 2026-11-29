@@ -3,6 +3,7 @@ import { isContainerElement } from "@nuinuicad/nui-language";
 import { effectiveVisibleElementIdsForProfile, visibilityProfileById } from "@nuinuicad/nui-language";
 import { runtimeOnlyElementTypes } from "../types/geometry";
 import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
+import { resolveLogicalTextLayout } from "./textLayout";
 import type {
   CadElement,
   ComputedArcLine,
@@ -20,8 +21,6 @@ export type CanvasDrawingBounds = {
   maxX: number;
   maxY: number;
 };
-
-export type CanvasTextWidthMeasurer = (text: string, fontSize: number) => number | null;
 
 type MutableBounds = CanvasDrawingBounds | null;
 
@@ -123,42 +122,10 @@ const includeOffsetSegment = (bounds: MutableBounds, segment: ComputedOffsetLine
   return includeArc(bounds, segment);
 };
 
-const CANVAS_TEXT_LINE_ADVANCE = 1.2;
-
-type CanvasTextDrawableExtent = {
-  width: number;
-  height: number;
-};
-
-const TEXT_MEASUREMENT_FAILED = Symbol("text-measurement-failed");
-
-/**
- * Resolves the world-space rectangle covered by the CanvasOverlay text
- * presentation using the browser's measured line advances.
- */
-const canvasTextDrawableExtent = (
-  text: Pick<ComputedText, "text" | "fontSize">,
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer
-): CanvasTextDrawableExtent | null | typeof TEXT_MEASUREMENT_FAILED => {
+const canvasTextDrawableExtent = (text: Pick<ComputedText, "text" | "fontSize">) => {
   if (typeof text.text !== "string" || !Number.isFinite(text.fontSize) || text.fontSize <= 0) return null;
-  if (!measureCanvasTextWidth) return TEXT_MEASUREMENT_FAILED;
-
-  const lines = text.text.split(/\r?\n/);
-  let width = 0;
-  for (const line of lines) {
-    let lineWidth: number | null;
-    try {
-      lineWidth = measureCanvasTextWidth(line, text.fontSize);
-    } catch {
-      return TEXT_MEASUREMENT_FAILED;
-    }
-    if (!(typeof lineWidth === "number" && Number.isFinite(lineWidth) && lineWidth >= 0)) {
-      return TEXT_MEASUREMENT_FAILED;
-    }
-    width = Math.max(width, lineWidth);
-  }
-  const height = text.fontSize + Math.max(0, lines.length - 1) * text.fontSize * CANVAS_TEXT_LINE_ADVANCE;
-  return Number.isFinite(width) && Number.isFinite(height) ? { width, height } : null;
+  const layout = resolveLogicalTextLayout(text.text, text.fontSize);
+  return { width: layout.width, height: layout.height };
 };
 
 /**
@@ -277,15 +244,13 @@ export const visibleCanvasDrawingBounds = ({
   evaluation,
   visibilityProfiles,
   activeVisibilityProfileId,
-  canvasLayerPresentation,
-  measureCanvasTextWidth
+  canvasLayerPresentation
 }: {
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
   visibilityProfiles: readonly VisibilityProfile[];
   activeVisibilityProfileId: string | null;
   canvasLayerPresentation?: CanvasLayerPresentation;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
 }): CanvasDrawingBounds | null => {
   const visibleIds = effectiveCanvasVisibleElementIds({
     elements,
@@ -298,8 +263,7 @@ export const visibleCanvasDrawingBounds = ({
   return canvasDrawingBoundsForVisibleIds({
     evaluation,
     visibleIds,
-    elementById,
-    measureCanvasTextWidth
+    elementById
   });
 };
 
@@ -307,17 +271,14 @@ export const canvasDrawingBoundsForVisibleIds = ({
   evaluation,
   visibleIds,
   elementById,
-  measureCanvasTextWidth,
   targetElementId
 }: {
   evaluation: EvaluationResult;
   visibleIds: ReadonlySet<string>;
   elementById: ReadonlyMap<string, CadElement>;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
   targetElementId?: string;
 }): CanvasDrawingBounds | null => {
   let bounds: MutableBounds = null;
-  let textMeasurementFailed = false;
 
   for (const geometry of evaluation.computedGeometry.values()) {
     if (!visibleIds.has(geometry.elementId) || (targetElementId !== undefined && geometry.elementId !== targetElementId)) continue;
@@ -348,29 +309,23 @@ export const canvasDrawingBoundsForVisibleIds = ({
           bounds = includePoint(includePoint(bounds, segment.start.x, segment.start.y), segment.end.x, segment.end.y);
         }
         break;
-      case "text":
-        if (geometry.anchor) bounds = includePoint(bounds, geometry.anchor.x, geometry.anchor.y);
-        if (geometry.anchor) {
-          const extent = canvasTextDrawableExtent(geometry, measureCanvasTextWidth);
-          if (extent === TEXT_MEASUREMENT_FAILED) {
-            textMeasurementFailed = true;
-            break;
-          }
-          if (extent) {
-            // CanvasOverlay maps world Y to screen Y, so the text rectangle
-            // extends downward in screen space (toward smaller world Y).
-            bounds = includePoint(bounds, geometry.anchor.x, geometry.anchor.y - extent.height);
-            bounds = includePoint(bounds, geometry.anchor.x + extent.width, geometry.anchor.y);
-          }
-        }
+      case "text": {
+        if (!geometry.anchor) break;
+        const extent = canvasTextDrawableExtent(geometry);
+        if (!extent) break;
+        // Authored anchors are the logical block's upper-left in drafting
+        // coordinates, so its line block extends downward along negative Y.
+        bounds = includePoint(bounds, geometry.anchor.x, geometry.anchor.y - extent.height);
+        bounds = includePoint(bounds, geometry.anchor.x + extent.width, geometry.anchor.y);
         break;
+      }
       case "image":
         // Reference images are deliberately excluded from Fit Drawing.
         break;
     }
   }
 
-  return textMeasurementFailed ? null : bounds;
+  return bounds;
 };
 
 /** Bounds for one currently renderable Canvas element, using the Fit Drawing extent path. */
@@ -380,8 +335,7 @@ export const canvasElementDrawingBounds = ({
   evaluation,
   visibilityProfiles,
   activeVisibilityProfileId,
-  canvasLayerPresentation,
-  measureCanvasTextWidth
+  canvasLayerPresentation
 }: {
   elementId: string;
   elements: readonly CadElement[];
@@ -389,7 +343,6 @@ export const canvasElementDrawingBounds = ({
   visibilityProfiles: readonly VisibilityProfile[];
   activeVisibilityProfileId: string | null;
   canvasLayerPresentation?: CanvasLayerPresentation;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
 }): CanvasDrawingBounds | null => {
   const visibleIds = effectiveCanvasVisibleElementIds({
     elements,
@@ -403,7 +356,6 @@ export const canvasElementDrawingBounds = ({
     evaluation,
     visibleIds,
     elementById: new Map(elements.map((element) => [element.id, element])),
-    measureCanvasTextWidth,
     targetElementId: elementId
   });
 };

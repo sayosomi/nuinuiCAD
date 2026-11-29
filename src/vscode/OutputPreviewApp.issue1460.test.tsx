@@ -67,7 +67,7 @@ describe("Issue 1460 B4 ordinary/highlight multiline presentation", () => {
       const mirroredX = mirror ? -x : x;
       return [31 + mirroredX * cos - y * sin, -23 + mirroredX * sin + y * cos];
     };
-    const anchor = place(12, 18);
+    const anchor = place(12, 18 - 0.8 * 5);
     const worldStart = place(5, 2);
     const path = document.querySelector('path[data-output-preview-layer="geometry"]')!;
     const screenPath = numbers(path.getAttribute("d")!);
@@ -80,14 +80,19 @@ describe("Issue 1460 B4 ordinary/highlight multiline presentation", () => {
     expect(document.querySelectorAll('[data-output-preview-layer="page-fill"]')).not.toHaveLength(0);
 
     for (const node of [regular, highlight]) {
-      const lines = [...node.querySelectorAll("tspan")];
-      expect(lines.map(line => line.textContent)).toEqual(["Alpha", "Beta"]);
-      expect(lines.map(line => Number(line.getAttribute("y")))).toEqual([0, 6]);
-      expect(lines.map(line => Number(line.getAttribute("x")))).toEqual([0, 0]);
+      const runs = [...node.querySelectorAll("tspan")];
+      const baselines = [...new Set(runs.map((run) => Number(run.getAttribute("y"))))];
+      const lines = baselines.map((baseline) => runs.filter((run) => Number(run.getAttribute("y")) === baseline));
+      expect(lines.map((line) => line.map((run) => run.textContent).join(""))).toEqual(["Alpha", "Beta"]);
+      expect(baselines).toEqual([0, 6]);
+      expect(lines.map((line) => line.map((run) => Number(run.getAttribute("x"))))).toEqual([
+        [0, 3.1, 6.2, 9.3, 12.4],
+        [0, 3.1, 6.2, 9.3]
+      ]);
       near(Number(node.getAttribute("font-size")), 5);
-      // Apply the actual SVG transform to glyph ascent and actual tspan advance.
+      // Apply the actual SVG transform to glyph ascent and explicit baselines.
       const glyphUp = [-sy * sin, -sy * cos];
-      const deltaY = Number(lines[1].getAttribute("y")) - Number(lines[0].getAttribute("y"));
+      const deltaY = baselines[1]! - baselines[0]!;
       const secondBaseline = [deltaY * sy * sin, deltaY * sy * cos];
       pair(glyphUp, [-zoom * sin, -zoom * cos]);
       pair(secondBaseline, [6 * zoom * sin, 6 * zoom * cos]);

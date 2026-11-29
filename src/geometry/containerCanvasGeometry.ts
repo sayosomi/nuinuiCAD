@@ -9,8 +9,7 @@ import type {
 import {
   canvasDrawingBoundsForVisibleIds,
   effectiveCanvasVisibleElementIds,
-  type CanvasDrawingBounds,
-  type CanvasTextWidthMeasurer
+  type CanvasDrawingBounds
 } from "./canvasDrawingBounds";
 import { imageWorldCorners } from "./imageGeometry";
 
@@ -26,7 +25,6 @@ type ContainerCanvasGeometryInput = {
   evaluation: EvaluationResult;
   visibilityProfiles: readonly VisibilityProfile[];
   activeVisibilityProfileId: string | null;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
 };
 
 const includePoint = (
@@ -83,8 +81,7 @@ export const containerCanvasGeometry = ({
   elements,
   evaluation,
   visibilityProfiles,
-  activeVisibilityProfileId,
-  measureCanvasTextWidth
+  activeVisibilityProfileId
 }: ContainerCanvasGeometryInput): ContainerCanvasGeometry => {
   const visibleIds = effectiveCanvasVisibleElementIds({
     elements,
@@ -124,8 +121,7 @@ export const containerCanvasGeometry = ({
     : canvasDrawingBoundsForVisibleIds({
         evaluation,
         visibleIds: new Set(nonImageIds),
-        elementById,
-        measureCanvasTextWidth
+        elementById
       });
 
   const bounds = nonImageIds.length > 0 && !nonImageBounds

@@ -165,6 +165,7 @@ describe("Output Preview place display projection", () => {
       widthMm: 9,
       lineWidthsMm: [9],
       lineAdvancesMm: [[4, 5]],
+      lineClusterLengths: [[1, 1]],
       lineHeightMm: 5,
       rotationDeg: 25,
       mirrorX: true,
@@ -428,7 +429,7 @@ describe("Output Preview place display projection", () => {
     expect(projected.placements[0]).toMatchObject({ at: { x: 25, y: 28 }, mirror: "both" });
     expect(projected.drawables).toMatchObject([
       { kind: "line", start: { x: 15, y: 28 }, end: { x: 35, y: 28 } },
-      { kind: "text", anchor: { x: 25, y: 33 }, mirrorX: false },
+      { kind: "text", anchor: { x: 25, y: 29.8 }, mirrorX: false },
       { kind: "line", start: { x: 35, y: 28 }, end: { x: 15, y: 28 } }
     ]);
     expect(projected.rustPayload.drawables).toEqual(projected.drawables);

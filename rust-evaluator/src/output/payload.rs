@@ -116,6 +116,7 @@ pub enum OutputDrawable {
         width_mm: f64,
         line_widths_mm: Vec<f64>,
         line_advances_mm: Vec<Vec<f64>>,
+        line_cluster_lengths: Vec<Vec<usize>>,
         line_height_mm: f64,
         rotation_deg: f64,
         mirror_x: bool,
@@ -289,21 +290,48 @@ fn validate_text_layout(
     width_mm: f64,
     line_widths_mm: &[f64],
     line_advances_mm: &[Vec<f64>],
+    line_cluster_lengths: &[Vec<usize>],
     line_height_mm: f64,
-    rotation_deg: f64,
 ) -> Result<(), String> {
     positive(font_size_mm, "text font size")?;
     non_negative(width_mm, "text width")?;
     positive(line_height_mm, "text line height")?;
-    finite(rotation_deg, "text rotation")?;
-    let lines = text.split('\n').collect::<Vec<_>>();
-    if line_widths_mm.len() != lines.len() || line_advances_mm.len() != lines.len() {
+    let normalized_text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines = normalized_text.split('\n').collect::<Vec<_>>();
+    if line_widths_mm.len() != lines.len()
+        || line_advances_mm.len() != lines.len()
+        || line_cluster_lengths.len() != lines.len()
+    {
         return Err("text line layout does not match text lines".to_owned());
     }
     let mut max_width: f64 = 0.0;
-    for ((line, advances), width) in lines.iter().zip(line_advances_mm).zip(line_widths_mm) {
+    for (((line, advances), cluster_lengths), width) in lines
+        .iter()
+        .zip(line_advances_mm)
+        .zip(line_cluster_lengths)
+        .zip(line_widths_mm)
+    {
         if advances.len() != line.chars().count() {
             return Err("text glyph layout does not match text characters".to_owned());
+        }
+        if cluster_lengths.contains(&0) {
+            return Err("text grapheme runs do not concatenate to the text line".to_owned());
+        }
+        let codepoints = line.chars().collect::<Vec<_>>();
+        let mut offset = 0usize;
+        let mut reconstructed_line = String::with_capacity(line.len());
+        for cluster_length in cluster_lengths {
+            let end = offset
+                .checked_add(*cluster_length)
+                .filter(|end| *end <= codepoints.len())
+                .ok_or_else(|| {
+                    "text grapheme runs do not concatenate to the text line".to_owned()
+                })?;
+            reconstructed_line.extend(codepoints[offset..end].iter());
+            offset = end;
+        }
+        if offset != codepoints.len() || reconstructed_line != *line {
+            return Err("text grapheme runs do not concatenate to the text line".to_owned());
         }
         let mut measured_width = 0.0;
         for advance in advances {
@@ -478,6 +506,7 @@ fn validate_drawable(drawable: &OutputDrawable) -> Result<(), String> {
             width_mm,
             line_widths_mm,
             line_advances_mm,
+            line_cluster_lengths,
             line_height_mm,
             rotation_deg,
             color_hex,
@@ -490,9 +519,10 @@ fn validate_drawable(drawable: &OutputDrawable) -> Result<(), String> {
                 *width_mm,
                 line_widths_mm,
                 line_advances_mm,
+                line_cluster_lengths,
                 *line_height_mm,
-                *rotation_deg,
             )?;
+            finite(*rotation_deg, "text rotation")?;
             if !valid_hex(color_hex) {
                 return Err(format!("invalid text color: {color_hex}"));
             }
@@ -948,6 +978,60 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn validates_text_run_concatenation_codepoint_counts_and_advance_totals() {
+        let text = "e\u{301}";
+        let valid = validate_text_layout(
+            text,
+            4.0,
+            2.48,
+            &[2.48],
+            &[vec![2.48, 0.0]],
+            &[vec![2]],
+            4.8,
+        );
+        assert!(valid.is_ok());
+
+        let missing_codepoint = validate_text_layout(
+            text,
+            4.0,
+            2.48,
+            &[2.48],
+            &[vec![2.48, 0.0]],
+            &[vec![1]],
+            4.8,
+        );
+        assert!(missing_codepoint
+            .expect_err("a run must cover every line codepoint")
+            .contains("do not concatenate"));
+
+        let zero_length_run = validate_text_layout(
+            text,
+            4.0,
+            2.48,
+            &[2.48],
+            &[vec![2.48, 0.0]],
+            &[vec![0, 2]],
+            4.8,
+        );
+        assert!(zero_length_run
+            .expect_err("grapheme run lengths must be positive")
+            .contains("do not concatenate"));
+
+        let inconsistent_advance = validate_text_layout(
+            text,
+            4.0,
+            2.48,
+            &[2.48],
+            &[vec![2.48, 0.25]],
+            &[vec![2]],
+            4.8,
+        );
+        assert!(inconsistent_advance
+            .expect_err("line width must equal the declared codepoint advances")
+            .contains("does not match glyph advances"));
     }
 
     #[test]

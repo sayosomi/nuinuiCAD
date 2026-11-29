@@ -1,0 +1,183 @@
+export const TEXT_LAYOUT_LINE_HEIGHT_EM = 1.2;
+export const TEXT_LAYOUT_ASCENT_EM = 0.8;
+export const TEXT_LAYOUT_DESCENT_EM = 0.2;
+
+const MAX_CACHED_LAYOUTS = 256;
+const MAX_CACHED_CODEPOINTS = 65_536;
+const markPattern = /\p{Mark}/u;
+const graphemeSegmenter = new Intl.Segmenter("und", { granularity: "grapheme" });
+
+export type TextLayoutBounds = Readonly<{
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}>;
+
+export type TextLayoutRun = Readonly<{
+  text: string;
+  startX: number;
+  advance: number;
+  codepointLength: number;
+}>;
+
+export type TextLayoutLine = Readonly<{
+  baselineY: number;
+  bounds: TextLayoutBounds;
+  width: number;
+  codepointAdvances: readonly number[];
+  graphemeRuns: readonly TextLayoutRun[];
+}>;
+
+export type LogicalTextLayout = Readonly<{
+  sourceText: string;
+  normalizedText: string;
+  fontSize: number;
+  width: number;
+  height: number;
+  bounds: TextLayoutBounds;
+  lines: readonly TextLayoutLine[];
+}>;
+
+type EmRun = Readonly<{
+  text: string;
+  startX: number;
+  advance: number;
+  codepointLength: number;
+}>;
+
+type EmLine = Readonly<{
+  width: number;
+  codepointAdvances: readonly number[];
+  graphemeRuns: readonly EmRun[];
+}>;
+
+type EmLayout = Readonly<{
+  normalizedText: string;
+  codepointCount: number;
+  width: number;
+  height: number;
+  lines: readonly EmLine[];
+}>;
+
+const emLayoutCache = new Map<string, EmLayout>();
+let cachedCodepointCount = 0;
+
+const normalizeLineEndings = (text: string) => text.replace(/\r\n?/g, "\n");
+const stableMetric = (value: number) => Math.round(value * 1e12) / 1e12;
+
+const advanceEmForCodepoint = (codepoint: string): number => {
+  if (markPattern.test(codepoint)) return 0;
+  return codepoint.codePointAt(0)! > 0x2e80 ? 1 : 0.62;
+};
+
+const freezeEmLayout = (normalizedText: string): EmLayout => {
+  const lines = normalizedText.split("\n").map((line): EmLine => {
+    const codepointAdvances: number[] = [];
+    const graphemeRuns: EmRun[] = [];
+    let startX = 0;
+
+    for (const part of graphemeSegmenter.segment(line)) {
+      const codepoints = [...part.segment];
+      const advances = codepoints.map(advanceEmForCodepoint);
+      const advance = stableMetric(advances.reduce((sum, value) => sum + value, 0));
+      codepointAdvances.push(...advances);
+      graphemeRuns.push(Object.freeze({
+        text: part.segment,
+        startX,
+        advance,
+        codepointLength: codepoints.length
+      }));
+      startX = stableMetric(startX + advance);
+    }
+
+    return Object.freeze({
+      width: startX,
+      codepointAdvances: Object.freeze(codepointAdvances),
+      graphemeRuns: Object.freeze(graphemeRuns)
+    });
+  });
+  const width = lines.reduce((maximum, line) => Math.max(maximum, line.width), 0);
+  const height = TEXT_LAYOUT_ASCENT_EM + TEXT_LAYOUT_DESCENT_EM + (lines.length - 1) * TEXT_LAYOUT_LINE_HEIGHT_EM;
+  return Object.freeze({
+    normalizedText,
+    codepointCount: [...normalizedText].length,
+    width,
+    height,
+    lines: Object.freeze(lines)
+  });
+};
+
+const cachedEmLayoutFor = (text: string): EmLayout => {
+  const normalizedText = normalizeLineEndings(text);
+  const cached = emLayoutCache.get(normalizedText);
+  if (cached) return cached;
+
+  const layout = freezeEmLayout(normalizedText);
+  if (layout.codepointCount > MAX_CACHED_CODEPOINTS) return layout;
+
+  while (
+    emLayoutCache.size >= MAX_CACHED_LAYOUTS ||
+    cachedCodepointCount + layout.codepointCount > MAX_CACHED_CODEPOINTS
+  ) {
+    const oldest = emLayoutCache.entries().next().value as [string, EmLayout] | undefined;
+    if (!oldest) break;
+    emLayoutCache.delete(oldest[0]);
+    cachedCodepointCount -= oldest[1].codepointCount;
+  }
+  emLayoutCache.set(normalizedText, layout);
+  cachedCodepointCount += layout.codepointCount;
+  return layout;
+};
+
+/**
+ * Resolves deterministic logical text geometry in physical units. The em-unit
+ * layout is shared across sizes; only this final projection is size-specific.
+ */
+export const resolveLogicalTextLayout = (text: string, fontSize: number): LogicalTextLayout => {
+  if (!Number.isFinite(fontSize) || fontSize < 0) {
+    throw new RangeError("text layout font size must be finite and non-negative");
+  }
+
+  const emLayout = cachedEmLayoutFor(text);
+  const lines = emLayout.lines.map((line, index): TextLayoutLine => {
+    const baselineYEm = -TEXT_LAYOUT_ASCENT_EM - index * TEXT_LAYOUT_LINE_HEIGHT_EM;
+    return Object.freeze({
+      baselineY: stableMetric(baselineYEm * fontSize),
+      bounds: Object.freeze({
+        minX: 0,
+        minY: stableMetric((baselineYEm - TEXT_LAYOUT_DESCENT_EM) * fontSize),
+        maxX: stableMetric(line.width * fontSize),
+        maxY: stableMetric((baselineYEm + TEXT_LAYOUT_ASCENT_EM) * fontSize)
+      }),
+      width: stableMetric(line.width * fontSize),
+      codepointAdvances: Object.freeze(line.codepointAdvances.map((advance) => advance * fontSize)),
+      graphemeRuns: Object.freeze(line.graphemeRuns.map((run) => Object.freeze({
+        text: run.text,
+        startX: stableMetric(run.startX * fontSize),
+        advance: stableMetric(run.advance * fontSize),
+        codepointLength: run.codepointLength
+      })))
+    });
+  });
+  return Object.freeze({
+    sourceText: text,
+    normalizedText: emLayout.normalizedText,
+    fontSize,
+    width: stableMetric(emLayout.width * fontSize),
+    height: stableMetric(emLayout.height * fontSize),
+    bounds: Object.freeze({ minX: 0, minY: stableMetric(-emLayout.height * fontSize), maxX: stableMetric(emLayout.width * fontSize), maxY: 0 }),
+    lines: Object.freeze(lines)
+  });
+};
+
+/** Test-only visibility into bounded cache retention without exposing its data. */
+export const textLayoutCacheSizeForTests = () => ({
+  strings: emLayoutCache.size,
+  codepoints: cachedCodepointCount
+});
+
+export const clearTextLayoutCacheForTests = () => {
+  emLayoutCache.clear();
+  cachedCodepointCount = 0;
+};

@@ -19,7 +19,6 @@ import type {
 } from "../types/geometry";
 import type { VisibilityProfile } from "../types/geometry";
 import { effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
-import type { CanvasTextWidthMeasurer } from "../geometry/canvasDrawingBounds";
 import { canvasSelectionEligibleElementIds } from "../geometry/canvasSelectionEligibility";
 import { imageWorldCorners } from "../geometry/imageGeometry";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
@@ -103,7 +102,6 @@ export const useCanvasOverlayData = ({
   canvasLayerPresentation,
   moduleMaterialization,
   showCanvasPoints = true,
-  measureCanvasTextWidth,
   resolveImageSourceUrl
 }: {
   compiledDocument?: CompiledDslDocument;
@@ -119,7 +117,6 @@ export const useCanvasOverlayData = ({
   canvasLayerPresentation?: CanvasLayerPresentation;
   moduleMaterialization?: Pick<ModuleMaterialization, "instanceBaseGeometrySnapshots">;
   showCanvasPoints?: boolean;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
   resolveImageSourceUrl: (sourcePath: string, elementId?: ElementId) => string;
 }): CanvasOverlayData => {
   const visibleElementIds = useMemo(
@@ -148,8 +145,7 @@ export const useCanvasOverlayData = ({
       visibilityProfiles,
       activeVisibilityProfileId,
       showCanvasPoints,
-      canvasLayerPresentation,
-      measureCanvasTextWidth
+      canvasLayerPresentation
     }),
     [
       activeVisibilityProfileId,
@@ -157,7 +153,6 @@ export const useCanvasOverlayData = ({
       elements,
       evaluation,
       moduleMaterialization,
-      measureCanvasTextWidth,
       showCanvasPoints,
       visibilityProfiles
     ]

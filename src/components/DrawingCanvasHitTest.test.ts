@@ -150,6 +150,7 @@ describe("screen-space identity representative helpers", () => {
 
   it("shares text hit bounds for the label representative center", () => {
     const bounds = textHitBounds({ text: "abc\ndef", screen: { x: 10, y: 20 }, fontSizePx: 10 });
-    expect({ x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }).toEqual({ x: 19.3, y: 32 });
+    expect(bounds.left + bounds.width / 2).toBeCloseTo(19.3, 12);
+    expect(bounds.top + bounds.height / 2).toBe(31);
   });
 });

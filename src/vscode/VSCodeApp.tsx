@@ -27,7 +27,6 @@ import {
   type CanvasGridSettings
 } from "../components/canvasGrid";
 import { parseCssColor, readVSCodeCanvasTheme } from "./vscodeCanvasTheme";
-import { createCanvasTextWidthMeasurer } from "../components/canvasTextMeasurement";
 import {
   queryDslCanvasSourceDefinition,
   sourceOwnerForRuntimeElementId
@@ -375,12 +374,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       coordinatePointCreationActive
     }),
     [canvasPickModeActive, coordinatePointCreationActive]
-  );
-  const measureCanvasTextWidth = useMemo(
-    () => createCanvasTextWidthMeasurer(() =>
-      document.querySelector<HTMLElement>('[data-canvas-viewport="true"]')
-    ),
-    []
   );
   const rustTransport = useMemo(() => new VscodeRustTransport(api.postMessage), [api]);
   useEffect(() => {
@@ -2103,8 +2096,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         visibilityProfiles: current.state.visibilityProfiles,
         activeVisibilityProfileId: current.state.activeVisibilityProfileId,
         showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
-        canvasLayerPresentation: layerPresentation,
-        measureCanvasTextWidth
+        canvasLayerPresentation: layerPresentation
       });
       const revealEligibleIds = new Set(selectionEligibleIds);
       for (const element of runtimeElements) {
@@ -2154,8 +2146,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                 elements: runtimeElements,
                 evaluation: currentEvaluation,
                 visibilityProfiles: current.state.visibilityProfiles,
-                activeVisibilityProfileId: current.state.activeVisibilityProfileId,
-                measureCanvasTextWidth
+                activeVisibilityProfileId: current.state.activeVisibilityProfileId
               })?.renderableDescendantIds ?? []
             : [runtimeElementId];
           for (const selectionId of descendants) {
@@ -2336,7 +2327,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             useCadDocumentStore.getState().compiledDocumentRevision
           ),
           getCanvasViewportRect: () => canvasFocusRef.current?.getBoundingClientRect() ?? null,
-          measureCanvasTextWidth,
           recordSelectionHistory: true,
           selectInstance: selectActiveCanvasInstance,
           finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
@@ -2589,8 +2579,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           visibilityProfiles: presentationVisibilityProfiles,
           activeVisibilityProfileId: presentationActiveVisibilityProfileId,
           showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
-          canvasLayerPresentation: layerPresentation,
-          measureCanvasTextWidth
+          canvasLayerPresentation: layerPresentation
         });
         const revealResult = graphBackedImportedStatementOwnerRequest
           ? queryDslCanvasRevealRuntimeStatementOwner({
@@ -2633,8 +2622,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             moduleMaterialization: runtimeModuleMaterialization,
             canvasLayerPresentation: layerPresentation,
             visibilityProfiles: presentationVisibilityProfiles,
-            activeVisibilityProfileId: presentationActiveVisibilityProfileId,
-            measureCanvasTextWidth
+            activeVisibilityProfileId: presentationActiveVisibilityProfileId
           });
           if (containerTarget.status === "stale") {
             deferredCanvasNavigationRequestRef.current = message;
@@ -2673,8 +2661,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                   elements: runtimeElements,
                   evaluation: currentEvaluation,
                   visibilityProfiles: presentationVisibilityProfiles,
-                  activeVisibilityProfileId: presentationActiveVisibilityProfileId,
-                  measureCanvasTextWidth
+                  activeVisibilityProfileId: presentationActiveVisibilityProfileId
                 })
               : null
           );
@@ -2921,7 +2908,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, measureCanvasTextWidth, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   const canvasUpdateGraphIsTerminal = Boolean(
     canvasUpdateProgress &&
@@ -2987,7 +2974,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         onFinishCoordinatePointCreation={finishCoordinatePointCreation}
         postCoordinatePointCreationClick={postCoordinatePointCreationClick}
         canvasRibbonPositions={canvasRibbonPositions}
-        measureCanvasTextWidth={measureCanvasTextWidth}
         postCanvasPointerPosition={(pointer: VscodeCanvasPointer) => {
           const documentVersion = latestHostDocumentVersionRef.current;
           if (documentVersion === null || !currentAuthoritativeDocument(documentVersion)) return;

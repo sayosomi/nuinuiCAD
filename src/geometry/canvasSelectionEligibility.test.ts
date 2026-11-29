@@ -8,7 +8,6 @@ import type {
 import { defaultVisibilityProfile } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import { canvasPresentationEligibleElementIds } from "./canvasDrawingBounds";
-import type { CanvasTextWidthMeasurer } from "./canvasDrawingBounds";
 import { canvasSelectionEligibleElementIds } from "./canvasSelectionEligibility";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 
@@ -102,7 +101,6 @@ const sharedEligibilityFor = ({
   materialization,
   canvasLayerPresentation,
   showCanvasPoints,
-  measureCanvasTextWidth,
   visibilityProfiles = profiles,
   activeVisibilityProfileId = visibilityProfiles[0]!.id,
   ...evaluationOptions
@@ -116,7 +114,6 @@ const sharedEligibilityFor = ({
   conditionInactive?: readonly string[];
   evaluated?: readonly string[];
   showCanvasPoints?: boolean;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
   visibilityProfiles?: readonly VisibilityProfile[];
   activeVisibilityProfileId?: string | null;
 }) => canvasSelectionEligibleElementIds({
@@ -126,8 +123,7 @@ const sharedEligibilityFor = ({
   visibilityProfiles,
   activeVisibilityProfileId,
   showCanvasPoints: showCanvasPoints ?? true,
-  canvasLayerPresentation,
-  measureCanvasTextWidth
+  canvasLayerPresentation
 });
 
 describe("canvasSelectionEligibleElementIds", () => {
@@ -261,10 +257,10 @@ describe("canvasSelectionEligibleElementIds", () => {
     expect(sharedEligibilityFor({
       elements,
       geometry: [unsafeText]
-    })).toEqual(new Set(["unsafe-text"]));
+    })).toEqual(new Set(["unsafe-text", "unsafe"]));
   });
 
-  it("qualifies a text-only group when text bounds can be measured", () => {
+  it("qualifies a text-only group using shared logical bounds", () => {
     const elements = [
       element("group", "group"),
       element("text", "text", { parentGroupId: "group" })
@@ -272,8 +268,7 @@ describe("canvasSelectionEligibleElementIds", () => {
 
     expect(sharedEligibilityFor({
       elements,
-      geometry: [textWithAnchor("text")],
-      measureCanvasTextWidth: () => 5
+      geometry: [textWithAnchor("text")]
     })).toEqual(new Set(["text", "group"]));
   });
 

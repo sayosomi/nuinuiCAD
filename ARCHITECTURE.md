@@ -61,6 +61,7 @@ The major architectural boundaries are:
 | TypeScript reference evaluation | `src/geometry/evaluate.ts`, `evaluationEngine.ts` |
 | Production Rust evaluation | `rust-evaluator/src/evaluation/` |
 | Production evaluation lowering | `src/geometry/productionEvaluationContext.ts`, `rustEvaluationRunner.ts` |
+| Shared logical text layout | `src/geometry/textLayout.ts` |
 | Output planning / encoding | `src/output/outputCore.ts`, `rust-evaluator/src/output/` |
 | VS Code production host | `vscode-extension/src/extensionEntry.ts`, `extension.ts` |
 | Webview routing | `src/vscode/main.tsx`, `webviewSurfaceRouter.tsx` |
@@ -458,6 +459,11 @@ active preview UI state.
 
 Rust owns final SVG/PDF payload validation and encoding. The Rust encoder does
 not parse source or resolve source names.
+
+`geometry/textLayout.ts` owns host-neutral logical label metrics, line bounds,
+baselines, codepoint advances, and grapheme-run boundaries. Canvas, previews,
+output planning, and the Rust SVG encoder consume that shared layout contract;
+browser font measurement does not define label geometry.
 
 Output Preview presents a physical output plan. For a standalone document, the
 Webview builds the plan from its compiled Source mirror. For a document with

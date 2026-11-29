@@ -12,7 +12,6 @@ import {
   previewCanvasSelection,
   resolveOwningModuleInstanceId
 } from "../commands/selectionCommands";
-import type { CanvasTextWidthMeasurer } from "../geometry/canvasDrawingBounds";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import {
   evaluationStateIsCurrentFor,
@@ -119,7 +118,6 @@ type VSCodeDrawingCanvasProps = {
   onToggleCanvasGrid?: () => void;
   onConfigureCanvasGrid?: () => void;
   onToggleCanvasGridSnap?: () => void;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
   multiDocumentRuntimePresentation?: VscodeMultiDocumentCanvasRuntimePresentation | null;
   staleCanvasPresentation?: {
     status: "loading" | "ready" | "failed";
@@ -183,7 +181,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     onToggleCanvasGrid,
     onConfigureCanvasGrid,
     onToggleCanvasGridSnap,
-    measureCanvasTextWidth,
     multiDocumentRuntimePresentation: runtimePresentation = null,
     staleCanvasPresentation = null,
     documentVersion = null,
@@ -1024,13 +1021,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           })
         } : {}),
         getCanvasViewportRect: () => canvasFocusRef.current?.getBoundingClientRect() ?? null,
-        measureCanvasTextWidth,
         recordSelectionHistory: true,
         finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
         focusCanvas: () => canvasFocusRef.current?.focus()
       });
       canvasFocusRef.current?.focus();
-    }, [canvasFocusRef, canvasLayerPresentation, canvasPresentation, evaluation, measureCanvasTextWidth, referencePickCandidateSnapshot, referencePickSession]);
+    }, [canvasFocusRef, canvasLayerPresentation, canvasPresentation, evaluation, referencePickCandidateSnapshot, referencePickSession]);
 
     const executeRibbonCommand = useCallback((item: CommandRibbonPresentationActionItem) => {
       const currentUiState = useCadUiStore.getState();
@@ -1109,7 +1105,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         compiledDocumentRevision
       ),
       getCanvasViewportRect: () => canvasFocusRef.current?.getBoundingClientRect() ?? null,
-      measureCanvasTextWidth,
       recordSelectionHistory: true,
       finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
       focusCanvas: () => canvasFocusRef.current?.focus(),
@@ -1117,7 +1112,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       clearSourceEditorFocusReservation: () => drawingCanvasRef.current?.clearEditorFocusReservation(),
       postCanonicalSourceText: postCanvasSourceText,
       completeCommandLineSession: true
-    }), [canvasFocusRef, canvasPresentation.renderEvaluationState, commandEvaluation, compiledDocumentRevision, measureCanvasTextWidth, postCanvasSourceText]);
+    }), [canvasFocusRef, canvasPresentation.renderEvaluationState, commandEvaluation, compiledDocumentRevision, postCanvasSourceText]);
 
     useEffect(() => () => {
       dragPreviewScheduler.dispose();
@@ -1250,7 +1245,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       activeVisibilityProfileId: canvasPresentation.activeVisibilityProfileId,
       moduleSemanticContext: canvasPresentation.moduleSemanticContext,
       canvasModuleMaterialization: canvasPresentation.canvasModuleMaterialization,
-      measureCanvasTextWidth,
       selectedElementId,
       selectedElementIds,
       selectionAnchorElementId,
@@ -1588,7 +1582,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       multiDocumentRuntimePresentation,
       presentationCompiledDocumentRevision,
       runtimeOnlyElementIds,
-      measureCanvasTextWidth,
       selectedElementId,
       selectedElementIds,
       selectionAnchorElementId,

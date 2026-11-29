@@ -27,6 +27,7 @@ import type {
 } from "./DrawingCanvasTypes";
 import type { ScreenPoint } from "./DrawingCanvasHitTest";
 import { canvasDirectionArrowGeometryForPath } from "./canvasDirectionArrow";
+import { LabelTextRuns } from "./LabelTextRuns";
 
 type CanvasOverlayProps = {
   viewportSize: ViewportSize;
@@ -364,7 +365,6 @@ export const CanvasOverlay = ({
       </g>
     ))}
     {overlayTexts.map(({ text, screen, fontSizePx }) => {
-      const lines = text.text.split(/\r?\n/);
       const isSelected = selectedElementIdSet.has(text.elementId);
       const modifierStroke = effectiveDrawingModifierStrokes?.get(text.elementId);
       const documentColor = modifierStroke
@@ -372,21 +372,16 @@ export const CanvasOverlay = ({
         : canvasTheme.foreground;
       const fill = isSelected ? canvasTheme.selection : documentColor;
       return (
-        <text
+        <LabelTextRuns
           key={text.elementId}
+          text={text.text}
           x={screen.x}
           y={screen.y}
+          anchor="top-left"
+          fontSize={fontSizePx}
           className={isSelected ? "overlay-selected-text" : "overlay-text"}
           fill={fill}
-          style={{ fontSize: fontSizePx }}
-          dominantBaseline="text-before-edge"
-        >
-          {lines.map((line, index) => (
-            <tspan key={index} x={screen.x} dy={index === 0 ? 0 : fontSizePx * 1.2}>
-              {line}
-            </tspan>
-          ))}
-        </text>
+        />
       );
     })}
     {overlayPoints.map(({ point, screen }) => {

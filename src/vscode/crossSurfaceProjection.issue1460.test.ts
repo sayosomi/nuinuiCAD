@@ -423,7 +423,11 @@ it("B4: real print path/page/inverse and upright multiline glyph projection", as
   const doc = compiled.get(c.id)!;
   expect(joined.elementId).toBe(doc.document.elements.find(e => e.name === "Joined")!.id);
   numbers(nums(outputPreviewPathDataFor(joined, size, viewport)!), segments.flatMap(segment => segment.flatMap(screen)));
-  point(caption.anchor, c.expected.anchor as Point);
+  const expectedFirstBaseline: Point = [
+    (c.expected.anchor as Point)[0],
+    (c.expected.anchor as Point)[1] - 0.8 * (c.expected.fontSize as number)
+  ];
+  point(caption.anchor, expectedFirstBaseline);
   expect(caption.text).toBe("Alpha\nBeta");
   near(caption.fontSizeMm, c.expected.fontSize as number); near(caption.lineHeightMm, c.expected.lineHeight as number);
   const paper = plan.print!;
@@ -454,7 +458,7 @@ it("B4: real print path/page/inverse and upright multiline glyph projection", as
   expect(nums(outputPreviewPathDataFor(mutant.drawables[0], size, viewport)!)).not.toEqual(nums(outputPreviewPathDataFor(joined, size, viewport)!));
   const textProjection = (text: OutputText) => {
     const [tx, ty, angle, sx, sy] = nums(outputPreviewTextTransformFor(text, size, viewport));
-    near(angle, 0); numbers([tx, ty], screen(c.expected.anchor as Point));
+    near(angle, 0); numbers([tx, ty], screen(expectedFirstBaseline));
     // SVG glyph ascent is negative local Y; multiline advance is positive local
     // Y. The App DOM regression covers both actual tspan render paths.
     return { glyphUp: [0 * sx, -1 * sy], secondBaseline: [0 * sx, caption.lineHeightMm * sy] };

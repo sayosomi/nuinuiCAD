@@ -64,6 +64,7 @@ import {
   outputPreviewPathDataFor,
   outputPreviewTextTransformFor
 } from "./outputPreviewRendering";
+import { LabelTextRuns } from "../components/LabelTextRuns";
 import {
   vscodeWebviewContextDataFor,
   type ExtensionToVscodeMessage,
@@ -183,7 +184,6 @@ const outputKindLabel = (
   candidate.kind === "print" ? "Print" : "SVG"
 );
 
-const outputTextLines = (text: string): string[] => text.replace(/\r\n?/g, "\n").split("\n");
 const normalizedSourceForDrag = (text: string): string => text.replace(/\r\n/g, "\n");
 
 const graphDependencyIdentityFor = (graph: VscodeMultiDocumentGraphPublication["graph"]): string | null => {
@@ -218,29 +218,19 @@ const outputTextSvg = (
   viewport: OutputPreviewViewport,
   occurrenceIndex: number
 ) => {
-  const lines = outputTextLines(drawable.text);
   return (
-    <text
+    <LabelTextRuns
       key={`geometry-${occurrenceIndex}-${drawable.elementId}-text`}
+      text={drawable.text}
+      x={0}
+      y={0}
+      anchor="first-baseline"
+      fontSize={drawable.fontSizeMm}
       transform={outputPreviewTextTransformFor(drawable, size, viewport)}
-      data-output-preview-layer="geometry"
       fill={drawable.colorHex}
       fontFamily="HeiseiKakuGo-W5, sans-serif"
-      fontSize={drawable.fontSizeMm}
-      dominantBaseline="alphabetic"
-    >
-      {lines.map((line, index) => (
-        <tspan
-          key={`${index}-${line}`}
-          x={0}
-          y={index * drawable.lineHeightMm}
-          textLength={drawable.lineWidthsMm[index] || undefined}
-          lengthAdjust="spacingAndGlyphs"
-        >
-          {line}
-        </tspan>
-      ))}
-    </text>
+      dataOutputPreviewLayer="geometry"
+    />
   );
 };
 
@@ -293,31 +283,21 @@ const highlightedDrawableSvg = (
   occurrenceIndex: number
 ) => {
   if (drawable.kind === "text") {
-    const lines = outputTextLines(drawable.text);
     return (
-      <text
+      <LabelTextRuns
         key={`highlight-${layer}-${occurrenceIndex}-${drawable.elementId}-text`}
+        text={drawable.text}
+        x={0}
+        y={0}
+        anchor="first-baseline"
+        fontSize={drawable.fontSizeMm}
         transform={outputPreviewTextTransformFor(drawable, size, viewport)}
-        data-output-preview-layer={layer}
         fill="var(--canvas-selection)"
         fontFamily="HeiseiKakuGo-W5, sans-serif"
-        fontSize={drawable.fontSizeMm}
-        dominantBaseline="alphabetic"
         opacity={0.55}
         pointerEvents="none"
-      >
-        {lines.map((line, index) => (
-          <tspan
-            key={`${index}-${line}`}
-            x={0}
-            y={index * drawable.lineHeightMm}
-            textLength={drawable.lineWidthsMm[index] || undefined}
-            lengthAdjust="spacingAndGlyphs"
-          >
-            {line}
-          </tspan>
-        ))}
-      </text>
+        dataOutputPreviewLayer={layer}
+      />
     );
   }
   const path = outputPreviewPathDataFor(drawable, size, viewport);

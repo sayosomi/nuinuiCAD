@@ -1,5 +1,4 @@
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
-import type { CanvasTextWidthMeasurer } from "../geometry/canvasDrawingBounds";
 import { groupCanvasGeometry } from "../geometry/groupCanvasGeometry";
 import { moduleInstanceCanvasGeometry } from "../geometry/moduleInstanceCanvasGeometry";
 import { isGroupElement } from "@nuinuicad/nui-language";
@@ -34,8 +33,7 @@ export const moduleInstanceSelectionFrameOverlays = ({
   visibilityProfiles,
   activeVisibilityProfileId,
   viewportSize,
-  canvasViewport,
-  measureCanvasTextWidth
+  canvasViewport
 }: {
   selectedElementIds: readonly ElementId[];
   elements: readonly CadElement[];
@@ -46,7 +44,6 @@ export const moduleInstanceSelectionFrameOverlays = ({
   activeVisibilityProfileId: string | null;
   viewportSize: ViewportSize;
   canvasViewport: CanvasViewport;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
 }): ModuleInstanceSelectionFrameOverlay[] => {
   const elementById = new Map(elements.map((element) => [element.id, element]));
 
@@ -61,8 +58,7 @@ export const moduleInstanceSelectionFrameOverlays = ({
           moduleMaterialization,
           canvasLayerPresentation,
           visibilityProfiles,
-          activeVisibilityProfileId,
-          measureCanvasTextWidth
+          activeVisibilityProfileId
         })
       : isGroupElement(element)
         ? groupCanvasGeometry({
@@ -71,8 +67,7 @@ export const moduleInstanceSelectionFrameOverlays = ({
             evaluation,
             canvasLayerPresentation,
             visibilityProfiles,
-            activeVisibilityProfileId,
-            measureCanvasTextWidth
+            activeVisibilityProfileId
           })
         : null;
     if (!geometry?.bounds || geometry.renderableDescendantIds.length === 0) return [];

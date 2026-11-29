@@ -5,10 +5,7 @@ import type {
   EvaluationResult,
   VisibilityProfile
 } from "../types/geometry";
-import type {
-  CanvasDrawingBounds,
-  CanvasTextWidthMeasurer
-} from "./canvasDrawingBounds";
+import type { CanvasDrawingBounds } from "./canvasDrawingBounds";
 import { evaluationWithCanvasPresentationVisibility } from "./canvasDrawingBounds";
 import { containerCanvasGeometry } from "./containerCanvasGeometry";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
@@ -28,7 +25,6 @@ type ModuleInstanceCanvasGeometryInput = {
   visibilityProfiles: readonly VisibilityProfile[];
   activeVisibilityProfileId: string | null;
   canvasLayerPresentation?: CanvasLayerPresentation;
-  measureCanvasTextWidth?: CanvasTextWidthMeasurer;
 };
 
 /**
@@ -43,8 +39,7 @@ export const moduleInstanceCanvasGeometry = ({
   moduleMaterialization,
   visibilityProfiles,
   activeVisibilityProfileId,
-  canvasLayerPresentation,
-  measureCanvasTextWidth
+  canvasLayerPresentation
 }: ModuleInstanceCanvasGeometryInput): ModuleInstanceCanvasGeometry | null => {
   const snapshot = moduleMaterialization?.instanceBaseGeometrySnapshots.find(
     (candidate) => candidate.instanceId === instanceId
@@ -65,8 +60,7 @@ export const moduleInstanceCanvasGeometry = ({
       elements,
       evaluation: presentationEvaluation,
       visibilityProfiles,
-      activeVisibilityProfileId,
-      measureCanvasTextWidth
+      activeVisibilityProfileId
     })
   };
 };

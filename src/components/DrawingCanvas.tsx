@@ -793,7 +793,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     canvasLayerPresentation: hostAdapter.canvasLayerPresentation,
     moduleMaterialization: canvasModuleMaterialization ?? moduleSemanticContext.moduleMaterialization,
     showCanvasPoints,
-    measureCanvasTextWidth: hostAdapter.measureCanvasTextWidth,
     resolveImageSourceUrl: retainedImageSourceUrl ?? hostAdapter.resolveImageSourceUrl
   });
   const mirrorCopyPreviewLabels = useMemo<MirrorCopyPreviewLabel[]>(() => {
@@ -859,15 +858,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     visibilityProfiles,
     activeVisibilityProfileId,
     viewportSize,
-    canvasViewport,
-    measureCanvasTextWidth: hostAdapter.measureCanvasTextWidth
+    canvasViewport
   }), [
     activeVisibilityProfileId,
     canvasViewport,
     elements,
     evaluation,
     hostAdapter.canvasLayerPresentation,
-    hostAdapter.measureCanvasTextWidth,
     canvasModuleMaterialization,
     moduleSemanticContext.moduleMaterialization,
     selectedElementIds,
