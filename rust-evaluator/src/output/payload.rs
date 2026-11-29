@@ -323,7 +323,7 @@ fn validate_text_layout(
 }
 
 fn validate_stroke(stroke: &OutputStroke) -> Result<(), String> {
-    positive(stroke.width_mm, "stroke width")?;
+    non_negative(stroke.width_mm, "stroke width")?;
     if !matches!(stroke.style.as_str(), "solid" | "dashed" | "dotted") {
         return Err(format!("unsupported stroke style: {}", stroke.style));
     }
@@ -506,8 +506,8 @@ fn validate_bounds(bounds: &OutputBounds) -> Result<(), String> {
     finite(bounds.min_y, "bounds.minY")?;
     finite(bounds.max_x, "bounds.maxX")?;
     finite(bounds.max_y, "bounds.maxY")?;
-    positive(bounds.width, "bounds.width")?;
-    positive(bounds.height, "bounds.height")?;
+    non_negative(bounds.width, "bounds.width")?;
+    non_negative(bounds.height, "bounds.height")?;
     if bounds.max_x < bounds.min_x || bounds.max_y < bounds.min_y {
         return Err("bounds max must not be smaller than min".to_owned());
     }
@@ -953,6 +953,94 @@ mod tests {
     #[test]
     fn accepts_unlabeled_outer_guides_and_matching_shared_labels() {
         assert!(validate_print_payload(&validation_payload()).is_ok());
+    }
+
+    #[test]
+    fn accepts_zero_width_strokes_and_keeps_other_payload_rules_strict() {
+        let mut zero_width = validation_payload();
+        if let OutputDrawable::Line { stroke, .. } = &mut zero_width.drawables[0] {
+            stroke.width_mm = 0.0;
+        } else {
+            panic!("expected validation line");
+        }
+        assert!(validate_print_payload(&zero_width).is_ok());
+
+        if let OutputDrawable::Line { stroke, .. } = &mut zero_width.drawables[0] {
+            stroke.width_mm = -0.1;
+        } else {
+            panic!("expected validation line");
+        }
+        assert!(validate_print_payload(&zero_width)
+            .expect_err("negative stroke width must remain invalid")
+            .contains("stroke width"));
+
+        let mut invalid_paper = validation_payload();
+        invalid_paper.paper.width_mm = 0.0;
+        assert!(validate_print_payload(&invalid_paper).is_err());
+    }
+
+    #[test]
+    fn accepts_zero_dimension_geometry_bounds_but_rejects_negative_or_inconsistent_bounds() {
+        let mut horizontal = validation_payload();
+        horizontal.bounds = OutputBounds {
+            min_x: 0.0,
+            min_y: 20.0,
+            max_x: 10.0,
+            max_y: 20.0,
+            width: 10.0,
+            height: 0.0,
+        };
+        if let OutputDrawable::Line {
+            start, end, stroke, ..
+        } = &mut horizontal.drawables[0]
+        {
+            *start = OutputPoint { x: 0.0, y: 20.0 };
+            *end = OutputPoint { x: 10.0, y: 20.0 };
+            stroke.width_mm = 0.0;
+        } else {
+            panic!("expected validation line");
+        }
+        assert!(validate_print_payload(&horizontal).is_ok());
+
+        let mut vertical = validation_payload();
+        vertical.bounds = OutputBounds {
+            min_x: 30.0,
+            min_y: 0.0,
+            max_x: 30.0,
+            max_y: 10.0,
+            width: 0.0,
+            height: 10.0,
+        };
+        if let OutputDrawable::Line {
+            start, end, stroke, ..
+        } = &mut vertical.drawables[0]
+        {
+            *start = OutputPoint { x: 30.0, y: 0.0 };
+            *end = OutputPoint { x: 30.0, y: 10.0 };
+            stroke.width_mm = 0.0;
+        } else {
+            panic!("expected validation line");
+        }
+        assert!(validate_print_payload(&vertical).is_ok());
+
+        let mut negative = validation_payload();
+        negative.bounds.width = -1.0;
+        assert!(validate_print_payload(&negative)
+            .expect_err("negative bounds width must remain invalid")
+            .contains("bounds.width"));
+
+        let mut reversed = validation_payload();
+        reversed.bounds.max_x = -1.0;
+        reversed.bounds.width = 1.0;
+        assert!(validate_print_payload(&reversed)
+            .expect_err("reversed min/max must remain invalid")
+            .contains("bounds max must not be smaller than min"));
+
+        let mut inconsistent = validation_payload();
+        inconsistent.bounds.width = 99.0;
+        assert!(validate_print_payload(&inconsistent)
+            .expect_err("inconsistent bounds dimensions must remain invalid")
+            .contains("bounds width/height do not match min/max"));
     }
 
     #[test]

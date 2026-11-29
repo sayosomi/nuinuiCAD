@@ -4,7 +4,9 @@ import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocume
 import { useCadUiStore } from "../state/cadUiStore";
 import { panViewportByScreenDelta, VIEWPORT_ZOOM_STEP } from "../geometry/viewport";
 import { CanvasLayerPanel } from "../components/CanvasLayerPanel";
-import type { OutputPlan } from "../output/outputCore";
+import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { buildOutputPlan, type OutputPlan } from "../output/outputCore";
 import { evaluateElementsReferencePayload } from "../geometry/evaluationEngine";
 import { OutputPreviewApp } from "./OutputPreviewApp";
 import { outputPreviewDiagnosticSourceRangeFor } from "./outputPreviewDiagnostics";
@@ -3776,6 +3778,62 @@ describe("Output Preview application", () => {
     expect(document.querySelector('[data-output-preview-layer="place-overlay"]')).toBeTruthy();
     expect(plane.compareDocumentPosition(document.querySelector('[data-output-preview-layer="place-overlay"]')!))
       .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it("renders zero-width output geometry with no ordinary stroke while retaining fill attributes", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const acceptedPlan: { current: OutputPlan | null } = { current: null };
+    mocks.evaluateOutputPlan.mockImplementation(async ({
+      compiledDocument,
+      output
+    }: { compiledDocument: LastGoodDslDocument; output: TestOutput }) => {
+      const payload = evaluateElementsReferencePayload(
+        compiledDocument.document.elements,
+        buildEvaluationOptions({
+          compiledDocument,
+          evaluationLimitIndex: compiledDocument.document.evaluationLimitIndex
+        })
+      );
+      const plan = buildOutputPlan({
+        compiledDocument,
+        output: output as Parameters<typeof buildOutputPlan>[0]["output"],
+        evaluation: evaluationPayloadToResult(payload)
+      });
+      acceptedPlan.current = plan;
+      return plan;
+    });
+    renderFixture([
+      "nui 1",
+      "style FillOnly {",
+      "  width: 0px,",
+      "  fill: #abcdef,",
+      "  fillOpacity: 0.25,",
+      "}",
+      "group G {",
+      "  line Pattern [FillOnly] = polyline(points: [(0, 0), (10, 0), (10, 10), (0, 10)], closed: true)",
+      "}",
+      "layout L {",
+      "  place G(at: (0, 0))",
+      "}",
+      "print A(layout: L, layers: [default], paper: a4, overlap: 5)",
+      "svg B(layout: L, layers: [default], margin: 5)"
+    ].join("\n"));
+
+    const geometry = await waitFor(() => {
+      const element = screen.getByLabelText("Output preview").querySelector('[data-output-preview-layer="geometry"]');
+      expect(element).not.toBeNull();
+      return element as SVGPathElement;
+    });
+    expect(acceptedPlan.current?.drawables[0]).toMatchObject({
+      kind: "polyline",
+      closed: true,
+      stroke: { widthMm: 0 },
+      fill: { colorHex: "#abcdef", opacity: 0.25 }
+    });
+    expect(geometry).toHaveAttribute("stroke", "none");
+    expect(geometry).toHaveAttribute("stroke-width", "0");
+    expect(geometry).toHaveAttribute("fill", "#abcdef");
+    expect(geometry).toHaveAttribute("fill-opacity", "0.25");
   });
 
   it("accepts exact physical spans for semantic diagnostic targets and fails closed otherwise", () => {

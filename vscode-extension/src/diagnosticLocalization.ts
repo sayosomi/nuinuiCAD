@@ -289,7 +289,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.style-property-missing-trailing-comma": { en: "Style properties require a trailing comma.", ja: "style のプロパティには末尾の「,」が必要です。" },
   "diagnostic.style-property-multiple-per-line": { en: "Only one style property may be specified on each line.", ja: "style ブロックでは1行に1つのプロパティだけ指定できます。" },
   "diagnostic.style-property-missing-value": { en: "Style property '{property}' has no value.", ja: "style プロパティ「{property}」の値がありません。" },
-  "diagnostic.style-width-invalid": { en: "Style width must be a positive finite decimal px literal (for example, 1.5px).", ja: "style の width は正の有限な10進数pxリテラルで指定してください(例: 1.5px)。" },
+  "diagnostic.style-width-invalid": { en: "Style width must be a finite, non-negative decimal pixel literal ending in px (for example, 0px or 1.5px).", ja: "style の width は末尾に px を付けた有限な非負の10進数リテラルで指定してください(例: 0px、1.5px)。" },
   "diagnostic.style-line-type-invalid": { en: "Style lineType must be solid, dashed, or dotted.", ja: "style の lineType は solid / dashed / dotted のいずれかで指定してください。" },
   "diagnostic.style-visible-invalid": { en: "Style visible must be true or false.", ja: "style の visible は true / false のいずれかで指定してください。" },
   "diagnostic.style-color-fixed-invalid": { en: "A fixed style color must use the form #RRGGBB.", ja: "style の color 固定色は #RRGGBB の形式で指定してください。" },
