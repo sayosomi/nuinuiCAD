@@ -9,6 +9,7 @@ describe("surface feedback protocol", () => {
   it("accepts complete surface identity and diagnostic data", () => {
     expect(isVscodeSurfaceDiagnosticsPublication({
       type: "surfaceDiagnosticsPublication",
+      incarnationId: "output-preview-1",
       surface: "outputPreview",
       documentVersion: 4,
       presentationId: 8,
@@ -42,7 +43,7 @@ describe("surface feedback protocol", () => {
   });
 
   it("keeps operation failures identifiable across repeated equal messages", () => {
-    const first = { type: "surfaceOperationFailure", eventId: 11, documentVersion: 2, message: "same reason" };
+    const first = { type: "surfaceOperationFailure", incarnationId: "canvas-1", eventId: 11, documentVersion: 2, message: "same reason" };
     const second = { ...first, eventId: 12 };
     expect(isVscodeSurfaceOperationFailure(first)).toBe(true);
     expect(isVscodeSurfaceOperationFailure(second)).toBe(true);
@@ -52,6 +53,7 @@ describe("surface feedback protocol", () => {
   it("accepts only complete frame-draw evidence bound to one Host update generation", () => {
     const drawn = {
       type: "canvasFrameDrawn",
+      incarnationId: "canvas-1",
       documentVersion: 9,
       updateGeneration: 4,
       sourceRevision: 12,

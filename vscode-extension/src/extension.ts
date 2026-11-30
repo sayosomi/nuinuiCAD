@@ -123,7 +123,6 @@ import type {
   VscodeBenchmarkConfig,
   VscodeDocumentChangeReason,
   VscodeCanvasNavigationRequest,
-  VscodeSurfaceCompilerFailure,
   VscodeToExtensionMessage
 } from "../../src/vscode/protocol";
 import {
@@ -131,6 +130,8 @@ import {
   isVscodeSurfaceCompilerFailure,
   isVscodeSurfaceOperationFailure,
   isVscodeCanvasFrameDrawn,
+  isVscodeSurfaceFeedbackIncarnationAcknowledgement,
+  isVscodeWebviewReady,
   type VscodeCanvasFeedbackGraphIdentity,
   type VscodeCanvasFrameDrawn
 } from "../../src/vscode/surfaceFeedbackProtocol";
@@ -138,7 +139,7 @@ import {
   vscodeWebviewSurfaceDataAttribute,
   type VscodeWebviewSurfaceKind
 } from "../../src/vscode/protocol";
-import { webviewPresentationFor } from "./webviewPresentationLocalization";
+import { webviewPresentationFor, webviewPresentationTextFor } from "./webviewPresentationLocalization";
 import { registerWebviewContextCommandAliases } from "./webviewContextCommandAliases";
 import {
   registerCanvasGridCommandFeature,
@@ -583,8 +584,9 @@ export const activate = (
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
   const languageAnalysisSessions = new Map<string, NuiLanguageAnalysisSession>();
   const compilerDiagnosticCollection = vscode.languages.createDiagnosticCollection("nuinuiCAD");
-  const surfaceFeedbackDiagnostics = new SurfaceFeedbackDiagnostics();
-  const operationFailureEventsBySession = new WeakMap<DocumentSession, Set<number>>();
+  const surfaceFeedbackDiagnostics = new SurfaceFeedbackDiagnostics((key, parameters) =>
+    webviewPresentationTextFor(key, extensionDisplayLanguage(), parameters));
+  const operationFailureEventsBySession = new WeakMap<DocumentSession, Set<string>>();
   const rustProcessOwner = new RustEvaluationProcessOwner((onTerminated) => new RustEvaluationProcess(rustBinaryPath(context), { onTerminated }));
   const benchmarkConfig = benchmarkConfigFromEnvironment();
   const canvasOpenConfig = canvasOpenCaptureConfigFromEnvironment();
@@ -889,14 +891,17 @@ export const activate = (
             { id: "output-preview-unavailable", severity: "error", message: `Output Preview is unavailable because ${failure.message}` }
           );
         }
-        const message: VscodeSurfaceCompilerFailure = {
+        const incarnationId = session?.surfaceFeedbackSession
+          ? surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession)
+          : null;
+        if (incarnationId) void panel.webview.postMessage({
           type: "surfaceCompilerFailure",
+          incarnationId,
           surface: "outputPreview",
           documentUri: String(canonicalVscodeDocumentId(document.uri)),
           documentVersion: document.version,
           message: failure.message
-        };
-        void panel.webview.postMessage(message);
+        } satisfies ExtensionToVscodeMessage);
       }
       postAuthoritativeDocument(panel, document);
     },
@@ -908,14 +913,20 @@ export const activate = (
       );
       const failure = document ? compilerFailuresByUri.get(documentKey(document)) : undefined;
       if (document && failure?.documentVersion === documentVersion) {
-        const message: VscodeSurfaceCompilerFailure = {
+        const outputSession = sessions.forDocument(documentKey(document)).find((candidate) =>
+          candidate.surfaceKind === "outputPreview" && candidate.panel === panel
+        );
+        const incarnationId = outputSession?.surfaceFeedbackSession
+          ? surfaceFeedbackDiagnostics.confirmedIncarnationId(outputSession.surfaceFeedbackSession)
+          : null;
+        if (incarnationId) void panel.webview.postMessage({
           type: "surfaceCompilerFailure",
+          incarnationId,
           surface: "outputPreview",
           documentUri: String(canonicalVscodeDocumentId(document.uri)),
           documentVersion,
           message: failure.message
-        };
-        void panel.webview.postMessage(message);
+        } satisfies ExtensionToVscodeMessage);
       }
       postDocumentText(panel, sourceText, documentVersion, reason);
     },
@@ -1322,13 +1333,15 @@ export const activate = (
   ): void => {
     if (
       sessions.get(session.documentUri, "canvas") !== session ||
+      !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
       !isOpenDocument(session.document) ||
       session.authoritativeDocumentVersion !== message.documentVersion ||
       session.document.version !== message.documentVersion
     ) return;
-    const seen = operationFailureEventsBySession.get(session) ?? new Set<number>();
-    if (seen.has(message.eventId)) return;
-    seen.add(message.eventId);
+    const seen = operationFailureEventsBySession.get(session) ?? new Set<string>();
+    const eventKey = `${message.incarnationId}:${message.eventId}`;
+    if (seen.has(eventKey)) return;
+    seen.add(eventKey);
     operationFailureEventsBySession.set(session, seen);
     void vscode.window.showErrorMessage(message.message);
   };
@@ -1340,6 +1353,7 @@ export const activate = (
     if (
       message.surface !== "canvas" ||
       sessions.get(session.documentUri, "canvas") !== session ||
+      !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
       !isOpenDocument(session.document) ||
       session.authoritativeDocumentVersion !== message.documentVersion ||
       session.document.version !== message.documentVersion
@@ -1399,6 +1413,26 @@ export const activate = (
       type: "canvasUpdateProgress",
       documentVersion: update.documentVersion,
       generation: update.generation
+    } satisfies ExtensionToVscodeMessage);
+  };
+  const challengeCanvasIncarnation = (session: DocumentSession): void => {
+    const challengeId = surfaceFeedbackDiagnostics.beginIncarnationChallenge(session.surfaceFeedbackSession);
+    if (!challengeId) return;
+    void session.panel.webview.postMessage({
+      type: "surfaceFeedbackIncarnationChallenge",
+      challengeId
+    } satisfies ExtensionToVscodeMessage);
+  };
+  const postCanvasCompilerFailure = (session: DocumentSession): void => {
+    const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+    if (!incarnationId || session.compilerFailureDocumentVersion !== session.document.version || !session.compilerFailureMessage) return;
+    void session.panel.webview.postMessage({
+      type: "surfaceCompilerFailure",
+      incarnationId,
+      surface: "canvas",
+      documentUri: session.hostDocumentUri,
+      documentVersion: session.document.version,
+      message: session.compilerFailureMessage
     } satisfies ExtensionToVscodeMessage);
   };
   const terminateCanvasUpdate = (session: DocumentSession, documentVersion: number): void => {
@@ -1481,14 +1515,19 @@ export const activate = (
           });
         }
       }
-      const failure: VscodeSurfaceCompilerFailure = {
-        type: "surfaceCompilerFailure",
-        surface: session.surfaceKind,
-        documentUri: hostDocumentUri,
-        documentVersion,
-        message
-      };
-      void session.panel.webview.postMessage(failure);
+      if (session.surfaceKind === "canvas") postCanvasCompilerFailure(session);
+      else {
+        const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+        if (!incarnationId) continue;
+        void session.panel.webview.postMessage({
+          type: "surfaceCompilerFailure",
+          incarnationId,
+          surface: session.surfaceKind,
+          documentUri: hostDocumentUri,
+          documentVersion,
+          message
+        } satisfies ExtensionToVscodeMessage);
+      }
     }
   };
   const observeCanvasGraphPublication = (
@@ -1552,6 +1591,7 @@ export const activate = (
   const acceptCanvasFrameDrawn = (session: DocumentSession, message: VscodeCanvasFrameDrawn): void => {
     if (!isVscodeCanvasFrameDrawn(message) ||
         sessions.get(session.documentUri, "canvas") !== session ||
+        !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
         !isOpenDocument(session.document) ||
         session.authoritativeDocumentVersion !== message.documentVersion ||
       session.document.version !== message.documentVersion ||
@@ -2338,7 +2378,7 @@ export const activate = (
       surfaceKind: "canvas",
       document,
       panel,
-      surfaceFeedbackSession: surfaceFeedbackDiagnostics.createSession("canvas", documentUri),
+      surfaceFeedbackSession: surfaceFeedbackDiagnostics.createSession("canvas", documentUri, panel.visible),
       canvasGraphObservationKey: undefined,
       canvasGraphUpdateDocumentVersion: undefined,
       canvasCurrentGraphIdentityKey: undefined,
@@ -2401,14 +2441,7 @@ export const activate = (
 
           const compilerFailure = compilerFailuresByUri.get(session.documentUri);
           if (compilerFailure?.documentVersion === event.document.version) {
-            const failure: VscodeSurfaceCompilerFailure = {
-              type: "surfaceCompilerFailure",
-              surface: "canvas",
-              documentUri: session.hostDocumentUri,
-              documentVersion: event.document.version,
-              message: compilerFailure.message
-            };
-            void panel.webview.postMessage(failure);
+            postCanvasCompilerFailure(session);
             postDocumentText(
               panel,
               event.document.getText(),
@@ -2460,6 +2493,8 @@ export const activate = (
     }
 
     session.disposables.push(panel.onDidChangeViewState(() => {
+      const visibilityChanged = surfaceFeedbackDiagnostics.setVisible(session.surfaceFeedbackSession, panel.visible);
+      if (panel.visible && visibilityChanged) challengeCanvasIncarnation(session);
       updateActiveCanvasTabContext();
       if (panel.active) {
         lastActiveCanvasSession = session;
@@ -2475,6 +2510,7 @@ export const activate = (
       if (isVscodeSurfaceCompilerFailure(message)) {
         if (message.surface !== "canvas" ||
             sessions.get(session.documentUri, "canvas") !== session ||
+            !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
             !isOpenDocument(session.document) ||
             message.documentUri !== session.hostDocumentUri ||
             message.documentVersion !== session.document.version) return;
@@ -2505,7 +2541,15 @@ export const activate = (
         acceptCanvasFrameDrawn(session, message);
         return;
       }
-      if (message.type === "webviewReady") {
+      if (isVscodeWebviewReady(message)) {
+        if (sessions.get(session.documentUri, "canvas") !== session || !panel.visible ||
+            surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
+        challengeCanvasIncarnation(session);
+        return;
+      }
+      if (isVscodeSurfaceFeedbackIncarnationAcknowledgement(message)) {
+        if (sessions.get(session.documentUri, "canvas") !== session || !isOpenDocument(session.document) || !panel.visible ||
+            !surfaceFeedbackDiagnostics.confirmIncarnation(session.surfaceFeedbackSession, message)) return;
         const webviewReadyAt = session.canvasOpenCapture ? performance.now() : null;
         session.webviewReady = true;
         if (webviewReadyAt !== null) {
@@ -2537,6 +2581,7 @@ export const activate = (
         postAuthoritativeDocument(panel, session.document, imageResourcesFor(panel, session.document));
         postCanvasRibbonPositions(panel, canvasRibbonPositions());
         postCanvasGridConfiguration(panel, normalizedCanvasGridConfiguration());
+        postCanvasCompilerFailure(session);
         updateCoordinatePointCreationContext();
         if (benchmarkConfig) post({ type: "benchmarkConfig", config: benchmarkConfig });
         return;
@@ -2686,6 +2731,7 @@ export const activate = (
         const documentReadyReceivedAt = session.canvasOpenCapture ? performance.now() : null;
         if (
           message.documentVersion !== session.document.version ||
+          !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
           session.compilerFailureDocumentVersion === message.documentVersion ||
           sessions.get(session.documentUri, "canvas") !== session ||
           !isOpenDocument(session.document)

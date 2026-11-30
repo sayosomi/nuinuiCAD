@@ -36,7 +36,11 @@ import type {
 } from "../components/canvasHostAdapter";
 import { webviewCanvasPresentationFor } from "./webviewCanvasPresentation";
 import { webviewPresentationTextFor, type VscodeWebviewPresentation } from "./webviewPresentation";
-import type { VscodeCanvasFeedbackGraphIdentity, VscodeCanvasFrameIdentity } from "./surfaceFeedbackProtocol";
+import {
+  VSCODE_SURFACE_FEEDBACK_INCARNATION_ID,
+  type VscodeCanvasFeedbackGraphIdentity,
+  type VscodeCanvasFrameIdentity
+} from "./surfaceFeedbackProtocol";
 import { useRevisionCoherentCanvasPresentation } from "../components/canvasRevisionPresentation";
 import { buildModuleModelPatch, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { projectIncompleteReferencePickCandidate, projectIndependentReferencePickBrowseCandidate } from "./referencePickCandidateProjection";
@@ -102,6 +106,7 @@ type VSCodeDrawingCanvasProps = {
     isProjectedDraw: boolean;
   }) => void;
   canvasUpdateProgress?: { generation: number; documentVersion: number } | null;
+  surfaceFeedbackIncarnationId?: string;
   canvasUpdateTerminal?: "failed" | "unavailable" | null;
   compilerFailureMessage?: string | null;
   suppressUnverifiedGeometry?: boolean;
@@ -171,6 +176,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     evaluationState,
     onProductionDrawCompleted,
     canvasUpdateProgress = null,
+    surfaceFeedbackIncarnationId = VSCODE_SURFACE_FEEDBACK_INCARNATION_ID,
     canvasUpdateTerminal = null,
     compilerFailureMessage = null,
     suppressUnverifiedGeometry = false,
@@ -648,8 +654,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const onCanvasFrameDrawn = useCallback(() => {
       const api = vscodeWebviewApi();
       if (!api || !frameIdentity) return;
-      api.postMessage({ type: "canvasFrameDrawn", ...frameIdentity });
-    }, [frameIdentity]);
+      api.postMessage({ type: "canvasFrameDrawn", incarnationId: surfaceFeedbackIncarnationId, ...frameIdentity });
+    }, [frameIdentity, surfaceFeedbackIncarnationId]);
     useLayoutEffect(() => {
       const api = vscodeWebviewApi();
       if (!api || documentVersion === null) return;
@@ -762,6 +768,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
 
       api.postMessage({
         type: "surfaceDiagnosticsPublication",
+        incarnationId: surfaceFeedbackIncarnationId,
         surface: "canvas",
         documentVersion,
         presentationId: ++surfaceFeedbackPresentationIdRef.current,
@@ -791,6 +798,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       presentationCompiledDocumentRevision,
       staleCanvasPresentation,
       frameIdentity,
+      surfaceFeedbackIncarnationId,
       webviewPresentation
     ]);
     const graphFramePinned = canvasPresentation.isPinned && Boolean(canvasPresentation.graphRootDocumentId);

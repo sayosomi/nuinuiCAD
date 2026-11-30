@@ -1,4 +1,8 @@
-import type { VscodeCanvasImageResources, VscodeSurfaceCompilerFailure } from "./protocol";
+import type {
+  VscodeCanvasImageResources,
+  VscodeSurfaceCompilerFailure
+} from "./protocol";
+import { createVscodeSurfaceFeedbackIncarnationId } from "./surfaceFeedbackProtocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElementsWithEngine } from "../geometry/evaluationEngineRouting";
@@ -231,6 +235,7 @@ type PendingCanvasSourceCommit = {
 };
 
 export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
+  const [surfaceFeedbackIncarnationId] = useState(createVscodeSurfaceFeedbackIncarnationId);
   const webviewPresentation = useVscodeWebviewPresentation();
   const staleSourceAnchorError = webviewPresentationTextFor(
     webviewPresentation,
@@ -410,8 +415,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     }), rustTransport.transport), [rustTransport]);
   useEffect(() => () => rustTransport.dispose(), [rustTransport]);
   useEffect(() => {
-    api.postMessage({ type: "webviewReady" });
-  }, [api]);
+    api.postMessage({ type: "webviewReady", incarnationId: surfaceFeedbackIncarnationId });
+  }, [api, surfaceFeedbackIncarnationId]);
   useEffect(() => {
     const event = commandErrorEvent;
     const documentVersion = latestHostDocumentVersion;
@@ -420,11 +425,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     if (event.alreadyReportedByHost) return;
     api.postMessage({
       type: "surfaceOperationFailure",
+      incarnationId: surfaceFeedbackIncarnationId,
       eventId: event.id,
       documentVersion,
       message: event.message
     });
-  }, [api, commandErrorEvent, latestHostDocumentVersion]);
+  }, [api, commandErrorEvent, latestHostDocumentVersion, surfaceFeedbackIncarnationId]);
   const evaluationOptions = useMemo(
     () => buildEvaluationOptions({ compiledDocument: evaluationDocument, evaluationLimitIndex }),
     [evaluationDocument, evaluationLimitIndex]
@@ -2192,6 +2198,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const details = error instanceof Error ? error.message : String(error);
       const failure: VscodeSurfaceCompilerFailure = {
         type: "surfaceCompilerFailure",
+        incarnationId: surfaceFeedbackIncarnationId,
         surface: "canvas",
         documentUri,
         documentVersion,
@@ -2208,8 +2215,15 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     const onMessage = (event: MessageEvent<ExtensionToVscodeMessage>) => {
       const message = event.data;
       if (rustTransport.handleMessage(message)) return;
-      if (message.type === "surfaceCompilerFailure") {
-        if (message.surface !== "canvas") return;
+      if (message.type === "surfaceFeedbackIncarnationChallenge") {
+        api.postMessage({
+          type: "surfaceFeedbackIncarnationAcknowledgement",
+          challengeId: message.challengeId,
+          incarnationId: surfaceFeedbackIncarnationId
+        });
+        return;
+      } else if (message.type === "surfaceCompilerFailure") {
+        if (message.surface !== "canvas" || message.incarnationId !== surfaceFeedbackIncarnationId) return;
         const currentSource = lastAuthoritativeHostSourceSnapshotRef.current;
         const currentVersion = latestHostDocumentVersionRef.current;
         const previousFailure = surfaceCompilerFailureRef.current;
@@ -2766,7 +2780,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             documentVersion: message.documentVersion,
             sourceRevision: useCadDocumentStore.getState().sourceRevision
           });
-          api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+          api.postMessage({
+            type: "webviewAuthoritativeDocumentReady",
+            documentVersion: message.documentVersion,
+            incarnationId: surfaceFeedbackIncarnationId
+          });
           return;
         }
         useCadUiStore.getState().resetCanvasLayerVisibility();
@@ -2809,7 +2827,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           documentVersion: message.documentVersion,
           sourceRevision: replacedSourceRevision
         });
-        api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+        api.postMessage({
+          type: "webviewAuthoritativeDocumentReady",
+          documentVersion: message.documentVersion,
+          incarnationId: surfaceFeedbackIncarnationId
+        });
         publishCurrentCanvasTheme(message.documentVersion);
         publishCanonicalRuntimeDiagnostics(message.documentVersion);
         publishCanvasObservation(message.documentVersion);
@@ -2843,7 +2865,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         setImageResources(message.imageResources ?? {});
         const pendingCanvasSourceObserved = observePendingCanvasSourceCommit(message);
         if (isDuplicateHostSourceMessage(message)) {
-          api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+          api.postMessage({
+            type: "webviewAuthoritativeDocumentReady",
+            documentVersion: message.documentVersion,
+            incarnationId: surfaceFeedbackIncarnationId
+          });
           return;
         }
         observeHostSourceMessage(message);
@@ -2983,7 +3009,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           pendingCanvasSelectionRestoreRef.current = null;
           committedSelection.clearElementSelection();
         }
-        api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+        api.postMessage({
+          type: "webviewAuthoritativeDocumentReady",
+          documentVersion: message.documentVersion,
+          incarnationId: surfaceFeedbackIncarnationId
+        });
         publishCurrentCanvasTheme(message.documentVersion);
         publishCanonicalRuntimeDiagnostics(message.documentVersion);
         publishCanvasObservation(message.documentVersion);
@@ -3006,7 +3036,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   const canvasUpdateGraphIsTerminal = Boolean(
     canvasUpdateProgress &&
@@ -3050,6 +3080,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         multiDocumentRuntimePresentation={multiDocumentRuntimePresentation ?? staleMultiDocumentRuntimePresentation}
         staleCanvasPresentation={staleCanvasPresentation}
         canvasUpdateProgress={canvasUpdateProgress}
+        surfaceFeedbackIncarnationId={surfaceFeedbackIncarnationId}
         canvasUpdateTerminal={currentCompilerFailure || canvasUpdateGraphIsTerminal ? "unavailable" : null}
         compilerFailureMessage={currentCompilerFailure?.message ?? null}
         suppressUnverifiedGeometry={Boolean(currentCompilerFailure && !staleCanvasPresentation)}

@@ -30,10 +30,28 @@ export type VscodeCanvasUpdateProgressStart = {
 
 export type VscodeCanvasFrameDrawn = VscodeCanvasFrameIdentity & {
   type: "canvasFrameDrawn";
+  incarnationId: string;
+};
+
+export type VscodeWebviewReady = {
+  type: "webviewReady";
+  incarnationId: string;
+};
+
+export type VscodeSurfaceFeedbackIncarnationChallenge = {
+  type: "surfaceFeedbackIncarnationChallenge";
+  challengeId: string;
+};
+
+export type VscodeSurfaceFeedbackIncarnationAcknowledgement = {
+  type: "surfaceFeedbackIncarnationAcknowledgement";
+  challengeId: string;
+  incarnationId: string;
 };
 
 export type VscodeSurfaceDiagnosticsPublication = {
   type: "surfaceDiagnosticsPublication";
+  incarnationId: string;
   surface: "canvas" | "outputPreview";
   documentVersion: number;
   presentationId: number;
@@ -55,6 +73,7 @@ export type VscodeSurfaceDiagnosticsPublication = {
 
 export type VscodeSurfaceOperationFailure = {
   type: "surfaceOperationFailure";
+  incarnationId: string;
   documentVersion: number;
   eventId: number;
   message: string;
@@ -62,17 +81,32 @@ export type VscodeSurfaceOperationFailure = {
 
 export type VscodeSurfaceCompilerFailure = {
   type: "surfaceCompilerFailure";
+  incarnationId: string;
   surface: "canvas" | "outputPreview";
   documentUri: string;
   documentVersion: number;
   message: string;
 };
 
+export type VscodeSurfaceCompilerFailureToWebview = VscodeSurfaceCompilerFailure;
+
 export type VscodeSurfaceFeedbackToExtensionMessage =
   | VscodeSurfaceDiagnosticsPublication
   | VscodeSurfaceOperationFailure
   | VscodeSurfaceCompilerFailure
   | VscodeCanvasFrameDrawn;
+
+export const createVscodeSurfaceFeedbackIncarnationId = (): string => {
+  const cryptoApi = globalThis.crypto;
+  if (typeof cryptoApi?.randomUUID === "function") return cryptoApi.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (typeof cryptoApi?.getRandomValues === "function") cryptoApi.getRandomValues(bytes);
+  else for (let index = 0; index < bytes.length; index += 1) bytes[index] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, value => value.toString(16).padStart(2, "0")).join("");
+};
+
+/** Created once by each independently bootstrapped webview module graph. */
+export const VSCODE_SURFACE_FEEDBACK_INCARNATION_ID = createVscodeSurfaceFeedbackIncarnationId();
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
@@ -81,6 +115,8 @@ const isSafeInteger = (value: unknown): value is number =>
 
 const isNonNegativeSafeInteger = (value: unknown): value is number =>
   isSafeInteger(value) && value >= 0;
+const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0;
 
 const isGraphIdentity = (value: unknown): value is VscodeCanvasFeedbackGraphIdentity =>
   isRecord(value) && typeof value.hostDocumentUri === "string" && value.hostDocumentUri.length > 0 &&
@@ -95,7 +131,22 @@ const isCanvasFrameIdentity = (value: unknown): value is VscodeCanvasFrameIdenti
   isNonNegativeSafeInteger(value.evaluationRequestRevision);
 
 export const isVscodeCanvasFrameDrawn = (value: unknown): value is VscodeCanvasFrameDrawn =>
-  isRecord(value) && value.type === "canvasFrameDrawn" && isCanvasFrameIdentity(value);
+  isRecord(value) && value.type === "canvasFrameDrawn" && isNonEmptyString(value.incarnationId) &&
+  isCanvasFrameIdentity(value);
+
+export const isVscodeWebviewReady = (value: unknown): value is VscodeWebviewReady =>
+  isRecord(value) && value.type === "webviewReady" && isNonEmptyString(value.incarnationId);
+
+export const isVscodeSurfaceFeedbackIncarnationChallenge = (
+  value: unknown
+): value is VscodeSurfaceFeedbackIncarnationChallenge =>
+  isRecord(value) && value.type === "surfaceFeedbackIncarnationChallenge" && isNonEmptyString(value.challengeId);
+
+export const isVscodeSurfaceFeedbackIncarnationAcknowledgement = (
+  value: unknown
+): value is VscodeSurfaceFeedbackIncarnationAcknowledgement =>
+  isRecord(value) && value.type === "surfaceFeedbackIncarnationAcknowledgement" &&
+  isNonEmptyString(value.challengeId) && isNonEmptyString(value.incarnationId);
 
 export const isVscodeCanvasUpdateProgressStart = (value: unknown): value is VscodeCanvasUpdateProgressStart =>
   isRecord(value) && value.type === "canvasUpdateProgress" &&
@@ -113,6 +164,7 @@ export const isVscodeSurfaceDiagnosticsPublication = (
   value: unknown
 ): value is VscodeSurfaceDiagnosticsPublication => {
   if (!isRecord(value) || value.type !== "surfaceDiagnosticsPublication" ||
+      !isNonEmptyString(value.incarnationId) ||
       (value.surface !== "canvas" && value.surface !== "outputPreview") ||
       !isSafeInteger(value.documentVersion) || !isSafeInteger(value.presentationId) ||
       !Array.isArray(value.diagnostics)) return false;
@@ -145,12 +197,13 @@ export const isVscodeSurfaceDiagnosticsPublication = (
 };
 
 export const isVscodeSurfaceOperationFailure = (value: unknown): value is VscodeSurfaceOperationFailure =>
-  isRecord(value) && value.type === "surfaceOperationFailure" &&
+  isRecord(value) && value.type === "surfaceOperationFailure" && isNonEmptyString(value.incarnationId) &&
   isSafeInteger(value.documentVersion) && isSafeInteger(value.eventId) &&
   typeof value.message === "string" && value.message.length > 0;
 
 export const isVscodeSurfaceCompilerFailure = (value: unknown): value is VscodeSurfaceCompilerFailure =>
   isRecord(value) && value.type === "surfaceCompilerFailure" &&
+  isNonEmptyString(value.incarnationId) &&
   (value.surface === "canvas" || value.surface === "outputPreview") &&
   typeof value.documentUri === "string" && value.documentUri.length > 0 &&
   isNonNegativeSafeInteger(value.documentVersion) &&

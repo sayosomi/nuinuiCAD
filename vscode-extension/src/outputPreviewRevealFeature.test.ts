@@ -1,10 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SurfaceFeedbackDiagnostics } from "./surfaceFeedbackDiagnostics";
 
 const mocks = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   showErrorMessage: vi.fn(),
   createWebviewPanel: vi.fn(),
   activeEditor: undefined as TestEditor | undefined,
+  statusItems: [] as Array<{ text: string; tooltip: unknown; show: ReturnType<typeof vi.fn>; hide: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }>,
+  nextIncarnationId: 1,
   documentChangeListeners: [] as Array<(event: { document: TestDocument; contentChanges: readonly unknown[]; reason?: number }) => void>
 }));
 
@@ -24,6 +27,7 @@ const removeListener = <T,>(listeners: T[], listener: T) => {
 
 vi.mock("vscode", () => ({
   ViewColumn: { Beside: 2 },
+  StatusBarAlignment: { Left: 1, Right: 2 },
   Disposable: {
     from: (...items: Array<{ dispose: () => void }>) => disposableFor(() => {
       for (const item of items) item.dispose();
@@ -45,6 +49,11 @@ vi.mock("vscode", () => ({
       return mocks.activeEditor;
     },
     createWebviewPanel: mocks.createWebviewPanel,
+    createStatusBarItem: vi.fn(() => {
+      const item = { text: "", tooltip: undefined, show: vi.fn(), hide: vi.fn(), dispose: vi.fn() };
+      mocks.statusItems.push(item);
+      return item;
+    }),
     showErrorMessage: mocks.showErrorMessage
   },
   workspace: {
@@ -112,6 +121,7 @@ const register = (displayLanguage = "en") => {
   const { panel, messageListeners, disposeListeners } = createPanel();
   mocks.createWebviewPanel.mockReturnValue(panel);
   const sessions = new Map<string, OutputPreviewSession>();
+  const feedback = new SurfaceFeedbackDiagnostics();
   const feature = registerOutputPreviewFeature({
     registry: {
       get: (key) => sessions.get(key),
@@ -147,7 +157,8 @@ const register = (displayLanguage = "en") => {
     outputPreviewRevealSourceTargetForEditor: () => resolvedTarget,
     activeCanvasDocumentForOpenCommand: () => null,
     isOutputPreviewTabActive: () => false,
-    displayLanguageFor: () => displayLanguage
+    displayLanguageFor: () => displayLanguage,
+    surfaceFeedbackDiagnostics: feedback
   });
   return {
     document,
@@ -157,6 +168,8 @@ const register = (displayLanguage = "en") => {
     disposeListeners,
     sessions,
     feature,
+    feedback,
+    incarnationId: null as string | null,
     setSource: (nextSource: string, nextVersion: number) => {
       currentSource = nextSource;
       document.version = nextVersion;
@@ -171,7 +184,34 @@ const commandFor = (id: string) => {
 };
 
 const sendToHost = async (state: ReturnType<typeof register>, message: unknown) => {
-  for (const listener of [...state.messageListeners]) await listener(message);
+  const record = typeof message === "object" && message !== null ? message as Record<string, unknown> : {};
+  if (record.type === "webviewReady") {
+    const incarnationId = typeof record.incarnationId === "string"
+      ? record.incarnationId
+      : state.incarnationId ?? `output-preview-test-${mocks.nextIncarnationId++}`;
+    state.incarnationId = incarnationId;
+    for (const listener of [...state.messageListeners]) await listener({ ...record, incarnationId });
+    const challenge = vi.mocked(state.panel.webview.postMessage).mock.calls
+      .map(([posted]) => posted as { type?: string; challengeId?: string })
+      .reverse()
+      .find((posted) => posted.type === "surfaceFeedbackIncarnationChallenge");
+    if (challenge?.challengeId) {
+      for (const listener of [...state.messageListeners]) await listener({
+        type: "surfaceFeedbackIncarnationAcknowledgement",
+        challengeId: challenge.challengeId,
+        incarnationId
+      });
+    }
+  } else {
+    const requiresIncarnation = new Set([
+      "surfaceDiagnosticsPublication", "surfaceOperationFailure", "surfaceCompilerFailure",
+      "canvasFrameDrawn", "webviewAuthoritativeDocumentReady", "outputPreviewExportAvailability"
+    ]);
+    const identified = requiresIncarnation.has(String(record.type)) && typeof record.incarnationId !== "string"
+      ? { ...record, incarnationId: state.incarnationId ?? `output-preview-test-${mocks.nextIncarnationId++}` }
+      : message;
+    for (const listener of [...state.messageListeners]) await listener(identified);
+  }
   await flush();
 };
 
@@ -187,8 +227,14 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     mocks.commands.clear();
     mocks.showErrorMessage.mockReset();
     mocks.createWebviewPanel.mockReset();
+    mocks.statusItems.length = 0;
+    mocks.nextIncarnationId = 1;
     mocks.activeEditor = undefined;
     mocks.documentChangeListeners = [];
+  });
+
+  afterEach(() => {
+    for (const item of mocks.statusItems) item.dispose();
   });
 
   it("waits for cold authoritative hydration and focuses only after a resolved result", async () => {

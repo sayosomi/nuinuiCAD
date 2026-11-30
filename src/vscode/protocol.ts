@@ -34,7 +34,10 @@ import type {
 import type { VscodeRuntimeDiagnosticsToExtensionMessage } from "./runtimeDiagnosticsProtocol";
 import type {
   VscodeCanvasUpdateProgressStart,
-  VscodeSurfaceCompilerFailure,
+  VscodeSurfaceFeedbackIncarnationAcknowledgement,
+  VscodeSurfaceFeedbackIncarnationChallenge,
+  VscodeSurfaceCompilerFailureToWebview,
+  VscodeWebviewReady,
   VscodeSurfaceFeedbackToExtensionMessage
 } from "./surfaceFeedbackProtocol";
 import type {
@@ -116,11 +119,15 @@ export type {
   VscodeCanvasFrameDrawn,
   VscodeCanvasFrameIdentity,
   VscodeCanvasUpdateProgressStart,
+  VscodeSurfaceFeedbackIncarnationAcknowledgement,
+  VscodeSurfaceFeedbackIncarnationChallenge,
   VscodeSurfaceDiagnosticsPublication,
   VscodeSurfaceCompilerFailure,
+  VscodeSurfaceCompilerFailureToWebview,
   VscodeSurfaceFeedbackDiagnostic,
   VscodeSurfaceFeedbackToExtensionMessage,
-  VscodeSurfaceOperationFailure
+  VscodeSurfaceOperationFailure,
+  VscodeWebviewReady
 } from "./surfaceFeedbackProtocol";
 export type {
   VscodeMultiDocumentGraphPublication,
@@ -278,7 +285,9 @@ export type VscodeCanvasTextInsertion = {
 };
 
 export type VscodeToExtensionMessage =
+  | VscodeWebviewReady
   | { type: "webviewReady" }
+  | VscodeSurfaceFeedbackIncarnationAcknowledgement
   | { type: "webviewEditableFocus"; focused: boolean }
   | {
       type: "canvasCoordinatePointCreationState";
@@ -296,7 +305,7 @@ export type VscodeToExtensionMessage =
   | { type: "toggleCanvasGrid" }
   | { type: "configureCanvasGrid" }
   | { type: "toggleCanvasGridSnap" }
-  | { type: "webviewAuthoritativeDocumentReady"; documentVersion: number }
+  | { type: "webviewAuthoritativeDocumentReady"; documentVersion: number; incarnationId: string }
   | VscodeSurfaceFeedbackToExtensionMessage
   | VscodeRuntimeDiagnosticsToExtensionMessage
   | VscodeCanvasObservationToExtensionMessage
@@ -427,8 +436,9 @@ export type VscodeCanvasImageResources = Readonly<Record<string, string>>;
 
 export type ExtensionToVscodeMessage =
   | { type: "webviewPresentation"; presentation: VscodeWebviewPresentation }
+  | VscodeSurfaceFeedbackIncarnationChallenge
   | VscodeCanvasUpdateProgressStart
-  | VscodeSurfaceCompilerFailure
+  | VscodeSurfaceCompilerFailureToWebview
   | {
       type: "canvasCoordinatePointCreationStart";
       requestId: number;

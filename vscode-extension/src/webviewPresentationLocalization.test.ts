@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   webviewPresentationFor,
+  webviewPresentationTextFor as localizedSurfaceFeedbackTextFor,
   webviewPresentationTranslationCatalog
 } from "./webviewPresentationLocalization";
 import { webviewPresentationTextFor } from "../../src/vscode/webviewPresentation";
@@ -12,6 +13,12 @@ describe("Webview presentation localization", () => {
     expect(presentation.locale).toBe("ja");
     expect(presentation.strings["canvas.ariaLabel"]).toBe("CAD作図キャンバス");
     expect(presentation.strings["canvas.updateProgress"]).toBe("Canvasを更新中…");
+    expect(presentation.strings["surfaceFeedback.canvas.label"]).toBe("Canvas");
+    expect(presentation.strings["surfaceFeedback.outputPreview.label"]).toBe("出力プレビュー");
+    expect(localizedSurfaceFeedbackTextFor("surfaceFeedback.status.warningCount", "ja-JP", { count: 2 }))
+      .toBe("警告 2 件");
+    expect(localizedSurfaceFeedbackTextFor("surfaceFeedback.tooltip.document", "ja", { document: "a.nui" }))
+      .toBe("文書: a.nui");
     expect(presentation.strings["canvas.updateUnavailable"]).toBe("現在のCanvas図形は利用できません。");
     expect(presentation.strings["canvas.updateStale"]).toContain("最後に有効だったフレーム");
     expect(presentation.strings["canvas.commandError.staleSourceAnchor"]).toBe("現在のSource位置が古くなっています。現在のSourceでキャレットを再確定してから再試行してください。");
@@ -89,6 +96,8 @@ describe("Webview presentation localization", () => {
     expect(missing.locale).toBe("en");
     expect(english.strings["canvas.ariaLabel"]).toBe("CAD drawing canvas");
     expect(english.strings["canvas.updateProgress"]).toBe("Updating Canvas…");
+    expect(localizedSurfaceFeedbackTextFor("surfaceFeedback.status.updatingCount", "en", { count: 2 }))
+      .toBe("2 updating");
     expect(english.strings["canvas.updateUnavailable"]).toBe("Current Canvas geometry is unavailable.");
     expect(english.strings["canvas.ribbon.viewport"]).toBe("Viewport");
     expect(english.strings["canvas.ribbon.display"]).toBe("Display");

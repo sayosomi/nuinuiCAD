@@ -38,6 +38,7 @@ export type VscodeOutputPreviewExportFormat = "pdf" | "svg";
 
 export type VscodeOutputPreviewExportAvailability = GraphBoundOutputPreviewAction & {
   type: "outputPreviewExportAvailability";
+  incarnationId: string;
   documentVersion: number | null;
   outputKey: string | null;
   format: VscodeOutputPreviewExportFormat | null;

@@ -99,7 +99,14 @@ vi.mock("vscode", () => {
     createOutputChannel: vi.fn(() => ({ appendLine: noop, clear: noop, show: noop, dispose: vi.fn() })),
     showErrorMessage: noop,
     showWarningMessage: noop,
-    showInformationMessage: noop
+    showInformationMessage: noop,
+    createStatusBarItem: vi.fn(() => ({
+      text: "",
+      tooltip: undefined,
+      show: vi.fn(),
+      hide: vi.fn(),
+      dispose: vi.fn()
+    }))
   }, { get: (target, key, receiver) => Reflect.has(target, key) ? Reflect.get(target, key, receiver) : noop });
   const languages = new Proxy({
     createDiagnosticCollection: vi.fn(() => ({
@@ -132,6 +139,7 @@ vi.mock("vscode", () => {
     TextDocumentChangeReason: { Undo: 1, Redo: 2 },
     TextEditorSelectionChangeKind: { Keyboard: 1, Mouse: 2 },
     TextEditorRevealType: { InCenterIfOutsideViewport: 1 },
+    StatusBarAlignment: { Left: 1, Right: 2 },
     ConfigurationTarget: { Global: 1, Workspace: 2 },
     CompletionItemKind: { Property: 1, Function: 2, Value: 3 },
     CodeActionKind: { QuickFix: "quickfix", Refactor: "refactor" },

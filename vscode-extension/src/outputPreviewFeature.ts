@@ -28,13 +28,14 @@ import { serializeSourceEditingDocument } from "../../src/vscode/multiDocumentRu
 import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
 import type {
   ExtensionToVscodeMessage,
-  VscodeSurfaceCompilerFailure,
   VscodeDocumentChangeReason,
   VscodeToExtensionMessage
 } from "../../src/vscode/protocol";
 import {
   isVscodeSurfaceCompilerFailure,
-  isVscodeSurfaceDiagnosticsPublication
+  isVscodeSurfaceDiagnosticsPublication,
+  isVscodeSurfaceFeedbackIncarnationAcknowledgement,
+  isVscodeWebviewReady
 } from "../../src/vscode/surfaceFeedbackProtocol";
 import { SurfaceFeedbackDiagnostics, type SurfaceFeedbackSession } from "./surfaceFeedbackDiagnostics";
 import type {
@@ -165,6 +166,16 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     } catch {
       return "en";
     }
+  };
+
+  const challengeIncarnation = (session: OutputPreviewSession): void => {
+    const feedbackSession = session.surfaceFeedbackSession;
+    const challengeId = feedbackSession && host.surfaceFeedbackDiagnostics?.beginIncarnationChallenge(feedbackSession);
+    if (!challengeId) return;
+    void session.panel.webview.postMessage({
+      type: "surfaceFeedbackIncarnationChallenge",
+      challengeId
+    } satisfies ExtensionToVscodeMessage);
   };
 
   const activeSession = (): OutputPreviewSession | null => {
@@ -351,9 +362,13 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       documentVersion,
       { id: "output-preview-unavailable", severity: "error", message: `Output Preview is unavailable because ${message}` }
     );
-    if (session.webviewReady) {
-      const failure: VscodeSurfaceCompilerFailure = {
+    const incarnationId = session.surfaceFeedbackSession
+      ? host.surfaceFeedbackDiagnostics?.confirmedIncarnationId(session.surfaceFeedbackSession)
+      : null;
+    if (session.webviewReady && incarnationId) {
+      const failure: Extract<ExtensionToVscodeMessage, { type: "surfaceCompilerFailure" }> = {
         type: "surfaceCompilerFailure",
+        incarnationId,
         surface: "outputPreview",
         documentUri: host.canonicalDocumentUri(session.document),
         documentVersion,
@@ -661,7 +676,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       document,
       panel,
       ...(host.surfaceFeedbackDiagnostics
-        ? { surfaceFeedbackSession: host.surfaceFeedbackDiagnostics.createSession("outputPreview", documentUri) }
+        ? { surfaceFeedbackSession: host.surfaceFeedbackDiagnostics.createSession("outputPreview", documentUri, panel.visible) }
         : {}),
       disposables: [],
       webviewReady: false,
@@ -719,6 +734,8 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     session.disposables.push(panel.webview.onDidReceiveMessage(async (message: VscodeToExtensionMessage) => {
       if (isVscodeSurfaceCompilerFailure(message)) {
         if (message.surface !== "outputPreview" ||
+            !session.surfaceFeedbackSession ||
+            !host.surfaceFeedbackDiagnostics?.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
             message.documentUri !== host.canonicalDocumentUri(session.document) ||
             message.documentVersion !== session.document.version ||
             host.registry.get(session.documentUri) !== session ||
@@ -730,6 +747,8 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         if (
           message.surface !== "outputPreview" ||
           host.registry.get(session.documentUri) !== session ||
+          !session.surfaceFeedbackSession ||
+          !host.surfaceFeedbackDiagnostics?.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
           !host.isOpenDocument(session.document) ||
           session.authoritativeDocumentVersion !== message.documentVersion ||
           session.document.version !== message.documentVersion ||
@@ -746,19 +765,30 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         if (session.surfaceFeedbackSession) host.surfaceFeedbackDiagnostics?.accept(session.surfaceFeedbackSession, message);
         return;
       }
-      if (message.type === "webviewReady") {
+      if (isVscodeWebviewReady(message)) {
+        if (host.registry.get(session.documentUri) !== session || !panel.visible || !session.surfaceFeedbackSession ||
+            host.surfaceFeedbackDiagnostics?.isRetiredIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
+        challengeIncarnation(session);
+        return;
+      }
+      if (isVscodeSurfaceFeedbackIncarnationAcknowledgement(message)) {
+        if (!session.surfaceFeedbackSession || !panel.visible) return;
+        const confirmation = host.surfaceFeedbackDiagnostics?.confirmIncarnation(session.surfaceFeedbackSession, message);
+        if (!confirmation) return;
         session.webviewReady = true;
         session.authoritativeDocumentVersion = null;
-        session.exportAvailability = null;
+        if (confirmation === "new") session.exportAvailability = null;
         if (session.pendingReveal) session.inFlightRevealRequestId = null;
         else invalidateReveal(session);
         void panel.webview.postMessage({
           type: "webviewPresentation",
           presentation: webviewPresentationFor(displayLanguage())
         } satisfies ExtensionToVscodeMessage);
-        if (session.compilerFailureDocumentVersion === session.document.version && session.compilerFailureMessage) {
-          const failure: VscodeSurfaceCompilerFailure = {
+        const incarnationId = host.surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+        if (incarnationId && session.compilerFailureDocumentVersion === session.document.version && session.compilerFailureMessage) {
+          const failure: Extract<ExtensionToVscodeMessage, { type: "surfaceCompilerFailure" }> = {
             type: "surfaceCompilerFailure",
+            incarnationId,
             surface: "outputPreview",
             documentUri: host.canonicalDocumentUri(session.document),
             documentVersion: session.document.version,
@@ -771,7 +801,9 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         return;
       }
       if (message.type === "webviewAuthoritativeDocumentReady") {
-        if (message.documentVersion !== session.document.version) return;
+        if (!session.surfaceFeedbackSession ||
+            !host.surfaceFeedbackDiagnostics?.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
+            message.documentVersion !== session.document.version) return;
         if (session.compilerFailureDocumentVersion === message.documentVersion) return;
         if (session.compilerFailureDocumentVersion !== undefined &&
             session.compilerFailureDocumentVersion < message.documentVersion) {
@@ -788,6 +820,8 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         return;
       }
       if (message.type === "outputPreviewExportAvailability") {
+        if (!session.surfaceFeedbackSession ||
+            !host.surfaceFeedbackDiagnostics?.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
         if (
           message.documentVersion !== session.document.version ||
           session.authoritativeDocumentVersion !== session.document.version ||
@@ -827,6 +861,10 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       if (message.type === "rustEvaluationRequest") await handleRustEvaluationRequest(session, message);
     }));
     session.disposables.push(panel.onDidChangeViewState(() => {
+      const visibilityChanged = session.surfaceFeedbackSession
+        ? host.surfaceFeedbackDiagnostics?.setVisible(session.surfaceFeedbackSession, panel.visible) ?? false
+        : false;
+      if (panel.visible && visibilityChanged) challengeIncarnation(session);
       if (panel.active) lastActiveSession = session;
     }));
     const editableFocusAttachment = host.attachWebviewEditableFocus?.(panel.webview);

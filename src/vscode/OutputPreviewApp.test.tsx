@@ -3202,7 +3202,19 @@ describe("Output Preview application", () => {
     render(<OutputPreviewApp api={api} />);
 
     expect(screen.getByText("No print or SVG outputs")).toBeInTheDocument();
-    expect(api.postMessage).toHaveBeenCalledWith({ type: "webviewReady" });
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "webviewReady", incarnationId: expect.any(String) }));
+    const ready = vi.mocked(api.postMessage).mock.calls
+      .map(([message]) => message)
+      .find((message) => message.type === "webviewReady");
+    if (!ready || ready.type !== "webviewReady" || !("incarnationId" in ready)) {
+      throw new Error("Output Preview did not publish identified Webview readiness");
+    }
+    postWindowMessage({ type: "surfaceFeedbackIncarnationChallenge", challengeId: "output-preview-challenge" });
+    expect(api.postMessage).toHaveBeenCalledWith({
+      type: "surfaceFeedbackIncarnationAcknowledgement",
+      challengeId: "output-preview-challenge",
+      incarnationId: ready.incarnationId
+    });
   });
 
   it("shows current-source errors and publishes actual Output Preview unavailability", async () => {
@@ -3248,10 +3260,10 @@ describe("Output Preview application", () => {
       documentUri: "file:///workspace/graphless-output.nui",
       documentVersion: 1
     }));
-    expect(api.postMessage).not.toHaveBeenCalledWith({
+    expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
       type: "webviewAuthoritativeDocumentReady",
       documentVersion: 1
-    });
+    }));
     expect(screen.queryByRole("button", { name: "Export PDF" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Export SVG" })).toBeNull();
   });
@@ -3265,7 +3277,8 @@ describe("Output Preview application", () => {
       documentVersion: 1,
       hostDocumentUri: importedRootUri
     });
-    expect(api.postMessage).toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1, incarnationId: expect.any(String) }));
+    const incarnationId = (vi.mocked(api.postMessage).mock.calls.find(([message]) => message.type === "webviewReady")?.[0] as { incarnationId: string }).incarnationId;
 
     const sourceStore = useCadDocumentStore.getState();
     const commitSpy = vi.spyOn(sourceStore, "commitText").mockImplementation(() => {
@@ -3285,7 +3298,7 @@ describe("Output Preview application", () => {
       type: "surfaceCompilerFailure",
       documentVersion: 2
     }));
-    expect(api.postMessage).not.toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 2 });
+    expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: 2 }));
 
     postWindowMessage({
       type: "commitText",
@@ -3294,10 +3307,20 @@ describe("Output Preview application", () => {
       reason: "edit",
       hostDocumentUri: importedRootUri
     });
-    expect(api.postMessage).toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 3 });
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: 3, incarnationId: expect.any(String) }));
     expect(screen.queryByRole("alert")).toBeNull();
     postWindowMessage({
       type: "surfaceCompilerFailure",
+      incarnationId: "retired-output-preview-incarnation",
+      surface: "outputPreview",
+      documentUri: importedRootUri,
+      documentVersion: 3,
+      message: "failure from a retired preview"
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    postWindowMessage({
+      type: "surfaceCompilerFailure",
+      incarnationId,
       surface: "outputPreview",
       documentUri: importedRootUri,
       documentVersion: 2,
@@ -4524,12 +4547,13 @@ describe("Output Preview production Rust transport lifecycle", () => {
     useCadDocumentStore.setState(initialCadDocumentState());
     render(<OutputPreviewApp api={controlled.api} />);
 
-    expect(controlled.api.postMessage).toHaveBeenCalledWith({ type: "webviewReady" });
+    expect(controlled.api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "webviewReady", incarnationId: expect.any(String) }));
     postWindowMessage({ type: "replaceTextDocument", sourceText: coldRevealSource, documentVersion: 3 });
-    await waitFor(() => expect(controlled.api.postMessage).toHaveBeenCalledWith({
+    await waitFor(() => expect(controlled.api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: "webviewAuthoritativeDocumentReady",
-      documentVersion: 3
-    }));
+      documentVersion: 3,
+      incarnationId: expect.any(String)
+    })));
     postWindowMessage({
       type: "outputPreviewReveal",
       requestId: 3,
