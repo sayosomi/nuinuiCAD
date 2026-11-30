@@ -79,7 +79,7 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     expect(canvasItem.text).toContain("2 warnings");
     expect(canvasItem.text).toContain("$(warning)");
     expect(canvasItem.tooltip).toContain("Canvas");
-    expect(canvasItem.tooltip).toContain("a skirt.nui");
+    expect(canvasItem.tooltip).toContain("file:///patterns/a%20skirt.nui");
     expect(canvasItem.tooltip).toContain("Canvas geometry is stale");
     expect(canvasItem.tooltip).toContain("A second full reason");
     expect(outputItem.text).toContain("Output Preview");
@@ -134,6 +134,27 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     expect(canvasItem.text).not.toContain("2 warnings");
     expect(canvasItem.text).toContain("1 warnings");
     expect(outputItem.show).toHaveBeenCalledOnce();
+    feedback.dispose();
+  });
+
+  it("distinguishes documents with identical basenames by full URI", () => {
+    const feedback = new SurfaceFeedbackDiagnostics();
+    const first = feedback.createSession("canvas", "file:///patterns/first/skirt.nui");
+    const second = feedback.createSession("canvas", "file:///patterns/second/skirt.nui");
+    confirm(feedback, first, "canvas-first");
+    confirm(feedback, second, "canvas-second");
+    const statusItem = mocks.statusItems[0]!;
+
+    expect(feedback.accept(first, publication("canvas", "canvas-first", 1, [
+      { id: "bounds", severity: "warning", message: "Negative rendered bounds" }
+    ]))).toBe(true);
+    expect(feedback.accept(second, publication("canvas", "canvas-second", 1, [
+      { id: "bounds", severity: "warning", message: "Negative rendered bounds" }
+    ]))).toBe(true);
+
+    expect(statusItem.tooltip).toContain("file:///patterns/first/skirt.nui");
+    expect(statusItem.tooltip).toContain("file:///patterns/second/skirt.nui");
+    expect(statusItem.tooltip?.match(/Negative rendered bounds/g)).toHaveLength(2);
     feedback.dispose();
   });
 

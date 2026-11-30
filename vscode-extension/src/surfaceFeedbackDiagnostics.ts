@@ -79,16 +79,6 @@ type StatusEntry = {
   updating: string | null;
 };
 
-const documentName = (documentUri: string): string => {
-  const normalized = documentUri.replace(/\\/g, "/");
-  const lastSegment = normalized.slice(normalized.lastIndexOf("/") + 1);
-  try {
-    return decodeURIComponent(lastSegment) || documentUri;
-  } catch {
-    return lastSegment || documentUri;
-  }
-};
-
 export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
   private readonly sessions = new Map<string, SessionState>();
   private readonly statusItems: Record<SurfaceFeedbackSession["surface"], vscode.StatusBarItem>;
@@ -432,7 +422,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     item.tooltip = entries.flatMap((entry) => {
       const lines = [
         this.text(surface === "canvas" ? "surfaceFeedback.tooltip.canvas" : "surfaceFeedback.tooltip.outputPreview"),
-        this.text("surfaceFeedback.tooltip.document", { document: documentName(entry.session.documentUri) })
+        this.text("surfaceFeedback.tooltip.document", { document: entry.session.documentUri })
       ];
       if (entry.updating !== null) lines.push(this.text("surfaceFeedback.tooltip.updating", { reason: entry.updating }));
       lines.push(...entry.diagnostics.map((diagnostic) => diagnostic.message));

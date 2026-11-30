@@ -772,11 +772,12 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         return;
       }
       if (isVscodeSurfaceFeedbackIncarnationAcknowledgement(message)) {
-        if (!session.surfaceFeedbackSession || !panel.visible ||
-            !host.surfaceFeedbackDiagnostics?.confirmIncarnation(session.surfaceFeedbackSession, message)) return;
+        if (!session.surfaceFeedbackSession || !panel.visible) return;
+        const confirmation = host.surfaceFeedbackDiagnostics?.confirmIncarnation(session.surfaceFeedbackSession, message);
+        if (!confirmation) return;
         session.webviewReady = true;
         session.authoritativeDocumentVersion = null;
-        session.exportAvailability = null;
+        if (confirmation === "new") session.exportAvailability = null;
         if (session.pendingReveal) session.inFlightRevealRequestId = null;
         else invalidateReveal(session);
         void panel.webview.postMessage({
@@ -819,9 +820,9 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         return;
       }
       if (message.type === "outputPreviewExportAvailability") {
+        if (!session.surfaceFeedbackSession ||
+            !host.surfaceFeedbackDiagnostics?.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
         if (
-          !session.surfaceFeedbackSession ||
-          !host.surfaceFeedbackDiagnostics?.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
           message.documentVersion !== session.document.version ||
           session.authoritativeDocumentVersion !== session.document.version ||
           !actionAuthorityIsCurrent(session, message.graphAuthority)

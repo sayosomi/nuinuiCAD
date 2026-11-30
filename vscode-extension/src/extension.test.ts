@@ -33,7 +33,7 @@ import {
   CANVAS_GRID_SNAP_ENABLED_SETTING,
   CANVAS_GRID_SPACING_SETTING
 } from "../../src/components/canvasGrid";
-import type { ExtensionToVscodeMessage, VscodeCanvasObservationSnapshot, VscodeWebviewApi } from "../../src/vscode/protocol";
+import type { ExtensionToVscodeMessage, VscodeCanvasObservationSnapshot, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
 import { OutputPreviewApp } from "../../src/vscode/OutputPreviewApp";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { vscodeMultiDocumentGraphSnapshot, type VscodeMultiDocumentGraphPublication } from "../../src/vscode/multiDocumentGraphTransport";
@@ -2829,7 +2829,14 @@ describe("VS Code production document lifecycle", () => {
       .map(([message]) => message as ExtensionToVscodeMessage);
     const planResultsFor = (panel: TestPanel) => messagesFor(panel)
       .filter(message => message.type === "outputPreviewPlanResult" && "plan" in message);
+    const currentGraphSnapshot = () => {
+      if (diagnosticState.status !== "current" || diagnosticState.owner !== "multi-document") {
+        throw new Error("expected a current imported graph");
+      }
+      return diagnosticState.snapshot;
+    };
     const bridgeErrors: unknown[] = [];
+    const rendererMessages: VscodeToExtensionMessage[] = [];
     const mount = (panel: TestPanel) => {
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
@@ -2837,7 +2844,10 @@ describe("VS Code production document lifecycle", () => {
         return Promise.resolve(true);
       });
       const api: VscodeWebviewApi = {
-        postMessage: (message) => { void messageHandlerFor(panel)(message).catch(error => bridgeErrors.push(error)); }
+        postMessage: (message) => {
+          rendererMessages.push(message);
+          void messageHandlerFor(panel)(message).catch(error => bridgeErrors.push(error));
+        }
       };
       return render(createElement(OutputPreviewApp, { api }));
     };
@@ -2879,6 +2889,154 @@ describe("VS Code production document lifecycle", () => {
           expect.objectContaining({ kind: "joinedPath", segments: [{ kind: "line", start: { x: 3, y: -7 }, end: { x: 13, y: -7 } }] })
         ]) } }
       });
+
+      const exportAvailabilityMessages = () => rendererMessages.filter((message) =>
+        message.type === "outputPreviewExportAvailability"
+      );
+      await waitFor(() => expect(exportAvailabilityMessages().at(-1)).toMatchObject({
+        type: "outputPreviewExportAvailability",
+        format: "svg",
+        graphAuthority: { graphRevision: 3, documentVersion: 2 }
+      }));
+      const currentAvailability = exportAvailabilityMessages().at(-1);
+      if (!currentAvailability || currentAvailability.type !== "outputPreviewExportAvailability") {
+        throw new Error("missing current renderer export availability");
+      }
+      const currentIncarnationId = panel.incarnationId;
+      if (!currentIncarnationId || currentAvailability.incarnationId !== currentIncarnationId) {
+        throw new Error("missing current renderer incarnation");
+      }
+      const currentAuthority = currentAvailability.graphAuthority;
+      const currentSource = document.getText();
+      const currentSnapshot = currentGraphSnapshot();
+      const rendererAvailabilityCount = exportAvailabilityMessages().length;
+      const planResultCount = planResultsFor(panel).length;
+      const rustRequestCount = mocks.rustProcesses[0]?.request.mock.calls.length ?? 0;
+      mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.outputPreview");
+      mocks.showSaveDialog.mockResolvedValue(undefined);
+      commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
+      await waitFor(() => expect(mocks.showSaveDialog).toHaveBeenCalledOnce());
+      expect(messagesFor(panel)).toContainEqual({ type: "outputPreviewExport" });
+      await waitFor(() => expect(messagesFor(panel)).toContainEqual(expect.objectContaining({
+        type: "outputPreviewExportResult",
+        status: "cancelled"
+      })));
+
+      const challengeCountBeforeDuplicateReady = messagesFor(panel).filter((message) =>
+        message.type === "surfaceFeedbackIncarnationChallenge"
+      ).length;
+      const sourceReplayCountBeforeDuplicateReady = messagesFor(panel).filter((message) =>
+        message.type === "replaceTextDocument" && message.documentVersion === document.version
+      ).length;
+      const graphReplayCountBeforeDuplicateReady = messagesFor(panel).filter((message) =>
+        message.type === "multiDocumentGraphPublication" && message.status === "current" && message.documentVersion === document.version
+      ).length;
+      const readyAcknowledgementCountBefore = rendererMessages.filter((message) =>
+        message.type === "surfaceFeedbackIncarnationAcknowledgement"
+      ).length;
+      await rawMessageHandlerFor(panel)({ type: "webviewReady", incarnationId: currentIncarnationId });
+      await waitFor(() => expect(messagesFor(panel).filter((message) =>
+        message.type === "surfaceFeedbackIncarnationChallenge"
+      )).toHaveLength(challengeCountBeforeDuplicateReady + 1));
+      const duplicateReadyChallenge = messagesFor(panel).filter((message) =>
+        message.type === "surfaceFeedbackIncarnationChallenge"
+      ).at(-1);
+      if (!duplicateReadyChallenge || duplicateReadyChallenge.type !== "surfaceFeedbackIncarnationChallenge") {
+        throw new Error("missing duplicate-ready challenge");
+      }
+      await waitFor(() => expect(rendererMessages.filter((message) =>
+        message.type === "surfaceFeedbackIncarnationAcknowledgement" &&
+        message.challengeId === duplicateReadyChallenge.challengeId && message.incarnationId === currentIncarnationId
+      )).toHaveLength(1));
+      await waitFor(() => expect(messagesFor(panel).filter((message) =>
+        message.type === "replaceTextDocument" && message.documentVersion === document.version
+      )).toHaveLength(sourceReplayCountBeforeDuplicateReady + 1));
+      await waitFor(() => expect(messagesFor(panel).filter((message) =>
+        message.type === "multiDocumentGraphPublication" && message.status === "current" && message.documentVersion === document.version
+      )).toHaveLength(graphReplayCountBeforeDuplicateReady + 1));
+      await waitFor(() => expect(rendererMessages.filter((message) =>
+        message.type === "webviewAuthoritativeDocumentReady" && message.documentVersion === document.version
+      )).toHaveLength(readyAcknowledgementCountBefore + 1));
+      expect(document.getText()).toBe(currentSource);
+      expect(currentGraphSnapshot()).toBe(currentSnapshot);
+      expect(currentAvailability.graphAuthority).toEqual(currentAuthority);
+      expect(exportAvailabilityMessages()).toHaveLength(rendererAvailabilityCount);
+      expect(planResultsFor(panel)).toHaveLength(planResultCount);
+      expect(mocks.rustProcesses[0]?.request.mock.calls).toHaveLength(rustRequestCount);
+      mocks.showErrorMessage.mockClear();
+      const exportDispatchesBeforeDuplicateReady = messagesFor(panel).filter((message) => message.type === "outputPreviewExport").length;
+      const exportResultsBeforeDuplicateReady = messagesFor(panel).filter((message) => message.type === "outputPreviewExportResult").length;
+      commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
+      expect.soft(messagesFor(panel).filter((message) => message.type === "outputPreviewExport"))
+        .toHaveLength(exportDispatchesBeforeDuplicateReady + 1);
+      expect.soft(mocks.showErrorMessage).not.toHaveBeenCalledWith(
+        "nuinuiCAD: The active Output Preview has no current exportable output."
+      );
+      if (messagesFor(panel).filter((message) => message.type === "outputPreviewExport").length === exportDispatchesBeforeDuplicateReady + 1) {
+        await waitFor(() => expect(messagesFor(panel).filter((message) => message.type === "outputPreviewExportResult"))
+          .toHaveLength(exportResultsBeforeDuplicateReady + 1));
+      }
+
+      // Re-deliver the exact current producer message so the reveal check starts with valid Host authority.
+      await messageHandlerFor(panel)(currentAvailability);
+      const sourceReplayCountBeforeReveal = messagesFor(panel).filter((message) =>
+        message.type === "replaceTextDocument" && message.documentVersion === document.version
+      ).length;
+      const graphReplayCountBeforeReveal = messagesFor(panel).filter((message) =>
+        message.type === "multiDocumentGraphPublication" && message.status === "current" && message.documentVersion === document.version
+      ).length;
+      const challengeCountBeforeReveal = messagesFor(panel).filter((message) =>
+        message.type === "surfaceFeedbackIncarnationChallenge"
+      ).length;
+      const readyAcknowledgementCountBeforeReveal = rendererMessages.filter((message) =>
+        message.type === "surfaceFeedbackIncarnationAcknowledgement"
+      ).length;
+      panel.visible = false;
+      emitPanelViewState(panel);
+      panel.visible = true;
+      emitPanelViewState(panel);
+      await waitFor(() => expect(messagesFor(panel).filter((message) =>
+        message.type === "surfaceFeedbackIncarnationChallenge"
+      )).toHaveLength(challengeCountBeforeReveal + 1));
+      const revealChallenge = messagesFor(panel).filter((message) =>
+        message.type === "surfaceFeedbackIncarnationChallenge"
+      ).at(-1);
+      if (!revealChallenge || revealChallenge.type !== "surfaceFeedbackIncarnationChallenge") {
+        throw new Error("missing reveal challenge");
+      }
+      await waitFor(() => expect(rendererMessages.filter((message) =>
+        message.type === "surfaceFeedbackIncarnationAcknowledgement" &&
+        message.challengeId === revealChallenge.challengeId && message.incarnationId === currentIncarnationId
+      )).toHaveLength(1));
+      await waitFor(() => expect(messagesFor(panel).filter((message) =>
+        message.type === "replaceTextDocument" && message.documentVersion === document.version
+      )).toHaveLength(sourceReplayCountBeforeReveal + 1));
+      await waitFor(() => expect(messagesFor(panel).filter((message) =>
+        message.type === "multiDocumentGraphPublication" && message.status === "current" && message.documentVersion === document.version
+      )).toHaveLength(graphReplayCountBeforeReveal + 1));
+      await waitFor(() => expect(rendererMessages.filter((message) =>
+        message.type === "webviewAuthoritativeDocumentReady" && message.documentVersion === document.version
+      )).toHaveLength(readyAcknowledgementCountBeforeReveal + 1));
+      expect(panel.incarnationId).toBe(currentIncarnationId);
+      expect(document.getText()).toBe(currentSource);
+      expect(currentGraphSnapshot()).toBe(currentSnapshot);
+      expect(exportAvailabilityMessages()).toHaveLength(rendererAvailabilityCount);
+      expect(planResultsFor(panel)).toHaveLength(planResultCount);
+      expect(mocks.rustProcesses[0]?.request.mock.calls).toHaveLength(rustRequestCount);
+      mocks.showErrorMessage.mockClear();
+      const exportDispatchesBeforeReveal = messagesFor(panel).filter((message) => message.type === "outputPreviewExport").length;
+      const exportResultsBeforeReveal = messagesFor(panel).filter((message) => message.type === "outputPreviewExportResult").length;
+      commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
+      expect.soft(messagesFor(panel).filter((message) => message.type === "outputPreviewExport"))
+        .toHaveLength(exportDispatchesBeforeReveal + 1);
+      expect.soft(mocks.showErrorMessage).not.toHaveBeenCalledWith(
+        "nuinuiCAD: The active Output Preview has no current exportable output."
+      );
+      if (messagesFor(panel).filter((message) => message.type === "outputPreviewExport").length === exportDispatchesBeforeReveal + 1) {
+        await waitFor(() => expect(messagesFor(panel).filter((message) => message.type === "outputPreviewExportResult"))
+          .toHaveLength(exportResultsBeforeReveal + 1));
+      }
+      mocks.showSaveDialog.mockClear();
 
       const position = document.positionAt(populated.indexOf("group G") + "group ".length);
       editor.selection = { anchor: position, active: position, start: position, end: position };
@@ -3457,6 +3615,52 @@ describe("VS Code production document lifecycle", () => {
     commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
 
     expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "outputPreviewExport" });
+  });
+
+  it("ignores retired Output Preview availability without invalidating current PDF export", async () => {
+    setup();
+    const panel = openOutputPreviewPanelFor();
+    const document = mocks.activeTextEditor!.document;
+    const handle = messageHandlerFor(panel);
+    await handle({ type: "webviewReady", incarnationId: "preview-retired" });
+    await handle({ type: "webviewReady", incarnationId: "preview-current" });
+    await handle({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: document.version,
+      incarnationId: "preview-current"
+    });
+    const currentAvailability = {
+      type: "outputPreviewExportAvailability",
+      documentVersion: document.version,
+      outputKey: "print:current",
+      format: "pdf",
+      incarnationId: "preview-current"
+    } as const;
+    await handle(currentAvailability);
+    await handle({
+      ...currentAvailability,
+      incarnationId: "preview-retired",
+      outputKey: null,
+      format: null
+    });
+    panel.webview.postMessage.mockClear();
+
+    commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
+
+    expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "outputPreviewExport" });
+    expect(mocks.showErrorMessage).not.toHaveBeenCalledWith(
+      "nuinuiCAD: The active Output Preview has no current exportable output."
+    );
+
+    await handle({ ...currentAvailability, outputKey: null, format: null });
+    panel.webview.postMessage.mockClear();
+    mocks.showErrorMessage.mockClear();
+    commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
+
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith({ type: "outputPreviewExport" });
+    expect(mocks.showErrorMessage).toHaveBeenCalledWith(
+      "nuinuiCAD: The active Output Preview has no current exportable output."
+    );
   });
 
   it("saves the current PDF payload with the output-based default name", async () => {
