@@ -2022,3 +2022,64 @@ path Rendered = from(source: Use::Curve)`);
     expect(result.computedGeometry.has(disabledPoint.id)).toBe(false);
   });
 });
+
+describe("#1813 declaration operands in two Module instances (C)", () => {
+  it.each(["extract", "transformCopy"].flatMap(kind =>
+    ["L", "CopiedL"].flatMap(part => [false, true].map(imported => [kind, part, imported] as const))
+  ))("%s part %s imported=%s", async (kind, part, imported) => {
+    const module = `${imported ? "export " : ""}module Shape(width: number) {
+  line L = segment(start: (0, 0), end: (width, 0))
+  ${kind === "extract"
+    ? `extract C(source: L, parts: [${part}: start..end])`
+    : `transformCopy C(startPoint: (0, 0), endPoint: (20, 0), parts: [${part}: L])`}
+  move C::${part}(from: (0, 0), to: (0, width))
+}`;
+    const calls = `instance First = ${imported ? "lib::" : ""}Shape(width: 10)
+instance Second = ${imported ? "lib::" : ""}Shape(width: 15)`;
+    const root = rootSource("issue-1813-root", `nui 1\n${imported ? 'import "./shape.nui" as lib' : module}\n${calls}`);
+    const library = savedSource("issue-1813-library", "sha256:issue-1813-library", `nui 1\n${module}`);
+    const { compiled } = await compileImported(root, imported
+      ? new Map([[ `${root.documentId}|./shape.nui`, library ]])
+      : new Map());
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const execution = compiled.moduleMaterialization!.executionStatements;
+    const originals = execution.filter(row => row.statement.kind === "element" && row.statement.name === "L" && !row.statement.extractPart);
+    const members = execution.filter(row => row.statement.kind === "element" && row.statement.extractPart);
+    expect(originals).toHaveLength(2);
+    expect(members).toHaveLength(2);
+    expect(new Set(originals.map(row => row.sourceStatementId)).size).toBe(1);
+    expect(new Set(members.map(row => row.sourceStatementId)).size).toBe(1);
+    expect(originals[0]!.sourceStatementId).not.toBe(members[0]!.sourceStatementId);
+    for (const member of members) {
+      const original = originals.find(row => row.instancePath[0] === member.instancePath[0]);
+      expect(original).toBeDefined();
+      const sourceDocument = imported ? library.documentId : root.documentId;
+      expect(member.origin?.sourceDocumentId).toBe(sourceDocument);
+      expect(original!.origin?.sourceDocumentId).toBe(sourceDocument);
+      const value = compiled.geometryValueProgram?.find(entry =>
+        entry.sourceStatementId === member.sourceStatementId &&
+        entry.occurrence.instancePath.every((id, index) => id === (member.runtimeInstancePath ?? member.instancePath)[index])
+      );
+      expect(value?.construction).toMatchObject({ source: { target: { statementId: original!.runtimeElementId } } });
+    }
+
+    const reference = evaluateCompiled(compiled);
+    const rust = evaluateCompiledWithRust(compiled);
+    for (const evaluation of [reference, rust]) {
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.geometryValueErrors ?? []).toEqual([]);
+      const ids = new Set<string>();
+      for (const width of [10, 15]) {
+        const geometry = [...evaluation.computedGeometry.values()];
+        const original = geometry.find(g => g.kind === "line" && g.end.x === width);
+        const member = geometry.find(g => "start" in g && g.start?.y === width);
+        const dx = kind === "extract" ? 0 : 20;
+        expect(original).toMatchObject({ start: { x: 0, y: 0 }, end: { x: width, y: 0 } });
+        expect(member).toMatchObject({ start: { x: dx, y: width }, end: { x: dx + width, y: width } });
+        ids.add(original!.elementId);
+        ids.add(member!.elementId);
+      }
+      expect(ids.size).toBe(4);
+    }
+  });
+});

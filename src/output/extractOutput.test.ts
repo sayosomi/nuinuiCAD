@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
@@ -143,4 +147,87 @@ svg S(layout: Layout, layers: [default])`);
     const excluded = compile(source.replace("place Parent(at:", "place Parent::A(at:"));
     expect(excluded.plan("S").drawables).toEqual([]);
   });
+});
+
+describe("#1813 source and member output membership (F)", () => {
+  const binary = resolve(process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target", "debug",
+    process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio");
+
+  beforeAll(() => {
+    execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], {
+      timeout: 120_000, stdio: "inherit"
+    });
+  }, 125_000);
+
+  it.each(["extract", "transformCopy"].flatMap(kind => ["L", "CopiedL"].map(part => [kind, part] as const)))(
+    "%s / %s", (kind, part) => {
+      const head = kind === "extract"
+        ? `extract C in finished(source: L, parts: [${part}: start..end])`
+        : `transformCopy C in finished(startPoint: (0, 0), endPoint: (20, 0), parts: [${part}: L])`;
+      const { doc, evaluation, plan } = compile(`nui 1
+layer draft
+layer finished
+group G {
+  line L in draft = segment(start: (0, 0), end: (10, 0))
+  ${head}
+  move C::${part}(from: (0, 0), to: (0, 5))
+}
+layout Sheet {
+  place G(at: (0, 0))
+}
+svg S(layout: Sheet, layers: [draft, finished], margin: 0)
+print P(layout: Sheet, layers: [draft, finished], paper: a4, overlap: 0)`);
+      expect(doc.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      expect(evaluation.errors).toEqual([]);
+      const original = doc.document.elements.find(element => element.type === "line")!;
+      const member = doc.document.elements.find(element => element.type === "materializedPath")!;
+      expect(original.id).not.toBe(member.id);
+
+      const projection = projectCanvasLayerPresentation({ compiledDocument: doc, elements: doc.document.elements, evaluation });
+      const visible = evaluation.effectiveVisibleElementIds!;
+      for (const [layerName, hidden, shown] of [["draft", original, member], ["finished", member, original]] as const) {
+        const layer = projection.layers.find(layer => layer.name === layerName)!;
+        const ids = canvasLayerVisibleElementIds(visible, { ...projection, hiddenLayerIds: new Set([layer.id]) });
+        expect(ids.has(shown.id)).toBe(true);
+        expect(ids.has(hidden.id)).toBe(false);
+      }
+      const svg = plan("S");
+      const print = plan("P");
+      for (const output of [svg, print]) {
+        expect(output.drawables.map(drawable => drawable.elementId).sort()).toEqual([original.id, member.id].sort());
+        expect(output.drawables.find(d => d.elementId === original.id)).toMatchObject({
+          start: { x: 0, y: 0 }, end: { x: 10, y: 0 }
+        });
+        const x = kind === "extract" ? 0 : 20;
+        expect(output.drawables.find(d => d.elementId === member.id)).toMatchObject({
+          segments: [{ start: { x, y: 5 }, end: { x: x + 10, y: 5 } }]
+        });
+      }
+      expect(print.print?.pages).toHaveLength(1);
+      const directory = mkdtempSync(join(tmpdir(), "nuinui-1813-output-"));
+      try {
+        const svgPath = join(directory, "draft.svg");
+        const pdfPath = join(directory, "draft.pdf");
+        const exportRequests = [[svgPath, svg], [pdfPath, print]] as const;
+        const response = execFileSync(binary, [], {
+          input: exportRequests.map(([path, output], id) =>
+            JSON.stringify({ id, exportOutput: { path, payload: output.rustPayload } })
+          ).join("\n") + "\n",
+          encoding: "utf8", timeout: 15_000, killSignal: "SIGKILL"
+        });
+        expect(response.trim().split("\n").map(line => JSON.parse(line))).toEqual([
+          { id: 0, payload: { exported: true } }, { id: 1, payload: { exported: true } }
+        ]);
+        const svgText = readFileSync(svgPath, "utf8");
+        expect(svgText).toContain("<svg ");
+        expect(svgText.match(/<(path|line) /g)).toHaveLength(2);
+        const pdf = readFileSync(pdfPath).toString("latin1");
+        expect(pdf).toMatch(/^%PDF-/);
+        expect(pdf).toContain("/Type /Page");
+        expect(pdf).toContain("stream");
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    }, 30_000
+  );
 });

@@ -127,3 +127,44 @@ line UseBare = from(source: E)
     expect(compileCanonicalText(c.result, after).status).toBe("valid");
   });
 });
+
+describe("#1813 independent source and generated member occurrences (F)", () => {
+  it.each(["extract", "transformCopy"].flatMap(kind => ["L", "CopiedL"].map(part => [kind, part] as const)))(
+    "%s / %s", (kind, part) => {
+      const head = kind === "extract"
+        ? `extract C(source: L, parts: [${part}: start..end])`
+        : `transformCopy C(startPoint: (0, 0), parts: [${part}: L])`;
+      const source = `nui 1
+line L = segment(start: (0, 0), end: (10, 0))
+${head}
+move C::${part}(from: (0, 0), to: (0, 5))
+`;
+      const c = context(source);
+      expect(c.result.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const original = source.indexOf("line L") + "line ".length;
+      const input = kind === "extract" ? source.indexOf("source: L") + "source: ".length : source.indexOf(": L]") + 2;
+      const member = source.indexOf("parts: [") + "parts: [".length;
+      const qualified = source.indexOf("C::") + "C::".length;
+      const range = (from: number, length: number) => ({ from, to: from + length });
+
+      for (const [declaration, reference, name, renamed] of [
+        [original, input, "L", "Original"],
+        [member, qualified, part, "Copied"]
+      ] as const) {
+        expect(queryDslDefinition({ ...c, position: reference })?.declarationRange).toEqual(range(declaration, name.length));
+        expect(queryDslReferences({ ...c, position: declaration })?.referenceRanges).toEqual([range(reference, name.length)]);
+        const plan = planDslRenameEditsResult(c, reference, renamed);
+        expect(plan.status).toBe("ok");
+        if (plan.status !== "ok") throw new Error(JSON.stringify(plan));
+        expect(plan.plan.edits.map(edit => [edit.from, edit.to, edit.newText])).toEqual([
+          [declaration, declaration + name.length, renamed], [reference, reference + name.length, renamed]
+        ]);
+        const changed = [...plan.plan.edits].reverse()
+          .reduce((text, edit) => text.slice(0, edit.from) + edit.newText + text.slice(edit.to), source);
+        const after = compileCanonicalText(c.result, changed);
+        expect(after.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+        expect(after.doc.document.elements.map(e => e.id)).toEqual(c.result.doc.document.elements.map(e => e.id));
+      }
+    }
+  );
+});
