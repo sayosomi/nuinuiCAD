@@ -1520,6 +1520,118 @@ describe("VS Code production document lifecycle", () => {
     expect(statusItem.text).not.toContain("$(sync~spin)");
   });
 
+  it("rejects superseded Canvas challenges and retired-incarnation frame evidence", async () => {
+    const document = documentFor("/tmp/canvas-rapid-incarnation.nui", "file:///tmp/canvas-rapid-incarnation.nui", "nui 1\npoint A = coordinate(x: 0, y: 0)");
+    setup(false, editorFor(document));
+    const panel = openPanelFor();
+    const raw = rawMessageHandlerFor(panel);
+    const statusItem = surfaceStatusItemFor("canvas");
+    const initialIncarnation = "canvas-incarnation-before-hide";
+    panel.incarnationId = initialIncarnation;
+    await confirmRawCanvasIncarnation(panel, raw);
+    await raw({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: document.version,
+      incarnationId: initialIncarnation
+    });
+
+    panel.visible = false;
+    emitPanelViewState(panel);
+    panel.visible = true;
+    emitPanelViewState(panel);
+    const firstRevealChallenge = panel.webview.postMessage.mock.calls
+      .map(([message]) => message as { type?: string; challengeId?: string })
+      .filter(message => message.type === "surfaceFeedbackIncarnationChallenge").at(-1);
+    expect(firstRevealChallenge?.challengeId).toBeDefined();
+
+    panel.visible = false;
+    emitPanelViewState(panel);
+    panel.visible = true;
+    emitPanelViewState(panel);
+    const currentRevealChallenge = panel.webview.postMessage.mock.calls
+      .map(([message]) => message as { type?: string; challengeId?: string })
+      .filter(message => message.type === "surfaceFeedbackIncarnationChallenge").at(-1);
+    expect(currentRevealChallenge?.challengeId).toBeDefined();
+    expect(currentRevealChallenge?.challengeId).not.toBe(firstRevealChallenge?.challengeId);
+
+    panel.webview.postMessage.mockClear();
+    await raw({
+      type: "surfaceFeedbackIncarnationAcknowledgement",
+      challengeId: firstRevealChallenge!.challengeId!,
+      incarnationId: "canvas-incarnation-from-superseded-challenge"
+    });
+    expect(panel.webview.postMessage).not.toHaveBeenCalled();
+
+    const currentIncarnation = "canvas-incarnation-after-rapid-reveal";
+    await raw({
+      type: "surfaceFeedbackIncarnationAcknowledgement",
+      challengeId: currentRevealChallenge!.challengeId!,
+      incarnationId: currentIncarnation
+    });
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "replaceTextDocument",
+      documentVersion: document.version
+    }));
+    await raw({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: document.version,
+      incarnationId: currentIncarnation
+    });
+
+    const replayCountBeforeRetiredMessages = panel.webview.postMessage.mock.calls.length;
+    const challengeCountBeforeRetiredMessages = panel.webview.postMessage.mock.calls
+      .map(([message]) => message as { type?: string })
+      .filter(message => message.type === "surfaceFeedbackIncarnationChallenge").length;
+    await raw({ type: "webviewReady", incarnationId: initialIncarnation });
+    await raw({
+      type: "surfaceFeedbackIncarnationAcknowledgement",
+      challengeId: firstRevealChallenge!.challengeId!,
+      incarnationId: currentIncarnation
+    });
+    expect(panel.webview.postMessage.mock.calls).toHaveLength(replayCountBeforeRetiredMessages);
+    expect(panel.webview.postMessage.mock.calls
+      .map(([message]) => message as { type?: string })
+      .filter(message => message.type === "surfaceFeedbackIncarnationChallenge")).toHaveLength(challengeCountBeforeRetiredMessages);
+
+    document.version = 2;
+    document.setSourceText("nui 1\npoint A = coordinate(x: 20, y: 0)");
+    emitDocumentChange(document);
+    const currentGeneration = panel.webview.postMessage.mock.calls
+      .map(([message]) => message as { type?: string; documentVersion?: number; generation?: number })
+      .filter(message => message.type === "canvasUpdateProgress" && message.documentVersion === document.version)
+      .at(-1)!.generation!;
+    await raw({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: document.version,
+      incarnationId: currentIncarnation
+    });
+    const frameIdentity = {
+      documentVersion: document.version,
+      updateGeneration: currentGeneration,
+      sourceRevision: 2,
+      evaluationRevision: 2,
+      evaluationRequestRevision: 222
+    };
+    await raw({
+      type: "surfaceDiagnosticsPublication",
+      incarnationId: currentIncarnation,
+      surface: "canvas",
+      documentVersion: document.version,
+      presentationId: 1,
+      canvasUpdate: { generation: currentGeneration, frameIdentity },
+      diagnostics: []
+    });
+    expect(statusItem.text).toContain("$(sync~spin)");
+
+    await raw({ type: "canvasFrameDrawn", incarnationId: initialIncarnation, ...frameIdentity });
+    expect(statusItem.text).toContain("$(sync~spin)");
+    expect(statusItem.visible).toBe(true);
+
+    await raw({ type: "canvasFrameDrawn", incarnationId: currentIncarnation, ...frameIdentity });
+    expect(statusItem.visible).toBe(false);
+    expect(statusItem.text).not.toContain("$(sync~spin)");
+  });
+
   it("starts one update generation for a replayed same-version graph invalidation", async () => {
     const document = documentFor("/tmp/canvas-graph-replay.nui", "file:///tmp/canvas-graph-replay.nui", "nui 1\npoint A = coordinate(x: 0, y: 0)");
     const hostDocumentUri = String(canonicalVscodeDocumentId(document.uri));
@@ -2638,6 +2750,176 @@ describe("VS Code production document lifecycle", () => {
       diagnostics: []
     });
     expect(statusItem.visible).toBe(false);
+  });
+
+  it("replays current Output Preview graph authority across hidden edits and rejects retired feedback", async () => {
+    const source = issue1654CaseCSource;
+    const document = documentFor("/tmp/output-hidden-authority-lifecycle.nui", "file:///tmp/output-hidden-authority-lifecycle.nui", source);
+    const editor = editorFor(document);
+    const uri = document.uri.toString();
+    const firstSemantic = await issue1654GraphSnapshotFor(document, source, 1, 61);
+    const snapshotFor = (semantic: Awaited<ReturnType<typeof issue1654GraphSnapshotFor>>) => ({
+      documentVersion: semantic.documentVersion,
+      rootGeneration: semantic.documentVersion,
+      graphRevision: semantic.graphRevision,
+      graph: semantic.compiled.moduleRuntimeContext!.graph,
+      compiled: semantic.compiled,
+      diagnostics: []
+    });
+    let currentSemantic = firstSemantic;
+    let diagnosticsState: VscodeMultiDocumentDiagnosticsState = {
+      status: "current",
+      owner: "multi-document",
+      documentVersion: firstSemantic.documentVersion,
+      rootGeneration: firstSemantic.documentVersion,
+      snapshot: snapshotFor(firstSemantic)
+    };
+    const setCurrentSemantic = (semantic: Awaited<ReturnType<typeof issue1654GraphSnapshotFor>>): void => {
+      currentSemantic = semantic;
+      diagnosticsState = {
+        status: "current",
+        owner: "multi-document",
+        documentVersion: semantic.documentVersion,
+        rootGeneration: semantic.documentVersion,
+        snapshot: snapshotFor(semantic)
+      };
+    };
+    mocks.multiDocumentHost = {
+      diagnosticsStateFor: vi.fn(() => diagnosticsState),
+      isSavedGraphSnapshotCurrent: vi.fn(async (_document, snapshot) =>
+        diagnosticsState.status === "current" && diagnosticsState.snapshot === snapshot),
+      languageSemanticSnapshotFor: vi.fn(async () => currentSemantic),
+      onDiagnosticsChanged: vi.fn()
+    };
+    setup(false, editor, [document]);
+    const panel = openOutputPreviewPanelFor(editor);
+    const raw = rawMessageHandlerFor(panel);
+    const statusItem = surfaceStatusItemFor("outputPreview");
+    const panelMessages = () => panel.webview.postMessage.mock.calls
+      .map(([message]) => message as ExtensionToVscodeMessage);
+    const latestChallenge = () => panelMessages().filter((message) =>
+      message.type === "surfaceFeedbackIncarnationChallenge"
+    ).at(-1);
+    const graphAuthorityFor = (semantic: Awaited<ReturnType<typeof issue1654GraphSnapshotFor>>) => ({
+      hostDocumentUri: uri,
+      documentVersion: semantic.documentVersion,
+      graphRevision: semantic.graphRevision,
+      rootSourceRevision: semantic.sourceRevision
+    });
+    const publishCurrentGraph = async (semantic: Awaited<ReturnType<typeof issue1654GraphSnapshotFor>>): Promise<void> => {
+      setCurrentSemantic(semantic);
+      const graph = semantic.compiled.moduleRuntimeContext!.graph;
+      const canvasRuntime = projectVscodeMultiDocumentCanvasRuntime({
+        graph,
+        compiled: semantic.compiled,
+        graphRevision: semantic.graphRevision
+      });
+      if (!canvasRuntime?.preparedRustEvaluation.rustEligible) {
+        throw new Error("expected a Rust-eligible current graph for Output Preview");
+      }
+      publishVscodeMultiDocumentGraphPublication(uri, {
+        type: "multiDocumentGraphPublication",
+        status: "current",
+        documentVersion: semantic.documentVersion,
+        hostDocumentUri: uri,
+        graph: vscodeMultiDocumentGraphSnapshot(graph, semantic.graphRevision),
+        canvasRuntime
+      });
+      await waitFor(() => expect(panelMessages()).toContainEqual(expect.objectContaining({
+        type: "multiDocumentGraphPublication",
+        status: "current",
+        documentVersion: semantic.documentVersion,
+        graph: expect.objectContaining({ revision: semantic.graphRevision })
+      })));
+    };
+    const confirmLatestChallenge = async (incarnationId: string): Promise<string> => {
+      const challenge = latestChallenge();
+      if (!challenge || challenge.type !== "surfaceFeedbackIncarnationChallenge") {
+        throw new Error("expected Host Output Preview incarnation challenge");
+      }
+      await raw({
+        type: "surfaceFeedbackIncarnationAcknowledgement",
+        challengeId: challenge.challengeId,
+        incarnationId
+      });
+      return challenge.challengeId;
+    };
+    const publishFeedback = async (
+      semantic: Awaited<ReturnType<typeof issue1654GraphSnapshotFor>>,
+      incarnationId: string,
+      presentationId: number,
+      diagnostics: Array<{ id: string; severity: "warning"; message: string }>
+    ): Promise<void> => {
+      await raw({
+        type: "surfaceDiagnosticsPublication",
+        surface: "outputPreview",
+        incarnationId,
+        documentVersion: semantic.documentVersion,
+        presentationId,
+        graphAuthority: graphAuthorityFor(semantic),
+        diagnostics
+      });
+    };
+
+    const initialIncarnation = "output-preview-before-hidden-edits";
+    await raw({ type: "webviewReady", incarnationId: initialIncarnation });
+    await confirmLatestChallenge(initialIncarnation);
+    await raw({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1, incarnationId: initialIncarnation });
+    await publishCurrentGraph(firstSemantic);
+    await publishFeedback(firstSemantic, initialIncarnation, 1, [
+      { id: "bounds", severity: "warning", message: "Output warning before hidden edit" }
+    ]);
+    expect(statusItem.tooltip).toContain("Output warning before hidden edit");
+    expect(statusItem.visible).toBe(true);
+
+    panel.visible = false;
+    emitPanelViewState(panel);
+    const source2 = `${source}\n// hidden Source edit 2`;
+    document.version = 2;
+    document.setSourceText(source2);
+    emitDocumentChange(document);
+    const semantic2 = await issue1654GraphSnapshotFor(document, source2, 2, 62);
+    await publishCurrentGraph(semantic2);
+    expect(statusItem.tooltip).toContain("Output warning before hidden edit");
+
+    panel.visible = true;
+    emitPanelViewState(panel);
+    await confirmLatestChallenge(initialIncarnation);
+    await raw({ type: "webviewAuthoritativeDocumentReady", documentVersion: 2, incarnationId: initialIncarnation });
+    expect(panelMessages()).toContainEqual(expect.objectContaining({ type: "replaceTextDocument", documentVersion: 2 }));
+    await publishFeedback(semantic2, initialIncarnation, 2, []);
+    expect(statusItem.visible).toBe(false);
+
+    panel.visible = false;
+    emitPanelViewState(panel);
+    const source3 = `${source2}\n// hidden Source edit 3`;
+    document.version = 3;
+    document.setSourceText(source3);
+    emitDocumentChange(document);
+    const semantic3 = await issue1654GraphSnapshotFor(document, source3, 3, 63);
+    await publishCurrentGraph(semantic3);
+    panel.visible = true;
+    emitPanelViewState(panel);
+    await confirmLatestChallenge(initialIncarnation);
+    await raw({ type: "webviewAuthoritativeDocumentReady", documentVersion: 3, incarnationId: initialIncarnation });
+    await publishFeedback(semantic3, initialIncarnation, 3, [
+      { id: "bounds", severity: "warning", message: "Output warning after hidden clear" }
+    ]);
+    expect(statusItem.visible).toBe(true);
+    expect(statusItem.tooltip).toContain("Output warning after hidden clear");
+
+    const replacementIncarnation = "output-preview-after-hidden-edits";
+    await raw({ type: "webviewReady", incarnationId: replacementIncarnation });
+    await confirmLatestChallenge(replacementIncarnation);
+    await raw({ type: "webviewAuthoritativeDocumentReady", documentVersion: 3, incarnationId: replacementIncarnation });
+    const postsBeforeRetiredPublication = panel.webview.postMessage.mock.calls.length;
+    await publishFeedback(semantic3, initialIncarnation, 99, []);
+    expect(panel.webview.postMessage.mock.calls).toHaveLength(postsBeforeRetiredPublication);
+    expect(diagnosticsState.status).toBe("current");
+    expect(diagnosticsState.status === "current" && diagnosticsState.snapshot.graphRevision).toBe(63);
+    expect(document.version).toBe(3);
+    expect(statusItem.visible).toBe(true);
+    expect(statusItem.tooltip).toContain("Output warning after hidden clear");
   });
 
   it("does not copy a current Source diagnostic into Canvas status feedback", async () => {
