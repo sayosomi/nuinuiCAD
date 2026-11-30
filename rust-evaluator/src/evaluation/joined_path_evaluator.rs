@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 
 use super::bezier_path::approximate_segment_length;
 use super::errors::{dependency_error, geometry_error};
-use super::line_geometry_input::resolve_line_geometry_input_at;
+use super::line_geometry_input::resolve_line_geometry_inputs;
 use super::materialize_geometry_value;
 use super::offset_types::{
     line_length, offset_line_endpoint_measurements, value_point, OffsetPoint, OffsetSegment,
@@ -102,7 +102,14 @@ pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState)
         ));
         return;
     };
-    if path_ids.is_empty() {
+    let path_ids = path_ids
+        .iter()
+        .filter_map(Value::as_str)
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    let joined_path_id = element_id(element).unwrap_or_default();
+    let inputs = resolve_line_geometry_inputs(state, &joined_path_id, "pathIds", &path_ids);
+    if inputs.is_empty() {
         state.errors.push(geometry_error(
             element,
             format!(
@@ -113,32 +120,43 @@ pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState)
         return;
     }
 
-    let joined_path_id = element_id(element).unwrap_or_default();
     let mut sources: Vec<Value> = Vec::new();
-    for (index, path_id) in path_ids.iter().filter_map(Value::as_str).enumerate() {
-        let Some(source) =
-            resolve_line_geometry_input_at(state, &joined_path_id, "pathIds", index, path_id)
-        else {
-            state.errors.push(dependency_error(state, element, path_id));
+    let mut selected_ids = Vec::new();
+    for (index, (path_id, geometry)) in inputs.into_iter().enumerate() {
+        let path_name = path_id
+            .as_deref()
+            .map(|id| find_element_name(state, id).unwrap_or_else(|| id.to_owned()))
+            .unwrap_or_else(|| format!("paths[{index}]"));
+        let missing_geometry = || match path_id.as_deref() {
+            Some(id) => dependency_error(state, element, id),
+            None => geometry_error(
+                element,
+                format!(
+                    "{} の {} の geometry を評価できません。",
+                    element_name(element),
+                    path_name
+                ),
+            ),
+        };
+        let source = geometry.and_then(|geometry| {
+            if geometry.get("elementId").is_some() {
+                Some(geometry)
+            } else {
+                materialize_geometry_value(element, &geometry)
+            }
+        });
+        let Some(source) = source.filter(|source| {
+            matches!(
+                source.get("kind").and_then(Value::as_str),
+                Some("line" | "arcLine" | "bezierCurve" | "polyline" | "offsetLine" | "joinedPath")
+            )
+        }) else {
+            state.errors.push(missing_geometry());
             return;
         };
-        let source = if source.get("elementId").is_none() {
-            let Some(materialized) = materialize_geometry_value(element, &source) else {
-                state.errors.push(dependency_error(state, element, path_id));
-                return;
-            };
-            materialized
-        } else {
-            source
-        };
-        if !matches!(
-            source.get("kind").and_then(Value::as_str),
-            Some("line" | "arcLine" | "bezierCurve" | "polyline" | "offsetLine" | "joinedPath")
-        ) {
-            state.errors.push(dependency_error(state, element, path_id));
-            return;
+        if let Some(id) = path_id {
+            selected_ids.push(id);
         }
-        let path_name = find_element_name(state, path_id).unwrap_or_else(|| path_id.to_owned());
         let Some((start, end)) = endpoints(&source) else {
             state.errors.push(geometry_error(
                 element,
@@ -267,7 +285,7 @@ pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState)
         "kind": "joinedPath",
         "elementId": joined_path_id,
         "name": element_name(element),
-        "pathIds": path_ids,
+        "pathIds": selected_ids,
         "segments": segments,
         "closed": closed,
         "length": length,

@@ -1492,7 +1492,8 @@ export const compileDslDocument = (
       majorVersion: versionValidation.majorVersion ?? NEW_DOCUMENT_DSL_MAJOR_VERSION,
       sourceLexicalResolution: {
         sourceNamespace: sourceLexicalNamespace,
-        elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map()
+        elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map(),
+        deferLineCollections: true
       }
     });
   }

@@ -44,4 +44,38 @@ describe("geometry array runtime lowering", () => {
 
     expect(result.diagnostics.some((diagnostic) => diagnostic.severity === "error" || diagnostic.code === "invalid-source-reference")).toBe(true);
   });
+  it("defers a typed dynamic collection and still rejects invalid named line-list operands", () => {
+    const source = `nui 1
+line A = segment(start: (0, 0), end: (50, 0))
+const paths: path[] = if (true) { [A] } else { [] }
+line Joined = join(paths: paths, closed: false)`;
+    const valid = compile(source);
+    expect(valid.diagnostics).toEqual([]);
+    const joined = valid.document?.elements.find(element => element.name === "Joined");
+    expect(joined).toBeDefined();
+    expect(valid.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(joined!.id)?.get("pathIds"))
+      .toMatchObject({ kind: "collectionValue", value: { kind: "if" } });
+    for (const invalid of [
+      source.replace("paths: paths", "paths: Missing").replace("[A]", "[Missing]"),
+      source.replace("paths: path[]", "paths: point[]").replace("[A]", "[(0, 0)]"),
+      source.replace("const paths: path[] = if (true) { [A] } else { [] }", "const paths: number = 3")
+    ]) {
+      const result = compile(invalid);
+      expect(result.document).toBeNull();
+      expect(result.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    }
+  });
+
+  it.each(["Missing", "points"])("fails closed for an invalid pure Join paths operand (%s)", argument => {
+    const source = `nui 1
+const points: point[] = [(0, 0), (10, 0)]
+const joined: path = join(paths: ${argument}, closed: false)`;
+    const result = compile(source);
+    expect(result.document).toBeNull();
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", code: "module-geometry-type-mismatch",
+      presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: "paths" } }
+    }));
+  });
+
 });

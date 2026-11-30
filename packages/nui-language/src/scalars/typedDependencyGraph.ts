@@ -457,6 +457,10 @@ type GeometryValueProgramDependency = {
   target: GeometryValueProgramTarget;
   guards: readonly TypedDependencyActivationGuard[];
 } | {
+  kind: "collection";
+  target: Extract<GeometryInputTarget, { kind: "collectionValue" }>;
+  guards: readonly TypedDependencyActivationGuard[];
+} | {
   kind: "scalar";
   expression: TypedScalarExpression;
   guards: readonly TypedDependencyActivationGuard[];
@@ -488,6 +492,12 @@ const geometryValueProgramDependencies = (
   const point = (value: GeometryValueProgramPoint, guards: readonly TypedDependencyActivationGuard[]) => target(value, guards);
   const points = (values: readonly GeometryValueProgramPoint[], guards: readonly TypedDependencyActivationGuard[]) => values.forEach((value) => point(value, guards));
   const paths = (values: readonly GeometryValueProgramPath[], guards: readonly TypedDependencyActivationGuard[]) => values.forEach((value) => pathTarget(value, guards));
+  const collection = (
+    value: Extract<GeometryInputTarget, { kind: "collectionValue" }> | undefined,
+    guards: readonly TypedDependencyActivationGuard[]
+  ) => {
+    if (value) dependencies.push({ kind: "collection", target: value, guards });
+  };
   const construction = (
     node: GeometryValueProgramNode,
     guards: readonly TypedDependencyActivationGuard[],
@@ -560,14 +570,14 @@ const geometryValueProgramDependencies = (
         point(node.start, guards); point(node.end, guards); scalar(node.startAngleDeg, guards); scalar(node.startLength, guards); scalar(node.endAngleDeg, guards); scalar(node.endLength, guards);
         for (const intermediate of node.intermediates) { point(intermediate.point, guards); scalar(intermediate.angleDeg, guards); scalar(intermediate.incomingLength, guards); scalar(intermediate.outgoingLength, guards); }
         return;
-      case "polyline": points(node.points, guards); scalar(node.closed, guards); return;
-      case "offsetPath": paths(node.sources, guards); scalar(node.distance, guards); scalar(node.side, guards); scalar(node.closed, guards); scalar(node.suppressTrimWarnings, guards); return;
+      case "polyline": points(node.points, guards); collection(node.collection, guards); scalar(node.closed, guards); return;
+      case "offsetPath": paths(node.sources, guards); collection(node.collection, guards); scalar(node.distance, guards); scalar(node.side, guards); scalar(node.closed, guards); scalar(node.suppressTrimWarnings, guards); return;
       case "extractInterval":
         pathTarget(node.source, guards);
         if (typeof node.left !== "string") point(node.left, guards);
         if (typeof node.right !== "string") point(node.right, guards);
         return;
-      case "joinedPath": paths(node.paths, guards); scalar(node.closed, guards); return;
+      case "joinedPath": paths(node.paths, guards); collection(node.collection, guards); scalar(node.closed, guards); return;
       case "transformCopy":
         point(node.startPoint, guards);
         if (node.endPoint) point(node.endPoint, guards);
@@ -1362,6 +1372,11 @@ export const buildTypedDependencyGraph = ({
   for (const [key, expression] of conditionalGroupConditions ?? []) {
     addTypedScalarGeometryDependencies(key, expression);
   }
+  const lineListCollections: {
+    from: TypedDependencyEndpoint;
+    target: Extract<GeometryInputTarget, { kind: "collectionValue" }>;
+    occurrenceNamespace: string;
+  }[] = [];
   for (const element of elements) {
     const from = elementEndpoint(elementsById, element.id, elementStatementIndex.get(element.id) ?? 0);
     // Lazy-branch activation can change the graph's topological order. A
@@ -1402,6 +1417,13 @@ export const buildTypedDependencyGraph = ({
       const structuredDependencies: StructuredGeometryDependency[] = [];
       for (const [parameterKey, target] of targetMap) {
         if (scalarOwnedParameterKeys.has(parameterKey)) continue;
+        // The whole collection owns its guarded member dependencies, including
+        // the exact stages of drawable members in each branch.
+        if ((element.type === "joinedPath" || element.type === "offsetLine") &&
+          "kind" in target && target.kind === "collectionValue") {
+          lineListCollections.push({ from, target, occurrenceNamespace: `${element.id}:${parameterKey}` });
+          continue;
+        }
         collectStructuredGeometryDependencies(target, structuredDependencies);
         for (const dependency of geometryValueOccurrencesInInput(target, geometryCollectionNodesByValueId)) {
           deferredGeometryValueEdges.push({
@@ -1996,6 +2018,9 @@ export const buildTypedDependencyGraph = ({
       addGeometryInputTargetDependency(from, dependency.target, mergedGuards, occurrenceNamespace);
     }
   };
+  for (const { from, target, occurrenceNamespace } of lineListCollections) {
+    addGeometryInputTargetDependency(from, target, [], occurrenceNamespace);
+  }
   const addResolvedGeometryTargetDependency = (
     from: TypedDependencyEndpoint,
     target: ScalarExpressionResolvedGeometryTarget,
@@ -2203,6 +2228,8 @@ export const buildTypedDependencyGraph = ({
           const mergedGuards = [...guards, ...dependency.guards];
           if (dependency.kind === "scalar") {
             addScalarProgramDependencies(from, dependency.expression, mergedGuards, namespace, loopCarryBindingIds);
+          } else if (dependency.kind === "collection") {
+            addGeometryInputTargetDependency(from, dependency.target, mergedGuards, namespace);
           } else {
             addProgramTargetDependency(from, dependency.target, mergedGuards, namespace, loopCarryBindingIds);
           }
@@ -2246,6 +2273,7 @@ export const buildTypedDependencyGraph = ({
     const occurrenceNamespace = geometryValueOccurrenceKey(entry.occurrence);
     for (const dependency of geometryValueProgramDependencies(entry)) {
       if (dependency.kind === "scalar") addScalarProgramDependencies(from, dependency.expression, dependency.guards, occurrenceNamespace);
+      else if (dependency.kind === "collection") addGeometryInputTargetDependency(from, dependency.target, dependency.guards, occurrenceNamespace);
       else addProgramTargetDependency(from, dependency.target, dependency.guards, occurrenceNamespace);
     }
     if (entry.occurrence.instancePath.length > 0 &&

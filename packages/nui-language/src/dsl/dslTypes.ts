@@ -474,6 +474,7 @@ export type CompileDslContext = {
   sourceLexicalResolution?: {
     sourceNamespace: import("./sourceLexicalNamespaceIndex").SourceLexicalNamespaceIndex;
     elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
+    deferLineCollections?: boolean;
     geometryValueByStatementIndex?: ReadonlyMap<number, {
       kind: "value" | "drawable";
       occurrence?: import("../model/cadDocumentTypes").GeometryValueOccurrence;

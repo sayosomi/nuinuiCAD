@@ -31,6 +31,7 @@ pub(crate) fn evaluate_offset_line(
         .map(ToOwned::to_owned)
         .collect::<Vec<_>>();
     let mut base_geometries = Vec::new();
+    let mut selected_ids = Vec::new();
     let mut has_missing_base = false;
     let resolved_geometries = resolve_line_geometry_inputs(
         state,
@@ -38,17 +39,27 @@ pub(crate) fn evaluate_offset_line(
         "baseLineIds",
         &base_line_ids,
     );
-    for (index, base_line_id) in base_line_ids.iter().enumerate() {
-        let geometry = resolved_geometries.get(index);
-        if !is_line_like_geometry(geometry) {
-            state
-                .errors
-                .push(dependency_error(state, element, base_line_id));
+    for (index, (base_line_id, geometry)) in resolved_geometries.into_iter().enumerate() {
+        if !is_line_like_geometry(geometry.as_ref()) {
+            let error = match base_line_id {
+                Some(id) => dependency_error(state, element, &id),
+                None => geometry_error(
+                    element,
+                    format!(
+                        "{} の sources[{index}] の geometry を評価できません。",
+                        element_name(element)
+                    ),
+                ),
+            };
+            state.errors.push(error);
             has_missing_base = true;
             continue;
         }
         if let Some(geometry) = geometry {
-            base_geometries.push(geometry.clone());
+            base_geometries.push(geometry);
+        }
+        if let Some(id) = base_line_id {
+            selected_ids.push(id);
         }
     }
     if has_missing_base {
@@ -65,7 +76,7 @@ pub(crate) fn evaluate_offset_line(
     let result = build_offset_line_geometry(
         &id,
         &name,
-        base_line_ids,
+        selected_ids,
         &base_geometries,
         signed_offset,
         element

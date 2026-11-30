@@ -55,9 +55,19 @@ export const resolveLineGeometryInputs = (
   context: ElementEvaluationContext,
   parameterKey: string,
   fallbackElementIds: readonly string[]
-): LineLikeGeometryInput[] => {
-  return fallbackElementIds.flatMap((elementId, index) => {
-    const geometry = resolveLineGeometryInputAt(context, parameterKey, index, elementId);
-    return geometry ? [geometry] : [];
+): ReadonlyArray<{ elementId?: string; geometry: LineLikeGeometryInput | undefined }> => {
+  const targets = context.geometryInputTargets?.get(parameterKey);
+  if (!targets) {
+    return fallbackElementIds.map(elementId => {
+      const geometry = context.computedGeometry.get(elementId);
+      return { elementId, geometry: isLineLikeGeometryInput(geometry) ? geometry : undefined };
+    });
+  }
+  return ("kind" in targets ? [targets] : targets).map(target => {
+    const geometry = geometryForTarget(context, target);
+    return {
+      ...(target.kind === "drawable" ? { elementId: target.elementId } : {}),
+      geometry: isLineLikeGeometryInput(geometry) ? geometry : undefined
+    };
   });
 };

@@ -31,8 +31,8 @@ use super::scalars::{
     TypedScalarExpression,
 };
 use super::types::{
-    EvaluationCommandError, EvaluationState, GeometryInputTarget, GeometryValueEvaluationError,
-    GeometryValueOccurrence,
+    EvaluationCommandError, EvaluationState, GeometryInputCollectionNode, GeometryInputTarget,
+    GeometryValueEvaluationError, GeometryValueOccurrence,
 };
 
 pub(crate) struct EmptyBindingResolver;
@@ -213,10 +213,12 @@ pub(crate) enum GeometryValueConstruction {
     },
     Polyline {
         points: Vec<GeometryValuePoint>,
+        collection: Option<Box<GeometryInputCollectionNode>>,
         closed: Box<TypedScalarExpression>,
     },
     OffsetPath {
         sources: Vec<GeometryValueProgramTarget>,
+        collection: Option<Box<GeometryInputCollectionNode>>,
         distance: Box<TypedScalarExpression>,
         side: Box<TypedScalarExpression>,
         closed: Box<TypedScalarExpression>,
@@ -229,6 +231,7 @@ pub(crate) enum GeometryValueConstruction {
     },
     JoinedPath {
         paths: Vec<GeometryValueProgramTarget>,
+        collection: Option<Box<GeometryInputCollectionNode>>,
         closed: Box<TypedScalarExpression>,
     },
     TransformCopy {
@@ -486,6 +489,22 @@ fn decode_optional_typed_field(
     validate_typed_expression_payload(value)
         .map(Some)
         .map_err(|error| format!("{error:?}"))
+}
+
+fn decode_program_collection(
+    value: Option<&Value>,
+) -> Result<Option<Box<GeometryInputCollectionNode>>, String> {
+    value
+        .map(|value| {
+            match super::line_geometry_input::decode_target(value, "geometry value collection") {
+                Ok(GeometryInputTarget::CollectionValue { value, .. }) => Ok(Box::new(value)),
+                Ok(_) => {
+                    Err("geometry value collection must be a collectionValue target".to_owned())
+                }
+                Err(error) => Err(format!("{error:?}")),
+            }
+        })
+        .transpose()
 }
 
 fn decode_target_list(
@@ -1120,6 +1139,7 @@ fn decode_entry(value: &Value) -> Result<GeometryValueProgramEntry, String> {
                 }
             }
             "polyline" => GeometryValueConstruction::Polyline {
+                collection: decode_program_collection(construction_object.get("collection"))?,
                 points: construction_object
                     .get("points")
                     .and_then(Value::as_array)
@@ -1182,6 +1202,7 @@ fn decode_entry(value: &Value) -> Result<GeometryValueProgramEntry, String> {
                 )?,
             },
             "offsetPath" => GeometryValueConstruction::OffsetPath {
+                collection: decode_program_collection(construction_object.get("collection"))?,
                 sources: construction_object
                     .get("sources")
                     .and_then(Value::as_array)
@@ -1243,6 +1264,7 @@ fn decode_entry(value: &Value) -> Result<GeometryValueProgramEntry, String> {
                 )?,
             },
             "joinedPath" => GeometryValueConstruction::JoinedPath {
+                collection: decode_program_collection(construction_object.get("collection"))?,
                 paths: decode_target_list(
                     construction_object,
                     "paths",
@@ -1569,6 +1591,32 @@ fn point_from_geometry_value(
     (geometry.get("kind").and_then(Value::as_str) == Some("point"))
         .then(|| point_coordinates(geometry))
         .flatten()
+}
+
+fn geometry_value_source_list(
+    paths: &[GeometryValueProgramTarget],
+    collection: Option<&GeometryInputCollectionNode>,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &mut EvaluationState,
+    source_order: f64,
+) -> Option<Vec<Value>> {
+    if let Some(collection) = collection {
+        let targets = super::line_geometry_input::materialize_collection_node(
+            collection,
+            Some(resolver),
+            state,
+            Some(source_order),
+        )
+        .ok()?;
+        return targets
+            .iter()
+            .map(|target| super::line_geometry_input::resolve_geometry_input_target(state, target))
+            .collect();
+    }
+    paths
+        .iter()
+        .map(|path| target_geometry(path, resolver, state, source_order))
+        .collect()
 }
 
 fn target_geometry(
@@ -3363,7 +3411,11 @@ fn evaluate_geometry_value_leaf(
             };
             Some(value)
         }
-        GeometryValueConstruction::Polyline { points, closed } => {
+        GeometryValueConstruction::Polyline {
+            points,
+            collection,
+            closed,
+        } => {
             if entry.declared_interface_type != "path" {
                 append_geometry_value_error(
                     state,
@@ -3373,10 +3425,26 @@ fn evaluate_geometry_value_leaf(
                 return;
             }
             let closed = boolean_expression(closed, resolver, state, source_order);
-            let points = points
-                .iter()
-                .map(|point| evaluate_point(point, resolver, state, source_order))
-                .collect::<Option<Vec<_>>>();
+            let points = if let Some(collection) = collection {
+                super::line_geometry_input::materialize_collection_node(
+                    collection,
+                    Some(resolver),
+                    state,
+                    Some(source_order),
+                )
+                .ok()
+                .and_then(|targets| {
+                    targets
+                        .iter()
+                        .map(|target| point_from_input_target(target, state, None, None))
+                        .collect::<Option<Vec<_>>>()
+                })
+            } else {
+                points
+                    .iter()
+                    .map(|point| evaluate_point(point, resolver, state, source_order))
+                    .collect()
+            };
             let Some((closed, points)) = closed.zip(points) else {
                 append_geometry_value_error(
                     state,
@@ -3469,7 +3537,11 @@ fn evaluate_geometry_value_leaf(
                 }
             }
         }
-        GeometryValueConstruction::JoinedPath { paths, closed } => {
+        GeometryValueConstruction::JoinedPath {
+            paths,
+            collection,
+            closed,
+        } => {
             if entry.declared_interface_type != "path" {
                 append_geometry_value_error(
                     state,
@@ -3486,11 +3558,13 @@ fn evaluate_geometry_value_leaf(
                 );
                 return;
             };
-            let Some(geometries) = paths
-                .iter()
-                .map(|path| target_geometry(path, resolver, state, source_order))
-                .collect::<Option<Vec<_>>>()
-            else {
+            let Some(geometries) = geometry_value_source_list(
+                paths,
+                collection.as_deref(),
+                resolver,
+                state,
+                source_order,
+            ) else {
                 append_geometry_value_error(
                     state,
                     entry,
@@ -3699,6 +3773,7 @@ fn evaluate_geometry_value_leaf(
         }
         GeometryValueConstruction::OffsetPath {
             sources,
+            collection,
             distance,
             side,
             closed,
@@ -3717,10 +3792,13 @@ fn evaluate_geometry_value_leaf(
             let closed = boolean_expression(closed, resolver, state, source_order);
             let suppress_trim_warnings =
                 boolean_expression(suppress_trim_warnings, resolver, state, source_order);
-            let base_geometries = sources
-                .iter()
-                .map(|source| target_geometry(source, resolver, state, source_order))
-                .collect::<Option<Vec<_>>>();
+            let base_geometries = geometry_value_source_list(
+                sources,
+                collection.as_deref(),
+                resolver,
+                state,
+                source_order,
+            );
             let Some((distance, side, closed, suppress_trim_warnings, base_geometries)) = distance
                 .zip(side)
                 .zip(closed)

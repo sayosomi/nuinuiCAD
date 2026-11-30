@@ -1571,7 +1571,7 @@ fn contains_deferred_geometry_value_map(
     }
 }
 
-fn materialize_collection_node(
+pub(crate) fn materialize_collection_node(
     node: &GeometryInputCollectionNode,
     resolver: Option<&dyn ScalarDocumentBindingResolver>,
     state: &mut EvaluationState,
@@ -2430,7 +2430,7 @@ pub(crate) fn resolve_line_geometry_inputs(
     element_id: &str,
     parameter_key: &str,
     fallback_ids: &[ElementId],
-) -> Vec<Value> {
+) -> Vec<(Option<ElementId>, Option<Value>)> {
     if let Some(targets) = state
         .geometry_input_targets
         .get(element_id)
@@ -2438,12 +2438,18 @@ pub(crate) fn resolve_line_geometry_inputs(
     {
         return targets
             .iter()
-            .filter_map(|target| geometry_for_target(state, target))
+            .map(|target| {
+                let id = match target {
+                    GeometryInputTarget::Drawable { element_id, .. } => Some(element_id.clone()),
+                    _ => None,
+                };
+                (id, geometry_for_target(state, target))
+            })
             .collect();
     }
     fallback_ids
         .iter()
-        .filter_map(|id| state.computed_geometry.get(id).cloned())
+        .map(|id| (Some(id.clone()), state.computed_geometry.get(id).cloned()))
         .collect()
 }
 

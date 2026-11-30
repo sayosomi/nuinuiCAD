@@ -6,10 +6,9 @@ import type {
   OffsetLineSide
 } from "../types/geometry";
 import { dependencyError, geometryError, geometryWarning, numericError } from "./evaluationContext";
-import { isLineLikeGeometryInput } from "./linePaths";
 import { buildOffsetLineGeometry } from "./offsetPaths";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
-import { resolveLineGeometryInputAt } from "./lineGeometryInput";
+import { resolveLineGeometryInputs } from "./lineGeometryInput";
 
 type InspectableComputedOffsetLine = ComputedOffsetLine & {
   offsetDistance: number;
@@ -41,10 +40,12 @@ export const evaluateOffsetLineElement = (element: CadElement, context: ElementE
 
         const baseGeometries: Array<ComputedGeometry | ComputedGeometryValue> = [];
         let hasMissingBase = false;
-        for (const [index, baseLineId] of element.baseLineIds.entries()) {
-          const geometry = resolveLineGeometryInputAt(context, "baseLineIds", index, baseLineId);
-          if (!isLineLikeGeometryInput(geometry)) {
-            errors.push(dependencyError(element, baseLineId, elementsById, disabledByGroupId));
+        const inputs = resolveLineGeometryInputs(context, "baseLineIds", element.baseLineIds);
+        for (const [index, { elementId: baseLineId, geometry }] of inputs.entries()) {
+          if (!geometry) {
+            errors.push(baseLineId
+              ? dependencyError(element, baseLineId, elementsById, disabledByGroupId)
+              : geometryError(element, `${element.name} の sources[${index}] の geometry を評価できません。`));
             hasMissingBase = true;
             continue;
           }
@@ -55,7 +56,7 @@ export const evaluateOffsetLineElement = (element: CadElement, context: ElementE
         const result = buildOffsetLineGeometry({
           elementId: element.id,
           name: element.name,
-          baseLineIds: element.baseLineIds,
+          baseLineIds: inputs.flatMap(input => input.elementId === undefined ? [] : [input.elementId]),
           baseGeometries,
           offset: element.side === "right" ? offset : -offset,
           closed: element.closed,
