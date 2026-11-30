@@ -1,7 +1,7 @@
-import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
+import { createRustStdioParityClient, evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { execFileSync } from "node:child_process";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { analyzeDslLintDiagnostics, compileDslDocument } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { parseDsl } from "@nuinuicad/nui-language";
@@ -2082,4 +2082,264 @@ instance Second = ${imported ? "lib::" : ""}Shape(width: 15)`;
       expect(ids.size).toBe(4);
     }
   });
+});
+
+describe("#1815 geometry collection construction", () => {
+  const edges = `line A = segment(start: (0, 0), end: (50, 0))
+line B = segment(start: (50, 0), end: (50, 30))`;
+  let rust: ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(() => { rust = createRustStdioParityClient(process.cwd()); }, 125_000);
+  afterAll(() => { rust?.dispose(); });
+
+  const compile = async (body: string, scope: string, flag: boolean) => {
+    const libraryText = `nui 1
+export module Draft(flag: boolean) {
+  ${body.replaceAll("\n", "\n  ")}
+}`;
+    const root = rootSource("issue-1815-root", scope === "Root"
+      ? `nui 1\nconst flag: boolean = ${flag}\n${body}`
+      : `${scope === "imported" ? 'nui 1\nimport "./draft.nui" as lib' : libraryText}
+instance First = ${scope === "imported" ? "lib::" : ""}Draft(flag: ${flag})
+instance Second = ${scope === "imported" ? "lib::" : ""}Draft(flag: ${!flag})`);
+    const { compiled } = await compileImported(root, scope === "imported"
+      ? new Map([[`${root.documentId}|./draft.nui`, savedSource("issue-1815-library", "sha256:issue-1815", libraryText)]])
+      : new Map());
+    return compiled;
+  };
+
+  const evaluate = async (compiled: ReturnType<typeof compileDslDocument>, engine: string) => {
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) {
+      throw new Error("expected a compiled document");
+    }
+    if (engine === "TypeScript") return evaluateCompiled(compiled);
+    const options = buildEvaluationOptions({
+      compiledDocument: { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion },
+      evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    });
+    return evaluationPayloadToResult(await rust.evaluate(compiled.document.elements, options));
+  };
+
+  const cases = ["TypeScript", "Rust"].flatMap(engine =>
+    ["Root", "local", "imported"].flatMap(scope =>
+      ["conditional true", "conditional false", "fixed", "inline"].map(form => ({ engine, scope, form }))
+    )
+  );
+  const point = (x: number, y: number) => ({ x, y });
+  const edge = (start: ReturnType<typeof point>, end: ReturnType<typeof point>) => ({ kind: "line", start, end });
+
+  it.each(cases)("$engine $scope $form drawable join and offset", async ({ engine, scope, form }) => {
+    const flag = form !== "conditional false";
+    const argument = form === "inline" ? "[A, B]" : "paths";
+    const declaration = form === "fixed" ? "const paths: path[] = [A, B]"
+      : form === "inline" ? "" : "const paths: path[] = if (flag) { [A, B] } else { [A] }";
+    const compiled = await compile(`${edges}
+${declaration}
+line Joined = join(paths: ${argument}, closed: false)
+line Offset = offset(sources: ${argument}, distance: 10, side: @left, closed: false)`, scope, flag);
+    const result = await evaluate(compiled, engine);
+    expect(result.errors).toEqual([]);
+    const elements = compiled.document!.elements;
+    for (const [instance, selected] of scope === "Root" ? [[undefined, flag]] as const
+      : [["First", flag], ["Second", !flag]] as const) {
+      const parentId = elements.find(element => element.name === instance)?.id;
+      const geometry = (name: string) => result.computedGeometry.get(
+        elements.find(element => element.name === name && (element.parentGroupId ?? undefined) === parentId)!.id
+      );
+      const both = form === "fixed" || form === "inline" || selected;
+      expect(geometry("Joined")).toMatchObject({
+        kind: "joinedPath", length: both ? 80 : 50, start: point(0, 0), end: both ? point(50, 30) : point(50, 0),
+        segments: both ? [edge(point(0, 0), point(50, 0)), edge(point(50, 0), point(50, 30))]
+          : [edge(point(0, 0), point(50, 0))]
+      });
+      expect(geometry("Offset")).toMatchObject({
+        kind: "offsetLine", length: both ? 60 : 50, start: point(0, 10), end: both ? point(40, 30) : point(50, 10),
+        segments: both ? [edge(point(0, 10), point(40, 10)), edge(point(40, 10), point(40, 30))]
+          : [edge(point(0, 10), point(50, 10))]
+      });
+    }
+  });
+
+  it.each(cases)("$engine $scope $form pure join", async ({ engine, scope, form }) => {
+    const flag = form !== "conditional false";
+    const argument = form === "inline" ? "[A, B]" : "paths";
+    const declaration = form === "fixed" ? "const paths: line[] = [A, B]"
+      : form === "inline" ? "" : "const paths: path[] = if (flag) { [A, B] } else { [A] }";
+    const compiled = await compile(`${edges}
+${declaration}
+const joined: path = join(paths: ${argument}, closed: false)
+point Read = coordinate(x: joined.length, y: joined.end.y)`, scope, flag);
+    const result = await evaluate(compiled, engine);
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors).toEqual([]);
+    const joined = [...result.computedGeometryValues!.values()].flatMap(({ occurrence, value }) =>
+      value.kind === "joinedPath" ? [{ occurrence, value }] : []
+    );
+    const lengths = form === "fixed" || form === "inline"
+      ? scope === "Root" ? [80] : [80, 80]
+      : scope === "Root" ? [flag ? 80 : 50] : [50, 80];
+    expect(joined.map(entry => entry.value.length).sort((a, b) => a - b)).toEqual(lengths);
+    for (const { value } of joined) {
+      const both = value.length === 80;
+      expect(value).toMatchObject({
+        start: point(0, 0), end: both ? point(50, 30) : point(50, 0),
+        segments: both ? [edge(point(0, 0), point(50, 0)), edge(point(50, 0), point(50, 30))]
+          : [edge(point(0, 0), point(50, 0))]
+      });
+      expect(value).not.toHaveProperty("elementId");
+    }
+    expect(new Set(joined.map(entry => JSON.stringify(entry.occurrence))).size).toBe(lengths.length);
+    expect([...result.computedGeometry.values()].flatMap(value =>
+      value.kind === "point" && value.name === "Read" ? [[value.x, value.y]] : []
+    ).sort((a, b) => a[0]! - b[0]!)).toEqual(lengths.map(length => [length, length === 80 ? 30 : 0]));
+  });
+
+  it.each(["TypeScript", "Rust"].flatMap(engine =>
+    ["offset", "polyline"].flatMap(kind => ["conditional", "fixed", "inline"].map(form => ({ engine, kind, form })))
+  ))("$engine pure $kind with $form collection", async ({ engine, kind, form }) => {
+    const members = kind === "offset" ? "[A, B]" : "[(0, 0), (50, 0), (50, 30)]";
+    const single = kind === "offset" ? "[A]" : "[(0, 0), (50, 0)]";
+    const source = form === "conditional" ? `if (flag) { ${members} } else { ${single} }` : members;
+    const input = form === "inline" ? members : "members";
+    const compiled = await compile(`${edges}
+${form === "inline" ? "" : `const members: ${kind === "offset" ? "path" : "point"}[] = ${source}`}
+const path: path = ${kind === "offset"
+  ? `offset(sources: ${input}, distance: 10, side: @left, closed: false)`
+  : `polyline(points: ${input}, closed: false)`}
+point Read = coordinate(x: path.length, y: 0)`, "local", true);
+    const result = await evaluate(compiled, engine);
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors).toEqual([]);
+    const lengths = kind === "offset" ? [60, 60] : [80, 80];
+    if (form === "conditional") lengths[0] = 50;
+    expect([...result.computedGeometry.values()].flatMap(value =>
+      value.kind === "point" && value.name === "Read" ? [value.x] : []
+    ).sort((a, b) => a - b)).toEqual(lengths);
+  });
+  it.each(["TypeScript", "Rust"])("%s preserves selected stage, immutable members, order, aliases and matched branches", async engine => {
+    const compiled = await compile(`line A = segment(start: (0, 0), end: (50, 0))
+const B: line = segment(start: (50, 0), end: (50, 30))
+line Disabled = segment(start: (0, 0), end: (0, 25), enabled: false)
+const choiceValue: choice(use, skip) = @use
+const lines: line[] = match choiceValue { @use => [A, B] @skip => [Disabled] }
+move A(from: (0, 0), to: (0, 20))
+const alias: path[] = lines
+const selected: path = alias[1]
+point Inspect = coordinate(x: alias.length, y: selected.length)
+module Consume(paths: path[]) {
+  const forwarded: path[] = paths
+  line Joined = join(paths: forwarded, closed: false)
+  line Offset = offset(sources: forwarded, distance: 10, side: @left, closed: false)
+  const joined: path = join(paths: forwarded, closed: false)
+  point Read = coordinate(x: joined.length, y: joined.end.y)
+}
+instance Instance = Consume(paths: alias)`, "Root", true);
+    const drawableA = compiled.document!.elements.find(element => element.name === "A")!.id;
+    for (const name of ["Joined", "Offset"]) {
+      const owner = compiled.document!.elements.find(element => element.name === name)!.id;
+      expect(compiled.typedDependencyGraph?.directByEndpointId.get(`element:${owner}`)).toContainEqual(expect.objectContaining({
+        requiredness: "conditional",
+        to: expect.objectContaining({ kind: "geometry-stage", ownerId: drawableA, stagePath: ["base"] })
+      }));
+    }
+    const result = await evaluate(compiled, engine);
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors).toEqual([]);
+    const geometry = (name: string) => [...result.computedGeometry.values()].find(value => value.name === name);
+    expect(geometry("A")).toMatchObject({ start: point(0, 20), end: point(50, 20) });
+    expect(geometry("Inspect")).toMatchObject({ x: 2, y: 30 });
+    expect(geometry("Read")).toMatchObject({ x: 80, y: 30 });
+    expect(geometry("Joined")).toMatchObject({
+      length: 80, segments: [edge(point(0, 0), point(50, 0)), edge(point(50, 0), point(50, 30))]
+    });
+    expect(geometry("Offset")).toMatchObject({
+      length: 60, segments: [edge(point(0, 10), point(40, 10)), edge(point(40, 10), point(40, 30))]
+    });
+    expect(geometry("Joined")).toMatchObject({ pathIds: [drawableA] });
+    expect(geometry("Offset")).toMatchObject({ baseLineIds: [drawableA] });
+  });
+
+  it.each(["TypeScript", "Rust"])("%s preserves reversed orientation and duplicate members", async engine => {
+    const compiled = await compile(`${edges}
+line Back = segment(start: (50, 30), end: (50, 0))
+const paths: path[] = if (flag) { [Back, A, A] } else { [A] }
+line Joined = join(paths: paths, closed: false)`, "Root", true);
+    const result = await evaluate(compiled, engine);
+    expect(result.errors).toEqual([]);
+    const joined = [...result.computedGeometry.values()].find(value => value.name === "Joined");
+    const id = (name: string) => compiled.document!.elements.find(element => element.name === name)!.id;
+    expect(joined).toMatchObject({
+      length: 130, start: point(50, 30), end: point(50, 0), pathIds: [id("Back"), id("A"), id("A")],
+      segments: [edge(point(50, 30), point(50, 0)), edge(point(50, 0), point(0, 0)), edge(point(0, 0), point(50, 0))]
+    });
+  });
+
+  it.each(["TypeScript", "Rust"])("%s preserves the original reversed-list discontinuity through both Join forms", async engine => {
+    const compiled = await compile(`line A = segment(start: (0, 0), end: (10, 0))
+line B = segment(start: (10, 0), end: (20, 0))
+const paths: path[] = if (flag) { [A, B] } else { [B, A] }
+line Joined = join(paths: paths, closed: false)
+const joined: path = join(paths: paths, closed: false)`, "local", true);
+    const result = await evaluate(compiled, engine);
+    expect(result.errors).toEqual([expect.objectContaining({ elementName: "Joined", message: expect.stringContaining("chain end") })]);
+    expect(result.geometryValueErrors).toEqual([expect.objectContaining({ message: expect.stringMatching(/not continuous/i) })]);
+    const joined = [...result.computedGeometry.values()].filter(value => value.name === "Joined");
+    expect(joined).toMatchObject([{ length: 20, start: point(0, 0), end: point(20, 0) }]);
+    const values = [...result.computedGeometryValues!.values()];
+    expect(values).toHaveLength(1);
+    expect(values[0]!.occurrence.instancePath).not.toEqual(result.geometryValueErrors![0]!.occurrence.instancePath);
+  });
+
+  it.each(["TypeScript", "Rust"])("%s distinguishes empty and unavailable selected inputs", async engine => {
+    const compiled = await compile(`${edges}
+line Disabled = segment(start: (0, 0), end: (0, 25), enabled: false)
+const paths: path[] = if (flag) { [] } else { [Disabled, B] }
+line Joined = join(paths: paths, closed: false)
+line Offset = offset(sources: paths, distance: 10, side: @left, closed: false)
+const joined: path = join(paths: paths, closed: false)`, "local", true);
+    const result = await evaluate(compiled, engine);
+    const errorFor = (parent: string, name: string) => {
+      const elements = compiled.document!.elements;
+      const parentId = elements.find(element => element.name === parent)!.id;
+      const id = elements.find(element => element.name === name && element.parentGroupId === parentId)!.id;
+      expect(result.computedGeometry.get(id)).toBeUndefined();
+      return result.errors.find(error => error.elementId === id);
+    };
+    expect(errorFor("First", "Joined")?.message).toContain("paths は空");
+    expect(errorFor("First", "Offset")?.message).toContain("基準線");
+    const disabled = compiled.document!.elements.find(element =>
+      element.name === "Disabled" && element.parentGroupId === compiled.document!.elements.find(parent => parent.name === "Second")!.id
+    )!;
+    expect(errorFor("Second", "Joined")?.missingDependencyId).toBe(disabled.id);
+    expect(errorFor("Second", "Offset")?.missingDependencyId).toBe(disabled.id);
+    expect(result.geometryValueErrors?.map(error => error.message)).toEqual(expect.arrayContaining([
+      expect.stringMatching(/empty|at least one/i), expect.stringMatching(/unavailable|invalid/i)
+    ]));
+    expect(result.geometryValueErrors).toHaveLength(2);
+  });
+
+  it.each(["TypeScript", "Rust"])("%s preserves conditional point[] polyline and collection reads", async engine => {
+    const compiled = await compile(`${edges}
+const paths: path[] = if (flag) { [A, B] } else { [B] }
+const vertices: point[] = if (flag) { [A.start, A.end, B.end] } else { [A.start, B.end] }
+const selected: path = paths[0]
+point Measure = coordinate(x: paths.length, y: selected.length)
+line Outline = polyline(points: vertices, closed: false)`, "local", true);
+    const result = await evaluate(compiled, engine);
+    expect(result.errors).toEqual([]);
+    const elements = compiled.document!.elements;
+    for (const [instance, count, selectedLength] of [["First", 2, 50], ["Second", 1, 30]] as const) {
+      const parentId = elements.find(element => element.name === instance)!.id;
+      const geometry = (name: string) => result.computedGeometry.get(
+        elements.find(element => element.name === name && element.parentGroupId === parentId)!.id
+      );
+      expect(geometry("Measure")).toMatchObject({ x: count, y: selectedLength });
+      const outline = geometry("Outline");
+      expect(outline).toMatchObject({ kind: "polyline", start: point(0, 0), end: point(50, 30) });
+      if (outline?.kind !== "polyline") throw new Error("expected polyline");
+      expect(outline.segments).toHaveLength(count);
+      expect(outline.length).toBeCloseTo(count === 2 ? 80 : Math.hypot(50, 30));
+    }
+  });
+
 });

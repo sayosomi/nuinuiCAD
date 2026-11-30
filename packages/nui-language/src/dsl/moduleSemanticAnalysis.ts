@@ -3328,50 +3328,52 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const value = selected ? scalarForSpan(selected.valueSpan, { kind: "number" }, "0") : null;
       return value ? { kind: hasDistance ? "distance" as const : "ratio" as const, value } : null;
     };
-    const pathReferences = (candidate: typeof xArgument): ModuleGeometryReferenceSemantic[] => {
-      if (!candidate) return [geometryReference("", constructionSpan, "line", null, "invalid", null, "lineReference")];
-      const sourcesSpan = candidate.valueSpan;
-      const parsedSources = parseGeometryArrayExpression(source.slice(sourcesSpan.start, sourcesSpan.end));
-      for (const diagnostic of parsedSources.diagnostics) {
+    const collectionInput = (candidate: typeof xArgument, argumentName: string, interfaceType: "point" | "path") => {
+      const members: ModuleGeometryReferenceSemantic[] = [];
+      if (!candidate) return { members, collection: null };
+      const listSpan = candidate.valueSpan;
+      const listSource = source.slice(listSpan.start, listSpan.end);
+      const parsed = parseGeometryArrayExpression(listSource);
+      for (const diagnostic of parsed.diagnostics) {
         addLocal(statementIndex, issue(
           diagnostic.code,
-          { start: sourcesSpan.start + diagnostic.span.start, end: sourcesSpan.start + diagnostic.span.end },
+          { start: listSpan.start + diagnostic.span.start, end: listSpan.start + diagnostic.span.end },
           diagnostic.message,
           { presentation: { key: `diagnostic.${diagnostic.code}` } }
         ));
       }
-      if (parsedSources.expression?.kind === "literal" && parsedSources.diagnostics.length === 0) {
-        return parsedSources.expression.members.map((member) => {
-          const memberSpan = {
-            start: sourcesSpan.start + member.span.start,
-            end: sourcesSpan.start + member.span.end
-          };
-          return resolveGeometry(
-            statementIndex,
-            ownerIndex,
-            source.slice(memberSpan.start, memberSpan.end),
-            memberSpan,
-            "line",
+      if (parsed.diagnostics.length > 0) return { members, collection: null };
+      if (parsed.expression?.kind === "literal") {
+        for (const member of parsed.expression.members) {
+          const memberSpan = { start: listSpan.start + member.span.start, end: listSpan.start + member.span.end };
+          members.push(resolveGeometry(
+            statementIndex, ownerIndex, source.slice(memberSpan.start, memberSpan.end), memberSpan,
+            interfaceType === "point" ? "point" : "line",
             {
-              expectedInterfaceType: "path",
-              allowCoordinate: false,
-              role: "lineReference",
+              expectedInterfaceType: interfaceType,
+              allowCoordinate: interfaceType === "point",
+              role: interfaceType === "point" ? "pointReference" : "lineReference",
               scalarResolver: options.scalarResolver,
               bareScalarResolver: options.bareScalarResolver,
-              geometryPropertyResolver: geometryPropertyResolver
+              geometryPropertyResolver
             }
-          );
-        });
+          ));
+        }
+        return { members, collection: null };
       }
-      if (parsedSources.expression?.kind === "reference" && parsedSources.diagnostics.length === 0) {
+      const collection = parsed.expression?.kind === "reference"
+        ? collectionReferenceSemantic(statementIndex, ownerIndex, listSource, listSpan, {
+            kind: "array", elementType: { kind: interfaceType }
+          })
+        : null;
+      if (!collection) {
         addLocal(statementIndex, issue(
-          "geometry-value-array-reference-unsupported",
-          sourcesSpan,
-          "pure geometry value construction の baseLines には geometry reference の配列リテラルを指定してください。",
-          { presentation: { key: "diagnostic.geometry-value-array-reference-unsupported" } }
+          "module-geometry-type-mismatch", listSpan,
+          `${argumentName} には有効な ${interfaceType}[] を指定してください。`,
+          { presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: argumentName } } }
         ));
       }
-      return [];
+      return { members, collection };
     };
     if (invocation.construction === "offset" && invocation.pureValueInterface === "point") {
       if (expectedInterfaceType !== "point") {
@@ -3410,14 +3412,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: "offset" } }
         }));
       }
-      const sources = pathReferences(sourcesArgument);
+      const input = collectionInput(sourcesArgument, "sources", "path");
       const offsetSideType = scalarTypeForParameterDefinition(
         getParameterDefinitions({ type: "offsetLine" } as never).find((definition) => definition.key === "side")
       );
       return {
         kind: "offsetPath",
         span: { start: constructionSpan.start, end: initializerSpan.end },
-        sources,
+        sources: input.members,
+        collection: input.collection,
         distance: scalar(argument("distance"), { kind: "number" }, "10"),
         side: offsetSideType ? scalar(sideArgument, offsetSideType, "@right") : null,
         closed: scalar(closedArgument, { kind: "boolean" }, "false"),
@@ -3430,10 +3433,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: "join" } }
         }));
       }
+      const input = collectionInput(pathsArgument, "paths", "path");
       return {
         kind: "joinedPath",
         span: { start: constructionSpan.start, end: initializerSpan.end },
-        paths: pathReferences(pathsArgument),
+        paths: input.members,
+        collection: input.collection,
         closed: scalar(closedArgument, { kind: "boolean" }, "false")
       };
     }
@@ -3930,51 +3935,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: "polyline" } }
         }));
       }
-      const pointReferences: ModuleGeometryReferenceSemantic[] = [];
-      let pointsReference: { source: string; span: DslSpan } | null = null;
-      if (pointsArgument) {
-        const pointsSpan = pointsArgument.valueSpan;
-        const pointsSource = source.slice(pointsSpan.start, pointsSpan.end);
-        const parsedPoints = parseGeometryArrayExpression(pointsSource);
-        for (const diagnostic of parsedPoints.diagnostics) {
-          addLocal(statementIndex, issue(
-            diagnostic.code,
-            { start: pointsSpan.start + diagnostic.span.start, end: pointsSpan.start + diagnostic.span.end },
-            diagnostic.message,
-            { presentation: { key: `diagnostic.${diagnostic.code}` } }
-          ));
-        }
-        if (parsedPoints.expression?.kind === "literal" && parsedPoints.diagnostics.length === 0) {
-          for (const member of parsedPoints.expression.members) {
-            const memberSpan = {
-              start: pointsSpan.start + member.span.start,
-              end: pointsSpan.start + member.span.end
-            };
-            pointReferences.push(resolveGeometry(
-              statementIndex,
-              ownerIndex,
-              source.slice(memberSpan.start, memberSpan.end),
-              memberSpan,
-              "point",
-              {
-                expectedInterfaceType: "point",
-                allowCoordinate: true,
-                role: "pointReference",
-                scalarResolver: options.scalarResolver,
-                bareScalarResolver: options.bareScalarResolver,
-                geometryPropertyResolver: geometryPropertyResolver,
-              }
-            ));
-          }
-        } else if (parsedPoints.expression?.kind === "reference" && parsedPoints.diagnostics.length === 0) {
-          pointsReference = { source: pointsSource, span: pointsSpan };
-        }
-      }
+      const input = collectionInput(pointsArgument, "points", "point");
       return {
         kind: "polyline",
         span: { start: constructionSpan.start, end: initializerSpan.end },
-        points: pointReferences,
-        pointsReference,
+        points: input.members,
+        collection: input.collection,
         closed: scalar(closedArgument, { kind: "boolean" }, "false")
       };
     }
@@ -6878,6 +6844,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         diagnostic => addLocal(statementIndex, diagnostic));
       return { kind: "collectionLiteral", source, span, valueType: expectedType, value: literal };
     }
+    return collectionReferenceSemantic(statementIndex, ownerIndex, source, span, expectedType, allowOptionalReference);
+  };
+  function collectionReferenceSemantic(
+    statementIndex: number,
+    ownerIndex: number | null,
+    source: string,
+    span: DslSpan,
+    expectedType: import("./dslValueTypes").DslArrayValueType,
+    allowOptionalReference = false
+  ): Extract<ModuleArgumentSemantic, { kind: "collection" }> | null {
     const parsed = parseDslSourceReference(source.trim());
     if (parsed.kind !== "valid" || parsed.reference.property) return null;
     const path = parseDslReferenceToken(parsed.reference.pathText);
@@ -6932,7 +6908,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       targetValueId: value.statementId,
       valueType
     };
-  };
+  }
   const noneArgumentSemantic = (parameter: ResolvedModuleParameter, span: DslSpan): ModuleArgumentSemantic | null =>
     parameter.valueType && isDslOptionalValueType(parameter.valueType)
       ? { kind: "none", span, valueType: parameter.valueType }

@@ -645,6 +645,144 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
     }
   }, 30000);
 
+  it("#1815 terminates a visible Canvas update for an invalid Root reference and redraws after an inline edit", async () => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const path = "/tmp/issue-1815/root.nui";
+    const uri = vscode.Uri.file(path) as unknown as HostTestUri;
+    const sourceFor = (paths: string) => `nui 1
+line A = segment(start: (0, 0), end: (50, 0))
+line B = segment(start: (50, 0), end: (50, 30))
+const WrongType: number = 5
+line Joined = join(paths: ${paths}, closed: false)`;
+    let source = sourceFor("[A]");
+    const document: HostTestDocument = {
+      uri, fileName: path, version: 1, isDirty: false, getText: () => source,
+      offsetAt: ({ line, character }) => source.split("\n").slice(0, line)
+        .reduce((total, value) => total + value.length + 1, 0) + character,
+      positionAt: offset => {
+        const lines = source.slice(0, offset).split("\n");
+        return { line: lines.length - 1, character: lines.at(-1)!.length };
+      }
+    };
+    vscodeHost.documents = [document];
+    const host = createVscodeModuleMultiDocumentHost();
+    const registry = new VscodeWebviewSessionRegistry();
+    const feedback = new SurfaceFeedbackDiagnostics();
+    const session = feedback.createSession("canvas", uri.toString());
+    const collection = vscodeHost.surfaceDiagnosticCollections.at(-1)!;
+    const publications: VscodeMultiDocumentGraphPublication[] = [];
+    const completed: unknown[] = [];
+    const send = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data }));
+    const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
+      if (message.type === "rustEvaluationRequest") {
+        void rust.evaluateInput(message.input).then(
+          payload => act(() => send({ type: "rustEvaluationResponse", id: message.id, payload })),
+          error => act(() => send({ type: "rustEvaluationError", id: message.id, error: String(error) }))
+        );
+      } else if (message.type === "surfaceDiagnosticsPublication") {
+        feedback.accept(session, message);
+      } else if (message.type === "canvasFrameDrawn" && feedback.completeCanvasUpdate(session, message)) {
+        completed.push(message);
+      }
+    }) };
+    setVscodeWebviewApi(api);
+    const app = render(<VSCodeApp api={api} />);
+    const realWebview = await vi.importActual<typeof import("../src/vscode/VSCodeDrawingCanvas")>("../src/vscode/VSCodeDrawingCanvas");
+    const realRenderer = await vi.importActual<typeof import("../src/components/DrawingCanvas")>("../src/components/DrawingCanvas");
+    const drawCalls = { stroke: vi.fn(), lineTo: vi.fn() };
+    const drawContext = new Proxy({ ...drawCalls, measureText: (value: string) => ({ width: value.length * 6 }) }, {
+      get: (target, key) => Reflect.get(target, key) ?? (() => undefined), set: () => true
+    }) as unknown as CanvasRenderingContext2D;
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(drawContext);
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const problems = () => collection.entries.get(session.uri.toString()) ?? [];
+    const edit = async (version: number, paths: string) => {
+      source = sourceFor(paths);
+      document.version = version;
+      const update = feedback.beginCanvasUpdate(session, { documentVersion: version, message: "Updating Canvas…" })!;
+      expect(problems()).toContainEqual(expect.objectContaining({ code: "canvas-updating" }));
+      await act(async () => {
+        send({ type: "canvasUpdateProgress", documentVersion: version, generation: update.generation });
+        for (const listener of vscodeHost.changeListeners) listener({ document, contentChanges: [{ text: source }] });
+        send({ type: "commitText", sourceText: source, documentVersion: version, reason: "edit", hostDocumentUri: uri.toString() });
+      });
+      await waitFor(() => expect(publications.at(-1)).toMatchObject({
+        status: "current", documentVersion: version, graph: { rootSource: { normalizedSource: source } }
+      }));
+      const publication = publications.at(-1)!;
+      if (publication.status !== "current") throw new Error("expected current Host graph");
+      const identity = {
+        hostDocumentUri: publication.hostDocumentUri,
+        graphRevision: publication.graph.revision,
+        sourceRevision: publication.graph.rootSource.sourceRevision
+      };
+      if (feedback.currentCanvasUpdate(session)) feedback.setCanvasUpdateGraphIdentity(session, update, identity);
+      return { update, identity };
+    };
+    const joined = () => [...canvas.evaluation?.computedGeometry.values() ?? []].find(value => value.name === "Joined");
+    let webview: ReturnType<typeof render> | undefined;
+    let draw: ReturnType<typeof render> | undefined;
+
+    try {
+      registry.set({ documentUri: uri.toString(), surfaceKind: "canvas", receiveMultiDocumentGraphPublication: publication => {
+        publications.push(publication);
+        act(() => send(publication));
+      } });
+      await act(async () => send({ type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri: uri.toString() }));
+      host.start();
+      await waitFor(() => expect(joined()).toMatchObject({ kind: "joinedPath", length: 50 }));
+      const initial = publications.at(-1);
+      if (initial?.status !== "current") throw new Error("expected initial Host graph");
+
+      webview = render(<realWebview.VSCodeDrawingCanvas {...canvas.props as never} />);
+      const invalid = await edit(2, "WrongType");
+      expect(invalid.identity.graphRevision).toBeGreaterThan(initial.graph.revision);
+      expect(invalid.identity.sourceRevision).toBeGreaterThan(initial.graph.rootSource.sourceRevision);
+      expect(useCadDocumentStore.getState().diagnostics).toContainEqual(expect.objectContaining({ code: "invalid-source-reference" }));
+      webview.rerender(<realWebview.VSCodeDrawingCanvas {...canvas.props as never} />);
+      await waitFor(() => expect(problems()).toContainEqual(expect.objectContaining({
+        code: expect.stringMatching(/^canvas-update-(stale|unavailable)$/)
+      })));
+      expect(feedback.currentCanvasUpdate(session)).toBeNull();
+      expect(completed).toEqual([]);
+      expect(api.postMessage.mock.calls.map(([message]) => message)).toContainEqual(expect.objectContaining({
+        type: "surfaceDiagnosticsPublication", documentVersion: 2,
+        canvasUpdate: { generation: invalid.update.generation, outcome: "terminal" }
+      }));
+
+      const recovery = await edit(3, "[A, B]");
+      expect(recovery.identity.graphRevision).toBeGreaterThan(invalid.identity.graphRevision);
+      expect(recovery.identity.sourceRevision).toBeGreaterThan(invalid.identity.sourceRevision);
+      await waitFor(() => expect(joined()).toMatchObject({ kind: "joinedPath", length: 80, end: { x: 50, y: 30 } }));
+      expect(useCadDocumentStore.getState().diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      webview.rerender(<realWebview.VSCodeDrawingCanvas {...canvas.props as never} />);
+      if (!drawingSurface.props) throw new Error("expected production DrawingCanvas props");
+      draw = render(<realRenderer.DrawingCanvas {...drawingSurface.props as never} />);
+      await waitFor(() => expect(completed).toEqual([expect.objectContaining({
+        type: "canvasFrameDrawn", documentVersion: 3, updateGeneration: recovery.update.generation,
+        graphIdentity: recovery.identity
+      })]));
+      expect(drawCalls.stroke).toHaveBeenCalled();
+      expect(drawCalls.lineTo).toHaveBeenCalled();
+      expect(problems()).toEqual([]);
+    } finally {
+      draw?.unmount();
+      webview?.unmount();
+      app.unmount();
+      registry.clear();
+      host.dispose();
+      feedback.dispose();
+      getContext.mockRestore();
+      width.mockRestore();
+      height.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  }, 30000);
+
   it("reopens Stage 8 with current Source diagnostics and a coherent graph-backed Canvas frame", async () => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());

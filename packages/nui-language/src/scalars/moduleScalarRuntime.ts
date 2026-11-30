@@ -6874,6 +6874,19 @@ export const compileModuleScalarRuntime = ({
       : null;
   };
 
+  const lowerGeometryValueCollection = (valueId: string, path: readonly string[]) => {
+    const source = moduleGeometryRuntime?.resolveGeometryArrayCollectionForValueId?.(valueId, path);
+    const value = source ? lowerCollectionNode(source) : null;
+    return value ? {
+      kind: "collectionValue" as const,
+      collectionValueId: valueId,
+      // The source reference has already passed lexical order checking.
+      // Collection selectors and selected members carry their own event order.
+      targetSourceOrder: -1,
+      value
+    } : undefined;
+  };
+
   const lowerGeometryInputTarget = (
     source: RuntimeGeometryInputTarget
   ): GeometryInputTarget | null => {
@@ -6903,13 +6916,14 @@ export const compileModuleScalarRuntime = ({
     }
     if (source.kind === "collectionValue") {
       const currentPath = source.currentPath ?? [];
-      const context = contextsByKey.get(pathKey(currentPath));
       const value = lowerCollectionNode(source.value);
       if (!value) return null;
       return {
         kind: "collectionValue",
         collectionValueId: source.collectionValueId,
-        targetSourceOrder: context ? executionPositionForValue(context.path, source.targetSourceOrder) : source.targetSourceOrder,
+        targetSourceOrder: source.targetSourceOrder < 0
+          ? source.targetSourceOrder
+          : executionPositionForValue(currentPath, source.targetSourceOrder),
         value
       };
     }
@@ -7797,6 +7811,8 @@ export const compileModuleScalarRuntime = ({
                     })()
               : value.construction.kind === "offsetPath"
                 ? (() => {
+                    const reference = value.construction.collection;
+                    const collection = reference ? lowerGeometryValueCollection(reference.targetValueId, path) : undefined;
                     const sources = value.construction.sources.flatMap((source) => {
                       const lowered = lowerGeometryValuePath(source, context, executionPosition);
                       return lowered ? [lowered] : [];
@@ -7807,45 +7823,33 @@ export const compileModuleScalarRuntime = ({
                     const suppressTrimWarnings = value.construction.suppressTrimWarnings
                       ? lowerGeometryValueScalar(value.construction.suppressTrimWarnings, context)
                       : null;
-                    return distance && side && closed && suppressTrimWarnings && sources.length === value.construction.sources.length
-                      ? { kind: "offsetPath" as const, sources, distance, side, closed, suppressTrimWarnings }
+                    return distance && side && closed && suppressTrimWarnings && (!reference || collection) && sources.length === value.construction.sources.length
+                      ? { kind: "offsetPath" as const, sources, ...(collection ? { collection } : {}), distance, side, closed, suppressTrimWarnings }
                       : null;
                   })()
               : value.construction.kind === "joinedPath"
                 ? (() => {
+                    const reference = value.construction.collection;
+                    const collection = reference ? lowerGeometryValueCollection(reference.targetValueId, path) : undefined;
                     const paths = value.construction.paths.flatMap((source) => {
                       const lowered = lowerGeometryValuePath(source, context, executionPosition);
                       return lowered ? [lowered] : [];
                     });
                     const closed = value.construction.closed ? lowerGeometryValueScalar(value.construction.closed, context) : null;
-                    return closed && paths.length === value.construction.paths.length
-                      ? { kind: "joinedPath" as const, paths, closed }
+                    return closed && (!reference || collection) && paths.length === value.construction.paths.length
+                      ? { kind: "joinedPath" as const, paths, ...(collection ? { collection } : {}), closed }
                       : null;
                   })()
               : (() => {
-                const resolvedPoints = value.construction.pointsReference
-                  ? moduleGeometryRuntime?.resolvePointReferenceList(
-                    value.construction.pointsReference.source,
-                    value.statementIndex,
-                    path
-                  ) ?? null
-                  : null;
-                const resolvedPointAnchors: readonly PointAnchor[] | null = value.construction.pointsReference
-                  ? Array.isArray(resolvedPoints) ? resolvedPoints : null
-                  : null;
-                if (value.construction.pointsReference && resolvedPoints && !resolvedPointAnchors) return null;
-                const points = value.construction.pointsReference
-                  ? (resolvedPointAnchors ?? []).flatMap((anchor: PointAnchor) => {
-                    const lowered = lowerGeometryValueAnchor(anchor, executionPosition);
-                    return lowered ? [lowered] : [];
-                  })
-                  : value.construction.points.flatMap((point) => {
-                    const lowered = lowerGeometryValuePoint(point, context, executionPosition);
-                    return lowered ? [lowered] : [];
-                  });
+                const reference = value.construction.collection;
+                const collection = reference ? lowerGeometryValueCollection(reference.targetValueId, path) : undefined;
+                const points = value.construction.points.flatMap((point) => {
+                  const lowered = lowerGeometryValuePoint(point, context, executionPosition);
+                  return lowered ? [lowered] : [];
+                });
                 const closed = value.construction.closed ? lowerGeometryValueScalar(value.construction.closed, context) : null;
-                return closed && (value.construction.pointsReference || points.length === value.construction.points.length)
-                  ? { kind: "polyline" as const, points, closed }
+                return closed && (!reference || collection) && points.length === value.construction.points.length
+                  ? { kind: "polyline" as const, points, ...(collection ? { collection } : {}), closed }
                   : null;
               })();
     if (!construction) return;

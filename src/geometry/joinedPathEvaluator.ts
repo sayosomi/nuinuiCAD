@@ -9,9 +9,9 @@ import { dependencyError, geometryError } from "./evaluationContext";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
 import { approximateBezierSegmentLength } from "./evaluateGeometryPrimitives";
 import { offsetLineEndpointMeasurements } from "./lineMeasurements";
-import { resolveLineGeometryInputAt } from "./lineGeometryInput";
+import { resolveLineGeometryInputs } from "./lineGeometryInput";
 import { materializeGeometryValue } from "./materializedEvaluator";
-import { isLineLikeGeometry, isLineLikeGeometryInput, type LineLikeGeometry } from "./linePaths";
+import { isLineLikeGeometry, type LineLikeGeometry } from "./linePaths";
 import { EPSILON } from "./offsetPathMath";
 import { reverseLineLikeGeometry } from "./reversePathGeometry";
 
@@ -59,30 +59,25 @@ const segmentsForGeometry = (geometry: LineLikeGeometry): ComputedOffsetLineSegm
 export const evaluateJoinedPathElement = (element: CadElement, context: ElementEvaluationContext) => {
   if (element.type !== "joinedPath") return false;
   const { computedGeometry, elementsById, errors, disabledByGroupId } = context;
-  if (element.pathIds.length === 0) {
+  const inputs = resolveLineGeometryInputs(context, "pathIds", element.pathIds);
+  if (inputs.length === 0) {
     errors.push(geometryError(element, `${element.name} の paths は空にできません。少なくとも1つの path を指定してください。`));
     return true;
   }
 
   const orientedSources: LineLikeGeometry[] = [];
-  for (const [index, pathId] of element.pathIds.entries()) {
-    const geometryInput = resolveLineGeometryInputAt(context, "pathIds", index, pathId);
-    const source = geometryInput && isLineLikeGeometryInput(geometryInput)
-      ? "elementId" in geometryInput
-        ? geometryInput
-        : materializeGeometryValue(element, geometryInput)
-      : undefined;
+  for (const [index, { elementId: pathId, geometry }] of inputs.entries()) {
+    const source = geometry && ("elementId" in geometry ? geometry : materializeGeometryValue(element, geometry));
+    const pathName = pathId ? elementsById.get(pathId)?.name ?? pathId : `paths[${index}]`;
     if (!source || !isLineLikeGeometry(source)) {
-      errors.push(dependencyError(element, pathId, elementsById, disabledByGroupId, errors));
+      errors.push(pathId
+        ? dependencyError(element, pathId, elementsById, disabledByGroupId, errors)
+        : geometryError(element, `${element.name} の ${pathName} の geometry を評価できません。`));
       return true;
     }
     const endpoints = endpointsForGeometry(source);
     if (!endpoints) {
-      const sourceElement = elementsById.get(pathId);
-      errors.push(geometryError(
-        element,
-        `${element.name} の path「${sourceElement?.name ?? pathId}」には有効な始点または終点がありません。`
-      ));
+      errors.push(geometryError(element, `${element.name} の path「${pathName}」には有効な始点または終点がありません。`));
       return true;
     }
     if (orientedSources.length === 0) {
@@ -96,10 +91,9 @@ export const evaluateJoinedPathElement = (element: CadElement, context: ElementE
     } else if (endpointDistance(endpoints.end, currentEnd) <= EPSILON) {
       orientedSources.push(reverseLineLikeGeometry(source));
     } else {
-      const sourceElement = elementsById.get(pathId);
       errors.push(geometryError(
         element,
-        `${element.name} の path「${sourceElement?.name ?? pathId}」は現在の chain end に接続していません。path の順序または向きを確認してください。`
+        `${element.name} の path「${pathName}」は現在の chain end に接続していません。path の順序または向きを確認してください。`
       ));
       return true;
     }
@@ -123,7 +117,7 @@ export const evaluateJoinedPathElement = (element: CadElement, context: ElementE
     kind: "joinedPath",
     elementId: element.id,
     name: element.name,
-    pathIds: [...element.pathIds],
+    pathIds: inputs.flatMap(input => input.elementId === undefined ? [] : [input.elementId]),
     segments,
     closed: element.closed,
     length: segments.reduce((total, segment) => total + segment.length, 0),

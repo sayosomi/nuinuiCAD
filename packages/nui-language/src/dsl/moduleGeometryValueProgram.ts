@@ -157,11 +157,13 @@ export type GeometryValueProgramConstruction =
   | {
       kind: "polyline";
       points: readonly GeometryValueProgramPoint[];
+      collection?: Extract<GeometryInputTarget, { kind: "collectionValue" }>;
       closed: TypedScalarExpression;
     }
   | {
       kind: "offsetPath";
       sources: readonly GeometryValueProgramPath[];
+      collection?: Extract<GeometryInputTarget, { kind: "collectionValue" }>;
       distance: TypedScalarExpression;
       side: TypedScalarExpression;
       closed: TypedScalarExpression;
@@ -176,6 +178,7 @@ export type GeometryValueProgramConstruction =
   | {
       kind: "joinedPath";
       paths: readonly GeometryValueProgramPath[];
+      collection?: Extract<GeometryInputTarget, { kind: "collectionValue" }>;
       closed: TypedScalarExpression;
     }
   | {
@@ -582,7 +585,7 @@ export const buildRootGeometryValueProgram = ({
                     const side = literalScalarExpression(value.construction.side);
                     const closed = literalScalarExpression(value.construction.closed);
                     const suppressTrimWarnings = literalScalarExpression(value.construction.suppressTrimWarnings);
-                    return distance && side && closed && suppressTrimWarnings && sources.length === value.construction.sources.length
+                    return !value.construction.collection && distance && side && closed && suppressTrimWarnings && sources.length === value.construction.sources.length
                       ? { kind: "offsetPath" as const, sources, distance, side, closed, suppressTrimWarnings }
                       : null;
                   })()
@@ -593,7 +596,7 @@ export const buildRootGeometryValueProgram = ({
                       return lowered ? [lowered] : [];
                     });
                     const closed = literalScalarExpression(value.construction.closed);
-                    return closed && paths.length === value.construction.paths.length
+                    return !value.construction.collection && closed && paths.length === value.construction.paths.length
                       ? { kind: "joinedPath" as const, paths, closed }
                       : null;
                   })()
@@ -603,7 +606,7 @@ export const buildRootGeometryValueProgram = ({
                   return lowered ? [lowered] : [];
                 });
                 const closed = literalScalarExpression(value.construction.closed);
-                return closed && points.length === value.construction.points.length
+                return !value.construction.collection && closed && points.length === value.construction.points.length
                   ? { kind: "polyline" as const, points, closed }
                   : null;
               })();

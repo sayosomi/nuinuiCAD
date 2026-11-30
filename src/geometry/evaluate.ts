@@ -985,21 +985,16 @@ export const evaluateElements = (
     };
   };
 
-  const materializeGeometryInputTargets = (
-    element: CadElement,
-    targets: ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>,
+  const geometryInputMaterializer = (
+    element: CadElement | null,
     sourceOrder: number,
-    lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([])
-  ): { element: CadElement; targets: ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]> } | null => {
-    const materialized = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
-    let materializedElement = element;
-    const isTargetList = (value: GeometryInputTarget | readonly GeometryInputTarget[]): value is readonly GeometryInputTarget[] => Array.isArray(value);
-    const invalid = (target: GeometryInputTarget, issueCode: string) => {
-      errors.push(geometryError(
+    lookupBinding: (bindingId: BindingId) => ScalarEvaluation
+  ) => {
+    const invalid = (_target: GeometryInputTarget, issueCode: string) => {
+      if (element) errors.push(geometryError(
         element,
         `${element.name} の geometry collection index を評価できません。(${issueCode})`
       ));
-      void target;
     };
     const scalarEnvironmentFor = (evaluationSourceOrder: number) => ({
       lookupBinding,
@@ -1125,7 +1120,7 @@ export const evaluateElements = (
       if (target.kind === "geometryCarry") {
         const resolved = geometryCarryValues.get(target.bindingId);
         if (!resolved || resolved.kind === "unavailable") {
-          if (parameterKey === "source" && (element.type === "materializedPoint" || element.type === "materializedLine" || element.type === "materializedPath")) {
+          if (parameterKey === "source" && element && (element.type === "materializedPoint" || element.type === "materializedLine" || element.type === "materializedPath")) {
             errors.push(geometryError(element, `${element.name} の source geometry が利用できません。依存先を確認してください。`));
             return null;
           }
@@ -1133,7 +1128,7 @@ export const evaluateElements = (
           return null;
         }
         if (resolved.kind === "point") {
-          if (element.type === "materializedPoint" && parameterKey === "source") {
+          if (element?.type === "materializedPoint" && parameterKey === "source") {
             const syntheticElementId = `geometry-carry:${target.bindingId}`;
             computedGeometry.set(syntheticElementId, {
               ...resolved,
@@ -1266,6 +1261,19 @@ export const evaluateElements = (
       return selected;
     };
 
+    return { materialize, materializeCollectionNode };
+  };
+
+  const materializeGeometryInputTargets = (
+    element: CadElement,
+    targets: ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>,
+    sourceOrder: number,
+    lookupBinding: (bindingId: BindingId) => ScalarEvaluation
+  ): { element: CadElement; targets: ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]> } | null => {
+    const materialized = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
+    let materializedElement = element;
+    const isTargetList = (value: GeometryInputTarget | readonly GeometryInputTarget[]): value is readonly GeometryInputTarget[] => Array.isArray(value);
+    const { materialize, materializeCollectionNode } = geometryInputMaterializer(element, sourceOrder, lookupBinding);
     for (const [parameterKey, target] of targets) {
       if (isTargetList(target)) {
         const selected = target.map((candidate) => materialize(candidate, parameterKey));
@@ -1460,22 +1468,11 @@ export const evaluateElements = (
     }
   };
 
-  const resolveGeometryValueProgramTarget = (
-    target: import("@nuinuicad/nui-language").GeometryValueProgramTarget,
+  const resolveSelectedGeometryValueInput = (
+    selectedTarget: GeometryInputTarget,
     sourceOrder: number,
-    lookupBinding: (bindingId: BindingId) => ScalarEvaluation = activeGeometryValueBindingLookup ?? scalarBindingLookupFor([])
+    lookupBinding: (bindingId: BindingId) => ScalarEvaluation
   ): GeometryBuiltinTargetLookupResult | undefined => {
-    if (target.kind !== "geometryInputTarget") return resolveGeometryTargetForEvaluation(target, sourceOrder, lookupBinding);
-    const contextElement = elements[0] ?? ({ id: "geometry-value-program", name: "Geometry value" } as CadElement);
-    const materialized = materializeGeometryInputTargets(
-      contextElement,
-      new Map([["geometry-value-program", target.target]]),
-      sourceOrder,
-      lookupBinding
-    );
-    const selected = materialized?.targets.get("geometry-value-program");
-    if (!selected || Array.isArray(selected)) return undefined;
-    const selectedTarget = selected as GeometryInputTarget;
     if (selectedTarget.kind === "coordinate") {
       const anchor = selectedTarget.anchor;
       return anchor.mode === "coordinate" && typeof anchor.x === "number" && typeof anchor.y === "number"
@@ -1502,6 +1499,25 @@ export const evaluateElements = (
       }, sourceOrder, lookupBinding);
     }
     return undefined;
+  };
+
+  const resolveGeometryValueProgramTarget = (
+    target: import("@nuinuicad/nui-language").GeometryValueProgramTarget,
+    sourceOrder: number,
+    lookupBinding: (bindingId: BindingId) => ScalarEvaluation = activeGeometryValueBindingLookup ?? scalarBindingLookupFor([])
+  ): GeometryBuiltinTargetLookupResult | undefined => {
+    if (target.kind !== "geometryInputTarget") return resolveGeometryTargetForEvaluation(target, sourceOrder, lookupBinding);
+    const selected = geometryInputMaterializer(null, sourceOrder, lookupBinding).materialize(target.target);
+    return selected ? resolveSelectedGeometryValueInput(selected, sourceOrder, lookupBinding) : undefined;
+  };
+
+  const resolveGeometryValueCollection = (
+    collection: Extract<GeometryInputTarget, { kind: "collectionValue" }>,
+    sourceOrder: number
+  ) => {
+    const lookupBinding = activeGeometryValueBindingLookup ?? scalarBindingLookupFor([]);
+    return geometryInputMaterializer(null, sourceOrder, lookupBinding).materializeCollectionNode(collection.value)
+      ?.map(target => resolveSelectedGeometryValueInput(target, sourceOrder, lookupBinding));
   };
 
   const structuralPointForValueTarget = (
@@ -1991,8 +2007,11 @@ export const evaluateElements = (
         return;
       }
       const closed = evaluateGeometryValueBoolean(entry.construction.closed, sourceOrder);
-      const points = entry.construction.points.map((point) => structuralPointForProgramPoint(point, sourceOrder));
-      if (closed === undefined || points.some((point) => !point)) {
+      const points = entry.construction.collection
+        ? resolveGeometryValueCollection(entry.construction.collection, sourceOrder)?.map(point =>
+            point?.kind === "point" ? { x: point.x, y: point.y } : undefined)
+        : entry.construction.points.map(point => structuralPointForProgramPoint(point, sourceOrder));
+      if (closed === undefined || !points || points.some((point) => !point)) {
         appendGeometryValueError(entry, "Polyline geometry value construction inputs are unavailable or invalid.");
         return;
       }
@@ -2034,11 +2053,11 @@ export const evaluateElements = (
         return;
       }
       const closed = evaluateGeometryValueBoolean(entry.construction.closed, sourceOrder);
-      const sources = entry.construction.paths.map((path) => {
-        const geometry = resolveGeometryValueProgramTarget(path.target, sourceOrder);
-        return geometry && geometry.kind !== "unavailable" && isLineLikeGeometryInput(geometry) ? geometry : undefined;
-      });
-      if (closed === undefined || sources.some((source) => !source)) {
+      const sources = (entry.construction.collection
+        ? resolveGeometryValueCollection(entry.construction.collection, sourceOrder)
+        : entry.construction.paths.map(source => resolveGeometryValueProgramTarget(source.target, sourceOrder))
+      )?.map(geometry => geometry && geometry.kind !== "unavailable" && isLineLikeGeometryInput(geometry) ? geometry : undefined);
+      if (closed === undefined || !sources || sources.some((source) => !source)) {
         appendGeometryValueError(entry, "Join geometry value construction inputs are unavailable or invalid.");
         return;
       }
@@ -2095,13 +2114,13 @@ export const evaluateElements = (
       const side = evaluateGeometryValueSide(entry.construction.side, sourceOrder);
       const closed = evaluateGeometryValueBoolean(entry.construction.closed, sourceOrder);
       const suppressTrimWarnings = evaluateGeometryValueBoolean(entry.construction.suppressTrimWarnings, sourceOrder);
-      const sources = entry.construction.sources.map((source) => {
-        const geometry = resolveGeometryValueProgramTarget(source.target, sourceOrder);
-        return geometry && geometry.kind !== "unavailable" && isLineLikeGeometryInput(geometry) ? geometry : undefined;
-      });
+      const sources = (entry.construction.collection
+        ? resolveGeometryValueCollection(entry.construction.collection, sourceOrder)
+        : entry.construction.sources.map(source => resolveGeometryValueProgramTarget(source.target, sourceOrder))
+      )?.map(geometry => geometry && geometry.kind !== "unavailable" && isLineLikeGeometryInput(geometry) ? geometry : undefined);
       if (
         distance === undefined || side === undefined || closed === undefined || suppressTrimWarnings === undefined ||
-        sources.some((source) => !source)
+        !sources || sources.some((source) => !source)
       ) {
         appendGeometryValueError(entry, "Offset geometry value construction inputs are unavailable or invalid.");
         return;

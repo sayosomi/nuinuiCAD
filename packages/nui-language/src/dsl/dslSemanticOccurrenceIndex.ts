@@ -24,6 +24,7 @@ import type {
   RecordValueExpressionSemantic
 } from "./recordSemanticAnalysis";
 import type {
+  ModuleArgumentSemantic,
   ModuleGeometryReferenceSemantic,
   ModuleGeometryValueExpressionSemantic,
   ModuleRecordReferenceSemantic,
@@ -863,7 +864,8 @@ type ModuleGeometryOccurrenceInput = {
 const addModuleGeometryValueExpressionOccurrences = (
   expression: ModuleGeometryValueExpressionSemantic,
   addGeometry: (reference: ModuleGeometryOccurrenceInput) => void,
-  addScalarReferences?: (scalar: ModuleScalarExpressionSemantic) => void
+  addScalarReferences?: (scalar: ModuleScalarExpressionSemantic) => void,
+  addCollectionReference?: (collection: Extract<ModuleArgumentSemantic, { kind: "collection" }>) => void
 ) => {
   const addScalar = (scalar: ModuleScalarExpressionSemantic | null) => {
     if (scalar) addScalarReferences?.(scalar);
@@ -882,6 +884,10 @@ const addModuleGeometryValueExpressionOccurrences = (
     }
     if ("ast" in value && "geometryProperties" in value) {
       addScalar(value as ModuleScalarExpressionSemantic);
+      return;
+    }
+    if ("kind" in value && value.kind === "collection" && "targetValueId" in value) {
+      addCollectionReference?.(value as Extract<ModuleArgumentSemantic, { kind: "collection" }>);
       return;
     }
     for (const child of Object.values(value)) visitConstruction(child);
@@ -986,6 +992,32 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
     }
   };
 
+  const addCollectionReference = (statementIndex: number, span: { start: number; end: number }, targetValueId: string) => {
+    const targetValue = analysis.valuesByStatementId.get(targetValueId);
+    if (targetValue) {
+      addReference(statementIndex, span, geometryArrayValueIdentity(compiled, targetValue.statementId));
+      return;
+    }
+    const parameter = parameterForValueId(targetValueId);
+    if (parameter) {
+      addReference(statementIndex, span, geometryArrayParameterIdentity(parameter.definitionStatementId, parameter.parameterIndex), true);
+      return;
+    }
+    const deferred = parseGeometryArrayDeferredModuleExportId(targetValueId);
+    if (deferred) addDeferredExportReference(statementIndex, span, deferred.instanceStatementId, deferred.exportName);
+  };
+  const moduleAnalysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  for (const value of [
+    ...moduleAnalysis?.geometryValues ?? [],
+    ...moduleAnalysis?.definitions.flatMap(definition => definition.localGeometryValues) ?? []
+  ]) {
+    const expression = value.valueExpression ?? (value.construction
+      ? { kind: "construction" as const, span: value.construction.span, construction: value.construction }
+      : null);
+    if (expression) addModuleGeometryValueExpressionOccurrences(expression, () => undefined, undefined,
+      collection => addCollectionReference(value.statementIndex, collection.span, collection.targetValueId));
+  }
+
   const visitNestedGeometryArrayValue = (
     statementIndex: number,
     value: NonNullable<GeometryArrayValueSemantic["value"]>
@@ -1060,18 +1092,7 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
       }
       return;
     }
-    const targetValue = analysis.valuesByStatementId.get(value.targetValueId);
-    if (targetValue) {
-      addReference(statementIndex, value.sourceSpan, geometryArrayValueIdentity(compiled, targetValue.statementId));
-      return;
-    }
-    const parameter = parameterForValueId(value.targetValueId);
-    if (parameter) {
-      addReference(statementIndex, value.sourceSpan, geometryArrayParameterIdentity(parameter.definitionStatementId, parameter.parameterIndex), true);
-      return;
-    }
-    const deferred = parseGeometryArrayDeferredModuleExportId(value.targetValueId);
-    if (deferred) addDeferredExportReference(statementIndex, value.sourceSpan, deferred.instanceStatementId, deferred.exportName);
+    addCollectionReference(statementIndex, value.sourceSpan, value.targetValueId);
   };
 
   for (const value of analysis.values) {
@@ -1490,7 +1511,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const addScalar = (expression: ModuleScalarExpressionSemantic | undefined) => {
       for (const reference of expression?.references ?? []) {
         addCollectionIndexBase(statementIndex, reference);
-        addRootScalarReference(statementIndex, reference);
+        if (reference.target?.kind === "parameter") {
+          addPhysicalOccurrence(add, compiled, statementIndex, reference.nameSpan, moduleParameterIdentity(reference.target), "reference");
+        } else {
+          addRootScalarReference(statementIndex, reference);
+        }
       }
       for (const property of expression?.geometryProperties ?? []) addGeometry(statementIndex, property);
       addGeometryBuiltinArguments(statementIndex, expression);

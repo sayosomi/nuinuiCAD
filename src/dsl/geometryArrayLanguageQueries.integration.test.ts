@@ -3,7 +3,7 @@ import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-lan
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslDefinition } from "@nuinuicad/nui-language";
 import { queryDslReferences } from "@nuinuicad/nui-language";
-import { planDslRenameEdits } from "@nuinuicad/nui-language";
+import { planDslRenameEdits, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 
 const revision = 7;
 
@@ -88,4 +88,49 @@ describe("geometry array language queries", () => {
     expect(plan!.edits.map((edit) => source.slice(edit.from, edit.to))).toEqual(["lines", "lines"]);
     expect(plan!.edits.every((edit) => edit.newText === "edges")).toBe(true);
   });
+  it.each([
+    ["path", "boolean", "if (flag) { [A] } else { [] }", "true", "line A = segment(start: (0, 0), end: (1, 0))"],
+    ["point", "boolean", "if (flag) { [A] } else { [] }", "true", "point A = coordinate(x: 0, y: 0)"],
+    ["path", "choice(first, second)", "match flag { @first => [A] @second => [] }", "@first", "line A = segment(start: (0, 0), end: (1, 0))"]
+  ])("resolves and renames a %s[] controller through its parameter slot", (type, parameterType, expression, argument, element) => {
+    const text = `nui 1
+module Draft(flag: ${parameterType}) {
+  ${element}
+  const members: ${type}[] = ${expression}
+  point Count = coordinate(x: members.length, y: 0)
+}
+instance Use = Draft(flag: ${argument})`;
+    const snapshot = { source: sourceSnapshot(text), semantic: semantic(text) };
+    const [declaration, reference, label] = Array.from(text.matchAll(/flag/g), match => ({
+      from: match.index, to: match.index + match[0].length
+    }));
+    expect(snapshot.semantic.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(queryDslDefinition({ ...snapshot, position: reference!.from + 1 })).toMatchObject({
+      referenceRange: reference, declarationRange: declaration
+    });
+    expect(queryDslReferences({ ...snapshot, position: reference!.from + 1 })).toMatchObject({
+      declarationRange: declaration, referenceRanges: [reference, label]
+    });
+    const plan = planDslRenameEdits(snapshot, reference!.from + 1, "selected");
+    expect(plan?.edits.map(({ from, to }) => ({ from, to }))).toEqual([declaration, reference, label]);
+    expect(plan?.edits.every(edit => edit.newText === "selected")).toBe(true);
+  });
+
+  it("uses the resolved array identity for a pure Join collection reference", () => {
+    const text = `nui 1
+line A = segment(start: (0, 0), end: (10, 0))
+const edges: path[] = if (true) { [A] } else { [] }
+const joined: path = join(paths: edges, closed: false)
+point Read = coordinate(x: joined.length, y: 0)`;
+    const snapshot = { source: sourceSnapshot(text), semantic: semantic(text) };
+    const position = positionAt(text, "paths: edges");
+    expect(queryDslDefinition({ ...snapshot, position })).toMatchObject({
+      declarationRange: { from: text.indexOf("edges"), to: text.indexOf("edges") + 5 },
+      referenceRange: { from: position - 5, to: position }
+    });
+    const result = planDslRenameEditsResult(snapshot, position - 1, "outline");
+    expect(result, JSON.stringify(result)).toMatchObject({ status: "ok" });
+    if (result.status === "ok") expect(result.plan.edits.map(edit => text.slice(edit.from, edit.to))).toEqual(["edges", "edges"]);
+  });
+
 });

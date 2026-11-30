@@ -32,7 +32,7 @@ import type { DslDiagnostic, DslSpan } from "./dslTypes";
 import type { ScannedArg } from "./dslArgScanner";
 import { commonArgSpecs, type DslArgSpec, type DslConstructionSpec } from "./dslConstructions";
 import type { DslMajorVersion } from "./dslVersion";
-import { lowerSourceGeometryArrayLineReferenceList, lowerSourceGeometryArrayPointReferenceList } from "./geometryArrayRuntimeLowering";
+import { canDeferSourceLineCollection, lowerSourceGeometryArrayLineReferenceList, lowerSourceGeometryArrayPointReferenceList } from "./geometryArrayRuntimeLowering";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { isDslOptionalValueType } from "./dslValueTypes";
 
@@ -704,6 +704,12 @@ export const applyArgs = (
           const sourceLowered = moduleLowered ?? lowerSourceGeometryArrayLineReferenceList(value, resolvers.index, next);
           if (sourceLowered && isDeferredGeometryInputTarget(sourceLowered)) {
             resolvers.recordGeometryInputTarget?.(next.id, parameterKey, sourceLowered);
+            next = setParameterValue(next, parameterKey, []);
+            break;
+          }
+          // The document prepass has the collection type. Its selected members
+          // are lowered on the subsequent pass with the scalar/Module context.
+          if (sourceLowered === null && canDeferSourceLineCollection(value, resolvers.index, next)) {
             next = setParameterValue(next, parameterKey, []);
             break;
           }

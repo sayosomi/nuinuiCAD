@@ -76,6 +76,25 @@ describe("DSL lint diagnostics", () => {
     expect(lintFor(referencedSource).some((diagnostic) => diagnostic.code === "unused-module-parameter")).toBe(false);
   });
 
+  it.each([
+    ["path", "boolean", "if (selected) { [A] } else { [] }", "true", "line A = segment(start: (0, 0), end: (1, 0))"],
+    ["point", "boolean", "if (selected) { [A] } else { [] }", "true", "point A = coordinate(x: 0, y: 0)"],
+    ["path", "choice(first, second)", "match selected { @first => [A] @second => [] }", "@first", "line A = segment(start: (0, 0), end: (1, 0))"]
+  ])("counts a %s[] controller as authored parameter usage", (type, parameterType, expression, value, element) => {
+    const source = `nui 1
+module Draft(selected: ${parameterType}, unused: boolean) {
+  ${element}
+  const members: ${type}[] = ${expression}
+  point Count = coordinate(x: members.length, y: 0)
+}
+instance Use = Draft(selected: ${value}, unused: true)`;
+    const compiled = compiledFor(source);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(lintFor(source)
+      .filter(diagnostic => diagnostic.code === "unused-module-parameter")
+      .map(diagnostic => rangeText(source, diagnostic))).toEqual(["unused"]);
+  });
+
   it("warns for an unused private Module and not for a referenced one", () => {
     const unusedSource = "nui 1\nmodule Private() {\n}\n";
     const unusedDiagnostics = lintFor(unusedSource);

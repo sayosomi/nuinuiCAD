@@ -748,13 +748,14 @@ export type ModuleGeometryConstructionSemantic =
       kind: "polyline";
       span: DslSpan;
       points: readonly ModuleGeometryReferenceSemantic[];
-      pointsReference: { source: string; span: DslSpan } | null;
+      collection: Extract<ModuleArgumentSemantic, { kind: "collection" }> | null;
       closed: ModuleScalarExpressionSemantic | null;
     }
   | {
       kind: "offsetPath";
       span: DslSpan;
       sources: readonly ModuleGeometryReferenceSemantic[];
+      collection: Extract<ModuleArgumentSemantic, { kind: "collection" }> | null;
       distance: ModuleScalarExpressionSemantic | null;
       side: ModuleScalarExpressionSemantic | null;
       closed: ModuleScalarExpressionSemantic | null;
@@ -771,6 +772,7 @@ export type ModuleGeometryConstructionSemantic =
       kind: "joinedPath";
       span: DslSpan;
       paths: readonly ModuleGeometryReferenceSemantic[];
+      collection: Extract<ModuleArgumentSemantic, { kind: "collection" }> | null;
       closed: ModuleScalarExpressionSemantic | null;
     }
   | {

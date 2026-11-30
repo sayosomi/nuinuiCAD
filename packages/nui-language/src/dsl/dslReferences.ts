@@ -29,6 +29,7 @@ export type NameIndex = {
     sourceNamespace: SourceLexicalNamespaceIndex;
     elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
     statementIndexByElementId: ReadonlyMap<ElementId, number>;
+    deferLineCollections?: boolean;
     geometryValueByStatementIndex?: ReadonlyMap<number, {
       kind: "value" | "drawable";
       occurrence?: GeometryValueOccurrence;
@@ -43,6 +44,7 @@ export const createNameIndex = (
   sourceLexicalResolution?: {
     sourceNamespace: SourceLexicalNamespaceIndex;
     elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
+    deferLineCollections?: boolean;
     geometryValueByStatementIndex?: ReadonlyMap<number, {
       kind: "value" | "drawable";
       occurrence?: GeometryValueOccurrence;
@@ -72,6 +74,7 @@ export const createNameIndex = (
             sourceNamespace: sourceLexicalResolution.sourceNamespace,
             elementIdByStatementIndex: sourceLexicalResolution.elementIdByStatementIndex,
             statementIndexByElementId,
+            deferLineCollections: sourceLexicalResolution.deferLineCollections,
             ...(sourceLexicalResolution.geometryValueByStatementIndex
               ? { geometryValueByStatementIndex: sourceLexicalResolution.geometryValueByStatementIndex }
               : {})

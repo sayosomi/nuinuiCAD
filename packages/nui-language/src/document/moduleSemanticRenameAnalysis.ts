@@ -117,17 +117,13 @@ const sameScopeCollision = (
   return { conflictingName: conflictingDeclaration.name, ...(conflictingRange ? { conflictingRange } : {}) };
 };
 
-const geometryArraySemanticOccurrences = (
+const canonicalModuleOccurrences = (
   compiled: CompiledDslDocument,
   target: ModuleSemanticTarget
 ): {
   declaration: { from: number; to: number };
   tokens: readonly { from: number; to: number; target: ModuleSemanticTarget }[];
 } | null => {
-  if (
-    target.kind !== "moduleSource" ||
-    !compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.valuesByStatementId.has(target.statementId)
-  ) return null;
   const key = dslSemanticIdentityKey({ kind: "module", target });
   const occurrences = createDslSemanticOccurrenceIndex(compiled).occurrences.filter((occurrence) =>
     dslSemanticIdentityKey(occurrence.identity) === key
@@ -372,7 +368,11 @@ export const analyzeModuleSemanticRename = (
   if (sourceText.replace(/\r\n/g, "\n") !== compiled.spans.sourceMap.source) return { verdict: "rejected", reason: "stale" };
   if (!validIdentifier(newName)) return { verdict: "rejected", reason: "invalid-name", detail: "名前をDSL識別子として安全に表現できません。" };
   const index = createModuleSemanticRangeIndex(compiled);
-  const geometryArrayOccurrences = geometryArraySemanticOccurrences(compiled, target);
+  const geometryArrayOccurrences = target.kind === "moduleSource" &&
+    compiled.sourceLexicalNamespace.geometryArraySemanticAnalysis?.valuesByStatementId.has(target.statementId)
+    ? canonicalModuleOccurrences(compiled, target)
+    : null;
+  const parameterOccurrences = target.kind === "moduleParameter" ? canonicalModuleOccurrences(compiled, target) : null;
   const geometryArrayOnly = geometryArrayOccurrences !== null && !compiled.moduleSemanticAnalysis;
   if (!compiled.moduleSemanticAnalysis && !geometryArrayOnly) return { verdict: "rejected", reason: "stale" };
   const declaration = moduleSemanticDeclarationRange(index, target) ?? geometryArrayOccurrences?.declaration;
@@ -392,7 +392,7 @@ export const analyzeModuleSemanticRename = (
   const targetKey = moduleSemanticTargetKey(target);
   const entries: SourceSemanticRenameSpliceEntry[] = [];
   const seen = new Set<string>();
-  const tokens = geometryArrayOccurrences?.tokens ?? index.tokens;
+  const tokens = parameterOccurrences?.tokens ?? geometryArrayOccurrences?.tokens ?? index.tokens;
   for (const token of tokens) {
     if (moduleSemanticTargetKey(token.target) !== targetKey) continue;
     const statementIndex = statementIndexForOffset(compiled, token.from);

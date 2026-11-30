@@ -117,6 +117,27 @@ const lowerPointValue = (
   return anchors;
 };
 
+const sourceLineCollectionFor = (token: string, index: NameIndex, currentElement?: CadElement) => {
+  const sourceResolution = index.sourceLexicalResolution;
+  const analysis = sourceResolution?.sourceNamespace.geometryArraySemanticAnalysis;
+  if (!sourceResolution || !analysis || !currentElement) return null;
+  const statementIndex = sourceResolution.statementIndexByElementId.get(currentElement.id);
+  if (statementIndex === undefined) return null;
+
+  const parsed = parseDslSourceReference(token.trim());
+  if (parsed.kind !== "valid" || parsed.reference.property) return null;
+  const path = parseDslReferenceToken(parsed.reference.pathText);
+  const lookup = resolveSourceLexicalPath(sourceResolution.sourceNamespace, statementIndex, path);
+  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration") return null;
+  const semantic = analysis.valuesByStatementIndex.get(lookup.declaration.statementIndex);
+  return semantic?.value && semantic.type.elementType !== "point" ? semantic : null;
+};
+
+export const canDeferSourceLineCollection = (token: string, index: NameIndex, element: CadElement): boolean =>
+  index.sourceLexicalResolution?.deferLineCollections === true &&
+  (element.type === "joinedPath" || element.type === "offsetLine") &&
+  sourceLineCollectionFor(token, index, element) !== null;
+
 /**
  * Lower a whole source-authored `line[]`/`path[]` reference only at an
  * existing line-list consumer boundary. The source semantic value remains
@@ -131,17 +152,8 @@ export const lowerSourceGeometryArrayLineReferenceList = (
 ): readonly ElementId[] | RuntimeGeometryInputTarget | null => {
   const sourceResolution = index.sourceLexicalResolution;
   const analysis = sourceResolution?.sourceNamespace.geometryArraySemanticAnalysis;
-  if (!sourceResolution || !analysis || !currentElement) return null;
-  const statementIndex = sourceResolution.statementIndexByElementId.get(currentElement.id);
-  if (statementIndex === undefined) return null;
-
-  const parsed = parseDslSourceReference(token.trim());
-  if (parsed.kind !== "valid" || parsed.reference.property) return null;
-  const path = parseDslReferenceToken(parsed.reference.pathText);
-  const lookup = resolveSourceLexicalPath(sourceResolution.sourceNamespace, statementIndex, path);
-  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration") return null;
-  const semantic = analysis.valuesByStatementIndex.get(lookup.declaration.statementIndex);
-  if (!semantic?.value || semantic.type.elementType === "point") return null;
+  const semantic = sourceLineCollectionFor(token, index, currentElement);
+  if (!sourceResolution || !analysis || !semantic?.value) return null;
   const selectedStageLiteral = (value: GeometryArraySemanticValue<GeometryArraySourceTarget>, seen: ReadonlySet<string>): Extract<GeometryArraySemanticValue<GeometryArraySourceTarget>, { kind: "literal" }> | null => {
     if (value.kind === "literal") return value;
     if (value.kind !== "alias" || seen.has(value.targetValueId)) return null;
