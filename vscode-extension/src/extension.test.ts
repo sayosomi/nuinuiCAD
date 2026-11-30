@@ -3080,6 +3080,137 @@ describe("VS Code production document lifecycle", () => {
     await Promise.all([...pending]);
   });
 
+  it("forwards the Host-selected current root graph diagnostic through Output Preview with exact Source provenance", async () => {
+    const source = ["nui 1", 'import "./missing.nui" as missing'].join("\n");
+    const document = documentFor(
+      "/tmp/output-preview-current-graph-error.nui",
+      "file:///tmp/output-preview-current-graph-error.nui",
+      source
+    );
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const graphHost = createVscodeModuleMultiDocumentHost();
+    mocks.multiDocumentHost = {
+      diagnosticsStateFor: vi.fn((candidate: TestDocument) =>
+        graphHost.diagnosticsStateFor(candidate as unknown as import("vscode").TextDocument)),
+      onDiagnosticsChanged: vi.fn()
+    };
+    setup(false, editor, [document], undefined, () => graphHost.start());
+
+    let state: VscodeMultiDocumentDiagnosticsState | undefined;
+    await vi.waitFor(() => {
+      state = graphHost.diagnosticsStateFor(document as unknown as import("vscode").TextDocument);
+      expect(state.status).toBe("current");
+      if (state.status === "current") expect(state.documentVersion).toBe(document.version);
+    });
+    if (state?.status !== "current" || state.owner !== "multi-document") {
+      throw new Error("missing current Host graph diagnostics state");
+    }
+    for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+    const selectedDiagnostic = state.snapshot.diagnostics.find((diagnostic) =>
+      diagnostic.severity === "error" && diagnostic.location.source.kind === "root-current" &&
+      diagnostic.location.source.documentId === document.uri.toString()
+    );
+    if (!selectedDiagnostic || selectedDiagnostic.location.source.kind !== "root-current") {
+      throw new Error("missing selected current root graph error");
+    }
+    const sourceCollection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
+    await vi.waitFor(() => expect(sourceCollection.entries.get(document.uri.toString())).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: selectedDiagnostic.code, severity: 0 })])
+    ));
+
+    const panel = openOutputPreviewPanelFor(editor);
+    const rendererMessages: VscodeToExtensionMessage[] = [];
+    const bridgeErrors: unknown[] = [];
+    const pending = new Set<Promise<void>>();
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      const data = JSON.parse(JSON.stringify(message));
+      queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = {
+      postMessage: (message) => {
+        rendererMessages.push(message);
+        const request = messageHandlerFor(panel)(message).catch((error) => { bridgeErrors.push(error); });
+        pending.add(request);
+        void request.then(() => pending.delete(request));
+      }
+    };
+    useCadDocumentStore.setState(initialCadDocumentState());
+    render(createElement(OutputPreviewApp, { api }));
+
+    const hostGraphMessage = () => panel.webview.postMessage.mock.calls
+      .map(([message]) => message as ExtensionToVscodeMessage)
+      .filter((message): message is Extract<ExtensionToVscodeMessage, { type: "multiDocumentGraphPublication" }> =>
+        message.type === "multiDocumentGraphPublication" && message.status === "current" &&
+        message.documentVersion === document.version && message.graph.rootDocumentId === document.uri.toString()
+      )
+      .at(-1);
+    await waitFor(() => {
+      expect(hostGraphMessage()?.outputPreview?.error).toBe(selectedDiagnostic.message);
+      expect(hostGraphMessage()?.graph.diagnostics).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          code: selectedDiagnostic.code,
+          message: selectedDiagnostic.message,
+          location: expect.objectContaining({
+            source: expect.objectContaining({
+              kind: "root-current",
+              documentId: document.uri.toString(),
+              sourceRevision: selectedDiagnostic.location.source.sourceRevision
+            }),
+            range: selectedDiagnostic.location.range
+          })
+        })
+      ]));
+    });
+    expect(hostGraphMessage()?.outputPreview?.errorSourceProvenance).toMatchObject({
+      documentUri: document.uri.toString(),
+      sourceRevision: selectedDiagnostic.location.source.sourceRevision,
+      range: selectedDiagnostic.location.range,
+      diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(
+        document.uri.toString(),
+        selectedDiagnostic.location.source.sourceRevision,
+        selectedDiagnostic
+      ),
+      severity: "error",
+      graphAuthority: {
+        hostDocumentUri: document.uri.toString(),
+        documentVersion: document.version,
+        rootSourceRevision: selectedDiagnostic.location.source.sourceRevision
+      }
+    });
+
+    const outputFailure = () => rendererMessages
+      .filter((message): message is Extract<VscodeToExtensionMessage, { type: "surfaceDiagnosticsPublication" }> =>
+        message.type === "surfaceDiagnosticsPublication" && message.surface === "outputPreview"
+      )
+      .flatMap((message) => message.diagnostics)
+      .find((diagnostic) => diagnostic.id === "output-preview-unavailable");
+    await waitFor(() => expect(outputFailure()?.sourceProvenance).toMatchObject({
+      documentUri: document.uri.toString(),
+      sourceRevision: selectedDiagnostic.location.source.sourceRevision,
+      kind: "diagnostic",
+      diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(
+        document.uri.toString(),
+        selectedDiagnostic.location.source.sourceRevision,
+        selectedDiagnostic
+      )
+    }));
+    expect(outputFailure()?.physicalSpan?.segments).toEqual([selectedDiagnostic.location.range]);
+    expect(surfaceFeedbackCollectionFor().entries.has(document.uri.toString())).toBe(false);
+    expect(surfaceFeedbackCollectionFor().entries.has(
+      surfaceFeedbackVirtualUriFor(document.uri.toString(), "outputPreview")
+    )).toBe(false);
+    expect(sourceCollection.entries.get(document.uri.toString())).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: selectedDiagnostic.code, severity: 0 })])
+    );
+    expect(sourceCollection.entries.get(document.uri.toString())?.filter((diagnostic) =>
+      diagnostic.severity === 0
+    )).toHaveLength(1);
+    expect(bridgeErrors).toEqual([]);
+    await Promise.all([...pending]);
+  });
+
   it("restarts Output Preview presentation sequence only after confirming a recreated incarnation", async () => {
     const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
     const editor = editorFor(documentFor("/tmp/output-incarnation.nui", "file:///tmp/output-incarnation.nui", source));

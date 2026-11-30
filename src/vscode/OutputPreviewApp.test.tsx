@@ -9,7 +9,10 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { buildOutputPlan, type OutputPlan } from "../output/outputCore";
 import { evaluateElementsReferencePayload } from "../geometry/evaluationEngine";
 import { OutputPreviewApp } from "./OutputPreviewApp";
-import { outputPreviewDiagnosticSourceRangeFor } from "./outputPreviewDiagnostics";
+import {
+  outputPreviewDiagnosticSourceRangeFor,
+  outputPreviewSourceDiagnosticIdentityFor
+} from "./outputPreviewDiagnostics";
 import { outputPreviewPathDataFor } from "./outputPreviewRendering";
 import {
   fitOutputPreviewViewport,
@@ -3807,6 +3810,113 @@ describe("Output Preview application", () => {
         })]
       });
     });
+  });
+
+  it.each([
+    "unrelated diagnostic identity",
+    "stale document version",
+    "stale source revision",
+    "stale graph authority",
+    "ambiguous duplicate graph diagnostic"
+  ] as const)("uses a virtual fallback for %s Host provenance", async (invalidCause) => {
+    const { publication: valid } = await importedGraphPublication(importedRoot);
+    const importDeclaration = 'import "./dart_seam.nui" as dart_seam';
+    const importStart = importedRoot.indexOf(importDeclaration);
+    const range = { from: importStart, to: importStart + importDeclaration.length };
+    const diagnostic = {
+      code: "import-missing",
+      message: "The imported dependency is missing.",
+      presentation: { key: "diagnostic.import-missing", parameters: { path: "./dart_seam.nui" } },
+      location: {
+        source: { kind: "root-current" as const, documentId: importedRootUri, sourceRevision: 1 },
+        range
+      },
+      relatedLocations: []
+    };
+    const graphAuthority = {
+      hostDocumentUri: importedRootUri,
+      documentVersion: valid.documentVersion,
+      graphRevision: valid.graph.revision,
+      rootSourceRevision: valid.graph.rootSource.sourceRevision
+    };
+    const proof = {
+      documentUri: importedRootUri,
+      sourceRevision: 1,
+      range,
+      diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(
+        importedRootUri,
+        1,
+        { ...diagnostic, severity: "error" }
+      ),
+      severity: "error" as const,
+      graphAuthority
+    };
+    let errorSourceProvenance = proof;
+    let graphDiagnostics = [diagnostic];
+    if (invalidCause === "unrelated diagnostic identity") {
+      errorSourceProvenance = {
+        ...proof,
+        diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(importedRootUri, 1, {
+          severity: "error",
+          code: "other-cause",
+          presentation: { key: "diagnostic.other-cause" }
+        })
+      };
+    } else if (invalidCause === "stale document version") {
+      errorSourceProvenance = {
+        ...proof,
+        graphAuthority: { ...graphAuthority, documentVersion: graphAuthority.documentVersion - 1 }
+      };
+    } else if (invalidCause === "stale source revision") {
+      errorSourceProvenance = {
+        ...proof,
+        sourceRevision: proof.sourceRevision - 1,
+        graphAuthority: { ...graphAuthority, rootSourceRevision: graphAuthority.rootSourceRevision - 1 }
+      };
+    } else if (invalidCause === "stale graph authority") {
+      errorSourceProvenance = {
+        ...proof,
+        graphAuthority: { ...graphAuthority, graphRevision: graphAuthority.graphRevision + 1 }
+      };
+    } else {
+      graphDiagnostics = [diagnostic, diagnostic];
+    }
+    const publication = {
+      ...valid,
+      graph: { ...valid.graph, valid: false, diagnostics: graphDiagnostics },
+      outputPreview: {
+        sequence: 2,
+        error: diagnostic.message,
+        errorSourceProvenance
+      }
+    } satisfies VscodeMultiDocumentGraphPublication;
+
+    render(<OutputPreviewApp api={api} />);
+    sendImportedSource(importedRoot);
+    sendGraphPublication(publication);
+
+    let outputFailure: Extract<VscodeToExtensionMessage, { type: "surfaceDiagnosticsPublication" }> | undefined;
+    await waitFor(() => {
+      outputFailure = vi.mocked(api.postMessage).mock.calls
+        .map(([message]) => message)
+        .filter((message): message is Extract<VscodeToExtensionMessage, { type: "surfaceDiagnosticsPublication" }> =>
+          message.type === "surfaceDiagnosticsPublication" && message.surface === "outputPreview"
+        )
+        .at(-1);
+      expect(outputFailure).toBeDefined();
+    });
+    expect(outputFailure).toMatchObject({
+      diagnostics: [expect.objectContaining({
+        id: "output-preview-unavailable",
+        message: expect.stringContaining("Output Preview is unavailable")
+      })]
+    });
+    if (!outputFailure || outputFailure.type !== "surfaceDiagnosticsPublication") {
+      throw new Error("missing Output Preview fallback publication");
+    }
+    expect(outputFailure.diagnostics[0]).not.toHaveProperty("sourceProvenance");
+    expect(outputFailure.diagnostics[0]).not.toHaveProperty("physicalSpan");
+    expect(screen.getByRole("button", { name: /go to source/i })).toBeDisabled();
   });
 
   it("auto-fits the initial selected output", async () => {

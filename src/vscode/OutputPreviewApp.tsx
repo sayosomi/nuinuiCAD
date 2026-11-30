@@ -693,7 +693,9 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     let next: OutputPreviewGraphContext | null = null;
     let error: string | null = null;
     let graphAuthorityForFailure: VscodeOutputPreviewGraphAuthority | null = null;
-    let graphDiagnosticForFailure: Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>["graph"]["diagnostics"][number] | undefined;
+    let graphDiagnosticForFailure: Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>["graph"]["diagnostics"][number] & {
+      severity?: "error" | "warning" | "info";
+    } | undefined;
     if (publication.status === "current") {
       const authority = outputPreviewGraphAuthorityFor(publication, source.uri, source.version, normalizedSourceForDrag(source.text));
       if (!authority) {
@@ -715,8 +717,37 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         compiled: editing.compiled,
         dependencyIdentity: graphDependencyIdentityFor(publication.graph) ?? ""
       };
-      else if (publication.outputPreview?.error !== undefined) error = publication.outputPreview.error;
-      else {
+      else if (publication.outputPreview?.error !== undefined) {
+        const errorProvenance = publication.outputPreview.errorSourceProvenance;
+        if (errorProvenance && errorProvenance.documentUri === source.uri &&
+            errorProvenance.sourceRevision === authority.rootSourceRevision &&
+            sameOutputPreviewGraphAuthority(errorProvenance.graphAuthority, authority) &&
+            errorProvenance.graphAuthority.documentVersion === source.version &&
+            errorProvenance.graphAuthority.hostDocumentUri === source.uri &&
+            Number.isInteger(errorProvenance.range.from) && Number.isInteger(errorProvenance.range.to) &&
+            errorProvenance.range.from >= 0 && errorProvenance.range.to > errorProvenance.range.from &&
+            errorProvenance.range.to <= normalizedSourceForDrag(source.text).length &&
+            errorProvenance.severity === "error") {
+          const matchingDiagnostics = publication.graph.diagnostics.filter((diagnostic) => {
+            const location = diagnostic.location;
+            return (diagnostic.code !== undefined || diagnostic.presentation !== undefined) &&
+              location.source.kind === "root-current" &&
+              location.source.documentId === errorProvenance.documentUri &&
+              location.source.sourceRevision === errorProvenance.sourceRevision &&
+              location.range.from === errorProvenance.range.from &&
+              location.range.to === errorProvenance.range.to &&
+              outputPreviewSourceDiagnosticIdentityFor(
+                errorProvenance.documentUri,
+                errorProvenance.sourceRevision,
+                { ...diagnostic, severity: errorProvenance.severity }
+              ) === errorProvenance.diagnosticIdentity;
+          });
+          if (matchingDiagnostics.length === 1) {
+            graphDiagnosticForFailure = { ...matchingDiagnostics[0], severity: errorProvenance.severity };
+          }
+        }
+        error = publication.outputPreview.error;
+      } else {
         graphDiagnosticForFailure = publication.graph.diagnostics[0];
         error = graphDiagnosticForFailure?.message ?? "";
       }

@@ -1061,6 +1061,10 @@ export const activate = (
     const graph = currentMultiDocumentSnapshotFor(document);
     return [
       ...local.map((diagnostic) => ({ documentUri, diagnostic })),
+      ...(graph?.diagnostics ?? [])
+        .filter((diagnostic) => diagnostic.location.source.kind === "root-current" &&
+          String(diagnostic.location.source.documentId) === documentUri)
+        .map((diagnostic) => ({ documentUri, diagnostic })),
       ...(graph?.graph.diagnostics ?? [])
         .filter((diagnostic) => diagnostic.location.source.kind === "root-current" &&
           String(diagnostic.location.source.documentId) === documentUri)

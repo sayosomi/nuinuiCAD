@@ -101,6 +101,14 @@ export type VscodeMultiDocumentGraphPublication = (
     sequence: number;
     sourceEditing?: SerializedSourceEditingDocument;
     error?: string;
+    errorSourceProvenance?: {
+      documentUri: string;
+      sourceRevision: number;
+      range: { from: number; to: number };
+      diagnosticIdentity: string;
+      severity: "error";
+      graphAuthority: VscodeOutputPreviewGraphAuthority;
+    };
   };
 };
 
