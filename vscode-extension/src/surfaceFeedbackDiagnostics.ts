@@ -15,10 +15,32 @@ export type SurfaceFeedbackSession = {
   readonly documentUri: string;
 };
 
+export type SurfaceFeedbackFallbackReasonKey =
+  | "surfaceFeedback.fallbackReason.documentNotOpen"
+  | "surfaceFeedback.fallbackReason.olderDocumentVersion"
+  | "surfaceFeedback.fallbackReason.canvasNoElementId"
+  | "surfaceFeedback.fallbackReason.canvasVersionUnconfirmed"
+  | "surfaceFeedback.fallbackReason.canvasGraphIdentityMissing"
+  | "surfaceFeedback.fallbackReason.canvasGraphStale"
+  | "surfaceFeedback.fallbackReason.canvasSourceMapUnavailable"
+  | "surfaceFeedback.fallbackReason.canvasElementOwnerMissing"
+  | "surfaceFeedback.fallbackReason.canvasElementStatementStale"
+  | "surfaceFeedback.fallbackReason.canvasSourceIdentityStale"
+  | "surfaceFeedback.fallbackReason.canvasInvalidSourceRange"
+  | "surfaceFeedback.fallbackReason.outputVersionUnconfirmed"
+  | "surfaceFeedback.fallbackReason.outputNoCurrentSourceSpan"
+  | "surfaceFeedback.fallbackReason.outputMultipleSourceSpans"
+  | "surfaceFeedback.fallbackReason.outputInvalidCurrentSpan"
+  | "surfaceFeedback.fallbackReason.outputGraphStale"
+  | "surfaceFeedback.fallbackReason.outputSourceStale"
+  | "surfaceFeedback.fallbackReason.outputNoExactSource"
+  | "surfaceFeedback.fallbackReason.outputDocumentMismatch";
+
 export type SurfaceFeedbackTextKey =
   | "surfaceFeedback.documentTitle"
   | "surfaceFeedback.noCurrentDiagnostics"
   | "surfaceFeedback.fallbackReason"
+  | SurfaceFeedbackFallbackReasonKey
   | "surfaceFeedback.severity.error"
   | "surfaceFeedback.severity.warning"
   | "surfaceFeedback.severity.info"
@@ -35,7 +57,8 @@ export type SurfaceFeedbackText = (key: SurfaceFeedbackTextKey, parameters?: {
 
 export type SurfaceFeedbackSourceProjection =
   | { kind: "source"; uri: string; range: vscode.Range }
-  | { kind: "fallback"; reason: string };
+  | { kind: "represented" }
+  | { kind: "fallback"; reasonKey: SurfaceFeedbackFallbackReasonKey };
 
 export type SurfaceFeedbackSourceLocationResolver = (
   session: SurfaceFeedbackSession,
@@ -100,7 +123,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
   private readonly providerRegistration: vscode.Disposable;
   private sourceLocationResolver: SurfaceFeedbackSourceLocationResolver = () => ({
     kind: "fallback",
-    reason: "No current authoritative Source location is available for this diagnostic."
+    reasonKey: "surfaceFeedback.fallbackReason.outputNoExactSource"
   });
   private nextSessionId = 1;
   private nextChallengeId = 1;
@@ -111,6 +134,25 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
       "surfaceFeedback.documentTitle": `${parameters?.surface ?? "Surface"} diagnostics — ${parameters?.document ?? ""}`,
       "surfaceFeedback.noCurrentDiagnostics": "No current surface diagnostics.",
       "surfaceFeedback.fallbackReason": `Source navigation unavailable: ${parameters?.reason ?? ""}`,
+      "surfaceFeedback.fallbackReason.documentNotOpen": "The affected Source document is not currently open.",
+      "surfaceFeedback.fallbackReason.olderDocumentVersion": "The surface diagnostic belongs to an older Source document version.",
+      "surfaceFeedback.fallbackReason.canvasNoElementId": "The Canvas diagnostic has no element ID to resolve to an authored Source statement.",
+      "surfaceFeedback.fallbackReason.canvasVersionUnconfirmed": "The Host has not confirmed the current Canvas Source version.",
+      "surfaceFeedback.fallbackReason.canvasGraphIdentityMissing": "The Canvas publication has no graph identity for validating its Source owner.",
+      "surfaceFeedback.fallbackReason.canvasGraphStale": "The Canvas graph revision no longer matches this diagnostic publication.",
+      "surfaceFeedback.fallbackReason.canvasSourceMapUnavailable": "The current graph has no matching compiled Source map for this element.",
+      "surfaceFeedback.fallbackReason.canvasElementOwnerMissing": "The current graph has no authored Source owner for this element ID.",
+      "surfaceFeedback.fallbackReason.canvasElementStatementStale": "The current element owner has no matching physical Source statement.",
+      "surfaceFeedback.fallbackReason.canvasSourceIdentityStale": "The element's document-qualified Source identity is stale or unavailable.",
+      "surfaceFeedback.fallbackReason.canvasInvalidSourceRange": "The element's mapped Source range is invalid in the current document.",
+      "surfaceFeedback.fallbackReason.outputVersionUnconfirmed": "The Host has not confirmed the current Output Preview Source version.",
+      "surfaceFeedback.fallbackReason.outputNoCurrentSourceSpan": "The selected output layout has no current physical Source span.",
+      "surfaceFeedback.fallbackReason.outputMultipleSourceSpans": "The Output Preview diagnostic maps to multiple physical Source spans.",
+      "surfaceFeedback.fallbackReason.outputInvalidCurrentSpan": "The Output Preview physical Source range is invalid in the current document.",
+      "surfaceFeedback.fallbackReason.outputGraphStale": "The Output Preview graph or Source revision no longer matches this physical span.",
+      "surfaceFeedback.fallbackReason.outputSourceStale": "The Output Preview physical span belongs to a stale or unavailable Source revision.",
+      "surfaceFeedback.fallbackReason.outputNoExactSource": "The selected output has no trustworthy current Source location.",
+      "surfaceFeedback.fallbackReason.outputDocumentMismatch": "The diagnostic's Source document does not match the affected Output Preview document.",
       "surfaceFeedback.severity.error": "Error",
       "surfaceFeedback.severity.warning": "Warning",
       "surfaceFeedback.severity.info": "Information",
@@ -418,7 +460,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
       session: SurfaceFeedbackSession;
       publication: VscodeSurfaceDiagnosticsPublication | null;
       diagnostic: VscodeSurfaceFeedbackDiagnostic;
-      reason: string;
+      reasonKey: SurfaceFeedbackFallbackReasonKey;
     }>>();
 
     for (const state of this.sessions.values()) {
@@ -431,6 +473,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
       }
       for (const diagnostic of diagnostics) {
         const projection = this.sourceLocationResolver(state.session, state.acceptedPublication, diagnostic);
+        if (projection.kind === "represented") continue;
         if (projection.kind === "source") {
           const projected = new vscode.Diagnostic(
             projection.range,
@@ -442,9 +485,9 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
           this.appendDiagnostic(nextDiagnostics, projection.uri, projected);
           continue;
         }
-        const uri = this.virtualDocumentUriFor(state.session.documentUri).toString();
+        const uri = this.virtualDocumentUriFor(state.session.surface, state.session.documentUri).toString();
         const entries = fallbackEntries.get(uri) ?? [];
-        entries.push({ session: state.session, publication: state.acceptedPublication, diagnostic, reason: projection.reason });
+        entries.push({ session: state.session, publication: state.acceptedPublication, diagnostic, reasonKey: projection.reasonKey });
         fallbackEntries.set(uri, entries);
       }
     }
@@ -456,10 +499,6 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
         document: documentUri
       }), ""];
       for (const entry of entries) {
-        lines.push(this.text("surfaceFeedback.documentTitle", {
-          surface: this.surfaceLabelFor(entry.session.surface),
-          document: entry.session.documentUri
-        }));
         const context = entry.publication?.outputIdentity?.outputId
           ? `Output: ${entry.publication.outputIdentity.outputId}${entry.publication.outputIdentity.layoutId
             ? ` · layout: ${entry.publication.outputIdentity.layoutId}`
@@ -472,7 +511,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
         const detailLineIndex = lines.length;
         lines.push(detailLine);
         lines.push(...messageLines.slice(1));
-        lines.push(this.text("surfaceFeedback.fallbackReason", { reason: entry.reason }));
+        lines.push(this.text(entry.reasonKey));
         const detailEndLineIndex = detailLineIndex + messageLines.length - 1;
         const finalMessageLine = messageLines.at(-1) ?? "";
         const projected = new vscode.Diagnostic(
@@ -545,8 +584,9 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     target.set(uri, diagnostics);
   }
 
-  private virtualDocumentUriFor(documentUri: string): vscode.Uri {
-    return vscode.Uri.parse(`${VSCODE_SURFACE_FEEDBACK_SCHEME}:/document/${encodeURIComponent(documentUri)}`);
+  private virtualDocumentUriFor(surface: SurfaceFeedbackSession["surface"], documentUri: string): vscode.Uri {
+    const surfacePath = surface === "canvas" ? "canvas" : "output-preview";
+    return vscode.Uri.parse(`${VSCODE_SURFACE_FEEDBACK_SCHEME}:/${surfacePath}/document/${encodeURIComponent(documentUri)}`);
   }
 
   private sourceLabelFor(surface: SurfaceFeedbackSession["surface"]): string {

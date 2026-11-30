@@ -3,6 +3,34 @@ import type { CompiledDslDocument, DslDiagnostic } from "@nuinuicad/nui-language
 const normalizedSourceFor = (sourceText: string): string =>
   sourceText.replace(/\r\n/g, "\n");
 
+const canonicalIdentityValueFor = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(canonicalIdentityValueFor);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => [key, canonicalIdentityValueFor(item)]));
+  }
+  return value;
+};
+
+export const outputPreviewSourceDiagnosticIdentityFor = (
+  documentUri: string,
+  sourceRevision: number,
+  diagnostic: unknown
+): string => {
+  const value = diagnostic && typeof diagnostic === "object"
+    ? diagnostic as Record<string, unknown>
+    : {};
+  const presentation = value.presentation;
+  const identity = {
+    severity: value.severity,
+    ...(value.code === undefined ? {} : { code: value.code }),
+    ...(presentation === undefined ? {} : { presentation: canonicalIdentityValueFor(presentation) }),
+    ...(presentation === undefined && typeof value.message === "string" ? { message: value.message } : {})
+  };
+  return JSON.stringify([documentUri, sourceRevision, identity]);
+};
+
 export const outputPreviewPhysicalSpanFor = (
   sourceText: string,
   currentSourceRevision: number | null,

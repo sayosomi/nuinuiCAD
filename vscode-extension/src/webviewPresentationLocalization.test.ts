@@ -7,6 +7,36 @@ import {
 import { webviewPresentationTextFor } from "../../src/vscode/webviewPresentation";
 
 describe("Webview presentation localization", () => {
+  it("has complete Japanese and English text for every surface Source fallback category", () => {
+    const keys = [
+      "surfaceFeedback.fallbackReason.documentNotOpen",
+      "surfaceFeedback.fallbackReason.olderDocumentVersion",
+      "surfaceFeedback.fallbackReason.canvasNoElementId",
+      "surfaceFeedback.fallbackReason.canvasVersionUnconfirmed",
+      "surfaceFeedback.fallbackReason.canvasGraphIdentityMissing",
+      "surfaceFeedback.fallbackReason.canvasGraphStale",
+      "surfaceFeedback.fallbackReason.canvasSourceMapUnavailable",
+      "surfaceFeedback.fallbackReason.canvasElementOwnerMissing",
+      "surfaceFeedback.fallbackReason.canvasElementStatementStale",
+      "surfaceFeedback.fallbackReason.canvasSourceIdentityStale",
+      "surfaceFeedback.fallbackReason.canvasInvalidSourceRange",
+      "surfaceFeedback.fallbackReason.outputVersionUnconfirmed",
+      "surfaceFeedback.fallbackReason.outputNoCurrentSourceSpan",
+      "surfaceFeedback.fallbackReason.outputMultipleSourceSpans",
+      "surfaceFeedback.fallbackReason.outputInvalidCurrentSpan",
+      "surfaceFeedback.fallbackReason.outputGraphStale",
+      "surfaceFeedback.fallbackReason.outputSourceStale",
+      "surfaceFeedback.fallbackReason.outputNoExactSource",
+      "surfaceFeedback.fallbackReason.outputDocumentMismatch"
+    ];
+    const catalog = webviewPresentationTranslationCatalog as Record<string, { en?: string; ja?: string }>;
+    for (const key of keys) {
+      expect(catalog[key]?.en, `${key} English`).toBeTruthy();
+      expect(catalog[key]?.ja, `${key} Japanese`).toBeTruthy();
+      expect(catalog[key]?.ja).not.toBe(catalog[key]?.en);
+    }
+  });
+
   it("resolves Japanese presentation and keeps the payload clone-safe", () => {
     const presentation = webviewPresentationFor("ja-JP");
 

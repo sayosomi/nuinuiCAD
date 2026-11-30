@@ -3245,6 +3245,23 @@ describe("Output Preview application", () => {
         diagnostics: [expect.objectContaining({ severity: "error", id: "output-preview-unavailable" })]
       });
     });
+    const sourceDiagnostic = useCadDocumentStore.getState().diagnostics[0];
+    const publication = vi.mocked(api.postMessage).mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.type === "surfaceDiagnosticsPublication" && message.surface === "outputPreview")
+      .at(-1);
+    expect(sourceDiagnostic?.physicalSpan).toBeDefined();
+    expect(publication).toMatchObject({
+      diagnostics: [expect.objectContaining({
+        physicalSpan: sourceDiagnostic?.physicalSpan,
+        sourceProvenance: expect.objectContaining({
+          documentUri: importedRootUri,
+          sourceRevision: sourceDiagnostic?.physicalSpan?.sourceRevision,
+          kind: "diagnostic",
+          diagnosticIdentity: expect.any(String)
+        })
+      })]
+    });
   });
 
   it("contains a graphless cold-open compiler exception without acknowledging or exposing output", () => {
@@ -3667,12 +3684,17 @@ describe("Output Preview application", () => {
     });
   });
 
-  it("uses an exact current diagnostic range for a current-source output error", async () => {
+  it("preserves Go to Source for Source diagnostics without attributing a selected-output failure to them", async () => {
     mocks.evaluateOutputPlan.mockRejectedValue(new Error("output evaluation failed"));
     renderFixture();
     act(() => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
+        data: {
+          type: "replaceTextDocument",
+          sourceText: source,
+          documentVersion: 1,
+          hostDocumentUri: "file:///workspace/pattern.nui"
+        }
       }));
     });
 
@@ -3684,10 +3706,43 @@ describe("Output Preview application", () => {
         severity: "error",
         line: 10,
         column: 3,
-        message: "output value failed",
+        message: "unrelated binding failure",
+        code: "unrelated-binding",
         physicalSpan: { segments: [{ from, to }], sourceRevision: state.currentSourceRevision },
         navigationTarget: { kind: "property", occurrenceKey: "output:overlap" }
+      }, {
+        severity: "error",
+        line: 3,
+        column: 1,
+        message: "another unrelated compile failure",
+        code: "other-compile-failure",
+        physicalSpan: {
+          segments: [{ from: source.indexOf("point A"), to: source.indexOf("point A") + "point A".length }],
+          sourceRevision: state.currentSourceRevision
+        }
       }]
+    });
+
+    await waitFor(() => {
+      const publication = vi.mocked(api.postMessage).mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.type === "surfaceDiagnosticsPublication" && message.surface === "outputPreview")
+        .at(-1);
+      expect(publication).toMatchObject({
+        diagnostics: [expect.objectContaining({
+          id: "output-preview-unavailable",
+          message: expect.stringContaining("output evaluation failed"),
+          physicalSpan: {
+            sourceRevision: state.currentSourceRevision,
+            segments: [{ from: source.indexOf("print A("), to: source.indexOf("\nsvg B(") }]
+          },
+          sourceProvenance: expect.objectContaining({
+            documentUri: "file:///workspace/pattern.nui",
+            sourceRevision: state.currentSourceRevision,
+            kind: "related-output"
+          })
+        })]
+      });
     });
 
     const navigate = await screen.findByRole("button", { name: "Go to source" });
@@ -3697,6 +3752,60 @@ describe("Output Preview application", () => {
       type: "outputPreviewSourceNavigation",
       documentVersion: 1,
       range: { from, to }
+    });
+  });
+
+  it("carries the exact root graph diagnostic and locale-neutral meaning into failure provenance", async () => {
+    const { publication: valid } = await importedGraphPublication(importedRoot);
+    const importDeclaration = 'import "./dart_seam.nui" as dart_seam';
+    const importStart = importedRoot.indexOf(importDeclaration);
+    const range = {
+      from: importStart,
+      to: importStart + importDeclaration.length
+    };
+    const diagnostic = {
+      code: "import-missing",
+      message: "The imported dependency is missing.",
+      presentation: { key: "diagnostic.import-missing", parameters: { path: "./dart_seam.nui" } },
+      location: {
+        source: { kind: "root-current" as const, documentId: importedRootUri, sourceRevision: 1 },
+        range
+      },
+      relatedLocations: []
+    };
+    const invalid = {
+      ...valid,
+      graph: { ...valid.graph, valid: false, diagnostics: [diagnostic] },
+      outputPreview: { sequence: 2 }
+    } satisfies VscodeMultiDocumentGraphPublication;
+
+    render(<OutputPreviewApp api={api} />);
+    sendImportedSource(importedRoot);
+    sendGraphPublication(invalid);
+
+    await waitFor(() => {
+      const publication = vi.mocked(api.postMessage).mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.type === "surfaceDiagnosticsPublication" && message.surface === "outputPreview")
+        .at(-1);
+      expect(publication).toMatchObject({
+        diagnostics: [expect.objectContaining({
+          id: "output-preview-unavailable",
+          message: expect.stringContaining(diagnostic.message),
+          physicalSpan: { sourceRevision: 1, segments: [range] },
+          sourceProvenance: expect.objectContaining({
+            documentUri: importedRootUri,
+            sourceRevision: 1,
+            kind: "diagnostic",
+            diagnosticIdentity: expect.any(String),
+            graphAuthority: expect.objectContaining({
+              hostDocumentUri: importedRootUri,
+              documentVersion: 1,
+              rootSourceRevision: 1
+            })
+          })
+        })]
+      });
     });
   });
 

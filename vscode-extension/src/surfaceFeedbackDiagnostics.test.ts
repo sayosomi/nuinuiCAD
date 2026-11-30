@@ -16,13 +16,20 @@ const mockUri = (value: string) => ({
   toString: () => value
 });
 
-const virtualUriFor = (documentUri: string) => `nuinui-surface-feedback:/document/${encodeURIComponent(documentUri)}`;
+const surfaceVirtualUriFor = (surface: "canvas" | "outputPreview", documentUri: string) =>
+  `nuinui-surface-feedback:/${surface === "canvas" ? "canvas" : "output-preview"}/document/${encodeURIComponent(documentUri)}`;
 
 const collection = () => mocks.collections[0]!;
 const textFor = (documentUri: string) => {
+  const contents = (["canvas", "outputPreview"] as const)
+    .map((surface) => textForSurface(surface, documentUri))
+    .filter((content) => content !== "No current surface diagnostics.");
+  return contents.join("\n") || "No current surface diagnostics.";
+};
+const textForSurface = (surface: "canvas" | "outputPreview", documentUri: string) => {
   const provider = mocks.providers.get("nuinui-surface-feedback");
   if (!provider) throw new Error("surface feedback provider is not registered");
-  return provider.provideTextDocumentContent(mockUri(virtualUriFor(documentUri)));
+  return provider.provideTextDocumentContent(mockUri(surfaceVirtualUriFor(surface, documentUri)));
 };
 
 vi.mock("vscode", () => ({
@@ -87,6 +94,7 @@ vi.mock("vscode", () => ({
 }));
 
 import { SurfaceFeedbackDiagnostics } from "./surfaceFeedbackDiagnostics";
+import { webviewPresentationTextFor } from "./webviewPresentationLocalization";
 
 const publication = (
   surface: "canvas" | "outputPreview",
@@ -146,7 +154,8 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     expect(textFor("file:///patterns/a%20skirt.nui")).toContain("Canvas geometry is stale");
     expect(textFor("file:///patterns/a%20skirt.nui")).toContain("A second full reason");
     expect(textFor("file:///patterns/a%20skirt.nui")).toContain("Output Preview is unavailable: graph failed");
-    expect(collection().entries.get(virtualUriFor("file:///patterns/a%20skirt.nui"))).toHaveLength(3);
+    expect(collection().entries.get(surfaceVirtualUriFor("canvas", "file:///patterns/a%20skirt.nui"))).toHaveLength(2);
+    expect(collection().entries.get(surfaceVirtualUriFor("outputPreview", "file:///patterns/a%20skirt.nui"))).toHaveLength(1);
 
     expect(feedback.accept(canvas, publication("canvas", "canvas-1", 2, []))).toBe(true);
     expect(textFor("file:///patterns/a%20skirt.nui")).not.toContain("Canvas geometry is stale");
@@ -204,8 +213,89 @@ describe("native surface feedback projection and incarnation lifetime", () => {
 
     expect(textFor("file:///patterns/first/skirt.nui")).toContain("Negative rendered bounds");
     expect(textFor("file:///patterns/second/skirt.nui")).toContain("Negative rendered bounds");
-    expect(virtualUriFor("file:///patterns/first/skirt.nui")).not.toBe(virtualUriFor("file:///patterns/second/skirt.nui"));
+    expect(surfaceVirtualUriFor("canvas", "file:///patterns/first/skirt.nui"))
+      .not.toBe(surfaceVirtualUriFor("canvas", "file:///patterns/second/skirt.nui"));
     feedback.dispose();
+  });
+
+  it("qualifies fallback resources by surface and full document URI, aggregates sessions, and clears independently", () => {
+    const feedback = new SurfaceFeedbackDiagnostics();
+    feedback.setSourceLocationResolver((session) => ({
+      kind: "fallback",
+      reason: `No current Source location for ${session.surface}.`
+    }));
+    const firstUri = "file:///patterns/first/skirt.nui";
+    const secondUri = "file:///patterns/second/skirt.nui";
+    const canvasA = feedback.createSession("canvas", firstUri);
+    const canvasB = feedback.createSession("canvas", firstUri);
+    const outputA = feedback.createSession("outputPreview", firstUri);
+    const canvasSameBasename = feedback.createSession("canvas", secondUri);
+    confirm(feedback, canvasA, "canvas-a");
+    confirm(feedback, canvasB, "canvas-b");
+    confirm(feedback, outputA, "output-a");
+    confirm(feedback, canvasSameBasename, "canvas-second");
+
+    expect(feedback.accept(canvasA, publication("canvas", "canvas-a", 1, [
+      { id: "canvas-a", severity: "warning", message: "Canvas session A" }
+    ]))).toBe(true);
+    expect(feedback.accept(canvasB, publication("canvas", "canvas-b", 1, [
+      { id: "canvas-b", severity: "error", message: "Canvas session B" }
+    ]))).toBe(true);
+    expect(feedback.accept(outputA, publication("outputPreview", "output-a", 1, [
+      { id: "output-a", severity: "error", message: "Output Preview failure" }
+    ]))).toBe(true);
+    expect(feedback.accept(canvasSameBasename, publication("canvas", "canvas-second", 1, [
+      { id: "canvas-second", severity: "warning", message: "Second full URI" }
+    ]))).toBe(true);
+
+    const canvasUri = surfaceVirtualUriFor("canvas", firstUri);
+    const outputUri = surfaceVirtualUriFor("outputPreview", firstUri);
+    const secondCanvasUri = surfaceVirtualUriFor("canvas", secondUri);
+    expect(canvasUri).not.toBe(outputUri);
+    expect(canvasUri).not.toBe(secondCanvasUri);
+    expect(collection().entries.get(canvasUri)).toHaveLength(2);
+    expect(collection().entries.get(outputUri)).toHaveLength(1);
+    expect(textForSurface("canvas", firstUri)).toContain("Canvas diagnostics — file:///patterns/first/skirt.nui");
+    expect(textForSurface("canvas", firstUri)).toContain("Canvas session A");
+    expect(textForSurface("canvas", firstUri)).toContain("Canvas session B");
+    expect(textForSurface("canvas", firstUri)).not.toContain("Output Preview failure");
+    expect(textForSurface("outputPreview", firstUri)).toContain("Output Preview diagnostics — file:///patterns/first/skirt.nui");
+    expect(textForSurface("outputPreview", firstUri)).toContain("Output Preview failure");
+    expect(textForSurface("canvas", secondUri)).toContain("Second full URI");
+
+    feedback.disposeSession(canvasA);
+    expect(collection().entries.get(canvasUri)).toHaveLength(1);
+    expect(textForSurface("canvas", firstUri)).toContain("Canvas session B");
+    expect(collection().entries.get(outputUri)).toHaveLength(1);
+
+    expect(feedback.accept(outputA, publication("outputPreview", "output-a", 2, []))).toBe(true);
+    expect(collection().entries.has(outputUri)).toBe(false);
+    expect(collection().entries.get(canvasUri)).toHaveLength(1);
+    expect(textForSurface("canvas", firstUri)).toContain("Canvas session B");
+    feedback.dispose();
+  });
+
+  it("renders the complete selected-output fallback explanation in Japanese and English", () => {
+    for (const locale of ["en", "ja"] as const) {
+      const feedback = new SurfaceFeedbackDiagnostics((key, parameters) =>
+        webviewPresentationTextFor(key as never, locale, parameters));
+      feedback.setSourceLocationResolver(() => ({
+        kind: "fallback",
+        reasonKey: "surfaceFeedback.fallbackReason.outputNoExactSource"
+      } as never));
+      const session = feedback.createSession("outputPreview", "file:///patterns/dress.nui");
+      confirm(feedback, session, `output-${locale}`);
+      expect(feedback.accept(session, publication("outputPreview", `output-${locale}`, 1, [
+        { id: "output-preview-unavailable", severity: "error", message: "Selected output evaluation failed." }
+      ]))).toBe(true);
+
+      const content = textForSurface("outputPreview", "file:///patterns/dress.nui");
+      expect(content).toContain(locale === "en"
+        ? "The selected output has no trustworthy current Source location."
+        : "選択中の出力に、信頼できる現在のSource位置がありません。");
+      expect(content).not.toContain("surfaceFeedback.fallbackReason.outputNoExactSource");
+      feedback.dispose();
+    }
   });
 
   it("uses current Source locations for native Problems and a readable virtual document only for unresolved locations", () => {
@@ -219,7 +309,7 @@ describe("native surface feedback projection and incarnation lifetime", () => {
           range: { start: { line: 4, character: 2 }, end: { line: 4, character: 9 } } as never
         };
       }
-      return { kind: "fallback", reason: `No trustworthy current Source range for ${session.documentUri}.` };
+      return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.canvasElementOwnerMissing" };
     });
     const session = feedback.createSession("canvas", "file:///workspace/current/skirt.nui");
     confirm(feedback, session, "canvas-current");
@@ -239,11 +329,11 @@ describe("native surface feedback projection and incarnation lifetime", () => {
       message: "Current Source diagnostic",
       range: { start: { line: 4, character: 2 }, end: { line: 4, character: 9 } }
     });
-    const virtualUri = virtualUriFor("file:///workspace/current/skirt.nui");
+    const virtualUri = surfaceVirtualUriFor("canvas", "file:///workspace/current/skirt.nui");
     expect(collection().entries.get(virtualUri)).toHaveLength(1);
     expect(textFor("file:///workspace/current/skirt.nui")).toContain("No authored location");
     expect(textFor("file:///workspace/current/skirt.nui")).toContain("Additional copyable detail");
-    expect(textFor("file:///workspace/current/skirt.nui")).toContain("No trustworthy current Source range");
+    expect(textFor("file:///workspace/current/skirt.nui")).toContain("no authored Source owner");
     expect(textFor("file:///workspace/current/skirt.nui")).not.toContain("Current Source diagnostic");
 
     sourceIsCurrent = false;

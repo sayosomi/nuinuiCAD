@@ -34,6 +34,28 @@ const contributor: MultiDocumentDeclarationContributor = ({ source, parsed }) =>
   });
 
 describe("VS Code multi-document graph transport", () => {
+  it("preserves locale-neutral meaning for graph diagnostics used as failure provenance", async () => {
+    const root: RootCurrentSourceSnapshot = {
+      kind: "root-current",
+      documentId: documentIdFromHost("file:///workspace/main.nui"),
+      normalizedSource: ["nui 1", 'import "./missing.nui" as missing'].join("\n"),
+      sourceRevision: 12
+    };
+    const graph = await buildMultiDocumentImportGraph({
+      root,
+      loader: {
+        async loadSavedDependency() {
+          return { status: "failed", reason: "missing" };
+        }
+      }
+    });
+
+    expect(vscodeMultiDocumentGraphSnapshot(graph, 41).diagnostics).toContainEqual(expect.objectContaining({
+      code: "import-missing",
+      presentation: { key: "diagnostic.import-missing", parameters: { path: "./missing.nui" } }
+    }));
+  });
+
   it("serializes graph/source identity as deterministic JSON-safe plain data", async () => {
     const root: RootCurrentSourceSnapshot = {
       kind: "root-current",

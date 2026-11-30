@@ -36,6 +36,7 @@ import {
 } from "../../src/components/canvasGrid";
 import type { ExtensionToVscodeMessage, VscodeCanvasObservationSnapshot, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
 import { OutputPreviewApp } from "../../src/vscode/OutputPreviewApp";
+import { outputPreviewSourceDiagnosticIdentityFor } from "../../src/vscode/outputPreviewDiagnostics";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { vscodeMultiDocumentGraphSnapshot, type VscodeMultiDocumentGraphPublication } from "../../src/vscode/multiDocumentGraphTransport";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
@@ -1232,17 +1233,22 @@ const latestContextValueFor = (key: string): boolean | undefined => {
 const canvasUpdateStatusItemFor = (): TestStatusBarItem =>
   mocks.statusBarItems[0]!;
 
-const surfaceFeedbackVirtualUriFor = (documentUri: string): string =>
-  `nuinui-surface-feedback:/document/${encodeURIComponent(documentUri)}`;
+const surfaceFeedbackVirtualUriFor = (
+  documentUri: string,
+  surface: "canvas" | "outputPreview" = "canvas"
+): string => `nuinui-surface-feedback:/${surface === "canvas" ? "canvas" : "output-preview"}/document/${encodeURIComponent(documentUri)}`;
 
-const surfaceFeedbackTextFor = (documentUri: string): string => {
+const surfaceFeedbackTextFor = (documentUri: string, surface?: "canvas" | "outputPreview"): string => {
   const provider = mocks.textDocumentContentProviders.find(({ scheme }) => scheme === "nuinui-surface-feedback")?.provider;
   if (!provider) throw new Error("surface feedback virtual document provider was not registered");
-  return provider.provideTextDocumentContent({
-    scheme: "nuinui-surface-feedback",
-    fsPath: "",
-    toString: () => surfaceFeedbackVirtualUriFor(documentUri)
-  }) ?? "";
+  const surfaces = surface ? [surface] : ["canvas", "outputPreview"] as const;
+  const texts = surfaces.map((currentSurface) => provider.provideTextDocumentContent({
+      scheme: "nuinui-surface-feedback",
+      fsPath: "",
+      toString: () => surfaceFeedbackVirtualUriFor(documentUri, currentSurface)
+    }) ?? "")
+    .filter((content) => content !== "No current surface diagnostics.");
+  return texts.join("\n") || "No current surface diagnostics.";
 };
 
 const surfaceFeedbackCollectionFor = (): TestDiagnosticCollection =>
@@ -2710,7 +2716,7 @@ describe("VS Code production document lifecycle", () => {
     expect(mocks.statusBarItems[0]!.visible).toBe(false);
     expect(surfaceFeedbackTextFor(editor.document.uri.toString())).toContain("Output Preview");
     expect(surfaceFeedbackTextFor(editor.document.uri.toString())).toContain("negative rendered bounds");
-    expect(surfaceFeedbackTextFor(editor.document.uri.toString())).toContain("no exact physical Source span");
+    expect(surfaceFeedbackTextFor(editor.document.uri.toString())).toContain("no trustworthy current Source location");
     await handle({ ...publication, documentVersion: editor.document.version - 1, presentationId: 2, diagnostics: [] });
     expect(surfaceFeedbackTextFor(editor.document.uri.toString())).toContain("negative rendered bounds");
     await handle({
@@ -2869,7 +2875,15 @@ describe("VS Code production document lifecycle", () => {
         id: "physical-paper-overflow:Pages:L",
         severity: "warning",
         message: "The selected print output layout extends beyond the physical paper.",
-        physicalSpan: { sourceRevision, segments }
+        physicalSpan: { sourceRevision, segments },
+        sourceProvenance: {
+          documentUri: String(canonicalVscodeDocumentId(editor.document.uri)),
+          sourceRevision,
+          kind: "related-output",
+          outputKey: "print:Pages",
+          outputId: "Pages",
+          layoutId: "L"
+        }
       }]
     });
 
@@ -2883,7 +2897,7 @@ describe("VS Code production document lifecycle", () => {
       source: "Output Preview",
       range: { start: { line: 1, character: 0 }, end: { line: 1, character: expect.any(Number) } }
     });
-    expect(surfaceFeedbackCollectionFor().entries.has(surfaceFeedbackVirtualUriFor(editor.document.uri.toString()))).toBe(false);
+    expect(surfaceFeedbackCollectionFor().entries.has(surfaceFeedbackVirtualUriFor(editor.document.uri.toString(), "outputPreview"))).toBe(false);
 
     await publish(2, currentRevision + 1);
     expect(surfaceFeedbackCollectionFor().entries.has(editor.document.uri.toString())).toBe(false);
@@ -2895,12 +2909,17 @@ describe("VS Code production document lifecycle", () => {
     expect(surfaceFeedbackTextFor(editor.document.uri.toString())).toContain("multiple physical Source spans");
   });
 
-  it("keeps a current Output Preview compile error in the existing Source diagnostics without duplicating it", async () => {
+  it("keeps different Output Preview failures at the same Source range and deduplicates only the represented cause", async () => {
     const source = "nui 1\nconst width: number = missing\npoint A = coordinate(x: 0, y: 0)\n";
     const editor = editorFor(documentFor("/tmp/output-source-diagnostic.nui", "file:///tmp/output-source-diagnostic.nui", source));
     setup(false, editor, [editor.document]);
     const analysis = observationInstrumentation.languageSessions.at(-1) as {
       getSourceRevision: () => number;
+      getDiagnostics: () => Array<{
+        severity: "error" | "warning";
+        code?: string;
+        range: { start: { line: number; character: number }; end: { line: number; character: number } };
+      }>;
     };
     const sourceCollection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
     const sourceDiagnostic = (sourceCollection.entries.get(editor.document.uri.toString()) as Array<{
@@ -2909,18 +2928,26 @@ describe("VS Code production document lifecycle", () => {
       range: { start: { line: number; character: number }; end: { line: number; character: number } };
     }>).find((diagnostic) => diagnostic.severity === 0);
     if (!sourceDiagnostic) throw new Error("expected a current Source compiler diagnostic");
+    const canonicalDiagnostic = analysis.getDiagnostics().find((diagnostic) =>
+      diagnostic.severity === "error" && diagnostic.code === sourceDiagnostic.code &&
+      diagnostic.range.start.line === sourceDiagnostic.range.start.line &&
+      diagnostic.range.start.character === sourceDiagnostic.range.start.character &&
+      diagnostic.range.end.line === sourceDiagnostic.range.end.line &&
+      diagnostic.range.end.character === sourceDiagnostic.range.end.character
+    );
+    if (!canonicalDiagnostic) throw new Error("expected the matching canonical Source diagnostic");
     const sourceSpan = {
       sourceRevision: analysis.getSourceRevision(),
       segments: [{
-        from: editor.document.offsetAt(sourceDiagnostic.range.start),
-        to: editor.document.offsetAt(sourceDiagnostic.range.end)
+        from: editor.document.offsetAt(canonicalDiagnostic.range.start),
+        to: editor.document.offsetAt(canonicalDiagnostic.range.end)
       }]
     };
     const panel = openOutputPreviewPanelFor(editor);
     const handle = messageHandlerFor(panel);
     await handle({ type: "webviewReady" });
     await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: editor.document.version });
-    await handle({
+    const unrelatedPublication = {
       type: "surfaceDiagnosticsPublication",
       surface: "outputPreview",
       documentVersion: editor.document.version,
@@ -2928,18 +2955,129 @@ describe("VS Code production document lifecycle", () => {
       diagnostics: [{
         id: "output-preview-unavailable",
         severity: "error",
-        message: `Output Preview is unavailable: ${sourceDiagnostic.message}`,
-        physicalSpan: sourceSpan
+        message: "Output Preview plan evaluation failed for an unrelated reason.",
+        physicalSpan: sourceSpan,
+        sourceProvenance: {
+          documentUri: editor.document.uri.toString(),
+          sourceRevision: sourceSpan.sourceRevision,
+          kind: "diagnostic",
+          diagnosticIdentity: "different-cause-at-same-range"
+        }
       }]
-    });
+    };
+    await handle(unrelatedPublication as never);
+
+    const surfaceDiagnostics = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD surface feedback")!;
+    expect(surfaceDiagnostics.entries.get(surfaceFeedbackVirtualUriFor(editor.document.uri.toString(), "outputPreview")))
+      .toEqual(expect.arrayContaining([expect.objectContaining({
+        message: "Output Preview plan evaluation failed for an unrelated reason.",
+        severity: 0
+      })]));
+    expect(surfaceFeedbackTextFor(editor.document.uri.toString(), "outputPreview"))
+      .toContain("Output Preview plan evaluation failed for an unrelated reason.");
+
+    await handle({
+      ...unrelatedPublication,
+      presentationId: 2,
+      diagnostics: [{
+        id: "output-preview-unavailable",
+        severity: "error",
+        message: `Output Preview is unavailable: ${sourceDiagnostic.message}`,
+        physicalSpan: sourceSpan,
+        sourceProvenance: {
+          documentUri: String(canonicalVscodeDocumentId(editor.document.uri)),
+          sourceRevision: sourceSpan.sourceRevision,
+          kind: "diagnostic",
+          diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(
+            String(canonicalVscodeDocumentId(editor.document.uri)),
+            sourceSpan.sourceRevision,
+            canonicalDiagnostic
+          )
+        }
+      }]
+    } as never);
 
     const sourceDiagnostics = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
     expect(sourceDiagnostics.entries.get(editor.document.uri.toString())).toEqual(expect.arrayContaining([
       expect.objectContaining({ message: sourceDiagnostic.message, severity: 0 })
     ]));
     expect(surfaceFeedbackCollectionFor().entries.has(editor.document.uri.toString())).toBe(false);
-    expect(surfaceFeedbackCollectionFor().entries.has(surfaceFeedbackVirtualUriFor(editor.document.uri.toString()))).toBe(false);
+    expect(surfaceFeedbackCollectionFor().entries.has(surfaceFeedbackVirtualUriFor(editor.document.uri.toString(), "outputPreview"))).toBe(false);
     expect(surfaceFeedbackTextFor(editor.document.uri.toString())).toContain("No current surface diagnostics.");
+  });
+
+  it("routes the real Output Preview compiler producer through Host projection once across Source refresh and clear", async () => {
+    const brokenSource = "nui 1\nconst width: number = missing\n";
+    const document = documentFor("/tmp/output-preview-host-producer.nui", "file:///tmp/output-preview-host-producer.nui", brokenSource);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    setup(false, editor, [document]);
+    const sourceDiagnostics = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
+    expect(sourceDiagnostics.entries.get(document.uri.toString())).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "undefined-binding", severity: 0 })
+    ]));
+    sourceDiagnostics.delete(document.uri);
+
+    const panel = openOutputPreviewPanelFor(editor);
+    const rendererMessages: VscodeToExtensionMessage[] = [];
+    const bridgeErrors: unknown[] = [];
+    const pending = new Set<Promise<void>>();
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      const data = JSON.parse(JSON.stringify(message));
+      queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = {
+      postMessage: (message) => {
+        rendererMessages.push(message);
+        const request = messageHandlerFor(panel)(message).catch((error) => { bridgeErrors.push(error); });
+        pending.add(request);
+        void request.then(() => pending.delete(request));
+      }
+    };
+    useCadDocumentStore.setState(initialCadDocumentState());
+    render(createElement(OutputPreviewApp, { api }));
+
+    const failurePublication = () => rendererMessages
+      .filter((message): message is Extract<VscodeToExtensionMessage, { type: "surfaceDiagnosticsPublication" }> =>
+        message.type === "surfaceDiagnosticsPublication" && message.surface === "outputPreview")
+      .at(-1);
+    await waitFor(() => expect(failurePublication()).toMatchObject({
+        documentVersion: document.version,
+        diagnostics: [expect.objectContaining({
+          id: "output-preview-unavailable",
+          sourceProvenance: expect.objectContaining({
+            documentUri: document.uri.toString(),
+            kind: "diagnostic",
+            diagnosticIdentity: expect.any(String)
+          })
+        })]
+      }));
+    expect(surfaceFeedbackCollectionFor().entries.has(document.uri.toString())).toBe(false);
+    expect(surfaceFeedbackCollectionFor().entries.has(surfaceFeedbackVirtualUriFor(document.uri.toString(), "outputPreview"))).toBe(false);
+
+    // Republish the unchanged Source diagnostic after the surface producer has already run.
+    emitDocumentChange(document);
+    await waitFor(() => expect(sourceDiagnostics.entries.get(document.uri.toString())).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "undefined-binding", severity: 0 })
+    ])));
+    expect(surfaceFeedbackCollectionFor().entries.has(document.uri.toString())).toBe(false);
+    expect(surfaceFeedbackCollectionFor().entries.has(surfaceFeedbackVirtualUriFor(document.uri.toString(), "outputPreview"))).toBe(false);
+
+    const repairedSource = "nui 1\npoint A = coordinate(x: 0, y: 0)\n";
+    document.version += 1;
+    document.setSourceText(repairedSource);
+    emitDocumentChange(document);
+    await waitFor(() => {
+      expect((sourceDiagnostics.entries.get(document.uri.toString()) ?? []).filter((diagnostic) =>
+        (diagnostic as { severity?: number }).severity === 0
+      )).toHaveLength(0);
+      expect(failurePublication()).toMatchObject({ documentVersion: document.version, diagnostics: [] });
+    });
+    expect(surfaceFeedbackCollectionFor().entries.has(document.uri.toString())).toBe(false);
+    expect(surfaceFeedbackTextFor(document.uri.toString())).toContain("No current surface diagnostics.");
+    expect(bridgeErrors).toEqual([]);
+    await Promise.all([...pending]);
   });
 
   it("restarts Output Preview presentation sequence only after confirming a recreated incarnation", async () => {

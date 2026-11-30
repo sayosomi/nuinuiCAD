@@ -813,7 +813,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       await waitFor(() => {
         const provider = vscodeHost.textDocumentContentProviders.get("nuinui-surface-feedback");
         const text = provider?.provideTextDocumentContent({
-          toString: () => `nuinui-surface-feedback:/document/${encodeURIComponent(uri.toString())}`
+          toString: () => `nuinui-surface-feedback:/canvas/document/${encodeURIComponent(uri.toString())}`
         }) ?? "";
         expect(text).toMatch(/last valid frame|geometry is unavailable/i);
       });
