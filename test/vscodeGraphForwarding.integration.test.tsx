@@ -76,6 +76,14 @@ const vscodeHost = vi.hoisted(() => ({
     clear: () => void;
     dispose: () => void;
   }>,
+  statusBarItems: [] as Array<{
+    text: string;
+    tooltip: string | undefined;
+    visible: boolean;
+    show: ReturnType<typeof vi.fn>;
+    hide: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+  }>,
   openListeners: [] as Array<(document: HostTestDocument) => void>,
   changeListeners: [] as Array<(event: { document: HostTestDocument; contentChanges?: readonly unknown[] }) => void>,
   saveListeners: [] as Array<(document: HostTestDocument) => void>,
@@ -135,7 +143,20 @@ vi.mock("vscode", () => {
     vscodeHost.surfaceDiagnosticCollections.push(collection);
     return collection;
   };
+  const createStatusBarItem = () => {
+    const item = {
+      text: "",
+      tooltip: undefined as string | undefined,
+      visible: false,
+      show: vi.fn(() => { item.visible = true; }),
+      hide: vi.fn(() => { item.visible = false; }),
+      dispose: vi.fn()
+    };
+    vscodeHost.statusBarItems.push(item);
+    return item;
+  };
   return {
+    window: { createStatusBarItem },
     workspace: {
       getConfiguration: (section: string) => ({
         get: (key: string, defaultValue?: unknown) =>
@@ -179,6 +200,7 @@ vi.mock("vscode", () => {
     CompletionItem,
     CompletionItemKind: { Property: 1, Function: 2, Value: 3 },
     env: { language: "en" },
+    StatusBarAlignment: { Left: 1, Right: 2 },
     Location,
     WorkspaceEdit,
     FileSystemError
@@ -374,6 +396,7 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
     vscodeHost.fileAutoSave = "off";
     vscodeHost.files.clear();
     vscodeHost.surfaceDiagnosticCollections = [];
+    vscodeHost.statusBarItems = [];
     vscodeHost.openListeners = [];
     vscodeHost.changeListeners = [];
     vscodeHost.saveListeners = [];
@@ -386,9 +409,11 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
   });
 
   it.each([
-    ["root-only", false],
-    ["identity-only", true]
-  ] as const)("clears Host Canvas progress after reopening with %s local evaluation", async (caseName, identityOnly) => {
+    ["root-only fresh session", false, false],
+    ["identity-only fresh session", true, false],
+    ["root-only retained session", false, true],
+    ["identity-only retained session", true, true]
+  ] as const)("clears Host Canvas progress after reopening with %s local evaluation", async (caseName, identityOnly, retainedSession) => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
@@ -431,10 +456,22 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
     const feedback = new SurfaceFeedbackDiagnostics();
     const completions: Array<{ message: Record<string, unknown>; accepted: boolean }> = [];
     const acceptedPublications: boolean[] = [];
+    const webviewIncarnations: string[] = [];
     const renderedViews: Array<ReturnType<typeof render>> = [];
     const restoreCanvasMocks: Array<() => void> = [];
     const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
-      if (message.type === "rustEvaluationRequest") {
+      if (message.type === "webviewReady" && "incarnationId" in message && typeof message.incarnationId === "string") {
+        const incarnationId = message.incarnationId;
+        webviewIncarnations.push(incarnationId);
+        if (feedbackSession) {
+          const challengeId = feedback.beginIncarnationChallenge(feedbackSession);
+          if (challengeId) queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", {
+            data: { type: "surfaceFeedbackIncarnationChallenge", challengeId }
+          }))));
+        }
+      } else if (message.type === "surfaceFeedbackIncarnationAcknowledgement" && feedbackSession) {
+        feedback.confirmIncarnation(feedbackSession, message);
+      } else if (message.type === "rustEvaluationRequest") {
         void rust.evaluateInput(message.input).then(
           payload => act(() => window.dispatchEvent(new MessageEvent("message", {
             data: { type: "rustEvaluationResponse", id: message.id, payload }
@@ -489,6 +526,21 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
       expect(initialPublication.graph.dependencyFingerprints).toHaveLength(identityOnly ? 1 : 0);
       expect(initialPublication.canvasRuntime?.identityOnly ?? false).toBe(identityOnly);
 
+      if (retainedSession) {
+        feedbackSession = feedback.createSession("canvas", rootUri.toString());
+        const incarnationId = webviewIncarnations[0]!;
+        const challengeId = feedback.beginIncarnationChallenge(feedbackSession)!;
+        expect(feedback.confirmIncarnation(feedbackSession, { challengeId, incarnationId })).toBe("new");
+        expect(feedback.accept(feedbackSession, {
+          type: "surfaceDiagnosticsPublication",
+          incarnationId,
+          surface: "canvas",
+          documentVersion: 1,
+          presentationId: 11,
+          diagnostics: []
+        })).toBe(true);
+      }
+
       // Close Canvas before the edit. The Host keeps its document compiler alive;
       // a reopened Webview starts from replaceTextDocument's fresh compiler lineage.
       app.unmount();
@@ -536,18 +588,22 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
       expect(currentPublication.graph.rootSource.normalizedSource).toBe(sourceText);
       expect(currentPublication.graph.valid).toBe(true);
 
-      feedbackSession = feedback.createSession("canvas", rootUri.toString());
+      if (!feedbackSession) {
+        feedbackSession = feedback.createSession("canvas", rootUri.toString());
+        const incarnationId = webviewIncarnations.at(-1)!;
+        const challengeId = feedback.beginIncarnationChallenge(feedbackSession)!;
+        expect(feedback.confirmIncarnation(feedbackSession, { challengeId, incarnationId })).toBe("new");
+      }
       const update = feedback.beginCanvasUpdate(feedbackSession, {
         documentVersion: 2,
         message: "Updating Canvas…",
         graphIdentity: hostGraphIdentity
       });
       if (!update) throw new Error("Host did not begin Canvas update progress");
-      const collection = vscodeHost.surfaceDiagnosticCollections.at(-1);
-      if (!collection) throw new Error("Host surface DiagnosticCollection was not created");
-      expect(collection.entries.get(feedbackSession.uri.toString())).toContainEqual(
-        expect.objectContaining({ code: "canvas-updating", severity: 2, message: "Updating Canvas…" })
-      );
+      const canvasStatusItem = vscodeHost.statusBarItems.at(-2);
+      if (!canvasStatusItem) throw new Error("Native Canvas StatusBarItem was not created");
+      expect(canvasStatusItem.text).toContain("$(sync~spin)");
+      expect(canvasStatusItem.text).toContain("Updating Canvas…");
       await act(async () => window.dispatchEvent(new MessageEvent("message", { data: {
         type: "canvasUpdateProgress", documentVersion: update.documentVersion, generation: update.generation
       } })));
@@ -618,8 +674,7 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
         completionGraphIdentity: completionMessage.graphIdentity ?? null,
         readyFrameIdentity: readyPublication?.canvasUpdate?.frameIdentity ?? null,
         completionAcceptedByHost: completion.accepted,
-        updatingDiagnosticRemains: (collection.entries.get(feedbackSession.uri.toString()) ?? [])
-          .some(diagnostic => (diagnostic as { code?: string }).code === "canvas-updating"),
+        updatingDiagnosticRemains: canvasStatusItem.visible && canvasStatusItem.text.includes("$(sync~spin)"),
         actualCanvasDraw: (calls.get("clearRect")?.mock.calls.length ?? 0) > 0
       };
       process.stdout.write(`[HIGH-01 reopen ${caseName}] ${JSON.stringify(observed)}\n`);
@@ -631,7 +686,7 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
       expect(completionMessage).toMatchObject(expectedFrameIdentity);
       expect(readyPublication?.canvasUpdate?.frameIdentity).toEqual(expectedFrameIdentity);
       expect(completion.accepted).toBe(true);
-      await waitFor(() => expect(collection.entries.has(feedbackSession!.uri.toString())).toBe(false));
+      await waitFor(() => expect(canvasStatusItem.visible).toBe(false));
       expect(acceptedPublications).toContain(true);
       expect(observed.actualCanvasDraw).toBe(true);
     } finally {
@@ -671,12 +726,17 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const registry = new VscodeWebviewSessionRegistry();
     const feedback = new SurfaceFeedbackDiagnostics();
     const session = feedback.createSession("canvas", uri.toString());
-    const collection = vscodeHost.surfaceDiagnosticCollections.at(-1)!;
+    const statusItem = vscodeHost.statusBarItems.at(-2)!;
     const publications: VscodeMultiDocumentGraphPublication[] = [];
     const completed: unknown[] = [];
     const send = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data }));
     const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
-      if (message.type === "rustEvaluationRequest") {
+      if (message.type === "webviewReady" && "incarnationId" in message && typeof message.incarnationId === "string") {
+        const challengeId = feedback.beginIncarnationChallenge(session);
+        if (challengeId) queueMicrotask(() => act(() => send({ type: "surfaceFeedbackIncarnationChallenge", challengeId })));
+      } else if (message.type === "surfaceFeedbackIncarnationAcknowledgement") {
+        feedback.confirmIncarnation(session, message);
+      } else if (message.type === "rustEvaluationRequest") {
         void rust.evaluateInput(message.input).then(
           payload => act(() => send({ type: "rustEvaluationResponse", id: message.id, payload })),
           error => act(() => send({ type: "rustEvaluationError", id: message.id, error: String(error) }))
@@ -699,12 +759,11 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
     const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-    const problems = () => collection.entries.get(session.uri.toString()) ?? [];
     const edit = async (version: number, paths: string) => {
       source = sourceFor(paths);
       document.version = version;
       const update = feedback.beginCanvasUpdate(session, { documentVersion: version, message: "Updating Canvas…" })!;
-      expect(problems()).toContainEqual(expect.objectContaining({ code: "canvas-updating" }));
+      expect(statusItem.text).toContain("$(sync~spin)");
       await act(async () => {
         send({ type: "canvasUpdateProgress", documentVersion: version, generation: update.generation });
         for (const listener of vscodeHost.changeListeners) listener({ document, contentChanges: [{ text: source }] });
@@ -744,9 +803,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       expect(invalid.identity.sourceRevision).toBeGreaterThan(initial.graph.rootSource.sourceRevision);
       expect(useCadDocumentStore.getState().diagnostics).toContainEqual(expect.objectContaining({ code: "invalid-source-reference" }));
       webview.rerender(<realWebview.VSCodeDrawingCanvas {...canvas.props as never} />);
-      await waitFor(() => expect(problems()).toContainEqual(expect.objectContaining({
-        code: expect.stringMatching(/^canvas-update-(stale|unavailable)$/)
-      })));
+      await waitFor(() => expect(statusItem.tooltip).toMatch(/last valid frame|geometry is unavailable/i));
       expect(feedback.currentCanvasUpdate(session)).toBeNull();
       expect(completed).toEqual([]);
       expect(api.postMessage.mock.calls.map(([message]) => message)).toContainEqual(expect.objectContaining({
@@ -768,7 +825,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       })]));
       expect(drawCalls.stroke).toHaveBeenCalled();
       expect(drawCalls.lineTo).toHaveBeenCalled();
-      expect(problems()).toEqual([]);
+      expect(statusItem.visible).toBe(false);
     } finally {
       draw?.unmount();
       webview?.unmount();
@@ -1883,7 +1940,11 @@ line Joined = join(paths: ${paths}, closed: false)`;
       );
       expect(api.postMessage.mock.calls.map(([message]) => message).filter(message =>
         message.type === "webviewAuthoritativeDocumentReady"
-      )).toContainEqual({ type: "webviewAuthoritativeDocumentReady", documentVersion: issue1651DocumentVersion });
+      )).toContainEqual(expect.objectContaining({
+        type: "webviewAuthoritativeDocumentReady",
+        documentVersion: issue1651DocumentVersion,
+        incarnationId: expect.any(String)
+      }));
       await new Promise(resolve => setTimeout(resolve, 210));
       expect(requests).toHaveLength(1);
     } finally {

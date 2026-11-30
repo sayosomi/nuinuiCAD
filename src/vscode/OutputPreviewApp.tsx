@@ -87,6 +87,7 @@ import {
   webviewDiagnosticTextFor,
   webviewPresentationTextFor
 } from "./webviewPresentation";
+import { createVscodeSurfaceFeedbackIncarnationId } from "./surfaceFeedbackProtocol";
 
 type OutputPreviewEvaluationState = {
   outputKey: string | null;
@@ -320,6 +321,7 @@ const highlightedDrawableSvg = (
 };
 
 export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
+  const [surfaceFeedbackIncarnationId] = useState(createVscodeSurfaceFeedbackIncarnationId);
   const webviewPresentation = useVscodeWebviewPresentation();
   const canvasPresentationAdapter = useMemo(
     () => webviewCanvasPresentationFor(webviewPresentation),
@@ -527,6 +529,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         (previousFailure && previousFailure.documentVersion >= documentVersion)) return;
     const failure: VscodeSurfaceCompilerFailure = {
       type: "surfaceCompilerFailure",
+      incarnationId: surfaceFeedbackIncarnationId,
       surface: "outputPreview",
       documentUri,
       documentVersion,
@@ -551,7 +554,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     setGraphError(message);
     invalidateAuthority();
     if (notifyHost) api.postMessage(failure);
-  }, [api, invalidateAuthority]);
+  }, [api, invalidateAuthority, surfaceFeedbackIncarnationId]);
 
   const receiveGraphPublication = useCallback((publication: VscodeMultiDocumentGraphPublication) => {
     const sequence = publication.outputPreview?.sequence;
@@ -711,9 +714,13 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         currentGraphReadyRef.current.version === pendingReady.version &&
         surfaceCompilerFailureRef.current?.documentVersion !== pendingReady.version) {
       pendingAuthoritativeReadyRef.current = null;
-      api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: pendingReady.version });
+      api.postMessage({
+        type: "webviewAuthoritativeDocumentReady",
+        documentVersion: pendingReady.version,
+        incarnationId: surfaceFeedbackIncarnationId
+      });
     }
-  }, [api, invalidateAuthority, markCompilerFailure, setPlaceDragPreviewCurrent]);
+  }, [api, invalidateAuthority, markCompilerFailure, setPlaceDragPreviewCurrent, surfaceFeedbackIncarnationId]);
 
   const evaluateOutputPlanSerially = useCallback((request: Parameters<typeof evaluateOutputPlan>[0]) => {
     const evaluation = outputPlanEvaluationTailRef.current.then(() => evaluateOutputPlan(request));
@@ -933,12 +940,13 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     const documentVersion = latestHostDocumentVersionRef.current;
     api.postMessage({
       type: "outputPreviewExportAvailability",
+      incarnationId: surfaceFeedbackIncarnationId,
       documentVersion,
       ...(graphAuthority ? { graphAuthority } : {}),
       outputKey: exportablePlan && canonicalSelectedCandidate ? canonicalSelectedCandidate.key : null,
       format: exportablePlan?.kind === "print" ? "pdf" : exportablePlan?.kind === "svg" ? "svg" : null
     });
-  }, [api, authoritativeContextGeneration, canonicalSelectedCandidate, exportablePlan, graphAuthority]);
+  }, [api, authoritativeContextGeneration, canonicalSelectedCandidate, exportablePlan, graphAuthority, surfaceFeedbackIncarnationId]);
 
   useEffect(() => {
     latestPlanRef.current = activePlan;
@@ -1149,8 +1157,16 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     const onMessage = (event: MessageEvent<ExtensionToVscodeMessage>) => {
       const message = event.data;
       if (rustTransport.handleMessage(message)) return;
+      if (message.type === "surfaceFeedbackIncarnationChallenge") {
+        api.postMessage({
+          type: "surfaceFeedbackIncarnationAcknowledgement",
+          challengeId: message.challengeId,
+          incarnationId: surfaceFeedbackIncarnationId
+        });
+        return;
+      }
       if (message.type === "surfaceCompilerFailure") {
-        if (message.surface !== "outputPreview") return;
+        if (message.surface !== "outputPreview" || message.incarnationId !== surfaceFeedbackIncarnationId) return;
         markCompilerFailure(message.documentUri, message.documentVersion, message.message, false);
         return;
       }
@@ -1256,14 +1272,22 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
               const currentGraph = currentGraphReadyRef.current;
               if (uri && currentGraph && currentGraph.uri === uri && currentGraph.version === message.documentVersion) {
                 pendingAuthoritativeReadyRef.current = null;
-                api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+                api.postMessage({
+                  type: "webviewAuthoritativeDocumentReady",
+                  documentVersion: message.documentVersion,
+                  incarnationId: surfaceFeedbackIncarnationId
+                });
               } else if (pendingGraphRef.current) {
                 const pending = pendingGraphRef.current;
                 pendingGraphRef.current = null;
                 receiveGraphPublication(pending);
               }
             } else {
-              api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+              api.postMessage({
+                type: "webviewAuthoritativeDocumentReady",
+                documentVersion: message.documentVersion,
+                incarnationId: surfaceFeedbackIncarnationId
+              });
             }
           } else if (
             pendingPlacement?.phase === "commit-pending" &&
@@ -1328,7 +1352,11 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         if (next.requiresGraph) {
           pendingAuthoritativeReadyRef.current = { uri, version: message.documentVersion };
         } else {
-          api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+          api.postMessage({
+            type: "webviewAuthoritativeDocumentReady",
+            documentVersion: message.documentVersion,
+            incarnationId: surfaceFeedbackIncarnationId
+          });
         }
         const pending = pendingGraphRef.current;
         if (pending && (pending.hostDocumentUri !== uri || pending.documentVersion === null || pending.documentVersion <= next.version)) {
@@ -1338,13 +1366,13 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       }
     };
     window.addEventListener("message", onMessage);
-    api.postMessage({ type: "webviewReady" });
+    api.postMessage({ type: "webviewReady", incarnationId: surfaceFeedbackIncarnationId });
     return () => {
       window.removeEventListener("message", onMessage);
       rejectPendingGraphPlans();
       rustTransport.dispose();
     };
-  }, [api, applyOpenSelection, clearExplicitReveal, handleRevealRequest, invalidateAuthority, markCompilerFailure, receiveGraphPublication, rejectPendingGraphPlans, rustTransport, setPlaceDragPreviewCurrent, updateSelectedOutputKey]);
+  }, [api, applyOpenSelection, clearExplicitReveal, handleRevealRequest, invalidateAuthority, markCompilerFailure, receiveGraphPublication, rejectPendingGraphPlans, rustTransport, setPlaceDragPreviewCurrent, surfaceFeedbackIncarnationId, updateSelectedOutputKey]);
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -1686,6 +1714,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     }
     api.postMessage({
       type: "surfaceDiagnosticsPublication",
+      incarnationId: surfaceFeedbackIncarnationId,
       surface: "outputPreview",
       documentVersion,
       presentationId: ++surfaceFeedbackPresentationIdRef.current,
@@ -1700,7 +1729,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       },
       diagnostics: surfaceDiagnostics
     });
-  }, [api, canonicalSelectedCandidate, graphContext, hostSource, plan, previewError, selectedOutputKey, webviewPresentation]);
+  }, [api, canonicalSelectedCandidate, graphContext, hostSource, plan, previewError, selectedOutputKey, surfaceFeedbackIncarnationId, webviewPresentation]);
   const pageRects = plan ? outputPreviewPageRectsFor(plan, viewportSize, viewport) : [];
   const guideLines = plan ? outputPreviewGuideLinesFor(plan, viewportSize, viewport) : [];
   const paperBounds = plan?.kind === "svg" ? plan.bounds : null;

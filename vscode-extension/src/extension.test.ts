@@ -111,6 +111,7 @@ type TestPanel = {
   title: string;
   active: boolean;
   visible: boolean;
+  incarnationId?: string;
   canvasSelection?: string;
   webview: {
     cspSource: string;
@@ -141,6 +142,15 @@ type TestDiagnosticCollection = {
   dispose: ReturnType<typeof vi.fn>;
 };
 
+type TestStatusBarItem = {
+  text: string;
+  tooltip: string | undefined;
+  visible: boolean;
+  show: ReturnType<typeof vi.fn>;
+  hide: ReturnType<typeof vi.fn>;
+  dispose: ReturnType<typeof vi.fn>;
+};
+
 const mocks = vi.hoisted(() => ({
   activeTextEditor: null as TestEditor | null,
   displayLanguage: "en",
@@ -159,6 +169,7 @@ const mocks = vi.hoisted(() => ({
   rustProcesses: [] as TestRustProcess[],
   evaluateRust: undefined as ((input: EvaluateDocumentInput) => Promise<EvaluationPayload>) | undefined,
   diagnosticCollections: [] as TestDiagnosticCollection[],
+  statusBarItems: [] as TestStatusBarItem[],
   multiDocumentHost: null as {
     diagnosticsStateFor: ReturnType<typeof vi.fn>;
     onDiagnosticsChanged: ReturnType<typeof vi.fn>;
@@ -198,6 +209,7 @@ const mocks = vi.hoisted(() => ({
   workspaceEdits: [] as Array<{ replacements: Array<{ uri: unknown; range: unknown; replacement: string }> }>,
   executeCommand: vi.fn(),
   createWebviewPanel: vi.fn(),
+  createStatusBarItem: vi.fn(),
   createDiagnosticCollection: vi.fn(),
   registerTextDocumentContentProvider: vi.fn(),
   registerCompletionItemProvider: vi.fn(),
@@ -364,6 +376,7 @@ vi.mock("vscode", () => {
         return mocks.visibleTextEditors;
       },
       createWebviewPanel: mocks.createWebviewPanel,
+      createStatusBarItem: mocks.createStatusBarItem,
       onDidChangeActiveTextEditor: mocks.onDidChangeActiveTextEditor,
       onDidChangeTextEditorSelection: mocks.onDidChangeTextEditorSelection,
       onDidChangeActiveColorTheme: mocks.onDidChangeActiveColorTheme,
@@ -452,6 +465,7 @@ vi.mock("vscode", () => {
       }))
     },
     ViewColumn: { Beside: 2 },
+    StatusBarAlignment: { Left: 1, Right: 2 },
     FileSystemError: class extends Error {},
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
     SymbolKind: {
@@ -778,8 +792,55 @@ const panelFor = (): TestPanel => {
   return panel;
 };
 
-const messageHandlerFor = (panel: TestPanel) =>
+const rawMessageHandlerFor = (panel: TestPanel) =>
   (panel as TestPanel & { messageHandler: (message: unknown) => Promise<void> }).messageHandler;
+
+const messageHandlerFor = (panel: TestPanel) => async (message: unknown): Promise<void> => {
+  const raw = rawMessageHandlerFor(panel);
+  const record = typeof message === "object" && message !== null ? message as Record<string, unknown> : {};
+  if (record.type === "webviewReady") {
+    const incarnationId = typeof record.incarnationId === "string"
+      ? record.incarnationId
+      : panel.incarnationId ?? `test-webview-${mocks.panels.indexOf(panel) + 1}`;
+    panel.incarnationId = incarnationId;
+    await raw({ ...record, incarnationId });
+    const challenge = [...panel.webview.postMessage.mock.calls]
+      .map(([posted]) => posted as { type?: string; challengeId?: string })
+      .reverse()
+      .find((posted) => posted.type === "surfaceFeedbackIncarnationChallenge");
+    if (challenge?.challengeId) {
+      await raw({ type: "surfaceFeedbackIncarnationAcknowledgement", challengeId: challenge.challengeId, incarnationId });
+    }
+    return;
+  }
+  if (record.type === "surfaceFeedbackIncarnationAcknowledgement" && typeof record.incarnationId === "string") {
+    panel.incarnationId = record.incarnationId;
+  }
+  const requiresIncarnation = new Set([
+    "surfaceDiagnosticsPublication", "surfaceOperationFailure", "surfaceCompilerFailure", "canvasFrameDrawn",
+    "webviewAuthoritativeDocumentReady", "outputPreviewExportAvailability"
+  ]);
+  const identified = requiresIncarnation.has(String(record.type)) && typeof record.incarnationId !== "string"
+    ? { ...record, incarnationId: panel.incarnationId ?? `test-webview-${mocks.panels.indexOf(panel) + 1}` }
+    : message;
+  await raw(identified);
+};
+
+const confirmRawCanvasIncarnation = async (
+  panel: TestPanel,
+  handler: (message: unknown) => Promise<void>
+): Promise<string> => {
+  const incarnationId = panel.incarnationId ?? `raw-webview-${mocks.panels.indexOf(panel) + 1}`;
+  panel.incarnationId = incarnationId;
+  await handler({ type: "webviewReady", incarnationId });
+  const challenge = [...panel.webview.postMessage.mock.calls]
+    .map(([posted]) => posted as { type?: string; challengeId?: string })
+    .reverse()
+    .find((posted) => posted.type === "surfaceFeedbackIncarnationChallenge");
+  if (!challenge?.challengeId) throw new Error("Expected Host incarnation challenge");
+  await handler({ type: "surfaceFeedbackIncarnationAcknowledgement", challengeId: challenge.challengeId, incarnationId });
+  return incarnationId;
+};
 
 const emitPanelViewState = (panel: TestPanel): void =>
   (panel as TestPanel & { viewStateHandler: () => void }).viewStateHandler();
@@ -910,6 +971,18 @@ const setup = (
     };
     mocks.diagnosticCollections.push(collection);
     return collection;
+  });
+  mocks.createStatusBarItem.mockImplementation(() => {
+    const item: TestStatusBarItem = {
+      text: "",
+      tooltip: undefined,
+      visible: false,
+      show: vi.fn(() => { item.visible = true; }),
+      hide: vi.fn(() => { item.visible = false; }),
+      dispose: vi.fn()
+    };
+    mocks.statusBarItems.push(item);
+    return item;
   });
   mocks.registerTextDocumentContentProvider.mockImplementation(() => disposable());
   mocks.registerCompletionItemProvider.mockImplementation((selector: unknown, provider: unknown, ...triggerCharacters: string[]) => {
@@ -1151,6 +1224,9 @@ const latestContextValueFor = (key: string): boolean | undefined => {
   return calls.at(-1)?.[2] as boolean | undefined;
 };
 
+const surfaceStatusItemFor = (surface: "canvas" | "outputPreview"): TestStatusBarItem =>
+  mocks.statusBarItems[surface === "canvas" ? 0 : 1]!;
+
 const elementIdFor = (document: TestDocument, name: string): string => {
   const registrationHost = mocks.registerElementsTreeFeature.mock.calls[0]?.[0] as {
     languageAnalysisSessionFor?: (document: TestDocument) => {
@@ -1197,6 +1273,7 @@ afterEach(() => {
   mocks.rustProcesses.length = 0;
   mocks.evaluateRust = undefined;
   mocks.diagnosticCollections.length = 0;
+  mocks.statusBarItems.length = 0;
   mocks.multiDocumentHost = null;
   mocks.multiDocumentDiagnosticsListeners.length = 0;
   mocks.contexts.length = 0;
@@ -1222,6 +1299,7 @@ afterEach(() => {
   mocks.workspaceEdits.length = 0;
   mocks.executeCommand.mockReset();
   mocks.createWebviewPanel.mockReset();
+  mocks.createStatusBarItem.mockReset();
   mocks.createDiagnosticCollection.mockReset();
   mocks.registerTextDocumentContentProvider.mockReset();
   mocks.registerCompletionItemProvider.mockReset();
@@ -1254,19 +1332,15 @@ describe("VS Code production document lifecycle", () => {
     const document = documentFor("/tmp/canvas-progress.nui", "file:///tmp/canvas-progress.nui", "nui 1\npoint A = coordinate(x: 0, y: 0)");
     setup(false, editorFor(document));
     const panel = openPanelFor();
-    const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD surface feedback");
-    expect(collection).toBeDefined();
+    const statusItem = surfaceStatusItemFor("canvas");
 
     const firstStart = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
       .find((message) => message?.type === "canvasUpdateProgress") as { generation: number } | undefined;
     expect(firstStart).toBeDefined();
-    expect([...collection!.entries.values()].flat()).toContainEqual(expect.objectContaining({
-      code: "canvas-updating",
-      message: "Updating Canvas…",
-      severity: 2,
-      source: "nuinuiCAD / Canvas"
-    }));
+    expect(statusItem.visible).toBe(true);
+    expect(statusItem.text).toContain("$(sync~spin)");
+    expect(statusItem.text).toContain("Updating Canvas…");
 
     document.version = 2;
     document.setSourceText("nui 1\npoint A = coordinate(x: 20, y: 0)");
@@ -1279,11 +1353,101 @@ describe("VS Code production document lifecycle", () => {
     expect(syncIndex).toBeGreaterThan(progressIndex);
     expect(messages[progressIndex]!.generation).toBeGreaterThan(firstStart!.generation);
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "rustEvaluationRequest" }));
-    expect([...collection!.entries.values()].flat()).toContainEqual(expect.objectContaining({
-      code: "canvas-updating",
-      message: "Updating Canvas…",
-      severity: 2
+    expect(statusItem.visible).toBe(true);
+    expect(statusItem.text).toContain("$(sync~spin)");
+  });
+
+  it("suppresses only hidden Canvas progress and revalidates a recreated Webview after a visible inactive reveal", async () => {
+    const document = documentFor("/tmp/canvas-hidden-reveal.nui", "file:///tmp/canvas-hidden-reveal.nui", "nui 1\npoint A = coordinate(x: 0, y: 0)");
+    setup(false, editorFor(document));
+    const panel = openPanelFor();
+    const handler = messageHandlerFor(panel);
+    const statusItem = surfaceStatusItemFor("canvas");
+    await handler({ type: "webviewReady" });
+    const initialIncarnation = panel.incarnationId!;
+    await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+    await handler({
+      type: "surfaceDiagnosticsPublication",
+      surface: "canvas",
+      documentVersion: document.version,
+      presentationId: 1,
+      diagnostics: [{ id: "retained-warning", severity: "warning", message: "Real Canvas warning survives reload" }]
+    });
+    expect(statusItem.tooltip).toContain("Real Canvas warning survives reload");
+    expect(statusItem.text).toContain("$(warning)");
+
+    panel.visible = false;
+    panel.active = false;
+    emitPanelViewState(panel);
+    expect(statusItem.visible).toBe(true);
+    expect(statusItem.text).not.toContain("$(sync~spin)");
+    expect(statusItem.tooltip).toContain("Real Canvas warning survives reload");
+
+    document.version += 1;
+    document.setSourceText("nui 1\npoint A = coordinate(x: 20, y: 0)");
+    emitDocumentChange(document);
+    const hiddenGeneration = panel.webview.postMessage.mock.calls
+      .map(([message]) => message as { type?: string; generation?: number; documentVersion?: number })
+      .filter(message => message.type === "canvasUpdateProgress" && message.documentVersion === document.version)
+      .at(-1)!.generation!;
+    expect(statusItem.text).not.toContain("$(sync~spin)");
+
+    panel.visible = true;
+    panel.active = false;
+    emitPanelViewState(panel);
+    const challenge = panel.webview.postMessage.mock.calls
+      .map(([message]) => message as { type?: string; challengeId?: string })
+      .reverse()
+      .find(message => message.type === "surfaceFeedbackIncarnationChallenge");
+    expect(challenge?.challengeId).toBeDefined();
+    const nextIncarnation = "canvas-recreated-incarnation";
+    await handler({
+      type: "surfaceFeedbackIncarnationAcknowledgement",
+      challengeId: challenge!.challengeId!,
+      incarnationId: nextIncarnation
+    });
+    await handler({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: document.version,
+      incarnationId: nextIncarnation
+    });
+    expect(panel.active).toBe(false);
+    expect(panel.webview.postMessage.mock.calls.map(([message]) => message)).toContainEqual(expect.objectContaining({
+      type: "canvasUpdateProgress",
+      documentVersion: document.version,
+      generation: hiddenGeneration
     }));
+    expect(statusItem.text).toContain("$(sync~spin)");
+    expect(statusItem.tooltip).toContain("Real Canvas warning survives reload");
+
+    await handler({
+      type: "surfaceDiagnosticsPublication",
+      incarnationId: initialIncarnation,
+      surface: "canvas",
+      documentVersion: document.version,
+      presentationId: 99,
+      diagnostics: []
+    });
+    expect(statusItem.tooltip).toContain("Real Canvas warning survives reload");
+
+    const frameIdentity = {
+      documentVersion: document.version,
+      updateGeneration: hiddenGeneration,
+      sourceRevision: 2,
+      evaluationRevision: 2,
+      evaluationRequestRevision: 22
+    };
+    await handler({
+      type: "surfaceDiagnosticsPublication",
+      incarnationId: nextIncarnation,
+      surface: "canvas",
+      documentVersion: document.version,
+      presentationId: 1,
+      canvasUpdate: { generation: hiddenGeneration, frameIdentity },
+      diagnostics: []
+    });
+    await handler({ type: "canvasFrameDrawn", incarnationId: nextIncarnation, ...frameIdentity });
+    expect(statusItem.visible).toBe(false);
   });
 
   it("keeps Source C updating when delayed Source B frame evidence arrives", async () => {
@@ -1291,7 +1455,7 @@ describe("VS Code production document lifecycle", () => {
     setup(false, editorFor(document));
     const panel = openPanelFor();
     const handler = messageHandlerFor(panel);
-    const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD surface feedback")!;
+    const statusItem = surfaceStatusItemFor("canvas");
     await handler({ type: "webviewReady" });
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
 
@@ -1335,10 +1499,7 @@ describe("VS Code production document lifecycle", () => {
       diagnostics: []
     });
     await handler({ type: "canvasFrameDrawn", ...staleGenerationFrame });
-    expect([...collection.entries.values()].flat()).toContainEqual(expect.objectContaining({
-      code: "canvas-updating",
-      severity: 2
-    }));
+    expect(statusItem.text).toContain("$(sync~spin)");
 
     const currentFrame = {
       documentVersion: 3,
@@ -1356,7 +1517,7 @@ describe("VS Code production document lifecycle", () => {
       diagnostics: []
     });
     await handler({ type: "canvasFrameDrawn", ...currentFrame });
-    expect([...collection.entries.values()].flat()).not.toContainEqual(expect.objectContaining({ code: "canvas-updating" }));
+    expect(statusItem.text).not.toContain("$(sync~spin)");
   });
 
   it("starts one update generation for a replayed same-version graph invalidation", async () => {
@@ -1408,12 +1569,7 @@ describe("VS Code production document lifecycle", () => {
       .filter(message => message.type === "canvasUpdateProgress" && message.documentVersion === document.version);
     expect(afterReplay).toHaveLength(afterInvalidation.length + 1);
     expect(afterReplay.at(-1)).toEqual(afterInvalidation.at(-1));
-    const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD surface feedback");
-    expect([...collection!.entries.values()].flat()).toContainEqual(expect.objectContaining({
-      code: "canvas-updating",
-      severity: 2,
-      source: "nuinuiCAD / Canvas"
-    }));
+    expect(surfaceStatusItemFor("canvas").text).toContain("$(sync~spin)");
   });
 
   it("rejects the preceding same-version graph frame across invalidation and completes only the new graph", async () => {
@@ -1434,8 +1590,7 @@ describe("VS Code production document lifecycle", () => {
     setup(false, editorFor(document));
     const panel = openPanelFor();
     const handler = messageHandlerFor(panel);
-    const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD surface feedback")!;
-    const currentProblems = () => [...collection.entries.values()].flat();
+    const statusItem = surfaceStatusItemFor("canvas");
     const generationMessages = () => panel.webview.postMessage.mock.calls
       .map(([message]) => message as { type?: string; documentVersion?: number; generation?: number })
       .filter(message => message.type === "canvasUpdateProgress" && message.documentVersion === document.version);
@@ -1511,12 +1666,12 @@ describe("VS Code production document lifecycle", () => {
     const afterInvalidation = generationMessages();
     const invalidatedGeneration = afterInvalidation.at(-1)!.generation!;
     expect(invalidatedGeneration).toBeGreaterThan(graphOneGeneration);
-    expect(currentProblems()).toContainEqual(expect.objectContaining({ code: "canvas-updating", severity: 2 }));
+    expect(statusItem.text).toContain("$(sync~spin)");
 
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
     expect(generationMessages().at(-1)!.generation).toBe(invalidatedGeneration);
     await handler({ type: "canvasFrameDrawn", ...previousFrame });
-    expect(currentProblems()).toContainEqual(expect.objectContaining({ code: "canvas-updating", severity: 2 }));
+    expect(statusItem.text).toContain("$(sync~spin)");
 
     authority = { ...authority, sourceRevision: 8, graphRevision: 12 };
     publishVscodeMultiDocumentGraphPublication(document.uri.toString(), {
@@ -1528,9 +1683,9 @@ describe("VS Code production document lifecycle", () => {
     });
     const newFrame = await publishFrame(3, invalidatedGeneration, authority.graphRevision, authority.sourceRevision);
     await handler({ type: "canvasFrameDrawn", ...frameFor(invalidatedGeneration, 11, 7) });
-    expect(currentProblems()).toContainEqual(expect.objectContaining({ code: "canvas-updating", severity: 2 }));
+    expect(statusItem.text).toContain("$(sync~spin)");
     await handler({ type: "canvasFrameDrawn", ...newFrame });
-    expect(currentProblems()).not.toContainEqual(expect.objectContaining({ code: "canvas-updating" }));
+    expect(statusItem.text).not.toContain("$(sync~spin)");
     const completedProgressCount = generationMessages().length;
     publishVscodeMultiDocumentGraphPublication(document.uri.toString(), {
       type: "multiDocumentGraphPublication",
@@ -1541,7 +1696,7 @@ describe("VS Code production document lifecycle", () => {
     });
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
     expect(generationMessages()).toHaveLength(completedProgressCount);
-    expect(currentProblems()).not.toContainEqual(expect.objectContaining({ code: "canvas-updating" }));
+    expect(statusItem.text).not.toContain("$(sync~spin)");
   });
 
   it("restarts a recovered graph after terminal unavailability and clears its Problems state on draw", async () => {
@@ -1562,8 +1717,8 @@ describe("VS Code production document lifecycle", () => {
     setup(false, editorFor(document));
     const panel = openPanelFor();
     const handler = messageHandlerFor(panel);
-    const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD surface feedback")!;
-    const currentProblems = () => [...collection.entries.values()].flat();
+    const statusItem = surfaceStatusItemFor("canvas");
+    const currentTooltip = () => statusItem.tooltip ?? "";
     const progress = () => panel.webview.postMessage.mock.calls
       .map(([message]) => message as { type?: string; documentVersion?: number; generation?: number })
       .filter(message => message.type === "canvasUpdateProgress" && message.documentVersion === document.version);
@@ -1588,12 +1743,8 @@ describe("VS Code production document lifecycle", () => {
       hostDocumentUri,
       graph: null
     });
-    expect(currentProblems()).toContainEqual(expect.objectContaining({
-      code: "canvas-update-unavailable",
-      severity: 0,
-      message: "Current Canvas geometry is unavailable."
-    }));
-    expect(currentProblems()).not.toContainEqual(expect.objectContaining({ code: "canvas-updating" }));
+    expect(currentTooltip()).toContain("Current Canvas geometry is unavailable.");
+    expect(statusItem.text).not.toContain("$(sync~spin)");
 
     publishVscodeMultiDocumentGraphPublication(document.uri.toString(), {
       type: "multiDocumentGraphPublication",
@@ -1604,8 +1755,8 @@ describe("VS Code production document lifecycle", () => {
     });
     const recoveredGeneration = progress().at(-1)!.generation!;
     expect(recoveredGeneration).toBeGreaterThan(initialGeneration!);
-    expect(currentProblems()).not.toContainEqual(expect.objectContaining({ code: "canvas-update-unavailable" }));
-    expect(currentProblems()).toContainEqual(expect.objectContaining({ code: "canvas-updating", severity: 2 }));
+    expect(currentTooltip()).not.toContain("Current Canvas geometry is unavailable.");
+    expect(statusItem.text).toContain("$(sync~spin)");
 
     const frameIdentity = {
       documentVersion: document.version,
@@ -1625,7 +1776,7 @@ describe("VS Code production document lifecycle", () => {
       diagnostics: []
     });
     await handler({ type: "canvasFrameDrawn", ...frameIdentity });
-    expect(currentProblems()).toEqual([]);
+    expect(statusItem.visible).toBe(false);
 
     publishVscodeMultiDocumentGraphPublication(document.uri.toString(), {
       type: "multiDocumentGraphPublication",
@@ -1634,7 +1785,7 @@ describe("VS Code production document lifecycle", () => {
       hostDocumentUri,
       graph: null
     });
-    expect(currentProblems()).toContainEqual(expect.objectContaining({ code: "canvas-update-unavailable", severity: 0 }));
+    expect(currentTooltip()).toContain("Current Canvas geometry is unavailable.");
     const terminalGeneration = progress().at(-1)!.generation!;
     expect(terminalGeneration).toBeGreaterThan(recoveredGeneration);
 
@@ -1647,7 +1798,7 @@ describe("VS Code production document lifecycle", () => {
     });
     const retriedGeneration = progress().at(-1)!.generation!;
     expect(retriedGeneration).toBeGreaterThan(terminalGeneration);
-    expect(currentProblems()).toEqual([expect.objectContaining({ code: "canvas-updating", severity: 2 })]);
+    expect(statusItem.text).toContain("$(sync~spin)");
     const retriedFrame = { ...frameIdentity, updateGeneration: retriedGeneration };
     await handler({
       type: "surfaceDiagnosticsPublication",
@@ -1659,7 +1810,7 @@ describe("VS Code production document lifecycle", () => {
       diagnostics: []
     });
     await handler({ type: "canvasFrameDrawn", ...retriedFrame });
-    expect(currentProblems()).toEqual([]);
+    expect(statusItem.visible).toBe(false);
   });
 
   it("sends Canvas-open config before the source snapshot and ignores foreign frame acknowledgements", async () => {
@@ -2325,14 +2476,14 @@ describe("VS Code production document lifecycle", () => {
     expect(panel.webview.html).toContain('<html lang="en" data-nuinui-surface="outputPreview">');
   });
 
-  it("publishes one native Canvas operation failure per event and replaces session Problems", async () => {
+  it("publishes one native Canvas operation failure per event and replaces only native surface status", async () => {
     const editor = editorFor();
     setup(false, editor, [editor.document]);
     const panel = openPanelFor(editor);
     const handle = messageHandlerFor(panel);
     await handle({ type: "webviewReady" });
     await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: editor.document.version });
-    const feedbackCollection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD surface feedback")!;
+    const statusItem = surfaceStatusItemFor("canvas");
     const sourceCollection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
     const sourceWriteCount = sourceCollection.set.mock.calls.length;
     mocks.showErrorMessage.mockClear();
@@ -2352,6 +2503,30 @@ describe("VS Code production document lifecycle", () => {
       ["complete rejection reason"]
     ]);
 
+    const previousIncarnation = panel.incarnationId!;
+    await handle({ type: "webviewReady", incarnationId: "canvas-operation-reload" });
+    await handle({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: editor.document.version,
+      incarnationId: "canvas-operation-reload"
+    });
+    await handle({ ...failure, eventId: 40, incarnationId: "canvas-operation-reload" });
+    await handle({ ...failure, eventId: 43, incarnationId: previousIncarnation });
+    await handle({
+      type: "surfaceCompilerFailure",
+      incarnationId: previousIncarnation,
+      surface: "canvas",
+      documentUri: String(canonicalVscodeDocumentId(editor.document.uri)),
+      documentVersion: editor.document.version,
+      message: "failure from retired Canvas"
+    });
+    expect(mocks.showErrorMessage.mock.calls).toEqual([
+      ["complete rejection reason"],
+      ["complete rejection reason"],
+      ["complete rejection reason"]
+    ]);
+    expect(statusItem.tooltip).not.toContain("failure from retired Canvas");
+
     const publication = {
       type: "surfaceDiagnosticsPublication",
       surface: "canvas",
@@ -2360,16 +2535,9 @@ describe("VS Code production document lifecycle", () => {
       diagnostics: [{ id: "stale", severity: "warning", message: "stale Canvas geometry" }]
     };
     await handle(publication);
-    const [uri, diagnostics] = feedbackCollection.set.mock.calls.at(-1)!;
-    expect((uri as { scheme?: string }).scheme).toBe("nuinui-surface-feedback");
-    expect(diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
-      source: "nuinuiCAD / Canvas",
-      message: "stale Canvas geometry"
-    }), expect.objectContaining({
-      code: "canvas-updating",
-      message: "Updating Canvas…",
-      severity: 2
-    })]));
+    expect(statusItem.tooltip).toContain("stale Canvas geometry");
+    expect(statusItem.text).toContain("$(sync~spin)");
+    expect(mocks.createDiagnosticCollection.mock.calls.map(([name]) => name)).not.toContain("nuinuiCAD surface feedback");
     await handle({
       ...publication,
       presentationId: 2,
@@ -2380,25 +2548,21 @@ describe("VS Code production document lifecycle", () => {
       },
       diagnostics: []
     });
-    expect(feedbackCollection.delete).not.toHaveBeenCalledWith(uri);
+    expect(statusItem.tooltip).toContain("stale Canvas geometry");
     await handle({ ...publication, presentationId: 2, diagnostics: [] });
-    expect(feedbackCollection.delete).not.toHaveBeenCalledWith(uri);
-    expect(feedbackCollection.set.mock.calls.at(-1)?.[1]).toEqual([expect.objectContaining({
-      code: "canvas-updating",
-      message: "Updating Canvas…",
-      severity: 2
-    })]);
+    expect(statusItem.text).toContain("$(sync~spin)");
+    expect(statusItem.tooltip).not.toContain("stale Canvas geometry");
     expect(sourceCollection.set.mock.calls).toHaveLength(sourceWriteCount);
   });
 
-  it("keeps Output Preview diagnostics in its own current virtual resource", async () => {
+  it("keeps Output Preview warnings in its own native StatusBarItem", async () => {
     const editor = editorFor();
     setup(false, editor, [editor.document]);
     const panel = openOutputPreviewPanelFor(editor);
     const handle = messageHandlerFor(panel);
     await handle({ type: "webviewReady" });
     await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: editor.document.version });
-    const feedbackCollection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD surface feedback")!;
+    const statusItem = surfaceStatusItemFor("outputPreview");
     const publication = {
       type: "surfaceDiagnosticsPublication",
       surface: "outputPreview",
@@ -2408,13 +2572,12 @@ describe("VS Code production document lifecycle", () => {
       diagnostics: [{ id: "bounds", severity: "warning", message: "negative rendered bounds" }]
     };
     await handle(publication);
-    const [uri, diagnostics] = feedbackCollection.set.mock.calls.at(-1)!;
-    expect(diagnostics).toEqual([expect.objectContaining({
-      source: "nuinuiCAD / Output Preview",
-      message: "negative rendered bounds"
-    })]);
+    expect(statusItem.visible).toBe(true);
+    expect(statusItem.text).toContain("$(warning)");
+    expect(statusItem.tooltip).toContain("Output Preview");
+    expect(statusItem.tooltip).toContain("negative rendered bounds");
     await handle({ ...publication, documentVersion: editor.document.version - 1, presentationId: 2, diagnostics: [] });
-    expect(feedbackCollection.delete).not.toHaveBeenCalledWith(uri);
+    expect(statusItem.tooltip).toContain("negative rendered bounds");
     await handle({
       ...publication,
       presentationId: 2,
@@ -2426,12 +2589,58 @@ describe("VS Code production document lifecycle", () => {
       },
       diagnostics: []
     });
-    expect(feedbackCollection.delete).not.toHaveBeenCalledWith(uri);
+    expect(statusItem.tooltip).toContain("negative rendered bounds");
     await handle({ ...publication, presentationId: 2, diagnostics: [] });
-    expect(feedbackCollection.delete).toHaveBeenCalledWith(uri);
+    expect(statusItem.visible).toBe(false);
   });
 
-  it("does not copy a current Source diagnostic into Canvas Problems", async () => {
+  it("restarts Output Preview presentation sequence only after confirming a recreated incarnation", async () => {
+    const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+    const editor = editorFor(documentFor("/tmp/output-incarnation.nui", "file:///tmp/output-incarnation.nui", source));
+    setup(false, editor, [editor.document]);
+    const panel = openOutputPreviewPanelFor(editor);
+    const handle = messageHandlerFor(panel);
+    const statusItem = surfaceStatusItemFor("outputPreview");
+    await handle({ type: "webviewReady" });
+    const firstIncarnation = panel.incarnationId!;
+    await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: editor.document.version });
+    const warning = {
+      type: "surfaceDiagnosticsPublication",
+      surface: "outputPreview",
+      documentVersion: editor.document.version,
+      presentationId: 19,
+      diagnostics: [{ id: "bounds", severity: "warning", message: "Output warning survives recreation" }]
+    };
+    await handle(warning);
+    expect(statusItem.tooltip).toContain("Output warning survives recreation");
+
+    await handle({ type: "webviewReady", incarnationId: "output-preview-new-incarnation" });
+    await handle({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: editor.document.version,
+      incarnationId: "output-preview-new-incarnation"
+    });
+    expect(statusItem.tooltip).toContain("Output warning survives recreation");
+
+    await handle({ type: "webviewReady", incarnationId: firstIncarnation });
+    await handle({
+      ...warning,
+      incarnationId: firstIncarnation,
+      presentationId: 20,
+      diagnostics: []
+    });
+    expect(statusItem.tooltip).toContain("Output warning survives recreation");
+
+    await handle({
+      ...warning,
+      incarnationId: "output-preview-new-incarnation",
+      presentationId: 1,
+      diagnostics: []
+    });
+    expect(statusItem.visible).toBe(false);
+  });
+
+  it("does not copy a current Source diagnostic into Canvas status feedback", async () => {
     const source = "nui 1\nconst x: number = 1\n";
     const editor = editorFor(documentFor("/tmp/surface-source-dedup.nui", "file:///tmp/surface-source-dedup.nui", source));
     setup(false, editor, [editor.document]);
@@ -2439,7 +2648,7 @@ describe("VS Code production document lifecycle", () => {
     const handle = messageHandlerFor(panel);
     await handle({ type: "webviewReady" });
     await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: editor.document.version });
-    const feedbackCollection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD surface feedback")!;
+    const statusItem = surfaceStatusItemFor("canvas");
     const runtimeDiagnostic = {
       ...runtimeDiagnosticFor("shared-surface-runtime"),
       elementId: "runtime-owner",
@@ -2464,15 +2673,8 @@ describe("VS Code production document lifecycle", () => {
       }]
     });
 
-    expect(feedbackCollection.set.mock.calls.at(-1)?.[1]).toEqual([expect.objectContaining({
-      code: "canvas-updating",
-      message: "Updating Canvas…",
-      severity: 2
-    })]);
-    expect(feedbackCollection.set.mock.calls.flatMap(([, diagnostics]) => diagnostics).some((diagnostic) =>
-      (diagnostic as { message?: string }).message === runtimeDiagnostic.message
-    )).toBe(false);
-    expect(feedbackCollection.delete).not.toHaveBeenCalled();
+    expect(statusItem.text).toContain("$(sync~spin)");
+    expect(statusItem.tooltip).not.toContain(runtimeDiagnostic.message);
     expect(mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!.set).toHaveBeenCalledWith(
       editor.document.uri,
       expect.arrayContaining([expect.objectContaining({ message: runtimeDiagnostic.message })])
@@ -3848,6 +4050,7 @@ describe("VS Code production document lifecycle", () => {
       emitDocumentChange(document);
     });
 
+    await messageHandlerFor(panel)({ type: "webviewReady" });
     await messageHandlerFor(panel)({
       type: "canvasHistoryRequest",
       direction,
@@ -3887,6 +4090,7 @@ describe("VS Code production document lifecycle", () => {
       document.setSourceText(`nui 1\n// native ${direction}\n`);
     });
 
+    await messageHandlerFor(panel)({ type: "webviewReady" });
     await messageHandlerFor(panel)({
       type: "canvasHistoryRequest",
       direction,
@@ -5358,16 +5562,14 @@ describe("VS Code production document lifecycle", () => {
     await handlerA({ type: "webviewAuthoritativeDocumentReady", documentVersion: documentA.version });
     await handlerB({ type: "webviewReady" });
     await handlerB({ type: "webviewAuthoritativeDocumentReady", documentVersion: documentB.version });
-    const feedbackCollection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD surface feedback")!;
-    const [feedbackUriA, feedbackUriB] = [...feedbackCollection.entries.keys()];
-    expect(feedbackUriA).toBeDefined();
-    expect(feedbackUriB).toBeDefined();
-
+    const canvasStatus = surfaceStatusItemFor("canvas");
+    expect(canvasStatus.text).toContain("$(sync~spin)");
+    expect(canvasStatus.text).toContain("2 updating");
     emitDocumentClose(documentA);
     expect(panelA.dispose).toHaveBeenCalledTimes(1);
     expect(panelB.dispose).not.toHaveBeenCalled();
-    expect(feedbackCollection.entries.has(feedbackUriA!)).toBe(false);
-    expect(feedbackCollection.entries.has(feedbackUriB!)).toBe(true);
+    expect(canvasStatus.text).toContain("$(sync~spin)");
+    expect(canvasStatus.text).not.toContain("2 updating");
 
     documentA.version = 4;
     documentA.setSourceText("nui 1\n// reopened\n");
@@ -5387,8 +5589,7 @@ describe("VS Code production document lifecycle", () => {
       documentVersion: 4,
       hostDocumentUri: String(canonicalVscodeDocumentId(documentA.uri))
     });
-    const reopenedFeedbackUri = [...feedbackCollection.entries.keys()].find(uri => uri !== feedbackUriB);
-    expect(reopenedFeedbackUri).toBeDefined();
+    expect(canvasStatus.text).toContain("2 updating");
     await handlerA({
       type: "surfaceDiagnosticsPublication",
       surface: "canvas",
@@ -5396,9 +5597,7 @@ describe("VS Code production document lifecycle", () => {
       presentationId: 99,
       diagnostics: [{ id: "late", severity: "error", message: "late disposed session message" }]
     });
-    expect(feedbackCollection.entries.has(feedbackUriA!)).toBe(false);
-    expect(feedbackCollection.entries.has(reopenedFeedbackUri!)).toBe(true);
-    expect(feedbackCollection.entries.has(feedbackUriB!)).toBe(true);
+    expect(canvasStatus.text).toContain("2 updating");
   });
 
   it("reopens a fresh panel after panel-only disposal and hydrates current document text and version", async () => {
@@ -6073,11 +6272,11 @@ describe("VS Code production document lifecycle", () => {
     const panel = mocks.panels.at(-1)!;
     expect(panel.reveal).toHaveBeenCalled();
     const extensionMessageHandler = panel.webview.onDidReceiveMessage.mock.calls[0]?.[0] as (message: unknown) => Promise<void>;
-    await extensionMessageHandler({ type: "webviewReady" });
-    await extensionMessageHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+    const incarnationId = await confirmRawCanvasIncarnation(panel, extensionMessageHandler);
+    await extensionMessageHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version, incarnationId });
     await vi.waitFor(() => expect(panel.webview.onDidReceiveMessage).toHaveBeenCalledTimes(2));
     const conversionMessageHandler = panel.webview.onDidReceiveMessage.mock.calls.at(-1)?.[0] as (message: unknown) => Promise<void>;
-    await conversionMessageHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+    await conversionMessageHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version, incarnationId });
     await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: "coordinatePointConversionStart",
       mode: "xy",
@@ -6107,11 +6306,11 @@ describe("VS Code production document lifecycle", () => {
     await vi.waitFor(() => expect(panel.webview.onDidReceiveMessage).toHaveBeenCalledTimes(2));
     const extensionMessageHandler = panel.webview.onDidReceiveMessage.mock.calls[0]?.[0] as
       (message: unknown) => Promise<void>;
-    await extensionMessageHandler({ type: "webviewReady" });
-    await extensionMessageHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+    const incarnationId = await confirmRawCanvasIncarnation(panel, extensionMessageHandler);
+    await extensionMessageHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version, incarnationId });
     const conversionMessageHandler = panel.webview.onDidReceiveMessage.mock.calls.at(-1)?.[0] as
       (message: unknown) => Promise<void>;
-    await conversionMessageHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+    await conversionMessageHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version, incarnationId });
     const startRequest = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
       .find((message) => message?.type === "coordinatePointConversionStart") as {
@@ -7471,9 +7670,9 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     setup(false, null, [document]);
 
     expect(mocks.createDiagnosticCollection.mock.calls.map(([name]) => name)).toEqual([
-      "nuinuiCAD",
-      "nuinuiCAD surface feedback"
+      "nuinuiCAD"
     ]);
+    expect(mocks.createStatusBarItem).toHaveBeenCalledTimes(2);
     expect(collectionFor().set).toHaveBeenCalledWith(document.uri, expect.arrayContaining([
       expect.objectContaining({ code: "unused-typed-declaration", severity: 1 }),
       expect.objectContaining({ code: "unused-drawing-style", severity: 1 })
@@ -7648,9 +7847,7 @@ describe("VS Code compiler diagnostics lifecycle", () => {
         range: { start: { line: 15 } }
       });
       expect(invalid.snapshot.compiled?.document ?? null).toBeNull();
-      const surfaceFeedback = mocks.diagnosticCollections.find((collection) => collection.name === "nuinuiCAD surface feedback");
-      expect((surfaceFeedback?.entries.get(root.uri.toString()) as Array<{ code?: string }> | undefined ?? [])
-        .map(({ code }) => code)).not.toContain("place-origin-outside-target-group");
+      expect(mocks.createDiagnosticCollection.mock.calls.map(([name]) => name)).not.toContain("nuinuiCAD surface feedback");
 
       const recovered = await edit(rootSourceFor("A::P"), 3);
       expect(recovered.snapshot.diagnostics).toEqual([]);

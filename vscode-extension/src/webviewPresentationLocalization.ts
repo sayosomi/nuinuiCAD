@@ -3,7 +3,8 @@ import { diagnosticTranslationCatalog } from "./diagnosticLocalization";
 import {
   createTranslator,
   resolveLocale,
-  type TranslationCatalog
+  type TranslationCatalog,
+  type TranslationParameters
 } from "./localization";
 
 /**
@@ -29,6 +30,17 @@ export const webviewPresentationTranslationCatalog = {
   "canvas.display.directionArrows": { en: "Direction", ja: "方向" },
   "canvas.warning": { en: "⚠ {count} errors or warnings", ja: "⚠ エラー/警告 {count} 件" },
   "canvas.updateProgress": { en: "Updating Canvas…", ja: "Canvasを更新中…" },
+  "surfaceFeedback.canvas.label": { en: "Canvas", ja: "Canvas" },
+  "surfaceFeedback.canvas.updating": { en: "Canvas updating…", ja: "Canvasを更新中…" },
+  "surfaceFeedback.outputPreview.label": { en: "Output Preview", ja: "出力プレビュー" },
+  "surfaceFeedback.status.updatingCount": { en: "{count} updating", ja: "更新中 {count} 件" },
+  "surfaceFeedback.status.errorCount": { en: "{count} errors", ja: "エラー {count} 件" },
+  "surfaceFeedback.status.warningCount": { en: "{count} warnings", ja: "警告 {count} 件" },
+  "surfaceFeedback.status.infoCount": { en: "{count} notices", ja: "情報 {count} 件" },
+  "surfaceFeedback.tooltip.canvas": { en: "Canvas", ja: "Canvas" },
+  "surfaceFeedback.tooltip.outputPreview": { en: "Output Preview", ja: "出力プレビュー" },
+  "surfaceFeedback.tooltip.document": { en: "Document: {document}", ja: "文書: {document}" },
+  "surfaceFeedback.tooltip.updating": { en: "Updating: {reason}", ja: "更新中: {reason}" },
   "canvas.updateUnavailable": { en: "Current Canvas geometry is unavailable.", ja: "現在のCanvas図形は利用できません。" },
   "canvas.updateStale": {
     en: "Canvas is showing the last valid frame while the current Source or dependency graph is unavailable.",
@@ -281,3 +293,12 @@ export const webviewPresentationFor = (displayLanguage: string | undefined): Vsc
     diagnosticTemplates: resolvedCatalogFor(diagnosticTranslationCatalog, locale)
   };
 };
+
+export const webviewPresentationTextFor = (
+  key: keyof typeof webviewPresentationTranslationCatalog,
+  displayLanguage: string | undefined,
+  parameters?: TranslationParameters
+): string => createTranslator(
+  webviewPresentationTranslationCatalog,
+  resolveLocale(typeof displayLanguage === "string" ? displayLanguage : "en")
+)(key, parameters);

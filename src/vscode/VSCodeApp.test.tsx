@@ -549,6 +549,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
   it("contains cold-open and incremental compiler exceptions and recovers the current Canvas revision", async () => {
     const api = { postMessage: vi.fn() };
     render(<VSCodeAppForTest api={api} />);
+    const incarnationId = (api.postMessage.mock.calls.find(([message]) => message.type === "webviewReady")?.[0] as { incarnationId: string }).incarnationId;
     const uri = "file:///workspace/canvas-compiler-failure.nui";
     const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
     const sourceStore = useCadDocumentStore.getState();
@@ -568,13 +569,13 @@ describe("VSCodeApp Canvas history coordinator", () => {
       documentVersion: 1,
       message: "Unexpected internal compiler failure: injected cold-open compiler exception"
     }));
-    expect(api.postMessage).not.toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
+    expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 }));
     expect(drawingCanvasProps.canvasUpdateTerminal).toBe("unavailable");
     expect(drawingCanvasProps.compilerFailureMessage).toContain("injected cold-open compiler exception");
     expect(drawingCanvasProps.suppressUnverifiedGeometry).toBe(true);
 
     await publish({ type: "replaceTextDocument", sourceText: source, documentVersion: 2, hostDocumentUri: uri });
-    expect(api.postMessage).toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 2 });
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: 2, incarnationId: expect.any(String) }));
     expect(drawingCanvasProps.canvasUpdateTerminal).toBeNull();
     expect(drawingCanvasProps.suppressUnverifiedGeometry).toBe(false);
 
@@ -596,7 +597,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       documentVersion: 3,
       message: "Unexpected internal compiler failure: injected incremental compiler exception"
     }));
-    expect(api.postMessage).not.toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 3 });
+    expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: 3 }));
     expect(drawingCanvasProps.canvasUpdateTerminal).toBe("unavailable");
 
     await publish({
@@ -606,16 +607,26 @@ describe("VSCodeApp Canvas history coordinator", () => {
       hostDocumentUri: uri,
       reason: "edit"
     });
-    expect(api.postMessage).toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: 4, incarnationId: expect.any(String) }));
     await publish({
       type: "surfaceCompilerFailure",
+      incarnationId: "retired-canvas-incarnation",
       surface: "canvas",
       documentUri: uri,
-      documentVersion: 3,
+      documentVersion: 4,
       message: "stale earlier failure"
     });
     expect(drawingCanvasProps.compilerFailureMessage).toBeNull();
     expect(drawingCanvasProps.suppressUnverifiedGeometry).toBe(false);
+    await publish({
+      type: "surfaceCompilerFailure",
+      incarnationId,
+      surface: "canvas",
+      documentUri: uri,
+      documentVersion: 4,
+      message: "current incarnation failure"
+    });
+    expect(drawingCanvasProps.compilerFailureMessage).toBe("current incarnation failure");
   });
 
   it("accepts the latest Host Canvas update progress and ignores stale generations", async () => {
@@ -2678,6 +2689,19 @@ describe("VSCodeApp Canvas history coordinator", () => {
     const readinessMessages = api.postMessage.mock.calls.filter(([message]) => message.type === "webviewReady");
     expect(readinessMessages).toHaveLength(1);
     expect(readyCount).toBe(1);
+    const incarnationId = (readinessMessages[0]![0] as { incarnationId?: string }).incarnationId;
+    expect(incarnationId).toEqual(expect.any(String));
+
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "surfaceFeedbackIncarnationChallenge", challengeId: "canvas-challenge" }
+      }));
+    });
+    expect(api.postMessage).toHaveBeenCalledWith({
+      type: "surfaceFeedbackIncarnationAcknowledgement",
+      challengeId: "canvas-challenge",
+      incarnationId
+    });
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {

@@ -1,76 +1,35 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  collection: null as null | {
-    entries: Map<string, readonly unknown[]>;
-    set: ReturnType<typeof vi.fn>;
-    delete: ReturnType<typeof vi.fn>;
-    clear: ReturnType<typeof vi.fn>;
+  statusItems: [] as Array<{
+    text: string;
+    tooltip: string | undefined;
+    show: ReturnType<typeof vi.fn>;
+    hide: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
-  },
-  provider: null as null | { provideTextDocumentContent: (uri: { toString: () => string }) => string },
-  registration: { dispose: vi.fn() }
+  }>
 }));
 
-vi.mock("vscode", () => {
-  class Uri {
-    private constructor(private readonly value: string) {}
-    static parse(value: string) { return new Uri(value); }
-    toString() { return this.value; }
-  }
-  class Range {
-    readonly start: { line: number; character: number };
-    readonly end: { line: number; character: number };
-    constructor(startLine: number, startCharacter: number, endLine: number, endCharacter: number) {
-      this.start = { line: startLine, character: startCharacter };
-      this.end = { line: endLine, character: endCharacter };
-    }
-  }
-  class Diagnostic {
-    source?: string;
-    code?: string | number;
-    constructor(
-      public readonly range: Range,
-      public readonly message: string,
-      public readonly severity: number
-    ) {}
-  }
-  class EventEmitter {
-    event = vi.fn();
-    fire = vi.fn(() => undefined);
-    dispose = vi.fn();
-  }
-  const collection = {
-    entries: new Map<string, readonly unknown[]>(),
-    set: vi.fn((uri: Uri, diagnostics: readonly unknown[]) => collection.entries.set(uri.toString(), diagnostics)),
-    delete: vi.fn((uri: Uri) => collection.entries.delete(uri.toString())),
-    clear: vi.fn(() => collection.entries.clear()),
-    dispose: vi.fn()
-  };
-  mocks.collection = collection;
-  return {
-    Uri,
-    Range,
-    Diagnostic,
-    EventEmitter,
-    DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
-    languages: { createDiagnosticCollection: vi.fn(() => collection) },
-    workspace: {
-      registerTextDocumentContentProvider: vi.fn((_scheme: string, provider: typeof mocks.provider) => {
-        mocks.provider = provider;
-        return mocks.registration;
-      })
-    }
-  };
-});
+vi.mock("vscode", () => ({
+  StatusBarAlignment: { Right: 2 },
+  window: {
+    createStatusBarItem: vi.fn(() => {
+      const item = { text: "", tooltip: undefined as string | undefined, show: vi.fn(), hide: vi.fn(), dispose: vi.fn() };
+      mocks.statusItems.push(item);
+      return item;
+    })
+  },
+  DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 }
+}));
 
 import { SurfaceFeedbackDiagnostics } from "./surfaceFeedbackDiagnostics";
 
 const publication = (
   surface: "canvas" | "outputPreview",
+  incarnationId: string,
   presentationId: number,
   diagnostics: readonly { id: string; severity: "error" | "warning" | "info"; message: string }[]
-) => ({ type: "surfaceDiagnosticsPublication" as const, surface, documentVersion: 5, presentationId, diagnostics });
+) => ({ type: "surfaceDiagnosticsPublication" as const, incarnationId, surface, documentVersion: 5, presentationId, diagnostics });
 
 const frameIdentity = (updateGeneration: number, overrides: Record<string, unknown> = {}) => ({
   documentVersion: 5,
@@ -86,111 +45,151 @@ const frameIdentity = (updateGeneration: number, overrides: Record<string, unkno
   ...overrides
 });
 
-describe("session scoped surface Problems", () => {
+const confirm = (feedback: SurfaceFeedbackDiagnostics, session: ReturnType<typeof feedback.createSession>, incarnationId: string) => {
+  const challengeId = feedback.beginIncarnationChallenge(session);
+  if (!challengeId) throw new Error("Expected an active incarnation challenge");
+  expect(feedback.confirmIncarnation(session, { challengeId, incarnationId })).toBe("new");
+  return challengeId;
+};
+
+describe("native surface feedback projection and incarnation lifetime", () => {
   beforeEach(() => {
-    mocks.collection?.entries.clear();
-    mocks.provider = null;
-    mocks.registration.dispose.mockReset();
+    mocks.statusItems.length = 0;
   });
 
-  it("registers one virtual read-only provider and gives each session a navigable resource", () => {
+  it("projects feedback to one native StatusBarItem per surface, with full localized context and disposal", () => {
     const feedback = new SurfaceFeedbackDiagnostics();
-    const canvas = feedback.createSession("canvas", "file:///a.nui");
-    const output = feedback.createSession("outputPreview", "file:///a.nui");
-    const diagnostic = { id: "stale", severity: "warning" as const, message: "Canvas geometry is stale" };
+    const canvas = feedback.createSession("canvas", "file:///patterns/a%20skirt.nui");
+    const output = feedback.createSession("outputPreview", "file:///patterns/a%20skirt.nui");
+    const canvasItem = mocks.statusItems[0]!;
+    const outputItem = mocks.statusItems[1]!;
+    confirm(feedback, canvas, "canvas-1");
+    confirm(feedback, output, "output-1");
 
-    expect(canvas.uri.toString()).not.toBe(output.uri.toString());
-    expect(feedback.accept(canvas, publication("canvas", 1, [diagnostic]))).toBe(true);
-    const problems = mocks.collection?.entries.get(canvas.uri.toString()) as Array<{
-      source: string;
-      message: string;
-      range: { start: { line: number }; end: { line: number } };
-    }>;
-    expect(problems).toHaveLength(1);
-    expect(problems[0]).toMatchObject({ source: "nuinuiCAD / Canvas", message: diagnostic.message });
-    expect(problems[0]?.range).toMatchObject({ start: { line: 2 }, end: { line: 2 } });
-    expect(mocks.provider?.provideTextDocumentContent(canvas.uri)).toContain(diagnostic.message);
-    expect(mocks.provider?.provideTextDocumentContent(canvas.uri).split("\n")[2]).toContain(diagnostic.message);
-    expect(mocks.provider?.provideTextDocumentContent(output.uri)).toBe("No current surface diagnostics.");
+    expect(feedback.accept(canvas, publication("canvas", "canvas-1", 1, [
+      { id: "stale", severity: "warning", message: "Canvas geometry is stale" },
+      { id: "warning2", severity: "warning", message: "A second full reason" }
+    ]))).toBe(true);
+    expect(feedback.accept(output, publication("outputPreview", "output-1", 1, [
+      { id: "unavailable", severity: "error", message: "Output Preview is unavailable: graph failed" }
+    ]))).toBe(true);
+
+    expect(canvasItem.show).toHaveBeenCalledOnce();
+    expect(canvasItem.text).toContain("Canvas");
+    expect(canvasItem.text).toContain("2 warnings");
+    expect(canvasItem.text).toContain("$(warning)");
+    expect(canvasItem.tooltip).toContain("Canvas");
+    expect(canvasItem.tooltip).toContain("a skirt.nui");
+    expect(canvasItem.tooltip).toContain("Canvas geometry is stale");
+    expect(canvasItem.tooltip).toContain("A second full reason");
+    expect(outputItem.text).toContain("Output Preview");
+    expect(outputItem.text).toContain("$(error)");
+    expect(outputItem.tooltip).toContain("Output Preview is unavailable: graph failed");
+
+    canvasItem.hide.mockClear();
+    outputItem.hide.mockClear();
+    expect(feedback.accept(canvas, publication("canvas", "canvas-1", 2, []))).toBe(true);
+    expect(canvasItem.hide).toHaveBeenCalledOnce();
+    expect(outputItem.hide).not.toHaveBeenCalled();
+    feedback.disposeSession(output);
+    expect(outputItem.hide).toHaveBeenCalledOnce();
+    expect(canvasItem.dispose).not.toHaveBeenCalled();
     feedback.dispose();
+    expect(canvasItem.dispose).toHaveBeenCalledOnce();
+    expect(outputItem.dispose).toHaveBeenCalledOnce();
   });
 
-  it("replaces resolved problems and preserves other documents and surfaces", () => {
+  it("aggregates documents by surface and keeps pending plus warning counts together", () => {
     const feedback = new SurfaceFeedbackDiagnostics();
     const canvasA = feedback.createSession("canvas", "file:///a.nui");
     const canvasB = feedback.createSession("canvas", "file:///b.nui");
     const outputA = feedback.createSession("outputPreview", "file:///a.nui");
-    feedback.accept(canvasA, publication("canvas", 1, [{ id: "one", severity: "error", message: "first" }]));
-    feedback.accept(canvasB, publication("canvas", 1, [{ id: "two", severity: "warning", message: "second" }]));
-    feedback.accept(outputA, publication("outputPreview", 1, [{ id: "three", severity: "info", message: "third" }]));
+    const canvasItem = mocks.statusItems[0]!;
+    const outputItem = mocks.statusItems[1]!;
+    confirm(feedback, canvasA, "canvas-a");
+    confirm(feedback, canvasB, "canvas-b");
+    confirm(feedback, outputA, "output-a");
+    const update = feedback.beginCanvasUpdate(canvasA, { documentVersion: 5, message: "Canvasを更新中…" });
+    expect(feedback.accept(canvasA, {
+      ...publication("canvas", "canvas-a", 1, [{ id: "warn-a", severity: "warning", message: "reason A" }]),
+      canvasUpdate: { generation: update!.generation, frameIdentity: frameIdentity(update!.generation) }
+    })).toBe(true);
+    expect(feedback.accept(canvasB, publication("canvas", "canvas-b", 1, [
+      { id: "warn-b", severity: "warning", message: "reason B" }
+    ]))).toBe(true);
+    expect(feedback.accept(outputA, publication("outputPreview", "output-a", 1, [
+      { id: "info", severity: "info", message: "output info" }
+    ]))).toBe(true);
 
-    expect(feedback.accept(canvasA, publication("canvas", 2, []))).toBe(true);
-    expect(mocks.collection?.entries.has(canvasA.uri.toString())).toBe(false);
-    expect(mocks.collection?.entries.get(canvasB.uri.toString())).toHaveLength(1);
-    expect(mocks.collection?.entries.get(outputA.uri.toString())).toHaveLength(1);
+    expect(canvasItem.text).toContain("$(sync~spin)");
+    expect(canvasItem.text).toContain("Canvasを更新中…");
+    expect(canvasItem.text).toContain("2 warnings");
+    expect(canvasItem.tooltip).toContain("a.nui");
+    expect(canvasItem.tooltip).toContain("b.nui");
+    expect(canvasItem.tooltip).toContain("reason A");
+    expect(canvasItem.tooltip).toContain("reason B");
+    expect(outputItem.text).toContain("1 notices");
+
     feedback.disposeSession(canvasB);
-    expect(mocks.collection?.entries.has(canvasB.uri.toString())).toBe(false);
-    expect(mocks.collection?.entries.has(outputA.uri.toString())).toBe(true);
+    expect(canvasItem.text).not.toContain("2 warnings");
+    expect(canvasItem.text).toContain("1 warnings");
+    expect(outputItem.show).toHaveBeenCalledOnce();
     feedback.dispose();
   });
 
-  it("accepts duplicate delivery idempotently, rejects older or conflicting presentations, and blocks late disposal", () => {
+  it("accepts identical duplicate delivery and rejects old or conflicting presentations", () => {
     const feedback = new SurfaceFeedbackDiagnostics();
     const session = feedback.createSession("outputPreview", "file:///a.nui");
-    const current = publication("outputPreview", 8, [{ id: "warn", severity: "warning", message: "current" }]);
+    confirm(feedback, session, "output-1");
+    const current = publication("outputPreview", "output-1", 8, [{ id: "warn", severity: "warning", message: "current" }]);
     expect(feedback.accept(session, current)).toBe(true);
-    const writeCount = mocks.collection?.set.mock.calls.length;
+    const callsAfterCurrent = mocks.statusItems[1]!.show.mock.calls.length;
     expect(feedback.accept(session, current)).toBe(true);
-    expect(mocks.collection?.set.mock.calls).toHaveLength(writeCount);
-    expect(feedback.accept(session, publication("outputPreview", 7, []))).toBe(false);
-    expect(feedback.accept(session, publication("outputPreview", 8, []))).toBe(false);
+    expect(mocks.statusItems[1]!.show.mock.calls).toHaveLength(callsAfterCurrent);
+    expect(feedback.accept(session, publication("outputPreview", "output-1", 7, []))).toBe(false);
+    expect(feedback.accept(session, publication("outputPreview", "output-1", 8, []))).toBe(false);
+    expect(feedback.accept(session, publication("outputPreview", "old-incarnation", 9, []))).toBe(false);
     feedback.disposeSession(session);
-    expect(feedback.accept(session, publication("outputPreview", 9, []))).toBe(false);
-    expect(mocks.collection?.entries.has(session.uri.toString())).toBe(false);
+    expect(feedback.accept(session, publication("outputPreview", "output-1", 9, []))).toBe(false);
     feedback.dispose();
   });
 
-  it("composes Host-owned updating state with current Webview diagnostics and clears only progress after a draw", () => {
+  it("clears Canvas progress only after a matching actual frame completion", () => {
     const feedback = new SurfaceFeedbackDiagnostics();
     const session = feedback.createSession("canvas", "file:///a.nui");
+    confirm(feedback, session, "canvas-1");
+    const item = mocks.statusItems[0]!;
     const update = feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating Canvas…" });
     expect(feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating Canvas…" })).toEqual(update);
-
     expect(feedback.accept(session, {
-      ...publication("canvas", 1, [{ id: "warning", severity: "warning", message: "Unresolved geometry" }]),
-      canvasUpdate: { generation: update.generation, frameIdentity: frameIdentity(update.generation) }
+      ...publication("canvas", "canvas-1", 1, [{ id: "warning", severity: "warning", message: "Unresolved geometry" }]),
+      canvasUpdate: { generation: update!.generation, frameIdentity: frameIdentity(update!.generation) }
     })).toBe(true);
-    let problems = mocks.collection?.entries.get(session.uri.toString()) as Array<{ code: string; severity: number; message: string }>;
-    expect(problems.map(({ code }) => code)).toEqual(["warning", "canvas-updating"]);
-    expect(problems.find(({ code }) => code === "canvas-updating")).toMatchObject({
-      severity: 2,
-      message: "Updating Canvas…"
-    });
+    expect(item.text).toContain("$(sync~spin)");
+    expect(item.text).toContain("$(warning)");
 
     expect(feedback.completeCanvasUpdate(session, {
-      type: "canvasFrameDrawn",
-      ...frameIdentity(update.generation)
+      type: "canvasFrameDrawn", incarnationId: "canvas-1", ...frameIdentity(update!.generation)
     })).toBe(true);
-    problems = mocks.collection?.entries.get(session.uri.toString()) as Array<{ code: string; severity: number; message: string }>;
-    expect(problems).toEqual([expect.objectContaining({ code: "warning", message: "Unresolved geometry" })]);
-    expect(mocks.provider?.provideTextDocumentContent(session.uri)).toContain("Unresolved geometry");
-    expect(mocks.provider?.provideTextDocumentContent(session.uri)).not.toContain("Updating Canvas");
+    expect(item.text).not.toContain("$(sync~spin)");
+    expect(item.tooltip).toContain("Unresolved geometry");
     feedback.dispose();
   });
 
-  it("rejects stale Source, graph, generation, evaluation, and request draw evidence", () => {
+  it("rejects stale draw evidence across Source, graph, generation, evaluation, request, and incarnation", () => {
     const feedback = new SurfaceFeedbackDiagnostics();
     const session = feedback.createSession("canvas", "file:///a.nui");
+    confirm(feedback, session, "canvas-1");
+    const item = mocks.statusItems[0]!;
     const update = feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating Canvas…" });
-    const current = frameIdentity(update.generation);
+    const current = frameIdentity(update!.generation);
     expect(feedback.accept(session, {
-      ...publication("canvas", 1, []),
-      canvasUpdate: { generation: update.generation, frameIdentity: current }
+      ...publication("canvas", "canvas-1", 1, []),
+      canvasUpdate: { generation: update!.generation, frameIdentity: current }
     })).toBe(true);
-
     const staleCandidates = [
       { ...current, documentVersion: 4 },
-      { ...current, updateGeneration: update.generation - 1 },
+      { ...current, updateGeneration: update!.generation - 1 },
       { ...current, sourceRevision: current.sourceRevision - 1 },
       { ...current, graphIdentity: { ...current.graphIdentity, graphRevision: 13 } },
       { ...current, graphIdentity: { ...current.graphIdentity, sourceRevision: current.graphIdentity.sourceRevision - 1 } },
@@ -198,115 +197,135 @@ describe("session scoped surface Problems", () => {
       { ...current, evaluationRequestRevision: 28 }
     ];
     for (const candidate of staleCandidates) {
-      expect(feedback.completeCanvasUpdate(session, { type: "canvasFrameDrawn", ...candidate })).toBe(false);
+      expect(feedback.completeCanvasUpdate(session, {
+        type: "canvasFrameDrawn", incarnationId: "canvas-1", ...candidate
+      })).toBe(false);
     }
-    expect(mocks.collection?.entries.get(session.uri.toString())).toContainEqual(
-      expect.objectContaining({ code: "canvas-updating" })
-    );
-    expect(feedback.completeCanvasUpdate(session, { type: "canvasFrameDrawn", ...current })).toBe(true);
-    expect(mocks.collection?.entries.has(session.uri.toString())).toBe(false);
+    expect(feedback.completeCanvasUpdate(session, {
+      type: "canvasFrameDrawn", incarnationId: "retired", ...current
+    })).toBe(false);
+    expect(item.text).toContain("$(sync~spin)");
+    item.hide.mockClear();
+    expect(feedback.completeCanvasUpdate(session, {
+      type: "canvasFrameDrawn", incarnationId: "canvas-1", ...current
+    })).toBe(true);
+    expect(item.hide).toHaveBeenCalledOnce();
     feedback.dispose();
   });
 
-  it("restarts a same-version dependency update and rejects the preceding frame", () => {
+  it("preserves proof on duplicate readiness, suppresses hidden progress, then resets only incarnation sequence and frame proof", () => {
     const feedback = new SurfaceFeedbackDiagnostics();
     const session = feedback.createSession("canvas", "file:///a.nui");
-    const graphOne = { hostDocumentUri: "file:///a.nui", graphRevision: 14, sourceRevision: 8 };
-    const graphTwo = { ...graphOne, graphRevision: 15 };
-    const first = feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating Canvas…", graphIdentity: graphOne });
-    const firstFrame = frameIdentity(first.generation);
+    const item = mocks.statusItems[0]!;
+    const firstChallenge = confirm(feedback, session, "canvas-1");
+    const update = feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating Canvas…" });
+    const frame = frameIdentity(update!.generation);
+    const warning = [{ id: "retained", severity: "warning" as const, message: "Retained real warning" }];
     expect(feedback.accept(session, {
-      ...publication("canvas", 1, []),
-      canvasUpdate: { generation: first.generation, frameIdentity: firstFrame }
+      ...publication("canvas", "canvas-1", 12, warning),
+      canvasUpdate: { generation: update!.generation, frameIdentity: frame }
     })).toBe(true);
 
-    const second = feedback.beginCanvasUpdate(session, {
-      documentVersion: 5,
-      message: "Updating Canvas…",
-      forceNewGeneration: true
-    });
-    expect(second.generation).toBeGreaterThan(first.generation);
-    expect(feedback.setCanvasUpdateGraphIdentity(session, second, graphTwo)).toBe(true);
-    expect(feedback.completeCanvasUpdate(session, { type: "canvasFrameDrawn", ...firstFrame })).toBe(false);
-    expect(mocks.collection?.entries.get(session.uri.toString())).toContainEqual(
-      expect.objectContaining({ code: "canvas-updating" })
-    );
+    const duplicateChallenge = feedback.beginIncarnationChallenge(session)!;
+    expect(feedback.confirmIncarnation(session, { challengeId: duplicateChallenge, incarnationId: "canvas-1" })).toBe("same");
+    expect(feedback.accept(session, publication("canvas", "canvas-1", 12, []))).toBe(false);
+    expect(feedback.completeCanvasUpdate(session, {
+      type: "canvasFrameDrawn", incarnationId: "canvas-1", ...frame
+    })).toBe(true);
+    expect(item.tooltip).toContain("Retained real warning");
+
+    const pending = feedback.beginCanvasUpdate(session, { documentVersion: 6, message: "Updating Canvas…" });
+    const pendingFrame = { ...frameIdentity(pending!.generation), documentVersion: 6, updateGeneration: pending!.generation };
+    expect(feedback.accept(session, {
+      ...publication("canvas", "canvas-1", 13, warning),
+      documentVersion: 6,
+      canvasUpdate: { generation: pending!.generation, frameIdentity: pendingFrame }
+    })).toBe(true);
+    expect(feedback.setVisible(session, false)).toBe(true);
+    expect(item.text).not.toContain("$(sync~spin)");
+    expect(item.tooltip).toContain("Retained real warning");
+    expect(feedback.beginIncarnationChallenge(session)).toBeNull();
+    expect(feedback.confirmIncarnation(session, { challengeId: duplicateChallenge, incarnationId: "canvas-2" })).toBeNull();
+    expect(feedback.confirmedIncarnationId(session)).toBeNull();
+    expect(feedback.accept(session, publication("canvas", "canvas-1", 14, []))).toBe(false);
+
+    expect(feedback.setVisible(session, true)).toBe(true);
+    const newChallenge = feedback.beginIncarnationChallenge(session)!;
+    expect(feedback.confirmIncarnation(session, { challengeId: newChallenge, incarnationId: "canvas-2" })).toBe("new");
+    expect(feedback.confirmIncarnation(session, { challengeId: firstChallenge, incarnationId: "canvas-1" })).toBeNull();
+    expect(feedback.accept(session, publication("canvas", "canvas-1", 14, []))).toBe(false);
+    expect(feedback.accept(session, {
+      ...publication("canvas", "canvas-2", 1, warning),
+      documentVersion: 6,
+      canvasUpdate: { generation: pending!.generation, frameIdentity: pendingFrame }
+    })).toBe(true);
+    expect(feedback.completeCanvasUpdate(session, {
+      type: "canvasFrameDrawn", incarnationId: "canvas-1", ...pendingFrame
+    })).toBe(false);
+    expect(item.text).toContain("$(sync~spin)");
+    expect(item.tooltip).toContain("Retained real warning");
+    expect(feedback.completeCanvasUpdate(session, {
+      type: "canvasFrameDrawn", incarnationId: "canvas-2", ...pendingFrame
+    })).toBe(true);
     feedback.dispose();
   });
 
-  it("replaces terminal unavailable state on recovery and clears only progress after the recovered draw", () => {
+  it("restores the same incarnation after hide without resetting its presentation or frame proof", () => {
     const feedback = new SurfaceFeedbackDiagnostics();
     const session = feedback.createSession("canvas", "file:///a.nui");
+    confirm(feedback, session, "canvas-1");
+    const update = feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating Canvas…" });
+    const frame = frameIdentity(update!.generation);
+    const warning = [{ id: "retained", severity: "warning" as const, message: "Warning retained through hide" }];
+    const current = {
+      ...publication("canvas", "canvas-1", 22, warning),
+      canvasUpdate: { generation: update!.generation, frameIdentity: frame }
+    };
+    expect(feedback.accept(session, current)).toBe(true);
+    expect(feedback.setVisible(session, false)).toBe(true);
+    expect(feedback.accept(session, publication("canvas", "canvas-1", 23, []))).toBe(false);
+
+    expect(feedback.setVisible(session, true)).toBe(true);
+    const challengeId = feedback.beginIncarnationChallenge(session)!;
+    expect(feedback.confirmIncarnation(session, { challengeId, incarnationId: "canvas-1" })).toBe("same");
+    expect(feedback.accept(session, current)).toBe(true);
+    expect(feedback.accept(session, publication("canvas", "canvas-1", 21, []))).toBe(false);
+    expect(feedback.completeCanvasUpdate(session, {
+      type: "canvasFrameDrawn", incarnationId: "canvas-1", ...frame
+    })).toBe(true);
+    expect(mocks.statusItems[0]!.tooltip).toContain("Warning retained through hide");
+    feedback.dispose();
+  });
+
+  it("preserves unavailable and stale terminal outcomes until a newer valid recovery", () => {
+    const feedback = new SurfaceFeedbackDiagnostics();
+    const session = feedback.createSession("canvas", "file:///a.nui");
+    confirm(feedback, session, "canvas-1");
+    const item = mocks.statusItems[0]!;
     const update = feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating Canvas…" });
     const warning = { id: "retained-frame", severity: "warning" as const, message: "Showing last valid geometry" };
     expect(feedback.terminateCanvasUpdate(session, {
-      generation: update.generation,
+      generation: update!.generation,
       documentVersion: 5,
       diagnostic: warning
     })).toBe(true);
-    expect(mocks.collection?.entries.get(session.uri.toString())).toContainEqual(
-      expect.objectContaining({ code: "retained-frame", severity: 1, message: warning.message })
-    );
-    expect(mocks.collection?.entries.get(session.uri.toString())).not.toContainEqual(
-      expect.objectContaining({ code: "canvas-updating" })
-    );
-
-    const recovered = feedback.beginCanvasUpdate(session, { documentVersion: 6, message: "Updating Canvas…" });
-    const recoveredFrame = {
-      documentVersion: 6,
-      updateGeneration: recovered.generation,
-      sourceRevision: 9,
-      evaluationRevision: 16,
-      evaluationRequestRevision: 30
-    };
-    expect(mocks.collection?.entries.get(session.uri.toString())).not.toContainEqual(
-      expect.objectContaining({ code: "retained-frame" })
-    );
-    expect(feedback.accept(session, {
-      ...publication("canvas", 1, [{ id: "current-warning", severity: "warning", message: "Current geometry warning" }]),
-      documentVersion: 6,
-      canvasUpdate: { generation: recovered.generation, frameIdentity: recoveredFrame }
-    })).toBe(true);
-    expect(feedback.completeCanvasUpdate(session, { type: "canvasFrameDrawn", ...recoveredFrame })).toBe(true);
-    expect(mocks.collection?.entries.get(session.uri.toString())).toEqual([
-      expect.objectContaining({ code: "current-warning", message: "Current geometry warning" })
-    ]);
-    feedback.dispose();
-  });
-
-  it("keeps an unavailable document failure terminal until a newer valid revision is accepted", () => {
-    const feedback = new SurfaceFeedbackDiagnostics();
-    const session = feedback.createSession("canvas", "file:///a.nui");
-    const update = feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating Canvas…" });
+    expect(item.tooltip).toContain(warning.message);
+    expect(item.text).not.toContain("$(sync~spin)");
 
     expect(feedback.markUnavailable(session, 5, {
       id: "canvas-update-unavailable",
       severity: "error",
       message: "Unexpected internal compiler failure: injected exception"
     })).toBe(true);
-    expect(feedback.completeCanvasUpdate(session, {
-      type: "canvasFrameDrawn",
-      ...frameIdentity(update.generation)
-    })).toBe(false);
     expect(feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "stale retry" })).toBeNull();
-    expect(mocks.collection?.entries.get(session.uri.toString())).toEqual([
-      expect.objectContaining({
-        code: "canvas-update-unavailable",
-        severity: 0,
-        message: "Unexpected internal compiler failure: injected exception"
-      })
-    ]);
+    expect(item.tooltip).toContain("Unexpected internal compiler failure: injected exception");
+    expect(feedback.accept(session, { ...publication("canvas", "canvas-1", 1, []), documentVersion: 4 })).toBe(false);
     expect(feedback.accept(session, {
-      ...publication("canvas", 2, []),
-      documentVersion: 4
-    })).toBe(false);
-    expect(feedback.accept(session, {
-      ...publication("canvas", 3, [{ id: "recovered", severity: "warning", message: "Current warning" }]),
+      ...publication("canvas", "canvas-1", 2, [{ id: "recovered", severity: "warning", message: "Current warning" }]),
       documentVersion: 6
     })).toBe(true);
-    expect(mocks.collection?.entries.get(session.uri.toString())).toEqual([
-      expect.objectContaining({ code: "recovered", message: "Current warning" })
-    ]);
+    expect(item.tooltip).toContain("Current warning");
+    expect(item.tooltip).not.toContain("injected exception");
     feedback.dispose();
   });
 });
