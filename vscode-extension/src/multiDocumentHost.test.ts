@@ -156,6 +156,7 @@ import {
 } from "@nuinuicad/nui-language/workspace";
 import { queryDslSignatureHelp } from "@nuinuicad/nui-language";
 import { diagnosticTextFor } from "./diagnosticLocalization";
+import * as languageAnalysisSession from "./languageAnalysisSession";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { CanvasImageResources } from "./canvasImageResources";
 import { canvasImageSourceUrl } from "../../src/vscode/canvasImageResources";
@@ -785,6 +786,187 @@ instance One = Shape()`;
 });
 
 describe("VS Code multi-document host lifecycle", () => {
+  it("contains an injected compiler exception per root and recovers that document", async () => {
+    const failedPath = "/workspace/compiler-failure.nui";
+    const failedUri = `file://${failedPath}`;
+    let failedText = "nui 1\npoint A = coordinate(x: 0, y: 0) // injected compiler failure";
+    const failedBase = documentFor(failedPath, failedText);
+    const failed = {
+      ...failedBase,
+      version: 1,
+      getText: () => failedText,
+      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(failedText, position),
+      positionAt: (offset: number) => normalizedPositionAt(failedText, offset)
+    } satisfies TestDocument;
+    const unaffected = documentFor(
+      "/workspace/compiler-failure-neighbor.nui",
+      "nui 1\npoint B = coordinate(x: 10, y: 0)"
+    );
+    mocks.textDocuments = [failed, unaffected];
+    const createSession = languageAnalysisSession.createLanguageAnalysisSession;
+    const createSpy = vi.spyOn(languageAnalysisSession, "createLanguageAnalysisSession")
+      .mockImplementation((sourceText) => {
+        if (sourceText.includes("injected compiler failure")) throw new Error("injected compiler exception");
+        const session = createSession(sourceText);
+        const replaceSource = session.replaceSource.bind(session);
+        session.replaceSource = (nextSource) => {
+          if (nextSource.includes("injected compiler failure")) throw new Error("injected compiler exception");
+          replaceSource(nextSource);
+        };
+        return session;
+      });
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      await vi.waitFor(() => {
+        expect(host.diagnosticsStateFor(failed as unknown as vscode.TextDocument)).toMatchObject({
+          status: "unavailable",
+          documentVersion: 1
+        });
+        expect(host.diagnosticsStateFor(unaffected as unknown as vscode.TextDocument).status).toBe("current");
+      });
+      expect(mocks.publications.filter((publication) => publication.documentUri === failedUri).at(-1)).toMatchObject({
+        documentUri: failedUri,
+        publication: { status: "unavailable", documentVersion: 1, graph: null }
+      });
+
+      failedText = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+      failed.version = 2;
+      expect(() => mocks.changeListeners[0]?.({ document: failed })).not.toThrow();
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(failed as unknown as vscode.TextDocument)).toMatchObject({
+        status: "current",
+        documentVersion: 2
+      }));
+
+      failedText = "nui 1\npoint A = coordinate(x: 0, y: 0) // injected compiler failure";
+      failed.version = 3;
+      expect(() => mocks.changeListeners[0]?.({ document: failed })).not.toThrow();
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(failed as unknown as vscode.TextDocument)).toMatchObject({
+        status: "unavailable",
+        documentVersion: 3
+      }));
+      expect(host.diagnosticsStateFor(unaffected as unknown as vscode.TextDocument).status).toBe("current");
+    } finally {
+      host.dispose();
+      createSpy.mockRestore();
+    }
+  });
+
+  it("does not let a late asynchronous failure publish over a newer current root", async () => {
+    const path = "/workspace/stale-compiler-failure.nui";
+    let source = "nui 1\npoint A = coordinate(x: 0, y: 0)\n// STALE_ASYNC_INDEX";
+    const base = documentFor(path, source);
+    const root = {
+      ...base,
+      getText: () => source,
+      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(source, position),
+      positionAt: (offset: number) => normalizedPositionAt(source, offset)
+    } satisfies TestDocument;
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    const internals = host as unknown as {
+      semanticIndexForGraph: (...args: unknown[]) => Promise<unknown>;
+      rootByDocumentId: Map<string, { pending: Promise<void> | null }>;
+    };
+    const originalIndex = internals.semanticIndexForGraph.bind(host);
+    let releaseOldIndex!: () => void;
+    let markOldIndexStarted!: () => void;
+    let markOldIndexFinished!: () => void;
+    const oldIndexGate = new Promise<void>(resolve => { releaseOldIndex = resolve; });
+    const oldIndexStarted = new Promise<void>(resolve => { markOldIndexStarted = resolve; });
+    const oldIndexFinished = new Promise<void>(resolve => { markOldIndexFinished = resolve; });
+    internals.semanticIndexForGraph = async (...args) => {
+      const graph = args[0] as { rootSource?: { normalizedSource?: string } };
+      if (graph.rootSource?.normalizedSource.includes("STALE_ASYNC_INDEX")) {
+        markOldIndexStarted();
+        try {
+          await oldIndexGate;
+          throw new Error("late injected compiler exception");
+        } finally {
+          markOldIndexFinished();
+        }
+      }
+      return originalIndex(...args);
+    };
+    host.start();
+    try {
+      await oldIndexStarted;
+      source = "nui 1\npoint A = coordinate(x: 10, y: 0)";
+      root.version = 2;
+      expect(() => mocks.changeListeners[0]?.({ document: root })).not.toThrow();
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument)).toMatchObject({
+        status: "current",
+        documentVersion: 2
+      }));
+
+      releaseOldIndex();
+      await oldIndexFinished;
+      await vi.waitFor(() => {
+        expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument)).toMatchObject({
+          status: "current",
+          documentVersion: 2
+        });
+      });
+      expect(mocks.publications.filter(({ documentUri }) => documentUri === root.uri.toString())
+        .some(({ publication }) => (publication as VscodeMultiDocumentGraphPublication).status === "unavailable"))
+        .toBe(false);
+      expect((mocks.publications.filter(({ documentUri }) => documentUri === root.uri.toString()).at(-1)?.publication as VscodeMultiDocumentGraphPublication)
+        .documentVersion).toBe(2);
+    } finally {
+      releaseOldIndex();
+      host.dispose();
+    }
+  });
+
+  it("contains a current asynchronous root rebuild exception and recovers beside a current neighbor", async () => {
+    const rootPath = "/workspace/async-build-failure.nui";
+    let source = "nui 1\npoint A = coordinate(x: 0, y: 0) // INJECTED_ASYNC_BUILD";
+    const base = documentFor(rootPath, source);
+    const root = {
+      ...base,
+      getText: () => source,
+      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(source, position),
+      positionAt: (offset: number) => normalizedPositionAt(source, offset)
+    } satisfies TestDocument;
+    const neighbor = documentFor("/workspace/async-build-neighbor.nui", "nui 1\npoint B = coordinate(x: 2, y: 0)");
+    mocks.textDocuments = [root, neighbor];
+    const host = createVscodeModuleMultiDocumentHost();
+    const internals = host as unknown as {
+      semanticIndexForGraph: (...args: unknown[]) => Promise<unknown>;
+    };
+    const originalIndex = internals.semanticIndexForGraph.bind(host);
+    internals.semanticIndexForGraph = async (...args) => {
+      const graph = args[0] as { rootSource?: { normalizedSource?: string } };
+      if (graph.rootSource?.normalizedSource.includes("INJECTED_ASYNC_BUILD")) {
+        throw new Error("injected asynchronous compiler exception");
+      }
+      return originalIndex(...args);
+    };
+    host.start();
+    try {
+      await vi.waitFor(() => {
+        expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument)).toMatchObject({
+          status: "unavailable",
+          documentVersion: 1
+        });
+        expect(host.diagnosticsStateFor(neighbor as unknown as vscode.TextDocument).status).toBe("current");
+      });
+      expect(mocks.publications.filter(({ documentUri }) => documentUri === root.uri.toString()).at(-1)?.publication)
+        .toMatchObject({ status: "unavailable", documentVersion: 1, graph: null });
+
+      source = "nui 1\npoint A = coordinate(x: 1, y: 0)";
+      root.version = 2;
+      expect(() => mocks.changeListeners[0]?.({ document: root })).not.toThrow();
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument)).toMatchObject({
+        status: "current",
+        documentVersion: 2
+      }));
+      expect(host.diagnosticsStateFor(neighbor as unknown as vscode.TextDocument).status).toBe("current");
+    } finally {
+      host.dispose();
+    }
+  });
+
   it.each(["save", "watcher"] as const)(
     "does not invalidate a current root after a no-op %s notification",
     async eventKind => {

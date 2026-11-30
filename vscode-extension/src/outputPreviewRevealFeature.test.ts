@@ -56,6 +56,7 @@ vi.mock("vscode", () => ({
 }));
 
 import type { VscodeOutputPreviewRevealResult } from "../../src/vscode/outputPreviewProtocol";
+import * as graphTransport from "../../src/vscode/multiDocumentGraphTransport";
 import { registerOutputPreviewFeature, type OutputPreviewSession } from "./outputPreviewFeature";
 
 const source = "nui 1\nline A = segment(start: (0, 0), end: (10, 0))";
@@ -333,6 +334,70 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     });
     expect(state.panel.reveal).toHaveBeenCalledTimes(0);
     expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+    state.feature.dispose();
+  });
+
+  it("contains graph parsing exceptions on cold open and on later edits, then recovers in the same panel", async () => {
+    const state = register();
+    const failParsing = vi.spyOn(graphTransport, "outputPreviewRequiresGraph")
+      .mockImplementation(() => { throw new Error("injected graph compiler exception"); });
+    expect(() => state.feature.openForDocument(state.document, null)).not.toThrow();
+    failParsing.mockRestore();
+
+    const session = [...state.sessions.values()][0];
+    if (!session) throw new Error("missing Output Preview session");
+    expect(session).toMatchObject({
+      authoritativeDocumentVersion: null,
+      compilerFailureDocumentVersion: 4,
+      compilerFailureMessage: "Unexpected internal compiler failure: injected graph compiler exception",
+      exportAvailability: null,
+      graphContext: null
+    });
+    expect(revealMessagesFor(state.panel)).toEqual([]);
+
+    await sendToHost(state, { type: "webviewReady" });
+    const failureIndex = vi.mocked(state.panel.webview.postMessage).mock.calls.findIndex(([message]) =>
+      (message as { type?: string }).type === "surfaceCompilerFailure"
+    );
+    const sourceIndex = vi.mocked(state.panel.webview.postMessage).mock.calls.findIndex(([message]) =>
+      (message as { type?: string }).type === "replaceTextDocument"
+    );
+    expect(failureIndex).toBeGreaterThanOrEqual(0);
+    expect(sourceIndex).toBeGreaterThan(failureIndex);
+    await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+    expect(session.authoritativeDocumentVersion).toBeNull();
+
+    state.setSource("nui 1\nline A = segment(start: (0, 0), end: (10, 0))", 5);
+    expect(() => mocks.documentChangeListeners[0]?.({ document: state.document, contentChanges: [{}] })).not.toThrow();
+    expect(session.compilerFailureDocumentVersion).toBeUndefined();
+    await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 5 });
+    expect(session.authoritativeDocumentVersion).toBe(5);
+
+    const failNextParse = vi.spyOn(graphTransport, "outputPreviewRequiresGraph")
+      .mockImplementation(() => { throw new Error("injected incremental parser exception"); });
+    state.setSource("nui 1\nline A = segment(start: (0, 0), end: (20, 0))", 6);
+    expect(() => mocks.documentChangeListeners[0]?.({ document: state.document, contentChanges: [{}] })).not.toThrow();
+    failNextParse.mockRestore();
+    expect(session).toMatchObject({
+      authoritativeDocumentVersion: null,
+      compilerFailureDocumentVersion: 6,
+      exportAvailability: null,
+      graphContext: null,
+      pendingReveal: null,
+      inFlightRevealRequestId: null
+    });
+    expect(state.panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "surfaceCompilerFailure",
+      surface: "outputPreview",
+      documentUri: "file:///tmp/reveal.nui",
+      documentVersion: 6,
+      message: "Unexpected internal compiler failure: injected incremental parser exception"
+    }));
+
+    state.setSource("nui 1\nline A = segment(start: (0, 0), end: (30, 0))", 7);
+    expect(() => mocks.documentChangeListeners[0]?.({ document: state.document, contentChanges: [{}] })).not.toThrow();
+    await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 7 });
+    expect(session).toMatchObject({ authoritativeDocumentVersion: 7, compilerFailureDocumentVersion: undefined });
     state.feature.dispose();
   });
 });

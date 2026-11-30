@@ -123,10 +123,12 @@ import type {
   VscodeBenchmarkConfig,
   VscodeDocumentChangeReason,
   VscodeCanvasNavigationRequest,
+  VscodeSurfaceCompilerFailure,
   VscodeToExtensionMessage
 } from "../../src/vscode/protocol";
 import {
   isVscodeSurfaceDiagnosticsPublication,
+  isVscodeSurfaceCompilerFailure,
   isVscodeSurfaceOperationFailure,
   isVscodeCanvasFrameDrawn,
   type VscodeCanvasFeedbackGraphIdentity,
@@ -226,6 +228,8 @@ type DocumentSession = VscodeWebviewSessionBase & {
   } | null;
   webviewReady: boolean;
   authoritativeDocumentVersion: number | null;
+  compilerFailureDocumentVersion?: number;
+  compilerFailureMessage?: string;
   pendingCanvasNavigation: VscodeCanvasNavigationRequest | null;
   inFlightCanvasNavigation: {
     requestId: number;
@@ -638,6 +642,7 @@ export const activate = (
   const coordinatePointCreationModeRuns = new Map<DocumentSession, number>();
   const surfaceDiagnosticsByUri = new Map<string, vscode.Diagnostic[]>();
   const multiDocumentDiagnosticsByRoot = new Map<string, Map<string, vscode.Diagnostic[]>>();
+  const compilerFailuresByUri = new Map<string, { documentVersion: number; message: string }>();
   let canvasHistoryHandoffContextUpdate: Promise<void> = Promise.resolve();
   let nextNavigationRequestId = 1;
   let nextCoordinatePointCreationStartRequestId = 1;
@@ -862,8 +867,58 @@ export const activate = (
     },
     extensionUri: context.extensionUri,
     webviewHtml: (panel) => webviewHtml(panel, context, "outputPreview"),
-    postAuthoritativeDocument,
-    postDocumentText,
+    postAuthoritativeDocument: (panel, document) => {
+      const failure = compilerFailuresByUri.get(documentKey(document));
+      if (failure?.documentVersion === document.version) {
+        const session = sessions.forDocument(documentKey(document)).find((candidate) =>
+          candidate.surfaceKind === "outputPreview" && candidate.panel === panel
+        );
+        if (session?.surfaceKind === "outputPreview") {
+          session.authoritativeDocumentVersion = null;
+          session.compilerFailureDocumentVersion = document.version;
+          session.compilerFailureMessage = failure.message;
+          session.graphRequired = true;
+          session.graphContext = null;
+          session.exportAvailability = null;
+          session.pendingReveal = null;
+          session.inFlightRevealRequestId = null;
+          session.latestRevealRequestId = null;
+          if (session.surfaceFeedbackSession) surfaceFeedbackDiagnostics.markUnavailable(
+            session.surfaceFeedbackSession,
+            document.version,
+            { id: "output-preview-unavailable", severity: "error", message: `Output Preview is unavailable because ${failure.message}` }
+          );
+        }
+        const message: VscodeSurfaceCompilerFailure = {
+          type: "surfaceCompilerFailure",
+          surface: "outputPreview",
+          documentUri: String(canonicalVscodeDocumentId(document.uri)),
+          documentVersion: document.version,
+          message: failure.message
+        };
+        void panel.webview.postMessage(message);
+      }
+      postAuthoritativeDocument(panel, document);
+    },
+    postDocumentText: (panel, sourceText, documentVersion, reason) => {
+      const document = vscode.workspace.textDocuments.find((candidate) =>
+        sessions.forDocument(documentKey(candidate)).some((session) =>
+          session.surfaceKind === "outputPreview" && session.panel === panel
+        ) && candidate.version === documentVersion
+      );
+      const failure = document ? compilerFailuresByUri.get(documentKey(document)) : undefined;
+      if (document && failure?.documentVersion === documentVersion) {
+        const message: VscodeSurfaceCompilerFailure = {
+          type: "surfaceCompilerFailure",
+          surface: "outputPreview",
+          documentUri: String(canonicalVscodeDocumentId(document.uri)),
+          documentVersion,
+          message: failure.message
+        };
+        void panel.webview.postMessage(message);
+      }
+      postDocumentText(panel, sourceText, documentVersion, reason);
+    },
     documentChangeReasonFor,
     documentKey,
     canonicalDocumentUri: (document) => String(canonicalVscodeDocumentId(document.uri)),
@@ -878,10 +933,12 @@ export const activate = (
       await rustProcessOwner.get().exportOutput(request);
     },
     activeNuiTextEditorForCommand,
-    outputPreviewRevealSourceTargetForEditor: (editor) => outputPreviewRevealSourceTargetForEditor(
-      editor,
-      languageAnalysisSessionFor(editor.document)
-    ),
+    outputPreviewRevealSourceTargetForEditor: (editor) => {
+      if (compilerFailuresByUri.get(documentKey(editor.document))?.documentVersion === editor.document.version) {
+        return { status: "failed", reason: "analysis-unavailable" };
+      }
+      return outputPreviewRevealSourceTargetForEditor(editor, languageAnalysisSessionFor(editor.document));
+    },
     activeCanvasDocumentForOpenCommand: () => activeCanvasSessionForOpenCommand()?.document ?? null,
     isOutputPreviewTabActive: () => isNuiOutputPreviewTab(activeEditorTabInput()),
     attachWebviewEditableFocus: webviewEditableFocusContext?.attach,
@@ -1080,13 +1137,28 @@ export const activate = (
     const key = documentKey(document);
     const capturedUri = key;
     const capturedVersion = document.version;
+    const existingFailure = compilerFailuresByUri.get(key);
+    if (existingFailure && existingFailure.documentVersion >= capturedVersion) return;
+    if (existingFailure) compilerFailuresByUri.delete(key);
+    for (const session of sessions.forDocument(key)) {
+      if (session.document.version < capturedVersion && session.compilerFailureDocumentVersion !== undefined &&
+          session.compilerFailureDocumentVersion < capturedVersion) {
+        session.compilerFailureDocumentVersion = undefined;
+        session.compilerFailureMessage = undefined;
+      }
+    }
     let session = languageAnalysisSessions.get(key);
-    const sourceText = document.getText();
-    if (session) {
-      session.replaceSource(sourceText);
-    } else {
-      session = languageAnalysisSessions.get(key) ?? createLanguageAnalysisSession(sourceText);
-      if (!languageAnalysisSessions.has(key)) languageAnalysisSessions.set(key, session);
+    try {
+      const sourceText = document.getText();
+      if (session) {
+        session.replaceSource(sourceText);
+      } else {
+        session = languageAnalysisSessions.get(key) ?? createLanguageAnalysisSession(sourceText);
+        if (!languageAnalysisSessions.has(key)) languageAnalysisSessions.set(key, session);
+      }
+    } catch (error) {
+      recordCompilerFailure(document, capturedVersion, error, session);
+      return;
     }
 
     if (
@@ -1095,6 +1167,11 @@ export const activate = (
       !isOpenDocument(document) ||
       document.version !== capturedVersion
     ) return;
+    const hostDiagnosticsState = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document);
+    if (hostDiagnosticsState?.status === "unavailable" && hostDiagnosticsState.documentVersion === capturedVersion) {
+      recordCompilerFailure(document, capturedVersion, new Error("The document compiler failed before publishing a current graph."), session);
+      return;
+    }
     publishCurrentDiagnostics(document, session);
   };
 
@@ -1117,6 +1194,10 @@ export const activate = (
 
   const languageAnalysisSessionFor = (document: vscode.TextDocument): NuiLanguageAnalysisSession => {
     const key = documentKey(document);
+    const failure = compilerFailuresByUri.get(key);
+    if (failure?.documentVersion === document.version) {
+      throw new Error(failure.message);
+    }
     const existing = languageAnalysisSessions.get(key);
     if (existing) return existing;
     const session = createLanguageAnalysisSession(document.getText());
@@ -1153,8 +1234,14 @@ export const activate = (
       normalizedSourceFor(document.getText()) === normalizedDocumentSource &&
       isOpenDocument(document)
     );
-    const analysis = languageAnalysisSessionFor(document);
-    if (analysis.getSource() !== documentSource) analysis.replaceSource(documentSource);
+    let analysis: NuiLanguageAnalysisSession;
+    try {
+      analysis = languageAnalysisSessionFor(document);
+      if (analysis.getSource() !== documentSource) analysis.replaceSource(documentSource);
+    } catch (error) {
+      recordCompilerFailure(document, documentVersion, error, languageAnalysisSessions.get(documentUri));
+      return {};
+    }
     const standaloneSnapshot = analysis.runtimeEvaluationSnapshot();
     const standaloneHasErrors = analysis.diagnostics().some((diagnostic) => diagnostic.severity === "error");
     const standaloneAuthorityIsUsable = standaloneSnapshot !== null && !standaloneHasErrors;
@@ -1323,6 +1410,87 @@ export const activate = (
       diagnostic: { id: "canvas-update-unavailable", severity: "error", message: canvasUnavailableMessage() }
     });
   };
+  const recordCompilerFailure = (
+    document: vscode.TextDocument,
+    documentVersion: number,
+    error: unknown,
+    failedSession?: NuiLanguageAnalysisSession
+  ): void => {
+    const documentUri = documentKey(document);
+    const hostDocumentUri = String(canonicalVscodeDocumentId(document.uri));
+    if (!isOpenDocument(document) || document.version !== documentVersion || documentKey(document) !== documentUri) return;
+    const existing = compilerFailuresByUri.get(documentUri);
+    if (existing && existing.documentVersion > documentVersion) return;
+    const details = error instanceof Error ? error.message : String(error);
+    const message = `Unexpected internal compiler failure: ${details}`;
+    compilerFailuresByUri.set(documentUri, { documentVersion, message });
+    if (failedSession && languageAnalysisSessions.get(documentUri) === failedSession) {
+      languageAnalysisSessions.delete(documentUri);
+    }
+    const previousRootDiagnostics = multiDocumentDiagnosticsByRoot.get(documentUri);
+    const affectedUris = new Set<string>([
+      documentUri,
+      ...(previousRootDiagnostics?.keys() ?? [])
+    ]);
+    multiDocumentDiagnosticsByRoot.delete(documentUri);
+    let endPosition = new vscode.Position(0, 0);
+    try {
+      endPosition = document.positionAt(document.getText().length);
+    } catch {
+      // The document may be the source of the exception; keep a zero-width internal diagnostic.
+    }
+    const diagnostic = new vscode.Diagnostic(
+      new vscode.Range(new vscode.Position(0, 0), endPosition),
+      message,
+      vscode.DiagnosticSeverity.Error
+    );
+    diagnostic.code = "nui-internal-compiler-failure";
+    diagnostic.source = "nuinuiCAD";
+    surfaceDiagnosticsByUri.set(documentUri, [diagnostic]);
+    refreshDiagnosticCollectionFor(affectedUris);
+    observationFeature.invalidateDocumentRuntime(documentUri);
+
+    for (const session of sessions.forDocument(documentUri)) {
+      if (session.document !== document || session.document.version !== documentVersion) continue;
+      session.authoritativeDocumentVersion = null;
+      session.compilerFailureDocumentVersion = documentVersion;
+      session.compilerFailureMessage = message;
+      if (session.surfaceKind === "canvas") {
+        session.pendingCanvasNavigation = null;
+        session.inFlightCanvasNavigation = null;
+        session.pendingCanvasFocus = null;
+        beginCanvasUpdate(session, documentVersion, true);
+        terminateCanvasUpdate(session, documentVersion);
+        surfaceFeedbackDiagnostics.markUnavailable(session.surfaceFeedbackSession, documentVersion, {
+          id: "canvas-update-unavailable",
+          severity: "error",
+          message: `Canvas is unavailable because ${message}`
+        });
+      } else {
+        session.graphRequired = true;
+        session.graphContext = null;
+        session.exportAvailability = null;
+        session.pendingReveal = null;
+        session.inFlightRevealRequestId = null;
+        session.latestRevealRequestId = null;
+        if (session.surfaceFeedbackSession) {
+          surfaceFeedbackDiagnostics.markUnavailable(session.surfaceFeedbackSession, documentVersion, {
+            id: "output-preview-unavailable",
+            severity: "error",
+            message: `Output Preview is unavailable because ${message}`
+          });
+        }
+      }
+      const failure: VscodeSurfaceCompilerFailure = {
+        type: "surfaceCompilerFailure",
+        surface: session.surfaceKind,
+        documentUri: hostDocumentUri,
+        documentVersion,
+        message
+      };
+      void session.panel.webview.postMessage(failure);
+    }
+  };
   const observeCanvasGraphPublication = (
     session: DocumentSession,
     publication: VscodeMultiDocumentGraphPublication
@@ -1386,7 +1554,8 @@ export const activate = (
         sessions.get(session.documentUri, "canvas") !== session ||
         !isOpenDocument(session.document) ||
         session.authoritativeDocumentVersion !== message.documentVersion ||
-        session.document.version !== message.documentVersion) return;
+      session.document.version !== message.documentVersion ||
+      session.compilerFailureDocumentVersion === message.documentVersion) return;
     const update = surfaceFeedbackDiagnostics.currentCanvasUpdate(session.surfaceFeedbackSession);
     if (!update || update.documentVersion !== message.documentVersion || update.generation !== message.updateGeneration) return;
     if (message.graphIdentity) {
@@ -1497,6 +1666,7 @@ export const activate = (
     ]);
     multiDocumentDiagnosticsByRoot.delete(key);
     surfaceDiagnosticsByUri.delete(key);
+    compilerFailuresByUri.delete(key);
     languageAnalysisSessions.delete(key);
     compilerDiagnosticCollection.delete(document.uri);
     affectedUris.delete(key);
@@ -2229,6 +2399,27 @@ export const activate = (
         if (sameDocument(event.document, session.document)) {
           if (event.contentChanges.length === 0) return;
 
+          const compilerFailure = compilerFailuresByUri.get(session.documentUri);
+          if (compilerFailure?.documentVersion === event.document.version) {
+            const failure: VscodeSurfaceCompilerFailure = {
+              type: "surfaceCompilerFailure",
+              surface: "canvas",
+              documentUri: session.hostDocumentUri,
+              documentVersion: event.document.version,
+              message: compilerFailure.message
+            };
+            void panel.webview.postMessage(failure);
+            postDocumentText(
+              panel,
+              event.document.getText(),
+              event.document.version,
+              documentChangeReasonFor(event.reason),
+              undefined,
+              session.hostDocumentUri
+            );
+            return;
+          }
+
           beginCanvasUpdate(session, event.document.version);
           session.authoritativeDocumentVersion = null;
           updateCoordinatePointCreationContext();
@@ -2281,6 +2472,27 @@ export const activate = (
     }));
 
     session.disposables.push(panel.webview.onDidReceiveMessage(async (message: VscodeToExtensionMessage) => {
+      if (isVscodeSurfaceCompilerFailure(message)) {
+        if (message.surface !== "canvas" ||
+            sessions.get(session.documentUri, "canvas") !== session ||
+            !isOpenDocument(session.document) ||
+            message.documentUri !== session.hostDocumentUri ||
+            message.documentVersion !== session.document.version) return;
+        session.authoritativeDocumentVersion = null;
+        session.compilerFailureDocumentVersion = message.documentVersion;
+        session.compilerFailureMessage = message.message;
+        session.pendingCanvasNavigation = null;
+        session.inFlightCanvasNavigation = null;
+        session.pendingCanvasFocus = null;
+        beginCanvasUpdate(session, message.documentVersion, true);
+        terminateCanvasUpdate(session, message.documentVersion);
+        surfaceFeedbackDiagnostics.markUnavailable(session.surfaceFeedbackSession, message.documentVersion, {
+          id: "canvas-update-unavailable",
+          severity: "error",
+          message: `Canvas is unavailable because ${message.message}`
+        });
+        return;
+      }
       if (isVscodeSurfaceOperationFailure(message)) {
         acceptSurfaceOperationFailure(session, message);
         return;
@@ -2474,6 +2686,7 @@ export const activate = (
         const documentReadyReceivedAt = session.canvasOpenCapture ? performance.now() : null;
         if (
           message.documentVersion !== session.document.version ||
+          session.compilerFailureDocumentVersion === message.documentVersion ||
           sessions.get(session.documentUri, "canvas") !== session ||
           !isOpenDocument(session.document)
         ) return;

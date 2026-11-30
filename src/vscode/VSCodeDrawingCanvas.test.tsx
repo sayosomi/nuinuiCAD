@@ -541,6 +541,61 @@ describe("VSCodeDrawingCanvas adapter", () => {
     expect(mocks.onCanvasFrameDrawn).toBeNull();
   });
 
+  it("hides sample geometry and blocks edits for a cold compiler failure", async () => {
+    const initial = useCadDocumentStore.getState();
+    expect(initial.elements.length).toBeGreaterThan(0);
+    const sourceText = initial.sourceText;
+    const api = { postMessage: vi.fn() };
+    vi.spyOn(await import("./vscodeWebviewApiContext"), "vscodeWebviewApi").mockReturnValue(api);
+    const evaluation = emptyEvaluationResult(initial.elements);
+    const postCanonicalSourceText = vi.fn();
+    render(<VSCodeDrawingCanvas
+      evaluation={evaluation}
+      evaluationState={makeEvaluationState(evaluation, initial.compiledDocumentRevision, { status: "ready" })}
+      documentVersion={1}
+      canvasUpdateProgress={{ documentVersion: 1, generation: 7 }}
+      canvasUpdateTerminal="unavailable"
+      compilerFailureMessage="Unexpected internal compiler failure: injected cold-open exception"
+      suppressUnverifiedGeometry
+      canvasFocusRef={createRef<HTMLDivElement>()}
+      postCanonicalSourceText={postCanonicalSourceText}
+      currentReferencePickAuthorityFor={() => null}
+    />);
+
+    expect(mocks.hostAdapter?.elements).toEqual([]);
+    expect(mocks.hostAdapter?.canonicalElements).toEqual([]);
+    expect(mocks.hostAdapter?.compiledDocument).toBeUndefined();
+    expect(mocks.hostAdapter?.createCoordinatePointAtPointer).toBeUndefined();
+    expect(mocks.hostAdapter?.movePointElementByDelta?.({
+      elementId: "point-a",
+      dx: 10,
+      dy: 0,
+      angleLocked: false,
+      distanceLocked: false,
+      commitMode: "commit",
+      baseElements: initial.elements,
+      baseEvaluation: evaluation
+    })).toBe(false);
+    expect(useCadDocumentStore.getState().sourceText).toBe(sourceText);
+    expect(postCanonicalSourceText).not.toHaveBeenCalled();
+    const publication = api.postMessage.mock.calls
+      .map(([message]) => message as Record<string, unknown>)
+      .filter(message => message.type === "surfaceDiagnosticsPublication")
+      .at(-1);
+    expect(publication).toMatchObject({
+      type: "surfaceDiagnosticsPublication",
+      surface: "canvas",
+      documentVersion: 1,
+      canvasUpdate: { generation: 7, outcome: "terminal" },
+      diagnostics: [expect.objectContaining({
+        id: "canvas-update-unavailable",
+        severity: "error",
+        message: expect.stringContaining("injected cold-open exception")
+      })]
+    });
+    expect(mocks.onCanvasFrameDrawn).toBeNull();
+  });
+
   it("#1673 fits the graph-backed imported Module through the Canvas-owned Fit operation", async () => {
     const fixture = await buildIssue1673FitImportFixture();
     const importedLine = fixture.runtimePresentation.elements.find((element) => element.name === "L");

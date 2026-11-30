@@ -32,6 +32,7 @@ type SessionState = {
   } | null;
   terminalDiagnostic: VscodeSurfaceFeedbackDiagnostic | null;
   terminalGeneration: number | null;
+  surfaceFailure: { documentVersion: number; diagnostic: VscodeSurfaceFeedbackDiagnostic } | null;
 };
 
 const severityFor = (severity: VscodeSurfaceFeedbackDiagnostic["severity"]): vscode.DiagnosticSeverity => {
@@ -104,7 +105,8 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
       diagnostics: [],
       canvasUpdate: null,
       terminalDiagnostic: null,
-      terminalGeneration: null
+      terminalGeneration: null,
+      surfaceFailure: null
     });
     return session;
   }
@@ -121,6 +123,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     const state = this.sessions.get(session.id);
     if (state?.session !== session || session.surface !== "canvas" ||
         !Number.isSafeInteger(input.documentVersion) || input.documentVersion < 0 || !input.message) return null;
+    if (state.surfaceFailure && input.documentVersion <= state.surfaceFailure.documentVersion) return null;
     if (state.canvasUpdate?.documentVersion === input.documentVersion && !input.forceNewGeneration) {
       if (input.graphIdentity) state.canvasUpdate.graphIdentity = input.graphIdentity;
       state.canvasUpdate.message = input.message;
@@ -130,6 +133,9 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
         documentVersion: state.canvasUpdate.documentVersion,
         message: state.canvasUpdate.message
       };
+    }
+    if (state.surfaceFailure && input.documentVersion > state.surfaceFailure.documentVersion) {
+      state.surfaceFailure = null;
     }
     state.canvasUpdate = {
       generation: this.nextCanvasUpdateGeneration++,
@@ -192,13 +198,17 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
   ): boolean {
     const state = this.sessions.get(session.id);
     if (state?.session !== session || publication.surface !== session.surface ||
-        !isVscodeSurfaceDiagnosticsPublication(publication)) return false;
+        !isVscodeSurfaceDiagnosticsPublication(publication) ||
+        (state.surfaceFailure && publication.documentVersion < state.surfaceFailure.documentVersion)) return false;
     const serialized = JSON.stringify(publication);
     if (publication.presentationId < state.lastPresentationId) return false;
     if (publication.presentationId === state.lastPresentationId) return serialized === state.lastPublication;
     state.lastPresentationId = publication.presentationId;
     state.lastPublication = serialized;
     state.diagnostics = publication.diagnostics;
+    if (state.surfaceFailure && publication.documentVersion > state.surfaceFailure.documentVersion) {
+      state.surfaceFailure = null;
+    }
     const progress = state.canvasUpdate;
     if (session.surface === "canvas" && progress && publication.canvasUpdate?.generation === progress.generation &&
         publication.documentVersion === progress.documentVersion) {
@@ -224,6 +234,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     const state = this.sessions.get(session.id);
     const update = state?.canvasUpdate;
     if (state?.session !== session || session.surface !== "canvas" || !update ||
+        state.surfaceFailure?.documentVersion === completion.documentVersion ||
         update.documentVersion !== completion.documentVersion || update.generation !== completion.updateGeneration ||
         !update.frameIdentity || !sameFrameIdentity(update.frameIdentity, {
           documentVersion: completion.documentVersion,
@@ -237,6 +248,24 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     state.canvasUpdate = null;
     state.terminalDiagnostic = null;
     state.terminalGeneration = null;
+    this.publish(state);
+    return true;
+  }
+
+  markUnavailable(
+    session: SurfaceFeedbackSession,
+    documentVersion: number,
+    diagnostic: VscodeSurfaceFeedbackDiagnostic
+  ): boolean {
+    const state = this.sessions.get(session.id);
+    if (state?.session !== session || !Number.isSafeInteger(documentVersion) || documentVersion < 0 ||
+        !diagnostic.id || !diagnostic.message ||
+        (state.surfaceFailure && documentVersion < state.surfaceFailure.documentVersion)) return false;
+    state.canvasUpdate = null;
+    state.terminalDiagnostic = null;
+    state.terminalGeneration = null;
+    state.diagnostics = [];
+    state.surfaceFailure = { documentVersion, diagnostic };
     this.publish(state);
     return true;
   }
@@ -265,6 +294,9 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     }
     if (state.terminalDiagnostic && !items.some((item) => item.id === state.terminalDiagnostic?.id)) {
       items.push(state.terminalDiagnostic);
+    }
+    if (state.surfaceFailure && !items.some((item) => item.id === state.surfaceFailure?.diagnostic.id)) {
+      items.push(state.surfaceFailure.diagnostic);
     }
     const lines = [`${surfaceLabelFor(session.surface)} diagnostics`, ""];
     const diagnostics = items.map((item) => {

@@ -28,10 +28,14 @@ import { serializeSourceEditingDocument } from "../../src/vscode/multiDocumentRu
 import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
 import type {
   ExtensionToVscodeMessage,
+  VscodeSurfaceCompilerFailure,
   VscodeDocumentChangeReason,
   VscodeToExtensionMessage
 } from "../../src/vscode/protocol";
-import { isVscodeSurfaceDiagnosticsPublication } from "../../src/vscode/surfaceFeedbackProtocol";
+import {
+  isVscodeSurfaceCompilerFailure,
+  isVscodeSurfaceDiagnosticsPublication
+} from "../../src/vscode/surfaceFeedbackProtocol";
 import { SurfaceFeedbackDiagnostics, type SurfaceFeedbackSession } from "./surfaceFeedbackDiagnostics";
 import type {
   VscodeOutputPreviewExportAvailability,
@@ -84,6 +88,8 @@ export type OutputPreviewSession = VscodeWebviewSessionBase & {
   graphRequired: boolean;
   graphContext: OutputPreviewGraphContext | null;
   graphPublicationSequence: number;
+  compilerFailureDocumentVersion?: number;
+  compilerFailureMessage?: string;
 };
 
 type OutputPreviewRegistry = {
@@ -189,6 +195,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     authority: VscodeOutputPreviewGraphAuthority | undefined
   ): boolean => {
     if (host.registry.get(session.documentUri) !== session || !host.isOpenDocument(session.document)) return false;
+    if (session.compilerFailureDocumentVersion === session.document.version) return false;
     if (!session.graphRequired) return authority === undefined;
     const context = graphContextFor(session);
     return context !== null && sameOutputPreviewGraphAuthority(context.authority, authority);
@@ -318,6 +325,44 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     session.latestRevealRequestId = null;
   };
 
+  const markUnavailable = (
+    session: OutputPreviewSession,
+    documentVersion: number,
+    error: unknown
+  ): void => {
+    if (host.registry.get(session.documentUri) !== session ||
+        !host.isOpenDocument(session.document) ||
+        host.documentKey(session.document) !== session.documentUri ||
+        session.document.version !== documentVersion) return;
+    if (session.compilerFailureDocumentVersion !== undefined &&
+        session.compilerFailureDocumentVersion > documentVersion) return;
+    const details = error instanceof Error ? error.message : String(error);
+    const message = `Unexpected internal compiler failure: ${details}`;
+    session.compilerFailureDocumentVersion = documentVersion;
+    session.compilerFailureMessage = message;
+    session.authoritativeDocumentVersion = null;
+    session.exportAvailability = null;
+    session.graphRequired = true;
+    session.graphContext = null;
+    invalidateReveal(session);
+    session.inFlightExportRequestId = null;
+    if (session.surfaceFeedbackSession) host.surfaceFeedbackDiagnostics?.markUnavailable(
+      session.surfaceFeedbackSession,
+      documentVersion,
+      { id: "output-preview-unavailable", severity: "error", message: `Output Preview is unavailable because ${message}` }
+    );
+    if (session.webviewReady) {
+      const failure: VscodeSurfaceCompilerFailure = {
+        type: "surfaceCompilerFailure",
+        surface: "outputPreview",
+        documentUri: host.canonicalDocumentUri(session.document),
+        documentVersion,
+        message
+      };
+      void session.panel.webview.postMessage(failure);
+    }
+  };
+
   const publishGraph = async (
     session: OutputPreviewSession,
     publication: VscodeMultiDocumentGraphPublication,
@@ -328,6 +373,9 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     const hostDocumentUri = host.canonicalDocumentUri(document);
     if (publication.hostDocumentUri !== hostDocumentUri ||
       (publication.documentVersion !== document.version && publication.status !== "unavailable")) return;
+    if (publication.status === "unavailable" && publication.documentVersion === document.version) {
+      markUnavailable(session, document.version, new Error("The document compiler is unavailable for this Source revision."));
+    }
     const outputPreview: NonNullable<VscodeMultiDocumentGraphPublication["outputPreview"]> = { sequence };
     let context: OutputPreviewGraphContext | null = null;
     if (publication.status === "current" && session.graphRequired) {
@@ -600,6 +648,13 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       }
     );
     panel.webview.html = host.webviewHtml(panel);
+    let graphRequired = false;
+    let initialCompilerFailure: unknown;
+    try {
+      graphRequired = outputPreviewRequiresGraph(document.getText());
+    } catch (error) {
+      initialCompilerFailure = error;
+    }
     const session: OutputPreviewSession = {
       documentUri,
       surfaceKind: "outputPreview",
@@ -617,14 +672,22 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       latestRevealRequestId: null,
       exportAvailability: null,
       inFlightExportRequestId: null,
-      graphRequired: outputPreviewRequiresGraph(document.getText()),
+      graphRequired,
       graphContext: null,
       graphPublicationSequence: 0,
+      ...(initialCompilerFailure === undefined ? {} : {
+        compilerFailureDocumentVersion: document.version,
+        compilerFailureMessage: `Unexpected internal compiler failure: ${initialCompilerFailure instanceof Error ? initialCompilerFailure.message : String(initialCompilerFailure)}`
+      }),
       receiveMultiDocumentGraphPublication: publication => {
-        void publishGraph(session, publication, ++session.graphPublicationSequence);
+        const sequence = ++session.graphPublicationSequence;
+        void publishGraph(session, publication, sequence).catch((error: unknown) => {
+          if (publication.documentVersion !== null) markUnavailable(session, publication.documentVersion, error);
+        });
       }
     };
     host.registry.set(session);
+    if (initialCompilerFailure !== undefined) markUnavailable(session, document.version, initialCompilerFailure);
     if (panel.active) lastActiveSession = session;
 
     session.disposables.push(vscode.workspace.onDidChangeTextDocument((event) => {
@@ -632,11 +695,37 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       session.authoritativeDocumentVersion = null;
       session.exportAvailability = null;
       session.graphContext = null;
-      session.graphRequired = outputPreviewRequiresGraph(event.document.getText());
       invalidateReveal(session);
-      host.postDocumentText(panel, event.document.getText(), event.document.version, host.documentChangeReasonFor(event.reason));
+      let sourceText: string | undefined;
+      let nextGraphRequired: boolean;
+      try {
+        sourceText = event.document.getText();
+        nextGraphRequired = outputPreviewRequiresGraph(sourceText);
+      } catch (error) {
+        markUnavailable(session, event.document.version, error);
+        if (sourceText !== undefined) {
+          host.postDocumentText(panel, sourceText, event.document.version, host.documentChangeReasonFor(event.reason));
+        }
+        return;
+      }
+      session.graphRequired = nextGraphRequired;
+      if (session.compilerFailureDocumentVersion !== undefined &&
+          session.compilerFailureDocumentVersion < event.document.version) {
+        session.compilerFailureDocumentVersion = undefined;
+        session.compilerFailureMessage = undefined;
+      }
+      host.postDocumentText(panel, sourceText, event.document.version, host.documentChangeReasonFor(event.reason));
     }));
     session.disposables.push(panel.webview.onDidReceiveMessage(async (message: VscodeToExtensionMessage) => {
+      if (isVscodeSurfaceCompilerFailure(message)) {
+        if (message.surface !== "outputPreview" ||
+            message.documentUri !== host.canonicalDocumentUri(session.document) ||
+            message.documentVersion !== session.document.version ||
+            host.registry.get(session.documentUri) !== session ||
+            !host.isOpenDocument(session.document)) return;
+        markUnavailable(session, message.documentVersion, new Error(message.message));
+        return;
+      }
       if (isVscodeSurfaceDiagnosticsPublication(message)) {
         if (
           message.surface !== "outputPreview" ||
@@ -667,12 +756,28 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
           type: "webviewPresentation",
           presentation: webviewPresentationFor(displayLanguage())
         } satisfies ExtensionToVscodeMessage);
+        if (session.compilerFailureDocumentVersion === session.document.version && session.compilerFailureMessage) {
+          const failure: VscodeSurfaceCompilerFailure = {
+            type: "surfaceCompilerFailure",
+            surface: "outputPreview",
+            documentUri: host.canonicalDocumentUri(session.document),
+            documentVersion: session.document.version,
+            message: session.compilerFailureMessage
+          };
+          void panel.webview.postMessage(failure);
+        }
         host.postAuthoritativeDocument(panel, session.document);
         host.registry.replayGraph(session);
         return;
       }
       if (message.type === "webviewAuthoritativeDocumentReady") {
         if (message.documentVersion !== session.document.version) return;
+        if (session.compilerFailureDocumentVersion === message.documentVersion) return;
+        if (session.compilerFailureDocumentVersion !== undefined &&
+            session.compilerFailureDocumentVersion < message.documentVersion) {
+          session.compilerFailureDocumentVersion = undefined;
+          session.compilerFailureMessage = undefined;
+        }
         session.authoritativeDocumentVersion = message.documentVersion;
         deliverPendingOpen(session);
         void deliverPendingReveal(session);
