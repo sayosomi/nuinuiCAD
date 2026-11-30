@@ -30,7 +30,11 @@ import {
   type VscodeMultiDocumentGraphPublication,
   type VscodeOutputPreviewGraphAuthority
 } from "./multiDocumentGraphTransport";
-import { outputPreviewDiagnosticSourceRangeFor } from "./outputPreviewDiagnostics";
+import {
+  outputPreviewDiagnosticSourceRangeFor,
+  outputPreviewLayoutSourceRangeFor,
+  outputPreviewPhysicalSpanFor
+} from "./outputPreviewDiagnostics";
 import {
   beginOutputPreviewPlaceDrag,
   outputPreviewPlaceCoordinatePatchesFor,
@@ -1674,7 +1678,20 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const currentDiagnostic = graphBound ? undefined :
     [...diagnostics, ...bindingIssueDiagnostics].find((diagnostic) => diagnostic.severity === "error") ?? diagnostics[0] ?? bindingIssueDiagnostics[0];
-  const diagnosticSourceRange = outputPreviewDiagnosticSourceRangeFor(sourceText, currentSourceRevision, currentDiagnostic);
+  const diagnosticSourceRange = useMemo(
+    () => outputPreviewDiagnosticSourceRangeFor(sourceText, currentSourceRevision, currentDiagnostic),
+    [currentDiagnostic, currentSourceRevision, sourceText]
+  );
+  const surfaceCurrentDiagnostic = sourceIsCurrent
+    ? graphBound
+      ? [...canonicalCompiledDocument.diagnostics, ...(canonicalCompiledDocument.bindingIssueDiagnostics ?? [])]
+        .find((diagnostic) => diagnostic.severity === "error") ?? canonicalCompiledDocument.diagnostics[0] ?? canonicalCompiledDocument.bindingIssueDiagnostics?.[0]
+      : currentDiagnostic
+    : undefined;
+  const surfaceDiagnosticSourceRange = useMemo(
+    () => outputPreviewDiagnosticSourceRangeFor(sourceText, currentSourceRevision, surfaceCurrentDiagnostic),
+    [currentSourceRevision, sourceText, surfaceCurrentDiagnostic]
+  );
   const sourceNavigationRange = diagnosticSourceRange ?? canonicalSelectedCandidate?.sourceRange ?? null;
   const previewError = compilerFailureIsCurrent ? surfaceCompilerFailure.message : awaitingSource ? null : sourceIsCurrent
     ? selectedCandidate && evaluationState.outputKey === selectedCandidate.key ? evaluationState.error : null
@@ -1688,8 +1705,10 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       id: string;
       severity: "error" | "warning";
       message: string;
+      physicalSpan?: { sourceRevision: number; segments: readonly { from: number; to: number }[] };
     }> = [];
     if (previewError) {
+      const physicalSpan = outputPreviewPhysicalSpanFor(sourceText, currentSourceRevision, surfaceDiagnosticSourceRange);
       surfaceDiagnostics.push({
         id: "output-preview-unavailable",
         severity: "error",
@@ -1698,18 +1717,35 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
           "output.surface.unavailable",
           "Output Preview is unavailable: {error}",
           { error: previewError }
-        )
+        ),
+        ...(physicalSpan ? { physicalSpan } : {})
       });
     }
     if (plan?.kind === "print" && plan.print?.warning?.kind === "physical-paper-overflow") {
+      const selectedLayoutRange = !placeDragPreview &&
+        evaluationState.sourceRevision === currentSourceRevision &&
+        evaluationState.outputKey === canonicalSelectedCandidate?.key &&
+        canonicalSelectedCandidate?.kind === "print" &&
+        canonicalSelectedCandidate.output.id === plan.outputId &&
+        canonicalSelectedCandidate.output.layoutId === plan.layoutId
+        ? outputPreviewLayoutSourceRangeFor(
+          sourceText,
+          currentSourceRevision,
+          canonicalCompiledDocument,
+          plan.layoutId
+        ) ?? canonicalSelectedCandidate.sourceRange
+        : null;
+      const physicalSpan = outputPreviewPhysicalSpanFor(sourceText, currentSourceRevision, selectedLayoutRange);
       surfaceDiagnostics.push({
         id: `physical-paper-overflow:${plan.outputId}:${plan.layoutId}`,
         severity: "warning",
         message: webviewPresentationTextFor(
           webviewPresentation,
-          "output.print.physicalPaperOverflowWarning",
-          "Geometry extends beyond the physical paper. Portions outside the paper may be omitted from PDF output."
-        )
+          "output.surface.physicalPaperOverflow",
+          "The selected print output layout extends beyond the physical paper. Portions outside the paper may be omitted from PDF output.",
+          { output: plan.outputId, layout: plan.layoutId }
+        ),
+        ...(physicalSpan ? { physicalSpan } : {})
       });
     }
     api.postMessage({
@@ -1729,7 +1765,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       },
       diagnostics: surfaceDiagnostics
     });
-  }, [api, canonicalSelectedCandidate, graphContext, hostSource, plan, previewError, selectedOutputKey, surfaceFeedbackIncarnationId, webviewPresentation]);
+  }, [api, canonicalCompiledDocument, canonicalSelectedCandidate, currentSourceRevision, evaluationState, graphContext, hostSource, placeDragPreview, plan, previewError, selectedOutputKey, sourceText, surfaceDiagnosticSourceRange, surfaceFeedbackIncarnationId, webviewPresentation]);
   const pageRects = plan ? outputPreviewPageRectsFor(plan, viewportSize, viewport) : [];
   const guideLines = plan ? outputPreviewGuideLinesFor(plan, viewportSize, viewport) : [];
   const paperBounds = plan?.kind === "svg" ? plan.bounds : null;

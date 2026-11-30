@@ -35,7 +35,9 @@ import {
   isVscodeSurfaceCompilerFailure,
   isVscodeSurfaceDiagnosticsPublication,
   isVscodeSurfaceFeedbackIncarnationAcknowledgement,
-  isVscodeWebviewReady
+  isVscodeWebviewReady,
+  type VscodeSurfaceDiagnosticsPublication,
+  type VscodeSurfaceFeedbackDiagnostic
 } from "../../src/vscode/surfaceFeedbackProtocol";
 import { SurfaceFeedbackDiagnostics, type SurfaceFeedbackSession } from "./surfaceFeedbackDiagnostics";
 import type {
@@ -134,6 +136,10 @@ export type OutputPreviewFeatureHost = {
   ) => VscodeOutputPreviewRevealSourceTargetResult;
   activeCanvasDocumentForOpenCommand: () => vscode.TextDocument | null;
   isOutputPreviewTabActive: () => boolean;
+  filterSurfaceDiagnostics?: (
+    document: vscode.TextDocument,
+    publication: VscodeSurfaceDiagnosticsPublication
+  ) => readonly VscodeSurfaceFeedbackDiagnostic[];
   attachWebviewEditableFocus?: (webview: WebviewEditableFocusWebview) => WebviewEditableFocusAttachment;
   displayLanguageFor?: () => string;
   surfaceFeedbackDiagnostics?: SurfaceFeedbackDiagnostics;
@@ -762,7 +768,10 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
           message.diagnostics.some((diagnostic) => diagnostic.id !== "output-preview-unavailable")) {
           return;
         }
-        if (session.surfaceFeedbackSession) host.surfaceFeedbackDiagnostics?.accept(session.surfaceFeedbackSession, message);
+        if (session.surfaceFeedbackSession) {
+          const diagnostics = host.filterSurfaceDiagnostics?.(session.document, message) ?? message.diagnostics;
+          host.surfaceFeedbackDiagnostics?.accept(session.surfaceFeedbackSession, { ...message, diagnostics });
+        }
         return;
       }
       if (isVscodeWebviewReady(message)) {

@@ -3,23 +3,87 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   statusItems: [] as Array<{
     text: string;
-    tooltip: string | undefined;
     show: ReturnType<typeof vi.fn>;
     hide: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
-  }>
+  }>,
+  collections: [] as Array<{ name: string; entries: Map<string, readonly unknown[]>; set: ReturnType<typeof vi.fn>; delete: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }>,
+  providers: new Map<string, { provideTextDocumentContent: (uri: { toString: () => string }) => string }>()
 }));
+
+const mockUri = (value: string) => ({
+  scheme: value.split(":", 1)[0] ?? "",
+  toString: () => value
+});
+
+const virtualUriFor = (documentUri: string) => `nuinui-surface-feedback:/document/${encodeURIComponent(documentUri)}`;
+
+const collection = () => mocks.collections[0]!;
+const textFor = (documentUri: string) => {
+  const provider = mocks.providers.get("nuinui-surface-feedback");
+  if (!provider) throw new Error("surface feedback provider is not registered");
+  return provider.provideTextDocumentContent(mockUri(virtualUriFor(documentUri)));
+};
 
 vi.mock("vscode", () => ({
   StatusBarAlignment: { Right: 2 },
+  DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
+  EventEmitter: class {
+    readonly listeners: Array<(value: unknown) => void> = [];
+    readonly event = (listener: (value: unknown) => void) => {
+      this.listeners.push(listener);
+      return { dispose: vi.fn() };
+    };
+    readonly fire = (value: unknown) => this.listeners.forEach((listener) => listener(value));
+    readonly dispose = vi.fn();
+  },
+  Range: class {
+    readonly start: { line: number; character: number };
+    readonly end: { line: number; character: number };
+    constructor(start: { line: number; character: number } | number, second: { line: number; character: number } | number, endLine?: number, endCharacter?: number) {
+      if (typeof start === "number") {
+        this.start = { line: start, character: Number(second) };
+        this.end = { line: endLine ?? start, character: endCharacter ?? Number(second) };
+      } else {
+        this.start = start;
+        this.end = second as { line: number; character: number };
+      }
+    }
+  },
+  Diagnostic: class {
+    source?: string;
+    code?: string | number;
+    constructor(public readonly range: unknown, public readonly message: string, public readonly severity: number) {}
+  },
+  Uri: { parse: (value: string) => ({ scheme: value.split(":", 1)[0] ?? "", toString: () => value }) },
   window: {
     createStatusBarItem: vi.fn(() => {
-      const item = { text: "", tooltip: undefined as string | undefined, show: vi.fn(), hide: vi.fn(), dispose: vi.fn() };
+      const item = { text: "", show: vi.fn(), hide: vi.fn(), dispose: vi.fn() };
       mocks.statusItems.push(item);
       return item;
     })
   },
-  DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 }
+  languages: {
+    createDiagnosticCollection: vi.fn((name: string) => {
+      const entries = new Map<string, readonly unknown[]>();
+      const result = {
+        name,
+        entries,
+        set: vi.fn((uri: { toString: () => string }, diagnostics: readonly unknown[]) => entries.set(uri.toString(), diagnostics)),
+        delete: vi.fn((uri: { toString: () => string }) => entries.delete(uri.toString())),
+        clear: vi.fn(() => entries.clear()),
+        dispose: vi.fn()
+      };
+      mocks.collections.push(result);
+      return result;
+    })
+  },
+  workspace: {
+    registerTextDocumentContentProvider: vi.fn((scheme: string, provider: { provideTextDocumentContent: (uri: { toString: () => string }) => string }) => {
+      mocks.providers.set(scheme, provider);
+      return { dispose: vi.fn(() => mocks.providers.delete(scheme)) };
+    })
+  }
 }));
 
 import { SurfaceFeedbackDiagnostics } from "./surfaceFeedbackDiagnostics";
@@ -55,14 +119,15 @@ const confirm = (feedback: SurfaceFeedbackDiagnostics, session: ReturnType<typeo
 describe("native surface feedback projection and incarnation lifetime", () => {
   beforeEach(() => {
     mocks.statusItems.length = 0;
+    mocks.collections.length = 0;
+    mocks.providers.clear();
   });
 
-  it("projects feedback to one native StatusBarItem per surface, with full localized context and disposal", () => {
+  it("projects feedback to native Problems and keeps the StatusBarItem for Canvas progress", () => {
     const feedback = new SurfaceFeedbackDiagnostics();
     const canvas = feedback.createSession("canvas", "file:///patterns/a%20skirt.nui");
     const output = feedback.createSession("outputPreview", "file:///patterns/a%20skirt.nui");
     const canvasItem = mocks.statusItems[0]!;
-    const outputItem = mocks.statusItems[1]!;
     confirm(feedback, canvas, "canvas-1");
     confirm(feedback, output, "output-1");
 
@@ -74,29 +139,21 @@ describe("native surface feedback projection and incarnation lifetime", () => {
       { id: "unavailable", severity: "error", message: "Output Preview is unavailable: graph failed" }
     ]))).toBe(true);
 
-    expect(canvasItem.show).toHaveBeenCalledOnce();
-    expect(canvasItem.text).toContain("Canvas");
-    expect(canvasItem.text).toContain("2 warnings");
-    expect(canvasItem.text).toContain("$(warning)");
-    expect(canvasItem.tooltip).toContain("Canvas");
-    expect(canvasItem.tooltip).toContain("file:///patterns/a%20skirt.nui");
-    expect(canvasItem.tooltip).toContain("Canvas geometry is stale");
-    expect(canvasItem.tooltip).toContain("A second full reason");
-    expect(outputItem.text).toContain("Output Preview");
-    expect(outputItem.text).toContain("$(error)");
-    expect(outputItem.tooltip).toContain("Output Preview is unavailable: graph failed");
+    expect(mocks.statusItems).toHaveLength(1);
+    expect(canvasItem.show).not.toHaveBeenCalled();
+    expect(collection().name).toBe("nuinuiCAD surface feedback");
+    expect(textFor("file:///patterns/a%20skirt.nui")).toContain("file:///patterns/a%20skirt.nui");
+    expect(textFor("file:///patterns/a%20skirt.nui")).toContain("Canvas geometry is stale");
+    expect(textFor("file:///patterns/a%20skirt.nui")).toContain("A second full reason");
+    expect(textFor("file:///patterns/a%20skirt.nui")).toContain("Output Preview is unavailable: graph failed");
+    expect(collection().entries.get(virtualUriFor("file:///patterns/a%20skirt.nui"))).toHaveLength(3);
 
-    canvasItem.hide.mockClear();
-    outputItem.hide.mockClear();
     expect(feedback.accept(canvas, publication("canvas", "canvas-1", 2, []))).toBe(true);
-    expect(canvasItem.hide).toHaveBeenCalledOnce();
-    expect(outputItem.hide).not.toHaveBeenCalled();
-    feedback.disposeSession(output);
-    expect(outputItem.hide).toHaveBeenCalledOnce();
+    expect(textFor("file:///patterns/a%20skirt.nui")).not.toContain("Canvas geometry is stale");
+    expect(textFor("file:///patterns/a%20skirt.nui")).toContain("Output Preview is unavailable: graph failed");
     expect(canvasItem.dispose).not.toHaveBeenCalled();
     feedback.dispose();
     expect(canvasItem.dispose).toHaveBeenCalledOnce();
-    expect(outputItem.dispose).toHaveBeenCalledOnce();
   });
 
   it("aggregates documents by surface and keeps pending plus warning counts together", () => {
@@ -105,7 +162,6 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     const canvasB = feedback.createSession("canvas", "file:///b.nui");
     const outputA = feedback.createSession("outputPreview", "file:///a.nui");
     const canvasItem = mocks.statusItems[0]!;
-    const outputItem = mocks.statusItems[1]!;
     confirm(feedback, canvasA, "canvas-a");
     confirm(feedback, canvasB, "canvas-b");
     confirm(feedback, outputA, "output-a");
@@ -123,17 +179,12 @@ describe("native surface feedback projection and incarnation lifetime", () => {
 
     expect(canvasItem.text).toContain("$(sync~spin)");
     expect(canvasItem.text).toContain("Canvasを更新中…");
-    expect(canvasItem.text).toContain("2 warnings");
-    expect(canvasItem.tooltip).toContain("a.nui");
-    expect(canvasItem.tooltip).toContain("b.nui");
-    expect(canvasItem.tooltip).toContain("reason A");
-    expect(canvasItem.tooltip).toContain("reason B");
-    expect(outputItem.text).toContain("1 notices");
+    expect(textFor("file:///a.nui")).toContain("reason A");
+    expect(textFor("file:///b.nui")).toContain("reason B");
+    expect(textFor("file:///a.nui")).toContain("output info");
 
     feedback.disposeSession(canvasB);
-    expect(canvasItem.text).not.toContain("2 warnings");
-    expect(canvasItem.text).toContain("1 warnings");
-    expect(outputItem.show).toHaveBeenCalledOnce();
+    expect(textFor("file:///b.nui")).toContain("No current surface diagnostics.");
     feedback.dispose();
   });
 
@@ -143,7 +194,6 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     const second = feedback.createSession("canvas", "file:///patterns/second/skirt.nui");
     confirm(feedback, first, "canvas-first");
     confirm(feedback, second, "canvas-second");
-    const statusItem = mocks.statusItems[0]!;
 
     expect(feedback.accept(first, publication("canvas", "canvas-first", 1, [
       { id: "bounds", severity: "warning", message: "Negative rendered bounds" }
@@ -152,9 +202,55 @@ describe("native surface feedback projection and incarnation lifetime", () => {
       { id: "bounds", severity: "warning", message: "Negative rendered bounds" }
     ]))).toBe(true);
 
-    expect(statusItem.tooltip).toContain("file:///patterns/first/skirt.nui");
-    expect(statusItem.tooltip).toContain("file:///patterns/second/skirt.nui");
-    expect(statusItem.tooltip?.match(/Negative rendered bounds/g)).toHaveLength(2);
+    expect(textFor("file:///patterns/first/skirt.nui")).toContain("Negative rendered bounds");
+    expect(textFor("file:///patterns/second/skirt.nui")).toContain("Negative rendered bounds");
+    expect(virtualUriFor("file:///patterns/first/skirt.nui")).not.toBe(virtualUriFor("file:///patterns/second/skirt.nui"));
+    feedback.dispose();
+  });
+
+  it("uses current Source locations for native Problems and a readable virtual document only for unresolved locations", () => {
+    const feedback = new SurfaceFeedbackDiagnostics();
+    let sourceIsCurrent = true;
+    feedback.setSourceLocationResolver((session, currentPublication, diagnostic) => {
+      if (sourceIsCurrent && diagnostic.id === "exact" && currentPublication?.documentVersion === 5) {
+        return {
+          kind: "source",
+          uri: "file:///workspace/current/skirt.nui",
+          range: { start: { line: 4, character: 2 }, end: { line: 4, character: 9 } } as never
+        };
+      }
+      return { kind: "fallback", reason: `No trustworthy current Source range for ${session.documentUri}.` };
+    });
+    const session = feedback.createSession("canvas", "file:///workspace/current/skirt.nui");
+    confirm(feedback, session, "canvas-current");
+    expect(feedback.accept(session, publication("canvas", "canvas-current", 1, [
+      { id: "exact", severity: "error", message: "Current Source diagnostic" },
+      { id: "unmapped", severity: "warning", message: "No authored location\nAdditional copyable detail" }
+    ]))).toBe(true);
+
+    const sourceEntries = collection().entries.get("file:///workspace/current/skirt.nui") as Array<{
+      code?: string;
+      message: string;
+      range: { start: { line: number; character: number }; end: { line: number; character: number } };
+    }>;
+    expect(sourceEntries).toHaveLength(1);
+    expect(sourceEntries[0]).toMatchObject({
+      code: "exact",
+      message: "Current Source diagnostic",
+      range: { start: { line: 4, character: 2 }, end: { line: 4, character: 9 } }
+    });
+    const virtualUri = virtualUriFor("file:///workspace/current/skirt.nui");
+    expect(collection().entries.get(virtualUri)).toHaveLength(1);
+    expect(textFor("file:///workspace/current/skirt.nui")).toContain("No authored location");
+    expect(textFor("file:///workspace/current/skirt.nui")).toContain("Additional copyable detail");
+    expect(textFor("file:///workspace/current/skirt.nui")).toContain("No trustworthy current Source range");
+    expect(textFor("file:///workspace/current/skirt.nui")).not.toContain("Current Source diagnostic");
+
+    sourceIsCurrent = false;
+    feedback.refreshSourceLocations();
+    expect(collection().entries.get("file:///workspace/current/skirt.nui")).toBeUndefined();
+    expect(collection().entries.get(virtualUri)).toHaveLength(2);
+    expect(textFor("file:///workspace/current/skirt.nui")).toContain("Current Source diagnostic");
     feedback.dispose();
   });
 
@@ -164,9 +260,9 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     confirm(feedback, session, "output-1");
     const current = publication("outputPreview", "output-1", 8, [{ id: "warn", severity: "warning", message: "current" }]);
     expect(feedback.accept(session, current)).toBe(true);
-    const callsAfterCurrent = mocks.statusItems[1]!.show.mock.calls.length;
+    const afterCurrent = textFor("file:///a.nui");
     expect(feedback.accept(session, current)).toBe(true);
-    expect(mocks.statusItems[1]!.show.mock.calls).toHaveLength(callsAfterCurrent);
+    expect(textFor("file:///a.nui")).toBe(afterCurrent);
     expect(feedback.accept(session, publication("outputPreview", "output-1", 7, []))).toBe(false);
     expect(feedback.accept(session, publication("outputPreview", "output-1", 8, []))).toBe(false);
     expect(feedback.accept(session, publication("outputPreview", "old-incarnation", 9, []))).toBe(false);
@@ -187,13 +283,12 @@ describe("native surface feedback projection and incarnation lifetime", () => {
       canvasUpdate: { generation: update!.generation, frameIdentity: frameIdentity(update!.generation) }
     })).toBe(true);
     expect(item.text).toContain("$(sync~spin)");
-    expect(item.text).toContain("$(warning)");
 
     expect(feedback.completeCanvasUpdate(session, {
       type: "canvasFrameDrawn", incarnationId: "canvas-1", ...frameIdentity(update!.generation)
     })).toBe(true);
     expect(item.text).not.toContain("$(sync~spin)");
-    expect(item.tooltip).toContain("Unresolved geometry");
+    expect(textFor("file:///a.nui")).toContain("Unresolved geometry");
     feedback.dispose();
   });
 
@@ -253,7 +348,7 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     expect(feedback.completeCanvasUpdate(session, {
       type: "canvasFrameDrawn", incarnationId: "canvas-1", ...frame
     })).toBe(true);
-    expect(item.tooltip).toContain("Retained real warning");
+    expect(textFor("file:///a.nui")).toContain("Retained real warning");
 
     const pending = feedback.beginCanvasUpdate(session, { documentVersion: 6, message: "Updating Canvas…" });
     const pendingFrame = { ...frameIdentity(pending!.generation), documentVersion: 6, updateGeneration: pending!.generation };
@@ -264,7 +359,7 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     })).toBe(true);
     expect(feedback.setVisible(session, false)).toBe(true);
     expect(item.text).not.toContain("$(sync~spin)");
-    expect(item.tooltip).toContain("Retained real warning");
+    expect(textFor("file:///a.nui")).toContain("Retained real warning");
     expect(feedback.beginIncarnationChallenge(session)).toBeNull();
     expect(feedback.confirmIncarnation(session, { challengeId: duplicateChallenge, incarnationId: "canvas-2" })).toBeNull();
     expect(feedback.confirmedIncarnationId(session)).toBeNull();
@@ -284,7 +379,7 @@ describe("native surface feedback projection and incarnation lifetime", () => {
       type: "canvasFrameDrawn", incarnationId: "canvas-1", ...pendingFrame
     })).toBe(false);
     expect(item.text).toContain("$(sync~spin)");
-    expect(item.tooltip).toContain("Retained real warning");
+    expect(textFor("file:///a.nui")).toContain("Retained real warning");
     expect(feedback.completeCanvasUpdate(session, {
       type: "canvasFrameDrawn", incarnationId: "canvas-2", ...pendingFrame
     })).toBe(true);
@@ -314,7 +409,7 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     expect(feedback.completeCanvasUpdate(session, {
       type: "canvasFrameDrawn", incarnationId: "canvas-1", ...frame
     })).toBe(true);
-    expect(mocks.statusItems[0]!.tooltip).toContain("Warning retained through hide");
+    expect(textFor("file:///a.nui")).toContain("Warning retained through hide");
     feedback.dispose();
   });
 
@@ -330,7 +425,7 @@ describe("native surface feedback projection and incarnation lifetime", () => {
       documentVersion: 5,
       diagnostic: warning
     })).toBe(true);
-    expect(item.tooltip).toContain(warning.message);
+    expect(textFor("file:///a.nui")).toContain(warning.message);
     expect(item.text).not.toContain("$(sync~spin)");
 
     expect(feedback.markUnavailable(session, 5, {
@@ -339,14 +434,14 @@ describe("native surface feedback projection and incarnation lifetime", () => {
       message: "Unexpected internal compiler failure: injected exception"
     })).toBe(true);
     expect(feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "stale retry" })).toBeNull();
-    expect(item.tooltip).toContain("Unexpected internal compiler failure: injected exception");
+    expect(textFor("file:///a.nui")).toContain("Unexpected internal compiler failure: injected exception");
     expect(feedback.accept(session, { ...publication("canvas", "canvas-1", 1, []), documentVersion: 4 })).toBe(false);
     expect(feedback.accept(session, {
       ...publication("canvas", "canvas-1", 2, [{ id: "recovered", severity: "warning", message: "Current warning" }]),
       documentVersion: 6
     })).toBe(true);
-    expect(item.tooltip).toContain("Current warning");
-    expect(item.tooltip).not.toContain("injected exception");
+    expect(textFor("file:///a.nui")).toContain("Current warning");
+    expect(textFor("file:///a.nui")).not.toContain("injected exception");
     feedback.dispose();
   });
 });

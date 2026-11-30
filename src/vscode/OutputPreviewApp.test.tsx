@@ -2264,10 +2264,7 @@ describe("Output Preview application", () => {
     expect(outputExportRequestMessages().at(-1)?.outputKey).toBe(request.outputKey);
   });
 
-  it.each([
-    ["en", "Geometry extends beyond the physical paper. Portions outside the paper may be omitted from PDF output."],
-    ["ja", "図形が物理用紙からはみ出しています。用紙の外側にある部分はPDF出力から欠落する場合があります。"]
-  ] as const)("tracks the localized print warning through drag, cancellation, pending commit, and canonical rejoin (%s)", async (language, warningText) => {
+  it.each(["en", "ja"] as const)("tracks the localized print warning through drag, cancellation, pending commit, and canonical rejoin (%s)", async (language) => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const warningSource = importedTwoPlacePrintOutputRoot.replace(
       "place G(at: (0, 0))",
@@ -2275,13 +2272,22 @@ describe("Output Preview application", () => {
     );
     const { compiled, publication, plan } = await planForImportedTwoPlaceRoot(warningSource, "print");
     expect(plan.print?.warning).toEqual({ kind: "physical-paper-overflow" });
+    const layoutFrom = warningSource.indexOf("layout L {");
+    const layoutTo = layoutFrom + "layout L {".length;
+    const warningText = language === "en"
+      ? `Print output ${plan.outputId} / layout ${plan.layoutId}: the output's overall geometry extends beyond the physical paper. Portions outside the paper may be omitted from PDF output.`
+      : `印刷出力 ${plan.outputId} / レイアウト ${plan.layoutId}: 出力全体の図形が物理用紙からはみ出しています。用紙の外側にある部分はPDF出力から欠落する場合があります。`;
 
     render(<OutputPreviewApp api={api} />);
     postWindowMessage({
       type: "webviewPresentation",
       presentation: {
         locale: language,
-        strings: { "output.print.physicalPaperOverflowWarning": warningText },
+        strings: {
+          "output.surface.physicalPaperOverflow": language === "en"
+            ? "Print output {output} / layout {layout}: the output's overall geometry extends beyond the physical paper. Portions outside the paper may be omitted from PDF output."
+            : "印刷出力 {output} / レイアウト {layout}: 出力全体の図形が物理用紙からはみ出しています。用紙の外側にある部分はPDF出力から欠落する場合があります。"
+        },
         diagnosticTemplates: {}
       }
     });
@@ -2303,7 +2309,11 @@ describe("Output Preview application", () => {
       diagnostics: [expect.objectContaining({
         id: `physical-paper-overflow:${plan.outputId}:${plan.layoutId}`,
         severity: "warning",
-        message: warningText
+        message: warningText,
+        physicalSpan: {
+          sourceRevision: 1,
+          segments: [{ from: layoutFrom, to: layoutTo }]
+        }
       })]
     }));
     expect(screen.queryByText(warningText)).toBeNull();

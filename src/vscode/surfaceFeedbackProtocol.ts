@@ -5,6 +5,10 @@ export type VscodeSurfaceFeedbackDiagnostic = {
   severity: "error" | "warning" | "info";
   message: string;
   elementId?: string;
+  physicalSpan?: {
+    sourceRevision: number;
+    segments: readonly { from: number; to: number }[];
+  };
 };
 
 export type VscodeCanvasFeedbackGraphIdentity = {
@@ -160,6 +164,11 @@ const isGraphAuthority = (value: unknown): value is VscodeOutputPreviewGraphAuth
     isSafeInteger(value.rootSourceRevision);
 };
 
+const isPhysicalSpan = (value: unknown): value is VscodeSurfaceFeedbackDiagnostic["physicalSpan"] =>
+  isRecord(value) && isNonNegativeSafeInteger(value.sourceRevision) && Array.isArray(value.segments) &&
+  value.segments.length > 0 && value.segments.every((segment) => isRecord(segment) &&
+    isNonNegativeSafeInteger(segment.from) && isNonNegativeSafeInteger(segment.to) && segment.to > segment.from);
+
 export const isVscodeSurfaceDiagnosticsPublication = (
   value: unknown
 ): value is VscodeSurfaceDiagnosticsPublication => {
@@ -193,7 +202,8 @@ export const isVscodeSurfaceDiagnosticsPublication = (
     typeof diagnostic.id === "string" && diagnostic.id.length > 0 &&
     (diagnostic.severity === "error" || diagnostic.severity === "warning" || diagnostic.severity === "info") &&
     typeof diagnostic.message === "string" && diagnostic.message.length > 0 &&
-    (diagnostic.elementId === undefined || typeof diagnostic.elementId === "string"));
+    (diagnostic.elementId === undefined || typeof diagnostic.elementId === "string") &&
+    (diagnostic.physicalSpan === undefined || isPhysicalSpan(diagnostic.physicalSpan)));
 };
 
 export const isVscodeSurfaceOperationFailure = (value: unknown): value is VscodeSurfaceOperationFailure =>

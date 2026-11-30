@@ -15,10 +15,10 @@ describe("Webview presentation localization", () => {
     expect(presentation.strings["canvas.updateProgress"]).toBe("Canvasを更新中…");
     expect(presentation.strings["surfaceFeedback.canvas.label"]).toBe("Canvas");
     expect(presentation.strings["surfaceFeedback.outputPreview.label"]).toBe("出力プレビュー");
-    expect(localizedSurfaceFeedbackTextFor("surfaceFeedback.status.warningCount", "ja-JP", { count: 2 }))
-      .toBe("警告 2 件");
-    expect(localizedSurfaceFeedbackTextFor("surfaceFeedback.tooltip.document", "ja", { document: "a.nui" }))
-      .toBe("文書: a.nui");
+    expect(localizedSurfaceFeedbackTextFor("surfaceFeedback.documentTitle", "ja-JP", { surface: "Canvas", document: "a.nui" }))
+      .toBe("Canvas の診断 — a.nui");
+    expect(localizedSurfaceFeedbackTextFor("surfaceFeedback.fallbackReason", "ja", { reason: "current Source span unavailable" }))
+      .toBe("Sourceへ移動できない理由: current Source span unavailable");
     expect(presentation.strings["canvas.updateUnavailable"]).toBe("現在のCanvas図形は利用できません。");
     expect(presentation.strings["canvas.updateStale"]).toContain("最後に有効だったフレーム");
     expect(presentation.strings["canvas.commandError.staleSourceAnchor"]).toBe("現在のSource位置が古くなっています。現在のSourceでキャレットを再確定してから再試行してください。");

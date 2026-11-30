@@ -18,7 +18,9 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import * as vscode from "vscode";
 import { applyLineSplices } from "@nuinuicad/nui-language/document";
+import { sourceOwnerForRuntimeElementId, type DslDiagnostic } from "@nuinuicad/nui-language";
 import type { NormalizedSourceRange } from "@nuinuicad/nui-language";
+import { qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
 import { RustEvaluationProcess } from "./rustEvaluationProcess";
 import { RustEvaluationProcessOwner } from "./rustEvaluationProcessOwner";
 import {
@@ -133,7 +135,9 @@ import {
   isVscodeSurfaceFeedbackIncarnationAcknowledgement,
   isVscodeWebviewReady,
   type VscodeCanvasFeedbackGraphIdentity,
-  type VscodeCanvasFrameDrawn
+  type VscodeCanvasFrameDrawn,
+  type VscodeSurfaceDiagnosticsPublication,
+  type VscodeSurfaceFeedbackDiagnostic
 } from "../../src/vscode/surfaceFeedbackProtocol";
 import {
   vscodeWebviewSurfaceDataAttribute,
@@ -205,7 +209,8 @@ import {
 } from "./outputPreviewFeature";
 import {
   SurfaceFeedbackDiagnostics,
-  type SurfaceFeedbackSession
+  type SurfaceFeedbackSession,
+  type SurfaceFeedbackSourceProjection
 } from "./surfaceFeedbackDiagnostics";
 import { applySourceLineSplices, textEditForLineSplice } from "./textDocumentLineSplices";
 import type { WebviewEditableFocusContext } from "./webviewEditableFocusContext";
@@ -847,6 +852,27 @@ export const activate = (
     return sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active) ?? null;
   };
 
+  const normalizedPositionAt = (source: string, offset: number): vscode.Position => {
+    const clamped = Math.max(0, Math.min(offset, source.length));
+    let line = 0;
+    let lineStart = 0;
+    for (let index = 0; index < clamped; index += 1) {
+      if (source[index] === "\n") {
+        line += 1;
+        lineStart = index + 1;
+      }
+    }
+    return new vscode.Position(line, clamped - lineStart);
+  };
+
+  const normalizedRangeFor = (
+    source: string,
+    range: { from: number; to: number }
+  ): vscode.Range => new vscode.Range(
+    normalizedPositionAt(source, range.from),
+    normalizedPositionAt(source, range.to)
+  );
+
   const normalizedRangeIsSafe = (
     document: vscode.TextDocument,
     range: NormalizedSourceRange
@@ -939,6 +965,31 @@ export const activate = (
     isOpenDocument,
     visibleEditorFor,
     isNormalizedRangeSafe: normalizedRangeIsSafe,
+    filterSurfaceDiagnostics: (document, publication) => {
+      const key = documentKey(document);
+      const sourceDiagnostics = [
+        ...(surfaceDiagnosticsByUri.get(key) ?? []),
+        ...[...multiDocumentDiagnosticsByRoot.values()].flatMap((byUri) => byUri.get(key) ?? [])
+      ];
+      const normalizedSource = normalizedSourceFor(document.getText());
+      const currentSourceRevision = publication.graphAuthority?.rootSourceRevision ??
+        languageAnalysisSessions.get(key)?.runtimeEvaluationSnapshot()?.sourceRevision;
+      return publication.diagnostics.filter((diagnostic) => {
+        if (diagnostic.id !== "output-preview-unavailable" || diagnostic.severity !== "error" ||
+            diagnostic.physicalSpan?.segments.length !== 1 || currentSourceRevision === undefined) return true;
+        const span = diagnostic.physicalSpan.segments[0];
+        if (!span || diagnostic.physicalSpan.sourceRevision !== currentSourceRevision ||
+            !normalizedRangeIsSafe(document, span)) return true;
+        const range = normalizedRangeFor(normalizedSource, span);
+        return !sourceDiagnostics.some((sourceDiagnostic) =>
+          sourceDiagnostic.severity === vscode.DiagnosticSeverity.Error &&
+          sourceDiagnostic.range.start.line === range.start.line &&
+          sourceDiagnostic.range.start.character === range.start.character &&
+          sourceDiagnostic.range.end.line === range.end.line &&
+          sourceDiagnostic.range.end.character === range.end.character
+        );
+      });
+    },
     requestRustEvaluation: (input) => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
     exportOutput: async (request) => {
       await rustProcessOwner.get().exportOutput(request);
@@ -971,27 +1022,6 @@ export const activate = (
     return source && sourceIdentityKeyFor(source) === sourceIdentityKeyFor(location.source) ? source : null;
   };
 
-  const normalizedPositionAt = (source: string, offset: number): vscode.Position => {
-    const clamped = Math.max(0, Math.min(offset, source.length));
-    let line = 0;
-    let lineStart = 0;
-    for (let index = 0; index < clamped; index += 1) {
-      if (source[index] === "\n") {
-        line += 1;
-        lineStart = index + 1;
-      }
-    }
-    return new vscode.Position(line, clamped - lineStart);
-  };
-
-  const normalizedRangeFor = (
-    source: string,
-    range: { from: number; to: number }
-  ): vscode.Range => new vscode.Range(
-    normalizedPositionAt(source, range.from),
-    normalizedPositionAt(source, range.to)
-  );
-
   const targetDocumentFor = (documentId: string): vscode.TextDocument | undefined =>
     vscode.workspace.textDocuments.find((candidate) => documentKey(candidate) === documentId);
 
@@ -1005,6 +1035,169 @@ export const activate = (
     if (document && source.kind === "root-current" && document.version !== snapshot.documentVersion) return false;
     return true;
   };
+
+  const surfaceProjectionForRange = (
+    source: MultiDocumentSourceSnapshot,
+    range: NormalizedSourceRange,
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot,
+    documentId: string
+  ): SurfaceFeedbackSourceProjection => {
+    const sourceLocation = qualifySourceLocation(sourceIdentityOf(source), range);
+    const currentSource = sourceSnapshotFor(snapshot, sourceLocation);
+    const targetDocument = targetDocumentFor(documentId);
+    if (!currentSource || !currentDiagnosticSourceFor(snapshot, currentSource, targetDocument)) {
+      return { kind: "fallback", reason: "The document-qualified Source identity is no longer current." };
+    }
+    if (range.from < 0 || range.to <= range.from || range.to > currentSource.normalizedSource.length ||
+        !Number.isInteger(range.from) || !Number.isInteger(range.to)) {
+      return { kind: "fallback", reason: "The authoritative Source span is outside the current document." };
+    }
+    return {
+      kind: "source",
+      uri: targetDocument?.uri.toString() ?? documentId,
+      range: normalizedRangeFor(currentSource.normalizedSource, range)
+    };
+  };
+
+  const currentMultiDocumentSnapshotFor = (
+    document: vscode.TextDocument
+  ): VscodeMultiDocumentDiagnosticSnapshot | null => {
+    const state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document);
+    return state?.status === "current" && state.owner === "multi-document" &&
+      state.documentVersion === document.version && state.snapshot.documentVersion === document.version
+      ? state.snapshot
+      : null;
+  };
+
+  const surfaceFeedbackSourceProjectionFor = (
+    surfaceFeedbackSession: SurfaceFeedbackSession,
+    publication: VscodeSurfaceDiagnosticsPublication | null,
+    diagnostic: VscodeSurfaceFeedbackDiagnostic
+  ): SurfaceFeedbackSourceProjection => {
+    const document = vscode.workspace.textDocuments.find((candidate) =>
+      documentKey(candidate) === surfaceFeedbackSession.documentUri
+    );
+    if (!document || !isOpenDocument(document)) {
+      return { kind: "fallback", reason: "The affected Source document is not currently open." };
+    }
+    if (!publication || publication.surface !== surfaceFeedbackSession.surface ||
+        publication.documentVersion !== document.version) {
+      return { kind: "fallback", reason: "The diagnostic belongs to an older Source document version." };
+    }
+
+    if (surfaceFeedbackSession.surface === "canvas") {
+      if (!diagnostic.elementId) {
+        return { kind: "fallback", reason: "The Canvas diagnostic has no element ID to resolve to an authored Source statement." };
+      }
+      const canvasSession = sessions.get(surfaceFeedbackSession.documentUri, "canvas");
+      if (!canvasSession || canvasSession.surfaceFeedbackSession !== surfaceFeedbackSession ||
+          canvasSession.authoritativeDocumentVersion !== document.version) {
+        return { kind: "fallback", reason: "The Host has not confirmed the current Canvas Source version." };
+      }
+      const graphIdentity = publication.graphIdentity;
+      if (!graphIdentity) {
+        return { kind: "fallback", reason: "The Canvas publication has no graph identity to validate its Source owner." };
+      }
+      const snapshot = currentMultiDocumentSnapshotFor(document);
+      if (!snapshot || graphIdentity.hostDocumentUri !== canvasSession.hostDocumentUri ||
+          graphIdentity.hostDocumentUri !== String(snapshot.graph.rootDocumentId) ||
+          graphIdentity.graphRevision !== snapshot.graphRevision ||
+          graphIdentity.sourceRevision !== snapshot.graph.rootSource.sourceRevision) {
+        return { kind: "fallback", reason: "The Canvas graph revision no longer matches the diagnostic publication." };
+      }
+      const compiled = snapshot.compiled;
+      if (!compiled?.statementMap || compiled.spans.sourceMap.source !== snapshot.graph.rootSource.normalizedSource ||
+          compiled.spans.sourceMap.sourceRevision !== snapshot.graph.rootSource.sourceRevision) {
+        return { kind: "fallback", reason: "The current graph has no matching compiled Source map for this element." };
+      }
+      const owner = sourceOwnerForRuntimeElementId(compiled, diagnostic.elementId);
+      if (!owner) {
+        return { kind: "fallback", reason: "The current graph has no authored Source owner for this element ID." };
+      }
+      let sourceLocation = owner.sourceLocation;
+      if (!sourceLocation) {
+        const statement = compiled.statements[owner.sourceStatementIndex];
+        if (!statement || statement.sourceRevision !== compiled.statementMap.sourceRevision ||
+            statement.sourceRevision !== snapshot.graph.rootSource.sourceRevision) {
+          return { kind: "fallback", reason: "The current element owner has no matching physical Source statement." };
+        }
+        sourceLocation = qualifySourceLocation(
+          sourceIdentityOf(snapshot.graph.rootSource),
+          statement.documentRange
+        );
+      }
+      const source = sourceSnapshotFor(snapshot, sourceLocation);
+      if (!source || !currentDiagnosticSourceFor(snapshot, source, targetDocumentFor(String(source.documentId)))) {
+        return { kind: "fallback", reason: "The element's document-qualified Source identity is stale or unavailable." };
+      }
+      if (!Number.isInteger(sourceLocation.range.from) || !Number.isInteger(sourceLocation.range.to) ||
+          sourceLocation.range.from < 0 || sourceLocation.range.to <= sourceLocation.range.from ||
+          sourceLocation.range.to > source.normalizedSource.length) {
+        return { kind: "fallback", reason: "The element's mapped Source range is invalid in the current document." };
+      }
+      const targetDocument = targetDocumentFor(String(source.documentId));
+      return {
+        kind: "source",
+        uri: targetDocument?.uri.toString() ?? String(source.documentId),
+        range: normalizedRangeFor(source.normalizedSource, sourceLocation.range)
+      };
+    }
+
+    const outputSession = sessions.get(surfaceFeedbackSession.documentUri, "outputPreview");
+    if (!outputSession || outputSession.surfaceFeedbackSession !== surfaceFeedbackSession ||
+        outputSession.authoritativeDocumentVersion !== document.version) {
+      return { kind: "fallback", reason: "The Host has not confirmed the current Output Preview Source version." };
+    }
+    const physicalSpan = diagnostic.physicalSpan;
+    if (!physicalSpan) {
+      return {
+        kind: "fallback",
+        reason: diagnostic.id.startsWith("physical-paper-overflow:")
+          ? "The selected output layout has no current physical Source span."
+          : "The Output Preview diagnostic has no exact physical Source span."
+      };
+    }
+    if (physicalSpan.segments.length !== 1) {
+      return { kind: "fallback", reason: "The Output Preview diagnostic maps to multiple physical Source spans." };
+    }
+    const range = physicalSpan.segments[0];
+    if (!range || !normalizedRangeIsSafe(document, range)) {
+      return { kind: "fallback", reason: "The Output Preview physical Source range is invalid in the current document." };
+    }
+
+    const graphAuthority = publication.graphAuthority;
+    if (outputSession.graphRequired || graphAuthority) {
+      const snapshot = currentMultiDocumentSnapshotFor(document);
+      const currentAuthority = outputSession.graphContext?.authority;
+      if (!graphAuthority || !snapshot || !currentAuthority ||
+          graphAuthority.hostDocumentUri !== String(canonicalVscodeDocumentId(document.uri)) ||
+          graphAuthority.documentVersion !== document.version ||
+          graphAuthority.graphRevision !== snapshot.graphRevision ||
+          graphAuthority.rootSourceRevision !== snapshot.graph.rootSource.sourceRevision ||
+          currentAuthority.graphRevision !== graphAuthority.graphRevision ||
+          currentAuthority.rootSourceRevision !== graphAuthority.rootSourceRevision ||
+          physicalSpan.sourceRevision !== snapshot.graph.rootSource.sourceRevision) {
+        return { kind: "fallback", reason: "The Output Preview graph or Source revision no longer matches this physical span." };
+      }
+      const source = snapshot.graph.rootSource;
+      return surfaceProjectionForRange(source, range, snapshot, String(source.documentId));
+    }
+
+    const analysis = languageAnalysisSessions.get(surfaceFeedbackSession.documentUri);
+    const sourceSnapshot = analysis?.runtimeEvaluationSnapshot();
+    if (!analysis || analysis.getSource() !== document.getText() || !sourceSnapshot ||
+        physicalSpan.sourceRevision !== sourceSnapshot.sourceRevision ||
+        sourceSnapshot.compiled.spans.sourceMap.source !== normalizedSourceFor(document.getText())) {
+      return { kind: "fallback", reason: "The Output Preview physical span has a stale or unavailable Source revision." };
+    }
+    return {
+      kind: "source",
+      uri: document.uri.toString(),
+      range: normalizedRangeFor(normalizedSourceFor(document.getText()), range)
+    };
+  };
+
+  surfaceFeedbackDiagnostics.setSourceLocationResolver(surfaceFeedbackSourceProjectionFor);
 
   const toVscodeMultiDocumentDiagnostic = (
     snapshot: VscodeMultiDocumentDiagnosticSnapshot,
@@ -1140,6 +1333,7 @@ export const activate = (
     if (nextMultiDocumentDiagnostics) multiDocumentDiagnosticsByRoot.set(key, nextMultiDocumentDiagnostics);
     surfaceDiagnosticsByUri.set(key, surfaceDiagnostics);
     refreshDiagnosticCollectionFor(affectedUris);
+    surfaceFeedbackDiagnostics.refreshSourceLocations();
   };
 
   const publishCompilerDiagnostics = (document: vscode.TextDocument): void => {
@@ -1371,12 +1565,15 @@ export const activate = (
     }
 
     const analysis = languageAnalysisSessions.get(session.documentUri);
-    const representedDiagnostics = analysis?.getSource() === session.document.getText()
-      ? [
-          ...analysis.getDiagnostics(),
-          ...(analysis.runtimeDiagnosticsSnapshotFor(session.document.version)?.diagnostics ?? [])
-        ]
-      : [];
+    const currentGraph = currentMultiDocumentSnapshotFor(session.document);
+    const representedDiagnostics: readonly DslDiagnostic[] = [
+      ...(analysis?.getSource() === session.document.getText()
+        ? analysis.runtimeDiagnosticsSnapshotFor(session.document.version)?.diagnostics ?? []
+        : []),
+      ...(currentGraph ? [...currentGraph.graph.nodes.values()].flatMap((node) => node.sourceDiagnostics) : []),
+      ...(currentGraph?.compiled?.diagnostics ?? []),
+      ...(currentGraph?.compiled?.bindingIssueDiagnostics ?? [])
+    ];
     const diagnostics = message.diagnostics.filter((item) => !item.elementId ||
       !representedDiagnostics.some((represented) => represented.elementId === item.elementId &&
         represented.severity === item.severity && represented.message === item.message));
@@ -1482,6 +1679,7 @@ export const activate = (
     diagnostic.source = "nuinuiCAD";
     surfaceDiagnosticsByUri.set(documentUri, [diagnostic]);
     refreshDiagnosticCollectionFor(affectedUris);
+    surfaceFeedbackDiagnostics.refreshSourceLocations();
     observationFeature.invalidateDocumentRuntime(documentUri);
 
     for (const session of sessions.forDocument(documentUri)) {
@@ -1714,6 +1912,7 @@ export const activate = (
       affectedUris.add(key);
     }
     refreshDiagnosticCollectionFor(affectedUris);
+    surfaceFeedbackDiagnostics.refreshSourceLocations();
     observationFeature.removeDocument(key);
     handleCoordinatePointConversionDocumentClose(document);
   });

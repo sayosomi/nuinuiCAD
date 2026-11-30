@@ -31,16 +31,14 @@ export const webviewPresentationTranslationCatalog = {
   "canvas.warning": { en: "⚠ {count} errors or warnings", ja: "⚠ エラー/警告 {count} 件" },
   "canvas.updateProgress": { en: "Updating Canvas…", ja: "Canvasを更新中…" },
   "surfaceFeedback.canvas.label": { en: "Canvas", ja: "Canvas" },
-  "surfaceFeedback.canvas.updating": { en: "Canvas updating…", ja: "Canvasを更新中…" },
   "surfaceFeedback.outputPreview.label": { en: "Output Preview", ja: "出力プレビュー" },
+  "surfaceFeedback.documentTitle": { en: "{surface} diagnostics — {document}", ja: "{surface} の診断 — {document}" },
+  "surfaceFeedback.noCurrentDiagnostics": { en: "No current surface diagnostics.", ja: "現在のサーフェス診断はありません。" },
+  "surfaceFeedback.fallbackReason": { en: "Source navigation unavailable: {reason}", ja: "Sourceへ移動できない理由: {reason}" },
+  "surfaceFeedback.severity.error": { en: "Error", ja: "エラー" },
+  "surfaceFeedback.severity.warning": { en: "Warning", ja: "警告" },
+  "surfaceFeedback.severity.info": { en: "Information", ja: "情報" },
   "surfaceFeedback.status.updatingCount": { en: "{count} updating", ja: "更新中 {count} 件" },
-  "surfaceFeedback.status.errorCount": { en: "{count} errors", ja: "エラー {count} 件" },
-  "surfaceFeedback.status.warningCount": { en: "{count} warnings", ja: "警告 {count} 件" },
-  "surfaceFeedback.status.infoCount": { en: "{count} notices", ja: "情報 {count} 件" },
-  "surfaceFeedback.tooltip.canvas": { en: "Canvas", ja: "Canvas" },
-  "surfaceFeedback.tooltip.outputPreview": { en: "Output Preview", ja: "出力プレビュー" },
-  "surfaceFeedback.tooltip.document": { en: "Document: {document}", ja: "文書: {document}" },
-  "surfaceFeedback.tooltip.updating": { en: "Updating: {reason}", ja: "更新中: {reason}" },
   "canvas.updateUnavailable": { en: "Current Canvas geometry is unavailable.", ja: "現在のCanvas図形は利用できません。" },
   "canvas.updateStale": {
     en: "Canvas is showing the last valid frame while the current Source or dependency graph is unavailable.",
@@ -222,6 +220,10 @@ export const webviewPresentationTranslationCatalog = {
   "output.print.physicalPaperOverflowWarning": {
     en: "Geometry extends beyond the physical paper. Portions outside the paper may be omitted from PDF output.",
     ja: "図形が物理用紙からはみ出しています。用紙の外側にある部分はPDF出力から欠落する場合があります。"
+  },
+  "output.surface.physicalPaperOverflow": {
+    en: "Print output {output} / layout {layout}: the output's overall geometry extends beyond the physical paper. Portions outside the paper may be omitted from PDF output.",
+    ja: "印刷出力 {output} / レイアウト {layout}: 出力全体の図形が物理用紙からはみ出しています。用紙の外側にある部分はPDF出力から欠落する場合があります。"
   },
   "output.surface.unavailable": {
     en: "Output Preview is unavailable: {error}",

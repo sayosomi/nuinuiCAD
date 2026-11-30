@@ -24,6 +24,40 @@ describe("surface feedback protocol", () => {
     })).toBe(true);
   });
 
+  it("accepts only valid current physical spans on surface diagnostics", () => {
+    const publication = {
+      type: "surfaceDiagnosticsPublication",
+      incarnationId: "output-preview-1",
+      surface: "outputPreview",
+      documentVersion: 4,
+      presentationId: 8,
+      diagnostics: [{
+        id: "unavailable",
+        severity: "error",
+        message: "Cannot render output",
+        physicalSpan: { sourceRevision: 3, segments: [{ from: 10, to: 18 }] }
+      }]
+    };
+
+    expect(isVscodeSurfaceDiagnosticsPublication(publication)).toBe(true);
+    expect(isVscodeSurfaceDiagnosticsPublication({
+      ...publication,
+      diagnostics: [{ ...publication.diagnostics[0], physicalSpan: { sourceRevision: -1, segments: [{ from: 10, to: 18 }] } }]
+    })).toBe(false);
+    expect(isVscodeSurfaceDiagnosticsPublication({
+      ...publication,
+      diagnostics: [{ ...publication.diagnostics[0], physicalSpan: { sourceRevision: Number.MAX_SAFE_INTEGER + 1, segments: [{ from: 10, to: 18 }] } }]
+    })).toBe(false);
+    expect(isVscodeSurfaceDiagnosticsPublication({
+      ...publication,
+      diagnostics: [{ ...publication.diagnostics[0], physicalSpan: { sourceRevision: 3, segments: [] } }]
+    })).toBe(false);
+    expect(isVscodeSurfaceDiagnosticsPublication({
+      ...publication,
+      diagnostics: [{ ...publication.diagnostics[0], physicalSpan: { sourceRevision: 3, segments: [{ from: 18, to: 18 }] } }]
+    })).toBe(false);
+  });
+
   it("rejects incomplete, malformed, and wrongly typed publications", () => {
     expect(isVscodeSurfaceDiagnosticsPublication({
       type: "surfaceDiagnosticsPublication",
