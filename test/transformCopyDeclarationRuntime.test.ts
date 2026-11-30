@@ -3,6 +3,7 @@ import { compileCanonicalText, compileFreshCanonicalText } from "@nuinuicad/nui-
 import { describe, expect, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { buildOutputPlan } from "../src/output/outputCore";
 import { evaluateWithRustOptions, fixtureFromSource, normalizeParityPayload, optionsFor } from "./evaluationParitySupport";
 
 const sources = `nui 1
@@ -46,6 +47,50 @@ const expectEndpoints = (
 };
 
 describe("#1757 named transformCopy", () => {
+  it("keeps a record-prefixed transformCopy member bound to the declaration head", () => {
+    const source = `nui 1
+record Settings(width: number)
+style Mark {
+  color: foreground,
+}
+group G {
+  line L = segment(start: (0, 0), end: (10, 0))
+  transformCopy E[Mark](startPoint: (0, 0), endPoint: (20, 0), parts: [part: L])
+  move E::part(from: (0, 0), to: (0, 0))
+}
+layout Sheet {
+  place G(at: (0, 0))
+}
+print P(layout: Sheet, layers: [default], paper: a4, overlap: 0)
+svg S(layout: Sheet, layers: [default], margin: 0)`;
+    const fresh = compileFreshCanonicalText(source);
+    const evaluated = evaluate(source);
+    const document = evaluated.fixture.compiled!.doc;
+    const part = document.document.elements.find((element) => element.name === "part");
+    const geometry = part ? evaluated.result.computedGeometry.get(part.id) : undefined;
+    const svg = buildOutputPlan({
+      compiledDocument: document,
+      output: document.document.svgOutputs[0]!,
+      evaluation: evaluated.result
+    });
+    const print = buildOutputPlan({
+      compiledDocument: document,
+      output: document.document.printOutputs[0]!,
+      evaluation: evaluated.result
+    });
+
+    expect(fresh.currentCompiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    expect(evaluated.fixture.compiled!.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    expect(evaluated.result.errors).toEqual([]);
+    expect(evaluated.result.geometryValueErrors).toEqual([]);
+    expect(geometry).toBeDefined();
+    expectEndpoints(evaluated, "part", [20, 0, 30, 0]);
+    expect(svg.drawables.map((drawable) => drawable.name)).toContain("part");
+    expect(print.drawables.map((drawable) => drawable.name)).toContain("part");
+    expect(svg.rustPayload.drawables.map((drawable) => drawable.name)).toContain("part");
+    expect(print.rustPayload.drawables.map((drawable) => drawable.name)).toContain("part");
+  });
+
   it.each([
     "shoulder: Shoulder, side: Side, dart[guide] in construction: Dart",
     "dart[guide] in construction: Dart, side: Side, shoulder: Shoulder"
@@ -108,6 +153,20 @@ transformCopy C(startPoint: (0, 0), endPoint: (100, 50), angleDeg: 90, parts: [C
 });
 
 describe("#1757 dependencies", () => {
+  it("keeps invalid transformCopy source diagnostics with a preceding root record", () => {
+    const evaluated = evaluate(`nui 1
+record Settings(width: number)
+line L = segment(start: (0, 0), end: (20, 0))
+transformCopy E(startPoint: (20, 0), endPoint: (40, 0), parts: [bad: Missing, good: L])`, 1);
+    const diagnostic = evaluated.fixture.compiled!.diagnostics.find((item) => item.isolatedExtractPart);
+    const bad = evaluated.fixture.elements.find((element) => element.name === "bad");
+
+    expect(evaluated.fixture.compiled!.diagnostics.filter((item) => item.severity === "error")).toHaveLength(1);
+    expect(diagnostic).toMatchObject({ severity: "error", isolatedExtractPart: { boundary: "source" } });
+    expectEndpoints(evaluated, "good", [20, 0, 40, 0]);
+    expect(bad && evaluated.result.computedGeometry.has(bad.id)).toBe(false);
+  });
+
   it.each(["before", "after"])("applies a copied member's later move with a scalar %s the declaration", (position) => {
     const angle = "const angle: number = -45";
     const evaluated = evaluate(`nui 1

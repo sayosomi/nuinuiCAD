@@ -60,9 +60,18 @@ export type VscodeSurfaceOperationFailure = {
   message: string;
 };
 
+export type VscodeSurfaceCompilerFailure = {
+  type: "surfaceCompilerFailure";
+  surface: "canvas" | "outputPreview";
+  documentUri: string;
+  documentVersion: number;
+  message: string;
+};
+
 export type VscodeSurfaceFeedbackToExtensionMessage =
   | VscodeSurfaceDiagnosticsPublication
   | VscodeSurfaceOperationFailure
+  | VscodeSurfaceCompilerFailure
   | VscodeCanvasFrameDrawn;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -138,4 +147,11 @@ export const isVscodeSurfaceDiagnosticsPublication = (
 export const isVscodeSurfaceOperationFailure = (value: unknown): value is VscodeSurfaceOperationFailure =>
   isRecord(value) && value.type === "surfaceOperationFailure" &&
   isSafeInteger(value.documentVersion) && isSafeInteger(value.eventId) &&
+  typeof value.message === "string" && value.message.length > 0;
+
+export const isVscodeSurfaceCompilerFailure = (value: unknown): value is VscodeSurfaceCompilerFailure =>
+  isRecord(value) && value.type === "surfaceCompilerFailure" &&
+  (value.surface === "canvas" || value.surface === "outputPreview") &&
+  typeof value.documentUri === "string" && value.documentUri.length > 0 &&
+  isNonNegativeSafeInteger(value.documentVersion) &&
   typeof value.message === "string" && value.message.length > 0;

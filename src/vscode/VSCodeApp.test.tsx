@@ -72,6 +72,8 @@ const drawingCanvasProps = vi.hoisted(() => ({
   onProductionDrawCompleted: null as ((draw: { drawablePrimitiveCount: number; isCurrentDraw: boolean; isProjectedDraw: boolean }) => void) | null,
   canvasUpdateProgress: null as { documentVersion: number; generation: number } | null,
   canvasUpdateTerminal: null as "failed" | "unavailable" | null,
+  compilerFailureMessage: null as string | null,
+  suppressUnverifiedGeometry: false,
   fitDrawingOperation: vi.fn(),
   currentReferencePickAuthorityFor: null as VscodeReferencePickAuthorityFor | null,
   multiDocumentRuntimePresentation: null as VscodeMultiDocumentCanvasRuntimePresentation | null,
@@ -180,6 +182,8 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     onProductionDrawCompleted?: (draw: { drawablePrimitiveCount: number; isCurrentDraw: boolean; isProjectedDraw: boolean }) => void;
     canvasUpdateProgress?: { documentVersion: number; generation: number } | null;
     canvasUpdateTerminal?: "failed" | "unavailable" | null;
+    compilerFailureMessage?: string | null;
+    suppressUnverifiedGeometry?: boolean;
   };
   return {
   VSCodeDrawingCanvas: React.forwardRef<TestCanvasHandle, TestCanvasProps>(({
@@ -201,7 +205,9 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     onFinishCoordinatePointCreation,
     onProductionDrawCompleted,
     canvasUpdateProgress,
-    canvasUpdateTerminal
+    canvasUpdateTerminal,
+    compilerFailureMessage,
+    suppressUnverifiedGeometry
   }, ref) => {
     React.useImperativeHandle(ref, () => ({
       clearPendingCanvasPointerIntent: () => undefined,
@@ -228,6 +234,8 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     drawingCanvasProps.onProductionDrawCompleted = onProductionDrawCompleted ?? null;
     drawingCanvasProps.canvasUpdateProgress = canvasUpdateProgress ?? null;
     drawingCanvasProps.canvasUpdateTerminal = canvasUpdateTerminal ?? null;
+    drawingCanvasProps.compilerFailureMessage = compilerFailureMessage ?? null;
+    drawingCanvasProps.suppressUnverifiedGeometry = suppressUnverifiedGeometry ?? false;
     return <div ref={canvasFocusRef} data-testid="canvas" tabIndex={-1} />;
   })
   };
@@ -537,6 +545,78 @@ describe("VSCodeApp Canvas history coordinator", () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it("contains cold-open and incremental compiler exceptions and recovers the current Canvas revision", async () => {
+    const api = { postMessage: vi.fn() };
+    render(<VSCodeAppForTest api={api} />);
+    const uri = "file:///workspace/canvas-compiler-failure.nui";
+    const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+    const sourceStore = useCadDocumentStore.getState();
+    const replaceSpy = vi.spyOn(sourceStore, "replaceTextDocument").mockImplementation(() => {
+      throw new Error("injected cold-open compiler exception");
+    });
+    const publish = async (message: unknown) => {
+      await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: message })); });
+    };
+
+    await publish({ type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri: uri });
+    replaceSpy.mockRestore();
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "surfaceCompilerFailure",
+      surface: "canvas",
+      documentUri: uri,
+      documentVersion: 1,
+      message: "Unexpected internal compiler failure: injected cold-open compiler exception"
+    }));
+    expect(api.postMessage).not.toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
+    expect(drawingCanvasProps.canvasUpdateTerminal).toBe("unavailable");
+    expect(drawingCanvasProps.compilerFailureMessage).toContain("injected cold-open compiler exception");
+    expect(drawingCanvasProps.suppressUnverifiedGeometry).toBe(true);
+
+    await publish({ type: "replaceTextDocument", sourceText: source, documentVersion: 2, hostDocumentUri: uri });
+    expect(api.postMessage).toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 2 });
+    expect(drawingCanvasProps.canvasUpdateTerminal).toBeNull();
+    expect(drawingCanvasProps.suppressUnverifiedGeometry).toBe(false);
+
+    const commitSpy = vi.spyOn(useCadDocumentStore.getState(), "commitText").mockImplementation(() => {
+      throw new Error("injected incremental compiler exception");
+    });
+    await publish({
+      type: "commitText",
+      sourceText: `${source}\n// failed revision`,
+      documentVersion: 3,
+      hostDocumentUri: uri,
+      reason: "edit"
+    });
+    commitSpy.mockRestore();
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "surfaceCompilerFailure",
+      surface: "canvas",
+      documentUri: uri,
+      documentVersion: 3,
+      message: "Unexpected internal compiler failure: injected incremental compiler exception"
+    }));
+    expect(api.postMessage).not.toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 3 });
+    expect(drawingCanvasProps.canvasUpdateTerminal).toBe("unavailable");
+
+    await publish({
+      type: "commitText",
+      sourceText: `${source}\n// recovered revision`,
+      documentVersion: 4,
+      hostDocumentUri: uri,
+      reason: "edit"
+    });
+    expect(api.postMessage).toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+    await publish({
+      type: "surfaceCompilerFailure",
+      surface: "canvas",
+      documentUri: uri,
+      documentVersion: 3,
+      message: "stale earlier failure"
+    });
+    expect(drawingCanvasProps.compilerFailureMessage).toBeNull();
+    expect(drawingCanvasProps.suppressUnverifiedGeometry).toBe(false);
+  });
 
   it("accepts the latest Host Canvas update progress and ignores stale generations", async () => {
     render(<VSCodeAppForTest api={{ postMessage: vi.fn() }} />);

@@ -103,6 +103,8 @@ type VSCodeDrawingCanvasProps = {
   }) => void;
   canvasUpdateProgress?: { generation: number; documentVersion: number } | null;
   canvasUpdateTerminal?: "failed" | "unavailable" | null;
+  compilerFailureMessage?: string | null;
+  suppressUnverifiedGeometry?: boolean;
   canvasFocusRef: RefObject<HTMLDivElement | null>;
   postCanonicalSourceText: (
     sourceText: string,
@@ -170,6 +172,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     onProductionDrawCompleted,
     canvasUpdateProgress = null,
     canvasUpdateTerminal = null,
+    compilerFailureMessage = null,
+    suppressUnverifiedGeometry = false,
     canvasFocusRef,
     postCanonicalSourceText,
     postCanvasCommit,
@@ -197,6 +201,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     onFinishCoordinatePointCreation,
     postCoordinatePointCreationClick
   }, ref) {
+    const compilerEditingBlocked = Boolean(compilerFailureMessage || suppressUnverifiedGeometry);
     const drawingCanvasRef = useRef<DrawingCanvasHandle>(null);
     const runtimePresentationForRoot = runtimePresentation?.rootDocumentId === hostRootDocumentId
       ? runtimePresentation
@@ -323,6 +328,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       operationId?: number,
       graphAuthority?: VscodeCanvasGraphCommitAuthority
     ) => {
+      if (compilerFailureMessage) {
+        useCadUiStore.getState().setCommandErrorMessage(
+          "Canvas editing is disabled because the current Source could not be compiled."
+        );
+        return;
+      }
       if (staleCanvasPresentation) {
         useCadUiStore.getState().setCommandErrorMessage(
           "Canvas editing is disabled while the displayed geometry is stale. Review Source diagnostics and restore a current graph first."
@@ -340,7 +351,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       if (operationId !== undefined) return postCanonicalSourceText(nextSourceText, operationId);
       return postCanonicalSourceText(nextSourceText);
     },
-    [currentGraphCommitAuthority, postCanonicalSourceText, rejectedRootOnlyPresentation, staleCanvasPresentation]);
+    [compilerFailureMessage, currentGraphCommitAuthority, postCanonicalSourceText, rejectedRootOnlyPresentation, staleCanvasPresentation]);
     const graphRuntimeElementIds = useMemo(
       () => new Set(multiDocumentRuntimePresentation?.elements.map((element) => element.id) ?? []),
       [multiDocumentRuntimePresentation]
@@ -383,6 +394,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       statementInfoByElementId
     }), [moduleMaterialization, moduleSemanticAnalysis, sourceLexicalNamespace, statementInfoByElementId]);
     const commitMultiDocumentSourceElements = useCallback((nextElements: CadElement[]) => {
+      if (compilerEditingBlocked) return {
+        status: "rejected" as const,
+        reason: "invalid-change" as const,
+        feedbackMessage: "Canvas editing is disabled because the current Source could not be compiled."
+      };
       const sourceEditing = multiDocumentRuntimePresentation?.sourceEditing;
       const current = useCadDocumentStore.getState();
       const reject = (feedbackMessage: string) => ({
@@ -435,7 +451,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         };
       }
       return result;
-    }, [multiDocumentRuntimePresentation, sourceMutationRevision, sourceText, staleCanvasPresentation]);
+    }, [compilerEditingBlocked, multiDocumentRuntimePresentation, sourceMutationRevision, sourceText, staleCanvasPresentation]);
     const resolveImageSourceUrl = useCallback(
       (sourcePath: string, elementId?: ElementId) => {
         const graph = multiDocumentRuntimePresentation;
@@ -498,17 +514,19 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       graphRootDocumentId: multiDocumentRuntimePresentation?.rootDocumentId,
       canvasModuleMaterialization: multiDocumentRuntimePresentation?.moduleMaterialization,
       resolveImageSourceUrl,
-      elements: rejectedRootOnlyPresentation ? [] : multiDocumentRuntimePresentation?.elements ?? elements,
-      canonicalElements: rejectedRootOnlyPresentation ? [] : multiDocumentRuntimePresentation?.elements ?? canonicalElements,
-      compiledDocument: multiDocumentRuntimePresentation
+      elements: suppressUnverifiedGeometry || rejectedRootOnlyPresentation ? [] : multiDocumentRuntimePresentation?.elements ?? elements,
+      canonicalElements: suppressUnverifiedGeometry || rejectedRootOnlyPresentation ? [] : multiDocumentRuntimePresentation?.elements ?? canonicalElements,
+      compiledDocument: suppressUnverifiedGeometry
+        ? undefined
+        : multiDocumentRuntimePresentation
         ? multiDocumentRuntimePresentation.sourceEditing?.compiled
         : rejectedRootOnlyPresentation ? undefined : compiledDocument,
       evaluationLimitIndex: presentationEvaluationLimitIndex,
       visibilityProfiles: presentationVisibilityProfiles,
       activeVisibilityProfileId: presentationActiveVisibilityProfileId,
       moduleSemanticContext,
-      canvasLayerSourceDocuments: multiDocumentRuntimePresentation?.layerSourceDocuments ?? [],
-      canvasLayerMaterialization: rejectedRootOnlyPresentation
+      canvasLayerSourceDocuments: suppressUnverifiedGeometry ? [] : multiDocumentRuntimePresentation?.layerSourceDocuments ?? [],
+      canvasLayerMaterialization: suppressUnverifiedGeometry || rejectedRootOnlyPresentation
         ? undefined
         : multiDocumentRuntimePresentation?.revealMaterialization ??
           (multiDocumentRuntimePresentation ? undefined : moduleMaterialization)
@@ -524,6 +542,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       rejectedRootOnlyPresentation,
       moduleMaterialization,
       moduleSemanticContext,
+      suppressUnverifiedGeometry,
     ]);
     const canvasPresentationAdapter = useMemo(
       () => webviewCanvasPresentationFor(webviewPresentation),
@@ -531,14 +550,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     );
     const canvasPresentation = useRevisionCoherentCanvasPresentation({
       current: currentCanvasPresentation,
-      evaluation: rejectedGraphPresentation ? EMPTY_CANVAS_EVALUATION : evaluation,
+      evaluation: suppressUnverifiedGeometry || rejectedGraphPresentation ? EMPTY_CANVAS_EVALUATION : evaluation,
       compiledDocumentRevision: presentationCompiledDocumentRevision,
-      evaluationState,
-      holdLastStable: stalePresentationIsCurrent || (rejectedGraphPresentation && !rejectedRootOnlyPresentation) || (multiDocumentRuntimePresentation
+      evaluationState: suppressUnverifiedGeometry ? undefined : evaluationState,
+      holdLastStable: !suppressUnverifiedGeometry && (stalePresentationIsCurrent || (rejectedGraphPresentation && !rejectedRootOnlyPresentation) || (multiDocumentRuntimePresentation
         ? evaluationState?.evaluation !== evaluation || Boolean(graphSourceEditing && !graphSourceEditingIsCurrent)
-        : holdLastStableCanvasPresentation),
-      allowCoherentPinnedCurrent: stalePresentationIsCurrent,
-      retainLastStable: !rejectedRootOnlyPresentation,
+        : holdLastStableCanvasPresentation)),
+      allowCoherentPinnedCurrent: !suppressUnverifiedGeometry && stalePresentationIsCurrent,
+      retainLastStable: !rejectedRootOnlyPresentation && !suppressUnverifiedGeometry,
       scopeKey: hostRootDocumentId ? JSON.stringify([hostRootDocumentId, hostDocumentEpoch]) : undefined,
       awaitingGraph: awaitingHostGraph
     });
@@ -642,6 +661,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         elementId?: string;
       }> = [];
       let terminal = canvasUpdateTerminal !== null || sourceHasCurrentErrors;
+      if (compilerFailureMessage) {
+        terminal = true;
+        diagnostics.push({
+          id: "canvas-update-unavailable",
+          severity: "error",
+          message: `Canvas is unavailable because ${compilerFailureMessage}`
+        });
+      }
       if (staleCanvasPresentation) {
         const status = staleCanvasPresentation.status;
         terminal ||= status === "ready" || status === "failed";
@@ -718,7 +745,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           terminal = true;
         }
       }
-      if (canvasUpdateTerminal === "unavailable" && !staleCanvasPresentation && !sourceHasCurrentErrors) {
+      if (canvasUpdateTerminal === "unavailable" && !compilerFailureMessage && !staleCanvasPresentation && !sourceHasCurrentErrors) {
         const retainedFrame = canvasPresentation.isPinned && canvasPresentation.hasCoherentSnapshot;
         diagnostics.push({
           id: retainedFrame ? "canvas-update-stale" : "canvas-update-unavailable",
@@ -757,6 +784,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       documentVersion,
       canvasUpdateProgress,
       canvasUpdateTerminal,
+      compilerFailureMessage,
       evaluationState,
       feedbackGraphIdentity,
       sourceHasCurrentErrors,
@@ -902,7 +930,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       currentReferencePickAuthorityFor,
       canvasLayerPresentation,
       ...(evaluateReferencePickCandidate ? { prepareCandidateSnapshot } : {}),
-      canStart: () => !staleCanvasPresentation && !coordinatePointCreationActive && !(
+      canStart: () => !suppressUnverifiedGeometry && !compilerFailureMessage && !staleCanvasPresentation && !coordinatePointCreationActive && !(
         useCadUiStore.getState().activePickModeSession || referencePickActiveRef.current
       )
     });
@@ -965,7 +993,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       currentAuthorityFor: currentCoordinatePointConversionAuthorityFor ?? currentReferencePickAuthorityFor,
       postCanvasCommit: postCanvasCommit ?? (() => undefined),
       presentation: canvasPresentationAdapter,
-      canStart: () => !staleCanvasPresentation && !coordinatePointCreationActive && !(
+      canStart: () => !suppressUnverifiedGeometry && !compilerFailureMessage && !staleCanvasPresentation && !coordinatePointCreationActive && !(
         useCadUiStore.getState().activePickModeSession || referencePickActiveRef.current
       )
     });
@@ -1064,7 +1092,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
 
     const dispatchGeometryAction = useMemo(
       () => (action: CanvasPointDragAction | CanvasBezierHandleDragAction) => {
-        if (graphFramePinned || runtimeOnlyElementIds.has(action.elementId)) return false;
+        if (compilerEditingBlocked || graphFramePinned || runtimeOnlyElementIds.has(action.elementId)) return false;
         if (action.commitMode === "preview") {
           preparedGraphCommitAuthorityRef.current = currentGraphCommitAuthority
             ? { elementId: action.elementId, authority: currentGraphCommitAuthority }
@@ -1083,7 +1111,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         }
         return result;
       },
-      [commitMultiDocumentSourceElements, currentGraphCommitAuthority, graphFramePinned, multiDocumentRuntimePresentation, runtimeOnlyElementIds]
+      [commitMultiDocumentSourceElements, compilerEditingBlocked, currentGraphCommitAuthority, graphFramePinned, multiDocumentRuntimePresentation, runtimeOnlyElementIds]
     );
     const dragPreviewScheduler = useMemo(
       () => new VscodeDragPreviewScheduler(dispatchGeometryAction),
@@ -1131,7 +1159,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
 
     const commitGeometryCommand = useMemo(() => ({
       movePointElementByDelta: (action: Parameters<NonNullable<CanvasHostAdapter["movePointElementByDelta"]>>[0]) => {
-        if (graphFramePinned || runtimeOnlyElementIds.has(action.elementId)) return false;
+        if (compilerEditingBlocked || graphFramePinned || runtimeOnlyElementIds.has(action.elementId)) return false;
         const prepared = preparedGraphCommitAuthorityRef.current;
         const graphAuthority = prepared?.elementId === action.elementId
           ? prepared.authority
@@ -1161,7 +1189,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         return result;
       },
       moveBezierHandleByDelta: (action: Parameters<NonNullable<CanvasHostAdapter["moveBezierHandleByDelta"]>>[0]) => {
-        if (graphFramePinned || runtimeOnlyElementIds.has(action.elementId)) return false;
+        if (compilerEditingBlocked || graphFramePinned || runtimeOnlyElementIds.has(action.elementId)) return false;
         const prepared = preparedGraphCommitAuthorityRef.current;
         const graphAuthority = prepared?.elementId === action.elementId
           ? prepared.authority
@@ -1190,7 +1218,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         }
         return result;
       }
-    }), [currentGraphCommitAuthority, dragPreviewScheduler, graphFramePinned, multiDocumentRuntimePresentation, postCanvasSourceText, runtimeOnlyElementIds]);
+    }), [compilerEditingBlocked, currentGraphCommitAuthority, dragPreviewScheduler, graphFramePinned, multiDocumentRuntimePresentation, postCanvasSourceText, runtimeOnlyElementIds]);
 
     const applyCoordinatePointConversionBasePick = useCallback((action: CanvasPointPickAction) => {
       const currentTarget = useCadUiStore.getState().activePointPickTarget;
@@ -1361,7 +1389,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       },
       getCanvasSelectionSnapshot: () => canvasSelectionSnapshot(),
       previewCanvasSelection: (previousSelection, elementId, selectionMode) =>
-        graphFramePinned || !canvasModalCanvasOperationAllowed("normal-selection", canvasModalMode)
+        compilerEditingBlocked || graphFramePinned || !canvasModalCanvasOperationAllowed("normal-selection", canvasModalMode)
           ? false
           : multiDocumentRuntimePresentation
           ? previewCanvasSelection(previousSelection, elementId, selectionMode, canvasPresentation.elements)
@@ -1371,7 +1399,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           ? finalizeCanvasSelectionSession(previousSelection)
           : false,
       commitCanvasRectangleSelection: (memberIds, mode) =>
-        graphFramePinned || !canvasModalCanvasOperationAllowed("rectangle-selection", canvasModalMode)
+        compilerEditingBlocked || graphFramePinned || !canvasModalCanvasOperationAllowed("rectangle-selection", canvasModalMode)
           ? false
           : multiDocumentRuntimePresentation
           ? commitCanvasRectangleSelection(memberIds, mode, true, canvasPresentation.elements)
@@ -1380,31 +1408,31 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         ? dispatchCommand("clearCanvasSelection", { recordSelectionHistory: true })
         : false,
       movePointElementByDelta: (action) => action.commitMode === "preview"
-        ? graphFramePinned || !canvasModalCanvasOperationAllowed("point-drag", canvasModalMode)
+        ? compilerEditingBlocked || graphFramePinned || !canvasModalCanvasOperationAllowed("point-drag", canvasModalMode)
           ? false
           : runtimeOnlyElementIds.has(action.elementId) ? false : dragPreviewScheduler.dispatchPreview(action, evaluationState)
-        : !graphFramePinned && canvasModalCanvasOperationAllowed("point-drag", canvasModalMode)
+        : !compilerEditingBlocked && !graphFramePinned && canvasModalCanvasOperationAllowed("point-drag", canvasModalMode)
           ? commitGeometryCommand.movePointElementByDelta(action)
           : false,
       moveBezierHandleByDelta: (action) => action.commitMode === "preview"
-        ? graphFramePinned || !canvasModalCanvasOperationAllowed("bezier-drag", canvasModalMode)
+        ? compilerEditingBlocked || graphFramePinned || !canvasModalCanvasOperationAllowed("bezier-drag", canvasModalMode)
           ? false
           : runtimeOnlyElementIds.has(action.elementId) ? false : dragPreviewScheduler.dispatchPreview(action, evaluationState)
-        : !graphFramePinned && canvasModalCanvasOperationAllowed("bezier-drag", canvasModalMode)
+        : !compilerEditingBlocked && !graphFramePinned && canvasModalCanvasOperationAllowed("bezier-drag", canvasModalMode)
           ? commitGeometryCommand.moveBezierHandleByDelta(action)
           : false,
-      applyPickedNumericReference: (numericReferenceExpression, candidateElementId) => graphFramePinned ? false : dispatchCommand("applyPickedNumericReference", {
+      applyPickedNumericReference: (numericReferenceExpression, candidateElementId) => compilerEditingBlocked || graphFramePinned ? false : dispatchCommand("applyPickedNumericReference", {
         ...creationCommandContext,
         numericReferenceExpression,
         ...(candidateElementId ? { numericReferenceCandidateElementId: candidateElementId } : {})
       }),
-      applyNumericExpressionReference: (action) => graphFramePinned ? false : dispatchCommand("applyNumericExpressionReference", action),
-      applyPickedLine: (action) => graphFramePinned ? false : dispatchCommand("applyPickedLine", {
+      applyNumericExpressionReference: (action) => compilerEditingBlocked || graphFramePinned ? false : dispatchCommand("applyNumericExpressionReference", action),
+      applyPickedLine: (action) => compilerEditingBlocked || graphFramePinned ? false : dispatchCommand("applyPickedLine", {
         ...creationCommandContext,
         ...action
       }),
       applyPickedPoint: (action) => {
-        if (graphFramePinned) return false;
+        if (compilerEditingBlocked || graphFramePinned) return false;
         const currentTarget = useCadUiStore.getState().activePointPickTarget;
         if (coordinatePointConversionSession && isCoordinatePointConversionPickTarget(currentTarget)) {
           applyCoordinatePointConversionBasePick(action);
@@ -1416,7 +1444,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         });
       },
       dispatchCanvasPickCommand: (commandId, pointPickAction, pickCandidateAuthority) => {
-        if (graphFramePinned) return false;
+        if (compilerEditingBlocked || graphFramePinned) return false;
         const currentTarget = useCadUiStore.getState().activePointPickTarget;
         const coordinatePointConversionCanvasBasePick = coordinatePointConversionSession &&
           isCoordinatePointConversionPickTarget(currentTarget);
@@ -1460,7 +1488,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             .filter((candidate) => candidate.options.length > 0)
         : undefined,
       cancelCanvasPickOperation: coordinatePointConversionSession ? cancelCoordinatePointConversion : undefined,
-      createCoordinatePointAtPointer: graphFramePinned ? undefined : postCoordinatePointCreationClick,
+      createCoordinatePointAtPointer: compilerEditingBlocked || graphFramePinned ? undefined : postCoordinatePointCreationClick,
       finishCoordinatePointCreation: onFinishCoordinatePointCreation,
       toggleCanvasPointNames: () => dispatchCommand("toggleCanvasPointNames"),
       toggleCanvasGeometryNames: () => dispatchCommand("toggleCanvasGeometryNames"),
@@ -1573,6 +1601,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasModalMode,
       commandLineSession,
       commitGeometryCommand,
+      compilerEditingBlocked,
       canvasTheme,
       canvasGridSettings,
       dragPreviewScheduler,

@@ -156,6 +156,7 @@ import {
 } from "@nuinuicad/nui-language/workspace";
 import { queryDslSignatureHelp } from "@nuinuicad/nui-language";
 import { diagnosticTextFor } from "./diagnosticLocalization";
+import * as languageAnalysisSession from "./languageAnalysisSession";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { CanvasImageResources } from "./canvasImageResources";
 import { canvasImageSourceUrl } from "../../src/vscode/canvasImageResources";
@@ -785,6 +786,508 @@ instance One = Shape()`;
 });
 
 describe("VS Code multi-document host lifecycle", () => {
+  it("attributes a dependent semantic-index failure to its importing root and recovers it", async () => {
+    const rootPath = "/workspace/issue-1811-b3-root.nui";
+    const dependencyPath = "/workspace/issue-1811-b3-dependency.nui";
+    const unrelatedPath = "/workspace/issue-1811-b3-unrelated.nui";
+    const moduleSource = (endX: number) => [
+      "nui 1",
+      "export module Panel() {",
+      `  export line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      "}"
+    ].join("\n");
+    const rootSource = [
+      "nui 1",
+      'import "./issue-1811-b3-dependency.nui" as lib',
+      "instance Bodice = lib::Panel()"
+    ].join("\n");
+    const makeMutableDocument = (filePath: string, readSource: () => string): TestDocument => {
+      const document = documentFor(filePath, readSource());
+      document.getText = readSource;
+      document.offsetAt = position => normalizedOffsetAt(readSource(), position);
+      document.positionAt = offset => normalizedPositionAt(readSource(), offset);
+      document.lineAt = line => ({
+        range: new vscode.Range(new vscode.Position(line, 0), new vscode.Position(line, readSource().split("\n")[line]?.length ?? 0))
+      });
+      return document;
+    };
+    let rootText = rootSource;
+    let dependencyText = moduleSource(10);
+    const root = makeMutableDocument(rootPath, () => rootText);
+    const dependency = makeMutableDocument(dependencyPath, () => dependencyText);
+    const unrelated = documentFor(unrelatedPath, "nui 1\npoint Control = coordinate(x: 40, y: 0)");
+    mocks.files.set(dependencyPath, encoder.encode(dependencyText));
+    mocks.textDocuments = [root, dependency, unrelated];
+
+    const host = createVscodeModuleMultiDocumentHost();
+    const internals = host as unknown as {
+      rootByDocumentId: Map<string, {
+        graph: unknown | null;
+        index: unknown | null;
+        compiled: unknown | null;
+        diagnostics: unknown | null;
+        diagnosticsStatus: string;
+      }>;
+      semanticIndexForGraph: (...args: unknown[]) => Promise<unknown>;
+    };
+    const originalIndex = internals.semanticIndexForGraph.bind(host);
+    let markFailureReached!: () => void;
+    const failureReached = new Promise<void>(resolve => { markFailureReached = resolve; });
+    let injectRootIndexFailure = false;
+    let injectedRootIndexFailure = false;
+    internals.semanticIndexForGraph = async (...args) => {
+      const graph = args[0] as { rootDocumentId?: string };
+      if (injectRootIndexFailure && !injectedRootIndexFailure && graph.rootDocumentId === root.uri.toString()) {
+        injectedRootIndexFailure = true;
+        markFailureReached();
+        throw new Error("injected importing-root semantic-index failure");
+      }
+      return originalIndex(...args);
+    };
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => unhandledRejections.push(reason);
+    process.on("unhandledRejection", onUnhandledRejection);
+    host.start();
+    try {
+      const rootUri = root.uri.toString();
+      const dependencyUri = dependency.uri.toString();
+      const unrelatedUri = unrelated.uri.toString();
+      await vi.waitFor(() => {
+        expect(latestCurrentGraphFor(rootUri)?.nodes).toHaveLength(2);
+        expect(latestCurrentGraphFor(dependencyUri)?.valid).toBe(true);
+        expect(latestCurrentGraphFor(unrelatedUri)?.valid).toBe(true);
+      });
+
+      const rootId = String(canonicalVscodeDocumentId(root.uri as unknown as vscode.Uri));
+      const dependencyId = String(canonicalVscodeDocumentId(dependency.uri as unknown as vscode.Uri));
+      const unrelatedId = String(canonicalVscodeDocumentId(unrelated.uri as unknown as vscode.Uri));
+      const rootBefore = internals.rootByDocumentId.get(rootId)!;
+      const dependencyBefore = internals.rootByDocumentId.get(dependencyId)!;
+      const unrelatedBefore = internals.rootByDocumentId.get(unrelatedId)!;
+      expect(rootBefore).toMatchObject({ diagnosticsStatus: "current" });
+      expect(rootBefore.index).not.toBeNull();
+      expect(rootBefore.compiled).not.toBeNull();
+      expect(dependencyBefore).toMatchObject({ diagnosticsStatus: "current" });
+      expect(dependencyBefore.index).not.toBeNull();
+      expect(dependencyBefore.compiled).not.toBeNull();
+      expect(unrelatedBefore).toMatchObject({ diagnosticsStatus: "current" });
+      expect(unrelatedBefore.index).not.toBeNull();
+      expect(unrelatedBefore.compiled).not.toBeNull();
+
+      injectRootIndexFailure = true;
+      dependencyText = moduleSource(20);
+      dependency.version = 2;
+      dependency.isDirty = true;
+      expect(() => mocks.changeListeners.forEach(listener => listener({ document: dependency }))).not.toThrow();
+      await failureReached;
+      await vi.waitFor(() => expect(mocks.publications.some(({ publication }) =>
+        (publication as VscodeMultiDocumentGraphPublication).status === "unavailable"
+      )).toBe(true));
+
+      const rootAfterFailure = internals.rootByDocumentId.get(rootId)!;
+      const dependencyAfterFailure = internals.rootByDocumentId.get(dependencyId)!;
+      expect({
+        importingRoot: host.diagnosticsStateFor(root as unknown as vscode.TextDocument).status,
+        editedDependency: host.diagnosticsStateFor(dependency as unknown as vscode.TextDocument).status,
+        unrelatedRoot: host.diagnosticsStateFor(unrelated as unknown as vscode.TextDocument).status
+      }).toEqual({ importingRoot: "unavailable", editedDependency: "current", unrelatedRoot: "current" });
+      expect(rootAfterFailure).toMatchObject({
+        documentVersion: 1,
+        diagnosticsStatus: "unavailable",
+        graph: null,
+        index: null,
+        compiled: null,
+        diagnostics: null
+      });
+      expect(dependencyAfterFailure).toMatchObject({
+        documentVersion: 2,
+        diagnosticsStatus: "current"
+      });
+      expect(dependencyAfterFailure.graph).not.toBeNull();
+      expect(dependencyAfterFailure.index).not.toBeNull();
+      expect(dependencyAfterFailure.compiled).not.toBeNull();
+      expect(mocks.publications).toContainEqual(expect.objectContaining({
+        documentUri: rootUri,
+        publication: expect.objectContaining({ status: "unavailable", documentVersion: 1, graph: null })
+      }));
+      expect(mocks.publications.some(({ documentUri, publication }) =>
+        documentUri === dependencyUri && (publication as VscodeMultiDocumentGraphPublication).status === "unavailable"
+      )).toBe(false);
+      const unrelatedAfterFailure = internals.rootByDocumentId.get(unrelatedId)!;
+      expect(unrelatedAfterFailure.graph).toBe(unrelatedBefore.graph);
+      expect(unrelatedAfterFailure.index).toBe(unrelatedBefore.index);
+      expect(unrelatedAfterFailure.compiled).toBe(unrelatedBefore.compiled);
+      expect(unrelatedAfterFailure.diagnostics).toBe(unrelatedBefore.diagnostics);
+
+      rootText = `${rootSource}\n// corrected after dependent-index failure`;
+      root.version = 2;
+      expect(() => mocks.changeListeners.forEach(listener => listener({ document: root }))).not.toThrow();
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument)).toMatchObject({
+        status: "current",
+        documentVersion: 2
+      }));
+      const recoveredRoot = internals.rootByDocumentId.get(rootId)!;
+      expect(recoveredRoot.graph).not.toBeNull();
+      expect(recoveredRoot.index).not.toBeNull();
+      expect(recoveredRoot.compiled).not.toBeNull();
+      expect(host.diagnosticsStateFor(dependency as unknown as vscode.TextDocument).status).toBe("current");
+      expect(host.diagnosticsStateFor(unrelated as unknown as vscode.TextDocument).status).toBe("current");
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      host.dispose();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      process.off("unhandledRejection", onUnhandledRejection);
+      internals.semanticIndexForGraph = originalIndex;
+    }
+  });
+
+  it.each(["rejected", "successful"] as const)(
+    "does not let an older %s dependent-index attempt replace the newest result",
+    async olderOutcome => {
+      const rootPath = `/workspace/issue-1811-b3-race-root-${olderOutcome}.nui`;
+      const dependencyPath = `/workspace/issue-1811-b3-race-dependency-${olderOutcome}.nui`;
+      const unrelatedPath = `/workspace/issue-1811-b3-race-unrelated-${olderOutcome}.nui`;
+      const moduleSource = (endX: number) => [
+        "nui 1",
+        "export module Panel() {",
+        `  export line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+        "}"
+      ].join("\n");
+      const rootSource = [
+        "nui 1",
+        `import "./issue-1811-b3-race-dependency-${olderOutcome}.nui" as lib`,
+        "instance Bodice = lib::Panel()"
+      ].join("\n");
+      const makeMutableDocument = (filePath: string, readSource: () => string): TestDocument => {
+        const document = documentFor(filePath, readSource());
+        document.getText = readSource;
+        document.offsetAt = position => normalizedOffsetAt(readSource(), position);
+        document.positionAt = offset => normalizedPositionAt(readSource(), offset);
+        document.lineAt = line => ({
+          range: new vscode.Range(new vscode.Position(line, 0), new vscode.Position(line, readSource().split("\n")[line]?.length ?? 0))
+        });
+        return document;
+      };
+      const rootText = rootSource;
+      let dependencyText = moduleSource(10);
+      const root = makeMutableDocument(rootPath, () => rootText);
+      const dependency = makeMutableDocument(dependencyPath, () => dependencyText);
+      const unrelated = documentFor(unrelatedPath, "nui 1\npoint Control = coordinate(x: 40, y: 0)");
+      mocks.files.set(dependencyPath, encoder.encode(dependencyText));
+      mocks.textDocuments = [root, dependency, unrelated];
+
+      const host = createVscodeModuleMultiDocumentHost();
+      const internals = host as unknown as {
+        rootByDocumentId: Map<string, {
+          requestRevision: number;
+          rootGeneration: number;
+          documentVersion: number;
+          graph: unknown | null;
+          index: unknown | null;
+          compiled: unknown | null;
+          diagnosticsStatus: string;
+        }>;
+        semanticIndexForGraph: (...args: unknown[]) => Promise<unknown>;
+      };
+      const originalIndex = internals.semanticIndexForGraph.bind(host);
+      let releaseOlderAttempt!: () => void;
+      let markOlderAttemptStarted!: () => void;
+      let markOlderAttemptSettled!: () => void;
+      let markNewerAttemptStarted!: () => void;
+      const olderAttemptGate = new Promise<void>(resolve => { releaseOlderAttempt = resolve; });
+      const olderAttemptStarted = new Promise<void>(resolve => { markOlderAttemptStarted = resolve; });
+      const olderAttemptSettled = new Promise<void>(resolve => { markOlderAttemptSettled = resolve; });
+      const newerAttemptStarted = new Promise<void>(resolve => { markNewerAttemptStarted = resolve; });
+      const rootId = String(canonicalVscodeDocumentId(root.uri as unknown as vscode.Uri));
+      let rootReindexAttempt = 0;
+      let olderResult: unknown;
+      let newerResult: unknown;
+
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown) => unhandledRejections.push(reason);
+      process.on("unhandledRejection", onUnhandledRejection);
+      host.start();
+      try {
+        const rootUri = root.uri.toString();
+        const dependencyUri = dependency.uri.toString();
+        const unrelatedUri = unrelated.uri.toString();
+        await vi.waitFor(() => {
+          expect(latestCurrentGraphFor(rootUri)?.nodes).toHaveLength(2);
+          expect(latestCurrentGraphFor(dependencyUri)?.valid).toBe(true);
+          expect(latestCurrentGraphFor(unrelatedUri)?.valid).toBe(true);
+        });
+        internals.semanticIndexForGraph = async (...args) => {
+          const graph = args[0] as { rootDocumentId?: string };
+          if (graph.rootDocumentId !== rootId) return originalIndex(...args);
+          rootReindexAttempt += 1;
+          if (rootReindexAttempt === 1) {
+            const index = await originalIndex(...args);
+            olderResult = { ...(index as object), refreshAttempt: 1 };
+            markOlderAttemptStarted();
+            try {
+              await olderAttemptGate;
+              if (olderOutcome === "rejected") throw new Error("injected stale dependent-index rejection");
+              return olderResult;
+            } finally {
+              markOlderAttemptSettled();
+            }
+          }
+          const index = await originalIndex(...args);
+          if (rootReindexAttempt === 2) {
+            newerResult = { ...(index as object), refreshAttempt: 2 };
+            markNewerAttemptStarted();
+            return newerResult;
+          }
+          return index;
+        };
+        const rootState = internals.rootByDocumentId.get(rootId)!;
+        const initialRootAuthority = {
+          requestRevision: rootState.requestRevision,
+          rootGeneration: rootState.rootGeneration,
+          documentVersion: rootState.documentVersion,
+          graph: rootState.graph,
+          compiled: rootState.compiled
+        };
+        const unrelatedId = String(canonicalVscodeDocumentId(unrelated.uri as unknown as vscode.Uri));
+        const unrelatedBefore = internals.rootByDocumentId.get(unrelatedId)!;
+
+        dependencyText = moduleSource(20);
+        dependency.version = 2;
+        dependency.isDirty = true;
+        expect(() => mocks.changeListeners.forEach(listener => listener({ document: dependency }))).not.toThrow();
+        await olderAttemptStarted;
+        expect(host.diagnosticsStateFor(dependency as unknown as vscode.TextDocument)).toMatchObject({
+          status: "current",
+          documentVersion: 2
+        });
+        expect({
+          requestRevision: rootState.requestRevision,
+          rootGeneration: rootState.rootGeneration,
+          documentVersion: rootState.documentVersion,
+          graph: rootState.graph,
+          compiled: rootState.compiled
+        }).toEqual(initialRootAuthority);
+
+        dependencyText = moduleSource(30);
+        dependency.version = 3;
+        expect(() => mocks.changeListeners.forEach(listener => listener({ document: dependency }))).not.toThrow();
+        await newerAttemptStarted;
+        await vi.waitFor(() => expect(rootState.index).toBe(newerResult));
+        expect(newerResult).not.toBe(olderResult);
+
+        releaseOlderAttempt();
+        await olderAttemptSettled;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(rootState.index).toBe(newerResult);
+        expect(rootState.diagnosticsStatus).toBe("current");
+        expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument).status).toBe("current");
+        expect(host.diagnosticsStateFor(dependency as unknown as vscode.TextDocument)).toMatchObject({
+          status: "current",
+          documentVersion: 3
+        });
+        expect(host.diagnosticsStateFor(unrelated as unknown as vscode.TextDocument).status).toBe("current");
+        const unrelatedAfter = internals.rootByDocumentId.get(unrelatedId)!;
+        expect(unrelatedAfter.graph).toBe(unrelatedBefore.graph);
+        expect(unrelatedAfter.index).toBe(unrelatedBefore.index);
+        expect(unrelatedAfter.compiled).toBe(unrelatedBefore.compiled);
+        expect(mocks.publications.some(({ documentUri, publication }) =>
+          (documentUri === rootUri || documentUri === dependencyUri) &&
+          (publication as VscodeMultiDocumentGraphPublication).status === "unavailable"
+        )).toBe(false);
+        expect(unhandledRejections).toEqual([]);
+      } finally {
+        releaseOlderAttempt();
+        host.dispose();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        process.off("unhandledRejection", onUnhandledRejection);
+        internals.semanticIndexForGraph = originalIndex;
+      }
+    }
+  );
+
+  it("contains an injected compiler exception per root and recovers that document", async () => {
+    const failedPath = "/workspace/compiler-failure.nui";
+    const failedUri = `file://${failedPath}`;
+    let failedText = "nui 1\npoint A = coordinate(x: 0, y: 0) // injected compiler failure";
+    const failedBase = documentFor(failedPath, failedText);
+    const failed = {
+      ...failedBase,
+      version: 1,
+      getText: () => failedText,
+      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(failedText, position),
+      positionAt: (offset: number) => normalizedPositionAt(failedText, offset)
+    } satisfies TestDocument;
+    const unaffected = documentFor(
+      "/workspace/compiler-failure-neighbor.nui",
+      "nui 1\npoint B = coordinate(x: 10, y: 0)"
+    );
+    mocks.textDocuments = [failed, unaffected];
+    const createSession = languageAnalysisSession.createLanguageAnalysisSession;
+    const createSpy = vi.spyOn(languageAnalysisSession, "createLanguageAnalysisSession")
+      .mockImplementation((sourceText) => {
+        if (sourceText.includes("injected compiler failure")) throw new Error("injected compiler exception");
+        const session = createSession(sourceText);
+        const replaceSource = session.replaceSource.bind(session);
+        session.replaceSource = (nextSource) => {
+          if (nextSource.includes("injected compiler failure")) throw new Error("injected compiler exception");
+          replaceSource(nextSource);
+        };
+        return session;
+      });
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      await vi.waitFor(() => {
+        expect(host.diagnosticsStateFor(failed as unknown as vscode.TextDocument)).toMatchObject({
+          status: "unavailable",
+          documentVersion: 1
+        });
+        expect(host.diagnosticsStateFor(unaffected as unknown as vscode.TextDocument).status).toBe("current");
+      });
+      expect(mocks.publications.filter((publication) => publication.documentUri === failedUri).at(-1)).toMatchObject({
+        documentUri: failedUri,
+        publication: { status: "unavailable", documentVersion: 1, graph: null }
+      });
+
+      failedText = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+      failed.version = 2;
+      expect(() => mocks.changeListeners[0]?.({ document: failed })).not.toThrow();
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(failed as unknown as vscode.TextDocument)).toMatchObject({
+        status: "current",
+        documentVersion: 2
+      }));
+
+      failedText = "nui 1\npoint A = coordinate(x: 0, y: 0) // injected compiler failure";
+      failed.version = 3;
+      expect(() => mocks.changeListeners[0]?.({ document: failed })).not.toThrow();
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(failed as unknown as vscode.TextDocument)).toMatchObject({
+        status: "unavailable",
+        documentVersion: 3
+      }));
+      expect(host.diagnosticsStateFor(unaffected as unknown as vscode.TextDocument).status).toBe("current");
+    } finally {
+      host.dispose();
+      createSpy.mockRestore();
+    }
+  });
+
+  it("does not let a late asynchronous failure publish over a newer current root", async () => {
+    const path = "/workspace/stale-compiler-failure.nui";
+    let source = "nui 1\npoint A = coordinate(x: 0, y: 0)\n// STALE_ASYNC_INDEX";
+    const base = documentFor(path, source);
+    const root = {
+      ...base,
+      getText: () => source,
+      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(source, position),
+      positionAt: (offset: number) => normalizedPositionAt(source, offset)
+    } satisfies TestDocument;
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    const internals = host as unknown as {
+      semanticIndexForGraph: (...args: unknown[]) => Promise<unknown>;
+      rootByDocumentId: Map<string, { pending: Promise<void> | null }>;
+    };
+    const originalIndex = internals.semanticIndexForGraph.bind(host);
+    let releaseOldIndex!: () => void;
+    let markOldIndexStarted!: () => void;
+    let markOldIndexFinished!: () => void;
+    const oldIndexGate = new Promise<void>(resolve => { releaseOldIndex = resolve; });
+    const oldIndexStarted = new Promise<void>(resolve => { markOldIndexStarted = resolve; });
+    const oldIndexFinished = new Promise<void>(resolve => { markOldIndexFinished = resolve; });
+    internals.semanticIndexForGraph = async (...args) => {
+      const graph = args[0] as { rootSource?: { normalizedSource?: string } };
+      if (graph.rootSource?.normalizedSource.includes("STALE_ASYNC_INDEX")) {
+        markOldIndexStarted();
+        try {
+          await oldIndexGate;
+          throw new Error("late injected compiler exception");
+        } finally {
+          markOldIndexFinished();
+        }
+      }
+      return originalIndex(...args);
+    };
+    host.start();
+    try {
+      await oldIndexStarted;
+      source = "nui 1\npoint A = coordinate(x: 10, y: 0)";
+      root.version = 2;
+      expect(() => mocks.changeListeners[0]?.({ document: root })).not.toThrow();
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument)).toMatchObject({
+        status: "current",
+        documentVersion: 2
+      }));
+
+      releaseOldIndex();
+      await oldIndexFinished;
+      await vi.waitFor(() => {
+        expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument)).toMatchObject({
+          status: "current",
+          documentVersion: 2
+        });
+      });
+      expect(mocks.publications.filter(({ documentUri }) => documentUri === root.uri.toString())
+        .some(({ publication }) => (publication as VscodeMultiDocumentGraphPublication).status === "unavailable"))
+        .toBe(false);
+      expect((mocks.publications.filter(({ documentUri }) => documentUri === root.uri.toString()).at(-1)?.publication as VscodeMultiDocumentGraphPublication)
+        .documentVersion).toBe(2);
+    } finally {
+      releaseOldIndex();
+      host.dispose();
+    }
+  });
+
+  it("contains a current asynchronous root rebuild exception and recovers beside a current neighbor", async () => {
+    const rootPath = "/workspace/async-build-failure.nui";
+    let source = "nui 1\npoint A = coordinate(x: 0, y: 0) // INJECTED_ASYNC_BUILD";
+    const base = documentFor(rootPath, source);
+    const root = {
+      ...base,
+      getText: () => source,
+      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(source, position),
+      positionAt: (offset: number) => normalizedPositionAt(source, offset)
+    } satisfies TestDocument;
+    const neighbor = documentFor("/workspace/async-build-neighbor.nui", "nui 1\npoint B = coordinate(x: 2, y: 0)");
+    mocks.textDocuments = [root, neighbor];
+    const host = createVscodeModuleMultiDocumentHost();
+    const internals = host as unknown as {
+      semanticIndexForGraph: (...args: unknown[]) => Promise<unknown>;
+    };
+    const originalIndex = internals.semanticIndexForGraph.bind(host);
+    internals.semanticIndexForGraph = async (...args) => {
+      const graph = args[0] as { rootSource?: { normalizedSource?: string } };
+      if (graph.rootSource?.normalizedSource.includes("INJECTED_ASYNC_BUILD")) {
+        throw new Error("injected asynchronous compiler exception");
+      }
+      return originalIndex(...args);
+    };
+    host.start();
+    try {
+      await vi.waitFor(() => {
+        expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument)).toMatchObject({
+          status: "unavailable",
+          documentVersion: 1
+        });
+        expect(host.diagnosticsStateFor(neighbor as unknown as vscode.TextDocument).status).toBe("current");
+      });
+      expect(mocks.publications.filter(({ documentUri }) => documentUri === root.uri.toString()).at(-1)?.publication)
+        .toMatchObject({ status: "unavailable", documentVersion: 1, graph: null });
+
+      source = "nui 1\npoint A = coordinate(x: 1, y: 0)";
+      root.version = 2;
+      expect(() => mocks.changeListeners[0]?.({ document: root })).not.toThrow();
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(root as unknown as vscode.TextDocument)).toMatchObject({
+        status: "current",
+        documentVersion: 2
+      }));
+      expect(host.diagnosticsStateFor(neighbor as unknown as vscode.TextDocument).status).toBe("current");
+    } finally {
+      host.dispose();
+    }
+  });
+
   it.each(["save", "watcher"] as const)(
     "does not invalidate a current root after a no-op %s notification",
     async eventKind => {

@@ -247,9 +247,10 @@ type RootState = {
   graph: MultiDocumentImportGraph<unknown> | null;
   index: MultiDocumentSemanticOccurrenceIndex | null;
   compiled: CompiledDslDocument | null;
-  diagnosticsStatus: "building" | "invalidated" | "current";
+  diagnosticsStatus: "building" | "invalidated" | "unavailable" | "current";
   diagnostics: VscodeMultiDocumentDiagnosticSnapshot | null;
   rootGeneration: number;
+  semanticIndexRevision: number;
   pending: Promise<void> | null;
   buildRequest: RootBuildRequest | null;
 };
@@ -280,6 +281,9 @@ type TrackedSavedDependencyRead = {
 
 type RootBuildRequest = {
   requestRevision: number;
+  rootGeneration: number;
+  documentVersion: number;
+  documentUri: string;
   dependencyReads: Map<DocumentId, TrackedSavedDependencyRead[]>;
 };
 
@@ -539,7 +543,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         this.invalidateSemanticIndexesContaining(documentId, documentId);
         void this.activateRoot(document).then(() =>
           this.refreshRootsContaining(documentId)
-        );
+        ).catch((error: unknown) => this.publishRootUnavailable(document, documentId, error));
       }),
       vscode.workspace.onDidChangeTextDocument((event) => {
         if (!supportedDocument(event.document)) return;
@@ -548,10 +552,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if (state) state.historyDocumentVersion = event.reason !== undefined && (
           event.reason === vscode.TextDocumentChangeReason?.Undo || event.reason === vscode.TextDocumentChangeReason?.Redo
         ) ? event.document.version : undefined;
-        this.syncSession(event.document, changedId);
+        try {
+          this.syncSession(event.document, changedId);
+        } catch (error) {
+          this.publishRootUnavailable(event.document, changedId, error);
+          return;
+        }
         this.invalidateSemanticIndexesContaining(changedId, changedId);
-        void this.activateRoot(event.document).then(() =>
-          this.refreshSemanticIndexesContaining(changedId, changedId)
+        void this.activateRoot(event.document).then(
+          () => this.refreshSemanticIndexesContaining(changedId, changedId),
+          (error: unknown) => this.publishRootUnavailable(event.document, changedId, error)
         );
       }),
       vscode.workspace.onDidSaveTextDocument((document) => {
@@ -588,7 +598,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     );
 
     for (const document of vscode.workspace.textDocuments) {
-      if (supportedDocument(document)) void this.activateRoot(document);
+      if (supportedDocument(document)) {
+        const documentId = this.documentIdForUri(document.uri);
+        void this.activateRoot(document).catch((error: unknown) =>
+          this.publishRootUnavailable(document, documentId, error)
+        );
+      }
     }
   }
 
@@ -1664,12 +1679,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private async activateRoot(document: vscode.TextDocument): Promise<void> {
     if (this.disposed || !supportedDocument(document)) return;
     const documentId = this.documentIdForUri(document.uri);
+    const documentUri = document.uri.toString();
+    const documentVersion = document.version;
     let state = this.rootByDocumentId.get(documentId);
     if (!state) {
       state = {
         documentId,
-        documentUri: document.uri.toString(),
-        documentVersion: document.version,
+        documentUri,
+        documentVersion,
         requestRevision: 0,
         graphRevision: 0,
         graph: null,
@@ -1678,13 +1695,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         diagnosticsStatus: "building",
         diagnostics: null,
         rootGeneration: 0,
+        semanticIndexRevision: 0,
         pending: null,
         buildRequest: null
       };
       this.rootByDocumentId.set(documentId, state);
     }
-    const rawSource = document.getText();
-    const session = this.syncSession(document, documentId);
+    let rawSource: string;
+    let session: NuiLanguageAnalysisSession;
+    try {
+      rawSource = document.getText();
+      session = this.syncSession(document, documentId);
+    } catch (error) {
+      this.publishRootUnavailable(document, documentId, error);
+      return;
+    }
     if (
       state.documentVersion === document.version &&
       state.graph &&
@@ -1692,10 +1717,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       session.getSource() === rawSource
     ) return;
 
-    state.documentUri = document.uri.toString();
-    state.documentVersion = document.version;
+    state.documentUri = documentUri;
+    state.documentVersion = documentVersion;
     const requestRevision = ++state.requestRevision;
-    state.rootGeneration += 1;
+    const rootGeneration = ++state.rootGeneration;
     state.diagnosticsStatus = "building";
     state.diagnostics = null;
     publishVscodeMultiDocumentGraphPublication(state.documentUri, {
@@ -1706,7 +1731,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       graph: null
     });
     this.notifyDiagnosticsChanged(state.documentUri);
-    const pending = this.rebuildRoot(document, state, requestRevision);
+    const pending = this.rebuildRoot(document, state, requestRevision, rootGeneration, documentVersion, documentUri);
     state.pending = pending;
     try {
       await pending;
@@ -1718,15 +1743,120 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private async rebuildRoot(
     document: vscode.TextDocument,
     state: RootState,
-    requestRevision: number
+    requestRevision: number,
+    rootGeneration: number,
+    documentVersion: number,
+    documentUri: string
   ): Promise<void> {
-    const buildRequest: RootBuildRequest = { requestRevision, dependencyReads: new Map() };
+    const buildRequest: RootBuildRequest = {
+      requestRevision,
+      rootGeneration,
+      documentVersion,
+      documentUri,
+      dependencyReads: new Map()
+    };
     state.buildRequest = buildRequest;
     try {
       await this.rebuildRootWithRequest(document, state, requestRevision, buildRequest);
+    } catch (error) {
+      this.publishRootUnavailable(document, state.documentId, error, {
+        state,
+        requestRevision,
+        rootGeneration,
+        documentVersion,
+        documentUri
+      });
     } finally {
       if (state.buildRequest === buildRequest) state.buildRequest = null;
     }
+  }
+
+  private publishRootUnavailable(
+    document: vscode.TextDocument,
+    documentId: DocumentId,
+    _error: unknown,
+    expected?: {
+      state: RootState;
+      requestRevision: number;
+      rootGeneration: number;
+      documentVersion: number;
+      documentUri: string;
+      graphRevision?: number;
+      semanticIndexRevision?: number;
+    }
+  ): void {
+    if (this.disposed || !supportedDocument(document)) return;
+    const documentUri = document.uri.toString();
+    const documentVersion = document.version;
+    const currentDocument = this.openDocumentFor(documentId);
+    if (!currentDocument || currentDocument !== document || currentDocument.uri.toString() !== documentUri ||
+        currentDocument.version !== documentVersion) return;
+    let state = this.rootByDocumentId.get(documentId);
+    if (expected && (
+      state !== expected.state || state.requestRevision !== expected.requestRevision ||
+      state.rootGeneration !== expected.rootGeneration || state.documentVersion !== expected.documentVersion ||
+      (expected.graphRevision !== undefined && state.graphRevision !== expected.graphRevision) ||
+      (expected.semanticIndexRevision !== undefined && state.semanticIndexRevision !== expected.semanticIndexRevision) ||
+      state.documentUri !== expected.documentUri || documentVersion !== expected.documentVersion ||
+      documentUri !== expected.documentUri
+    )) return;
+    if (!state) {
+      state = {
+        documentId,
+        documentUri,
+        documentVersion,
+        requestRevision: 0,
+        graphRevision: 0,
+        graph: null,
+        index: null,
+        compiled: null,
+        diagnosticsStatus: "unavailable",
+        diagnostics: null,
+        rootGeneration: 0,
+        semanticIndexRevision: 0,
+        pending: null,
+        buildRequest: null
+      };
+      this.rootByDocumentId.set(documentId, state);
+    }
+    state.documentUri = documentUri;
+    state.documentVersion = documentVersion;
+    state.requestRevision += 1;
+    state.rootGeneration += 1;
+    state.semanticIndexRevision += 1;
+    state.graph = null;
+    state.index = null;
+    state.compiled = null;
+    state.diagnostics = null;
+    state.diagnosticsStatus = "unavailable";
+    state.pending = null;
+    state.buildRequest = null;
+    this.lastGoodCanvasRuntimeByRootId.delete(documentId);
+    this.notifyDiagnosticsChanged(documentUri);
+    publishVscodeMultiDocumentGraphPublication(documentUri, {
+      type: "multiDocumentGraphPublication",
+      documentVersion,
+      status: "unavailable",
+      hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
+      graph: null
+    });
+  }
+
+  private rootBuildIsCurrent(
+    document: vscode.TextDocument,
+    state: RootState,
+    buildRequest: RootBuildRequest
+  ): boolean {
+    const currentDocument = this.openDocumentFor(state.documentId);
+    return !this.disposed &&
+      this.rootByDocumentId.get(state.documentId) === state &&
+      state.requestRevision === buildRequest.requestRevision &&
+      state.rootGeneration === buildRequest.rootGeneration &&
+      state.documentVersion === buildRequest.documentVersion &&
+      state.documentUri === buildRequest.documentUri &&
+      document.uri.toString() === buildRequest.documentUri &&
+      document.version === buildRequest.documentVersion &&
+      currentDocument === document;
   }
 
   private async rebuildRootWithRequest(
@@ -1770,18 +1900,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     });
     if (
       result.status !== "current" ||
-      this.disposed ||
-      state.requestRevision !== requestRevision ||
-      this.rootByDocumentId.get(state.documentId) !== state ||
-      document.version !== state.documentVersion ||
+      !this.rootBuildIsCurrent(document, state, buildRequest) ||
       document.getText() !== rawSource
     ) return;
 
     const initialFreshness = await this.staleDependenciesForBuild(buildRequest);
     if (
-      state.requestRevision !== requestRevision ||
-      this.rootByDocumentId.get(state.documentId) !== state ||
-      document.version !== state.documentVersion ||
+      !this.rootBuildIsCurrent(document, state, buildRequest) ||
       document.getText() !== rawSource
     ) return;
     if (initialFreshness.staleDocumentIds.length > 0 ||
@@ -1809,11 +1934,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         )
       : { source: root, valid: false, occurrences: [] };
     const index = await this.semanticIndexForGraph(result.graph, rootView);
-    if (state.requestRevision !== requestRevision || this.rootByDocumentId.get(state.documentId) !== state) {
+    if (!this.rootBuildIsCurrent(document, state, buildRequest)) {
       return;
     }
     const publicationFreshness = await this.staleDependenciesForBuild(buildRequest);
-    if (state.requestRevision !== requestRevision || this.rootByDocumentId.get(state.documentId) !== state) {
+    if (!this.rootBuildIsCurrent(document, state, buildRequest)) {
       return;
     }
     if (publicationFreshness.staleDocumentIds.length > 0 ||
@@ -1827,6 +1952,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       );
       return;
     }
+    if (!this.rootBuildIsCurrent(document, state, buildRequest)) return;
     state.graph = result.graph;
     state.index = index;
     state.compiled = compiled;
@@ -2588,6 +2714,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       state.diagnosticsStatus = "invalidated";
       state.requestRevision += 1;
       state.rootGeneration += 1;
+      state.semanticIndexRevision += 1;
       this.notifyDiagnosticsChanged(state.documentUri);
       publishVscodeMultiDocumentGraphPublication(state.documentUri, {
         type: "multiDocumentGraphPublication",
@@ -2621,28 +2748,52 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       state.documentId !== exclude && state.graph?.nodes.has(documentId)
     );
     for (const state of states) {
+      const document = this.openDocumentFor(state.documentId);
       const graph = state.graph;
-      if (!graph) continue;
+      if (!document || !graph || state.diagnosticsStatus !== "current") continue;
+      const documentUri = document.uri.toString();
+      const documentVersion = document.version;
       const requestRevision = state.requestRevision;
+      const rootGeneration = state.rootGeneration;
       const graphRevision = state.graphRevision;
-      const session = this.sessionByDocumentId.get(state.documentId);
-      const rootView = state.compiled
-        ? this.semanticViewFor(
-            graph.rootSource,
-            state.compiled,
-            this.options.semanticRootCompiler
-              ? undefined
-              : !session?.getDiagnostics().some(diagnostic => diagnostic.severity === "error")
-          )
-        : undefined;
-      const index = await this.semanticIndexForGraph(graph, rootView);
-      if (
-        this.rootByDocumentId.get(state.documentId) === state &&
-        state.requestRevision === requestRevision &&
-        state.graphRevision === graphRevision &&
-        state.graph === graph &&
-        state.diagnosticsStatus === "current"
-      ) state.index = index;
+      const semanticIndexRevision = ++state.semanticIndexRevision;
+      try {
+        const session = this.sessionByDocumentId.get(state.documentId);
+        const rootView = state.compiled
+          ? this.semanticViewFor(
+              graph.rootSource,
+              state.compiled,
+              this.options.semanticRootCompiler
+                ? undefined
+                : !session?.getDiagnostics().some(diagnostic => diagnostic.severity === "error")
+            )
+          : undefined;
+        const index = await this.semanticIndexForGraph(graph, rootView);
+        if (
+          this.rootByDocumentId.get(state.documentId) === state &&
+          state.requestRevision === requestRevision &&
+          state.rootGeneration === rootGeneration &&
+          state.graphRevision === graphRevision &&
+          state.semanticIndexRevision === semanticIndexRevision &&
+          state.documentUri === documentUri &&
+          state.documentVersion === documentVersion &&
+          this.openDocumentFor(state.documentId) === document &&
+          document.uri.toString() === documentUri &&
+          document.version === documentVersion &&
+          state.graph === graph &&
+          state.diagnosticsStatus === "current"
+        ) state.index = index;
+      } catch (error) {
+        this.publishRootUnavailable(document, state.documentId, error, {
+          state,
+          requestRevision,
+          rootGeneration,
+          documentVersion,
+          documentUri,
+          graphRevision,
+          semanticIndexRevision
+        });
+      }
     }
   }
 
@@ -2650,6 +2801,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     for (const [rootId, state] of this.rootByDocumentId) {
       if (rootId === exclude || !state.graph?.nodes.has(documentId)) continue;
       state.index = null;
+      state.semanticIndexRevision += 1;
     }
   }
 

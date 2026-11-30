@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fixtureFromSource, optionsFor, evaluateWithRustOptions, normalizeParityPayload } from "./evaluationParitySupport";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { buildOutputPlan } from "../src/output/outputCore";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -14,6 +15,62 @@ const run = (source: string, diagnosticCount = 0) => {
 };
 
 describe("authored extract declarations", () => {
+  it("resolves a record-prefixed extract member for Canvas geometry and SVG/print plans", () => {
+    const source = `nui 1
+record Settings(width: number)
+style Mark {
+  color: foreground,
+}
+group G {
+  line L = segment(start: (0, 0), end: (10, 0))
+  extract E[Mark](source: L, parts: [part: start..end])
+  move E::part(from: (0, 0), to: (0, 0))
+}
+layout Sheet {
+  place G(at: (0, 0))
+}
+print P(layout: Sheet, layers: [default], paper: a4, overlap: 0)
+svg S(layout: Sheet, layers: [default], margin: 0)`;
+    const { fixture, result } = run(source);
+    const document = fixture.compiled!.doc;
+    const part = document.document.elements.find((element) => element.name === "part");
+    const geometry = part ? result.computedGeometry.get(part.id) : undefined;
+    const svg = buildOutputPlan({
+      compiledDocument: document,
+      output: document.document.svgOutputs[0]!,
+      evaluation: result
+    });
+    const print = buildOutputPlan({
+      compiledDocument: document,
+      output: document.document.printOutputs[0]!,
+      evaluation: result
+    });
+
+    expect(fixture.compiled!.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors).toEqual([]);
+    expect(geometry).toMatchObject({ kind: "joinedPath", length: 10 });
+    expect(svg.drawables.map((drawable) => drawable.name)).toContain("part");
+    expect(print.drawables.map((drawable) => drawable.name)).toContain("part");
+    expect(svg.rustPayload.drawables.map((drawable) => drawable.name)).toContain("part");
+    expect(print.rustPayload.drawables.map((drawable) => drawable.name)).toContain("part");
+  });
+
+  it("retains invalid extract boundary diagnostics with a preceding root record", () => {
+    const { fixture, result } = run(`nui 1
+record Settings(width: number)
+line L = segment(start: (0, 0), end: (100, 0))
+extract E(source: L, parts: [bad: Missing..end, good: start..end])`, 1);
+    const diagnostic = fixture.compiled!.diagnostics.find((item) => item.isolatedExtractPart);
+    const good = fixture.elements.find((element) => element.name === "good");
+    const bad = fixture.elements.find((element) => element.name === "bad");
+
+    expect(diagnostic).toMatchObject({ severity: "error", isolatedExtractPart: { boundary: "left" } });
+    expect(good && result.computedGeometry.get(good.id)).toMatchObject({ kind: "joinedPath", length: 100 });
+    expect(bad && result.computedGeometry.has(bad.id)).toBe(false);
+    expect(result.errors.some((error) => error.elementId === bad?.id)).toBe(true);
+  });
+
   it.each(["missing", "Off"])("retains successful Module siblings after isolated boundary %s fails", bound => {
     const { result } = run(`nui 1\nmodule M() {\n  line L = segment(start: (0,0), end: (100,0))\n  point Off = coordinate(x: 40, y: 10)\n  extract E(source: L, parts: [bad: ${bound}..end, good: start..end])\n}\ninstance One = M()\ninstance Two = M()`, bound === "missing" ? 1 : 0);
     const good = [...result.computedGeometry.values()].filter(g => g.kind === "joinedPath");

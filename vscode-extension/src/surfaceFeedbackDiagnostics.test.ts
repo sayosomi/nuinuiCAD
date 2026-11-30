@@ -273,4 +273,40 @@ describe("session scoped surface Problems", () => {
     ]);
     feedback.dispose();
   });
+
+  it("keeps an unavailable document failure terminal until a newer valid revision is accepted", () => {
+    const feedback = new SurfaceFeedbackDiagnostics();
+    const session = feedback.createSession("canvas", "file:///a.nui");
+    const update = feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "Updating Canvas…" });
+
+    expect(feedback.markUnavailable(session, 5, {
+      id: "canvas-update-unavailable",
+      severity: "error",
+      message: "Unexpected internal compiler failure: injected exception"
+    })).toBe(true);
+    expect(feedback.completeCanvasUpdate(session, {
+      type: "canvasFrameDrawn",
+      ...frameIdentity(update.generation)
+    })).toBe(false);
+    expect(feedback.beginCanvasUpdate(session, { documentVersion: 5, message: "stale retry" })).toBeNull();
+    expect(mocks.collection?.entries.get(session.uri.toString())).toEqual([
+      expect.objectContaining({
+        code: "canvas-update-unavailable",
+        severity: 0,
+        message: "Unexpected internal compiler failure: injected exception"
+      })
+    ]);
+    expect(feedback.accept(session, {
+      ...publication("canvas", 2, []),
+      documentVersion: 4
+    })).toBe(false);
+    expect(feedback.accept(session, {
+      ...publication("canvas", 3, [{ id: "recovered", severity: "warning", message: "Current warning" }]),
+      documentVersion: 6
+    })).toBe(true);
+    expect(mocks.collection?.entries.get(session.uri.toString())).toEqual([
+      expect.objectContaining({ code: "recovered", message: "Current warning" })
+    ]);
+    feedback.dispose();
+  });
 });

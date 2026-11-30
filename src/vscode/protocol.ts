@@ -34,6 +34,7 @@ import type {
 import type { VscodeRuntimeDiagnosticsToExtensionMessage } from "./runtimeDiagnosticsProtocol";
 import type {
   VscodeCanvasUpdateProgressStart,
+  VscodeSurfaceCompilerFailure,
   VscodeSurfaceFeedbackToExtensionMessage
 } from "./surfaceFeedbackProtocol";
 import type {
@@ -116,6 +117,7 @@ export type {
   VscodeCanvasFrameIdentity,
   VscodeCanvasUpdateProgressStart,
   VscodeSurfaceDiagnosticsPublication,
+  VscodeSurfaceCompilerFailure,
   VscodeSurfaceFeedbackDiagnostic,
   VscodeSurfaceFeedbackToExtensionMessage,
   VscodeSurfaceOperationFailure
@@ -426,6 +428,7 @@ export type VscodeCanvasImageResources = Readonly<Record<string, string>>;
 export type ExtensionToVscodeMessage =
   | { type: "webviewPresentation"; presentation: VscodeWebviewPresentation }
   | VscodeCanvasUpdateProgressStart
+  | VscodeSurfaceCompilerFailure
   | {
       type: "canvasCoordinatePointCreationStart";
       requestId: number;

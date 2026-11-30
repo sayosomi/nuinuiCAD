@@ -3225,6 +3225,87 @@ describe("Output Preview application", () => {
     });
   });
 
+  it("contains a graphless cold-open compiler exception without acknowledging or exposing output", () => {
+    useCadDocumentStore.setState(initialCadDocumentState());
+    render(<OutputPreviewApp api={api} />);
+    const sourceStore = useCadDocumentStore.getState();
+    const replaceSpy = vi.spyOn(sourceStore, "replaceTextDocument").mockImplementation(() => {
+      throw new Error("injected local compiler exception");
+    });
+
+    postWindowMessage({
+      type: "replaceTextDocument",
+      sourceText: source,
+      documentVersion: 1,
+      hostDocumentUri: "file:///workspace/graphless-output.nui"
+    });
+    replaceSpy.mockRestore();
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Unexpected internal compiler failure: injected local compiler exception");
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "surfaceCompilerFailure",
+      surface: "outputPreview",
+      documentUri: "file:///workspace/graphless-output.nui",
+      documentVersion: 1
+    }));
+    expect(api.postMessage).not.toHaveBeenCalledWith({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: 1
+    });
+    expect(screen.queryByRole("button", { name: "Export PDF" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Export SVG" })).toBeNull();
+  });
+
+  it("recovers an incremental commit compiler exception in the same Output Preview", async () => {
+    useCadDocumentStore.setState(initialCadDocumentState());
+    render(<OutputPreviewApp api={api} />);
+    postWindowMessage({
+      type: "replaceTextDocument",
+      sourceText: source,
+      documentVersion: 1,
+      hostDocumentUri: importedRootUri
+    });
+    expect(api.postMessage).toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
+
+    const sourceStore = useCadDocumentStore.getState();
+    const commitSpy = vi.spyOn(sourceStore, "commitText").mockImplementation(() => {
+      throw new Error("injected incremental compiler exception");
+    });
+    const edited = `${source}\n// revision two`;
+    postWindowMessage({
+      type: "commitText",
+      sourceText: edited,
+      documentVersion: 2,
+      reason: "edit",
+      hostDocumentUri: importedRootUri
+    });
+    commitSpy.mockRestore();
+    expect(screen.getByRole("alert")).toHaveTextContent("injected incremental compiler exception");
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "surfaceCompilerFailure",
+      documentVersion: 2
+    }));
+    expect(api.postMessage).not.toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 2 });
+
+    postWindowMessage({
+      type: "commitText",
+      sourceText: `${edited}\n// recovered revision`,
+      documentVersion: 3,
+      reason: "edit",
+      hostDocumentUri: importedRootUri
+    });
+    expect(api.postMessage).toHaveBeenCalledWith({ type: "webviewAuthoritativeDocumentReady", documentVersion: 3 });
+    expect(screen.queryByRole("alert")).toBeNull();
+    postWindowMessage({
+      type: "surfaceCompilerFailure",
+      surface: "outputPreview",
+      documentUri: importedRootUri,
+      documentVersion: 2,
+      message: "stale earlier compiler failure"
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it.each([
     ["print", "A", "Export PDF"],
     ["svg", "B", "Export SVG"]

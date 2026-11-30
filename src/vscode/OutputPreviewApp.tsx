@@ -68,6 +68,7 @@ import { LabelTextRuns } from "../components/LabelTextRuns";
 import {
   vscodeWebviewContextDataFor,
   type ExtensionToVscodeMessage,
+  type VscodeSurfaceCompilerFailure,
   type VscodeOutputPreviewRevealRequest,
   type VscodeOutputPreviewRevealResult,
   type VscodeWebviewApi
@@ -326,7 +327,11 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   );
   const [hostSource, setHostSource] = useState<OutputPreviewHostSource | null>(null);
   const [awaitingSource, setAwaitingSource] = useState(false);
+  const [surfaceCompilerFailure, setSurfaceCompilerFailure] = useState<VscodeSurfaceCompilerFailure | null>(null);
   const hostSourceRef = useRef<OutputPreviewHostSource | null>(null);
+  const surfaceCompilerFailureRef = useRef<VscodeSurfaceCompilerFailure | null>(null);
+  const pendingAuthoritativeReadyRef = useRef<{ uri: string; version: number } | null>(null);
+  const currentGraphReadyRef = useRef<{ uri: string; version: number } | null>(null);
   const [graphContext, setGraphContext] = useState<OutputPreviewGraphContext | null>(null);
   const graphContextRef = useRef<OutputPreviewGraphContext | null>(null);
   const [graphError, setGraphError] = useState<string | null>(null);
@@ -343,7 +348,10 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const sourceText = graphBound ? hostSource.text : localSourceText;
   const currentSourceRevision = graphContext?.authority.rootSourceRevision ?? localSourceRevision;
   const canonicalCompiledDocument = graphContext?.compiled ?? localCompiled;
-  const sourceIsCurrent = !awaitingSource && (graphBound ? graphContext !== null : sourceText === docText);
+  const compilerFailureIsCurrent = surfaceCompilerFailure !== null &&
+    hostSource?.uri === surfaceCompilerFailure.documentUri &&
+    hostSource.version === surfaceCompilerFailure.documentVersion;
+  const sourceIsCurrent = !compilerFailureIsCurrent && !awaitingSource && (graphBound ? graphContext !== null : sourceText === docText);
   const graphAuthority = graphContext?.authority;
   const [placeDragPreview, setPlaceDragPreview] = useState<OutputPreviewPlaceDragPreviewState | null>(null);
   const placeDragPreviewRef = useRef<OutputPreviewPlaceDragPreviewState | null>(null);
@@ -503,6 +511,48 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     setAuthoritativeContextGeneration(contextGenerationRef.current);
   }, [clearExplicitReveal, rejectPendingGraphPlans, setPlaceDragPreviewCurrent]);
 
+  const markCompilerFailure = useCallback((
+    documentUri: string,
+    documentVersion: number,
+    message: string,
+    notifyHost: boolean,
+    sourceText?: string
+  ) => {
+    if (!documentUri) return;
+    const currentVersion = latestHostDocumentVersionRef.current;
+    const currentSource = hostSourceRef.current;
+    const previousFailure = surfaceCompilerFailureRef.current;
+    if ((currentVersion !== null && documentVersion < currentVersion) ||
+        (currentSource?.uri && currentSource.uri !== documentUri) ||
+        (previousFailure && previousFailure.documentVersion >= documentVersion)) return;
+    const failure: VscodeSurfaceCompilerFailure = {
+      type: "surfaceCompilerFailure",
+      surface: "outputPreview",
+      documentUri,
+      documentVersion,
+      message
+    };
+    surfaceCompilerFailureRef.current = failure;
+    setSurfaceCompilerFailure(failure);
+    const failedSource: OutputPreviewHostSource = {
+      uri: documentUri,
+      version: documentVersion,
+      text: sourceText ?? (currentSource?.uri === documentUri ? currentSource.text : ""),
+      requiresGraph: true
+    };
+    hostSourceRef.current = failedSource;
+    setHostSource(failedSource);
+    latestHostDocumentVersionRef.current = documentVersion;
+    pendingAuthoritativeReadyRef.current = null;
+    currentGraphReadyRef.current = null;
+    setAwaitingSource(false);
+    graphContextRef.current = null;
+    setGraphContext(null);
+    setGraphError(message);
+    invalidateAuthority();
+    if (notifyHost) api.postMessage(failure);
+  }, [api, invalidateAuthority]);
+
   const receiveGraphPublication = useCallback((publication: VscodeMultiDocumentGraphPublication) => {
     const sequence = publication.outputPreview?.sequence;
     if (sequence === undefined || !Number.isSafeInteger(sequence) || sequence <= graphSequenceRef.current) return;
@@ -600,6 +650,17 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     if (!source.requiresGraph || !source.uri ||
       (pendingGraphRef.current?.documentVersion ?? 0) > source.version ||
       (publication.documentVersion !== null && publication.documentVersion !== source.version)) return;
+    if (publication.status === "unavailable" && publication.documentVersion === source.version) {
+      currentGraphReadyRef.current = null;
+      pendingAuthoritativeReadyRef.current = null;
+      markCompilerFailure(source.uri, source.version, "The document compiler is unavailable for this Source revision.", false);
+      return;
+    }
+    if (publication.status === "current" && publication.documentVersion === source.version &&
+        publication.hostDocumentUri === source.uri && publication.graph.rootDocumentId === source.uri &&
+        publication.graph.rootSource.documentId === source.uri) {
+      currentGraphReadyRef.current = { uri: source.uri, version: source.version };
+    }
     let next: OutputPreviewGraphContext | null = null;
     let error: string | null = null;
     if (publication.status === "current") {
@@ -643,7 +704,16 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     setGraphError(error);
     setAwaitingSource(false);
     invalidateAuthority(preservePendingPlacement);
-  }, [invalidateAuthority, setPlaceDragPreviewCurrent]);
+    const pendingReady = pendingAuthoritativeReadyRef.current;
+    if (publication.status === "current" && pendingReady && source.uri === pendingReady.uri &&
+        source.version === pendingReady.version &&
+        currentGraphReadyRef.current?.uri === pendingReady.uri &&
+        currentGraphReadyRef.current.version === pendingReady.version &&
+        surfaceCompilerFailureRef.current?.documentVersion !== pendingReady.version) {
+      pendingAuthoritativeReadyRef.current = null;
+      api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: pendingReady.version });
+    }
+  }, [api, invalidateAuthority, markCompilerFailure, setPlaceDragPreviewCurrent]);
 
   const evaluateOutputPlanSerially = useCallback((request: Parameters<typeof evaluateOutputPlan>[0]) => {
     const evaluation = outputPlanEvaluationTailRef.current.then(() => evaluateOutputPlan(request));
@@ -1079,6 +1149,11 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     const onMessage = (event: MessageEvent<ExtensionToVscodeMessage>) => {
       const message = event.data;
       if (rustTransport.handleMessage(message)) return;
+      if (message.type === "surfaceCompilerFailure") {
+        if (message.surface !== "outputPreview") return;
+        markCompilerFailure(message.documentUri, message.documentVersion, message.message, false);
+        return;
+      }
       if (message.type === "canvasThemeChanged") {
         refreshCanvasTheme();
         return;
@@ -1138,11 +1213,31 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       }
       if (message.type === "replaceTextDocument" || message.type === "commitText") {
         const previous = hostSourceRef.current;
-        const uri = message.hostDocumentUri ?? (message.type === "commitText" ? previous?.uri : undefined);
+        const uri = message.hostDocumentUri ?? (message.type === "commitText" ? previous?.uri ?? "" : "");
         const sameRoot = previous?.uri === uri;
         const pendingPlacement = placeDragPreviewRef.current;
+        const currentFailure = surfaceCompilerFailureRef.current;
         if (previous && message.type === "commitText" && !sameRoot) return;
         if (previous && sameRoot && message.documentVersion < previous.version) return;
+        if (currentFailure && currentFailure.documentUri === uri && currentFailure.documentVersion === message.documentVersion) {
+          const failedSource: OutputPreviewHostSource = {
+            uri,
+            version: message.documentVersion,
+            text: message.sourceText,
+            requiresGraph: true
+          };
+          hostSourceRef.current = failedSource;
+          setHostSource(failedSource);
+          latestHostDocumentVersionRef.current = message.documentVersion;
+          setAwaitingSource(false);
+          pendingAuthoritativeReadyRef.current = null;
+          currentGraphReadyRef.current = null;
+          return;
+        }
+        if (currentFailure && (currentFailure.documentUri !== uri || currentFailure.documentVersion < message.documentVersion)) {
+          surfaceCompilerFailureRef.current = null;
+          setSurfaceCompilerFailure(null);
+        }
         if (previous && sameRoot && previous.version === message.documentVersion) {
           if (previous.text === message.sourceText) {
             const expectedCommitReplay = pendingPlacement?.phase === "commit-pending" &&
@@ -1156,7 +1251,20 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
               setPlaceDragPreviewCurrent(null);
               outputPreviewPlaceCommitPendingRef.current = null;
             }
-            api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+            if (previous.requiresGraph) {
+              pendingAuthoritativeReadyRef.current = uri ? { uri, version: message.documentVersion } : null;
+              const currentGraph = currentGraphReadyRef.current;
+              if (uri && currentGraph && currentGraph.uri === uri && currentGraph.version === message.documentVersion) {
+                pendingAuthoritativeReadyRef.current = null;
+                api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+              } else if (pendingGraphRef.current) {
+                const pending = pendingGraphRef.current;
+                pendingGraphRef.current = null;
+                receiveGraphPublication(pending);
+              }
+            } else {
+              api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+            }
           } else if (
             pendingPlacement?.phase === "commit-pending" &&
             sameRoot &&
@@ -1178,14 +1286,21 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
           uri === pendingPlacement.documentUri &&
           message.documentVersion === pendingPlacement.expectedDocumentVersion &&
           normalizedSourceForDrag(message.sourceText) === pendingPlacement.expectedSourceText;
-        const next = {
-          uri, version: message.documentVersion, text: message.sourceText,
-          requiresGraph: outputPreviewRequiresGraph(message.sourceText)
-        };
+        let requiresGraph: boolean;
+        try {
+          requiresGraph = outputPreviewRequiresGraph(message.sourceText);
+        } catch (error) {
+          const details = error instanceof Error ? error.message : String(error);
+          markCompilerFailure(uri, message.documentVersion, `Unexpected internal compiler failure: ${details}`, true, message.sourceText);
+          return;
+        }
+        const next = { uri, version: message.documentVersion, text: message.sourceText, requiresGraph };
         hostSourceRef.current = next;
         setHostSource(next);
         setAwaitingSource(graphAwaitsSource(next, pendingGraphRef.current));
         latestHostDocumentVersionRef.current = message.documentVersion;
+        pendingAuthoritativeReadyRef.current = null;
+        currentGraphReadyRef.current = null;
         pendingOpenRef.current = null;
         if (previous && !sameRoot) {
           if (uri) graphRevisionsRef.current.delete(uri);
@@ -1196,15 +1311,25 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         setGraphError(null);
         invalidateAuthority(matchingPlacementCommit);
         if (!next.requiresGraph) {
-          if (message.type === "replaceTextDocument" || previous?.requiresGraph) {
-            useCadDocumentStore.getState().replaceTextDocument(message.sourceText, {
-              currentFilePath: null, dirtySinceSave: false
-            });
-          } else {
-            useCadDocumentStore.getState().commitText(message.sourceText, "editor");
+          try {
+            if (message.type === "replaceTextDocument" || previous?.requiresGraph) {
+              useCadDocumentStore.getState().replaceTextDocument(message.sourceText, {
+                currentFilePath: null, dirtySinceSave: false
+              });
+            } else {
+              useCadDocumentStore.getState().commitText(message.sourceText, "editor");
+            }
+          } catch (error) {
+            const details = error instanceof Error ? error.message : String(error);
+            markCompilerFailure(uri, message.documentVersion, `Unexpected internal compiler failure: ${details}`, true, message.sourceText);
+            return;
           }
         }
-        api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+        if (next.requiresGraph) {
+          pendingAuthoritativeReadyRef.current = { uri, version: message.documentVersion };
+        } else {
+          api.postMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: message.documentVersion });
+        }
         const pending = pendingGraphRef.current;
         if (pending && (pending.hostDocumentUri !== uri || pending.documentVersion === null || pending.documentVersion <= next.version)) {
           pendingGraphRef.current = null;
@@ -1219,7 +1344,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       rejectPendingGraphPlans();
       rustTransport.dispose();
     };
-  }, [api, applyOpenSelection, clearExplicitReveal, handleRevealRequest, invalidateAuthority, receiveGraphPublication, rejectPendingGraphPlans, rustTransport, setPlaceDragPreviewCurrent, updateSelectedOutputKey]);
+  }, [api, applyOpenSelection, clearExplicitReveal, handleRevealRequest, invalidateAuthority, markCompilerFailure, receiveGraphPublication, rejectPendingGraphPlans, rustTransport, setPlaceDragPreviewCurrent, updateSelectedOutputKey]);
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -1523,7 +1648,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     [...diagnostics, ...bindingIssueDiagnostics].find((diagnostic) => diagnostic.severity === "error") ?? diagnostics[0] ?? bindingIssueDiagnostics[0];
   const diagnosticSourceRange = outputPreviewDiagnosticSourceRangeFor(sourceText, currentSourceRevision, currentDiagnostic);
   const sourceNavigationRange = diagnosticSourceRange ?? canonicalSelectedCandidate?.sourceRange ?? null;
-  const previewError = awaitingSource ? null : sourceIsCurrent
+  const previewError = compilerFailureIsCurrent ? surfaceCompilerFailure.message : awaitingSource ? null : sourceIsCurrent
     ? selectedCandidate && evaluationState.outputKey === selectedCandidate.key ? evaluationState.error : null
     : graphBound
       ? graphError === null ? null : graphError || diagnosticMessageFor({ diagnostics: [], bindingIssueDiagnostics: [] }, webviewPresentation)
