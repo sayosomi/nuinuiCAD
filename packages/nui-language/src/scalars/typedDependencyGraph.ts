@@ -1852,6 +1852,11 @@ export const buildTypedDependencyGraph = ({
       }
       if (reference.forGroupOccurrenceIndex) addScalarProgramDependencies(from, reference.forGroupOccurrenceIndex, mergedGuards, occurrenceNamespace, ignoredBindingIds);
     }
+    for (const { argument, guards: argumentGuards } of geometryMeasurementArgumentsIn(expression)) {
+      if (argument.target) {
+        addResolvedGeometryTargetDependency(from, argument.target, [...guards, ...argumentGuards], occurrenceNamespace, ignoredBindingIds);
+      }
+    }
   };
   const addProgramTargetDependency = (
     from: TypedDependencyEndpoint,
@@ -1995,11 +2000,12 @@ export const buildTypedDependencyGraph = ({
     from: TypedDependencyEndpoint,
     target: ScalarExpressionResolvedGeometryTarget,
     guards: readonly TypedDependencyActivationGuard[],
-    occurrenceNamespace?: string
+    occurrenceNamespace?: string,
+    ignoredBindingIds: ReadonlySet<BindingId> = new Set()
   ): void => {
     if (target.kind === "geometryCollectionIndex") {
       addGeometryCollectionOwnerDependency(from, target.collectionValueId, guards, occurrenceNamespace);
-      if (target.index) addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace);
+      if (target.index) addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace, ignoredBindingIds);
       const collectionNode = geometryCollectionNodesByValueId?.get(target.collectionValueId);
       if (collectionNode) {
         const selectedIndex = target.index?.kind === "numberLiteral" ? target.index.value : undefined;
@@ -2009,7 +2015,7 @@ export const buildTypedDependencyGraph = ({
       addGeometryValueDependency(from, target.occurrence, null, guards, occurrenceNamespace);
     } else if (target.kind === "geometryCarry" || target.kind === "geometryValueForBinder") {
       const bindingId = target.kind === "geometryCarry" ? target.bindingId : target.binderId;
-      if (geometryBindingEndpoint(bindingId)) add({
+      if (!ignoredBindingIds.has(bindingId) && geometryBindingEndpoint(bindingId)) add({
         kind: "geometry",
         from,
         to: geometryBindingEndpoint(bindingId)!,
@@ -2028,7 +2034,7 @@ export const buildTypedDependencyGraph = ({
         ...(guards.length ? { activation: { guards } } : {}),
         occurrenceNamespace
       });
-      if (target.index) addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace);
+      if (target.index) addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace, ignoredBindingIds);
     } else {
       deferredStageEdges.push({
         kind: "geometry",

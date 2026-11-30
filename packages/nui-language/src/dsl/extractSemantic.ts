@@ -1,6 +1,13 @@
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { ModuleGeometryReferenceSemantic, ModuleGeometryReferenceSite, ModuleGeometryValueSemantic, ModuleScalarExpressionSemantic, ModuleScalarExpressionSite } from "./moduleSemanticTypes";
 
+/** Generated members own their construction and spans. Authored operand
+ * names are looked up in the declaration head's lexical environment. */
+export const extractOperandLookupIndex = (statements: readonly DslStatement[], statementIndex: number): number => {
+  const statement = statements[statementIndex];
+  return statement?.kind === "element" ? statement.extractPart?.declarationIndex ?? statementIndex : statementIndex;
+};
+
 /** Build one member's immutable construction with the ordinary lexical geometry
  * resolver. Its drawable source is that value occurrence, never the original. */
 export const analyzeExtractMember = (

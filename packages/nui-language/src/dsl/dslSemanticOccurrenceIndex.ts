@@ -1,3 +1,4 @@
+import { extractOperandLookupIndex } from "./extractSemantic";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import {
@@ -443,7 +444,8 @@ const addQualifiedPathOccurrences = (
   const source = compiled.spans.sourceMap.source;
   const pathText = source.slice(physical.from, physical.to);
   const path = parseDslReferenceToken(pathText);
-  const resolved = resolveSourceLexicalPathSegments(namespace, statementIndex, path);
+  const lookupIndex = extractOperandLookupIndex(compiled.statements, statementIndex);
+  const resolved = resolveSourceLexicalPathSegments(namespace, lookupIndex, path);
   if (resolved.segments.length !== path.segments.length) return;
   const ranges = readDslReferencePathSegments(source, physical.from, physical.to);
   if (ranges.kind !== "valid" || ranges.segments.length !== resolved.segments.length) return;

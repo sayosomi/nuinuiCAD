@@ -1,4 +1,12 @@
-import { queryDslCompletion, queryDslDocumentSymbols, queryDslFormatting, queryDslSignatureHelp } from "@nuinuicad/nui-language";
+import {
+  geometryValueOccurrenceKey,
+  parseDslReferenceToken,
+  queryDslCompletion,
+  queryDslDocumentSymbols,
+  queryDslFormatting,
+  queryDslSignatureHelp,
+  resolveSourceLexicalPath
+} from "@nuinuicad/nui-language";
 import { compileCanonicalText, compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { describe, expect, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
@@ -20,8 +28,14 @@ line Shoulder = segment(start: (10, 0), end: (20, 0))
 line Side = segment(start: (40, 30), end: (40, 10))
 line Dart = segment(start: (-5, 12), end: (0, 3))`;
 
-const evaluate = (source: string) => {
-  const fixture = fixtureFromSource(source);
+const evaluate = (source: string, previous?: ReturnType<typeof fixtureFromSource>) => {
+  const compiled = previous?.compiled && compileCanonicalText(previous.compiled, source);
+  if (compiled?.status === "fatal") throw new Error(JSON.stringify(compiled.diagnostics));
+  const fixture = compiled ? {
+    compiled,
+    elements: compiled.doc.document.elements,
+    evaluationLimitIndex: compiled.doc.document.evaluationLimitIndex
+  } : fixtureFromSource(source);
   const options = optionsFor(fixture);
   const payload = evaluateElementsReferencePayload(fixture.elements, options);
   if (import.meta.env.VITE_RUN_RUST_PARITY === "1") {
@@ -342,4 +356,203 @@ parts: [part: L],
     expectEndpoints(evaluate(formatted), "part", [10, 22, 7, 22]);
     expectEndpoints(evaluate(edited), "part", [9, 23, 6, 23]);
   });
+});
+
+const operandLine = "line L = segment(start: (0, 0), end: (10, 0))";
+const operandHead = (kind: "extract" | "transformCopy", part: string, params = "") =>
+  kind === "extract"
+    ? `extract C(source: L, parts: [${part}: start..end])`
+    : `transformCopy C(startPoint: (0, 0), endPoint: (20, 0)${params}, parts: [${part}: L])`;
+
+const inOperandModule = (body: string) => `module Shape() {
+${body}
+}
+instance One = Shape()`;
+
+const operandContexts = [
+  ["root", (body: string) => body],
+  ["Group", (body: string) => `group G {\n${body}\n}`],
+  ["Module", inOperandModule],
+  ["for/if", (body: string) => `const draw: boolean = true
+for i in range(min: 0, max: 1, step: 1, showGenerated: draw) {
+  if (true) {
+${body}
+  }
+}`],
+  ["record-prefixed root", (body: string) => `record Settings(width: number)\n${body}`]
+] as const;
+
+const operandKinds = ["extract", "transformCopy"] as const;
+const operandParts = ["L", "CopiedL"] as const;
+
+const expectOperandGeometry = (evaluated: ReturnType<typeof evaluate>) => {
+  expect(evaluated.fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(evaluated.result.errors).toEqual([]);
+  expect(evaluated.result.geometryValueErrors).toEqual([]);
+  return [...evaluated.result.computedGeometry.values()].filter(g => g.kind === "joinedPath" || g.kind === "offsetLine");
+};
+
+describe("#1813 declaration operands", () => {
+  it.each(operandContexts.flatMap(([scope, wrap]) =>
+    operandKinds.flatMap(kind => operandParts.map(part => [scope, kind, part, wrap] as const))
+  ))("resolves %s %s using part name %s (A)", (scope, kind, part, wrap) => {
+    const head = operandHead(kind, part).replace(
+      "endPoint: (20, 0)",
+      scope === "for/if" ? "endPoint: (20, 5 * i)" : "endPoint: (20, 0)"
+    );
+    const evaluated = evaluate(`nui 1\n${wrap(`${operandLine}\n${head}`)}`);
+    const members = expectOperandGeometry(evaluated);
+    const compiled = evaluated.fixture.compiled!.currentCompiled;
+    const namespace = compiled.sourceLexicalNamespace!;
+    const headIndex = compiled.statements.findIndex(statement => statement.kind === "extract");
+    const originalLookup = resolveSourceLexicalPath(namespace, headIndex, parseDslReferenceToken("L"));
+    const memberLookup = resolveSourceLexicalPath(namespace, headIndex, parseDslReferenceToken(`C::${part}`));
+    if (originalLookup.kind !== "resolved" || memberLookup.kind !== "resolved") throw new Error("Missing operand declarations");
+    const originalId = originalLookup.declaration.statementId;
+    const memberId = memberLookup.declaration.statementId;
+    expect(memberId).not.toBe(originalId);
+
+    const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis!;
+    const body = analysis.definitions.flatMap(definition => definition.bodyStatements).find(item => item.statementId === memberId);
+    const sites = body?.geometryReferences ?? analysis.rootGeometryReferencesByStatementId.get(memberId) ?? [];
+    expect(sites.filter(site => site.runtimeOnly)).toMatchObject([{ reference: { target: { kind: "geometryValue", statementId: memberId } } }]);
+    expect(sites.find(site => !site.runtimeOnly)?.reference.target).toMatchObject({
+      kind: scope === "for/if" ? "forGroupOccurrence" : "sourceGeometry", statementId: originalId
+    });
+    const value = analysis.geometryValues.find(item => item.statementId === memberId);
+    expect(value?.construction).toMatchObject({ source: { target: { statementId: originalId } } });
+
+    const originalElementId = compiled.moduleMaterialization?.executionStatements
+      .find(entry => entry.sourceStatementId === originalId)?.runtimeElementId
+      ?? compiled.statementMap!.elementIdByStatementIndex.get(originalLookup.declaration.statementIndex);
+    const program = compiled.geometryValueProgram?.filter(entry => entry.sourceStatementId === memberId) ?? [];
+    expect(program).toHaveLength(1);
+    expect(program[0]!.construction).toMatchObject({ source: { target: { statementId: originalElementId } } });
+    const graph = compiled.typedDependencyGraph!;
+    expect(graph.cycles).toEqual([]);
+    const occurrence = geometryValueOccurrenceKey(program[0]!.occurrence);
+    expect(graph.edges).toContainEqual(expect.objectContaining({
+      from: expect.objectContaining({ kind: "geometry-value", id: occurrence }),
+      to: expect.objectContaining({ kind: "geometry-stage", ownerId: originalElementId })
+    }));
+    expect(graph.edges).toContainEqual(expect.objectContaining({
+      from: expect.objectContaining({ kind: "element", name: part }),
+      to: expect.objectContaining({ kind: "geometry-value", id: occurrence })
+    }));
+    const rows = scope === "for/if" ? 2 : 1;
+    const originals = [...evaluated.result.computedGeometry.values()].filter(g => g.kind === "line");
+    expect(originals).toHaveLength(rows);
+    expect(members).toHaveLength(rows);
+    expect(new Set([...originals, ...members].map(g => g.elementId)).size).toBe(rows * 2);
+    expect(originals).toMatchObject(Array.from({ length: rows }, () => ({
+      start: { x: 0, y: 0 }, end: { x: 10, y: 0 }
+    })));
+    const dx = kind === "extract" ? 0 : 20;
+    expect(members).toMatchObject(Array.from({ length: rows }, (_, index) => {
+      const y = kind === "transformCopy" && scope === "for/if" ? index * 5 : 0;
+      return { start: { x: dx, y }, end: { x: dx + 10, y } };
+    }));
+  });
+
+  const point = "point P = coordinate(x: 5, y: 0)";
+  const copy = (args: string, part: string) => `transformCopy C(${args}, parts: [${part}: L])`;
+  const families = [
+    ["sibling", "line B = segment(start: (0, 3), end: (10, 3))",
+      (collide: boolean) => `transformCopy C(startPoint: (0, 0), parts: [${collide ? "L: B, B: L" : "CopiedB: B, CopiedL: L"}])`,
+      [[0, 3, 10, 3], [0, 0, 10, 0]]],
+    ["start point", point,
+      (collide: boolean) => copy("startPoint: P, endPoint: (20, 0)", collide ? "P" : "Part"), [[15, 0, 25, 0]]],
+    ["extract boundary", point,
+      (collide: boolean) => `extract C(source: L, parts: [${collide ? "P" : "Part"}: start..P])`, [[0, 0, 5, 0]]],
+    ["scale", "const factor: number = 2",
+      (collide: boolean) => copy("startPoint: (0, 0), scale: factor", collide ? "factor" : "Part"), [[0, 0, 20, 0]]],
+    ["coordinate scalar", "const factor: number = 2",
+      (collide: boolean) => copy("startPoint: (0, 0), endPoint: (5 * factor, 0)", collide ? "factor" : "Part"), [[10, 0, 20, 0]]],
+    ["end point", point,
+      (collide: boolean) => copy("startPoint: (0, 0), endPoint: P", collide ? "P" : "Part"), [[5, 0, 15, 0]]],
+    ["angle", "const angle: number = 90",
+      (collide: boolean) => copy("startPoint: (0, 0), angleDeg: angle", collide ? "angle" : "Part"), [[0, 0, 0, 10]]],
+    ["mirror", "const flag: boolean = true",
+      (collide: boolean) => copy("startPoint: (0, 0), mirrorX: flag", collide ? "flag" : "Part"), [[0, 0, -10, 0]]],
+    ["geometry property", "line Measure = segment(start: (0, 0), end: (5, 0))",
+      (collide: boolean) => copy("startPoint: (0, 0), scale: Measure.length / 5", collide ? "Measure" : "Part"), [[0, 0, 10, 0]]],
+    ["geometry builtin", "line Measure = segment(start: (0, 0), end: (5, 0))",
+      (collide: boolean) => copy("startPoint: (0, 0), scale: distance(Measure.start, Measure.end) / 5", collide ? "Measure" : "Part"), [[0, 0, 10, 0]]]
+  ] as const;
+  it.each(["root", "Module"].flatMap(scope =>
+    families.flatMap(([name, inputs, head, coordinates]) =>
+      [true, false].map(collide => [scope, name, collide, inputs, head, coordinates] as const)
+    )
+  ))("resolves %s %s with collision=%s (B)", (scope, name, collide, inputs, head, coordinates) => {
+    const body = [operandLine, inputs, head(collide)].join("\n");
+    const evaluated = evaluate(`nui 1\n${scope === "Module" ? inOperandModule(body) : body}`);
+    const members = expectOperandGeometry(evaluated);
+    expect(members).toMatchObject(coordinates.map(([x1, y1, x2, y2]) => ({
+      start: { x: expect.closeTo(x1, 8), y: expect.closeTo(y1, 8) },
+      end: { x: expect.closeTo(x2, 8), y: expect.closeTo(y2, 8) }
+    })));
+    if (name === "geometry builtin" || name === "geometry property") {
+      const compiled = evaluated.fixture.compiled!.currentCompiled;
+      const measure = evaluated.fixture.elements.find(e => e.type === "line" && e.name === "Measure")!;
+      const entry = compiled.geometryValueProgram![0]!;
+      expect(compiled.typedDependencyGraph!.edges).toContainEqual(expect.objectContaining({
+        from: expect.objectContaining({ kind: "geometry-value", id: geometryValueOccurrenceKey(entry.occurrence) }),
+        to: expect.objectContaining({ kind: "geometry-stage", ownerId: measure.id })
+      }));
+    }
+  });
+
+  it.each([
+    ["undefined input", "transformCopy C(startPoint: (0, 0), parts: [L: Missing])", "module-undefined-geometry-reference"],
+    ["duplicate member", `${operandLine}\nextract C(source: L, parts: [Part: start..end, Part: start..end])`, "extract-duplicate-part"],
+    ["Module outer capture", `${operandLine}\n${inOperandModule(operandHead("extract", "L"))}`, "module-outer-capture"],
+    ["genuine cycle", "point A = offset(from: B, dx: 1, dy: 0)\npoint B = offset(from: A, dx: 1, dy: 0)", "dependency-cycle"]
+  ])("reports %s (D)", (_name, body, code) => {
+    const compiled = compileFreshCanonicalText(`nui 1\n${body}`);
+    expect(compiled.diagnostics.filter(d => d.severity === "error").map(d => d.code)).toContain(code);
+  });
+
+  it("keeps ordinary nearest-scope shadowing (D)", () => {
+    const evaluated = evaluate(`nui 1
+${operandLine}
+group G {
+  line L = segment(start: (0, 3), end: (10, 3))
+  ${operandHead("extract", "L")}
+}`);
+    expect(expectOperandGeometry(evaluated)).toMatchObject([{ start: { x: 0, y: 3 }, end: { x: 10, y: 3 } }]);
+  });
+
+  it.each(operandKinds.flatMap(kind => operandParts.map(part => [kind, part] as const)))(
+    "keeps the captured prefix for %s / %s (E)", (kind, part) => {
+      const evaluated = evaluate(`nui 1
+${operandLine}
+move L(from: (0, 0), to: (0, 10))
+${operandHead(kind, part).replace("endPoint: (20, 0)", "endPoint: (0, 0)")}
+move L(from: (0, 0), to: (0, 30))`);
+      expect(expectOperandGeometry(evaluated)).toMatchObject([{ start: { x: 0, y: 10 }, end: { x: 10, y: 10 } }]);
+      const program = evaluated.fixture.compiled!.currentCompiled.geometryValueProgram!;
+      expect(program[0]?.construction).toMatchObject({ source: { target: { stagePath: ["$prefix:2"] } } });
+      const original = [...evaluated.result.computedGeometry.values()].find(g => g.kind === "line");
+      expect(original).toMatchObject({ start: { x: 0, y: 40 }, end: { x: 10, y: 40 } });
+    }
+  );
+
+  it.each(operandKinds.flatMap(kind => operandParts.map(part => [kind, part] as const)))(
+    "updates %s / %s when the source parameter changes (E)", (kind, part) => {
+      const source = `nui 1
+const width: number = 10
+line L = segment(start: (0, 0), end: (width, 0))
+${operandHead(kind, part)}
+move C::${part}(from: (0, 0), to: (0, 4))`;
+      const before = evaluate(source);
+      const after = evaluate(source.replace("number = 10", "number = 20"), before.fixture);
+      expect(after.fixture.elements.map(e => e.id)).toEqual(before.fixture.elements.map(e => e.id));
+      const x = kind === "extract" ? 0 : 20;
+      for (const [evaluated, width] of [[before, 10], [after, 20]] as const) {
+        expect(expectOperandGeometry(evaluated)).toMatchObject([{ start: { x, y: 4 }, end: { x: x + width, y: 4 } }]);
+        const original = [...evaluated.result.computedGeometry.values()].find(g => g.kind === "line");
+        expect(original).toMatchObject({ start: { x: 0, y: 0 }, end: { x: width, y: 0 } });
+      }
+    }
+  );
 });

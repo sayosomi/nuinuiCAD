@@ -1,4 +1,4 @@
-import { analyzeExtractMember } from "./extractSemantic";
+import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
 import { knotSpans, knotField } from "./dslBezierKnots";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import { commonArgSpecs, constructionFor, constructionSpecsFor, isGeometryDeclarationCategory, type DslGeometryDeclarationCategory } from "./dslConstructions";
@@ -884,8 +884,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // qualified-module resolver's source spans are defined over the path
     // text. Keep the already-resolved target's member/instance spans exact so
     // editor consumers can use them without reconstructing `instance::member`.
+    const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const referenceTextStart = referenceSpan.end - referenceSpan.start === name.length + 1 ? 1 : 0;
-    const qualified = resolveQualifiedModuleExport(statementIndex, ownerIndex, name, referenceSpan, referenceTextStart);
+    const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, name, referenceSpan, referenceTextStart);
     if (qualified?.kind === "deferred") {
       const scalarExport = qualifiedScalarExportFor(qualified);
       if (scalarExport?.kind === "scalar") {
@@ -979,7 +980,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         })
       };
     }
-    const record = recordSourceLookup(statementIndex, ownerIndex, name, referenceSpan);
+    const record = recordSourceLookup(lookupIndex, ownerIndex, name, referenceSpan);
     if (record.kind === "record") {
       return {
         target: null,
@@ -998,8 +999,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     const path = parseDslReferenceToken(name);
     const lookup = path.absolute || path.segments.length > 1
-      ? resolveModuleLexicalPath(statementIndex, ownerIndex, path)
-      : resolveModuleLexicalDeclaration(statementIndex, ownerIndex, name);
+      ? resolveModuleLexicalPath(lookupIndex, ownerIndex, path)
+      : resolveModuleLexicalDeclaration(lookupIndex, ownerIndex, name);
     if (lookup.kind === "parameter") {
       if (lookup.parameter.parameter.recordTypeIdentity) {
         return {
@@ -1540,7 +1541,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   };
 
   const resolveBodyBareScalar = (statementIndex: number, ownerIndex: number, reference: { name: string; span: DslSpan }): ReferenceResolution | null => {
-    const lookup = resolveModuleLexicalDeclaration(statementIndex, ownerIndex, reference.name);
+    const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
+    const lookup = resolveModuleLexicalDeclaration(lookupIndex, ownerIndex, reference.name);
     if (lookup.kind !== "iteration") return null;
     const iterationOwner = moduleOwnerIndexOf(statements, lookup.statementIndex);
     if (iterationOwner !== ownerIndex) {
@@ -1593,6 +1595,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     geometryBuiltinResolver?: ModuleGeometryBuiltinReferenceResolver,
     expectedTypeRelatedSources: readonly DiagnosticRelatedSource[] = []
   ) => {
+    const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const local: LocalDiagnostic[] = [];
     const semantic = parseAndCheckModuleScalarExpression({
       raw,
@@ -1605,12 +1608,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           : resolution;
       },
       resolveCollectionIndex: (reference) => resolveCollectionIndex(
-        statementIndex,
+        lookupIndex,
         ownerIndex,
         reference
       ),
       resolveOptionalCollectionMatch: (reference) => resolveOptionalCollectionMatch(
-        statementIndex,
+        lookupIndex,
         ownerIndex,
         reference
       ),
@@ -2232,6 +2235,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       requireOptional?: boolean;
     } = {}
   ): ModuleGeometryReferenceSemantic => {
+    const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const statement = statements[statementIndex];
     if (
       expected === "line" &&
@@ -2310,18 +2314,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const collectionAnalysis = sourceNamespace.geometryArraySemanticAnalysis;
       const path = parseDslReferenceToken(base);
       const qualified = path.segments.length > 1
-        ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, baseSpan)
+        ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, baseSpan)
         : null;
       const deferredQualified = qualified?.kind === "deferred" ? qualified : null;
       const collection = deferredQualified
         ? qualifiedCollectionExportFor(deferredQualified)
         : null;
       const parameter = path.segments.length === 1 && !path.absolute
-        ? moduleParameterByName(statements, stableStatementIdByIndex, statementIndex, path.segments[0]!)
+        ? moduleParameterByName(statements, stableStatementIdByIndex, lookupIndex, path.segments[0]!)
         : null;
       const generatedLookup = ownerIndex === null
-        ? qualifiedSourceDeclarationResolution(sourceNamespace, statementIndex, path) ?? sourceDeclarationResolution(sourceNamespace, statementIndex, base)
-        : resolveModuleLexicalPath(statementIndex, ownerIndex, path);
+        ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, path) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, base)
+        : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
       const carrySource = generatedLookup.kind === "resolved" && generatedLookup.declaration.kind === "carry" && generatedLookup.declaration.statement.kind === "element"
         ? (() => {
             const carry = generatedLookup.declaration.statement.forCarries?.find((candidate) => candidate.name === generatedLookup.declaration.name);
@@ -2529,7 +2533,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           end: semanticSpan.start + reference.propertyRange.end
         }
       : inputMemberSpan;
-    const record = recordSourceLookup(statementIndex, ownerIndex, base, baseSpan);
+    const record = recordSourceLookup(lookupIndex, ownerIndex, base, baseSpan);
     if (record.kind === "record") {
       const member = recordMemberFor(record, reference.property ?? "");
       const memberRequiredValueType = member ? dslRequiredValueTypeOf(member.valueType) : null;
@@ -2580,7 +2584,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }));
       return semantic(null, "invalid", null, derivedRole);
     };
-    const qualified = resolveQualifiedModuleExport(statementIndex, ownerIndex, base, semanticSpan, reference.pathRange.start);
+    const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, semanticSpan, reference.pathRange.start);
     if (qualified?.kind === "deferred") {
       if (inputMembers[0] === "input") {
         addLocal(statementIndex, issue(
@@ -2678,11 +2682,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(null, qualified.kind === "forward" ? "forward" : qualified.kind === "undefined" ? "undefined" : qualified.kind === "outerCapture" ? "outerCapture" : "invalid", null, derivedRole);
     }
     const path = parseDslReferenceToken(base);
-    const overlayLookup = resolveModuleLexicalPath(statementIndex, ownerIndex, path);
+    const overlayLookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
     const lexicalLookup = overlayLookup.kind === "iteration"
       ? overlayLookup
       : ownerIndex === null
-        ? qualifiedSourceDeclarationResolution(sourceNamespace, statementIndex, path) ?? sourceDeclarationResolution(sourceNamespace, statementIndex, base)
+        ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, path) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, base)
         : overlayLookup;
     const occurrenceCandidates = reference.occurrenceIndex !== null && inputMembers[0] !== "input" &&
       !path.absolute && path.segments.length === 1 && lexicalLookup.kind === "undefined"
@@ -4356,6 +4360,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     ownerIndex: number | null,
     reference: ModuleGeometryPropertyReferenceInput
   ): ModuleGeometryPropertyReferenceResolution => {
+    const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const collectionAnalysis = sourceNamespace.geometryArraySemanticAnalysis;
     const collectionMatchBinder = [...(reference.collectionMatchBinders ?? [])].reverse().find((binder) =>
       binder.name === reference.elementName
@@ -4387,7 +4392,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       };
     }
     if (reference.property === "length" && collectionAnalysis) {
-      const qualified = resolveQualifiedModuleExport(statementIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
+      const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
       if (qualified?.kind === "deferred") {
         const exported = qualifiedCollectionExportFor(qualified);
         if (exported?.kind === "collection") {
@@ -4434,8 +4439,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
       const path = parseDslReferenceToken(reference.elementName);
       const lookup = ownerIndex === null
-        ? qualifiedSourceDeclarationResolution(sourceNamespace, statementIndex, path) ?? sourceDeclarationResolution(sourceNamespace, statementIndex, reference.elementName)
-        : resolveModuleLexicalPath(statementIndex, ownerIndex, path);
+        ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, path) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, reference.elementName)
+        : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
       if (lookup.kind === "parameter") {
         if (isDslArrayValueType(lookup.parameter.parameter.valueType)) {
           const parameterTarget = {
@@ -4540,13 +4545,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (reference.occurrenceIndex && collectionAnalysis) {
       const collectionPath = parseDslReferenceToken(reference.elementName);
       const qualified = collectionPath.segments.length > 1
-        ? resolveQualifiedModuleExport(statementIndex, ownerIndex, reference.elementName, reference.elementNameSpan)
+        ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan)
         : null;
       const qualifiedCollection = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
       const lookup = !qualified
         ? ownerIndex === null
-          ? qualifiedSourceDeclarationResolution(sourceNamespace, statementIndex, collectionPath) ?? sourceDeclarationResolution(sourceNamespace, statementIndex, reference.elementName)
-          : resolveModuleLexicalPath(statementIndex, ownerIndex, collectionPath)
+          ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, collectionPath) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, reference.elementName)
+          : resolveModuleLexicalPath(lookupIndex, ownerIndex, collectionPath)
         : null;
       const collectionValue = lookup?.kind === "resolved" && lookup.declaration.kind === "typedDeclaration"
         ? collectionValueSemanticForStatement(collectionAnalysis, lookup.declaration.statementIndex)
@@ -4597,7 +4602,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }
       }
     }
-    const record = recordSourceLookup(statementIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
+    const record = recordSourceLookup(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
     if (record.kind === "record") {
       const fieldTarget = recordFieldTargetFor(record, reference);
       if (!fieldTarget) {
@@ -4684,7 +4689,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         };
       }
     }
-    const qualified = resolveQualifiedModuleExport(statementIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
+    const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
     if (qualified?.kind === "deferred") {
       const exported = qualifiedScalarExportFor(qualified);
       const numericTarget = exported?.kind === "geometry"
@@ -4721,11 +4726,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return { target: null, type: null, resolution: qualified.kind === "forward" ? "forward" : qualified.kind === "undefined" ? "undefined" : qualified.kind === "outerCapture" ? "outerCapture" : "invalid" };
     }
     const path = parseDslReferenceToken(reference.elementName);
-    const overlayLookup = resolveModuleLexicalPath(statementIndex, ownerIndex, path);
+    const overlayLookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
     const lexicalLookup = overlayLookup.kind === "iteration" || path.absolute
       ? overlayLookup
       : ownerIndex === null
-        ? qualifiedSourceDeclarationResolution(sourceNamespace, statementIndex, path) ?? sourceDeclarationResolution(sourceNamespace, statementIndex, reference.elementName)
+        ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, path) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, reference.elementName)
         : overlayLookup;
     const occurrenceCandidates = reference.occurrenceIndex !== null && !path.absolute &&
       path.segments.length === 1 && lexicalLookup.kind === "undefined"
@@ -4988,8 +4993,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   };
 
   optionalMemberResolver.current = (statementIndex, ownerIndex, reference) => {
+    const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const valueTypeForName = (name: string, span: DslSpan): DslValueType | null => {
-      const record = recordSourceLookup(statementIndex, ownerIndex, name, span);
+      const record = recordSourceLookup(lookupIndex, ownerIndex, name, span);
       if (record.kind === "record") {
         const recordTarget = record.target;
         if (recordTarget.kind === "recordValue") {
@@ -5001,7 +5007,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           return definition?.parameters[recordTarget.parameterIndex]?.valueType ?? null;
         }
         if (recordTarget.kind === "deferredModuleRecordExport") {
-          const qualified = resolveQualifiedModuleExport(statementIndex, ownerIndex, name, span);
+          const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, name, span);
           const exported = qualified?.kind === "deferred" ? qualifiedRecordExportFor(qualified) : null;
           if (exported?.kind === "record" && exported.valueType) return exported.valueType;
         }
@@ -5009,13 +5015,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
       const path = parseDslReferenceToken(name);
       if (path.segments.length > 1) {
-        const qualified = resolveQualifiedModuleExport(statementIndex, ownerIndex, name, span);
+        const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, name, span);
         const exported = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
         if (exported?.kind === "collection") return exported.declaredValueType ?? exported.valueType;
       }
       const lookup = path.segments.length > 1
-        ? resolveModuleLexicalPath(statementIndex, ownerIndex, path)
-        : resolveModuleLexicalDeclaration(statementIndex, ownerIndex, name);
+        ? resolveModuleLexicalPath(lookupIndex, ownerIndex, path)
+        : resolveModuleLexicalDeclaration(lookupIndex, ownerIndex, name);
       if (lookup.kind === "parameter") return lookup.parameter.parameter.valueType;
       if (lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration" && lookup.declaration.statement.kind === "typedDeclaration") {
         return lookup.declaration.statement.valueType;
