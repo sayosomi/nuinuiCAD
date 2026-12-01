@@ -1,0 +1,202 @@
+import { dirname, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it, vi } from "vitest";
+import type { TestProject, TestSpecification } from "vitest/node";
+import { createRustStdioGlobalSetup } from "./rustStdioGlobalSetup";
+
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const targetFile = (path: string) => resolve(repositoryRoot, path);
+const outputPreviewFile = targetFile("src/vscode/OutputPreviewApp.test.tsx");
+const existingTargetFiles = [
+  targetFile("test/rootConstPointRust.integration.test.ts"),
+  targetFile("test/vscodeGraphForwarding.integration.test.tsx"),
+  targetFile("vscode-extension/src/multiDocumentHost.test.ts")
+];
+const allTargetFiles = [...existingTargetFiles, outputPreviewFile];
+const binaryKey = "rustStdioParityBinaryPath";
+
+type RerunHandler = (specifications: TestSpecification[]) => Promise<void>;
+
+const specificationsFor = (files: string[]): TestSpecification[] =>
+  files.map(moduleId => ({ moduleId }) as TestSpecification);
+
+const createProject = (files: string[], watch = false) => {
+  const provided: Array<[unknown, unknown]> = [];
+  let rerunHandler: RerunHandler | undefined;
+  const config = { root: repositoryRoot, watch, watchTriggerPatterns: [] as Array<{
+    pattern: RegExp;
+    testsToRun: () => string[];
+  }> };
+  const project = {
+    vitest: {
+      filenamePattern: undefined,
+      config,
+      getRelevantTestSpecifications: vi.fn(async () => specificationsFor(files))
+    },
+    provide: vi.fn((key: unknown, value: unknown) => { provided.push([key, value]); }),
+    onTestsRerun: vi.fn((callback: RerunHandler) => { rerunHandler = callback; })
+  } as unknown as TestProject;
+  return {
+    project,
+    config,
+    provided,
+    get rerunHandler() { return rerunHandler; }
+  };
+};
+
+const createDependencies = (snapshotCount = 1) => {
+  const snapshots = Array.from({ length: snapshotCount }, (_, index) => ({
+    directory: `/tmp/nuinuicad-rust-snapshot-generation-${index + 1}`,
+    binary: `/tmp/nuinuicad-rust-snapshot-generation-${index + 1}/evaluation_stdio`
+  }));
+  const runCargoBuild = vi.fn(async () => ({ stdout: "", stderr: "" }));
+  const createSnapshot = vi.fn(() => {
+    const snapshot = snapshots.shift();
+    if (!snapshot) throw new Error("No test snapshot remains");
+    return snapshot;
+  });
+  const removeSnapshot = vi.fn((directory: string, options: { recursive: true; force: true }) => {
+    if (directory.length === 0 || !options.recursive || !options.force) {
+      throw new Error("Snapshot cleanup must be recursive and forced");
+    }
+  });
+  return { runCargoBuild, createSnapshot, removeSnapshot };
+};
+
+describe("Rust stdio global prebuild selection", () => {
+  it("selects OutputPreviewApp by its exact test-file identity", async () => {
+    const dependencies = createDependencies();
+    const { project, provided } = createProject([outputPreviewFile]);
+
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
+
+    expect(dependencies.runCargoBuild).toHaveBeenCalledTimes(1);
+    expect(provided.filter(([key]) => key === binaryKey).at(-1)?.[1])
+      .toBe("/tmp/nuinuicad-rust-snapshot-generation-1/evaluation_stdio");
+    cleanup?.();
+  });
+
+  it.each(existingTargetFiles)("keeps existing Rust stdio suite selection for %s", async file => {
+    const dependencies = createDependencies();
+    const { project } = createProject([file]);
+
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
+
+    expect(dependencies.runCargoBuild).toHaveBeenCalledTimes(1);
+    cleanup?.();
+  });
+
+  it("does not select an unrelated or similarly named test file", async () => {
+    const dependencies = createDependencies();
+    const { project } = createProject([
+      targetFile("src/vscode/OutputPreviewApp.test.tsx.backup"),
+      targetFile("src/vscode/OutputPreviewApp.tsx")
+    ]);
+
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
+
+    expect(dependencies.runCargoBuild).not.toHaveBeenCalled();
+    expect(dependencies.createSnapshot).not.toHaveBeenCalled();
+    expect(project.provide).not.toHaveBeenCalled();
+    expect(cleanup).toBeUndefined();
+  });
+
+  it("uses one global prebuild for the combined selected suites", async () => {
+    const dependencies = createDependencies();
+    const { project, provided } = createProject(allTargetFiles);
+
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
+
+    expect(dependencies.runCargoBuild).toHaveBeenCalledTimes(1);
+    expect(dependencies.createSnapshot).toHaveBeenCalledTimes(1);
+    expect(provided.filter(([key]) => key === binaryKey).at(-1)?.[1])
+      .toBe("/tmp/nuinuicad-rust-snapshot-generation-1/evaluation_stdio");
+    cleanup?.();
+  });
+
+  it("reuses the published snapshot identity and cleans up every run generation", async () => {
+    const dependencies = createDependencies(2);
+    const harness = createProject(allTargetFiles, true);
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+    const firstPath = harness.provided.filter(([key]) => key === binaryKey).at(-1)?.[1];
+    expect(firstPath).toBe("/tmp/nuinuicad-rust-snapshot-generation-1/evaluation_stdio");
+
+    const rerunHandler = harness.rerunHandler;
+    expect(rerunHandler).toBeTypeOf("function");
+    await rerunHandler!(specificationsFor(allTargetFiles));
+    const publishedPaths = harness.provided.filter(([key, value]) => key === binaryKey && typeof value === "string" && value.length > 0)
+      .map(([, value]) => value);
+    expect(dependencies.runCargoBuild).toHaveBeenCalledTimes(2);
+    expect(publishedPaths).toEqual([
+      "/tmp/nuinuicad-rust-snapshot-generation-1/evaluation_stdio",
+      "/tmp/nuinuicad-rust-snapshot-generation-2/evaluation_stdio"
+    ]);
+
+    cleanup?.();
+    expect(dependencies.removeSnapshot.mock.calls.map(([directory]) => directory)).toEqual([
+      "/tmp/nuinuicad-rust-snapshot-generation-1",
+      "/tmp/nuinuicad-rust-snapshot-generation-2"
+    ]);
+  });
+
+  it("rebuilds once when a Rust source watch trigger invalidates the selected run", async () => {
+    const dependencies = createDependencies(2);
+    const harness = createProject(allTargetFiles, true);
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+    const trigger = harness.config.watchTriggerPatterns[0]!;
+    const rustSource = targetFile("rust-evaluator/src/evaluator.rs").replace(/\\/g, "/");
+    const cargoLock = targetFile("rust-evaluator/Cargo.lock").replace(/\\/g, "/");
+    expect(trigger.pattern.test(rustSource)).toBe(true);
+    expect(trigger.pattern.test(cargoLock)).toBe(true);
+    expect(trigger.pattern.test(targetFile("docs/ARCHITECTURE.md").replace(/\\/g, "/"))).toBe(false);
+    expect(trigger.testsToRun()).toEqual(allTargetFiles.map(file => relative(repositoryRoot, file).replace(/\\/g, "/")));
+
+    const rerunHandler = harness.rerunHandler;
+    expect(rerunHandler).toBeTypeOf("function");
+    await rerunHandler!(specificationsFor(allTargetFiles));
+
+    expect(dependencies.runCargoBuild).toHaveBeenCalledTimes(2);
+    expect(dependencies.createSnapshot).toHaveBeenCalledTimes(2);
+    cleanup?.();
+    expect(dependencies.removeSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves a clear failure and empty injection when Cargo prebuild fails", async () => {
+    const dependencies = createDependencies();
+    const buildError = Object.assign(new Error("Cargo stopped"), {
+      code: 101,
+      stdout: "",
+      stderr: "Cargo diagnostic"
+    });
+    dependencies.runCargoBuild.mockRejectedValue(buildError);
+    const { project, provided } = createProject([outputPreviewFile]);
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      await expect(createRustStdioGlobalSetup(dependencies)(project))
+        .rejects.toThrow(/Rust evaluation_stdio Cargo build failed.*exit code 101/);
+      expect(dependencies.createSnapshot).not.toHaveBeenCalled();
+      expect(provided.filter(([key]) => key === binaryKey).at(-1)?.[1]).toBe("");
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("Cargo build failed"));
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("preserves a clear failure and empty injection when snapshot publication fails", async () => {
+    const dependencies = createDependencies();
+    dependencies.createSnapshot.mockImplementation(() => { throw new Error("snapshot publication fault"); });
+    const { project, provided } = createProject([outputPreviewFile]);
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      await expect(createRustStdioGlobalSetup(dependencies)(project))
+        .rejects.toThrow(/executable snapshot could not be published/);
+      expect(dependencies.runCargoBuild).toHaveBeenCalledTimes(1);
+      expect(provided.filter(([key]) => key === binaryKey).at(-1)?.[1]).toBe("");
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("snapshot could not be published"));
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+});

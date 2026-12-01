@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { relative, resolve, sep } from "node:path";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
@@ -39,6 +42,35 @@ import * as documentCompiler from "@nuinuicad/nui-language/document";
 import type { VscodeToExtensionMessage, VscodeWebviewApi } from "./protocol";
 import { outputPreviewManualE2eSource } from "./outputPreviewManualFixture";
 import * as vscodeCanvasRibbonIcons from "./vscodeCanvasRibbonIcons";
+
+const assertRustStdioSnapshot = (binaryPath: string) => {
+  const resolvedBinaryPath = realpathSync(binaryPath);
+  const stats = statSync(resolvedBinaryPath);
+  expect(stats.isFile()).toBe(true);
+  expect(stats.mode & 0o111).not.toBe(0);
+  expect(stats.mode & 0o222).toBe(0);
+  const pathFromCheckout = relative(resolve(process.cwd()), resolvedBinaryPath);
+  expect(pathFromCheckout === "" || (
+    pathFromCheckout !== ".." &&
+    !pathFromCheckout.startsWith(`..${sep}`)
+  )).toBe(false);
+  const identity = createHash("sha256").update(readFileSync(resolvedBinaryPath)).digest("hex");
+  console.info(`[nuinuicad] Output Preview Rust snapshot sha256=${identity}`);
+};
+
+const requireRustStdioParityBinaryPath = (injectedBinaryPath: unknown): string => {
+  if (typeof injectedBinaryPath !== "string" || injectedBinaryPath.length === 0) {
+    throw new Error(
+      '[nuinuicad] Vitest did not provide a non-empty "rustStdioParityBinaryPath" for the Output Preview Rust test.'
+    );
+  }
+  return injectedBinaryPath;
+};
+
+const withRequiredRustStdioParityBinary = <T,>(
+  injectedBinaryPath: unknown,
+  createClient: (prebuiltBinaryPath: string) => T
+): T => createClient(requireRustStdioParityBinaryPath(injectedBinaryPath));
 
 const mocks = vi.hoisted(() => ({
   evaluateOutputPlan: vi.fn()
@@ -2448,8 +2480,11 @@ describe("Output Preview application", () => {
     expect(compiled.diagnostics).toEqual([]);
     const prepared = publication.canvasRuntime?.preparedRustEvaluation;
     if (!isLastGoodDslDocument(compiled) || !prepared) throw new Error("missing exact Host compile");
-    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
-    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    const rust = withRequiredRustStdioParityBinary(binary, prebuiltBinaryPath => {
+      assertRustStdioSnapshot(prebuiltBinaryPath);
+      return createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
+    });
     try {
       const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
       const plan = await actual.evaluateOutputPlan({
@@ -2564,8 +2599,11 @@ describe("Output Preview application", () => {
     if (!isLastGoodDslDocument(compiled) || !publication.canvasRuntime?.preparedRustEvaluation) {
       throw new Error("missing imported Module compile or prepared Rust evaluation");
     }
-    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
-    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    const rust = withRequiredRustStdioParityBinary(binary, prebuiltBinaryPath => {
+      assertRustStdioSnapshot(prebuiltBinaryPath);
+      return createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
+    });
     try {
       const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
       const evaluate = () => evaluatePreparedRust(publication.canvasRuntime!.preparedRustEvaluation, rust.evaluateInput);
@@ -4739,6 +4777,40 @@ describe("Output Preview application", () => {
       normalizedSourceOffset: source.indexOf("print A(") + 2
     });
     await waitFor(() => expect(screen.getByLabelText("Output preview").querySelectorAll('[data-output-preview-layer="reveal-highlight"]')).toHaveLength(2));
+  });
+});
+
+describe("required Rust stdio binary injection", () => {
+  it("passes the provided prebuilt snapshot path to the client", () => {
+    const createClient = vi.fn((prebuiltBinaryPath: string) => ({ prebuiltBinaryPath }));
+    const path = "/tmp/nuinuicad-rust-snapshot-generation-1/evaluation_stdio";
+
+    const client = withRequiredRustStdioParityBinary(path, createClient);
+
+    expect(client).toEqual({ prebuiltBinaryPath: path });
+    expect(createClient).toHaveBeenCalledTimes(1);
+    expect(createClient).toHaveBeenCalledWith(path);
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["empty", ""],
+    ["non-string null", null],
+    ["non-string number", 7],
+    ["non-string object", {}]
+  ])("fails closed for %s injection without a Cargo fallback or process spawn", (_label, injectedPath) => {
+    const cargoBuild = vi.fn();
+    const processSpawn = vi.fn();
+    const createClient = vi.fn((prebuiltBinaryPath: string) => {
+      if (!prebuiltBinaryPath) cargoBuild();
+      processSpawn();
+    });
+
+    expect(() => withRequiredRustStdioParityBinary(injectedPath, createClient))
+      .toThrow(/non-empty "rustStdioParityBinaryPath"/);
+    expect(createClient).not.toHaveBeenCalled();
+    expect(cargoBuild).not.toHaveBeenCalled();
+    expect(processSpawn).not.toHaveBeenCalled();
   });
 });
 
