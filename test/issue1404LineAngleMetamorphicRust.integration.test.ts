@@ -15,12 +15,39 @@ type Geometry = "line" | "arc" | "bezier";
 type Route = "direct" | "alias" | "module";
 type Key = "start" | "end";
 type Variant = "BASE" | "T1" | "T2" | "T3" | "O1" | "O2" | "R1";
-const geometries: Geometry[] = ["line", "arc", "bezier"];
-const routes: Route[] = ["direct", "alias", "module"];
-const keys: Key[] = ["start", "end"];
-const variants: Variant[] = ["BASE", "T1", "T2", "T3", "O1", "O2", "R1"];
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const degrees = (angle: number) => angle * Math.PI / 180;
+// #1406's S cases independently cover direct-final vs alias/Module-base for
+// every geometry and endpoint, including the same-line route baselines.
+// Keep this table focused on the transformations that #1404 owns.
+const representativeCases: ReadonlyArray<{
+  geometry: Geometry;
+  route: Route;
+  aKey: Key;
+  bKey: Key;
+  variant: Variant;
+}> = [
+  { geometry: "line", route: "direct", aKey: "start", bKey: "start", variant: "BASE" },
+  { geometry: "line", route: "direct", aKey: "start", bKey: "start", variant: "T1" },
+  { geometry: "line", route: "direct", aKey: "start", bKey: "start", variant: "O1" },
+  { geometry: "line", route: "direct", aKey: "start", bKey: "start", variant: "R1" },
+  { geometry: "line", route: "direct", aKey: "end", bKey: "end", variant: "BASE" },
+  { geometry: "line", route: "direct", aKey: "end", bKey: "end", variant: "T2" },
+  { geometry: "arc", route: "alias", aKey: "start", bKey: "end", variant: "BASE" },
+  { geometry: "arc", route: "alias", aKey: "start", bKey: "end", variant: "T3" },
+  { geometry: "arc", route: "alias", aKey: "start", bKey: "end", variant: "O2" },
+  { geometry: "arc", route: "alias", aKey: "start", bKey: "end", variant: "R1" },
+  { geometry: "arc", route: "alias", aKey: "end", bKey: "start", variant: "BASE" },
+  { geometry: "arc", route: "alias", aKey: "end", bKey: "start", variant: "T1" },
+  { geometry: "bezier", route: "module", aKey: "start", bKey: "end", variant: "BASE" },
+  { geometry: "bezier", route: "module", aKey: "start", bKey: "end", variant: "T2" },
+  { geometry: "bezier", route: "module", aKey: "start", bKey: "end", variant: "O1" },
+  { geometry: "bezier", route: "module", aKey: "start", bKey: "end", variant: "R1" },
+  { geometry: "bezier", route: "module", aKey: "end", bKey: "start", variant: "BASE" },
+  { geometry: "bezier", route: "module", aKey: "end", bKey: "start", variant: "T3" },
+  { geometry: "bezier", route: "module", aKey: "end", bKey: "start", variant: "O2" }
+];
+
 const axisAngle = (a: number, b: number) => {
   const dot = Math.cos(degrees(a)) * Math.cos(degrees(b)) + Math.sin(degrees(a)) * Math.sin(degrees(b));
   return Math.acos(Math.min(1, Math.max(0, Math.abs(dot)))) * 180 / Math.PI;
@@ -74,10 +101,9 @@ describe("Issue #1404 lineAngle translation, source-order, and renaming invarian
   beforeAll(() => { rust = createRustStdioParityClient(root); }, 120_000);
   afterAll(() => rust?.dispose());
 
-  it("checks the analytic result, selected identity, and production parity in every cell", async () => {
+  it("checks the analytic result, selected identity, and production parity in each representative case", async () => {
     const baselines = new Map<string, number>();
-    let checked = 0;
-    for (const geometry of geometries) for (const route of routes) for (const aKey of keys) for (const bKey of keys) for (const variant of variants) {
+    for (const { geometry, route, aKey, bKey, variant } of representativeCases) {
       const id = `${geometry}-${route}-${aKey}-${bKey}-${variant}`;
       const { source, expected, aName } = program(geometry, route, aKey, bKey, variant);
       let fixture: ReturnType<typeof fixtureFromSource>;
@@ -124,9 +150,11 @@ describe("Issue #1404 lineAngle translation, source-order, and renaming invarian
       expect(Math.abs(production - expected), `${id} production Rust\n${source}`).toBeLessThanOrEqual(1e-6);
       const baselineKey = `${geometry}-${route}-${aKey}-${bKey}`;
       if (variant === "BASE") baselines.set(baselineKey, production);
-      else expect(Math.abs(production - baselines.get(baselineKey)!), `${id} invariant`).toBeLessThanOrEqual(1e-6);
-      checked++;
+      else {
+        const baseline = baselines.get(baselineKey);
+        if (baseline === undefined) throw new Error(`${id}: missing BASE evaluation`);
+        expect(Math.abs(production - baseline), `${id} invariant`).toBeLessThanOrEqual(1e-6);
+      }
     }
-    expect(checked).toBe(252);
   }, 600_000);
 });
