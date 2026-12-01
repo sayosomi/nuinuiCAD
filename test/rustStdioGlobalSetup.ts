@@ -23,7 +23,8 @@ const binaryPath = join(cargoTargetDirectory, "debug", binaryName);
 const targetTestFiles = new Set([
   resolve(repositoryRoot, "test/rootConstPointRust.integration.test.ts"),
   resolve(repositoryRoot, "test/vscodeGraphForwarding.integration.test.tsx"),
-  resolve(repositoryRoot, "vscode-extension/src/multiDocumentHost.test.ts")
+  resolve(repositoryRoot, "vscode-extension/src/multiDocumentHost.test.ts"),
+  resolve(repositoryRoot, "src/vscode/OutputPreviewApp.test.tsx")
 ]);
 
 type VitestSelectionContext = TestProject["vitest"] & { filenamePattern?: string[] };
@@ -120,7 +121,21 @@ const installRustSourceWatchTrigger = (project: TestProject, selectedFiles: stri
   ];
 };
 
-export default async function rustStdioGlobalSetup(project: TestProject): Promise<(() => void) | void> {
+type RustStdioSetupDependencies = {
+  runCargoBuild: typeof runCargoBuild;
+  createSnapshot: typeof createSnapshot;
+  removeSnapshot: (directory: string, options: { recursive: true; force: true }) => void;
+};
+
+const productionDependencies: RustStdioSetupDependencies = {
+  runCargoBuild,
+  createSnapshot,
+  removeSnapshot: rmSync
+};
+
+export const createRustStdioGlobalSetup = (
+  dependencies: RustStdioSetupDependencies = productionDependencies
+) => async (project: TestProject): Promise<(() => void) | void> => {
   const vitest = project.vitest as VitestSelectionContext;
   const selectedSpecifications = await project.vitest.getRelevantTestSpecifications(vitest.filenamePattern);
   const selectedTargets = selectedSpecifications.filter(isTargetSpecification);
@@ -143,7 +158,7 @@ export default async function rustStdioGlobalSetup(project: TestProject): Promis
     let stdout = "";
     let stderr = "";
     try {
-      ({ stdout, stderr } = await runCargoBuild());
+      ({ stdout, stderr } = await dependencies.runCargoBuild());
     } catch (error) {
       const buildError = error as CargoBuildError;
       writeCargoDiagnostics(buildError.stdout ?? stdout, buildError.stderr ?? stderr);
@@ -159,7 +174,7 @@ export default async function rustStdioGlobalSetup(project: TestProject): Promis
     writeCargoDiagnostics(stdout, stderr);
     let snapshotDirectory: string | undefined;
     try {
-      const snapshot = createSnapshot();
+      const snapshot = dependencies.createSnapshot();
       snapshotDirectory = snapshot.directory;
       project.provide(providedBinaryKey as never, snapshot.binary as never);
       snapshots.add(snapshot.directory);
@@ -167,7 +182,7 @@ export default async function rustStdioGlobalSetup(project: TestProject): Promis
       return;
     } catch (error) {
       project.provide(providedBinaryKey as never, "" as never);
-      if (snapshotDirectory) rmSync(snapshotDirectory, { recursive: true, force: true });
+      if (snapshotDirectory) dependencies.removeSnapshot(snapshotDirectory, { recursive: true, force: true });
       const message = `[nuinuicad] Rust evaluation_stdio build succeeded, but its executable snapshot could not be published: ${String(error)}`;
       console.error(message);
       throw new Error(message, { cause: error });
@@ -181,7 +196,9 @@ export default async function rustStdioGlobalSetup(project: TestProject): Promis
   await prepareForRun();
   return () => {
     for (const snapshotDirectory of snapshots) {
-      rmSync(snapshotDirectory, { recursive: true, force: true });
+      dependencies.removeSnapshot(snapshotDirectory, { recursive: true, force: true });
     }
   };
-}
+};
+
+export default createRustStdioGlobalSetup();
