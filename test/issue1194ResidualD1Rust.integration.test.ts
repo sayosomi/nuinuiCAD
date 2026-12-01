@@ -12,6 +12,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess, resolveRustEvaluationBinaryPath } from "../src/node/rustEvaluationProcess";
 import { residuals as cells, type ResidualCell as Cell } from "./fixtures/issue1194-d1/residual-model";
+import { RustStdioTestLifecycle } from "./rustStdioTestLifecycle";
 import initialRegistry from "./fixtures/issue1194-d1/input-registry.json";
 import frozen from "./fixtures/issue1194-d1/residual-freeze.json";
 import residualRegistry from "./fixtures/issue1194-d1/residual-input-registry.json";
@@ -48,8 +49,7 @@ const accepted = new Set<string>([...initialRegistry.acceptedSha256, ...residual
 let rust: RustEvaluationProcess | undefined;
 let child: ChildProcessWithoutNullStreams | undefined;
 let closed: Promise<void> | undefined;
-let stopping = false;
-let resourceError: Error | undefined;
+const lifecycle = new RustStdioTestLifecycle(() => rust?.dispose());
 const record = (file: string, v: Record<string, unknown>) => { if (evidence) appendFileSync(join(evidence, file), json({ runId, phase, sourceTreeSha256, ...v }) + "\n"); };
 
 beforeAll(() => {
@@ -68,32 +68,49 @@ beforeAll(() => {
     spawnProcess: ((...args: Parameters<typeof spawn>) => {
       child = spawn(...args) as ChildProcessWithoutNullStreams;
       closed = new Promise(resolve => {
-        child!.once("close", (code, signal) => { if (!stopping) resourceError = new Error(`Rust unexpected close ${code}/${signal}`); resolve(); });
-        child!.once("error", e => { resourceError = e; });
+        child!.once("close", () => resolve());
       });
+      lifecycle.observeChild(child);
       child.stdout.on("data", chunk => record("transport.ndjson", { phase: "stdout", data: String(chunk) }));
       writes = vi.spyOn(child.stdin, "write");
-      child.stdin.on("error", (e: NodeJS.ErrnoException) => { if (!stopping || !["EPIPE", "ERR_STREAM_DESTROYED"].includes(e.code ?? "")) resourceError = e; });
       return child;
     }) as typeof spawn
   });
-  watchdog = setTimeout(() => { resourceError = new Error("Rust process lifetime exceeded 10 minutes"); rust?.dispose(); }, 600_000);
+  watchdog = setTimeout(() => {
+    lifecycle.recordFailure("watchdog", new Error("Rust process lifetime exceeded 10 minutes"), { pid: child?.pid });
+    lifecycle.disposeProcess("watchdog", { pid: child?.pid });
+  }, 600_000);
 }, 130_000);
 
 afterAll(async () => {
-  stopping = true;
   clearTimeout(watchdog);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    rust?.dispose();
-    if (closed) await Promise.race([closed, new Promise<never>((_, reject) => { timer = setTimeout(() => { child?.kill("SIGKILL"); reject(new Error("Rust cleanup timeout")); }, 5_000); })]);
+    lifecycle.disposeProcess("suite-cleanup", { pid: child?.pid });
+    if (closed) {
+      try {
+        await Promise.race([closed, new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            const timeout = new Error("Rust cleanup timeout");
+            lifecycle.recordFailure("cleanup-timeout", timeout, { pid: child?.pid });
+            try { child?.kill("SIGKILL"); }
+            catch (error) { lifecycle.recordFailure("cleanup-sigkill-error", error, { pid: child?.pid }); }
+            reject(lifecycle.primaryError ?? timeout);
+          }, 5_000);
+        })]);
+      } catch (error) {
+        lifecycle.recordFailure("cleanup-wait", error, { pid: child?.pid });
+      }
+    }
   } finally {
     clearTimeout(timer);
     writes?.mockRestore();
-    record("runs.ndjson", { mode, counts, accepted: accepted.size, results, resourceError: resourceError?.message });
-    console.info(json({ mode, counts, accepted: accepted.size, results }));
+    lifecycle.stopObserving();
+    const lifecycleSnapshot = lifecycle.snapshot();
+    record("runs.ndjson", { mode, counts, accepted: accepted.size, results, lifecycle: lifecycleSnapshot });
+    console.info(json({ mode, counts, accepted: accepted.size, results, lifecycle: lifecycleSnapshot }));
   }
-  if (resourceError) throw resourceError;
+  if (lifecycle.primaryError) throw lifecycle.primaryError;
 }, 10_000);
 
 const compile = async (c: Cell) => {
@@ -118,7 +135,7 @@ const compile = async (c: Cell) => {
 };
 
 for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_RESIDUAL_IDS || process.env.ISSUE1194_RESIDUAL_IDS.split(",").includes(c.id))) it(c.id, async () => {
-  if (resourceError) throw resourceError;
+  if (lifecycle.primaryError) throw lifecycle.primaryError;
   const failures: string[] = [];
   const check = (boundary: string, f: () => void) => { try { f(); } catch (e) { failures.push(`${boundary}: ${String(e)}`); } };
   const sha256 = bundleHash(c);
@@ -132,8 +149,8 @@ for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_RES
   const canonicalSha256 = bundleHash(fixture);
   try { output = await compile(fixture); }
   catch (e) {
-    if (e instanceof RangeError || /out of memory|stack overflow|allocation failed/i.test(String(e))) resourceError = e instanceof Error ? e : new Error(String(e));
-    const row = { id: c.id, sha256, canonicalSha256, status: resourceError ? "BLOCKED" : "UNRESOLVED", boundary: "compiler-exception", exception: String(e), stack: e instanceof Error ? e.stack : undefined };
+    if (e instanceof RangeError || /out of memory|stack overflow|allocation failed/i.test(String(e))) lifecycle.recordFailure("compiler-resource-error", e, { caseId: c.id });
+    const row = { id: c.id, sha256, canonicalSha256, status: lifecycle.primaryError ? "BLOCKED" : "UNRESOLVED", boundary: "compiler-exception", exception: String(e), stack: e instanceof Error ? e.stack : undefined };
     record("compiler.ndjson", row); results.push(row);
     if (mode === "verify") throw e;
     return;
@@ -173,16 +190,18 @@ for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_RES
   record("raw.ndjson", { id: c.id, sha256, canonicalSha256, phase: "before-rust", wire: prepared.input, rustEligible: prepared.rustEligible, reference, failures });
   if (prepared.rustEligible) {
     counts.production++;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      production = await Promise.race([rust!.request(prepared.input), new Promise<never>((_, reject) => { timer = setTimeout(() => { resourceError = new Error("Rust request timeout"); rust?.dispose(); reject(resourceError); }, 10_000); })]) as EvaluationPayload;
+      production = await lifecycle.request(() => rust!.request(prepared.input), {
+        caseId: c.id,
+        timeoutMs: 10_000,
+        timeoutError: () => new Error("Rust request timeout")
+      }) as EvaluationPayload;
       expect(JSON.parse(String(writes!.mock.calls.at(-1)![0])).input).toEqual(JSON.parse(JSON.stringify(prepared.input)));
       check("Rust", () => assertPayload(production!));
       check("TS/Rust parity", () => expect(normalizeParityPayload(production)).toEqual(normalizeParityPayload(reference)));
     } catch (e) { failures.push(`Rust request: ${String(e)}`); }
-    finally { clearTimeout(timer); }
   } else failures.push("normal Rust eligibility false");
-  record("raw.ndjson", { id: c.id, sha256, canonicalSha256, phase: "after-rust", production, failures });
-  results.push({ id: c.id, sha256, canonicalSha256, status: failures.length ? "UNRESOLVED" : "PASS", rustEligible: prepared.rustEligible, failures });
+  record("raw.ndjson", { id: c.id, sha256, canonicalSha256, phase: "after-rust", production, failures, lifecycle: lifecycle.snapshot() });
+  results.push({ id: c.id, sha256, canonicalSha256, status: lifecycle.primaryError ? "BLOCKED" : failures.length ? "UNRESOLVED" : "PASS", rustEligible: prepared.rustEligible, failures });
   if (mode === "verify") expect(failures, c.id).toEqual([]);
 }, 60_000);
