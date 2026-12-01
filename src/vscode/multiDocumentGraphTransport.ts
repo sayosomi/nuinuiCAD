@@ -1,5 +1,5 @@
 import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
-import { parseDslSnapshot } from "@nuinuicad/nui-language";
+import { parseDslSnapshot, type DslDiagnosticPresentation } from "@nuinuicad/nui-language";
 import {
   deserializeSourceEditingDocument,
   type SerializedSourceEditingDocument,
@@ -72,6 +72,7 @@ export type VscodeMultiDocumentGraphSnapshot = {
   diagnostics: readonly {
     code: string;
     message: string;
+    presentation?: DslDiagnosticPresentation;
     location: VscodeMultiDocumentSourceLocation;
     relatedLocations: readonly VscodeMultiDocumentSourceLocation[];
   }[];
@@ -100,6 +101,19 @@ export type VscodeMultiDocumentGraphPublication = (
     sequence: number;
     sourceEditing?: SerializedSourceEditingDocument;
     error?: string;
+    errorSourceProvenance?: {
+      documentUri: string;
+      sourceRevision: number;
+      range: { from: number; to: number };
+      diagnostic: {
+        message: string;
+        code?: string;
+        presentation?: DslDiagnosticPresentation;
+      };
+      diagnosticIdentity: string;
+      severity: "error";
+      graphAuthority: VscodeOutputPreviewGraphAuthority;
+    };
   };
 };
 
@@ -280,6 +294,7 @@ export const vscodeMultiDocumentGraphSnapshot = (
   diagnostics: graph.diagnostics.map((diagnostic) => ({
     code: diagnostic.code,
     message: diagnostic.message,
+    ...(diagnostic.presentation === undefined ? {} : { presentation: diagnostic.presentation }),
     location: sourceLocation(diagnostic.location),
     relatedLocations: (diagnostic.relatedLocations ?? []).map(sourceLocation)
   }))

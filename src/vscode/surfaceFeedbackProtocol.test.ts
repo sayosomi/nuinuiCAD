@@ -24,6 +24,95 @@ describe("surface feedback protocol", () => {
     })).toBe(true);
   });
 
+  it("accepts only valid current physical spans on surface diagnostics", () => {
+    const publication = {
+      type: "surfaceDiagnosticsPublication",
+      incarnationId: "output-preview-1",
+      surface: "outputPreview",
+      documentVersion: 4,
+      presentationId: 8,
+      diagnostics: [{
+        id: "unavailable",
+        severity: "error",
+        message: "Cannot render output",
+        physicalSpan: { sourceRevision: 3, segments: [{ from: 10, to: 18 }] }
+      }]
+    };
+
+    expect(isVscodeSurfaceDiagnosticsPublication(publication)).toBe(true);
+    expect(isVscodeSurfaceDiagnosticsPublication({
+      ...publication,
+      diagnostics: [{ ...publication.diagnostics[0], physicalSpan: { sourceRevision: -1, segments: [{ from: 10, to: 18 }] } }]
+    })).toBe(false);
+    expect(isVscodeSurfaceDiagnosticsPublication({
+      ...publication,
+      diagnostics: [{ ...publication.diagnostics[0], physicalSpan: { sourceRevision: Number.MAX_SAFE_INTEGER + 1, segments: [{ from: 10, to: 18 }] } }]
+    })).toBe(false);
+    expect(isVscodeSurfaceDiagnosticsPublication({
+      ...publication,
+      diagnostics: [{ ...publication.diagnostics[0], physicalSpan: { sourceRevision: 3, segments: [] } }]
+    })).toBe(false);
+    expect(isVscodeSurfaceDiagnosticsPublication({
+      ...publication,
+      diagnostics: [{ ...publication.diagnostics[0], physicalSpan: { sourceRevision: 3, segments: [{ from: 18, to: 18 }] } }]
+    })).toBe(false);
+  });
+
+  it("requires document-qualified diagnostic identity or selected-output relationship for source provenance", () => {
+    const base = {
+      type: "surfaceDiagnosticsPublication",
+      incarnationId: "output-preview-1",
+      surface: "outputPreview",
+      documentVersion: 4,
+      presentationId: 8,
+      diagnostics: [{
+        id: "output-preview-unavailable",
+        severity: "error",
+        message: "Output Preview failed",
+        physicalSpan: { sourceRevision: 3, segments: [{ from: 10, to: 18 }] },
+        sourceProvenance: {
+          documentUri: "file:///patterns/skirt.nui",
+          sourceRevision: 3,
+          kind: "diagnostic",
+          diagnosticIdentity: "canonical-source-diagnostic"
+        }
+      }]
+    };
+    expect(isVscodeSurfaceDiagnosticsPublication(base)).toBe(true);
+    expect(isVscodeSurfaceDiagnosticsPublication({
+      ...base,
+      diagnostics: [{
+        ...base.diagnostics[0],
+        sourceProvenance: { documentUri: "file:///patterns/skirt.nui", sourceRevision: 3, kind: "diagnostic" }
+      }]
+    })).toBe(false);
+    expect(isVscodeSurfaceDiagnosticsPublication({
+      ...base,
+      diagnostics: [{
+        ...base.diagnostics[0],
+        sourceProvenance: { ...base.diagnostics[0].sourceProvenance, sourceRevision: 4 }
+      }]
+    })).toBe(false);
+    expect(isVscodeSurfaceDiagnosticsPublication({
+      ...base,
+      outputIdentity: { outputKey: "print:Pages", kind: "print", outputId: "Pages", layoutId: "L" },
+      diagnostics: [{
+        id: "output-preview-unavailable",
+        severity: "error",
+        message: "Output Preview failed",
+        physicalSpan: { sourceRevision: 3, segments: [{ from: 10, to: 18 }] },
+        sourceProvenance: {
+          documentUri: "file:///patterns/skirt.nui",
+          sourceRevision: 3,
+          kind: "related-output",
+          outputKey: "print:Pages",
+          outputId: "Pages",
+          layoutId: "L"
+        }
+      }]
+    })).toBe(true);
+  });
+
   it("rejects incomplete, malformed, and wrongly typed publications", () => {
     expect(isVscodeSurfaceDiagnosticsPublication({
       type: "surfaceDiagnosticsPublication",

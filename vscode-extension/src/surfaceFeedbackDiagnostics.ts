@@ -15,19 +15,58 @@ export type SurfaceFeedbackSession = {
   readonly documentUri: string;
 };
 
-export type SurfaceFeedbackTextKey =
-  | "surfaceFeedback.canvas.label"
-  | "surfaceFeedback.outputPreview.label"
-  | "surfaceFeedback.status.updatingCount"
-  | "surfaceFeedback.status.errorCount"
-  | "surfaceFeedback.status.warningCount"
-  | "surfaceFeedback.status.infoCount"
-  | "surfaceFeedback.tooltip.canvas"
-  | "surfaceFeedback.tooltip.outputPreview"
-  | "surfaceFeedback.tooltip.document"
-  | "surfaceFeedback.tooltip.updating";
+export type SurfaceFeedbackFallbackReasonKey =
+  | "surfaceFeedback.fallbackReason.documentNotOpen"
+  | "surfaceFeedback.fallbackReason.olderDocumentVersion"
+  | "surfaceFeedback.fallbackReason.canvasNoElementId"
+  | "surfaceFeedback.fallbackReason.canvasVersionUnconfirmed"
+  | "surfaceFeedback.fallbackReason.canvasGraphIdentityMissing"
+  | "surfaceFeedback.fallbackReason.canvasGraphStale"
+  | "surfaceFeedback.fallbackReason.canvasSourceMapUnavailable"
+  | "surfaceFeedback.fallbackReason.canvasElementOwnerMissing"
+  | "surfaceFeedback.fallbackReason.canvasElementStatementStale"
+  | "surfaceFeedback.fallbackReason.canvasSourceIdentityStale"
+  | "surfaceFeedback.fallbackReason.canvasInvalidSourceRange"
+  | "surfaceFeedback.fallbackReason.outputVersionUnconfirmed"
+  | "surfaceFeedback.fallbackReason.outputNoCurrentSourceSpan"
+  | "surfaceFeedback.fallbackReason.outputMultipleSourceSpans"
+  | "surfaceFeedback.fallbackReason.outputInvalidCurrentSpan"
+  | "surfaceFeedback.fallbackReason.outputGraphStale"
+  | "surfaceFeedback.fallbackReason.outputSourceStale"
+  | "surfaceFeedback.fallbackReason.outputNoExactSource"
+  | "surfaceFeedback.fallbackReason.outputDocumentMismatch";
 
-export type SurfaceFeedbackText = (key: SurfaceFeedbackTextKey, parameters?: { count?: number; document?: string; reason?: string }) => string;
+export type SurfaceFeedbackTextKey =
+  | "surfaceFeedback.documentTitle"
+  | "surfaceFeedback.noCurrentDiagnostics"
+  | "surfaceFeedback.fallbackReason"
+  | SurfaceFeedbackFallbackReasonKey
+  | "surfaceFeedback.severity.error"
+  | "surfaceFeedback.severity.warning"
+  | "surfaceFeedback.severity.info"
+  | "surfaceFeedback.status.updatingCount"
+  | "surfaceFeedback.canvas.label"
+  | "surfaceFeedback.outputPreview.label";
+
+export type SurfaceFeedbackText = (key: SurfaceFeedbackTextKey, parameters?: {
+  count?: number;
+  document?: string;
+  reason?: string;
+  surface?: string;
+}) => string;
+
+export type SurfaceFeedbackSourceProjection =
+  | { kind: "source"; uri: string; range: vscode.Range }
+  | { kind: "represented" }
+  | { kind: "fallback"; reasonKey: SurfaceFeedbackFallbackReasonKey };
+
+export type SurfaceFeedbackSourceLocationResolver = (
+  session: SurfaceFeedbackSession,
+  publication: VscodeSurfaceDiagnosticsPublication | null,
+  diagnostic: VscodeSurfaceFeedbackDiagnostic
+) => SurfaceFeedbackSourceProjection;
+
+export const VSCODE_SURFACE_FEEDBACK_SCHEME = "nuinui-surface-feedback";
 
 type SessionState = {
   session: SurfaceFeedbackSession;
@@ -38,6 +77,7 @@ type SessionState = {
   outstandingChallengeId: string | null;
   lastPresentationId: number;
   lastPublication: string | null;
+  acceptedPublication: VscodeSurfaceDiagnosticsPublication | null;
   diagnostics: readonly VscodeSurfaceFeedbackDiagnostic[];
   canvasUpdate: {
     generation: number;
@@ -73,38 +113,72 @@ export type CanvasUpdateProgress = {
   message: string;
 };
 
-type StatusEntry = {
-  session: SurfaceFeedbackSession;
-  diagnostics: VscodeSurfaceFeedbackDiagnostic[];
-  updating: string | null;
-};
-
 export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
   private readonly sessions = new Map<string, SessionState>();
-  private readonly statusItems: Record<SurfaceFeedbackSession["surface"], vscode.StatusBarItem>;
+  private readonly collection = vscode.languages.createDiagnosticCollection("nuinuiCAD surface feedback");
+  private readonly contentChanged = new vscode.EventEmitter<vscode.Uri>();
+  private readonly contents = new Map<string, string>();
+  private readonly targetUris = new Set<string>();
+  private readonly statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 20);
+  private readonly providerRegistration: vscode.Disposable;
+  private sourceLocationResolver: SurfaceFeedbackSourceLocationResolver = () => ({
+    kind: "fallback",
+    reasonKey: "surfaceFeedback.fallbackReason.outputNoExactSource"
+  });
   private nextSessionId = 1;
   private nextChallengeId = 1;
   private nextCanvasUpdateGeneration = 1;
 
   constructor(private readonly text: SurfaceFeedbackText = (key, parameters) => {
     const labels: Record<SurfaceFeedbackTextKey, string> = {
-      "surfaceFeedback.canvas.label": "Canvas",
-      "surfaceFeedback.outputPreview.label": "Output Preview",
+      "surfaceFeedback.documentTitle": `${parameters?.surface ?? "Surface"} diagnostics — ${parameters?.document ?? ""}`,
+      "surfaceFeedback.noCurrentDiagnostics": "No current surface diagnostics.",
+      "surfaceFeedback.fallbackReason": `Source navigation unavailable: ${parameters?.reason ?? ""}`,
+      "surfaceFeedback.fallbackReason.documentNotOpen": "The affected Source document is not currently open.",
+      "surfaceFeedback.fallbackReason.olderDocumentVersion": "The surface diagnostic belongs to an older Source document version.",
+      "surfaceFeedback.fallbackReason.canvasNoElementId": "The Canvas diagnostic has no element ID to resolve to an authored Source statement.",
+      "surfaceFeedback.fallbackReason.canvasVersionUnconfirmed": "The Host has not confirmed the current Canvas Source version.",
+      "surfaceFeedback.fallbackReason.canvasGraphIdentityMissing": "The Canvas publication has no graph identity for validating its Source owner.",
+      "surfaceFeedback.fallbackReason.canvasGraphStale": "The Canvas graph revision no longer matches this diagnostic publication.",
+      "surfaceFeedback.fallbackReason.canvasSourceMapUnavailable": "The current graph has no matching compiled Source map for this element.",
+      "surfaceFeedback.fallbackReason.canvasElementOwnerMissing": "The current graph has no authored Source owner for this element ID.",
+      "surfaceFeedback.fallbackReason.canvasElementStatementStale": "The current element owner has no matching physical Source statement.",
+      "surfaceFeedback.fallbackReason.canvasSourceIdentityStale": "The element's document-qualified Source identity is stale or unavailable.",
+      "surfaceFeedback.fallbackReason.canvasInvalidSourceRange": "The element's mapped Source range is invalid in the current document.",
+      "surfaceFeedback.fallbackReason.outputVersionUnconfirmed": "The Host has not confirmed the current Output Preview Source version.",
+      "surfaceFeedback.fallbackReason.outputNoCurrentSourceSpan": "The selected output layout has no current physical Source span.",
+      "surfaceFeedback.fallbackReason.outputMultipleSourceSpans": "The Output Preview diagnostic maps to multiple physical Source spans.",
+      "surfaceFeedback.fallbackReason.outputInvalidCurrentSpan": "The Output Preview physical Source range is invalid in the current document.",
+      "surfaceFeedback.fallbackReason.outputGraphStale": "The Output Preview graph or Source revision no longer matches this physical span.",
+      "surfaceFeedback.fallbackReason.outputSourceStale": "The Output Preview physical span belongs to a stale or unavailable Source revision.",
+      "surfaceFeedback.fallbackReason.outputNoExactSource": "The selected output has no trustworthy current Source location.",
+      "surfaceFeedback.fallbackReason.outputDocumentMismatch": "The diagnostic's Source document does not match the affected Output Preview document.",
+      "surfaceFeedback.severity.error": "Error",
+      "surfaceFeedback.severity.warning": "Warning",
+      "surfaceFeedback.severity.info": "Information",
       "surfaceFeedback.status.updatingCount": `${parameters?.count ?? 0} updating`,
-      "surfaceFeedback.status.errorCount": `${parameters?.count ?? 0} errors`,
-      "surfaceFeedback.status.warningCount": `${parameters?.count ?? 0} warnings`,
-      "surfaceFeedback.status.infoCount": `${parameters?.count ?? 0} notices`,
-      "surfaceFeedback.tooltip.canvas": "Canvas",
-      "surfaceFeedback.tooltip.outputPreview": "Output Preview",
-      "surfaceFeedback.tooltip.document": `Document: ${parameters?.document ?? ""}`,
-      "surfaceFeedback.tooltip.updating": `Updating: ${parameters?.reason ?? ""}`
+      "surfaceFeedback.canvas.label": "Canvas",
+      "surfaceFeedback.outputPreview.label": "Output Preview"
     };
     return labels[key];
   }) {
-    this.statusItems = {
-      canvas: vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 20),
-      outputPreview: vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 19)
-    };
+    this.providerRegistration = vscode.workspace.registerTextDocumentContentProvider(
+      VSCODE_SURFACE_FEEDBACK_SCHEME,
+      {
+        onDidChange: this.contentChanged.event,
+        provideTextDocumentContent: (uri) => this.contents.get(uri.toString()) ??
+          this.text("surfaceFeedback.noCurrentDiagnostics")
+      }
+    );
+  }
+
+  setSourceLocationResolver(resolver: SurfaceFeedbackSourceLocationResolver): void {
+    this.sourceLocationResolver = resolver;
+    this.publish();
+  }
+
+  refreshSourceLocations(): void {
+    this.publish();
   }
 
   createSession(surface: SurfaceFeedbackSession["surface"], documentUri: string, visible = true): SurfaceFeedbackSession {
@@ -119,13 +193,14 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
       outstandingChallengeId: null,
       lastPresentationId: -1,
       lastPublication: null,
+      acceptedPublication: null,
       diagnostics: [],
       canvasUpdate: null,
       terminalDiagnostic: null,
       terminalGeneration: null,
       surfaceFailure: null
     });
-    this.publishSurface(surface);
+    this.publish();
     return session;
   }
 
@@ -140,7 +215,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
         state.confirmedIncarnationId = null;
       }
     }
-    this.publishSurface(session.surface);
+    this.publish();
     return true;
   }
 
@@ -210,7 +285,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     if (state.canvasUpdate?.documentVersion === input.documentVersion && !input.forceNewGeneration) {
       if (input.graphIdentity) state.canvasUpdate.graphIdentity = input.graphIdentity;
       state.canvasUpdate.message = input.message;
-      this.publishSurface(session.surface);
+      this.publish();
       return {
         generation: state.canvasUpdate.generation,
         documentVersion: state.canvasUpdate.documentVersion,
@@ -229,7 +304,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     };
     state.terminalDiagnostic = null;
     state.terminalGeneration = null;
-    this.publishSurface(session.surface);
+    this.publish();
     return {
       generation: state.canvasUpdate.generation,
       documentVersion: state.canvasUpdate.documentVersion,
@@ -254,7 +329,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
         state.canvasUpdate.documentVersion !== update.documentVersion) return false;
     state.canvasUpdate.graphIdentity = graphIdentity;
     state.canvasUpdate.frameIdentity = null;
-    this.publishSurface(session.surface);
+    this.publish();
     return true;
   }
 
@@ -272,7 +347,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     state.canvasUpdate = null;
     state.terminalDiagnostic = input.diagnostic ?? null;
     state.terminalGeneration = input.generation;
-    this.publishSurface(session.surface);
+    this.publish();
     return true;
   }
 
@@ -290,6 +365,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     if (publication.presentationId === state.lastPresentationId) return serialized === state.lastPublication;
     state.lastPresentationId = publication.presentationId;
     state.lastPublication = serialized;
+    state.acceptedPublication = publication;
     state.diagnostics = publication.diagnostics;
     if (state.surfaceFailure && publication.documentVersion > state.surfaceFailure.documentVersion) {
       state.surfaceFailure = null;
@@ -310,7 +386,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
       state.terminalDiagnostic = null;
       state.terminalGeneration = null;
     }
-    this.publishSurface(session.surface);
+    this.publish();
     return true;
   }
 
@@ -334,7 +410,7 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     state.canvasUpdate = null;
     state.terminalDiagnostic = null;
     state.terminalGeneration = null;
-    this.publishSurface(session.surface);
+    this.publish();
     return true;
   }
 
@@ -352,20 +428,24 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     state.terminalGeneration = null;
     state.diagnostics = [];
     state.surfaceFailure = { documentVersion, diagnostic };
-    this.publishSurface(session.surface);
+    this.publish();
     return true;
   }
 
   disposeSession(session: SurfaceFeedbackSession): void {
     if (!this.stateFor(session)) return;
     this.sessions.delete(session.id);
-    this.publishSurface(session.surface);
+    this.publish();
   }
 
   dispose(): void {
     this.sessions.clear();
-    this.statusItems.canvas.dispose();
-    this.statusItems.outputPreview.dispose();
+    this.publish();
+    this.collection.clear();
+    this.collection.dispose();
+    this.contentChanged.dispose();
+    this.providerRegistration.dispose();
+    this.statusItem.dispose();
   }
 
   private stateFor(session: SurfaceFeedbackSession): SessionState | undefined {
@@ -373,61 +453,167 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
     return state?.session === session ? state : undefined;
   }
 
-  private publishSurface(surface: SurfaceFeedbackSession["surface"]): void {
-    const entries = [...this.sessions.values()]
-      .filter((state) => state.session.surface === surface)
-      .map((state): StatusEntry => {
-        const diagnostics = [...state.diagnostics];
-        if (state.terminalDiagnostic && !diagnostics.some((item) => item.id === state.terminalDiagnostic?.id)) {
-          diagnostics.push(state.terminalDiagnostic);
+  private publish(): void {
+    const nextDiagnostics = new Map<string, vscode.Diagnostic[]>();
+    const nextContents = new Map<string, string>();
+    const fallbackEntries = new Map<string, Array<{
+      session: SurfaceFeedbackSession;
+      publication: VscodeSurfaceDiagnosticsPublication | null;
+      diagnostic: VscodeSurfaceFeedbackDiagnostic;
+      reasonKey: SurfaceFeedbackFallbackReasonKey;
+    }>>();
+
+    for (const state of this.sessions.values()) {
+      const diagnostics = [...state.diagnostics];
+      if (state.terminalDiagnostic && !diagnostics.some((item) => item.id === state.terminalDiagnostic?.id)) {
+        diagnostics.push(state.terminalDiagnostic);
+      }
+      if (state.surfaceFailure && !diagnostics.some((item) => item.id === state.surfaceFailure?.diagnostic.id)) {
+        diagnostics.push(state.surfaceFailure.diagnostic);
+      }
+      for (const diagnostic of diagnostics) {
+        const projection = this.sourceLocationResolver(state.session, state.acceptedPublication, diagnostic);
+        if (projection.kind === "represented") continue;
+        if (projection.kind === "source") {
+          const projected = new vscode.Diagnostic(
+            projection.range,
+            diagnostic.message,
+            this.severityFor(diagnostic.severity)
+          );
+          projected.source = this.sourceLabelFor(state.session.surface);
+          projected.code = diagnostic.id;
+          this.appendDiagnostic(nextDiagnostics, projection.uri, projected);
+          continue;
         }
-        if (state.surfaceFailure && !diagnostics.some((item) => item.id === state.surfaceFailure?.diagnostic.id)) {
-          diagnostics.push(state.surfaceFailure.diagnostic);
-        }
-        return {
-          session: state.session,
-          diagnostics,
-          updating: surface === "canvas" && state.visible ? state.canvasUpdate?.message ?? null : null
-        };
-      })
-      .filter((entry) => entry.diagnostics.length > 0 || entry.updating !== null);
-    const item = this.statusItems[surface];
-    if (entries.length === 0) {
-      item.hide();
-      item.text = "";
-      item.tooltip = undefined;
-      return;
+        const uri = this.virtualDocumentUriFor(state.session.surface, state.session.documentUri).toString();
+        const entries = fallbackEntries.get(uri) ?? [];
+        entries.push({ session: state.session, publication: state.acceptedPublication, diagnostic, reasonKey: projection.reasonKey });
+        fallbackEntries.set(uri, entries);
+      }
     }
 
-    const counts = entries.flatMap((entry) => entry.diagnostics)
-      .reduce((total, diagnostic) => {
-        total[diagnostic.severity] += 1;
-        return total;
-      }, { error: 0, warning: 0, info: 0 });
-    const updatingCount = entries.filter((entry) => entry.updating !== null).length;
-    const surfaceLabel = this.text(surface === "canvas" ? "surfaceFeedback.canvas.label" : "surfaceFeedback.outputPreview.label");
-    const parts: string[] = [];
-    if (updatingCount > 0) {
-      const updatingMessage = entries.find((entry) => entry.updating !== null)?.updating;
-      parts.push(`$(sync~spin) ${updatingCount === 1 && updatingMessage
-        ? updatingMessage
-        : this.text("surfaceFeedback.status.updatingCount", { count: updatingCount })}`);
+    for (const [uri, entries] of fallbackEntries) {
+      const documentUri = entries[0]!.session.documentUri;
+      const lines = [this.text("surfaceFeedback.documentTitle", {
+        surface: this.surfaceLabelFor(entries[0]!.session.surface),
+        document: documentUri
+      }), ""];
+      for (const entry of entries) {
+        const context = entry.publication?.outputIdentity?.outputId
+          ? `Output: ${entry.publication.outputIdentity.outputId}${entry.publication.outputIdentity.layoutId
+            ? ` · layout: ${entry.publication.outputIdentity.layoutId}`
+            : ""}`
+          : null;
+        if (context) lines.push(context);
+        lines.push(`Diagnostic: ${entry.diagnostic.id}`);
+        const messageLines = entry.diagnostic.message.split(/\r?\n/);
+        const detailLine = `${this.text(this.severityKeyFor(entry.diagnostic.severity))}: ${messageLines[0] ?? ""}`;
+        const detailLineIndex = lines.length;
+        lines.push(detailLine);
+        lines.push(...messageLines.slice(1));
+        lines.push(this.text(entry.reasonKey));
+        const detailEndLineIndex = detailLineIndex + messageLines.length - 1;
+        const finalMessageLine = messageLines.at(-1) ?? "";
+        const projected = new vscode.Diagnostic(
+          new vscode.Range(detailLineIndex, 0, detailEndLineIndex, Math.max(1, finalMessageLine.length)),
+          entry.diagnostic.message,
+          this.severityFor(entry.diagnostic.severity)
+        );
+        projected.source = this.sourceLabelFor(entry.session.surface);
+        projected.code = entry.diagnostic.id;
+        this.appendDiagnostic(nextDiagnostics, uri, projected);
+      }
+      nextContents.set(uri, lines.join("\n"));
     }
-    if (counts.error > 0) parts.push(`$(error) ${this.text("surfaceFeedback.status.errorCount", { count: counts.error })}`);
-    if (counts.warning > 0) parts.push(`$(warning) ${this.text("surfaceFeedback.status.warningCount", { count: counts.warning })}`);
-    if (counts.info > 0) parts.push(`$(info) ${this.text("surfaceFeedback.status.infoCount", { count: counts.info })}`);
-    if (parts.length === 0) parts.push(surfaceLabel);
-    const icon = counts.error > 0 ? "$(error)" : counts.warning > 0 ? "$(warning)" : counts.info > 0 ? "$(info)" : "";
-    item.text = `${icon ? `${icon} ` : ""}${surfaceLabel} · ${parts.join(" · ")}`;
-    item.tooltip = entries.flatMap((entry) => {
-      const lines = [
-        this.text(surface === "canvas" ? "surfaceFeedback.tooltip.canvas" : "surfaceFeedback.tooltip.outputPreview"),
-        this.text("surfaceFeedback.tooltip.document", { document: entry.session.documentUri })
-      ];
-      if (entry.updating !== null) lines.push(this.text("surfaceFeedback.tooltip.updating", { reason: entry.updating }));
-      lines.push(...entry.diagnostics.map((diagnostic) => diagnostic.message));
-      return lines;
-    }).join("\n\n");
-    item.show();
+
+    const affectedUris = new Set([...this.targetUris, ...nextDiagnostics.keys()]);
+    for (const uri of affectedUris) {
+      const diagnostics = nextDiagnostics.get(uri);
+      if (diagnostics?.length) this.collection.set(vscode.Uri.parse(uri), diagnostics);
+      else this.collection.delete(vscode.Uri.parse(uri));
+    }
+    this.targetUris.clear();
+    for (const uri of nextDiagnostics.keys()) this.targetUris.add(uri);
+
+    const contentUris = new Set([...this.contents.keys(), ...nextContents.keys()]);
+    for (const uri of contentUris) {
+      const previous = this.contents.get(uri);
+      const next = nextContents.get(uri);
+      if (next === undefined) this.contents.delete(uri);
+      else this.contents.set(uri, next);
+      if (previous !== next) this.contentChanged.fire(vscode.Uri.parse(uri));
+    }
+
+    const updating = [...this.sessions.values()].filter((state) =>
+      state.session.surface === "canvas" && state.visible && state.canvasUpdate !== null
+    );
+    if (updating.length === 0) {
+      this.statusItem.hide();
+      this.statusItem.text = "";
+    } else {
+      const message = updating.length === 1
+        ? updating[0]!.canvasUpdate!.message
+        : this.text("surfaceFeedback.status.updatingCount", { count: updating.length });
+      this.statusItem.text = `$(sync~spin) ${message}`;
+      this.statusItem.show();
+    }
+  }
+
+  private appendDiagnostic(target: Map<string, vscode.Diagnostic[]>, uri: string, diagnostic: vscode.Diagnostic): void {
+    const diagnostics = target.get(uri) ?? [];
+    const key = JSON.stringify([
+      diagnostic.source,
+      diagnostic.code,
+      diagnostic.message,
+      diagnostic.severity,
+      diagnostic.range.start.line,
+      diagnostic.range.start.character,
+      diagnostic.range.end.line,
+      diagnostic.range.end.character
+    ]);
+    if (!diagnostics.some((item) => JSON.stringify([
+      item.source,
+      item.code,
+      item.message,
+      item.severity,
+      item.range.start.line,
+      item.range.start.character,
+      item.range.end.line,
+      item.range.end.character
+    ]) === key)) diagnostics.push(diagnostic);
+    target.set(uri, diagnostics);
+  }
+
+  private virtualDocumentUriFor(surface: SurfaceFeedbackSession["surface"], documentUri: string): vscode.Uri {
+    const surfacePath = surface === "canvas" ? "canvas" : "output-preview";
+    return vscode.Uri.parse(`${VSCODE_SURFACE_FEEDBACK_SCHEME}:/${surfacePath}/document/${encodeURIComponent(documentUri)}`);
+  }
+
+  private sourceLabelFor(surface: SurfaceFeedbackSession["surface"]): string {
+    return surface === "canvas"
+      ? this.text("surfaceFeedback.canvas.label")
+      : this.text("surfaceFeedback.outputPreview.label");
+  }
+
+  private surfaceLabelFor(surface: SurfaceFeedbackSession["surface"]): string {
+    return surface === "canvas"
+      ? this.text("surfaceFeedback.canvas.label")
+      : this.text("surfaceFeedback.outputPreview.label");
+  }
+
+  private severityFor(severity: VscodeSurfaceFeedbackDiagnostic["severity"]): vscode.DiagnosticSeverity {
+    switch (severity) {
+      case "error": return vscode.DiagnosticSeverity.Error;
+      case "warning": return vscode.DiagnosticSeverity.Warning;
+      case "info": return vscode.DiagnosticSeverity.Information;
+    }
+  }
+
+  private severityKeyFor(severity: VscodeSurfaceFeedbackDiagnostic["severity"]): SurfaceFeedbackTextKey {
+    switch (severity) {
+      case "error": return "surfaceFeedback.severity.error";
+      case "warning": return "surfaceFeedback.severity.warning";
+      case "info": return "surfaceFeedback.severity.info";
+    }
   }
 }

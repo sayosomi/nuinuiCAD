@@ -5,6 +5,20 @@ export type VscodeSurfaceFeedbackDiagnostic = {
   severity: "error" | "warning" | "info";
   message: string;
   elementId?: string;
+  physicalSpan?: {
+    sourceRevision: number;
+    segments: readonly { from: number; to: number }[];
+  };
+  sourceProvenance?: {
+    documentUri: string;
+    sourceRevision: number;
+    kind: "diagnostic" | "related-output";
+    diagnosticIdentity?: string;
+    outputKey?: string;
+    outputId?: string;
+    layoutId?: string;
+    graphAuthority?: VscodeOutputPreviewGraphAuthority;
+  };
 };
 
 export type VscodeCanvasFeedbackGraphIdentity = {
@@ -160,6 +174,25 @@ const isGraphAuthority = (value: unknown): value is VscodeOutputPreviewGraphAuth
     isSafeInteger(value.rootSourceRevision);
 };
 
+const isPhysicalSpan = (value: unknown): value is VscodeSurfaceFeedbackDiagnostic["physicalSpan"] =>
+  isRecord(value) && isNonNegativeSafeInteger(value.sourceRevision) && Array.isArray(value.segments) &&
+  value.segments.length > 0 && value.segments.every((segment) => isRecord(segment) &&
+    isNonNegativeSafeInteger(segment.from) && isNonNegativeSafeInteger(segment.to) && segment.to > segment.from);
+
+const isSourceProvenance = (value: unknown): value is VscodeSurfaceFeedbackDiagnostic["sourceProvenance"] => {
+  if (!isRecord(value) || !isNonEmptyString(value.documentUri) ||
+      !isNonNegativeSafeInteger(value.sourceRevision) ||
+      (value.kind !== "diagnostic" && value.kind !== "related-output")) return false;
+  if (value.diagnosticIdentity !== undefined && !isNonEmptyString(value.diagnosticIdentity)) return false;
+  if (value.outputKey !== undefined && typeof value.outputKey !== "string") return false;
+  if (value.outputId !== undefined && typeof value.outputId !== "string") return false;
+  if (value.layoutId !== undefined && typeof value.layoutId !== "string") return false;
+  if (value.graphAuthority !== undefined && !isGraphAuthority(value.graphAuthority)) return false;
+  return value.kind === "diagnostic"
+    ? isNonEmptyString(value.diagnosticIdentity)
+    : isNonEmptyString(value.outputKey) && isNonEmptyString(value.outputId) && isNonEmptyString(value.layoutId);
+};
+
 export const isVscodeSurfaceDiagnosticsPublication = (
   value: unknown
 ): value is VscodeSurfaceDiagnosticsPublication => {
@@ -193,7 +226,11 @@ export const isVscodeSurfaceDiagnosticsPublication = (
     typeof diagnostic.id === "string" && diagnostic.id.length > 0 &&
     (diagnostic.severity === "error" || diagnostic.severity === "warning" || diagnostic.severity === "info") &&
     typeof diagnostic.message === "string" && diagnostic.message.length > 0 &&
-    (diagnostic.elementId === undefined || typeof diagnostic.elementId === "string"));
+    (diagnostic.elementId === undefined || typeof diagnostic.elementId === "string") &&
+    (diagnostic.physicalSpan === undefined || isPhysicalSpan(diagnostic.physicalSpan)) &&
+    (diagnostic.sourceProvenance === undefined || isSourceProvenance(diagnostic.sourceProvenance)) &&
+    (diagnostic.sourceProvenance === undefined ||
+      diagnostic.physicalSpan !== undefined && diagnostic.physicalSpan.sourceRevision === diagnostic.sourceProvenance.sourceRevision));
 };
 
 export const isVscodeSurfaceOperationFailure = (value: unknown): value is VscodeSurfaceOperationFailure =>

@@ -70,6 +70,7 @@ const vscodeHost = vi.hoisted(() => ({
   documents: [] as HostTestDocument[],
   files: new Map<string, Uint8Array>(),
   surfaceDiagnosticCollections: [] as Array<{
+    name: string;
     entries: Map<string, readonly unknown[]>;
     set: (uri: HostTestUri, diagnostics: readonly unknown[]) => void;
     delete: (uri: HostTestUri) => void;
@@ -84,6 +85,7 @@ const vscodeHost = vi.hoisted(() => ({
     hide: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
   }>,
+  textDocumentContentProviders: new Map<string, { provideTextDocumentContent: (uri: { toString: () => string }) => string }>(),
   openListeners: [] as Array<(document: HostTestDocument) => void>,
   changeListeners: [] as Array<(event: { document: HostTestDocument; contentChanges?: readonly unknown[] }) => void>,
   saveListeners: [] as Array<(document: HostTestDocument) => void>,
@@ -132,8 +134,9 @@ vi.mock("vscode", () => {
   class WorkspaceEdit { replace(): void {} }
   class FileSystemError extends Error { constructor(message: string, public readonly code?: string) { super(message); } }
   const disposable = () => ({ dispose: () => undefined });
-  const createDiagnosticCollection = () => {
+  const createDiagnosticCollection = (name: string) => {
     const collection = {
+      name,
       entries: new Map<string, readonly unknown[]>(),
       set: vi.fn((uri: HostTestUri, diagnostics: readonly unknown[]) => collection.entries.set(uri.toString(), diagnostics)),
       delete: vi.fn((uri: HostTestUri) => collection.entries.delete(uri.toString())),
@@ -173,7 +176,10 @@ vi.mock("vscode", () => {
         return bytes;
       } },
       findFiles: async () => [],
-      registerTextDocumentContentProvider: () => disposable(),
+      registerTextDocumentContentProvider: (scheme: string, provider: { provideTextDocumentContent: (uri: { toString: () => string }) => string }) => {
+        vscodeHost.textDocumentContentProviders.set(scheme, provider);
+        return disposable();
+      },
       onDidOpenTextDocument: (listener: (document: HostTestDocument) => void) => { vscodeHost.openListeners.push(listener); return disposable(); },
       onDidChangeTextDocument: (listener: (event: { document: HostTestDocument; contentChanges?: readonly unknown[] }) => void) => { vscodeHost.changeListeners.push(listener); return disposable(); },
       onDidSaveTextDocument: (listener: (document: HostTestDocument) => void) => { vscodeHost.saveListeners.push(listener); return disposable(); },
@@ -396,6 +402,7 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
     vscodeHost.fileAutoSave = "off";
     vscodeHost.files.clear();
     vscodeHost.surfaceDiagnosticCollections = [];
+    vscodeHost.textDocumentContentProviders.clear();
     vscodeHost.statusBarItems = [];
     vscodeHost.openListeners = [];
     vscodeHost.changeListeners = [];
@@ -600,8 +607,8 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
         graphIdentity: hostGraphIdentity
       });
       if (!update) throw new Error("Host did not begin Canvas update progress");
-      const canvasStatusItem = vscodeHost.statusBarItems.at(-2);
-      if (!canvasStatusItem) throw new Error("Native Canvas StatusBarItem was not created");
+      const canvasStatusItem = vscodeHost.statusBarItems.find(item => item.text.includes("$(sync~spin)"));
+      if (!canvasStatusItem) throw new Error("Native Canvas update spinner was not created");
       expect(canvasStatusItem.text).toContain("$(sync~spin)");
       expect(canvasStatusItem.text).toContain("Updating Canvas…");
       await act(async () => window.dispatchEvent(new MessageEvent("message", { data: {
@@ -726,7 +733,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const registry = new VscodeWebviewSessionRegistry();
     const feedback = new SurfaceFeedbackDiagnostics();
     const session = feedback.createSession("canvas", uri.toString());
-    const statusItem = vscodeHost.statusBarItems.at(-2)!;
+    const statusItem = vscodeHost.statusBarItems.at(-1)!;
     const publications: VscodeMultiDocumentGraphPublication[] = [];
     const completed: unknown[] = [];
     const send = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data }));
@@ -803,7 +810,13 @@ line Joined = join(paths: ${paths}, closed: false)`;
       expect(invalid.identity.sourceRevision).toBeGreaterThan(initial.graph.rootSource.sourceRevision);
       expect(useCadDocumentStore.getState().diagnostics).toContainEqual(expect.objectContaining({ code: "invalid-source-reference" }));
       webview.rerender(<realWebview.VSCodeDrawingCanvas {...canvas.props as never} />);
-      await waitFor(() => expect(statusItem.tooltip).toMatch(/last valid frame|geometry is unavailable/i));
+      await waitFor(() => {
+        const provider = vscodeHost.textDocumentContentProviders.get("nuinui-surface-feedback");
+        const text = provider?.provideTextDocumentContent({
+          toString: () => `nuinui-surface-feedback:/canvas/document/${encodeURIComponent(uri.toString())}`
+        }) ?? "";
+        expect(text).toMatch(/last valid frame|geometry is unavailable/i);
+      });
       expect(feedback.currentCanvasUpdate(session)).toBeNull();
       expect(completed).toEqual([]);
       expect(api.postMessage.mock.calls.map(([message]) => message)).toContainEqual(expect.objectContaining({

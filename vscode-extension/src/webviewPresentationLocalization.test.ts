@@ -7,6 +7,36 @@ import {
 import { webviewPresentationTextFor } from "../../src/vscode/webviewPresentation";
 
 describe("Webview presentation localization", () => {
+  it("has complete Japanese and English text for every surface Source fallback category", () => {
+    const keys = [
+      "surfaceFeedback.fallbackReason.documentNotOpen",
+      "surfaceFeedback.fallbackReason.olderDocumentVersion",
+      "surfaceFeedback.fallbackReason.canvasNoElementId",
+      "surfaceFeedback.fallbackReason.canvasVersionUnconfirmed",
+      "surfaceFeedback.fallbackReason.canvasGraphIdentityMissing",
+      "surfaceFeedback.fallbackReason.canvasGraphStale",
+      "surfaceFeedback.fallbackReason.canvasSourceMapUnavailable",
+      "surfaceFeedback.fallbackReason.canvasElementOwnerMissing",
+      "surfaceFeedback.fallbackReason.canvasElementStatementStale",
+      "surfaceFeedback.fallbackReason.canvasSourceIdentityStale",
+      "surfaceFeedback.fallbackReason.canvasInvalidSourceRange",
+      "surfaceFeedback.fallbackReason.outputVersionUnconfirmed",
+      "surfaceFeedback.fallbackReason.outputNoCurrentSourceSpan",
+      "surfaceFeedback.fallbackReason.outputMultipleSourceSpans",
+      "surfaceFeedback.fallbackReason.outputInvalidCurrentSpan",
+      "surfaceFeedback.fallbackReason.outputGraphStale",
+      "surfaceFeedback.fallbackReason.outputSourceStale",
+      "surfaceFeedback.fallbackReason.outputNoExactSource",
+      "surfaceFeedback.fallbackReason.outputDocumentMismatch"
+    ];
+    const catalog = webviewPresentationTranslationCatalog as Record<string, { en?: string; ja?: string }>;
+    for (const key of keys) {
+      expect(catalog[key]?.en, `${key} English`).toBeTruthy();
+      expect(catalog[key]?.ja, `${key} Japanese`).toBeTruthy();
+      expect(catalog[key]?.ja).not.toBe(catalog[key]?.en);
+    }
+  });
+
   it("resolves Japanese presentation and keeps the payload clone-safe", () => {
     const presentation = webviewPresentationFor("ja-JP");
 
@@ -15,10 +45,10 @@ describe("Webview presentation localization", () => {
     expect(presentation.strings["canvas.updateProgress"]).toBe("Canvasを更新中…");
     expect(presentation.strings["surfaceFeedback.canvas.label"]).toBe("Canvas");
     expect(presentation.strings["surfaceFeedback.outputPreview.label"]).toBe("出力プレビュー");
-    expect(localizedSurfaceFeedbackTextFor("surfaceFeedback.status.warningCount", "ja-JP", { count: 2 }))
-      .toBe("警告 2 件");
-    expect(localizedSurfaceFeedbackTextFor("surfaceFeedback.tooltip.document", "ja", { document: "a.nui" }))
-      .toBe("文書: a.nui");
+    expect(localizedSurfaceFeedbackTextFor("surfaceFeedback.documentTitle", "ja-JP", { surface: "Canvas", document: "a.nui" }))
+      .toBe("Canvas の診断 — a.nui");
+    expect(localizedSurfaceFeedbackTextFor("surfaceFeedback.fallbackReason", "ja", { reason: "current Source span unavailable" }))
+      .toBe("Sourceへ移動できない理由: current Source span unavailable");
     expect(presentation.strings["canvas.updateUnavailable"]).toBe("現在のCanvas図形は利用できません。");
     expect(presentation.strings["canvas.updateStale"]).toContain("最後に有効だったフレーム");
     expect(presentation.strings["canvas.commandError.staleSourceAnchor"]).toBe("現在のSource位置が古くなっています。現在のSourceでキャレットを再確定してから再試行してください。");

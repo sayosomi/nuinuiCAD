@@ -24,6 +24,7 @@ import {
   type VscodeMultiDocumentGraphPublication,
   type VscodeOutputPreviewGraphAuthority
 } from "../../src/vscode/multiDocumentGraphTransport";
+import { outputPreviewSourceDiagnosticIdentityFor } from "../../src/vscode/outputPreviewDiagnostics";
 import { serializeSourceEditingDocument } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
 import type {
@@ -413,7 +414,50 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
           dependencyFingerprints.get(documentId) === savedSourceFingerprint
         )
       ) {
-        outputPreview.error = snapshot.diagnostics.find(diagnostic => diagnostic.severity === "error")?.message;
+        const selectedErrorDiagnostic = snapshot.diagnostics.find(diagnostic => diagnostic.severity === "error");
+        outputPreview.error = selectedErrorDiagnostic?.message;
+        const selectedLocation = selectedErrorDiagnostic?.location;
+        if (selectedErrorDiagnostic && selectedLocation?.source.kind === "root-current" &&
+            (selectedErrorDiagnostic.code !== undefined || selectedErrorDiagnostic.presentation !== undefined) &&
+            String(selectedLocation.source.documentId) === authority.hostDocumentUri &&
+            selectedLocation.source.sourceRevision === authority.rootSourceRevision &&
+            host.isNormalizedRangeSafe(document, selectedLocation.range)) {
+          const diagnosticIdentity = outputPreviewSourceDiagnosticIdentityFor(
+            authority.hostDocumentUri,
+            selectedLocation.source.sourceRevision,
+            selectedErrorDiagnostic
+          );
+          const exactSnapshotDiagnostics = snapshot.diagnostics.filter((diagnostic) => {
+            const location = diagnostic.location;
+            return diagnostic.severity === "error" &&
+              (diagnostic.code !== undefined || diagnostic.presentation !== undefined) &&
+              location.source.kind === "root-current" &&
+              String(location.source.documentId) === authority.hostDocumentUri &&
+              location.source.sourceRevision === selectedLocation.source.sourceRevision &&
+              location.range.from === selectedLocation.range.from &&
+              location.range.to === selectedLocation.range.to &&
+              outputPreviewSourceDiagnosticIdentityFor(
+                authority.hostDocumentUri,
+                location.source.sourceRevision,
+                diagnostic
+              ) === diagnosticIdentity;
+          });
+          if (exactSnapshotDiagnostics.length === 1 && exactSnapshotDiagnostics[0] === selectedErrorDiagnostic) {
+            outputPreview.errorSourceProvenance = {
+              documentUri: authority.hostDocumentUri,
+              sourceRevision: selectedLocation.source.sourceRevision,
+              range: { ...selectedLocation.range },
+              diagnostic: {
+                message: selectedErrorDiagnostic.message,
+                ...(selectedErrorDiagnostic.code === undefined ? {} : { code: selectedErrorDiagnostic.code }),
+                ...(selectedErrorDiagnostic.presentation === undefined ? {} : { presentation: selectedErrorDiagnostic.presentation })
+              },
+              diagnosticIdentity,
+              severity: "error",
+              graphAuthority: authority
+            };
+          }
+        }
         if (compiled && isLastGoodDslDocument(compiled)) {
           const runtime = publication.canvasRuntime;
           const graphRuntime = runtime && !runtime.identityOnly ? runtime : null;
@@ -762,7 +806,9 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
           message.diagnostics.some((diagnostic) => diagnostic.id !== "output-preview-unavailable")) {
           return;
         }
-        if (session.surfaceFeedbackSession) host.surfaceFeedbackDiagnostics?.accept(session.surfaceFeedbackSession, message);
+        if (session.surfaceFeedbackSession) {
+          host.surfaceFeedbackDiagnostics?.accept(session.surfaceFeedbackSession, message);
+        }
         return;
       }
       if (isVscodeWebviewReady(message)) {

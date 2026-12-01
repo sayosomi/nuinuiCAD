@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   createWebviewPanel: vi.fn(),
   activeEditor: undefined as TestEditor | undefined,
   statusItems: [] as Array<{ text: string; tooltip: unknown; show: ReturnType<typeof vi.fn>; hide: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }>,
+  diagnosticCollections: [] as Array<{ set: ReturnType<typeof vi.fn>; delete: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }>,
+  contentProviders: new Map<string, { provideTextDocumentContent: (uri: { toString: () => string }) => string }>(),
   nextIncarnationId: 1,
   documentChangeListeners: [] as Array<(event: { document: TestDocument; contentChanges: readonly unknown[]; reason?: number }) => void>
 }));
@@ -35,7 +37,36 @@ vi.mock("vscode", () => ({
   },
   Uri: {
     joinPath: (base: unknown, ...parts: string[]) => ({ base, parts }),
-    file: (path: string) => ({ scheme: "file", fsPath: path })
+    file: (path: string) => ({ scheme: "file", fsPath: path }),
+    parse: (value: string) => ({ scheme: value.split(":", 1)[0] ?? "", toString: () => value })
+  },
+  DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
+  EventEmitter: class {
+    private readonly listeners: Array<(value: unknown) => void> = [];
+    readonly event = (listener: (value: unknown) => void) => {
+      this.listeners.push(listener);
+      return disposableFor(() => removeListener(this.listeners, listener));
+    };
+    readonly fire = (value: unknown) => this.listeners.forEach((listener) => listener(value));
+    readonly dispose = vi.fn(() => { this.listeners.length = 0; });
+  },
+  Range: class {
+    readonly start: { line: number; character: number };
+    readonly end: { line: number; character: number };
+    constructor(start: { line: number; character: number } | number, second: { line: number; character: number } | number, endLine?: number, endCharacter?: number) {
+      if (typeof start === "number") {
+        this.start = { line: start, character: Number(second) };
+        this.end = { line: endLine ?? start, character: endCharacter ?? Number(second) };
+      } else {
+        this.start = start;
+        this.end = second as { line: number; character: number };
+      }
+    }
+  },
+  Diagnostic: class {
+    source?: string;
+    code?: string | number;
+    constructor(public readonly range: unknown, public readonly message: string, public readonly severity: number) {}
   },
   commands: {
     registerCommand: (id: string, handler: (...args: unknown[]) => unknown) => {
@@ -57,10 +88,21 @@ vi.mock("vscode", () => ({
     showErrorMessage: mocks.showErrorMessage
   },
   workspace: {
+    registerTextDocumentContentProvider: vi.fn((scheme: string, provider: { provideTextDocumentContent: (uri: { toString: () => string }) => string }) => {
+      mocks.contentProviders.set(scheme, provider);
+      return disposableFor(() => mocks.contentProviders.delete(scheme));
+    }),
     onDidChangeTextDocument: (listener: (event: { document: TestDocument; contentChanges: readonly unknown[]; reason?: number }) => void) => {
       mocks.documentChangeListeners.push(listener);
       return disposableFor(() => removeListener(mocks.documentChangeListeners, listener));
     }
+  },
+  languages: {
+    createDiagnosticCollection: vi.fn(() => {
+      const collection = { set: vi.fn(), delete: vi.fn(), clear: vi.fn(), dispose: vi.fn() };
+      mocks.diagnosticCollections.push(collection);
+      return collection;
+    })
   }
 }));
 
@@ -228,6 +270,8 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     mocks.showErrorMessage.mockReset();
     mocks.createWebviewPanel.mockReset();
     mocks.statusItems.length = 0;
+    mocks.diagnosticCollections.length = 0;
+    mocks.contentProviders.clear();
     mocks.nextIncarnationId = 1;
     mocks.activeEditor = undefined;
     mocks.documentChangeListeners = [];

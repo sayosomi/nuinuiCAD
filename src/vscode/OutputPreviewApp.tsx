@@ -10,6 +10,7 @@ import { projectOutputPlaces } from "../output/outputPlaceProjection";
 import {
   projectDslOutputPreviewRevealRuntimeTarget,
   queryDslOutputPreviewRevealSourceTarget,
+  type DslDiagnosticPresentation,
   type DslOutputPreviewRevealRuntimeTarget
 } from "@nuinuicad/nui-language";
 import {
@@ -28,9 +29,15 @@ import {
   outputPreviewSourceEditingFor,
   sameOutputPreviewGraphAuthority,
   type VscodeMultiDocumentGraphPublication,
+  type VscodeMultiDocumentSourceLocation,
   type VscodeOutputPreviewGraphAuthority
 } from "./multiDocumentGraphTransport";
-import { outputPreviewDiagnosticSourceRangeFor } from "./outputPreviewDiagnostics";
+import {
+  outputPreviewDiagnosticSourceRangeFor,
+  outputPreviewLayoutSourceRangeFor,
+  outputPreviewPhysicalSpanFor,
+  outputPreviewSourceDiagnosticIdentityFor
+} from "./outputPreviewDiagnostics";
 import {
   beginOutputPreviewPlaceDrag,
   outputPreviewPlaceCoordinatePatchesFor,
@@ -103,6 +110,22 @@ type OutputPreviewGraphContext = {
   dependencyIdentity: string;
 };
 
+type OutputPreviewFailureDiagnostic = {
+  severity: "error";
+  code?: string;
+  presentation?: DslDiagnosticPresentation;
+  message: string;
+  location: VscodeMultiDocumentSourceLocation;
+};
+
+type OutputPreviewGraphDiagnosticLocation = {
+  documentUri: string;
+  sourceRevision: number;
+  range: { from: number; to: number };
+  diagnosticIdentity: string;
+  graphAuthority: VscodeOutputPreviewGraphAuthority;
+};
+
 type OutputPreviewHostSource = {
   uri: string | undefined;
   version: number;
@@ -167,7 +190,7 @@ const diagnosticMessageFor = (
   state: Pick<ReturnType<typeof useCadDocumentStore.getState>, "diagnostics" | "bindingIssueDiagnostics">,
   presentation: Parameters<typeof webviewDiagnosticTextFor>[0]
 ): string => {
-  const diagnostic = state.diagnostics[0] ?? state.bindingIssueDiagnostics[0];
+  const diagnostic = diagnosticForPreviewFailure(state);
   return diagnostic
     ? webviewDiagnosticTextFor(presentation, diagnostic)
     : webviewPresentationTextFor(
@@ -176,6 +199,11 @@ const diagnosticMessageFor = (
         "The current source cannot produce a valid output plan."
       );
 };
+
+const diagnosticForPreviewFailure = (
+  state: Pick<ReturnType<typeof useCadDocumentStore.getState>, "diagnostics" | "bindingIssueDiagnostics">
+) => [...state.diagnostics, ...state.bindingIssueDiagnostics]
+  .find((diagnostic) => diagnostic.severity === "error") ?? state.diagnostics[0] ?? state.bindingIssueDiagnostics[0];
 
 const outputKindLabel = (
   candidate: OutputPreviewCandidate,
@@ -337,6 +365,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const [graphContext, setGraphContext] = useState<OutputPreviewGraphContext | null>(null);
   const graphContextRef = useRef<OutputPreviewGraphContext | null>(null);
   const [graphError, setGraphError] = useState<string | null>(null);
+  const [graphDiagnosticLocation, setGraphDiagnosticLocation] = useState<OutputPreviewGraphDiagnosticLocation | null>(null);
   const pendingGraphRef = useRef<VscodeMultiDocumentGraphPublication | null>(null);
   const graphSequenceRef = useRef(0);
   const graphRevisionsRef = useRef(new Map<string, number>());
@@ -348,7 +377,12 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const bindingIssueDiagnostics = useCadDocumentStore((state) => state.bindingIssueDiagnostics);
   const graphBound = hostSource?.requiresGraph === true;
   const sourceText = graphBound ? hostSource.text : localSourceText;
-  const currentSourceRevision = graphContext?.authority.rootSourceRevision ?? localSourceRevision;
+  const graphDiagnosticRevisionIsCurrent = graphDiagnosticLocation !== null &&
+    graphDiagnosticLocation.documentUri === hostSource?.uri &&
+    graphDiagnosticLocation.graphAuthority.documentVersion === hostSource?.version &&
+    graphDiagnosticLocation.graphAuthority.rootSourceRevision === graphDiagnosticLocation.sourceRevision;
+  const currentSourceRevision = graphContext?.authority.rootSourceRevision ??
+    (graphDiagnosticRevisionIsCurrent ? graphDiagnosticLocation?.sourceRevision ?? localSourceRevision : localSourceRevision);
   const canonicalCompiledDocument = graphContext?.compiled ?? localCompiled;
   const compilerFailureIsCurrent = surfaceCompilerFailure !== null &&
     hostSource?.uri === surfaceCompilerFailure.documentUri &&
@@ -506,6 +540,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     requestCurrentExportRef.current = () => false;
     latestPlanRef.current = null;
     rejectPendingGraphPlans();
+    setGraphDiagnosticLocation(null);
     setEvaluationState({ outputKey: null, sourceRevision: null, plan: null, error: null, evaluating: false });
     setPendingExportRequestId(null);
     if (!preservePlacementPreview) setPlaceDragPreviewCurrent(null);
@@ -571,6 +606,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       }
       return;
     }
+    setGraphDiagnosticLocation(null);
     const pendingGraphBuild = pendingPlacement?.phase === "commit-pending" &&
       publication.hostDocumentUri === pendingPlacement.documentUri &&
       (publication.documentVersion === pendingPlacement.expectedDocumentVersion || publication.documentVersion === null) &&
@@ -666,6 +702,8 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     }
     let next: OutputPreviewGraphContext | null = null;
     let error: string | null = null;
+    let graphAuthorityForFailure: VscodeOutputPreviewGraphAuthority | null = null;
+    let graphDiagnosticForFailure: OutputPreviewFailureDiagnostic | undefined;
     if (publication.status === "current") {
       const authority = outputPreviewGraphAuthorityFor(publication, source.uri, source.version, normalizedSourceForDrag(source.text));
       if (!authority) {
@@ -677,16 +715,77 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         }
         return;
       }
+      graphAuthorityForFailure = authority;
       const newest = graphRevisionsRef.current.get(source.uri) ?? 0;
       if (authority.graphRevision <= newest) return;
       graphRevisionsRef.current.set(source.uri, authority.graphRevision);
       const editing = outputPreviewSourceEditingFor(publication);
-      if (editing) next = {
-        authority,
-        compiled: editing.compiled,
-        dependencyIdentity: graphDependencyIdentityFor(publication.graph) ?? ""
-      };
-      else error = publication.outputPreview?.error ?? publication.graph.diagnostics[0]?.message ?? "";
+      if (publication.outputPreview?.error !== undefined) {
+        const errorProvenance = publication.outputPreview.errorSourceProvenance;
+        const provenanceDiagnostic = errorProvenance?.diagnostic;
+        if (errorProvenance && errorProvenance.documentUri === source.uri &&
+            errorProvenance.sourceRevision === authority.rootSourceRevision &&
+            sameOutputPreviewGraphAuthority(errorProvenance.graphAuthority, authority) &&
+            errorProvenance.graphAuthority.documentVersion === source.version &&
+            errorProvenance.graphAuthority.hostDocumentUri === source.uri &&
+            Number.isInteger(errorProvenance.range.from) && Number.isInteger(errorProvenance.range.to) &&
+            errorProvenance.range.from >= 0 && errorProvenance.range.to > errorProvenance.range.from &&
+            errorProvenance.range.to <= normalizedSourceForDrag(source.text).length &&
+            errorProvenance.severity === "error" &&
+            provenanceDiagnostic && provenanceDiagnostic.message === publication.outputPreview.error &&
+            (provenanceDiagnostic.code !== undefined || provenanceDiagnostic.presentation !== undefined) &&
+            outputPreviewSourceDiagnosticIdentityFor(
+              errorProvenance.documentUri,
+              errorProvenance.sourceRevision,
+              { ...provenanceDiagnostic, severity: errorProvenance.severity }
+            ) === errorProvenance.diagnosticIdentity) {
+          const matchingDiagnostics = publication.graph.diagnostics.filter((diagnostic) => {
+            const location = diagnostic.location;
+            return (diagnostic.code !== undefined || diagnostic.presentation !== undefined) &&
+              location.source.kind === "root-current" &&
+              location.source.documentId === errorProvenance.documentUri &&
+              location.source.sourceRevision === errorProvenance.sourceRevision &&
+              location.range.from === errorProvenance.range.from &&
+              location.range.to === errorProvenance.range.to &&
+              outputPreviewSourceDiagnosticIdentityFor(
+                errorProvenance.documentUri,
+                errorProvenance.sourceRevision,
+                { ...diagnostic, severity: errorProvenance.severity }
+              ) === errorProvenance.diagnosticIdentity;
+          });
+          if (matchingDiagnostics.length === 1) {
+            graphDiagnosticForFailure = { ...matchingDiagnostics[0], severity: errorProvenance.severity };
+          } else if (matchingDiagnostics.length === 0) {
+            graphDiagnosticForFailure = {
+              severity: errorProvenance.severity,
+              message: provenanceDiagnostic.message,
+              ...(provenanceDiagnostic.code === undefined ? {} : { code: provenanceDiagnostic.code }),
+              ...(provenanceDiagnostic.presentation === undefined ? {} : { presentation: provenanceDiagnostic.presentation }),
+              location: {
+                source: {
+                  kind: "root-current",
+                  documentId: errorProvenance.documentUri,
+                  sourceRevision: errorProvenance.sourceRevision
+                },
+                range: { ...errorProvenance.range }
+              }
+            };
+          }
+        }
+        error = publication.outputPreview.error;
+      } else if (editing) {
+        next = {
+          authority,
+          compiled: editing.compiled,
+          dependencyIdentity: graphDependencyIdentityFor(publication.graph) ?? ""
+        };
+      } else {
+        const firstGraphDiagnostic = publication.graph.diagnostics[0];
+        graphDiagnosticForFailure = firstGraphDiagnostic
+          ? { ...firstGraphDiagnostic, severity: "error" }
+          : undefined;
+        error = graphDiagnosticForFailure?.message ?? "";
+      }
     } else if (publication.status !== "building") {
       error = "";
     }
@@ -707,6 +806,27 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     setGraphError(error);
     setAwaitingSource(false);
     invalidateAuthority(preservePendingPlacement);
+    const graphDiagnosticLocation = graphDiagnosticForFailure?.location;
+    if (!next && error && graphDiagnosticForFailure && graphAuthorityForFailure &&
+        graphDiagnosticLocation?.source.kind === "root-current" &&
+        graphDiagnosticLocation.source.documentId === source.uri &&
+        graphDiagnosticLocation.source.sourceRevision === graphAuthorityForFailure.rootSourceRevision &&
+        Number.isInteger(graphDiagnosticLocation.range.from) && Number.isInteger(graphDiagnosticLocation.range.to) &&
+        graphDiagnosticLocation.range.from >= 0 && graphDiagnosticLocation.range.to > graphDiagnosticLocation.range.from &&
+        graphDiagnosticLocation.range.to <= normalizedSourceForDrag(source.text).length) {
+      const range = graphDiagnosticLocation.range;
+      setGraphDiagnosticLocation({
+        documentUri: source.uri,
+        sourceRevision: graphDiagnosticLocation.source.sourceRevision,
+        range,
+        diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(
+          source.uri,
+          graphDiagnosticLocation.source.sourceRevision,
+          graphDiagnosticForFailure
+        ),
+        graphAuthority: graphAuthorityForFailure
+      });
+    }
     const pendingReady = pendingAuthoritativeReadyRef.current;
     if (publication.status === "current" && pendingReady && source.uri === pendingReady.uri &&
         source.version === pendingReady.version &&
@@ -1672,11 +1792,31 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     return true;
   }, [api, dragProofIsCurrent, setPlaceDragPreviewCurrent]);
 
-  const currentDiagnostic = graphBound ? undefined :
-    [...diagnostics, ...bindingIssueDiagnostics].find((diagnostic) => diagnostic.severity === "error") ?? diagnostics[0] ?? bindingIssueDiagnostics[0];
-  const diagnosticSourceRange = outputPreviewDiagnosticSourceRangeFor(sourceText, currentSourceRevision, currentDiagnostic);
+  const currentDiagnostic = graphBound ? undefined : diagnosticForPreviewFailure({ diagnostics, bindingIssueDiagnostics });
+  const diagnosticSourceRange = useMemo(
+    () => outputPreviewDiagnosticSourceRangeFor(sourceText, currentSourceRevision, currentDiagnostic),
+    [currentDiagnostic, currentSourceRevision, sourceText]
+  );
+  const localPreviewDiagnostic = currentDiagnostic;
+  const localPreviewDiagnosticSourceRange = useMemo(
+    () => outputPreviewDiagnosticSourceRangeFor(sourceText, currentSourceRevision, localPreviewDiagnostic),
+    [currentSourceRevision, localPreviewDiagnostic, sourceText]
+  );
+  const currentSourceCompilerFailure = !compilerFailureIsCurrent && !awaitingSource && sourceIsCurrent &&
+    !graphBound && selectedCandidate === null && currentDiagnostic?.severity === "error";
+  const selectedOutputEvaluationFailure = !compilerFailureIsCurrent && !awaitingSource && !currentSourceCompilerFailure && sourceIsCurrent &&
+    selectedCandidate != null && evaluationState.outputKey === selectedCandidate.key &&
+    evaluationState.sourceRevision === currentSourceRevision && evaluationState.error !== null;
+  const graphDiagnosticIsCurrent = graphBound && !compilerFailureIsCurrent && !awaitingSource && !sourceIsCurrent &&
+    graphDiagnosticLocation !== null && graphDiagnosticLocation.documentUri === hostSource?.uri &&
+    graphDiagnosticLocation.sourceRevision === currentSourceRevision &&
+    graphDiagnosticLocation.graphAuthority.hostDocumentUri === hostSource?.uri &&
+    graphDiagnosticLocation.graphAuthority.documentVersion === hostSource?.version &&
+    graphDiagnosticLocation.graphAuthority.rootSourceRevision === currentSourceRevision;
   const sourceNavigationRange = diagnosticSourceRange ?? canonicalSelectedCandidate?.sourceRange ?? null;
-  const previewError = compilerFailureIsCurrent ? surfaceCompilerFailure.message : awaitingSource ? null : sourceIsCurrent
+  const previewError = compilerFailureIsCurrent ? surfaceCompilerFailure.message : awaitingSource ? null : currentSourceCompilerFailure
+    ? diagnosticMessageFor({ diagnostics, bindingIssueDiagnostics }, webviewPresentation)
+    : sourceIsCurrent
     ? selectedCandidate && evaluationState.outputKey === selectedCandidate.key ? evaluationState.error : null
     : graphBound
       ? graphError === null ? null : graphError || diagnosticMessageFor({ diagnostics: [], bindingIssueDiagnostics: [] }, webviewPresentation)
@@ -1688,28 +1828,127 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       id: string;
       severity: "error" | "warning";
       message: string;
+      physicalSpan?: { sourceRevision: number; segments: readonly { from: number; to: number }[] };
+      sourceProvenance?: {
+        documentUri: string;
+        sourceRevision: number;
+        kind: "diagnostic" | "related-output";
+        diagnosticIdentity?: string;
+        outputKey?: string;
+        outputId?: string;
+        layoutId?: string;
+        graphAuthority?: VscodeOutputPreviewGraphAuthority;
+      };
     }> = [];
     if (previewError) {
+      const documentUri = hostSource?.uri;
+      const currentGraphAuthority = graphAuthority?.hostDocumentUri === documentUri ? graphAuthority : undefined;
+      const selectedOutputRange = selectedOutputEvaluationFailure ? canonicalSelectedCandidate?.sourceRange ?? null : null;
+      const physicalSpan = outputPreviewPhysicalSpanFor(
+        sourceText,
+        currentSourceRevision,
+        selectedOutputEvaluationFailure
+          ? selectedOutputRange
+          : graphDiagnosticIsCurrent
+            ? graphDiagnosticLocation.range
+            : localPreviewDiagnosticSourceRange
+      );
+      const sourceProvenance = physicalSpan && documentUri
+        ? selectedOutputEvaluationFailure && canonicalSelectedCandidate
+          ? {
+              documentUri,
+              sourceRevision: physicalSpan.sourceRevision,
+              kind: "related-output" as const,
+              outputKey: canonicalSelectedCandidate.key,
+              outputId: canonicalSelectedCandidate.output.id,
+              layoutId: canonicalSelectedCandidate.output.layoutId,
+              ...(currentGraphAuthority ? { graphAuthority: currentGraphAuthority } : {})
+            }
+          : graphDiagnosticIsCurrent && graphDiagnosticLocation
+            ? {
+                documentUri,
+                sourceRevision: physicalSpan.sourceRevision,
+                kind: "diagnostic" as const,
+                diagnosticIdentity: graphDiagnosticLocation.diagnosticIdentity,
+                graphAuthority: graphDiagnosticLocation.graphAuthority
+              }
+          : !compilerFailureIsCurrent && !awaitingSource && !graphBound && localPreviewDiagnostic
+            ? {
+                documentUri,
+                sourceRevision: physicalSpan.sourceRevision,
+                kind: "diagnostic" as const,
+                diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(
+                  documentUri,
+                  physicalSpan.sourceRevision,
+                  localPreviewDiagnostic
+                ),
+                ...(currentGraphAuthority ? { graphAuthority: currentGraphAuthority } : {})
+              }
+            : undefined
+        : undefined;
+      const selectedFailureMessage = selectedOutputEvaluationFailure && canonicalSelectedCandidate
+        ? webviewPresentationTextFor(
+            webviewPresentation,
+            "output.surface.unavailableSelected",
+            "Output Preview is unavailable while evaluating output {output} / layout {layout}: {error}",
+            {
+              output: canonicalSelectedCandidate.output.id,
+              layout: canonicalSelectedCandidate.output.layoutId,
+              error: previewError
+            }
+          )
+        : webviewPresentationTextFor(
+            webviewPresentation,
+            "output.surface.unavailable",
+            "Output Preview is unavailable: {error}",
+            { error: previewError }
+          );
       surfaceDiagnostics.push({
         id: "output-preview-unavailable",
         severity: "error",
-        message: webviewPresentationTextFor(
-          webviewPresentation,
-          "output.surface.unavailable",
-          "Output Preview is unavailable: {error}",
-          { error: previewError }
-        )
+        message: selectedFailureMessage,
+        ...(physicalSpan && sourceProvenance ? { physicalSpan, sourceProvenance } : {})
       });
     }
     if (plan?.kind === "print" && plan.print?.warning?.kind === "physical-paper-overflow") {
+      const selectedLayoutRange = !placeDragPreview &&
+        evaluationState.sourceRevision === currentSourceRevision &&
+        evaluationState.outputKey === canonicalSelectedCandidate?.key &&
+        canonicalSelectedCandidate?.kind === "print" &&
+        canonicalSelectedCandidate.output.id === plan.outputId &&
+        canonicalSelectedCandidate.output.layoutId === plan.layoutId
+        ? outputPreviewLayoutSourceRangeFor(
+          sourceText,
+          currentSourceRevision,
+          canonicalCompiledDocument,
+          plan.layoutId
+        ) ?? canonicalSelectedCandidate.sourceRange
+        : null;
+      const physicalSpan = outputPreviewPhysicalSpanFor(sourceText, currentSourceRevision, selectedLayoutRange);
+      const documentUri = hostSource?.uri;
+      const sourceProvenance = physicalSpan && documentUri && canonicalSelectedCandidate &&
+        canonicalSelectedCandidate.output.id === plan.outputId &&
+        canonicalSelectedCandidate.output.layoutId === plan.layoutId
+        ? {
+            documentUri,
+            sourceRevision: physicalSpan.sourceRevision,
+            kind: "related-output" as const,
+            outputKey: canonicalSelectedCandidate.key,
+            outputId: plan.outputId,
+            layoutId: plan.layoutId,
+            ...(graphAuthority?.hostDocumentUri === documentUri ? { graphAuthority } : {})
+          }
+        : undefined;
       surfaceDiagnostics.push({
         id: `physical-paper-overflow:${plan.outputId}:${plan.layoutId}`,
         severity: "warning",
         message: webviewPresentationTextFor(
           webviewPresentation,
-          "output.print.physicalPaperOverflowWarning",
-          "Geometry extends beyond the physical paper. Portions outside the paper may be omitted from PDF output."
-        )
+          "output.surface.physicalPaperOverflow",
+          "The selected print output layout extends beyond the physical paper. Portions outside the paper may be omitted from PDF output.",
+          { output: plan.outputId, layout: plan.layoutId }
+        ),
+        ...(physicalSpan && sourceProvenance ? { physicalSpan, sourceProvenance } : {})
       });
     }
     api.postMessage({
@@ -1729,7 +1968,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       },
       diagnostics: surfaceDiagnostics
     });
-  }, [api, canonicalSelectedCandidate, graphContext, hostSource, plan, previewError, selectedOutputKey, surfaceFeedbackIncarnationId, webviewPresentation]);
+  }, [api, awaitingSource, canonicalCompiledDocument, canonicalSelectedCandidate, compilerFailureIsCurrent, currentSourceRevision, evaluationState, graphAuthority, graphBound, graphContext, graphDiagnosticIsCurrent, graphDiagnosticLocation, hostSource, localPreviewDiagnostic, localPreviewDiagnosticSourceRange, placeDragPreview, plan, previewError, selectedOutputEvaluationFailure, selectedOutputKey, sourceText, surfaceFeedbackIncarnationId, webviewPresentation]);
   const pageRects = plan ? outputPreviewPageRectsFor(plan, viewportSize, viewport) : [];
   const guideLines = plan ? outputPreviewGuideLinesFor(plan, viewportSize, viewport) : [];
   const paperBounds = plan?.kind === "svg" ? plan.bounds : null;
