@@ -10,11 +10,67 @@ export interface RustStdioLifecycleMetadata {
   requestElapsedMs?: number;
 }
 
-export interface RustStdioLifecycleRecord extends RustStdioLifecycleMetadata {
-  source: string;
+const diagnosticSources = [
+  "child-error",
+  "child-exit",
+  "child-close",
+  "stdin-error",
+  "stdout-error",
+  "stderr-error",
+  "request",
+  "request-deadline",
+  "request-rejection-after-dispose",
+  "late-request-rejection",
+  "dispose",
+  "dispose-error",
+  "watchdog",
+  "cleanup-error",
+  "cleanup-timeout",
+  "cleanup-sigkill-error",
+  "cleanup-wait",
+  "compiler-resource-error",
+  "unclassified"
+] as const;
+type DiagnosticSource = typeof diagnosticSources[number];
+
+const diagnosticSourceSet = new Set<string>(diagnosticSources);
+const diagnosticReasonSet = new Set([
+  "stdin",
+  "stdout",
+  "stderr",
+  "request-rejected",
+  "request-deadline",
+  "suite-cleanup",
+  "suite-cleanup-retry",
+  "repeated-suite-cleanup",
+  "watchdog"
+]);
+const diagnosticErrorCodeSet = new Set([
+  "EPIPE",
+  "ERR_STREAM_DESTROYED",
+  "EIO",
+  "ENOENT",
+  "EACCES",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+  "ERR_STREAM_PREMATURE_CLOSE"
+]);
+const diagnosticSignalSet = new Set([
+  "SIGABRT", "SIGALRM", "SIGBUS", "SIGCHLD", "SIGCONT", "SIGFPE", "SIGHUP", "SIGILL", "SIGINT", "SIGIO", "SIGIOT",
+  "SIGKILL", "SIGPIPE", "SIGPOLL", "SIGPROF", "SIGPWR", "SIGQUIT", "SIGSEGV", "SIGSTOP", "SIGSYS", "SIGTERM",
+  "SIGTRAP", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "SIGUSR1", "SIGUSR2", "SIGVTALRM", "SIGWINCH", "SIGXCPU", "SIGXFSZ"
+]);
+
+export interface RustStdioLifecycleRecord {
+  source: DiagnosticSource;
   elapsedMs: number;
-  message?: string;
-  errorName?: string;
+  caseId?: string;
+  pid?: number;
+  exitCode?: number | null;
+  signal?: NodeJS.Signals | null;
+  reason?: string;
+  requestElapsedMs?: number;
   errorCode?: string;
 }
 
@@ -35,13 +91,13 @@ function asError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value));
 }
 
-function errorCode(error: Error): string | undefined {
+function allowlistedErrorCode(error: Error): string | undefined {
   const code = (error as NodeJS.ErrnoException).code;
-  return typeof code === "string" ? code : undefined;
+  return typeof code === "string" && diagnosticErrorCodeSet.has(code) ? code : undefined;
 }
 
-function safeMessage(message: string): string {
-  return message.replace(/\/(?:[^/\s'"`]+\/)+[^/\s'"`]+/g, "<path>");
+function diagnosticCaseId(caseId: string | undefined): string | undefined {
+  return caseId && /^[\p{L}\p{N}][\p{L}\p{N}._:-]{0,127}$/u.test(caseId) ? caseId : undefined;
 }
 
 export class RustStdioTestLifecycle {
@@ -223,17 +279,18 @@ export class RustStdioTestLifecycle {
 
   private record(source: string, error: Error | undefined, metadata: RustStdioLifecycleMetadata): RustStdioLifecycleRecord {
     const { caseId = this.activeCaseId ?? this.lastCaseId, pid, exitCode, signal, reason, requestElapsedMs } = metadata;
-    const code = error ? errorCode(error) : undefined;
+    const code = error ? allowlistedErrorCode(error) : undefined;
+    const safeSignal = signal === null || (signal !== undefined && diagnosticSignalSet.has(signal)) ? signal : undefined;
+    const safeReason = reason && diagnosticReasonSet.has(reason) ? reason : undefined;
     return {
-      source,
+      source: diagnosticSourceSet.has(source) ? source as DiagnosticSource : "unclassified",
       elapsedMs: Math.max(0, this.now() - this.startedAt),
-      ...(caseId ? { caseId } : {}),
-      ...(typeof pid === "number" ? { pid } : {}),
-      ...(exitCode !== undefined ? { exitCode } : {}),
-      ...(signal !== undefined ? { signal } : {}),
-      ...(reason ? { reason } : {}),
-      ...(requestElapsedMs !== undefined ? { requestElapsedMs } : {}),
-      ...(error ? { message: safeMessage(error.message), errorName: error.name } : {}),
+      ...(diagnosticCaseId(caseId) ? { caseId: diagnosticCaseId(caseId) } : {}),
+      ...(typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? { pid } : {}),
+      ...(exitCode === null || (typeof exitCode === "number" && Number.isSafeInteger(exitCode)) ? { exitCode } : {}),
+      ...(safeSignal !== undefined ? { signal: safeSignal } : {}),
+      ...(safeReason ? { reason: safeReason } : {}),
+      ...(typeof requestElapsedMs === "number" && Number.isFinite(requestElapsedMs) && requestElapsedMs >= 0 ? { requestElapsedMs } : {}),
       ...(code ? { errorCode: code } : {})
     };
   }
@@ -253,8 +310,6 @@ export class RustStdioTestLifecycle {
       ...(entry.signal !== undefined ? { signal: entry.signal } : {}),
       ...(entry.reason ? { reason: entry.reason } : {}),
       ...(entry.requestElapsedMs !== undefined ? { requestElapsedMs: entry.requestElapsedMs } : {}),
-      ...(entry.message ? { message: entry.message } : {}),
-      ...(entry.errorName ? { errorName: entry.errorName } : {}),
       ...(entry.errorCode ? { errorCode: entry.errorCode } : {})
     };
   }

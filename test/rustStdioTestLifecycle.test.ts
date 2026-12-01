@@ -69,10 +69,11 @@ describe("Rust stdio test lifecycle", () => {
     const pendingRequest = deferred<never>();
     const process = { dispose: vi.fn(() => pendingRequest.reject(new Error("evaluation_stdio disposed"))) };
     const lifecycle = new RustStdioTestLifecycle(() => process.dispose(), () => Date.now());
+    const deadlineError = new Error("case-deadline: persistent Rust timeout");
     const request = lifecycle.request(() => pendingRequest.promise, {
       caseId: "case-deadline",
       timeoutMs: 10_000,
-      timeoutError: () => new Error("case-deadline: persistent Rust timeout")
+      timeoutError: () => deadlineError
     });
     const resultPromise = observed(request);
     const beforeAdvance = Date.now();
@@ -82,12 +83,13 @@ describe("Rust stdio test lifecycle", () => {
 
     const result = await resultPromise;
     expect(result.status).toBe("rejected");
-    if (result.status === "rejected") expect(result.error).toMatchObject({ message: "case-deadline: persistent Rust timeout" });
+    if (result.status === "rejected") expect(result.error).toBe(deadlineError);
     expect(lifecycle.snapshot().primaryFailure).toMatchObject({
       source: "request-deadline",
       caseId: "case-deadline",
       requestElapsedMs: 10_000
     });
+    expect(lifecycle.primaryError).toBe(deadlineError);
     expect(process.dispose).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -149,7 +151,11 @@ describe("Rust stdio test lifecycle", () => {
     const result = await resultPromise;
     expect(result.status).toBe("rejected");
     const snapshot = lifecycle.snapshot();
-    expect(snapshot.primaryFailure).toMatchObject({ source, caseId: "case-event-first", pid: 48152, message: expectedMessage, ...expectedMetadata });
+    if (eventError) expect(lifecycle.primaryError).toBe(eventError);
+    else expect(lifecycle.primaryError?.message).toBe(expectedMessage);
+    expect(snapshot.primaryFailure).toMatchObject({ source, caseId: "case-event-first", pid: 48152, ...expectedMetadata });
+    expect(snapshot.primaryFailure).not.toHaveProperty("message");
+    expect(snapshot.primaryFailure).not.toHaveProperty("errorName");
     expect(snapshot.primaryFailure?.elapsedMs).toBeGreaterThanOrEqual(0);
     expect(process.dispose).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
@@ -185,20 +191,29 @@ describe("Rust stdio test lifecycle", () => {
     child.emit("error", new Error("late child error"));
 
     const result = await resultPromise;
-    const snapshot = lifecycle.snapshot();
     expect(result.status).toBe("rejected");
     if (result.status === "rejected") expect(result.error).toMatchObject({ message: "case-timeout-first: persistent Rust timeout" });
+    lifecycle.stopObserving();
+    const snapshot = lifecycle.snapshot();
+    expect(snapshot.observing).toBe(false);
     expect(snapshot.primaryFailure).toMatchObject({ source: "request-deadline", caseId: "case-timeout-first" });
     expect(snapshot.secondaryFailures.map(failure => failure.source)).toEqual(["watchdog", "cleanup-error", "stdin-error", "child-error"]);
+    expect(snapshot.failureObservations.map(({ source, relation }) => ({ source, relation }))).toEqual([
+      { source: "request-deadline", relation: "primary" },
+      { source: "watchdog", relation: "secondary" },
+      { source: "cleanup-error", relation: "secondary" },
+      { source: "stdin-error", relation: "secondary" },
+      { source: "child-error", relation: "secondary" }
+    ]);
     expect(snapshot.expectedTeardownEvents.map(event => event.source)).toEqual(expect.arrayContaining([
       "dispose", "child-exit", "stdin-error", "child-close", "request-rejection-after-dispose"
     ]));
+    expect(snapshot.expectedTeardownEvents.find(event => event.source === "child-exit")).toMatchObject({ exitCode: null, signal: "SIGTERM" });
+    expect(snapshot.expectedTeardownEvents.find(event => event.source === "child-close")).toMatchObject({ exitCode: null, signal: "SIGTERM" });
     expect(snapshot.expectedTeardownEvents.find(event => event.source === "stdin-error")).toMatchObject({ errorCode: "EPIPE" });
     expect(lifecycle.disposeProcess("repeated-suite-cleanup")).toBe(false);
     expect(process.dispose).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
-
-    lifecycle.stopObserving();
     expect(child.listenerCount("error")).toBe(0);
     expect(child.listenerCount("exit")).toBe(0);
     expect(child.listenerCount("close")).toBe(0);
@@ -238,5 +253,36 @@ describe("Rust stdio test lifecycle", () => {
     expect(lifecycle.snapshot().observing).toBe(false);
     expect(child.listenerCount("error")).toBe(0);
     expect(child.stdin.listenerCount("error")).toBe(0);
+  });
+
+  it("keeps rejected Error identity while serializing only allowlisted lifecycle metadata", async () => {
+    vi.useFakeTimers({ now: 5_000, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const privateText = "synthetic payload SOURCE /private/tester/private.nui";
+    const rejectedError = Object.assign(new Error(privateText), { name: privateText, code: privateText });
+    const lifecycle = new RustStdioTestLifecycle(() => undefined, () => Date.now());
+    const request = lifecycle.request(() => Promise.reject(rejectedError), {
+      caseId: "case-private-data",
+      timeoutMs: 10_000,
+      timeoutError: () => new Error("request timeout")
+    });
+    const result = await observed(request);
+
+    expect(result.status).toBe("rejected");
+    if (result.status === "rejected") expect(result.error).toBe(rejectedError);
+    expect(lifecycle.primaryError).toBe(rejectedError);
+    const serialized = JSON.stringify(lifecycle.snapshot());
+    expect(serialized).not.toContain(privateText);
+    expect(serialized).not.toContain("synthetic payload");
+    expect(serialized).not.toContain("SOURCE");
+    expect(serialized).not.toContain("/private/tester/private.nui");
+    expect(lifecycle.snapshot().primaryFailure).toMatchObject({
+      source: "request",
+      caseId: "case-private-data",
+      reason: "request-rejected"
+    });
+    expect(lifecycle.snapshot().primaryFailure).not.toHaveProperty("message");
+    expect(lifecycle.snapshot().primaryFailure).not.toHaveProperty("errorName");
+    expect(lifecycle.snapshot().primaryFailure).not.toHaveProperty("errorCode");
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

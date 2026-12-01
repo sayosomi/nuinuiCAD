@@ -75,6 +75,10 @@ describe("Issue #1412 finite lineAngle interaction closure", () => {
     } finally {
       writes?.mockRestore();
       lifecycle.stopObserving();
+      const lifecycleSnapshot = lifecycle.snapshot();
+      if (lifecycleSnapshot.primaryFailure || lifecycleSnapshot.secondaryFailures.length > 0) {
+        console.error("Issue #1412 Rust lifecycle failure snapshot", JSON.stringify(lifecycleSnapshot));
+      }
     }
     if (lifecycle.primaryError) throw lifecycle.primaryError;
   });
