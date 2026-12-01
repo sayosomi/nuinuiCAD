@@ -45,7 +45,7 @@ function safeMessage(message: string): string {
 }
 
 export class RustStdioTestLifecycle {
-  private readonly startedAt = performance.now();
+  private readonly startedAt: number;
   private readonly requestTimerCleanups = new Set<() => void>();
   private readonly observerCleanups: Array<() => void> = [];
   private readonly secondaryFailures: RustStdioLifecycleRecord[] = [];
@@ -57,7 +57,9 @@ export class RustStdioTestLifecycle {
   private disposed = false;
   private observing = false;
 
-  constructor(private readonly disposeOwnedProcess: () => void, private readonly now: () => number = () => performance.now()) {}
+  constructor(private readonly disposeOwnedProcess: () => void, private readonly now: () => number = () => performance.now()) {
+    this.startedAt = this.now();
+  }
 
   get primaryError(): Error | undefined {
     return this.primaryFailure?.cause;

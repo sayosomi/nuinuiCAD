@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { performance } from "node:perf_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RustStdioTestLifecycle } from "./rustStdioTestLifecycle";
 
@@ -41,7 +42,7 @@ afterEach(() => vi.useRealTimers());
 
 describe("Rust stdio test lifecycle", () => {
   it("reproduces the Base disposal-error masking with a controlled timer", async () => {
-    vi.useFakeTimers({ now: 1_000 });
+    vi.useFakeTimers({ now: 1_000, toFake: ["performance", "setTimeout", "clearTimeout"] });
     const deadlineError = new Error("case-a: persistent Rust timeout");
     const pendingRequest = deferred<never>();
     const process = {
@@ -65,10 +66,10 @@ describe("Rust stdio test lifecycle", () => {
   });
 
   it("keeps the deadline when disposal synchronously rejects the pending request", async () => {
-    vi.useFakeTimers({ now: 1_000 });
+    vi.useFakeTimers({ now: 1_000, toFake: ["performance", "setTimeout", "clearTimeout"] });
     const pendingRequest = deferred<never>();
     const process = { dispose: vi.fn(() => pendingRequest.reject(new Error("evaluation_stdio disposed"))) };
-    const lifecycle = new RustStdioTestLifecycle(() => process.dispose(), () => vi.now());
+    const lifecycle = new RustStdioTestLifecycle(() => process.dispose(), () => performance.now());
     const request = lifecycle.request(() => pendingRequest.promise, {
       caseId: "case-deadline",
       timeoutMs: 10_000,
@@ -128,11 +129,11 @@ describe("Rust stdio test lifecycle", () => {
       requestError: new Error("request rejected on stream error")
     }
   ])("retains a first $name cause", async ({ source, emit, eventError, expectedMessage, expectedMetadata, requestError }) => {
-    vi.useFakeTimers({ now: 2_000 });
+    vi.useFakeTimers({ now: 2_000, toFake: ["performance", "setTimeout", "clearTimeout"] });
     const child = fakeChild();
     const pendingRequest = deferred<never>();
     const process = { dispose: vi.fn(() => pendingRequest.reject(new Error("evaluation_stdio disposed"))) };
-    const lifecycle = new RustStdioTestLifecycle(() => process.dispose(), () => vi.now());
+    const lifecycle = new RustStdioTestLifecycle(() => process.dispose(), () => performance.now());
     lifecycle.observeChild(child);
     const request = lifecycle.request(() => pendingRequest.promise, {
       caseId: "case-event-first",
@@ -156,7 +157,7 @@ describe("Rust stdio test lifecycle", () => {
   });
 
   it("keeps later watchdog and cleanup failures separate from expected teardown", async () => {
-    vi.useFakeTimers({ now: 3_000 });
+    vi.useFakeTimers({ now: 3_000, toFake: ["performance", "setTimeout", "clearTimeout"] });
     const child = fakeChild();
     const pendingRequest = deferred<never>();
     const process = {
@@ -167,7 +168,7 @@ describe("Rust stdio test lifecycle", () => {
         pendingRequest.reject(new Error("evaluation_stdio disposed"));
       })
     };
-    const lifecycle = new RustStdioTestLifecycle(() => process.dispose(), () => vi.now());
+    const lifecycle = new RustStdioTestLifecycle(() => process.dispose(), () => performance.now());
     lifecycle.observeChild(child);
     const request = lifecycle.request(() => pendingRequest.promise, {
       caseId: "case-timeout-first",
@@ -204,10 +205,10 @@ describe("Rust stdio test lifecycle", () => {
   });
 
   it("clears a successful request deadline without disposing the process", async () => {
-    vi.useFakeTimers({ now: 4_000 });
+    vi.useFakeTimers({ now: 4_000, toFake: ["performance", "setTimeout", "clearTimeout"] });
     const pendingRequest = deferred<string>();
     const process = { dispose: vi.fn() };
-    const lifecycle = new RustStdioTestLifecycle(() => process.dispose(), () => vi.now());
+    const lifecycle = new RustStdioTestLifecycle(() => process.dispose(), () => performance.now());
     const request = lifecycle.request(() => pendingRequest.promise, {
       caseId: "case-success",
       timeoutMs: 10_000,
