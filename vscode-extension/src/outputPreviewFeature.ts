@@ -76,6 +76,11 @@ export type OutputPreviewSession = VscodeWebviewSessionBase & {
   disposables: vscode.Disposable[];
   webviewReady: boolean;
   authoritativeDocumentVersion: number | null;
+  standaloneSourceRevisionProof: {
+    documentVersion: number;
+    incarnationId: string;
+    sourceRevision: number;
+  } | null;
   pendingOpen: { normalizedSourceOffset: number | null } | null;
   pendingReveal: {
     requestId: number;
@@ -223,6 +228,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
   const resyncOutputPreview = (session: OutputPreviewSession): void => {
     if (host.registry.get(session.documentUri) !== session || !host.isOpenDocument(session.document)) return;
     session.authoritativeDocumentVersion = null;
+    session.standaloneSourceRevisionProof = null;
     session.pendingReveal = null;
     session.inFlightRevealRequestId = null;
     session.latestRevealRequestId = null;
@@ -353,6 +359,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     session.compilerFailureDocumentVersion = documentVersion;
     session.compilerFailureMessage = message;
     session.authoritativeDocumentVersion = null;
+    session.standaloneSourceRevisionProof = null;
     session.exportAvailability = null;
     session.graphRequired = true;
     session.graphContext = null;
@@ -725,6 +732,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       disposables: [],
       webviewReady: false,
       authoritativeDocumentVersion: null,
+      standaloneSourceRevisionProof: null,
       pendingOpen: null,
       pendingReveal: null,
       inFlightRevealRequestId: null,
@@ -752,6 +760,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     session.disposables.push(vscode.workspace.onDidChangeTextDocument((event) => {
       if (!host.sameDocument(event.document, session.document) || event.contentChanges.length === 0) return;
       session.authoritativeDocumentVersion = null;
+      session.standaloneSourceRevisionProof = null;
       session.exportAvailability = null;
       session.graphContext = null;
       invalidateReveal(session);
@@ -823,6 +832,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         if (!confirmation) return;
         session.webviewReady = true;
         session.authoritativeDocumentVersion = null;
+        session.standaloneSourceRevisionProof = null;
         if (confirmation === "new") session.exportAvailability = null;
         if (session.pendingReveal) session.inFlightRevealRequestId = null;
         else invalidateReveal(session);
@@ -849,7 +859,20 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       if (message.type === "webviewAuthoritativeDocumentReady") {
         if (!session.surfaceFeedbackSession ||
             !host.surfaceFeedbackDiagnostics?.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
+            host.registry.get(session.documentUri) !== session ||
+            !host.isOpenDocument(session.document) ||
             message.documentVersion !== session.document.version) return;
+        if (!session.graphRequired && Number.isSafeInteger(message.sourceRevision) && message.sourceRevision! >= 0) {
+          const previousProof = session.standaloneSourceRevisionProof;
+          if (previousProof && previousProof.documentVersion === message.documentVersion &&
+              previousProof.incarnationId === message.incarnationId &&
+              previousProof.sourceRevision !== message.sourceRevision) return;
+          session.standaloneSourceRevisionProof = {
+            documentVersion: message.documentVersion,
+            incarnationId: message.incarnationId,
+            sourceRevision: message.sourceRevision!
+          };
+        }
         if (session.compilerFailureDocumentVersion === message.documentVersion) return;
         if (session.compilerFailureDocumentVersion !== undefined &&
             session.compilerFailureDocumentVersion < message.documentVersion) {

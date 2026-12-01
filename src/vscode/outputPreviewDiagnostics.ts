@@ -13,11 +13,7 @@ const canonicalIdentityValueFor = (value: unknown): unknown => {
   return value;
 };
 
-export const outputPreviewSourceDiagnosticIdentityFor = (
-  documentUri: string,
-  sourceRevision: number,
-  diagnostic: unknown
-): string => {
+const outputPreviewSourceDiagnosticIdentityPayloadFor = (diagnostic: unknown): string => {
   const value = diagnostic && typeof diagnostic === "object"
     ? diagnostic as Record<string, unknown>
     : {};
@@ -28,7 +24,43 @@ export const outputPreviewSourceDiagnosticIdentityFor = (
     ...(presentation === undefined ? {} : { presentation: canonicalIdentityValueFor(presentation) }),
     ...(presentation === undefined && typeof value.message === "string" ? { message: value.message } : {})
   };
-  return JSON.stringify([documentUri, sourceRevision, identity]);
+  return JSON.stringify(identity);
+};
+
+export const outputPreviewSourceDiagnosticIdentityFor = (
+  documentUri: string,
+  sourceRevision: number,
+  diagnostic: unknown
+): string => JSON.stringify([
+  documentUri,
+  sourceRevision,
+  JSON.parse(outputPreviewSourceDiagnosticIdentityPayloadFor(diagnostic)) as unknown
+]);
+
+/**
+ * Compares a Webview diagnostic identity to current Host diagnostic content
+ * while keeping the two independently allocated source revision domains
+ * explicit. The supplied identity must still be bound to the acknowledged
+ * Webview revision and document URI.
+ */
+export const outputPreviewSourceDiagnosticIdentityMatchesFor = (
+  documentUri: string,
+  webviewSourceRevision: number,
+  diagnosticIdentity: string,
+  hostDiagnostic: unknown
+): boolean => {
+  if (!Number.isSafeInteger(webviewSourceRevision) || webviewSourceRevision < 0) return false;
+  try {
+    const identity = JSON.parse(diagnosticIdentity) as unknown;
+    return Array.isArray(identity) && identity.length === 3 &&
+      identity[0] === documentUri && identity[1] === webviewSourceRevision &&
+      JSON.stringify(canonicalIdentityValueFor(identity[2])) ===
+        JSON.stringify(canonicalIdentityValueFor(JSON.parse(
+          outputPreviewSourceDiagnosticIdentityPayloadFor(hostDiagnostic)
+        ) as unknown));
+  } catch {
+    return false;
+  }
 };
 
 export const outputPreviewPhysicalSpanFor = (

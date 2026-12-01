@@ -305,7 +305,7 @@ export type VscodeToExtensionMessage =
   | { type: "toggleCanvasGrid" }
   | { type: "configureCanvasGrid" }
   | { type: "toggleCanvasGridSnap" }
-  | { type: "webviewAuthoritativeDocumentReady"; documentVersion: number; incarnationId: string }
+  | { type: "webviewAuthoritativeDocumentReady"; documentVersion: number; incarnationId: string; sourceRevision?: number }
   | VscodeSurfaceFeedbackToExtensionMessage
   | VscodeRuntimeDiagnosticsToExtensionMessage
   | VscodeCanvasObservationToExtensionMessage

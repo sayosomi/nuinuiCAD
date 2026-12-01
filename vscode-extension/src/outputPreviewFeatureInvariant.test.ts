@@ -17,6 +17,8 @@ describe("Output Preview Extension Host feature ownership", () => {
     expect(source).toContain("isVscodeWebviewReady(message)");
     expect(source).toContain("confirmIncarnation(session.surfaceFeedbackSession, message)");
     expect(source).toContain('message.type === "webviewAuthoritativeDocumentReady"');
+    expect(source).toContain("standaloneSourceRevisionProof");
+    expect(source).toContain("Number.isSafeInteger(message.sourceRevision)");
     expect(source).toContain('message.type === "rustEvaluationRequest"');
     expect(source).toContain('vscode.commands.registerCommand("nuinuiCAD.openOutputPreview"');
     expect(source).toContain('vscode.commands.registerCommand("nuinuiCAD.resetOutputPreviewView"');

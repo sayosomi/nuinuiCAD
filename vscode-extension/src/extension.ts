@@ -18,7 +18,12 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import * as vscode from "vscode";
 import { applyLineSplices } from "@nuinuicad/nui-language/document";
-import { outputPreviewSourceDiagnosticIdentityFor } from "../../src/vscode/outputPreviewDiagnostics";
+import {
+  outputPreviewLayoutSourceRangeFor,
+  outputPreviewSourceDiagnosticIdentityFor,
+  outputPreviewSourceDiagnosticIdentityMatchesFor
+} from "../../src/vscode/outputPreviewDiagnostics";
+import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
 import { sourceOwnerForRuntimeElementId, type DslDiagnostic } from "@nuinuicad/nui-language";
 import type { NormalizedSourceRange } from "@nuinuicad/nui-language";
 import { qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
@@ -1246,7 +1251,7 @@ export const activate = (
          publication.outputIdentity?.layoutId !== provenance.layoutId)) {
       return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.outputDocumentMismatch" };
     }
-    const representedSourceDiagnostic = provenance.kind === "diagnostic" &&
+    const representedGraphSourceDiagnostic = provenance.kind === "diagnostic" &&
       currentOutputSourceDiagnosticsFor(document).some(({ documentUri: sourceDocumentUri, diagnostic }) => {
         const sourceSpan = currentSourceDiagnosticSpanFor(diagnostic, document, provenance.sourceRevision);
         return sourceSpan?.sourceRevision === provenance.sourceRevision &&
@@ -1258,11 +1263,10 @@ export const activate = (
             diagnostic
           ) === provenance.diagnosticIdentity;
       });
-    if (provenance.kind === "diagnostic" && !representedSourceDiagnostic) {
-      return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.outputSourceStale" };
-    }
-
     if (outputSession.graphRequired || graphAuthority) {
+      if (provenance.kind === "diagnostic" && !representedGraphSourceDiagnostic) {
+        return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.outputSourceStale" };
+      }
       const publicationAuthority = publication.graphAuthority;
       const snapshot = currentMultiDocumentSnapshotFor(document);
       const currentAuthority = outputSession.graphContext?.authority;
@@ -1285,22 +1289,96 @@ export const activate = (
         return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.outputGraphStale" };
       }
       const source = snapshot.graph.rootSource;
-      if (representedSourceDiagnostic) return { kind: "represented" };
+      if (representedGraphSourceDiagnostic) return { kind: "represented" };
       return surfaceProjectionForRange(source, range, snapshot, String(source.documentId));
     }
 
     const analysis = languageAnalysisSessions.get(surfaceFeedbackSession.documentUri);
-    const sourceSnapshot = analysis?.runtimeEvaluationSnapshot();
-    if (!analysis || analysis.getSource() !== document.getText() || !sourceSnapshot ||
-        physicalSpan.sourceRevision !== sourceSnapshot.sourceRevision ||
-        sourceSnapshot.compiled.spans.sourceMap.source !== normalizedSourceFor(document.getText())) {
+    const proof = outputSession.standaloneSourceRevisionProof;
+    const currentHostSourceRevision = analysis?.getSourceRevision();
+    const normalizedSource = normalizedSourceFor(document.getText());
+    if (!proof || proof.documentVersion !== publication.documentVersion ||
+        proof.incarnationId !== publication.incarnationId ||
+        physicalSpan.sourceRevision !== proof.sourceRevision ||
+        provenance.sourceRevision !== proof.sourceRevision ||
+        !analysis || analysis.getSource() !== document.getText() ||
+        !Number.isSafeInteger(currentHostSourceRevision) || currentHostSourceRevision! < 0) {
       return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.outputSourceStale" };
     }
-    if (representedSourceDiagnostic) return { kind: "represented" };
+
+    if (provenance.kind === "diagnostic") {
+      const representedSourceDiagnostic = diagnostic.severity === "error" &&
+        currentOutputSourceDiagnosticsFor(document).some(({ documentUri: sourceDocumentUri, diagnostic: hostDiagnostic }) => {
+          const sourceSpan = currentSourceDiagnosticSpanFor(hostDiagnostic, document, currentHostSourceRevision);
+          const hostSeverity = hostDiagnostic && typeof hostDiagnostic === "object"
+            ? (hostDiagnostic as Record<string, unknown>).severity
+            : undefined;
+          return hostSeverity === "error" &&
+            sourceSpan?.sourceRevision === currentHostSourceRevision &&
+            sourceDocumentUri === provenance.documentUri &&
+            sourceSpan.from === range.from && sourceSpan.to === range.to &&
+            outputPreviewSourceDiagnosticIdentityMatchesFor(
+              provenance.documentUri,
+              proof.sourceRevision,
+              provenance.diagnosticIdentity ?? "",
+              hostDiagnostic
+            );
+        });
+      if (!representedSourceDiagnostic) {
+        return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.outputSourceStale" };
+      }
+      return { kind: "represented" };
+    }
+
+    const sourceSnapshot = analysis?.runtimeEvaluationSnapshot();
+    if (!sourceSnapshot || sourceSnapshot.sourceRevision !== currentHostSourceRevision ||
+        sourceSnapshot.compiled.spans.sourceMap.source !== normalizedSource) {
+      return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.outputSourceStale" };
+    }
+    const candidates = outputPreviewCandidatesFor(document.getText(), sourceSnapshot.compiled);
+    const outputKind = publication.outputIdentity?.kind;
+    if (!outputKind || provenance.outputKey !== `${outputKind}:${provenance.outputId}`) {
+      return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.outputDocumentMismatch" };
+    }
+    const candidateByPublishedKey = outputPreviewCandidateForKey(candidates, provenance.outputKey ?? null);
+    const candidatesForPublishedLayout = candidateByPublishedKey
+      ? [candidateByPublishedKey]
+      : candidates.filter((currentCandidate) => {
+          const currentLayoutRange = outputPreviewLayoutSourceRangeFor(
+            document.getText(),
+            currentHostSourceRevision!,
+            sourceSnapshot.compiled,
+            currentCandidate.output.layoutId
+          );
+          return currentLayoutRange !== null &&
+            currentLayoutRange.from === range.from && currentLayoutRange.to === range.to;
+        });
+    if (candidatesForPublishedLayout.length !== 1) {
+      return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.outputDocumentMismatch" };
+    }
+    // Host and Webview compilers allocate statement IDs independently. When
+    // their output keys differ, join only through a unique compiler-owned
+    // layout range in the exact current Source snapshot.
+    const candidate = outputPreviewCandidateForKey(candidates, candidatesForPublishedLayout[0]!.key);
+    if (!candidate || candidate.kind !== outputKind ||
+        (candidateByPublishedKey && candidate.output.id !== provenance.outputId) ||
+        candidate.kind !== publication.outputIdentity?.kind ||
+        (candidateByPublishedKey && candidate.output.layoutId !== provenance.layoutId)) {
+      return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.outputDocumentMismatch" };
+    }
+    const layoutRange = outputPreviewLayoutSourceRangeFor(
+      document.getText(),
+      currentHostSourceRevision,
+      sourceSnapshot.compiled,
+      candidate.output.layoutId
+    );
+    if (!layoutRange || layoutRange.from !== range.from || layoutRange.to !== range.to) {
+      return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.outputSourceStale" };
+    }
     return {
       kind: "source",
       uri: document.uri.toString(),
-      range: normalizedRangeFor(normalizedSourceFor(document.getText()), range)
+      range: normalizedRangeFor(normalizedSource, range)
     };
   };
 
