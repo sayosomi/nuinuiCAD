@@ -36,7 +36,12 @@ import {
 } from "../../src/components/canvasGrid";
 import type { ExtensionToVscodeMessage, VscodeCanvasObservationSnapshot, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
 import { OutputPreviewApp } from "../../src/vscode/OutputPreviewApp";
-import { outputPreviewSourceDiagnosticIdentityFor } from "../../src/vscode/outputPreviewDiagnostics";
+import {
+  outputPreviewLayoutSourceRangeFor,
+  outputPreviewSourceDiagnosticIdentityFor,
+  outputPreviewSourceDiagnosticIdentityMatchesFor
+} from "../../src/vscode/outputPreviewDiagnostics";
+import { outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { vscodeMultiDocumentGraphSnapshot, type VscodeMultiDocumentGraphPublication } from "../../src/vscode/multiDocumentGraphTransport";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
@@ -111,6 +116,7 @@ type TestEditor = {
 
 type TestPanel = {
   title: string;
+  viewType?: string;
   active: boolean;
   visible: boolean;
   incarnationId?: string;
@@ -826,7 +832,16 @@ const messageHandlerFor = (panel: TestPanel) => async (message: unknown): Promis
   const identified = requiresIncarnation.has(String(record.type)) && typeof record.incarnationId !== "string"
     ? { ...record, incarnationId: panel.incarnationId ?? `test-webview-${mocks.panels.indexOf(panel) + 1}` }
     : message;
-  await raw(identified);
+  // The mock Output Preview renderer uses a test-chosen local revision. Keep
+  // it independent of Host compiler revisions so this helper cannot mask a
+  // source-revision-domain mismatch.
+  const identifiedRecord = identified as Record<string, unknown>;
+  const withOutputPreviewRevision = panel.viewType === "nuinuiCAD.outputPreview" &&
+      record.type === "webviewAuthoritativeDocumentReady" &&
+      !Number.isSafeInteger(identifiedRecord.sourceRevision)
+    ? { ...identifiedRecord, sourceRevision: 1 }
+    : identified;
+  await raw(withOutputPreviewRevision);
 };
 
 const confirmRawCanvasIncarnation = async (
@@ -941,7 +956,11 @@ const setup = (
     mocks.commandHandlers.set(name, handler);
     return disposable();
   });
-  mocks.createWebviewPanel.mockImplementation(() => panelFor());
+  mocks.createWebviewPanel.mockImplementation((viewType: string) => {
+    const panel = panelFor();
+    panel.viewType = viewType;
+    return panel;
+  });
   mocks.createOutputChannel.mockImplementation(() => ({
     clear: vi.fn(),
     appendLine: vi.fn(),
@@ -2746,7 +2765,12 @@ describe("VS Code production document lifecycle", () => {
     await handle({ ...publication, presentationId: 2, diagnostics: [] });
     expect(statusItem.text).toContain("$(sync~spin)");
     expect(surfaceFeedbackTextFor(editor.document.uri.toString())).not.toContain("stale Canvas geometry");
-    expect(surfaceFeedbackCollectionFor().entries.has(surfaceFeedbackVirtualUriFor(editor.document.uri.toString()))).toBe(false);
+    expect(surfaceFeedbackCollectionFor().entries.get(surfaceFeedbackVirtualUriFor(editor.document.uri.toString())))
+      .toEqual(expect.arrayContaining([expect.objectContaining({
+        code: "canvas-update-progress",
+        source: "Canvas",
+        severity: 2
+      })]));
     expect(sourceCollection.set.mock.calls).toHaveLength(sourceWriteCount);
   });
 
@@ -2865,7 +2889,15 @@ describe("VS Code production document lifecycle", () => {
         end: { line: 2, character: expect.any(Number) }
       }
     });
-    expect(surfaceFeedbackCollectionFor().entries.has(surfaceFeedbackVirtualUriFor(document.uri.toString()))).toBe(false);
+    const canvasVirtualDiagnostics = surfaceFeedbackCollectionFor().entries.get(
+      surfaceFeedbackVirtualUriFor(document.uri.toString())
+    ) as Array<{ code?: string | number; source?: string; message?: string; severity?: number }> | undefined;
+    expect(canvasVirtualDiagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: "canvas-update-progress",
+      source: "Canvas",
+      severity: 2
+    })]));
+    expect(canvasVirtualDiagnostics?.some(({ message }) => message === "Imported geometry warning")).toBe(false);
 
     await handle({
       type: "surfaceDiagnosticsPublication",
@@ -2904,29 +2936,63 @@ describe("VS Code production document lifecycle", () => {
   });
 
   it("maps a current Output Preview physical span and moves stale or invalid spans to a reasoned fallback", async () => {
-    const source = "nui 1\npoint A = coordinate(x: 0, y: 0)\n";
+    const source = [
+      "nui 1",
+      "group G {",
+      "  line AB = segment(start: (0, 0), end: (10, 0))",
+      "}",
+      "layout L {",
+      "  place G(at: (0, 10))",
+      "}",
+      "print Pages(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
+      ""
+    ].join("\n");
     const editor = editorFor(documentFor("/tmp/output-physical-span.nui", "file:///tmp/output-physical-span.nui", source));
     setup(false, editor, [editor.document]);
+    const analysis = observationInstrumentation.languageSessions.at(-1) as {
+      getSourceRevision: () => number;
+      runtimeEvaluationSnapshot: () => { sourceRevision: number; compiled: import("@nuinuicad/nui-language").CompiledDslDocument } | null;
+    };
+    const sourceSnapshot = analysis.runtimeEvaluationSnapshot();
+    if (!sourceSnapshot) throw new Error("expected a valid Host print output snapshot");
+    const candidate = outputPreviewCandidatesFor(source, sourceSnapshot.compiled)
+      .find((item) => item.kind === "print" && item.output.name === "Pages");
+    if (!candidate) throw new Error("expected the current Host print candidate");
+    const layoutRange = outputPreviewLayoutSourceRangeFor(
+      source,
+      analysis.getSourceRevision(),
+      sourceSnapshot.compiled,
+      candidate.output.layoutId
+    );
+    if (!layoutRange) throw new Error("expected the current Host layout declaration range");
     const panel = openOutputPreviewPanelFor(editor);
     const handle = messageHandlerFor(panel);
     await handle({ type: "webviewReady" });
-    await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: editor.document.version });
-    const currentRevision = (observationInstrumentation.languageSessions.at(-1) as {
-      runtimeEvaluationSnapshot: () => { sourceRevision: number } | undefined;
-    }).runtimeEvaluationSnapshot()!.sourceRevision;
-    const pointRange = { from: source.indexOf("point A"), to: source.trimEnd().length };
+    const webviewRevision = 37;
+    await handle({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: editor.document.version,
+      sourceRevision: webviewRevision
+    });
     const publish = async (
       presentationId: number,
       sourceRevision: number,
-      segments: readonly { from: number; to: number }[] = [pointRange]
+      segments: readonly { from: number; to: number }[] = [layoutRange],
+      outputIdentityOverrides: Partial<{ outputKey: string; kind: "print" | "svg"; outputId: string; layoutId: string }> = {}
     ) => handle({
       type: "surfaceDiagnosticsPublication",
       surface: "outputPreview",
       documentVersion: editor.document.version,
       presentationId,
-      outputIdentity: { outputKey: "print:Pages", kind: "print", outputId: "Pages", layoutId: "L" },
+      outputIdentity: {
+        outputKey: candidate.key,
+        kind: candidate.kind,
+        outputId: candidate.output.id,
+        layoutId: candidate.output.layoutId,
+        ...outputIdentityOverrides
+      },
       diagnostics: [{
-        id: "physical-paper-overflow:Pages:L",
+        id: `physical-paper-overflow:${candidate.output.id}:${candidate.output.layoutId}`,
         severity: "warning",
         message: "The selected print output layout extends beyond the physical paper.",
         physicalSpan: { sourceRevision, segments },
@@ -2934,14 +3000,14 @@ describe("VS Code production document lifecycle", () => {
           documentUri: String(canonicalVscodeDocumentId(editor.document.uri)),
           sourceRevision,
           kind: "related-output",
-          outputKey: "print:Pages",
-          outputId: "Pages",
-          layoutId: "L"
+          outputKey: candidate.key,
+          outputId: candidate.output.id,
+          layoutId: candidate.output.layoutId
         }
       }]
     });
 
-    await publish(1, currentRevision);
+    await publish(1, webviewRevision);
     const current = surfaceFeedbackCollectionFor().entries.get(editor.document.uri.toString()) as Array<{
       source?: string;
       range: { start: { line: number; character: number }; end: { line: number; character: number } };
@@ -2949,17 +3015,26 @@ describe("VS Code production document lifecycle", () => {
     expect(current).toHaveLength(1);
     expect(current[0]).toMatchObject({
       source: "Output Preview",
-      range: { start: { line: 1, character: 0 }, end: { line: 1, character: expect.any(Number) } }
+      range: {
+        start: editor.document.positionAt(layoutRange.from),
+        end: editor.document.positionAt(layoutRange.to)
+      }
     });
     expect(surfaceFeedbackCollectionFor().entries.has(surfaceFeedbackVirtualUriFor(editor.document.uri.toString(), "outputPreview"))).toBe(false);
 
-    await publish(2, currentRevision + 1);
+    await publish(2, webviewRevision, [layoutRange], { layoutId: "foreign-layout" });
+    expect(surfaceFeedbackCollectionFor().entries.has(editor.document.uri.toString())).toBe(false);
+    expect(surfaceFeedbackTextFor(editor.document.uri.toString(), "outputPreview"))
+      .toContain("does not match the affected Output Preview document");
+    await publish(3, webviewRevision);
+    expect(surfaceFeedbackCollectionFor().entries.has(editor.document.uri.toString())).toBe(true);
+    await publish(4, webviewRevision + 1);
     expect(surfaceFeedbackCollectionFor().entries.has(editor.document.uri.toString())).toBe(false);
     expect(surfaceFeedbackTextFor(editor.document.uri.toString())).toContain("stale or unavailable Source revision");
-    await publish(3, currentRevision, [{ from: pointRange.from, to: source.length + 1 }]);
+    await publish(5, webviewRevision, [{ from: layoutRange.from, to: source.length + 1 }]);
     expect(surfaceFeedbackCollectionFor().entries.has(editor.document.uri.toString())).toBe(false);
     expect(surfaceFeedbackTextFor(editor.document.uri.toString())).toContain("invalid in the current document");
-    await publish(4, currentRevision, [pointRange, { from: 0, to: 5 }]);
+    await publish(6, webviewRevision, [layoutRange, { from: 0, to: 5 }]);
     expect(surfaceFeedbackTextFor(editor.document.uri.toString())).toContain("multiple physical Source spans");
   });
 
@@ -3260,7 +3335,7 @@ describe("VS Code production document lifecycle", () => {
     mocks.textDocuments = [documentA, documentB];
     const firstA = mountOutputPreviewProducerFor(panelA);
     await waitForWarning(firstA, documentA);
-    await waitFor(() => expect(routeFor(documentA)).toBe("source"));
+    await waitFor(() => expect(routeFor(documentA), surfaceFeedbackTextFor(documentA.uri.toString(), "outputPreview")).toBe("source"));
     trace.push(transitionFor("initial", documentA, panelA, firstA));
 
     act(() => {
@@ -3315,21 +3390,118 @@ describe("VS Code production document lifecycle", () => {
     if (!currentPublication || !currentWarning || currentPublication.type !== "surfaceDiagnosticsPublication") {
       throw new Error("real Output Preview producer did not publish the current print warning");
     }
-    const currentFallbackText = surfaceFeedbackTextFor(documentA.uri.toString(), "outputPreview");
+    const sourceWarningForA = () => {
+      const entries = feedbackCollection.entries.get(documentA.uri.toString()) as Array<{
+        source?: string;
+        code?: string | number;
+        message?: string;
+        severity?: number;
+        range?: { start: MockPosition; end: MockPosition };
+      }> | undefined;
+      const diagnostic = entries?.find((entry) => entry.source === "Output Preview" && entry.code === currentWarning.id);
+      return diagnostic ? {
+        source: diagnostic.source,
+        code: diagnostic.code,
+        message: diagnostic.message,
+        severity: diagnostic.severity,
+        range: diagnostic.range
+      } : null;
+    };
+    const sourceWarningBeforeControls = sourceWarningForA();
+    expect(sourceWarningBeforeControls).not.toBeNull();
+
+    const incorrectWebviewRevision = currentWarning.physicalSpan!.sourceRevision + 1;
+    await messageHandlerFor(panelA)({
+      ...currentPublication,
+      presentationId: currentPublication.presentationId + 24,
+      diagnostics: currentPublication.diagnostics.map((diagnostic) => diagnostic.id === currentWarning.id
+        ? {
+            ...diagnostic,
+            physicalSpan: { ...diagnostic.physicalSpan!, sourceRevision: incorrectWebviewRevision },
+            sourceProvenance: { ...diagnostic.sourceProvenance!, sourceRevision: incorrectWebviewRevision }
+          }
+        : diagnostic)
+    });
+    expect.soft(routeFor(documentA), traceSummary()).toBe("virtual-fallback");
+    expect.soft(surfaceFeedbackTextFor(documentA.uri.toString(), "outputPreview"), traceSummary())
+      .toContain("stale or unavailable Source revision");
+    await messageHandlerFor(panelA)({
+      ...currentPublication,
+      presentationId: currentPublication.presentationId + 25
+    });
+    expect.soft(routeFor(documentA), traceSummary()).toBe("source");
+    const exactSourceWarning = sourceWarningForA();
+    expect.soft(exactSourceWarning, traceSummary()).toEqual(sourceWarningBeforeControls);
+    expect.soft(feedbackCollection.entries.has(
+      surfaceFeedbackVirtualUriFor(documentA.uri.toString(), "outputPreview")
+    ), traceSummary()).toBe(false);
+
+    const currentWebviewRevision = currentWarning.physicalSpan!.sourceRevision;
+    const rawCurrentHandler = rawMessageHandlerFor(panelA);
+    await rawCurrentHandler({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: documentA.version,
+      incarnationId: panelA.incarnationId,
+      sourceRevision: currentWebviewRevision
+    });
+    await rawCurrentHandler({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: documentA.version,
+      incarnationId: panelA.incarnationId,
+      sourceRevision: currentWebviewRevision + 1
+    });
+    await rawCurrentHandler({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: documentA.version,
+      incarnationId: panelA.incarnationId
+    });
+    await rawCurrentHandler({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: documentA.version - 1,
+      incarnationId: panelA.incarnationId,
+      sourceRevision: currentWebviewRevision + 2
+    });
+    await rawCurrentHandler({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: documentA.version,
+      incarnationId: retiredIncarnationId && "incarnationId" in retiredIncarnationId
+        ? retiredIncarnationId.incarnationId
+        : "retired-output-preview",
+      sourceRevision: currentWebviewRevision + 3
+    });
+    await messageHandlerFor(panelA)({
+      ...currentPublication,
+      presentationId: currentPublication.presentationId + 26
+    });
+    expect.soft(routeFor(documentA), traceSummary()).toBe("source");
+    expect.soft(sourceWarningForA(), traceSummary()).toEqual(exactSourceWarning);
+
     await messageHandlerFor(panelA)({
       ...currentPublication,
       incarnationId: retiredIncarnationId && "incarnationId" in retiredIncarnationId ? retiredIncarnationId.incarnationId : "retired-output-preview",
-      presentationId: currentPublication.presentationId + 20
+      presentationId: currentPublication.presentationId + 27,
+      diagnostics: currentPublication.diagnostics.map((diagnostic) => diagnostic.id === currentWarning.id
+        ? { ...diagnostic, message: "Retired incarnation warning must not replace the current Source warning." }
+        : diagnostic)
     });
-    expect.soft(routeFor(documentA), traceSummary()).toBe("virtual-fallback");
-    expect.soft(surfaceFeedbackTextFor(documentA.uri.toString(), "outputPreview"), traceSummary()).toBe(currentFallbackText);
+    expect.soft(routeFor(documentA), traceSummary()).toBe("source");
+    expect.soft(sourceWarningForA(), traceSummary()).toEqual(exactSourceWarning);
+    expect.soft(feedbackCollection.entries.has(
+      surfaceFeedbackVirtualUriFor(documentA.uri.toString(), "outputPreview")
+    ), traceSummary()).toBe(false);
     await messageHandlerFor(panelA)({
       ...currentPublication,
       documentVersion: 2,
-      presentationId: currentPublication.presentationId + 21
+      presentationId: currentPublication.presentationId + 28,
+      diagnostics: currentPublication.diagnostics.map((diagnostic) => diagnostic.id === currentWarning.id
+        ? { ...diagnostic, message: "Obsolete document warning must not replace the current Source warning." }
+        : diagnostic)
     });
-    expect.soft(routeFor(documentA), traceSummary()).toBe("virtual-fallback");
-    expect.soft(surfaceFeedbackTextFor(documentA.uri.toString(), "outputPreview"), traceSummary()).toBe(currentFallbackText);
+    expect.soft(routeFor(documentA), traceSummary()).toBe("source");
+    expect.soft(sourceWarningForA(), traceSummary()).toEqual(exactSourceWarning);
+    expect.soft(feedbackCollection.entries.has(
+      surfaceFeedbackVirtualUriFor(documentA.uri.toString(), "outputPreview")
+    ), traceSummary()).toBe(false);
     const foreignUri = "file:///patterns/foreign/print.nui";
     await messageHandlerFor(panelA)({
       ...currentPublication,
@@ -3344,6 +3516,9 @@ describe("VS Code production document lifecycle", () => {
       presentationId: currentPublication.presentationId + 23
     });
 
+    // Keep the Host session for A alive while giving B its own window and
+    // Zustand producer lifetime.
+    recreatedA.mounted.unmount();
     const panelB = openOutputPreviewPanelFor(editorB);
     mocks.textDocuments = [documentA, documentB];
     const mountedB = mountOutputPreviewProducerFor(panelB);
@@ -3487,7 +3662,59 @@ describe("VS Code production document lifecycle", () => {
     await waitFor(() => expect(latestPublication()).toMatchObject({ documentVersion: 2, diagnostics: [] }));
     expect(feedback.entries.has(virtualUri)).toBe(false);
     expect(surfaceFeedbackTextFor(document.uri.toString(), "outputPreview")).toContain("No current surface diagnostics.");
-    expect(mounted.bridgeErrors).toEqual([]);
+    await Promise.all([...mounted.pending]);
+
+    const firstIncarnation = mounted.rendererMessages.find((message) => message.type === "webviewReady");
+    mounted.mounted.unmount();
+    panel.visible = false;
+    emitPanelViewState(panel);
+    const editedFatalSource = "nui 1\npoint B = coordinate(\n";
+    document.version = 3;
+    document.setSourceText(editedFatalSource);
+    emitDocumentChange(document);
+    panel.visible = true;
+    emitPanelViewState(panel);
+
+    const recreated = mountOutputPreviewProducerFor(panel);
+    const recreatedPublication = () => recreated.rendererMessages
+      .filter((message): message is Extract<VscodeToExtensionMessage, { type: "surfaceDiagnosticsPublication" }> =>
+        message.type === "surfaceDiagnosticsPublication" && message.surface === "outputPreview")
+      .at(-1);
+    await waitFor(() => expect(recreatedPublication()).toMatchObject({
+      documentVersion: 3,
+      diagnostics: [expect.objectContaining({
+        id: "output-preview-unavailable",
+        sourceProvenance: expect.objectContaining({ kind: "diagnostic", diagnosticIdentity: expect.any(String) })
+      })]
+    }));
+    const recreatedIncarnation = recreated.rendererMessages.find((message) => message.type === "webviewReady");
+    expect(recreatedIncarnation).toBeDefined();
+    expect(recreatedIncarnation && firstIncarnation && "incarnationId" in recreatedIncarnation &&
+      "incarnationId" in firstIncarnation ? recreatedIncarnation.incarnationId : null)
+      .not.toBe(firstIncarnation && "incarnationId" in firstIncarnation ? firstIncarnation.incarnationId : null);
+    expect(analysis.runtimeEvaluationSnapshot()).toBeNull();
+
+    const recreatedFailure = recreatedPublication()!.diagnostics[0]!;
+    const webviewRevision = recreatedFailure.physicalSpan!.sourceRevision;
+    expect(webviewRevision).toBe(useCadDocumentStore.getState().currentSourceRevision);
+    expect(analysis.getSourceRevision()).not.toBe(webviewRevision);
+    const recreatedRange = recreatedFailure.physicalSpan!.segments[0]!;
+    const representedHostError = analysis.getDiagnostics().find((hostDiagnostic) =>
+      hostDiagnostic.severity === "error" &&
+      editor.document.offsetAt(hostDiagnostic.range.start) === recreatedRange.from &&
+      editor.document.offsetAt(hostDiagnostic.range.end) === recreatedRange.to &&
+      outputPreviewSourceDiagnosticIdentityMatchesFor(
+        String(canonicalVscodeDocumentId(document.uri)),
+        webviewRevision,
+        recreatedFailure.sourceProvenance!.diagnosticIdentity!,
+        hostDiagnostic
+      )
+    );
+    expect(representedHostError).toBeDefined();
+    expect(feedback.entries.has(virtualUri)).toBe(false);
+    expect(feedback.entries.has(document.uri.toString())).toBe(false);
+    expect(recreated.bridgeErrors).toEqual([]);
+    await Promise.all([...recreated.pending]);
   });
 
   it("preserves identical compiler messages by exact Source range through the real Output Preview producer", async () => {
@@ -4095,7 +4322,12 @@ describe("VS Code production document lifecycle", () => {
 
     expect(statusItem.text).toContain("$(sync~spin)");
     expect(surfaceFeedbackTextFor(editor.document.uri.toString())).not.toContain(runtimeDiagnostic.message);
-    expect(surfaceFeedbackCollectionFor().entries.has(surfaceFeedbackVirtualUriFor(editor.document.uri.toString()))).toBe(false);
+    expect(surfaceFeedbackCollectionFor().entries.get(surfaceFeedbackVirtualUriFor(editor.document.uri.toString())))
+      .toEqual(expect.arrayContaining([expect.objectContaining({
+        code: "canvas-update-progress",
+        source: "Canvas",
+        severity: 2
+      })]));
     expect(mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!.set).toHaveBeenCalledWith(
       editor.document.uri,
       expect.arrayContaining([expect.objectContaining({ message: runtimeDiagnostic.message })])

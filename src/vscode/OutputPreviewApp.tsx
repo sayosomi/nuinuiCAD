@@ -139,6 +139,18 @@ const graphAwaitsSource = (
 ): boolean => publication?.hostDocumentUri === source.uri &&
   publication?.documentVersion != null && publication.documentVersion > source.version;
 
+const standaloneSourceRevisionForAcknowledgement = (
+  source: OutputPreviewHostSource | null,
+  documentVersion: number
+): number | null => {
+  if (!source || source.requiresGraph || source.version !== documentVersion) return null;
+  const state = useCadDocumentStore.getState();
+  return state.sourceText === source.text && Number.isSafeInteger(state.currentSourceRevision) &&
+    state.currentSourceRevision >= 0
+    ? state.currentSourceRevision
+    : null;
+};
+
 type OutputPreviewPlaceDragPreviewState = {
   proof: OutputPreviewPlaceDragProof;
   basePlan: OutputPlan;
@@ -1403,10 +1415,13 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
                 receiveGraphPublication(pending);
               }
             } else {
+              const sourceRevision = standaloneSourceRevisionForAcknowledgement(previous, message.documentVersion);
+              if (sourceRevision === null) return;
               api.postMessage({
                 type: "webviewAuthoritativeDocumentReady",
                 documentVersion: message.documentVersion,
-                incarnationId: surfaceFeedbackIncarnationId
+                incarnationId: surfaceFeedbackIncarnationId,
+                sourceRevision
               });
             }
           } else if (
@@ -1472,10 +1487,13 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         if (next.requiresGraph) {
           pendingAuthoritativeReadyRef.current = { uri, version: message.documentVersion };
         } else {
+          const sourceRevision = standaloneSourceRevisionForAcknowledgement(next, message.documentVersion);
+          if (sourceRevision === null) return;
           api.postMessage({
             type: "webviewAuthoritativeDocumentReady",
             documentVersion: message.documentVersion,
-            incarnationId: surfaceFeedbackIncarnationId
+            incarnationId: surfaceFeedbackIncarnationId,
+            sourceRevision
           });
         }
         const pending = pendingGraphRef.current;

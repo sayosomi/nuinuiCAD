@@ -3307,7 +3307,12 @@ describe("Output Preview application", () => {
       documentVersion: 1,
       hostDocumentUri: importedRootUri
     });
-    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1, incarnationId: expect.any(String) }));
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: 1,
+      incarnationId: expect.any(String),
+      sourceRevision: useCadDocumentStore.getState().currentSourceRevision
+    }));
     const incarnationId = (vi.mocked(api.postMessage).mock.calls.find(([message]) => message.type === "webviewReady")?.[0] as { incarnationId: string }).incarnationId;
 
     const sourceStore = useCadDocumentStore.getState();
@@ -3337,7 +3342,12 @@ describe("Output Preview application", () => {
       reason: "edit",
       hostDocumentUri: importedRootUri
     });
-    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: 3, incarnationId: expect.any(String) }));
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "webviewAuthoritativeDocumentReady",
+      documentVersion: 3,
+      incarnationId: expect.any(String),
+      sourceRevision: useCadDocumentStore.getState().currentSourceRevision
+    }));
     expect(screen.queryByRole("alert")).toBeNull();
     postWindowMessage({
       type: "surfaceCompilerFailure",

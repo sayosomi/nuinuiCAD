@@ -378,6 +378,7 @@ describe("native surface feedback projection and incarnation lifetime", () => {
       type: "canvasFrameDrawn", incarnationId: "canvas-1", ...frameIdentity(update!.generation)
     })).toBe(true);
     expect(item.text).not.toContain("$(sync~spin)");
+    expect(textForSurface("canvas", "file:///a.nui")).not.toContain(`Update: ${update!.message}`);
     expect(textFor("file:///a.nui")).toContain("Unresolved geometry");
     feedback.dispose();
   });
@@ -427,10 +428,13 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     })]);
     expect.soft(collection().entries.has(canvasA.documentUri)).toBe(false);
     expect.soft(collection().entries.has(canvasB.documentUri)).toBe(false);
+    expect.soft(textForSurface("canvas", canvasA.documentUri)).toContain(`Update: ${updateA.message}`);
+    expect.soft(textForSurface("canvas", canvasB.documentUri)).toContain(`Update: ${updateB.message}`);
     expect.soft(statusItem.text).toContain("2 updating");
 
     expect(feedback.setVisible(canvasA, false)).toBe(true);
     expect.soft(infoFor(canvasA.documentUri).filter(({ severity }) => severity === 2)).toHaveLength(0);
+    expect.soft(textForSurface("canvas", canvasA.documentUri)).not.toContain(`Update: ${updateA.message}`);
     expect.soft(infoFor(canvasB.documentUri)).toEqual(expect.arrayContaining([
       expect.objectContaining({ message: updateB.message, severity: 2 })
     ]));
@@ -474,6 +478,7 @@ describe("native surface feedback projection and incarnation lifetime", () => {
       ...currentFrame
     })).toBe(true);
     expect.soft(infoFor(canvasA.documentUri).filter(({ severity }) => severity === 2)).toHaveLength(0);
+    expect.soft(textForSurface("canvas", canvasA.documentUri)).not.toContain(`Update: ${newerA.message}`);
     expect.soft(infoFor(canvasB.documentUri)).toEqual(expect.arrayContaining([
       expect.objectContaining({ message: updateB.message, severity: 2 })
     ]));
@@ -484,6 +489,7 @@ describe("native surface feedback projection and incarnation lifetime", () => {
       message: "Canvas update failed"
     })).toBe(true);
     expect.soft(infoFor(canvasB.documentUri).filter(({ severity }) => severity === 2)).toHaveLength(0);
+    expect.soft(textForSurface("canvas", canvasB.documentUri)).not.toContain(`Update: ${updateB.message}`);
     expect.soft(statusItem.text).not.toContain("$(sync~spin)");
 
     const pendingA = feedback.beginCanvasUpdate(canvasA, {
@@ -495,6 +501,7 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     ]));
     feedback.disposeSession(canvasA);
     expect.soft(infoFor(canvasA.documentUri).filter(({ severity }) => severity === 2)).toHaveLength(0);
+    expect.soft(textForSurface("canvas", canvasA.documentUri)).not.toContain(`Update: ${pendingA.message}`);
     expect.soft(statusItem.text).not.toContain("$(sync~spin)");
     feedback.disposeSession(canvasB);
     feedback.dispose();

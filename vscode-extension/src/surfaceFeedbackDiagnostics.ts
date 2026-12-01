@@ -456,6 +456,9 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
   private publish(): void {
     const nextDiagnostics = new Map<string, vscode.Diagnostic[]>();
     const nextContents = new Map<string, string>();
+    const updatingCanvas = [...this.sessions.values()].filter((state) =>
+      state.session.surface === "canvas" && state.visible && state.canvasUpdate !== null
+    );
     const fallbackEntries = new Map<string, Array<{
       session: SurfaceFeedbackSession;
       publication: VscodeSurfaceDiagnosticsPublication | null;
@@ -526,6 +529,28 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
       nextContents.set(uri, lines.join("\n"));
     }
 
+    for (const state of updatingCanvas) {
+      const update = state.canvasUpdate!;
+      const uri = this.virtualDocumentUriFor("canvas", state.session.documentUri).toString();
+      const lines = nextContents.get(uri)?.split("\n") ?? [this.text("surfaceFeedback.documentTitle", {
+        surface: this.surfaceLabelFor(state.session.surface),
+        document: state.session.documentUri
+      }), ""];
+      const line = `Update: ${update.message}`;
+      const lineIndex = lines.length;
+      lines.push(line);
+      nextContents.set(uri, lines.join("\n"));
+
+      const progress = new vscode.Diagnostic(
+        new vscode.Range(lineIndex, 0, lineIndex, Math.max(1, line.length)),
+        update.message,
+        vscode.DiagnosticSeverity.Information
+      );
+      progress.source = this.sourceLabelFor("canvas");
+      progress.code = "canvas-update-progress";
+      this.appendDiagnostic(nextDiagnostics, uri, progress);
+    }
+
     const affectedUris = new Set([...this.targetUris, ...nextDiagnostics.keys()]);
     for (const uri of affectedUris) {
       const diagnostics = nextDiagnostics.get(uri);
@@ -544,16 +569,13 @@ export class SurfaceFeedbackDiagnostics implements vscode.Disposable {
       if (previous !== next) this.contentChanged.fire(vscode.Uri.parse(uri));
     }
 
-    const updating = [...this.sessions.values()].filter((state) =>
-      state.session.surface === "canvas" && state.visible && state.canvasUpdate !== null
-    );
-    if (updating.length === 0) {
+    if (updatingCanvas.length === 0) {
       this.statusItem.hide();
       this.statusItem.text = "";
     } else {
-      const message = updating.length === 1
-        ? updating[0]!.canvasUpdate!.message
-        : this.text("surfaceFeedback.status.updatingCount", { count: updating.length });
+      const message = updatingCanvas.length === 1
+        ? updatingCanvas[0]!.canvasUpdate!.message
+        : this.text("surfaceFeedback.status.updatingCount", { count: updatingCanvas.length });
       this.statusItem.text = `$(sync~spin) ${message}`;
       this.statusItem.show();
     }
