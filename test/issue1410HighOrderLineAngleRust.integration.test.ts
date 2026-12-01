@@ -1,6 +1,6 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { emptyDocument } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
@@ -20,7 +20,13 @@ const recordsIn = (value: unknown): Record<string, unknown>[] => {
 
 describe("Issue #1410 closed high-order lineAngle contract", () => {
   let rust: ReturnType<typeof createRustStdioParityClient>;
-  beforeAll(() => { rust = createRustStdioParityClient(root); }, 120_000);
+  beforeAll(() => {
+    const prebuiltBinaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof prebuiltBinaryPath !== "string" || !prebuiltBinaryPath) {
+      throw new Error("Vitest did not provide a prebuilt Rust evaluation binary path");
+    }
+    rust = createRustStdioParityClient(root, { prebuiltBinaryPath });
+  }, 120_000);
   afterAll(() => rust?.dispose());
 
   it("retains every original Cartesian cell and its independent oracle", () => {

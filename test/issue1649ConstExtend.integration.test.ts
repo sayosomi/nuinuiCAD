@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
@@ -88,8 +88,16 @@ const compile = async (files = fixtureFiles(), revision = 1) => {
   return { imported, document, options, elements: document.document!.elements };
 };
 
+const createRustStdioClient = () => {
+  const prebuiltBinaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || !prebuiltBinaryPath) {
+    throw new Error("Vitest did not provide a prebuilt Rust evaluation binary path");
+  }
+  return createRustStdioParityClient(repoRoot, { prebuiltBinaryPath });
+};
+
 const evaluateRust = async (fixture: Awaited<ReturnType<typeof compile>>): Promise<EvaluationPayload> => {
-  const client = createRustStdioParityClient(repoRoot);
+  const client = createRustStdioClient();
   try {
     return await client.evaluate(fixture.elements, fixture.options);
   } finally {
@@ -318,7 +326,7 @@ describe("Issue #1649 imported const point extend", () => {
   it("keeps scalar timeline and Module results stable across warm requests and a source update", async () => {
     const initialFixture = await compile(upperOnlyFiles());
     expect(initialFixture.options.bindingVersions?.versions.length).toBeGreaterThan(0);
-    const client = createRustStdioParityClient(repoRoot);
+    const client = createRustStdioClient();
     try {
       const reference = evaluateElementsReferencePayload(initialFixture.elements, initialFixture.options);
       const cold = await client.evaluate(initialFixture.elements, initialFixture.options) as EvaluationPayload;
