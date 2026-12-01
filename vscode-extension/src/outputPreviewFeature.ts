@@ -427,9 +427,10 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
             selectedLocation.source.sourceRevision,
             selectedErrorDiagnostic
           );
-          const exactGraphDiagnostics = publication.graph.diagnostics.filter((diagnostic) => {
+          const exactSnapshotDiagnostics = snapshot.diagnostics.filter((diagnostic) => {
             const location = diagnostic.location;
-            return (diagnostic.code !== undefined || diagnostic.presentation !== undefined) &&
+            return diagnostic.severity === "error" &&
+              (diagnostic.code !== undefined || diagnostic.presentation !== undefined) &&
               location.source.kind === "root-current" &&
               String(location.source.documentId) === authority.hostDocumentUri &&
               location.source.sourceRevision === selectedLocation.source.sourceRevision &&
@@ -438,14 +439,19 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
               outputPreviewSourceDiagnosticIdentityFor(
                 authority.hostDocumentUri,
                 location.source.sourceRevision,
-                { ...diagnostic, severity: selectedErrorDiagnostic.severity }
+                diagnostic
               ) === diagnosticIdentity;
           });
-          if (exactGraphDiagnostics.length === 1) {
+          if (exactSnapshotDiagnostics.length === 1 && exactSnapshotDiagnostics[0] === selectedErrorDiagnostic) {
             outputPreview.errorSourceProvenance = {
               documentUri: authority.hostDocumentUri,
               sourceRevision: selectedLocation.source.sourceRevision,
               range: { ...selectedLocation.range },
+              diagnostic: {
+                message: selectedErrorDiagnostic.message,
+                ...(selectedErrorDiagnostic.code === undefined ? {} : { code: selectedErrorDiagnostic.code }),
+                ...(selectedErrorDiagnostic.presentation === undefined ? {} : { presentation: selectedErrorDiagnostic.presentation })
+              },
               diagnosticIdentity,
               severity: "error",
               graphAuthority: authority

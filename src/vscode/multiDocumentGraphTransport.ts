@@ -105,6 +105,11 @@ export type VscodeMultiDocumentGraphPublication = (
       documentUri: string;
       sourceRevision: number;
       range: { from: number; to: number };
+      diagnostic: {
+        message: string;
+        code?: string;
+        presentation?: DslDiagnosticPresentation;
+      };
       diagnosticIdentity: string;
       severity: "error";
       graphAuthority: VscodeOutputPreviewGraphAuthority;

@@ -10,6 +10,7 @@ import { projectOutputPlaces } from "../output/outputPlaceProjection";
 import {
   projectDslOutputPreviewRevealRuntimeTarget,
   queryDslOutputPreviewRevealSourceTarget,
+  type DslDiagnosticPresentation,
   type DslOutputPreviewRevealRuntimeTarget
 } from "@nuinuicad/nui-language";
 import {
@@ -28,6 +29,7 @@ import {
   outputPreviewSourceEditingFor,
   sameOutputPreviewGraphAuthority,
   type VscodeMultiDocumentGraphPublication,
+  type VscodeMultiDocumentSourceLocation,
   type VscodeOutputPreviewGraphAuthority
 } from "./multiDocumentGraphTransport";
 import {
@@ -106,6 +108,14 @@ type OutputPreviewGraphContext = {
   authority: VscodeOutputPreviewGraphAuthority;
   compiled: LastGoodDslDocument;
   dependencyIdentity: string;
+};
+
+type OutputPreviewFailureDiagnostic = {
+  severity: "error";
+  code?: string;
+  presentation?: DslDiagnosticPresentation;
+  message: string;
+  location: VscodeMultiDocumentSourceLocation;
 };
 
 type OutputPreviewGraphDiagnosticLocation = {
@@ -693,9 +703,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     let next: OutputPreviewGraphContext | null = null;
     let error: string | null = null;
     let graphAuthorityForFailure: VscodeOutputPreviewGraphAuthority | null = null;
-    let graphDiagnosticForFailure: Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>["graph"]["diagnostics"][number] & {
-      severity?: "error" | "warning" | "info";
-    } | undefined;
+    let graphDiagnosticForFailure: OutputPreviewFailureDiagnostic | undefined;
     if (publication.status === "current") {
       const authority = outputPreviewGraphAuthorityFor(publication, source.uri, source.version, normalizedSourceForDrag(source.text));
       if (!authority) {
@@ -712,13 +720,9 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       if (authority.graphRevision <= newest) return;
       graphRevisionsRef.current.set(source.uri, authority.graphRevision);
       const editing = outputPreviewSourceEditingFor(publication);
-      if (editing) next = {
-        authority,
-        compiled: editing.compiled,
-        dependencyIdentity: graphDependencyIdentityFor(publication.graph) ?? ""
-      };
-      else if (publication.outputPreview?.error !== undefined) {
+      if (publication.outputPreview?.error !== undefined) {
         const errorProvenance = publication.outputPreview.errorSourceProvenance;
+        const provenanceDiagnostic = errorProvenance?.diagnostic;
         if (errorProvenance && errorProvenance.documentUri === source.uri &&
             errorProvenance.sourceRevision === authority.rootSourceRevision &&
             sameOutputPreviewGraphAuthority(errorProvenance.graphAuthority, authority) &&
@@ -727,7 +731,14 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
             Number.isInteger(errorProvenance.range.from) && Number.isInteger(errorProvenance.range.to) &&
             errorProvenance.range.from >= 0 && errorProvenance.range.to > errorProvenance.range.from &&
             errorProvenance.range.to <= normalizedSourceForDrag(source.text).length &&
-            errorProvenance.severity === "error") {
+            errorProvenance.severity === "error" &&
+            provenanceDiagnostic && provenanceDiagnostic.message === publication.outputPreview.error &&
+            (provenanceDiagnostic.code !== undefined || provenanceDiagnostic.presentation !== undefined) &&
+            outputPreviewSourceDiagnosticIdentityFor(
+              errorProvenance.documentUri,
+              errorProvenance.sourceRevision,
+              { ...provenanceDiagnostic, severity: errorProvenance.severity }
+            ) === errorProvenance.diagnosticIdentity) {
           const matchingDiagnostics = publication.graph.diagnostics.filter((diagnostic) => {
             const location = diagnostic.location;
             return (diagnostic.code !== undefined || diagnostic.presentation !== undefined) &&
@@ -744,11 +755,35 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
           });
           if (matchingDiagnostics.length === 1) {
             graphDiagnosticForFailure = { ...matchingDiagnostics[0], severity: errorProvenance.severity };
+          } else if (matchingDiagnostics.length === 0) {
+            graphDiagnosticForFailure = {
+              severity: errorProvenance.severity,
+              message: provenanceDiagnostic.message,
+              ...(provenanceDiagnostic.code === undefined ? {} : { code: provenanceDiagnostic.code }),
+              ...(provenanceDiagnostic.presentation === undefined ? {} : { presentation: provenanceDiagnostic.presentation }),
+              location: {
+                source: {
+                  kind: "root-current",
+                  documentId: errorProvenance.documentUri,
+                  sourceRevision: errorProvenance.sourceRevision
+                },
+                range: { ...errorProvenance.range }
+              }
+            };
           }
         }
         error = publication.outputPreview.error;
+      } else if (editing) {
+        next = {
+          authority,
+          compiled: editing.compiled,
+          dependencyIdentity: graphDependencyIdentityFor(publication.graph) ?? ""
+        };
       } else {
-        graphDiagnosticForFailure = publication.graph.diagnostics[0];
+        const firstGraphDiagnostic = publication.graph.diagnostics[0];
+        graphDiagnosticForFailure = firstGraphDiagnostic
+          ? { ...firstGraphDiagnostic, severity: "error" }
+          : undefined;
         error = graphDiagnosticForFailure?.message ?? "";
       }
     } else if (publication.status !== "building") {

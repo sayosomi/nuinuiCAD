@@ -3843,6 +3843,11 @@ describe("Output Preview application", () => {
       documentUri: importedRootUri,
       sourceRevision: 1,
       range,
+      diagnostic: {
+        message: diagnostic.message,
+        code: diagnostic.code,
+        presentation: diagnostic.presentation
+      },
       diagnosticIdentity: outputPreviewSourceDiagnosticIdentityFor(
         importedRootUri,
         1,
