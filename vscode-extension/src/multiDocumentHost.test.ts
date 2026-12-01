@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -4228,6 +4228,10 @@ describe("VS Code multi-document host lifecycle", () => {
   it.each(["local", "import-only", "unrelated-instances", "imported-parts"] as const)(
     "#1757 evaluates named copies through the VS Code Host with %s",
     async (variant) => {
+      const prebuiltBinaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+      if (typeof prebuiltBinaryPath !== "string" || !prebuiltBinaryPath) {
+        throw new Error("Vitest did not provide a prebuilt Rust evaluation binary path");
+      }
       const directory = realpathSync(mkdtempSync(join(tmpdir(), "nui-copy-host-")));
       const rootPath = join(directory, "copy-root.nui");
       const libraryPath = join(directory, "copy-lib.nui");
@@ -4279,7 +4283,7 @@ export module Helper(x: number) {
           : prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex }));
         expect(prepared?.rustEligible).toBe(true);
         if (!prepared) throw new Error("Expected the current host's Rust input");
-        const rust = createRustStdioParityClient(process.cwd());
+        const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
         try {
           const input = prepared.input;
           const payload = await rust.evaluateInput(input);
@@ -4456,7 +4460,7 @@ export module Helper(x: number) {
           }
           await expect(rename.provideRenameEdits!(editorDocument, root.positionAt(head), "L", undefined as never)).rejects.toThrow();
           await expect(rename.provideRenameEdits!(editorDocument, root.positionAt(local), importedParts ? "first" : "L", undefined as never)).rejects.toThrow();
-          const rust = createRustStdioParityClient(process.cwd());
+          const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
           try {
             const expectCurrentProductionState = async (source: string, headName: string, localName: string) => {
               const active = await projectRoot(source);
