@@ -142,6 +142,27 @@ const geometryPropertyMetadataFor = (
       type: { kind: "number" }
     };
   }
+  if (target.kind === "geometryCollectionIndexProperty") {
+    return {
+      kind: "geometryCollectionIndex",
+      target: {
+        kind: "geometryCollectionIndex",
+        statementId: target.collectionValueId,
+        statementIndex: target.targetSourceOrder,
+        geometryType: "path",
+        collectionValueId: target.collectionValueId,
+        collectionLength: target.collectionLength,
+        targetSourceOrder: target.targetSourceOrder,
+        index: null,
+        ...(target.stagePath ? { stagePath: target.stagePath } : {})
+      },
+      targetSourceOrder: target.targetSourceOrder,
+      declaredMemberGeometryType: target.elementInterfaceType,
+      property: target.property,
+      ...(target.pointKey ? { pointKey: target.pointKey } : {}),
+      type
+    };
+  }
   if (target.kind === "sourceGeometryProperty") {
     return { elementId: target.statementId, property: target.property, targetSourceOrder: target.statementIndex, ...(target.stagePath ? { stagePath: target.stagePath } : {}), type };
   }

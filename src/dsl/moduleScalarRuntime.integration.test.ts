@@ -423,6 +423,93 @@ describe("module scalar runtime integration", () => {
     }
   });
 
+  it("evaluates indexed path properties for root and instance-scoped Module collections", () => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "line A = segment(start: (0, 0), end: (50, 0))",
+      "line B = segment(start: (50, 0), end: (50, 30))",
+      "const paths: path[] = [A, B]",
+      "const index: number = 1",
+      "const count: number = paths.length",
+      "const first: number = paths[0].length",
+      "const second: number = paths[1].length",
+      "const dynamic: number = paths[index].length",
+      "const selected: path = paths[0]",
+      "const selectedLength: number = selected.length",
+      "line Curve = polyline(points: [(0, 0), (30, 0), (30, 40)], closed: false)",
+      "const curvePaths: path[] = [Curve]",
+      "const indexedCurveLength: number = curvePaths[0].length",
+      "const takeBoth: boolean = true",
+      "const many: path[] = if (takeBoth) { [A, B] } else { [A] }",
+      "const manyCount: number = many.length",
+      "const manySecond: number = many[1].length",
+      "const takeOne: boolean = false",
+      "const one: path[] = if (takeOne) { [A, B] } else { [A] }",
+      "const oneCount: number = one.length",
+      "const oneFirst: number = one[0].length",
+      "module Measure(paths: path[], index: number) {",
+      "  export const count: number = paths.length",
+      "  export const selected: number = paths[index].length",
+      "}",
+      "instance First = Measure(paths: [A, B], index: 0)",
+      "instance Second = Measure(paths: [A, B], index: 1)",
+      "instance Curved = Measure(paths: [Curve], index: 0)"
+    ].join("\n"), "issue-1817-root-module-path-property");
+    expectValid(compiled);
+
+    const result = evaluateCompiled(compiled);
+    expect(result.errors).toEqual([]);
+    const expectedRootValues = {
+      count: 2,
+      first: 50,
+      second: 30,
+      dynamic: 30,
+      selectedLength: 50,
+      indexedCurveLength: 70,
+      manyCount: 2,
+      manySecond: 30,
+      oneCount: 1,
+      oneFirst: 50
+    };
+    for (const [name, value] of Object.entries(expectedRootValues)) {
+      expect(scalarBindingResultFor(compiled, result, name), name).toMatchObject({
+        status: "ok",
+        value: { kind: "number", value }
+      });
+    }
+    expect(moduleLocalScalarValue(compiled, result, "First", "selected")).toMatchObject({
+      status: "ok", value: { kind: "number", value: 50 }
+    });
+    expect(moduleLocalScalarValue(compiled, result, "Second", "selected")).toMatchObject({
+      status: "ok", value: { kind: "number", value: 30 }
+    });
+    expect(moduleLocalScalarValue(compiled, result, "Curved", "selected")).toMatchObject({
+      status: "ok", value: { kind: "number", value: 70 }
+    });
+  });
+
+  it.each([
+    ["-1", "negative"],
+    ["1 / 2", "fractional"],
+    ["1 + 1", "out of range"]
+  ])("keeps indexed geometry property %s errors for a %s selector", (index, label) => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "line A = segment(start: (0, 0), end: (50, 0))",
+      "line B = segment(start: (50, 0), end: (50, 30))",
+      "const paths: path[] = [A, B]",
+      `const index: number = ${index}`,
+      "const selectedLength: number = paths[index].length"
+    ].join("\n"), `issue-1817-invalid-index-${index.replaceAll(" ", "")}`);
+    expectValid(compiled);
+
+    const result = evaluateCompiled(compiled);
+    expect(scalarBindingResultFor(compiled, result, "selectedLength"), `${label} selector`).toMatchObject({
+      status: "error",
+      issueCode: "evaluation-collection-index-invalid"
+    });
+  });
+
   it("short-circuits omitted optional collection values before an unsafe RHS", () => {
     const compiled = compileWithIds([
       "nui 1",

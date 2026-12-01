@@ -162,13 +162,56 @@ export const resolveDocumentGeometryProperty = (
   sourceOrder: number,
   resolveCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined,
   resolveOccurrenceIndex?: OccurrenceIndexResolver,
-  currentFrameElementIds?: ReadonlyMap<ElementId, ElementId>
+  currentFrameElementIds?: ReadonlyMap<ElementId, ElementId>,
+  resolveGeometryCollectionEndpoint?: (
+    target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>,
+    index: number,
+    sourceOrder: number
+  ) => GeometryCollectionEndpointLookupResult
 ): ScalarEvaluation => {
   if (reference.type === null) {
     return { status: "error", type: { kind: "number" }, issueCode: "evaluation-static-type-null" };
   }
   if (reference.type.kind !== "number" && reference.type.kind !== "choice") {
     return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
+  }
+  const collectionPropertyArgument = reference.geometryCollectionPropertyArgument;
+  if (collectionPropertyArgument) {
+    const target = collectionPropertyArgument.target;
+    if (target?.kind !== "geometryCollectionIndex" || !target.index) {
+      return { status: "error", type: reference.type, issueCode: "evaluation-collection-index-unavailable" };
+    }
+    const indexResult = resolveOccurrenceIndex?.(target.index, sourceOrder);
+    if (!indexResult) return { status: "error", type: reference.type, issueCode: "evaluation-collection-index-unavailable" };
+    if (indexResult.status === "error") return { ...indexResult, type: reference.type };
+    if (indexResult.value.kind !== "number") {
+      return { status: "error", type: reference.type, issueCode: "evaluation-runtime-value-type-mismatch" };
+    }
+    const index = indexResult.value.value;
+    if (!Number.isFinite(index) || !Number.isInteger(index) || index < 0) {
+      return { status: "error", type: reference.type, issueCode: "evaluation-collection-index-invalid" };
+    }
+    const selected = resolveGeometryCollectionEndpoint?.(target, index, sourceOrder);
+    if (!selected) return { status: "error", type: reference.type, issueCode: "evaluation-collection-index-unavailable" };
+    if (selected.kind === "error") return { status: "error", type: reference.type, issueCode: selected.issueCode };
+    const selectedGeometry = selected.kind === "value"
+      ? selected.geometry
+      : resolveDocumentGeometryTarget(geometry, selected.target, sourceOrder, resolveOccurrenceIndex);
+    if (!selectedGeometry || selectedGeometry.kind === "unavailable") {
+      return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
+    }
+    if (reference.type.kind !== "number") {
+      return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
+    }
+    const point = reference.geometryCollectionPointKey
+      ? resolveDerivedPoint(selectedGeometry as ComputedGeometry, reference.geometryCollectionPointKey, new Map(geometry.elementsById))
+      : undefined;
+    const value = point && (reference.property === "x" || reference.property === "y")
+      ? point[reference.property]
+      : computedReferencePathValue(selectedGeometry as never, reference.property);
+    return typeof value === "number"
+      ? { status: "ok", type: reference.type, value: { kind: "number", value } }
+      : { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
   }
   if (reference.geometryCarryBindingId) {
     const target = geometry.geometryCarryValues?.get(reference.geometryCarryBindingId);
@@ -577,10 +620,6 @@ export const createDocumentScalarBindingResolver = (
         );
       }
     : undefined;
-  const resolveGeometryProperty = geometry
-    ? (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number): ScalarEvaluation =>
-        resolveDocumentGeometryProperty(geometry, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex)
-    : undefined;
   const resolveGeometryTarget = geometry
     ? (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number): GeometryBuiltinTargetLookupResult | undefined => {
         return resolveDocumentGeometryTarget(geometry, target, sourceOrder, evaluateOccurrenceIndex);
@@ -593,6 +632,10 @@ export const createDocumentScalarBindingResolver = (
   ) => GeometryCollectionEndpointLookupResult = (target, index, sourceOrder) => geometry
     ? resolveDocumentGeometryCollectionEndpoint(geometry, target, index, environmentFor, sourceOrder)
     : { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
+  const resolveGeometryProperty = geometry
+    ? (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number): ScalarEvaluation =>
+        resolveDocumentGeometryProperty(geometry, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint)
+    : undefined;
   const evaluator = createLazyScalarProgramEvaluator(
     program,
     resolveGeometryProperty,
@@ -605,7 +648,7 @@ export const createDocumentScalarBindingResolver = (
   const environmentFor: (sourceOrder: number) => ScalarEvaluationEnvironment = (sourceOrder) => ({
     ...collectionResolver?.environmentFor(sourceOrder),
     lookupBinding: evaluator.resolve,
-    lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry!, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex),
+    lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry!, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint),
     lookupGeometryTarget: (target) => resolveDocumentGeometryTarget(geometry!, target, sourceOrder, evaluateOccurrenceIndex),
     lookupGeometryCollectionEndpoint: (target, index) => resolveGeometryCollectionEndpoint(target, index, sourceOrder)
   });
@@ -645,7 +688,7 @@ export const createDocumentLinearScalarBindingResolver = (
         if (!node || !evaluator) return undefined;
         const environmentFor = (currentSourceOrder: number): ScalarEvaluationEnvironment => ({
           lookupBinding: evaluator.resolveCurrent,
-          lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry, reference, currentSourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex),
+          lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry, reference, currentSourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint),
           lookupGeometryTarget: (target) => resolveDocumentGeometryTarget(geometry, target, currentSourceOrder, evaluateOccurrenceIndex),
           ...collectionResolver?.environmentFor(currentSourceOrder)
         });
@@ -656,10 +699,6 @@ export const createDocumentLinearScalarBindingResolver = (
         );
       }
     : undefined;
-  const resolveGeometryProperty = geometry
-    ? (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number): ScalarEvaluation =>
-        resolveDocumentGeometryProperty(geometry, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex)
-    : undefined;
   const resolveGeometryTarget = geometry
     ? (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number): GeometryBuiltinTargetLookupResult | undefined => {
         return resolveDocumentGeometryTarget(geometry, target, sourceOrder, evaluateOccurrenceIndex);
@@ -668,7 +707,7 @@ export const createDocumentLinearScalarBindingResolver = (
   function environmentFor(sourceOrder: number): ScalarEvaluationEnvironment {
     return {
       lookupBinding: evaluator.resolveCurrent,
-      lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry!, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex),
+      lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry!, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint),
       lookupGeometryTarget: (target) => resolveDocumentGeometryTarget(geometry!, target, sourceOrder, evaluateOccurrenceIndex),
       ...collectionResolver?.environmentFor(sourceOrder)
     };
@@ -680,6 +719,10 @@ export const createDocumentLinearScalarBindingResolver = (
   ): GeometryCollectionEndpointLookupResult => geometry
     ? resolveDocumentGeometryCollectionEndpoint(geometry, target, index, environmentFor, sourceOrder)
     : { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
+  const resolveGeometryProperty = geometry
+    ? (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number): ScalarEvaluation =>
+        resolveDocumentGeometryProperty(geometry, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint)
+    : undefined;
   const evaluator = createIncrementalLinearMutationEvaluator(
     graph,
     resolveGeometryProperty,
@@ -701,7 +744,7 @@ export const createDocumentLinearScalarBindingResolver = (
   );
   const evaluateOccurrenceIndex: OccurrenceIndexResolver = (expression, sourceOrder) => evaluateTypedExpression(expression, {
     lookupBinding: evaluator.resolveCurrent,
-    lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry!, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex),
+    lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry!, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint),
     lookupGeometryTarget: (target) => resolveDocumentGeometryTarget(geometry!, target, sourceOrder, evaluateOccurrenceIndex),
     ...collectionResolver?.environmentFor(sourceOrder)
   });

@@ -416,6 +416,16 @@ export const createScalarProgramCollectionResolver = (
         forGroupOccurrenceIndex: reference.index,
         ...(reference.pointKey ? { forGroupOccurrencePointKey: reference.pointKey } : {})
       } : {}),
+      ...(reference.kind === "geometryCollectionIndex" ? {
+        geometryCollectionPropertyArgument: {
+          kind: "geometryReference" as const,
+          expectedGeometryType: "path" as const,
+          target: reference.target
+        },
+        geometryCollectionDeclaredMemberType: reference.declaredMemberGeometryType,
+        ...(reference.pointKey ? { geometryCollectionPointKey: reference.pointKey } : {}),
+        ...(reference.target.stagePath ? { stagePath: reference.target.stagePath } : {})
+      } : {}),
       property: reference.property,
       targetSourceOrder: reference.targetSourceOrder,
       type: reference.type

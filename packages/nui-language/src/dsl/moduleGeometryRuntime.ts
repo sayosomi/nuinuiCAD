@@ -537,6 +537,10 @@ export const buildModuleGeometryRuntime = ({
       target.kind === "collectionParameterLength" ||
       target.kind === "deferredModuleCollectionExportLength"
     ) return undefined;
+    // Indexed geometry-property reads stay in the scalar-property pipeline.
+    // Their collection target is lowered with the enclosing Module instance
+    // so the runtime can retain its scoped collection identity and typed index.
+    if (target.kind === "geometryCollectionIndexProperty") return undefined;
     if (target.kind === "geometryValueForBinder") {
       return {
         kind: "binder",

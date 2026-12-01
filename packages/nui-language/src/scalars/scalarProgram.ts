@@ -207,15 +207,30 @@ export const remapTypedExpressionSourceOrders = (
           : expression.targetSourceOrder,
         ...(expression.forGroupOccurrenceIndex
           ? { forGroupOccurrenceIndex: remapTypedExpressionSourceOrders(expression.forGroupOccurrenceIndex, sourceOrderFor, options) }
+          : {}),
+        ...(expression.geometryCollectionPropertyArgument
+          ? {
+              geometryCollectionPropertyArgument: {
+                ...expression.geometryCollectionPropertyArgument,
+                target: remapGeometryTarget(expression.geometryCollectionPropertyArgument.target)
+              }
+            }
           : {})
       };
     case "optionalMember": {
       if (options?.generatedOccurrencePropertiesOnly) return expression;
       const target = expression.target;
-      const remapReference = (reference: ScalarExpressionResolvedGeometryProperty): ScalarExpressionResolvedGeometryProperty => ({
-        ...reference,
-        targetSourceOrder: reference.targetSourceOrder >= 0 ? sourceOrderFor(reference.targetSourceOrder) : reference.targetSourceOrder
-      });
+      const remapReference = (reference: ScalarExpressionResolvedGeometryProperty): ScalarExpressionResolvedGeometryProperty =>
+        reference.kind === "geometryCollectionIndex"
+          ? {
+              ...reference,
+              targetSourceOrder: reference.targetSourceOrder >= 0 ? sourceOrderFor(reference.targetSourceOrder) : reference.targetSourceOrder,
+              target: remapGeometryTarget(reference.target) as Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>
+            }
+          : {
+              ...reference,
+              targetSourceOrder: reference.targetSourceOrder >= 0 ? sourceOrderFor(reference.targetSourceOrder) : reference.targetSourceOrder
+            };
       const receiverTarget = target?.kind === "geometryProperty" && target.receiver.kind === "geometryValue"
         ? target.receiver.target
         : null;

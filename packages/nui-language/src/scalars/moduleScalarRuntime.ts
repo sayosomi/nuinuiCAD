@@ -1320,6 +1320,34 @@ export const lowerExpression = (
       }] as const]
     : []));
   const geometryPropertyReferences = new Map<number, ScalarExpressionResolvedGeometryProperty | null>();
+  const geometryCollectionPropertyReferenceFor = (
+    target: Extract<ModuleGeometryPropertySourceTarget, { kind: "geometryCollectionIndexProperty" }>,
+    type: ScalarExpressionType
+  ): Extract<ScalarExpressionResolvedGeometryProperty, { kind: "geometryCollectionIndex" }> => {
+    const collectionValueId = collectionValueIdFor(target.collectionValueId);
+    const targetSourceOrder = target.targetSourceOrder >= 0
+      ? collectionSourceOrderFor(target.targetSourceOrder)
+      : target.targetSourceOrder;
+    return {
+      kind: "geometryCollectionIndex",
+      target: {
+        kind: "geometryCollectionIndex",
+        statementId: collectionValueId,
+        statementIndex: targetSourceOrder,
+        geometryType: "path",
+        collectionValueId,
+        collectionLength: target.collectionLength,
+        targetSourceOrder,
+        index: null,
+        ...(target.stagePath ? { stagePath: target.stagePath } : {})
+      },
+      targetSourceOrder,
+      declaredMemberGeometryType: target.elementInterfaceType,
+      property: target.property,
+      ...(target.pointKey ? { pointKey: target.pointKey } : {}),
+      type
+    };
+  };
   const recordCollectionTargetFor = (target: import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget) => {
     const fieldPath = target.fieldPath ?? [target.field];
     if (target.record.kind === "recordValue") {
@@ -1547,12 +1575,15 @@ export const lowerExpression = (
           };
         }
       } else {
-        const runtimeTarget = geometryPropertyForTarget?.(target);
-        const reference = runtimeTarget ? geometryPropertyReferenceForRuntimeTarget(target, runtimeTarget, memberType) : null;
-        const collectionReceiver = target.kind === "recordField" && !target.property ? recordCollectionTargetFor(target) : null;
-        const geometryReceiver = runtimeTarget
-          ? geometryTargetForRuntimeTarget(runtimeTarget, optionalMember.receiverType)
+        const collectionPropertyReference = target.kind === "geometryCollectionIndexProperty"
+          ? geometryCollectionPropertyReferenceFor(target, memberType)
           : null;
+        const runtimeTarget = collectionPropertyReference ? undefined : geometryPropertyForTarget?.(target);
+        const reference = collectionPropertyReference ?? (runtimeTarget ? geometryPropertyReferenceForRuntimeTarget(target, runtimeTarget, memberType) : null);
+        const collectionReceiver = target.kind === "recordField" && !target.property ? recordCollectionTargetFor(target) : null;
+        const geometryReceiver = collectionPropertyReference
+          ? collectionPropertyReference.target
+          : runtimeTarget ? geometryTargetForRuntimeTarget(runtimeTarget, optionalMember.receiverType) : null;
         if (reference && collectionReceiver) {
           optionalTarget = {
             kind: "geometryProperty",
@@ -1624,6 +1655,13 @@ export const lowerExpression = (
         ...(property.target.stagePath ? { stagePath: property.target.stagePath } : {}),
         type: property.type
       });
+      continue;
+    }
+    if (property.target.kind === "geometryCollectionIndexProperty") {
+      geometryPropertyReferences.set(
+        property.span.start,
+        geometryCollectionPropertyReferenceFor(property.target, property.type)
+      );
       continue;
     }
     const runtimeTarget = geometryPropertyForTarget?.(property.target);

@@ -2002,6 +2002,51 @@ export const compileDslDocument = (
           statementIndex,
           parseDslReferenceToken(node.elementName)
         );
+        if (
+          node.property === "length" &&
+          node.occurrenceIndex &&
+          lookup.kind === "resolved" &&
+          lookup.declaration.kind === "typedDeclaration" &&
+          lookup.declaration.statement.kind === "typedDeclaration"
+        ) {
+          const analysis = sourceLexicalNamespace.geometryArraySemanticAnalysis;
+          const valueType = dslRequiredValueTypeOf(lookup.declaration.statement.valueType);
+          const collection = analysis
+            ? collectionValueSemanticForStatement(analysis, lookup.declaration.statementIndex)
+            : null;
+          if (
+            analysis && collection &&
+            isDslArrayValueType(valueType) &&
+            isDslGeometryValueType(valueType.elementType)
+          ) {
+            const pointPath = /^(start|end)\.(x|y)$/.exec(node.property);
+            const property = pointPath ? pointPath[2]! : node.property;
+            const propertyTarget = valueType.elementType.kind === "point"
+              ? { kind: "family" as const, family: "point" as const }
+              : { kind: "family" as const, family: "genericPath" as const };
+            if (pointPath || numericGeometryPropertySupportedByStaticTarget(propertyTarget, property)) {
+              geometryCollectionNodeForValueId(collection.statementId);
+              return {
+                kind: "geometryCollectionIndex" as const,
+                target: {
+                  kind: "geometryCollectionIndex" as const,
+                  statementId: collection.statementId,
+                  statementIndex: collection.statementIndex,
+                  geometryType: "path" as const,
+                  collectionValueId: collection.statementId,
+                  collectionLength: collectionLengthForValueId(analysis, collection.statementId),
+                  targetSourceOrder: lookup.declaration.statementIndex,
+                  index: null
+                },
+                targetSourceOrder: lookup.declaration.statementIndex,
+                declaredMemberGeometryType: valueType.elementType.kind,
+                property,
+                ...(pointPath ? { pointKey: pointPath[1]! } : {}),
+                type: { kind: "number" as const }
+              };
+            }
+          }
+        }
         if (lookup.kind === "resolved" && lookup.declaration.kind === "carry" && lookup.declaration.statement.kind === "element") {
           const carry = lookup.declaration.statement.forCarries?.find(
             (candidate) => candidate.name === lookup.declaration.name
@@ -2064,7 +2109,7 @@ export const compileDslDocument = (
             ? lookup.declaration.statement.forCarries?.find((candidate) => candidate.name === lookup.declaration.name)
             : undefined;
           const valueType = dslRequiredValueTypeOf(carry?.valueType);
-          if (valueType && isDslArrayValueType(valueType) && node.property === "length") {
+          if (valueType && isDslArrayValueType(valueType) && node.property === "length" && !node.occurrenceIndex) {
             return {
               kind: "collection" as const,
               collectionValueId: immutableCarryCollectionValueId(`binding:${lookup.declaration.statementId}`),
@@ -2080,7 +2125,7 @@ export const compileDslDocument = (
           if (path.length > 1 && path[0] === lookup.declaration.name) {
             const field = carryCollectionDeclarationForPath(lookup.declaration.statementIndex, path.slice(1));
             const fieldType = dslRequiredValueTypeOf(field?.valueType);
-            if (field && fieldType && isDslArrayValueType(fieldType) && node.property === "length") {
+            if (field && fieldType && isDslArrayValueType(fieldType) && node.property === "length" && !node.occurrenceIndex) {
               return {
                 kind: "collection" as const,
                 collectionValueId: carryCollectionIdForDeclaration(field),
@@ -2117,7 +2162,8 @@ export const compileDslDocument = (
             lookup.kind === "resolved" &&
             lookup.declaration.kind === "typedDeclaration" &&
             lookup.declaration.statement.kind === "typedDeclaration" &&
-            node.property === "length"
+            node.property === "length" &&
+            !node.occurrenceIndex
           ) {
             const collectionAnalysis = sourceLexicalNamespace.geometryArraySemanticAnalysis;
             const value = collectionAnalysis

@@ -115,6 +115,10 @@ enum WorkItem<'a> {
         target_source_order: Option<f64>,
         r#type: Option<ScalarType>,
     },
+    BuildGeometryPropertyArgument {
+        expression: Box<TypedScalarExpression>,
+        argument: CallArgumentShape<'a>,
+    },
     BuildBinary {
         span: ScalarSpan,
         operator: ScalarBinaryOperator,
@@ -320,7 +324,29 @@ fn visit_node<'a>(
                 expression_depth: expression_depth + 1,
             });
         }
-        "geometryProperty" => output.push(decode_geometry_property(object)?),
+        "geometryProperty" => {
+            let decoded = decode_geometry_property(object)?;
+            if let Some(argument_json) = decoded.collection_argument {
+                let argument = decode_call_argument_shape(argument_json)?;
+                let index = match &argument {
+                    CallArgumentShape::GeometryCollectionArgument { endpoint_key: None, index, .. } => *index,
+                    _ => return Err(issue(
+                        Code::LiteralTypeMismatch,
+                        "geometry collection property argument must select one indexed geometry collection member",
+                    )),
+                };
+                work.push(WorkItem::BuildGeometryPropertyArgument {
+                    expression: Box::new(decoded.expression),
+                    argument,
+                });
+                work.push(WorkItem::Visit {
+                    json: index,
+                    expression_depth: expression_depth + 1,
+                });
+            } else {
+                output.push(decoded.expression);
+            }
+        }
         "optionalMember" => output.push(decode_optional_member(object)?),
         "unary" => {
             let shape = validate_unary_shape(object)?;
@@ -520,6 +546,46 @@ pub(crate) fn validate_typed_expression_payload(
                     index: Box::new(index),
                     r#type,
                 });
+            }
+            WorkItem::BuildGeometryPropertyArgument {
+                expression,
+                argument,
+            } => {
+                let mut expression = *expression;
+                let CallArgumentShape::GeometryCollectionArgument {
+                    endpoint_key,
+                    expected_geometry_type,
+                    collection_value_id,
+                    collection_length,
+                    target_source_order,
+                    stage_path,
+                    ..
+                } = argument
+                else {
+                    unreachable!("geometry collection property argument was validated before visiting its index")
+                };
+                debug_assert!(endpoint_key.is_none());
+                let index = output.pop().expect("geometry collection property index must already be decoded (post-order build invariant)");
+                let TypedScalarExpression::GeometryProperty {
+                    geometry_collection_property_argument,
+                    ..
+                } = &mut expression
+                else {
+                    unreachable!(
+                        "geometry collection property builder must own a geometryProperty node"
+                    )
+                };
+                *geometry_collection_property_argument =
+                    Some(Box::new(TypedBuiltinArgument::GeometryCollectionArgument {
+                        endpoint_key,
+                        expected_geometry_type,
+                        collection_value_id,
+                        collection_length,
+                        target_source_order,
+                        stage_path,
+                        index: Box::new(index),
+                    }));
+                output.push(expression);
             }
             WorkItem::BuildBinary {
                 span,

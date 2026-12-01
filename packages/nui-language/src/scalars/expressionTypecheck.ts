@@ -604,7 +604,18 @@ const checkNode = (
           forGroupOccurrenceIndex: occurrenceIndex,
           ...(resolved.pointKey ? { forGroupOccurrencePointKey: resolved.pointKey } : {})
         } : {}),
-        ...(resolved && resolved.kind !== "collection" && resolved.stagePath ? { stagePath: resolved.stagePath } : {}),
+        ...(resolved?.kind === "geometryCollectionIndex" ? {
+          geometryCollectionPropertyArgument: {
+            kind: "geometryReference" as const,
+            expectedGeometryType: "path" as const,
+            target: { ...resolved.target, index: occurrenceIndex }
+          },
+          targetSourceOrder: resolved.targetSourceOrder,
+          geometryCollectionDeclaredMemberType: resolved.declaredMemberGeometryType,
+          ...(resolved.pointKey ? { geometryCollectionPointKey: resolved.pointKey } : {}),
+          ...(resolved.target.stagePath ? { stagePath: resolved.target.stagePath } : {})
+        } : {}),
+        ...(resolved && resolved.kind !== "collection" && resolved.kind !== "geometryCollectionIndex" && resolved.stagePath ? { stagePath: resolved.stagePath } : {}),
         property: resolved?.kind === "collection" ? "length" : resolved?.property ?? node.property,
         targetSourceOrder: resolved?.targetSourceOrder ?? null,
         type: occurrenceIndexOk ? resolved?.type ?? null : null
