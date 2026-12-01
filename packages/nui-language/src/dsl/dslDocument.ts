@@ -2109,7 +2109,7 @@ export const compileDslDocument = (
             ? lookup.declaration.statement.forCarries?.find((candidate) => candidate.name === lookup.declaration.name)
             : undefined;
           const valueType = dslRequiredValueTypeOf(carry?.valueType);
-          if (valueType && isDslArrayValueType(valueType) && node.property === "length") {
+          if (valueType && isDslArrayValueType(valueType) && node.property === "length" && !node.occurrenceIndex) {
             return {
               kind: "collection" as const,
               collectionValueId: immutableCarryCollectionValueId(`binding:${lookup.declaration.statementId}`),
@@ -2125,7 +2125,7 @@ export const compileDslDocument = (
           if (path.length > 1 && path[0] === lookup.declaration.name) {
             const field = carryCollectionDeclarationForPath(lookup.declaration.statementIndex, path.slice(1));
             const fieldType = dslRequiredValueTypeOf(field?.valueType);
-            if (field && fieldType && isDslArrayValueType(fieldType) && node.property === "length") {
+            if (field && fieldType && isDslArrayValueType(fieldType) && node.property === "length" && !node.occurrenceIndex) {
               return {
                 kind: "collection" as const,
                 collectionValueId: carryCollectionIdForDeclaration(field),
@@ -2162,7 +2162,8 @@ export const compileDslDocument = (
             lookup.kind === "resolved" &&
             lookup.declaration.kind === "typedDeclaration" &&
             lookup.declaration.statement.kind === "typedDeclaration" &&
-            node.property === "length"
+            node.property === "length" &&
+            !node.occurrenceIndex
           ) {
             const collectionAnalysis = sourceLexicalNamespace.geometryArraySemanticAnalysis;
             const value = collectionAnalysis

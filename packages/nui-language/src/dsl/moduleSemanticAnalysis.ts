@@ -4334,13 +4334,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (collectionMatchBinder) {
       if (reference.occurrenceIndex) {
         const memberType = collectionMatchBinder.valueType.elementType;
-        const pointPath = /^(start|end)\.(x|y)$/.exec(reference.property);
-        const property = pointPath ? pointPath[2]! : reference.property;
-        const pointKey = pointPath?.[1];
-        const type = isDslGeometryValueType(memberType) && (pointPath || numericGeometryPropertySupportedByStaticTarget(
-          numericGeometryStaticTargetForModuleInterface(memberType.kind),
-          property
-        )) ? { kind: "number" as const } : null;
+        const property = reference.property;
+        const type = (memberType.kind === "line" || memberType.kind === "path") && property === "length"
+          ? { kind: "number" as const }
+          : null;
         if (!isDslGeometryValueType(memberType) || !type) {
           return {
             target: null,
@@ -4363,7 +4360,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             elementInterfaceType: memberType.kind,
             index: reference.occurrenceIndex,
             property,
-            ...(pointKey ? { pointKey } : {}),
             referenceSpan: reference.span,
             nameSpan: reference.elementNameSpan,
             ...(reference.occurrenceRange ? { occurrenceRange: reference.occurrenceRange } : {})
@@ -4479,7 +4475,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }
       }
     }
-    if (reference.property === "length" && collectionAnalysis) {
+    if (reference.property === "length" && !reference.occurrenceIndex && collectionAnalysis) {
       const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
       if (qualified?.kind === "deferred") {
         const exported = qualifiedCollectionExportFor(qualified);

@@ -1,7 +1,8 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { geometryPropertiesIn } from "@nuinuicad/nui-language";
+import { emptyDocument, geometryPropertiesIn } from "@nuinuicad/nui-language";
+import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import {
@@ -62,6 +63,11 @@ const sourceFor = (branchFlag: boolean) => [
   "const moduleCount: number = Second::count",
   "const moduleCurve: number = Curved::selected"
 ].join("\n");
+
+const compileSource = (source: string) => compileCanonicalText(
+  regenerateCanonicalFromModel(emptyDocument(), 1),
+  source
+);
 
 describe("Issue #1817 indexed geometry collection properties through production Rust", () => {
   let client: ReturnType<typeof createRustStdioParityClient>;
@@ -158,4 +164,128 @@ describe("Issue #1817 indexed geometry collection properties through production 
       });
     }
   }, 30_000);
+
+  it("keeps covariant, Module, optional-match, and record-index paths distinct", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "record Pair(xs: number[], tag: number)",
+      "const firstPair: Pair = Pair(xs: [5, 11], tag: 91)",
+      "const secondPair: Pair = Pair(xs: [7, 13], tag: 101)",
+      "const rows: Pair[] = [firstPair, secondPair]",
+      "line A = segment(start: (0, 0), end: (50, 0))",
+      "line B = segment(start: (50, 0), end: (50, 30))",
+      "const lines: line[] = [A, B]",
+      "const covariantPaths: path[] = lines",
+      "const covarianceSecond: number = covariantPaths[1].length",
+      "module Measure(input: line[], pick: number, maybeLines: line[]?, maybePaths: path[]?, rows: Pair[]) {",
+      "  const localPaths: path[] = input",
+      "  export const localSelected: number = localPaths[pick].length",
+      "  export const paths: path[] = localPaths",
+      "  export const lineMatch: number = match maybeLines { none => 7 some selected => selected[pick].length }",
+      "  export const pathMatch: number = match maybePaths { none => 8 some selected => selected[pick].length }",
+      "  export const recordTag: number = rows[1].tag",
+      "  export const recordField: number = rows[1].xs[1]",
+      "}",
+      "instance Use = Measure(input: lines, pick: 1, maybeLines: lines, maybePaths: lines, rows: rows)",
+      "instance Empty = Measure(input: lines, pick: 3, maybeLines: none, maybePaths: none, rows: rows)",
+      "const moduleLocal: number = Use::localSelected",
+      "const qualifiedExport: number = Use::paths[0].length",
+      "const matchedLine: number = Use::lineMatch",
+      "const matchedPath: number = Use::pathMatch",
+      "const matchedNoneLine: number = Empty::lineMatch",
+      "const matchedNonePath: number = Empty::pathMatch",
+      "const recordTag: number = Use::recordTag",
+      "const recordField: number = Use::recordField",
+      "const wholeLength: number = covariantPaths.length"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+
+    const options = optionsFor(fixture);
+    const rust = await client.evaluate(fixture.elements, options);
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(reference));
+
+    const expected = {
+      covarianceSecond: 30,
+      moduleLocal: 30,
+      qualifiedExport: 50,
+      matchedLine: 30,
+      matchedPath: 30,
+      matchedNoneLine: 7,
+      matchedNonePath: 8,
+      recordTag: 101,
+      recordField: 13,
+      wholeLength: 2
+    };
+    expect(evaluationPayloadToResult(reference).errors).toEqual([]);
+    expect(evaluationPayloadToResult(rust).errors).toEqual([]);
+    for (const [name, value] of Object.entries(expected)) {
+      const expectedEvaluation = { status: "ok", value: { kind: "number", value } };
+      expect(scalarValueFor(fixture, reference, name), `TypeScript ${name}`).toMatchObject(expectedEvaluation);
+      expect(scalarValueFor(fixture, rust, name), `Rust ${name}`).toMatchObject(expectedEvaluation);
+    }
+
+    const propertyFor = (name: string, elementName: string, memberType: string) => {
+      const properties = fixture.compiled!.doc.scalarProgram!.statements.flatMap((statement) =>
+        geometryPropertiesIn(statement.declaration.initializer)
+      );
+      const property = properties.find((candidate) =>
+        candidate.elementName === elementName &&
+        candidate.geometryCollectionDeclaredMemberType === memberType &&
+        candidate.geometryCollectionPropertyArgument !== undefined
+      );
+      expect(property, `compiled geometry property ${name}`).toBeDefined();
+      return property!;
+    };
+    const compilerCases = [
+      ["covarianceSecond", "covariantPaths", "path"],
+      ["localSelected", "localPaths", "path"],
+      ["qualifiedExport", "Use::paths", "path"],
+      ["lineMatch", "selected", "line"],
+      ["pathMatch", "selected", "path"]
+    ] as const;
+    for (const [name, elementName, memberType] of compilerCases) {
+      const property = propertyFor(name, elementName, memberType);
+      expect(property.geometryCollectionDeclaredMemberType, name).toBe(memberType);
+      const target = property.geometryCollectionPropertyArgument!.target;
+      expect(target).toMatchObject({
+        kind: "geometryCollectionIndex",
+        geometryType: "path",
+        collectionValueId: expect.any(String),
+        targetSourceOrder: expect.any(Number),
+        index: expect.any(Object)
+      });
+      if (name === "qualifiedExport") {
+        expect(target.collectionValueId).toContain("module-collection:");
+        expect(options.geometryCollectionNodesByValueId?.has(target.collectionValueId)).toBe(true);
+      }
+      if (name === "lineMatch" || name === "pathMatch") {
+        expect(target.collectionValueId).toContain("module-collection-binder:");
+      }
+    }
+  }, 30_000);
+
+  it("rejects point member length and unsupported indexed match-binder properties", () => {
+    const invalidPointLength = compileSource([
+      "nui 1",
+      "const points: point[] = [(0, 0), (3, 4)]",
+      "const invalid: number = points[0].length"
+    ].join("\n"));
+    expect(invalidPointLength.status).toBe("fatal");
+    expect(invalidPointLength.diagnostics.filter((diagnostic) => diagnostic.severity === "error").map((diagnostic) => diagnostic.code))
+      .toContain("geometry-property-invalid");
+
+    const invalidMatchAngle = compileSource([
+      "nui 1",
+      "module Measure(values: path[]?) {",
+      "  export const angle: number = match values { none => 0 some selected => selected[0].startAngleDeg }",
+      "}",
+      "line A = segment(start: (0, 0), end: (10, 0))",
+      "instance Use = Measure(values: [A])"
+    ].join("\n"));
+    expect(invalidMatchAngle.status).toBe("fatal");
+    expect(invalidMatchAngle.diagnostics.filter((diagnostic) => diagnostic.severity === "error").map((diagnostic) => diagnostic.code))
+      .toContain("module-unknown-geometry-property");
+  });
 });
