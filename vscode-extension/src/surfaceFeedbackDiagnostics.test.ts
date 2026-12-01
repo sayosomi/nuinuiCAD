@@ -382,6 +382,124 @@ describe("native surface feedback projection and incarnation lifetime", () => {
     feedback.dispose();
   });
 
+  it("projects visible pending Canvas updates as document-qualified Problems Information from the same state as the status bar", () => {
+    const feedback = new SurfaceFeedbackDiagnostics();
+    const canvasA = feedback.createSession("canvas", "file:///patterns/a.nui");
+    const canvasB = feedback.createSession("canvas", "file:///patterns/b.nui");
+    confirm(feedback, canvasA, "canvas-a");
+    confirm(feedback, canvasB, "canvas-b");
+    const statusItem = mocks.statusItems[0]!;
+    const infoFor = (documentUri: string) => (collection().entries.get(surfaceVirtualUriFor("canvas", documentUri)) ?? []) as Array<{
+      source?: string;
+      message: string;
+      severity: number;
+    }>;
+
+    const updateA = feedback.beginCanvasUpdate(canvasA, { documentVersion: 5, message: "Canvas Aを更新中…" })!;
+    const updateB = feedback.beginCanvasUpdate(canvasB, { documentVersion: 5, message: "Canvas Bを更新中…" })!;
+    const frameFor = (documentUri: string, update: { generation: number; documentVersion: number }) => ({
+      documentVersion: update.documentVersion,
+      updateGeneration: update.generation,
+      sourceRevision: 8,
+      graphIdentity: { hostDocumentUri: documentUri, graphRevision: 14, sourceRevision: 8 },
+      evaluationRevision: 14,
+      evaluationRequestRevision: 29
+    });
+    const frameA = frameFor(canvasA.documentUri, updateA);
+    const frameB = frameFor(canvasB.documentUri, updateB);
+    expect(feedback.accept(canvasA, {
+      ...publication("canvas", "canvas-a", 1, []),
+      canvasUpdate: { generation: updateA.generation, frameIdentity: frameA }
+    })).toBe(true);
+    expect(feedback.accept(canvasB, {
+      ...publication("canvas", "canvas-b", 1, []),
+      canvasUpdate: { generation: updateB.generation, frameIdentity: frameB }
+    })).toBe(true);
+    expect.soft(infoFor(canvasA.documentUri)).toEqual([expect.objectContaining({
+      source: "Canvas",
+      message: updateA.message,
+      severity: 2
+    })]);
+    expect.soft(infoFor(canvasB.documentUri)).toEqual([expect.objectContaining({
+      source: "Canvas",
+      message: updateB.message,
+      severity: 2
+    })]);
+    expect.soft(collection().entries.has(canvasA.documentUri)).toBe(false);
+    expect.soft(collection().entries.has(canvasB.documentUri)).toBe(false);
+    expect.soft(statusItem.text).toContain("2 updating");
+
+    expect(feedback.setVisible(canvasA, false)).toBe(true);
+    expect.soft(infoFor(canvasA.documentUri).filter(({ severity }) => severity === 2)).toHaveLength(0);
+    expect.soft(infoFor(canvasB.documentUri)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: updateB.message, severity: 2 })
+    ]));
+    expect.soft(statusItem.text).toContain("Canvas Bを更新中…");
+
+    expect(feedback.setVisible(canvasA, true)).toBe(true);
+    const revealChallenge = feedback.beginIncarnationChallenge(canvasA);
+    expect(revealChallenge).toBeTruthy();
+    expect(feedback.confirmIncarnation(canvasA, {
+      challengeId: revealChallenge!, incarnationId: "canvas-a-revealed"
+    })).toBe("new");
+    expect.soft(infoFor(canvasA.documentUri)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: updateA.message, severity: 2 })
+    ]));
+    expect.soft(statusItem.text).toContain("2 updating");
+
+    const newerA = feedback.beginCanvasUpdate(canvasA, {
+      documentVersion: 6,
+      message: "Canvas Aの新しい描画を待機中…"
+    })!;
+    const staleFrame = frameIdentity(updateA.generation);
+    expect(feedback.completeCanvasUpdate(canvasA, {
+      type: "canvasFrameDrawn",
+      incarnationId: "canvas-a-revealed",
+      ...staleFrame
+    })).toBe(false);
+    expect.soft(infoFor(canvasA.documentUri)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: newerA.message, severity: 2 })
+    ]));
+    expect.soft(statusItem.text).toContain("$(sync~spin)");
+
+    const currentFrame = frameFor(canvasA.documentUri, newerA);
+    expect(feedback.accept(canvasA, {
+      ...publication("canvas", "canvas-a-revealed", 3, []),
+      documentVersion: newerA.documentVersion,
+      canvasUpdate: { generation: newerA.generation, frameIdentity: currentFrame }
+    })).toBe(true);
+    expect(feedback.completeCanvasUpdate(canvasA, {
+      type: "canvasFrameDrawn",
+      incarnationId: "canvas-a-revealed",
+      ...currentFrame
+    })).toBe(true);
+    expect.soft(infoFor(canvasA.documentUri).filter(({ severity }) => severity === 2)).toHaveLength(0);
+    expect.soft(infoFor(canvasB.documentUri)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: updateB.message, severity: 2 })
+    ]));
+
+    expect(feedback.markUnavailable(canvasB, 5, {
+      id: "canvas-update-unavailable",
+      severity: "error",
+      message: "Canvas update failed"
+    })).toBe(true);
+    expect.soft(infoFor(canvasB.documentUri).filter(({ severity }) => severity === 2)).toHaveLength(0);
+    expect.soft(statusItem.text).not.toContain("$(sync~spin)");
+
+    const pendingA = feedback.beginCanvasUpdate(canvasA, {
+      documentVersion: 7,
+      message: "Canvas A再描画中…"
+    })!;
+    expect.soft(infoFor(canvasA.documentUri)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: pendingA.message, severity: 2 })
+    ]));
+    feedback.disposeSession(canvasA);
+    expect.soft(infoFor(canvasA.documentUri).filter(({ severity }) => severity === 2)).toHaveLength(0);
+    expect.soft(statusItem.text).not.toContain("$(sync~spin)");
+    feedback.disposeSession(canvasB);
+    feedback.dispose();
+  });
+
   it("rejects stale draw evidence across Source, graph, generation, evaluation, request, and incarnation", () => {
     const feedback = new SurfaceFeedbackDiagnostics();
     const session = feedback.createSession("canvas", "file:///a.nui");

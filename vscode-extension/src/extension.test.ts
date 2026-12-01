@@ -1254,6 +1254,34 @@ const surfaceFeedbackTextFor = (documentUri: string, surface?: "canvas" | "outpu
 const surfaceFeedbackCollectionFor = (): TestDiagnosticCollection =>
   mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD surface feedback")!;
 
+const mountOutputPreviewProducerFor = (panel: TestPanel) => {
+  const rendererMessages: VscodeToExtensionMessage[] = [];
+  const bridgeErrors: unknown[] = [];
+  const pending = new Set<Promise<void>>();
+  const events: Array<{
+    direction: "host" | "webview";
+    message: ExtensionToVscodeMessage | VscodeToExtensionMessage;
+  }> = [];
+  panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+    events.push({ direction: "host", message });
+    const data = JSON.parse(JSON.stringify(message));
+    queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+    return Promise.resolve(true);
+  });
+  const api: VscodeWebviewApi = {
+    postMessage: (message) => {
+      rendererMessages.push(message);
+      events.push({ direction: "webview", message });
+      const request = messageHandlerFor(panel)(message).catch((error) => { bridgeErrors.push(error); });
+      pending.add(request);
+      void request.then(() => pending.delete(request));
+    }
+  };
+  useCadDocumentStore.setState(initialCadDocumentState());
+  const mounted = render(createElement(OutputPreviewApp, { api }));
+  return { mounted, rendererMessages, bridgeErrors, pending, events };
+};
+
 const elementIdFor = (document: TestDocument, name: string): string => {
   const registrationHost = mocks.registerElementsTreeFeature.mock.calls[0]?.[0] as {
     languageAnalysisSessionFor?: (document: TestDocument) => {
@@ -1365,10 +1393,20 @@ describe("VS Code production document lifecycle", () => {
     const firstStart = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
       .find((message) => message?.type === "canvasUpdateProgress") as { generation: number } | undefined;
+    const canvasProgressInfo = () => {
+      const diagnostics = surfaceFeedbackCollectionFor().entries.get(
+        surfaceFeedbackVirtualUriFor(document.uri.toString(), "canvas")
+      ) as Array<{ source?: string; message: string; severity: number }> | undefined;
+      return (diagnostics ?? []).filter(({ severity }) => severity === 2);
+    };
     expect(firstStart).toBeDefined();
     expect(statusItem.visible).toBe(true);
     expect(statusItem.text).toContain("$(sync~spin)");
     expect(statusItem.text).toContain("Updating Canvas…");
+    expect.soft(canvasProgressInfo()).toEqual([expect.objectContaining({
+      source: "Canvas", message: expect.stringContaining("Updating Canvas"), severity: 2
+    })]);
+    expect.soft(surfaceFeedbackCollectionFor().entries.has(document.uri.toString())).toBe(false);
 
     document.version = 2;
     document.setSourceText("nui 1\npoint A = coordinate(x: 20, y: 0)");
@@ -1383,6 +1421,9 @@ describe("VS Code production document lifecycle", () => {
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "rustEvaluationRequest" }));
     expect(statusItem.visible).toBe(true);
     expect(statusItem.text).toContain("$(sync~spin)");
+    expect.soft(canvasProgressInfo()).toEqual([expect.objectContaining({
+      source: "Canvas", message: expect.stringContaining("Updating Canvas"), severity: 2
+    })]);
   });
 
   it("suppresses only hidden Canvas progress and revalidates a recreated Webview after a visible inactive reveal", async () => {
@@ -1391,6 +1432,12 @@ describe("VS Code production document lifecycle", () => {
     const panel = openPanelFor();
     const handler = messageHandlerFor(panel);
     const statusItem = canvasUpdateStatusItemFor();
+    const canvasProgressInfo = () => {
+      const diagnostics = surfaceFeedbackCollectionFor().entries.get(
+        surfaceFeedbackVirtualUriFor(document.uri.toString(), "canvas")
+      ) as Array<{ source?: string; message: string; severity: number }> | undefined;
+      return (diagnostics ?? []).filter(({ severity }) => severity === 2);
+    };
     await handler({ type: "webviewReady" });
     const initialIncarnation = panel.incarnationId!;
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
@@ -1402,12 +1449,14 @@ describe("VS Code production document lifecycle", () => {
       diagnostics: [{ id: "retained-warning", severity: "warning", message: "Real Canvas warning survives reload" }]
     });
     expect(surfaceFeedbackTextFor(document.uri.toString())).toContain("Real Canvas warning survives reload");
+    expect.soft(canvasProgressInfo()).toEqual([expect.objectContaining({ source: "Canvas", severity: 2 })]);
 
     panel.visible = false;
     panel.active = false;
     emitPanelViewState(panel);
     expect(statusItem.visible).toBe(false);
     expect(statusItem.text).not.toContain("$(sync~spin)");
+    expect.soft(canvasProgressInfo().filter(({ severity }) => severity === 2)).toHaveLength(0);
     expect(surfaceFeedbackTextFor(document.uri.toString())).toContain("Real Canvas warning survives reload");
 
     document.version += 1;
@@ -1418,6 +1467,7 @@ describe("VS Code production document lifecycle", () => {
       .filter(message => message.type === "canvasUpdateProgress" && message.documentVersion === document.version)
       .at(-1)!.generation!;
     expect(statusItem.text).not.toContain("$(sync~spin)");
+    expect.soft(canvasProgressInfo().filter(({ severity }) => severity === 2)).toHaveLength(0);
 
     panel.visible = true;
     panel.active = false;
@@ -1445,6 +1495,7 @@ describe("VS Code production document lifecycle", () => {
       generation: hiddenGeneration
     }));
     expect(statusItem.text).toContain("$(sync~spin)");
+    expect.soft(canvasProgressInfo()).toEqual([expect.objectContaining({ source: "Canvas", severity: 2 })]);
     expect(surfaceFeedbackTextFor(document.uri.toString())).toContain("Real Canvas warning survives reload");
 
     await handler({
@@ -1475,6 +1526,9 @@ describe("VS Code production document lifecycle", () => {
     });
     await handler({ type: "canvasFrameDrawn", incarnationId: nextIncarnation, ...frameIdentity });
     expect(statusItem.visible).toBe(false);
+    expect.soft(canvasProgressInfo().filter(({ severity }) => severity === 2)).toHaveLength(0);
+    expect.soft(surfaceFeedbackCollectionFor().entries.has(document.uri.toString())).toBe(false);
+    expect.soft(mocks.showTextDocument).not.toHaveBeenCalled();
   });
 
   it("keeps Source C updating when delayed Source B frame evidence arrives", async () => {
@@ -3078,6 +3132,434 @@ describe("VS Code production document lifecycle", () => {
     expect(surfaceFeedbackTextFor(document.uri.toString())).toContain("No current surface diagnostics.");
     expect(bridgeErrors).toEqual([]);
     await Promise.all([...pending]);
+  });
+
+  it("keeps a recreated same-basename Output Preview warning on its exact Source layout after another Preview closes", async () => {
+    const sourceAt = (x: number) => [
+      "nui 1",
+      "group G {",
+      "  line AB = segment(start: (0, 0), end: (10, 0))",
+      "}",
+      "layout L {",
+      `  place G(at: (${x}, 10))`,
+      "}",
+      "print A(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
+      ""
+    ].join("\n");
+    const documentA = documentFor("/patterns/left/print.nui", "file:///patterns/left/print.nui", sourceAt(-50));
+    const documentB = documentFor("/patterns/right/print.nui", "file:///patterns/right/print.nui", sourceAt(-50));
+    documentA.languageId = "nui";
+    documentB.languageId = "nui";
+    const editorA = editorFor(documentA);
+    const editorB = editorFor(documentB);
+    setup(false, editorA, [documentA, documentB]);
+    mocks.evaluateRust = async (input) => evaluationResultToPayload(evaluateElementsReference(input.elements, {
+      evaluationLimitIndex: input.evaluationLimitIndex
+    }));
+
+    const feedbackCollection = surfaceFeedbackCollectionFor();
+    const outputDiagnostic = (publication: VscodeToExtensionMessage | undefined) =>
+      publication?.type === "surfaceDiagnosticsPublication" && publication.surface === "outputPreview"
+        ? publication.diagnostics.find((diagnostic) => diagnostic.id.startsWith("physical-paper-overflow:"))
+        : undefined;
+    const outputPublicationFor = (mounted: ReturnType<typeof mountOutputPreviewProducerFor>) => mounted.rendererMessages
+      .filter((message): message is Extract<VscodeToExtensionMessage, { type: "surfaceDiagnosticsPublication" }> =>
+        message.type === "surfaceDiagnosticsPublication" && message.surface === "outputPreview")
+      .at(-1);
+    const analysisFor = (candidate: TestDocument) => {
+      const host = mocks.registerElementsTreeFeature.mock.calls[0]?.[0] as {
+        languageAnalysisSessionFor?: (document: TestDocument) => {
+          getSource: () => string;
+          getSourceRevision: () => number;
+          runtimeEvaluationSnapshot: () => { sourceRevision: number } | undefined;
+        };
+      } | undefined;
+      const analysis = host?.languageAnalysisSessionFor?.(candidate);
+      if (!analysis) throw new Error(`missing Host language session for ${candidate.uri.toString()}`);
+      return analysis;
+    };
+    const routeFor = (candidate: TestDocument): "source" | "virtual-fallback" | "missing" => {
+      const native = feedbackCollection.entries.get(candidate.uri.toString()) as Array<{ source?: string; message?: string }> | undefined;
+      if (native?.some((diagnostic) => diagnostic.source === "Output Preview" && diagnostic.message?.includes("physical paper"))) {
+        return "source";
+      }
+      const virtual = feedbackCollection.entries.get(surfaceFeedbackVirtualUriFor(candidate.uri.toString(), "outputPreview"));
+      return virtual ? "virtual-fallback" : "missing";
+    };
+    const layoutRangeFor = (source: string) => {
+      const from = source.indexOf("layout L {");
+      return { from, to: from + "layout L {".length };
+    };
+    const transitionFor = (
+      label: string,
+      candidate: TestDocument,
+      panel: TestPanel,
+      mounted: ReturnType<typeof mountOutputPreviewProducerFor>
+    ) => {
+      const publication = outputPublicationFor(mounted);
+      const diagnostic = outputDiagnostic(publication);
+      const analysis = analysisFor(candidate);
+      const native = feedbackCollection.entries.get(candidate.uri.toString()) as Array<{
+        source?: string;
+        message?: string;
+        range?: { start: MockPosition; end: MockPosition };
+      }> | undefined;
+      const virtualUri = surfaceFeedbackVirtualUriFor(candidate.uri.toString(), "outputPreview");
+      const virtual = feedbackCollection.entries.get(virtualUri) as Array<{ message?: string }> | undefined;
+      const relevantMessageTypes = new Set([
+        "surfaceFeedbackIncarnationChallenge", "surfaceFeedbackIncarnationAcknowledgement",
+        "replaceTextDocument", "commitText", "webviewPresentation", "webviewReady",
+        "webviewAuthoritativeDocumentReady", "surfaceDiagnosticsPublication"
+      ]);
+      return {
+        label,
+        documentUri: candidate.uri.toString(),
+        documentVersion: candidate.version,
+        incarnationId: panel.incarnationId,
+        producerIncarnationId: publication?.type === "surfaceDiagnosticsPublication" ? publication.incarnationId : undefined,
+        hostCompilerRevision: analysis.getSourceRevision(),
+        hostEvaluationRevision: analysis.runtimeEvaluationSnapshot()?.sourceRevision ?? null,
+        webviewCompilerRevision: diagnostic?.physicalSpan?.sourceRevision ?? useCadDocumentStore.getState().currentSourceRevision,
+        physicalSpan: diagnostic?.physicalSpan,
+        sourceProvenance: diagnostic?.sourceProvenance,
+        projectionBranch: routeFor(candidate),
+        nativeRange: native?.find((item) => item.source === "Output Preview")?.range,
+        virtualMessage: virtual?.map((item) => item.message),
+        messageSequence: mounted.events
+          .filter(({ message }) => relevantMessageTypes.has(message.type))
+          .slice(-18)
+          .map(({ direction, message }) => ({
+            direction,
+            type: message.type,
+            documentVersion: "documentVersion" in message ? message.documentVersion : undefined,
+            incarnationId: "incarnationId" in message ? message.incarnationId : undefined
+          }))
+      };
+    };
+    const trace: ReturnType<typeof transitionFor>[] = [];
+    const traceSummary = () => JSON.stringify(trace.map(({
+      label, documentUri, documentVersion, incarnationId, producerIncarnationId, hostCompilerRevision,
+      hostEvaluationRevision, webviewCompilerRevision, physicalSpan, sourceProvenance, projectionBranch,
+      nativeRange, virtualMessage, messageSequence
+    }) => ({
+      label, documentUri, documentVersion, incarnationId, producerIncarnationId, hostCompilerRevision,
+      hostEvaluationRevision, webviewCompilerRevision, physicalSpan, sourceProvenance, projectionBranch,
+      nativeRange, virtualMessage, messageSequence
+    })), null, 2);
+    const waitForWarning = async (
+      mounted: ReturnType<typeof mountOutputPreviewProducerFor>,
+      candidate: TestDocument
+    ) => waitFor(() => expect(outputDiagnostic(outputPublicationFor(mounted))).toMatchObject({
+      id: expect.stringMatching(/^physical-paper-overflow:/),
+      severity: "warning",
+      physicalSpan: { segments: [layoutRangeFor(candidate.getText())] },
+      sourceProvenance: { documentUri: candidate.uri.toString(), kind: "related-output", layoutId: expect.any(String) }
+    }));
+
+    const panelA = openOutputPreviewPanelFor(editorA);
+    mocks.textDocuments = [documentA, documentB];
+    const firstA = mountOutputPreviewProducerFor(panelA);
+    await waitForWarning(firstA, documentA);
+    await waitFor(() => expect(routeFor(documentA)).toBe("source"));
+    trace.push(transitionFor("initial", documentA, panelA, firstA));
+
+    act(() => {
+      documentA.version = 2;
+      documentA.setSourceText(sourceAt(-60));
+      emitDocumentChange(documentA);
+    });
+    await waitForWarning(firstA, documentA);
+    await waitFor(() => expect(routeFor(documentA)).toBe("source"));
+    trace.push(transitionFor("same-session-edit-control", documentA, panelA, firstA));
+
+    act(() => {
+      panelA.visible = false;
+      emitPanelViewState(panelA);
+    });
+    firstA.mounted.unmount();
+    documentA.version = 3;
+    documentA.setSourceText(sourceAt(-70));
+    emitDocumentChange(documentA);
+    act(() => {
+      panelA.visible = true;
+      emitPanelViewState(panelA);
+    });
+    const recreatedA = mountOutputPreviewProducerFor(panelA);
+    await waitForWarning(recreatedA, documentA);
+    await waitFor(() => expect(panelA.incarnationId).not.toBe(firstA.rendererMessages
+      .filter((message) => message.type === "webviewReady").at(-1)?.incarnationId));
+    trace.push(transitionFor("hidden-edit-and-fresh-incarnation-replay", documentA, panelA, recreatedA));
+
+    const aAfterReplay = trace.at(-1)!;
+    const expectedRangeForA = documentA.positionAt(layoutRangeFor(documentA.getText()).from);
+    const expectedEndForA = documentA.positionAt(layoutRangeFor(documentA.getText()).to);
+    expect.soft(aAfterReplay.hostCompilerRevision, traceSummary()).toBeGreaterThan(2);
+    expect.soft(aAfterReplay.webviewCompilerRevision, traceSummary()).toBe(1);
+    expect.soft(aAfterReplay.physicalSpan, traceSummary()).toEqual({
+      sourceRevision: aAfterReplay.webviewCompilerRevision,
+      segments: [layoutRangeFor(documentA.getText())]
+    });
+    expect.soft(aAfterReplay.projectionBranch, traceSummary()).toBe("source");
+    expect.soft(aAfterReplay.nativeRange, traceSummary()).toEqual({
+      start: expectedRangeForA,
+      end: expectedEndForA
+    });
+    expect.soft(aAfterReplay.sourceProvenance, traceSummary()).toMatchObject({
+      documentUri: documentA.uri.toString(), kind: "related-output", outputKey: expect.any(String), layoutId: expect.any(String)
+    });
+
+    const retiredIncarnationId = firstA.rendererMessages
+      .filter((message) => message.type === "webviewReady").at(-1);
+    const currentPublication = outputPublicationFor(recreatedA);
+    const currentWarning = outputDiagnostic(currentPublication);
+    if (!currentPublication || !currentWarning || currentPublication.type !== "surfaceDiagnosticsPublication") {
+      throw new Error("real Output Preview producer did not publish the current print warning");
+    }
+    const currentFallbackText = surfaceFeedbackTextFor(documentA.uri.toString(), "outputPreview");
+    await messageHandlerFor(panelA)({
+      ...currentPublication,
+      incarnationId: retiredIncarnationId && "incarnationId" in retiredIncarnationId ? retiredIncarnationId.incarnationId : "retired-output-preview",
+      presentationId: currentPublication.presentationId + 20
+    });
+    expect.soft(routeFor(documentA), traceSummary()).toBe("virtual-fallback");
+    expect.soft(surfaceFeedbackTextFor(documentA.uri.toString(), "outputPreview"), traceSummary()).toBe(currentFallbackText);
+    await messageHandlerFor(panelA)({
+      ...currentPublication,
+      documentVersion: 2,
+      presentationId: currentPublication.presentationId + 21
+    });
+    expect.soft(routeFor(documentA), traceSummary()).toBe("virtual-fallback");
+    expect.soft(surfaceFeedbackTextFor(documentA.uri.toString(), "outputPreview"), traceSummary()).toBe(currentFallbackText);
+    const foreignUri = "file:///patterns/foreign/print.nui";
+    await messageHandlerFor(panelA)({
+      ...currentPublication,
+      presentationId: currentPublication.presentationId + 22,
+      diagnostics: currentPublication.diagnostics.map((diagnostic) => diagnostic.id === currentWarning.id
+        ? { ...diagnostic, sourceProvenance: { ...diagnostic.sourceProvenance!, documentUri: foreignUri } }
+        : diagnostic)
+    });
+    expect.soft(feedbackCollection.entries.has(foreignUri), traceSummary()).toBe(false);
+    await messageHandlerFor(panelA)({
+      ...currentPublication,
+      presentationId: currentPublication.presentationId + 23
+    });
+
+    const panelB = openOutputPreviewPanelFor(editorB);
+    mocks.textDocuments = [documentA, documentB];
+    const mountedB = mountOutputPreviewProducerFor(panelB);
+    await waitForWarning(mountedB, documentB);
+    await waitFor(() => expect(routeFor(documentB)).toBe("source"));
+    trace.push(transitionFor("second-same-basename-preview", documentB, panelB, mountedB));
+    expect.soft(trace.at(-1)?.sourceProvenance, traceSummary()).toMatchObject({
+      documentUri: documentB.uri.toString(), layoutId: expect.any(String)
+    });
+
+    mountedB.mounted.unmount();
+    (panelB.dispose as unknown as () => void)();
+    const remainingNativeA = feedbackCollection.entries.get(documentA.uri.toString()) as Array<{
+      source?: string;
+      message?: string;
+      range?: { start: MockPosition; end: MockPosition };
+    }> | undefined;
+    const remainingVirtualA = feedbackCollection.entries.get(
+      surfaceFeedbackVirtualUriFor(documentA.uri.toString(), "outputPreview")
+    ) as Array<{ message?: string }> | undefined;
+    trace.push({
+      ...aAfterReplay,
+      label: "after-closing-second-preview",
+      projectionBranch: routeFor(documentA),
+      nativeRange: remainingNativeA?.find(({ source }) => source === "Output Preview")?.range,
+      virtualMessage: remainingVirtualA?.map(({ message }) => message)
+    });
+    const afterCloseA = trace.at(-1)!;
+    expect.soft(afterCloseA.projectionBranch, traceSummary()).toBe("source");
+    expect.soft(afterCloseA.documentUri, traceSummary()).toBe(documentA.uri.toString());
+    expect.soft(afterCloseA.nativeRange, traceSummary()).toEqual({
+      start: expectedRangeForA,
+      end: expectedEndForA
+    });
+    expect.soft(surfaceFeedbackTextFor(documentA.uri.toString(), "outputPreview"), traceSummary())
+      .not.toContain("stale or unavailable Source revision");
+
+    const reopenedB = openOutputPreviewPanelFor(editorB);
+    mocks.textDocuments = [documentA, documentB];
+    const mountedReopenedB = mountOutputPreviewProducerFor(reopenedB);
+    await waitForWarning(mountedReopenedB, documentB);
+    await waitFor(() => expect(routeFor(documentB)).toBe("source"));
+    trace.push(transitionFor("reopened-second-preview-control", documentB, reopenedB, mountedReopenedB));
+    expect.soft(trace.at(-1)?.nativeRange, traceSummary()).toEqual({
+      start: documentB.positionAt(layoutRangeFor(documentB.getText()).from),
+      end: documentB.positionAt(layoutRangeFor(documentB.getText()).to)
+    });
+    expect.soft(recreatedA.bridgeErrors, JSON.stringify(trace, null, 2)).toEqual([]);
+    expect.soft(mountedReopenedB.bridgeErrors, JSON.stringify(trace, null, 2)).toEqual([]);
+  });
+
+  it("does not duplicate an exactly represented cold fatal Source diagnostic in Output Preview", async () => {
+    const source = "nui 1\npoint A = coordinate(\n";
+    const document = documentFor("/patterns/unit-5/print.nui", "file:///patterns/unit-5/print.nui", source);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    setup(false, editor, [document]);
+    const sourceCollection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
+    const sourceErrors = () => (sourceCollection.entries.get(document.uri.toString()) ?? []) as Array<{
+      code?: string;
+      severity: number;
+      message: string;
+      range: { start: MockPosition; end: MockPosition };
+    }>;
+    expect(sourceErrors().filter(({ severity }) => severity === 0)).toHaveLength(2);
+    const analysis = observationInstrumentation.languageSessions.at(-1) as {
+      getSourceRevision: () => number;
+      getDiagnostics: () => Array<{
+        severity: "error" | "warning";
+        code?: string;
+        message: string;
+        range: { start: MockPosition; end: MockPosition };
+      }>;
+      runtimeEvaluationSnapshot: () => { sourceRevision: number } | null | undefined;
+    };
+    expect(analysis.runtimeEvaluationSnapshot()).toBeNull();
+
+    const panel = openOutputPreviewPanelFor(editor);
+    mocks.textDocuments = [document];
+    const mounted = mountOutputPreviewProducerFor(panel);
+    const latestPublication = () => mounted.rendererMessages
+      .filter((message): message is Extract<VscodeToExtensionMessage, { type: "surfaceDiagnosticsPublication" }> =>
+        message.type === "surfaceDiagnosticsPublication" && message.surface === "outputPreview")
+      .at(-1);
+    await waitFor(() => expect(latestPublication()).toMatchObject({
+      documentVersion: document.version,
+      diagnostics: [expect.objectContaining({
+        id: "output-preview-unavailable",
+        physicalSpan: { sourceRevision: useCadDocumentStore.getState().currentSourceRevision, segments: [expect.any(Object)] },
+        sourceProvenance: {
+          documentUri: document.uri.toString(),
+          sourceRevision: useCadDocumentStore.getState().currentSourceRevision,
+          kind: "diagnostic",
+          diagnosticIdentity: expect.any(String)
+        }
+      })]
+    }));
+
+    const publication = latestPublication()!;
+    const failure = publication.diagnostics[0]!;
+    const rangeKey = (range: { start: MockPosition; end: MockPosition }) =>
+      `${range.start.line}:${range.start.character}-${range.end.line}:${range.end.character}`;
+    const sourceErrorRanges = sourceErrors().filter(({ severity }) => severity === 0).map(({ range }) => rangeKey(range));
+    expect.soft(sourceErrors().filter(({ severity }) => severity === 0).map(({ code }) => code))
+      .toEqual(["unclosed-call", "unclosed-call"]);
+    expect.soft(sourceErrorRanges).toEqual(["1:0-1:21", "1:20-1:21"]);
+    expect.soft(sourceErrors().filter(({ severity }) => severity === 0).map(({ message }) => message), JSON.stringify({ sourceErrorRanges, failure }, null, 2))
+      .toEqual([expect.any(String), expect.any(String)]);
+    expect.soft(new Set(sourceErrorRanges).size, JSON.stringify({ sourceErrorRanges, failure }, null, 2)).toBe(2);
+    expect.soft(analysis.runtimeEvaluationSnapshot(), JSON.stringify({ sourceErrorRanges, failure }, null, 2)).toBeNull();
+    expect.soft(failure.physicalSpan?.segments[0], JSON.stringify({ sourceErrorRanges, failure }, null, 2)).toEqual(
+      expect.objectContaining({ from: expect.any(Number), to: expect.any(Number) })
+    );
+    const canonicalErrorForFailure = analysis.getDiagnostics().find((diagnostic) =>
+      diagnostic.severity === "error" && outputPreviewSourceDiagnosticIdentityFor(
+        document.uri.toString(),
+        failure.physicalSpan?.sourceRevision ?? -1,
+        diagnostic
+      ) === failure.sourceProvenance?.diagnosticIdentity
+    );
+    expect.soft(canonicalErrorForFailure, JSON.stringify({ sourceErrorRanges, failure }, null, 2)).toBeDefined();
+    expect.soft(canonicalErrorForFailure?.range, JSON.stringify({ sourceErrorRanges, failure }, null, 2)).toEqual({
+      start: { line: 1, character: 0 }, end: { line: 1, character: 21 }
+    });
+    expect.soft(failure.sourceProvenance?.documentUri, JSON.stringify({ sourceErrorRanges, failure }, null, 2))
+      .toBe(document.uri.toString());
+
+    const feedback = surfaceFeedbackCollectionFor();
+    const virtualUri = surfaceFeedbackVirtualUriFor(document.uri.toString(), "outputPreview");
+    const virtualBeforeRepair = feedback.entries.get(virtualUri) as Array<{ source?: string; message?: string }> | undefined;
+    expect.soft(virtualBeforeRepair, JSON.stringify({ sourceErrorRanges, failure, virtualBeforeRepair }, null, 2)).toBeUndefined();
+    expect.soft(surfaceFeedbackTextFor(document.uri.toString(), "outputPreview"), JSON.stringify({ sourceErrorRanges, failure, virtualBeforeRepair }, null, 2))
+      .toContain("No current surface diagnostics.");
+    expect.soft(feedback.entries.has("file:///patterns/unit-5/print.nui"), JSON.stringify({ sourceErrorRanges, failure }))
+      .toBe(false);
+
+    document.version = 2;
+    document.setSourceText("nui 1\npoint A = coordinate(x: 0, y: 0)\n");
+    emitDocumentChange(document);
+    await waitFor(() => expect(sourceErrors().filter(({ severity }) => severity === 0)).toHaveLength(0));
+    await waitFor(() => expect(latestPublication()).toMatchObject({ documentVersion: 2, diagnostics: [] }));
+    expect(feedback.entries.has(virtualUri)).toBe(false);
+    expect(surfaceFeedbackTextFor(document.uri.toString(), "outputPreview")).toContain("No current surface diagnostics.");
+    expect(mounted.bridgeErrors).toEqual([]);
+  });
+
+  it("preserves identical compiler messages by exact Source range through the real Output Preview producer", async () => {
+    const source = "nui 1\nconst first: number = missing\nconst second: number = missing\n";
+    const document = documentFor("/patterns/duplicate-errors/print.nui", "file:///patterns/duplicate-errors/print.nui", source);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    setup(false, editor, [document]);
+    const sourceCollection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
+    const sourceErrors = (sourceCollection.entries.get(document.uri.toString()) ?? []) as Array<{
+      severity: number;
+      message: string;
+      code?: string;
+      range: { start: MockPosition; end: MockPosition };
+    }>;
+    const errors = sourceErrors.filter(({ severity, code }) => severity === 0 && code === "undefined-binding");
+    const rangeKey = (range: { start: MockPosition; end: MockPosition }) =>
+      `${range.start.line}:${range.start.character}-${range.end.line}:${range.end.character}`;
+    expect(errors).toHaveLength(2);
+    expect(new Set(errors.map(({ message }) => message)).size).toBe(1);
+    expect(new Set(errors.map(({ range }) => rangeKey(range))).size).toBe(2);
+
+    const analysis = observationInstrumentation.languageSessions.at(-1) as {
+      getSourceRevision: () => number;
+      getDiagnostics: () => Array<{
+        severity: "error" | "warning";
+        code?: string;
+        message: string;
+        range: { start: MockPosition; end: MockPosition };
+      }>;
+    };
+    const panel = openOutputPreviewPanelFor(editor);
+    mocks.textDocuments = [document];
+    const mounted = mountOutputPreviewProducerFor(panel);
+    const latestPublication = () => mounted.rendererMessages
+      .filter((message): message is Extract<VscodeToExtensionMessage, { type: "surfaceDiagnosticsPublication" }> =>
+        message.type === "surfaceDiagnosticsPublication" && message.surface === "outputPreview")
+      .at(-1);
+    await waitFor(() => expect(latestPublication()).toMatchObject({
+      documentVersion: document.version,
+      diagnostics: [expect.objectContaining({
+        id: "output-preview-unavailable",
+        sourceProvenance: {
+          documentUri: document.uri.toString(),
+          sourceRevision: analysis.getSourceRevision(),
+          kind: "diagnostic",
+          diagnosticIdentity: expect.any(String)
+        }
+      })]
+    }));
+    const failure = latestPublication()!.diagnostics[0]!;
+    const failureRange = failure.physicalSpan?.segments[0];
+    const sourceSpans = errors.map(({ range }) => ({
+      from: document.offsetAt(range.start),
+      to: document.offsetAt(range.end)
+    }));
+    const representedError = analysis.getDiagnostics().find((diagnostic) =>
+      diagnostic.severity === "error" && outputPreviewSourceDiagnosticIdentityFor(
+        document.uri.toString(),
+        analysis.getSourceRevision(),
+        diagnostic
+      ) === failure.sourceProvenance?.diagnosticIdentity
+    );
+    expect(representedError).toBeDefined();
+    expect(sourceSpans).toContainEqual(failureRange);
+    expect(new Set(errors.map(({ message }) => message)).size).toBe(1);
+    expect(new Set(errors.map(({ range }) => rangeKey(range))).size).toBe(2);
+    expect(surfaceFeedbackCollectionFor().entries.has(document.uri.toString())).toBe(false);
+    expect(surfaceFeedbackCollectionFor().entries.has(
+      surfaceFeedbackVirtualUriFor(document.uri.toString(), "outputPreview")
+    )).toBe(false);
+    expect(mounted.bridgeErrors).toEqual([]);
   });
 
   it("forwards the Host-selected current root graph diagnostic through Output Preview with exact Source provenance", async () => {
