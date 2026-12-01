@@ -651,22 +651,34 @@ pub(crate) fn decode_geometry_property<'a>(
     let collection_declared_member_type = match object.get("geometryCollectionDeclaredMemberType") {
         None | Some(Value::Null) => None,
         Some(value) => {
-            let name = value.as_str().ok_or_else(|| issue(
-                Code::InvalidFieldType,
-                "geometryProperty node geometryCollectionDeclaredMemberType must be a string",
-            ))?;
-            Some(GeometryInterfaceType::from_wire_name(name).ok_or_else(|| issue(
-                Code::UnknownKind,
-                format!("unknown geometry interface type \"{name}\""),
-            ))?)
+            let name = value.as_str().ok_or_else(|| {
+                issue(
+                    Code::InvalidFieldType,
+                    "geometryProperty node geometryCollectionDeclaredMemberType must be a string",
+                )
+            })?;
+            Some(GeometryInterfaceType::from_wire_name(name).ok_or_else(|| {
+                issue(
+                    Code::UnknownKind,
+                    format!("unknown geometry interface type \"{name}\""),
+                )
+            })?)
         }
     };
     let collection_point_key = match object.get("geometryCollectionPointKey") {
         None | Some(Value::Null) => None,
-        Some(value) => Some(value.as_str().filter(|value| !value.is_empty()).ok_or_else(|| issue(
+        Some(value) => Some(
+            value
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    issue(
             Code::InvalidFieldType,
             "geometryProperty node geometryCollectionPointKey must be a non-empty string",
-        ))?.to_owned()),
+        )
+                })?
+                .to_owned(),
+        ),
     };
     let scalar_type = decode_scalar_type(require_field(object, "type", "geometryProperty node")?)?;
     if !matches!(scalar_type, ScalarType::Number | ScalarType::Choice { .. }) {
@@ -707,8 +719,8 @@ pub(crate) fn decode_geometry_property<'a>(
             "geometry collection point key requires a geometry collection property target",
         ));
     }
-    if collection_argument.is_some() {
-        if !element_id.is_empty()
+    if collection_argument.is_some()
+        && (!element_id.is_empty()
             || collection_value_id.is_some()
             || collection_length.is_some()
             || geometry_value_occurrence.is_some()
@@ -716,13 +728,15 @@ pub(crate) fn decode_geometry_property<'a>(
             || geometry_value_point_key.is_some()
             || for_group_template_element_id.is_some()
             || scalar_type != ScalarType::Number
-            || !matches!(collection_declared_member_type, Some(GeometryInterfaceType::Line | GeometryInterfaceType::Path))
-        {
-            return Err(issue(
-                Code::LiteralTypeMismatch,
-                "geometry collection property nodes must carry only a typed line/path member target and number type",
-            ));
-        }
+            || !matches!(
+                collection_declared_member_type,
+                Some(GeometryInterfaceType::Line | GeometryInterfaceType::Path)
+            ))
+    {
+        return Err(issue(
+            Code::LiteralTypeMismatch,
+            "geometry collection property nodes must carry only a typed line/path member target and number type",
+        ));
     }
     if for_group_template_element_id.is_some() && element_id.is_empty() {
         // The authored element id is intentionally absent for generated
@@ -735,28 +749,28 @@ pub(crate) fn decode_geometry_property<'a>(
     }
     Ok(GeometryPropertyPayload {
         expression: TypedScalarExpression::GeometryProperty {
-        span,
-        element_name_span,
-        property_span,
-        element_name,
-        element_id,
-        collection_value_id,
-        collection_length,
-        geometry_value_occurrence,
-        geometry_value_binder_id,
-        geometry_value_point_key,
-        for_group_target_source_order: for_group_template_element_id
-            .as_ref()
-            .map(|_| target_source_order),
-        for_group_template_element_id,
-        for_group_index,
-        geometry_collection_property_argument: None,
-        geometry_collection_declared_member_type: collection_declared_member_type,
-        geometry_collection_point_key: collection_point_key,
-        property,
-        stage_path,
-        target_source_order,
-        r#type: scalar_type,
+            span,
+            element_name_span,
+            property_span,
+            element_name,
+            element_id,
+            collection_value_id,
+            collection_length,
+            geometry_value_occurrence,
+            geometry_value_binder_id,
+            geometry_value_point_key,
+            for_group_target_source_order: for_group_template_element_id
+                .as_ref()
+                .map(|_| target_source_order),
+            for_group_template_element_id,
+            for_group_index,
+            geometry_collection_property_argument: None,
+            geometry_collection_declared_member_type: collection_declared_member_type,
+            geometry_collection_point_key: collection_point_key,
+            property,
+            stage_path,
+            target_source_order,
+            r#type: scalar_type,
         },
         collection_argument,
     })

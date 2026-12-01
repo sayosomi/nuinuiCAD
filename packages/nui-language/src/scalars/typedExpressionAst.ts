@@ -237,6 +237,7 @@ export type ScalarExpressionResolvedGeometryProperty = {
 } | {
   readonly kind: "geometryCollectionIndex";
   readonly target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>;
+  readonly targetSourceOrder: number;
   readonly declaredMemberGeometryType: ModuleGeometryInterfaceType;
   readonly property: string;
   readonly pointKey?: string;

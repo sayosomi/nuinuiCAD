@@ -116,7 +116,7 @@ enum WorkItem<'a> {
         r#type: Option<ScalarType>,
     },
     BuildGeometryPropertyArgument {
-        expression: TypedScalarExpression,
+        expression: Box<TypedScalarExpression>,
         argument: CallArgumentShape<'a>,
     },
     BuildBinary {
@@ -328,14 +328,15 @@ fn visit_node<'a>(
             let decoded = decode_geometry_property(object)?;
             if let Some(argument_json) = decoded.collection_argument {
                 let argument = decode_call_argument_shape(argument_json)?;
-                let CallArgumentShape::GeometryCollectionArgument { endpoint_key: None, index, .. } = &argument else {
-                    return Err(issue(
+                let index = match &argument {
+                    CallArgumentShape::GeometryCollectionArgument { endpoint_key: None, index, .. } => *index,
+                    _ => return Err(issue(
                         Code::LiteralTypeMismatch,
                         "geometry collection property argument must select one indexed geometry collection member",
-                    ));
+                    )),
                 };
                 work.push(WorkItem::BuildGeometryPropertyArgument {
-                    expression: decoded.expression,
+                    expression: Box::new(decoded.expression),
                     argument,
                 });
                 work.push(WorkItem::Visit {
@@ -546,7 +547,11 @@ pub(crate) fn validate_typed_expression_payload(
                     r#type,
                 });
             }
-            WorkItem::BuildGeometryPropertyArgument { mut expression, argument } => {
+            WorkItem::BuildGeometryPropertyArgument {
+                expression,
+                argument,
+            } => {
+                let mut expression = *expression;
                 let CallArgumentShape::GeometryCollectionArgument {
                     endpoint_key,
                     expected_geometry_type,
@@ -555,23 +560,31 @@ pub(crate) fn validate_typed_expression_payload(
                     target_source_order,
                     stage_path,
                     ..
-                } = argument else {
+                } = argument
+                else {
                     unreachable!("geometry collection property argument was validated before visiting its index")
                 };
                 debug_assert!(endpoint_key.is_none());
                 let index = output.pop().expect("geometry collection property index must already be decoded (post-order build invariant)");
-                let TypedScalarExpression::GeometryProperty { geometry_collection_property_argument, .. } = &mut expression else {
-                    unreachable!("geometry collection property builder must own a geometryProperty node")
+                let TypedScalarExpression::GeometryProperty {
+                    geometry_collection_property_argument,
+                    ..
+                } = &mut expression
+                else {
+                    unreachable!(
+                        "geometry collection property builder must own a geometryProperty node"
+                    )
                 };
-                *geometry_collection_property_argument = Some(Box::new(TypedBuiltinArgument::GeometryCollectionArgument {
-                    endpoint_key,
-                    expected_geometry_type,
-                    collection_value_id,
-                    collection_length,
-                    target_source_order,
-                    stage_path,
-                    index: Box::new(index),
-                }));
+                *geometry_collection_property_argument =
+                    Some(Box::new(TypedBuiltinArgument::GeometryCollectionArgument {
+                        endpoint_key,
+                        expected_geometry_type,
+                        collection_value_id,
+                        collection_length,
+                        target_source_order,
+                        stage_path,
+                        index: Box::new(index),
+                    }));
                 output.push(expression);
             }
             WorkItem::BuildBinary {

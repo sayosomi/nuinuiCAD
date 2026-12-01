@@ -680,47 +680,87 @@ impl<'a> ExpressionEvaluation<'a> {
                         error @ ScalarEvaluation::Error { .. } => error,
                     });
                 }
-                EvalWork::FinishGeometryPropertyCollection { argument, property, point_key, r#type } => {
-                    let index = output.pop().expect("geometry property collection index result must be present");
+                EvalWork::FinishGeometryPropertyCollection {
+                    argument,
+                    property,
+                    point_key,
+                    r#type,
+                } => {
+                    let index = output
+                        .pop()
+                        .expect("geometry property collection index result must be present");
                     let result = match index {
-                        ScalarEvaluation::Error { issue_code, binding_id, context, .. } => ScalarEvaluation::Error {
-                            r#type: r#type.clone(), issue_code, binding_id, context,
+                        ScalarEvaluation::Error {
+                            issue_code,
+                            binding_id,
+                            context,
+                            ..
+                        } => ScalarEvaluation::Error {
+                            r#type: r#type.clone(),
+                            issue_code,
+                            binding_id,
+                            context,
                         },
-                        ScalarEvaluation::Ok { value: ScalarValue::Number(index), .. }
-                            if index.is_finite() && index.fract() == 0.0 && index >= 0.0 => {
-                                match environment.lookup_geometry_collection_endpoint_target(argument, index) {
-                                    Ok(target) => {
-                                        let value = super::geometry_builtin_runtime::geometry_builtin_runtime_target_value(&target);
-                                        let property_value = point_key.and_then(|key| value.get(key)).unwrap_or(&value);
-                                        let number = crate::evaluation::numeric_expression::computed_reference_value(property_value, property);
-                                        number.map(|number| ScalarEvaluation::Ok {
+                        ScalarEvaluation::Ok {
+                            value: ScalarValue::Number(index),
+                            ..
+                        } if index.is_finite() && index.fract() == 0.0 && index >= 0.0 => {
+                            match environment
+                                .lookup_geometry_collection_endpoint_target(argument, index)
+                            {
+                                Ok(target) => {
+                                    let value = super::geometry_builtin_runtime::geometry_builtin_runtime_target_value(&target);
+                                    let property_value =
+                                        point_key.and_then(|key| value.get(key)).unwrap_or(&value);
+                                    let number = crate::evaluation::numeric_expression::computed_reference_value(property_value, property);
+                                    number
+                                        .map(|number| ScalarEvaluation::Ok {
                                             r#type: r#type.clone(),
                                             value: ScalarValue::Number(number),
-                                        }).unwrap_or_else(|| ScalarEvaluation::Error {
+                                        })
+                                        .unwrap_or_else(|| ScalarEvaluation::Error {
                                             r#type: r#type.clone(),
-                                            issue_code: "evaluation-geometry-property-unavailable".to_owned(),
+                                            issue_code: "evaluation-geometry-property-unavailable"
+                                                .to_owned(),
                                             binding_id: None,
                                             context: None,
                                         })
-                                    }
-                                    Err(error) => {
-                                        let issue_code = match error {
-                                            GeometryBuiltinRuntimeError::CollectionIndexInvalid => "evaluation-collection-index-invalid".to_owned(),
-                                            GeometryBuiltinRuntimeError::CollectionIndexUnavailable => "evaluation-collection-index-unavailable".to_owned(),
-                                            GeometryBuiltinRuntimeError::MaterializationDemand(demand) => {
-                                                environment.defer_geometry_materialization(demand);
-                                                "evaluation-geometry-property-unavailable".to_owned()
-                                            }
-                                            GeometryBuiltinRuntimeError::EvaluationIssue(issue_code) => issue_code,
-                                            GeometryBuiltinRuntimeError::InvalidArgument => "evaluation-invalid-builtin-argument".to_owned(),
-                                            GeometryBuiltinRuntimeError::Unavailable
-                                            | GeometryBuiltinRuntimeError::Disabled(_)
-                                            | GeometryBuiltinRuntimeError::ZeroLengthLine => "evaluation-geometry-property-unavailable".to_owned(),
-                                        };
-                                        ScalarEvaluation::Error { r#type: r#type.clone(), issue_code, binding_id: None, context: None }
+                                }
+                                Err(error) => {
+                                    let issue_code = match error {
+                                        GeometryBuiltinRuntimeError::CollectionIndexInvalid => {
+                                            "evaluation-collection-index-invalid".to_owned()
+                                        }
+                                        GeometryBuiltinRuntimeError::CollectionIndexUnavailable => {
+                                            "evaluation-collection-index-unavailable".to_owned()
+                                        }
+                                        GeometryBuiltinRuntimeError::MaterializationDemand(
+                                            demand,
+                                        ) => {
+                                            environment.defer_geometry_materialization(demand);
+                                            "evaluation-geometry-property-unavailable".to_owned()
+                                        }
+                                        GeometryBuiltinRuntimeError::EvaluationIssue(
+                                            issue_code,
+                                        ) => issue_code,
+                                        GeometryBuiltinRuntimeError::InvalidArgument => {
+                                            "evaluation-invalid-builtin-argument".to_owned()
+                                        }
+                                        GeometryBuiltinRuntimeError::Unavailable
+                                        | GeometryBuiltinRuntimeError::Disabled(_)
+                                        | GeometryBuiltinRuntimeError::ZeroLengthLine => {
+                                            "evaluation-geometry-property-unavailable".to_owned()
+                                        }
+                                    };
+                                    ScalarEvaluation::Error {
+                                        r#type: r#type.clone(),
+                                        issue_code,
+                                        binding_id: None,
+                                        context: None,
                                     }
                                 }
                             }
+                        }
                         _ => ScalarEvaluation::Error {
                             r#type: r#type.clone(),
                             issue_code: "evaluation-collection-index-invalid".to_owned(),
@@ -924,7 +964,8 @@ fn eval_node<'a>(
             ..
         } => {
             if let Some(argument) = geometry_collection_property_argument.as_deref() {
-                let TypedBuiltinArgument::GeometryCollectionArgument { index, .. } = argument else {
+                let TypedBuiltinArgument::GeometryCollectionArgument { index, .. } = argument
+                else {
                     output.push(ScalarEvaluation::Error {
                         r#type: r#type.clone(),
                         issue_code: "evaluation-invalid-builtin-argument".to_owned(),

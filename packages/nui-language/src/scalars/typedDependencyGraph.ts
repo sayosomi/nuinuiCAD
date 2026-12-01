@@ -407,6 +407,16 @@ export const geometryPropertiesIn = (expression: TypedScalarExpression): readonl
         ...(reference.kind === "forGroupOccurrence" ? {
           forGroupOccurrenceTemplateElementId: reference.templateElementId,
           forGroupOccurrenceIndex: reference.index
+        } : {}),
+        ...(reference.kind === "geometryCollectionIndex" ? {
+          geometryCollectionPropertyArgument: {
+            kind: "geometryReference" as const,
+            expectedGeometryType: "path" as const,
+            target: reference.target
+          },
+          geometryCollectionDeclaredMemberType: reference.declaredMemberGeometryType,
+          ...(reference.pointKey ? { geometryCollectionPointKey: reference.pointKey } : {}),
+          ...(reference.target.stagePath ? { stagePath: reference.target.stagePath } : {})
         } : {})
       }, lazy, activation);
     }

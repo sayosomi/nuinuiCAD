@@ -4397,7 +4397,31 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         )
       };
     }
-    if (reference.occurrenceIndex && collectionAnalysis) {
+    const occurrenceCollectionType = (() => {
+      const path = parseDslReferenceToken(reference.elementName);
+      if (path.segments.length > 1) {
+        const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
+        const exported = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
+        if (exported?.kind === "collection") return exported.valueType;
+      }
+      const lookup = ownerIndex === null
+        ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, path) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, reference.elementName)
+        : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
+      if (lookup.kind === "parameter") return dslRequiredValueTypeOf(lookup.parameter.parameter.valueType);
+      if (lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration" && lookup.declaration.statement.kind === "typedDeclaration") {
+        return dslRequiredValueTypeOf(lookup.declaration.statement.valueType);
+      }
+      if (lookup.kind === "resolved" && lookup.declaration.kind === "carry") {
+        const carry = lookup.declaration.statement.kind === "element"
+          ? lookup.declaration.statement.forCarries?.find((candidate) => candidate.name === lookup.declaration.name)
+          : undefined;
+        return dslRequiredValueTypeOf(carry?.valueType);
+      }
+      return null;
+    })();
+    const occurrenceIsGeometryCollection = isDslArrayValueType(occurrenceCollectionType) &&
+      isDslGeometryValueType(occurrenceCollectionType.elementType);
+    if (reference.property === "length" && reference.occurrenceIndex && collectionAnalysis && occurrenceIsGeometryCollection) {
       const source = input.logicalTextByStatementIndex?.get(statementIndex);
       const indexEnd = reference.occurrenceRange?.end ?? reference.occurrenceIndexSpan?.end;
       if (source && indexEnd !== undefined) {

@@ -2001,6 +2001,45 @@ point SelectedEnd = offset(from: I::Selected.end, dx: 0, dy: 0)
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   });
 
+  it("keeps indexed geometry properties distinct from collection cardinality in root and Module semantics", () => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "line A = segment(start: (0, 0), end: (50, 0))",
+      "line B = segment(start: (50, 0), end: (50, 30))",
+      "const paths: path[] = [A, B]",
+      "const count: number = paths.length",
+      "const rootLength: number = paths[1].length",
+      "module Read(paths: path[], index: number) {",
+      "  export const selectedLength: number = paths[index].length",
+      "}",
+      "instance Use = Read(paths: [A, B], index: 1)"
+    ].join("\n"));
+
+    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    const analysis = compiled.moduleSemanticAnalysis!;
+    const count = analysis.rootScalarExpressionsByStatementId.get("statement:test:4")!.expression.geometryProperties[0]!;
+    const rootLength = analysis.rootScalarExpressionsByStatementId.get("statement:test:5")!.expression.geometryProperties[0]!;
+    const moduleLength = analysis.definitions.find((definition) => definition.name === "Read")!
+      .localScalars.find((scalar) => scalar.name === "selectedLength")!.initializer!.geometryProperties[0]!;
+
+    expect(count.target).toMatchObject({ kind: "collectionValueLength", valueId: expect.any(String) });
+    for (const property of [rootLength, moduleLength]) {
+      expect(property).toMatchObject({
+        property: "length",
+        resolution: "resolved",
+        target: {
+          kind: "geometryCollectionIndexProperty",
+          collectionValueId: expect.any(String),
+          elementInterfaceType: "path",
+          property: "length"
+        }
+      });
+    }
+    expect(rootLength.target).toMatchObject({ index: { kind: "numberLiteral", value: 1 } });
+    expect(moduleLength.target).toMatchObject({ index: { kind: "reference" } });
+    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.code === "module-unknown-geometry-property")).toEqual([]);
+  });
+
   it("does not create runtime CadElements or runtime IDs for module body statements", () => {
     const compiled = compileWithIds([
       "nui 1",

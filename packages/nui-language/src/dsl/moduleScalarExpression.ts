@@ -156,6 +156,7 @@ const geometryPropertyMetadataFor = (
         index: null,
         ...(target.stagePath ? { stagePath: target.stagePath } : {})
       },
+      targetSourceOrder: target.targetSourceOrder,
       declaredMemberGeometryType: target.elementInterfaceType,
       property: target.property,
       ...(target.pointKey ? { pointKey: target.pointKey } : {}),

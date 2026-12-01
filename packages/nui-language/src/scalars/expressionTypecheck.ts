@@ -610,6 +610,7 @@ const checkNode = (
             expectedGeometryType: "path" as const,
             target: { ...resolved.target, index: occurrenceIndex }
           },
+          targetSourceOrder: resolved.targetSourceOrder,
           geometryCollectionDeclaredMemberType: resolved.declaredMemberGeometryType,
           ...(resolved.pointKey ? { geometryCollectionPointKey: resolved.pointKey } : {}),
           ...(resolved.target.stagePath ? { stagePath: resolved.target.stagePath } : {})
