@@ -4332,6 +4332,46 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       binder.name === reference.elementName
     );
     if (collectionMatchBinder) {
+      if (reference.occurrenceIndex) {
+        const memberType = collectionMatchBinder.valueType.elementType;
+        const pointPath = /^(start|end)\.(x|y)$/.exec(reference.property);
+        const property = pointPath ? pointPath[2]! : reference.property;
+        const pointKey = pointPath?.[1];
+        const type = isDslGeometryValueType(memberType) && (pointPath || numericGeometryPropertySupportedByStaticTarget(
+          numericGeometryStaticTargetForModuleInterface(memberType.kind),
+          property
+        )) ? { kind: "number" as const } : null;
+        if (!isDslGeometryValueType(memberType) || !type) {
+          return {
+            target: null,
+            type: null,
+            resolution: "invalid",
+            diagnostic: issue(
+              "module-unknown-geometry-property",
+              reference.span,
+              `geometry property「${reference.property}」を解決できません。`,
+              { presentation: { key: "diagnostic.module-unknown-geometry-property", parameters: { property: reference.property } } }
+            )
+          };
+        }
+        return {
+          target: {
+            kind: "geometryCollectionIndexProperty",
+            collectionValueId: collectionMatchBinder.collectionValueId,
+            collectionLength: collectionMatchBinder.collectionLength,
+            targetSourceOrder: collectionMatchBinder.targetSourceOrder,
+            elementInterfaceType: memberType.kind,
+            index: reference.occurrenceIndex,
+            property,
+            ...(pointKey ? { pointKey } : {}),
+            referenceSpan: reference.span,
+            nameSpan: reference.elementNameSpan,
+            ...(reference.occurrenceRange ? { occurrenceRange: reference.occurrenceRange } : {})
+          },
+          type,
+          resolution: "resolved"
+        };
+      }
       if (reference.property === "length") {
         return {
           target: {
@@ -4356,6 +4396,64 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           `collection match binder「${reference.elementName}」はlength access またはindexing で利用してください。`
         )
       };
+    }
+    if (reference.occurrenceIndex && collectionAnalysis) {
+      const source = input.logicalTextByStatementIndex?.get(statementIndex);
+      const indexEnd = reference.occurrenceRange?.end ?? reference.occurrenceIndexSpan?.end;
+      if (source && indexEnd !== undefined) {
+        const indexedSpan = { start: reference.elementNameSpan.start, end: indexEnd };
+        const indexedSource = source.slice(indexedSpan.start, indexedSpan.end);
+        const selected = resolveGeometry(statementIndex, ownerIndex, indexedSource, indexedSpan, "line", {
+          expectedInterfaceType: "path",
+          role: "lineReference"
+        });
+        if (selected.target?.kind === "collectionIndex" && selected.resolution === "resolved") {
+          const pointPath = /^(start|end)\.(x|y)$/.exec(reference.property);
+          const property = pointPath ? pointPath[2]! : reference.property;
+          const pointKey = pointPath?.[1];
+          const type = pointPath || numericGeometryPropertySupportedByStaticTarget(
+            numericGeometryStaticTargetForModuleInterface(selected.target.elementInterfaceType),
+            property
+          ) ? { kind: "number" as const } : null;
+          if (!type) {
+            return {
+              target: null,
+              type: null,
+              resolution: "invalid",
+              diagnostic: issue(
+                "module-unknown-geometry-property",
+                reference.span,
+                `geometry property「${reference.property}」を解決できません。`,
+                { presentation: { key: "diagnostic.module-unknown-geometry-property", parameters: { property: reference.property } } }
+              )
+            };
+          }
+          return {
+            target: {
+              kind: "geometryCollectionIndexProperty",
+              collectionValueId: selected.target.collectionValueId,
+              collectionLength: selected.target.collectionLength,
+              targetSourceOrder: selected.target.targetSourceOrder,
+              elementInterfaceType: selected.target.elementInterfaceType,
+              index: reference.occurrenceIndex,
+              property,
+              ...(pointKey ? { pointKey } : {}),
+              ...(selected.target.stagePath ? { stagePath: selected.target.stagePath } : {}),
+              referenceSpan: reference.span,
+              nameSpan: reference.elementNameSpan,
+              ...(reference.occurrenceRange ? { occurrenceRange: reference.occurrenceRange } : {})
+            },
+            type,
+            resolution: "resolved"
+          };
+        }
+        if (selected.target?.kind === "collectionIndex" && selected.resolution !== "resolved") {
+          return { target: null, type: null, resolution: "invalid" };
+        }
+        if (!selected.target && selected.resolution !== "resolved") {
+          return { target: null, type: null, resolution: selected.resolution };
+        }
+      }
     }
     if (reference.property === "length" && collectionAnalysis) {
       const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);

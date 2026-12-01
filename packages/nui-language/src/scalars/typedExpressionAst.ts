@@ -234,6 +234,13 @@ export type ScalarExpressionResolvedGeometryProperty = {
   readonly collectionLength: number | null;
   readonly targetSourceOrder: number;
   readonly type: Extract<ScalarType, { kind: "number" }>;
+} | {
+  readonly kind: "geometryCollectionIndex";
+  readonly target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>;
+  readonly declaredMemberGeometryType: ModuleGeometryInterfaceType;
+  readonly property: string;
+  readonly pointKey?: string;
+  readonly type: ScalarExpressionType;
 };
 
 /** Compiler-resolved target for a general optional member read. Runtime code
@@ -291,6 +298,11 @@ export interface TypedScalarGeometryPropertyReferenceNode {
   readonly forGroupOccurrenceTemplateElementId?: ElementId;
   readonly forGroupOccurrenceIndex?: TypedScalarExpression | null;
   readonly forGroupOccurrencePointKey?: string;
+  /** Compiler-resolved collection target for a property read on one selected
+   * geometry member. The index is typed and carried by the existing target. */
+  readonly geometryCollectionPropertyArgument?: Extract<TypedBuiltinArgument, { kind: "geometryReference" }>;
+  readonly geometryCollectionDeclaredMemberType?: ModuleGeometryInterfaceType;
+  readonly geometryCollectionPointKey?: string;
   readonly property: string;
   readonly stagePath?: readonly string[];
   readonly targetSourceOrder: number | null;

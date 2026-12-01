@@ -207,6 +207,14 @@ export const remapTypedExpressionSourceOrders = (
           : expression.targetSourceOrder,
         ...(expression.forGroupOccurrenceIndex
           ? { forGroupOccurrenceIndex: remapTypedExpressionSourceOrders(expression.forGroupOccurrenceIndex, sourceOrderFor, options) }
+          : {}),
+        ...(expression.geometryCollectionPropertyArgument
+          ? {
+              geometryCollectionPropertyArgument: {
+                ...expression.geometryCollectionPropertyArgument,
+                target: remapGeometryTarget(expression.geometryCollectionPropertyArgument.target)
+              }
+            }
           : {})
       };
     case "optionalMember": {

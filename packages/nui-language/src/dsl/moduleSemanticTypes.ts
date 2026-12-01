@@ -370,6 +370,23 @@ export type ModuleGeometryPropertySourceTarget =
       length: number | null;
       identity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
     }
+  | {
+      /** A property read on the compiler-selected member of a geometry collection.
+       * The source AST index is retained here until the common scalar checker
+       * produces the typed index carried by the resolved geometry target. */
+      kind: "geometryCollectionIndexProperty";
+      collectionValueId: string;
+      collectionLength: number | null;
+      targetSourceOrder: number;
+      elementInterfaceType: ModuleGeometryInterfaceType;
+      index: ScalarExpressionAst;
+      property: string;
+      pointKey?: string;
+      stagePath?: readonly string[];
+      referenceSpan: DslSpan;
+      nameSpan: DslSpan;
+      occurrenceRange?: DslSpan;
+    }
   | (ModuleParameterSlot & {
       kind: "collectionParameterLength";
       valueType: DslArrayValueType;

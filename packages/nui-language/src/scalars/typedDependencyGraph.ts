@@ -297,7 +297,11 @@ export const referencesIn = (
     } else if (node.kind === "optionalMember" && node.target?.kind === "collectionLength") {
       visitCollection(node.target.collectionValueId, undefined, lazy, activation, localBindingIds, new Set());
     }
-    else if (node.kind === "geometryProperty" && node.forGroupOccurrenceIndex) visit(node.forGroupOccurrenceIndex, lazy, activation, localBindingIds);
+    else if (node.kind === "geometryProperty") {
+      if (node.forGroupOccurrenceIndex) visit(node.forGroupOccurrenceIndex, lazy, activation, localBindingIds);
+      const target = node.geometryCollectionPropertyArgument?.target;
+      if (target?.kind === "geometryCollectionIndex" && target.index) visit(target.index, lazy, activation, localBindingIds);
+    }
     else if (node.kind === "call") node.args.forEach((argument) => {
       if (argument.kind === "scalar") visit(argument.expression, lazy, activation, localBindingIds);
     });
@@ -377,6 +381,8 @@ export const geometryPropertiesIn = (expression: TypedScalarExpression): readonl
     if (node.kind === "geometryProperty") {
       result.push({ ...node, ...(lazy ? { lazy: true } : {}), ...(activation ? { activation } : {}) });
       if (node.forGroupOccurrenceIndex) visit(node.forGroupOccurrenceIndex, lazy, activation);
+      const target = node.geometryCollectionPropertyArgument?.target;
+      if (target?.kind === "geometryCollectionIndex" && target.index) visit(target.index, lazy, activation);
     }
     else if (node.kind === "optionalMember" && node.target?.kind === "geometryProperty") {
       // Optional reads need the same compiled geometry prerequisite as ordinary
@@ -893,6 +899,13 @@ const geometryMeasurementArgumentsIn = (expression: TypedScalarExpression): Geom
       } else visit(node.right, guards);
     } else if (node.kind === "group") visit(node.expression, guards);
     else if (node.kind === "collectionIndex") visit(node.index, guards);
+    else if (node.kind === "geometryProperty") {
+      const argument = node.geometryCollectionPropertyArgument;
+      if (argument?.target?.kind === "geometryCollectionIndex") {
+        result.push({ argument, guards });
+        if (argument.target.index) visit(argument.target.index, guards);
+      }
+    }
     else if (node.kind === "call") {
       node.args.forEach((argument) => {
         if (argument.kind === "scalar") visit(argument.expression, guards);
