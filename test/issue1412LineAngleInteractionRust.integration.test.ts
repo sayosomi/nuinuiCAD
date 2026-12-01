@@ -11,6 +11,7 @@ import type { EvaluateDocumentInput } from "../src/geometry/rustEvaluationInput"
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess, resolveRustEvaluationBinaryPath } from "../src/node/rustEvaluationProcess";
 import { optionsFor } from "./evaluationParitySupport";
+import { RustStdioTestLifecycle } from "./rustStdioTestLifecycle";
 import adjacent from "./fixtures/issue1412/adjacent.json";
 import { cells, type Cell } from "./fixtures/issue1412/cases";
 
@@ -49,6 +50,7 @@ describe("Issue #1412 finite lineAngle interaction closure", () => {
   let child: ChildProcessWithoutNullStreams;
   let writes: ReturnType<typeof vi.spyOn>;
   let closed: Promise<unknown>;
+  const lifecycle = new RustStdioTestLifecycle(() => rust?.dispose());
   const accepted = new Set<string>();
   beforeAll(() => {
     if (evidence) {
@@ -60,15 +62,25 @@ describe("Issue #1412 finite lineAngle interaction closure", () => {
       spawnProcess: ((...args: Parameters<typeof spawn>) => {
         child = spawn(...args) as ChildProcessWithoutNullStreams;
         closed = new Promise(resolve => { child.once("close", (code, signal) => resolve({ code, signal })); child.once("error", resolve); });
+        lifecycle.observeChild(child);
         writes = vi.spyOn(child.stdin, "write");
         return child;
       }) as typeof spawn
     });
   }, 130_000);
   afterAll(async () => {
-    rust?.dispose();
-    if (closed) await closed;
-    writes?.mockRestore();
+    try {
+      lifecycle.disposeProcess("suite-cleanup", { pid: child?.pid });
+      if (closed) await closed;
+    } finally {
+      writes?.mockRestore();
+      lifecycle.stopObserving();
+      const lifecycleSnapshot = lifecycle.snapshot();
+      if (lifecycleSnapshot.primaryFailure || lifecycleSnapshot.secondaryFailures.length > 0) {
+        console.error("Issue #1412 Rust lifecycle failure snapshot", JSON.stringify(lifecycleSnapshot));
+      }
+    }
+    if (lifecycle.primaryError) throw lifecycle.primaryError;
   });
   it("retains the original 768 stable Cartesian slots", () => {
     expect(cells).toHaveLength(768);
@@ -87,6 +99,7 @@ describe("Issue #1412 finite lineAngle interaction closure", () => {
     expect(union.exploration.distinctAccepted).toBeLessThanOrEqual(2400);
   });
   for (const c of selected) it(`${c.id} ${JSON.stringify(c.factors)}`, async () => {
+    if (lifecycle.primaryError) throw lifecycle.primaryError;
     const record: Record<string, unknown> = { id: c.id, source: c.source, expected: c.expected, factors: c.factors };
     try {
       const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), c.source);
@@ -169,11 +182,11 @@ describe("Issue #1412 finite lineAngle interaction closure", () => {
       record.input = serialized;
       const ts = evaluateElementsReferencePayload(fixture.elements, options);
       record.ts = ts;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const production = await Promise.race([
-        rust.request(prepared.input),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => { rust.dispose(); reject(new Error(`${c.id}: persistent Rust timeout`)); }, 10_000); })
-      ]).finally(() => clearTimeout(timer)) as EvaluationPayload;
+      const production = await lifecycle.request(() => rust.request(prepared.input), {
+        caseId: c.id,
+        timeoutMs: 10_000,
+        timeoutError: () => new Error(`${c.id}: persistent Rust timeout`)
+      }) as EvaluationPayload;
       record.rust = production;
       const write = writes.mock.calls.at(-1)?.[0];
       expect(typeof write).toBe("string");
@@ -183,7 +196,10 @@ describe("Issue #1412 finite lineAngle interaction closure", () => {
       for (const payload of [ts, production]) checkResult(c, compiled, payload);
       record.status = "PASS";
     } catch (e) { record.status = "FAIL"; record.failure = String(e); throw e; }
-    finally { if (evidence) writeFileSync(join(evidence, `${c.id}.json`), JSON.stringify(record, null, 2) + "\n"); }
+    finally {
+      record.lifecycle = lifecycle.snapshot();
+      if (evidence) writeFileSync(join(evidence, `${c.id}.json`), JSON.stringify(record, null, 2) + "\n");
+    }
   }, 20_000);
 });
 function checkResult(c: Cell, compiled: ReturnType<typeof compileCanonicalText>, payload: EvaluationPayload) {
