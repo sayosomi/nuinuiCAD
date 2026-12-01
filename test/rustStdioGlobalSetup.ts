@@ -22,7 +22,8 @@ const binaryName = process.platform === "win32" ? "evaluation_stdio.exe" : "eval
 const binaryPath = join(cargoTargetDirectory, "debug", binaryName);
 const targetTestFiles = new Set([
   resolve(repositoryRoot, "test/rootConstPointRust.integration.test.ts"),
-  resolve(repositoryRoot, "test/vscodeGraphForwarding.integration.test.tsx")
+  resolve(repositoryRoot, "test/vscodeGraphForwarding.integration.test.tsx"),
+  resolve(repositoryRoot, "vscode-extension/src/multiDocumentHost.test.ts")
 ]);
 
 type VitestSelectionContext = TestProject["vitest"] & { filenamePattern?: string[] };
