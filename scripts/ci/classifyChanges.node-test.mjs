@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { classifyChangedPaths } from "./classifyChanges.mjs";
+
+const classifierCliPath = fileURLToPath(new URL("./classifyChanges.mjs", import.meta.url));
 
 const flags = (overrides = {}) => ({
   node: false,
@@ -13,6 +17,21 @@ const flags = (overrides = {}) => ({
   unknown: false,
   ...overrides
 });
+
+const classifyChangedPathsViaCli = (paths) => {
+  const result = spawnSync(process.execPath, [classifierCliPath], {
+    input: `${paths.join("\0")}\0`,
+    encoding: "utf8"
+  });
+
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  return Object.fromEntries(
+    result.stdout.trimEnd().split("\n").map((line) => {
+      const [key, value] = line.split("=");
+      return [key, value === "true"];
+    })
+  );
+};
 
 const cases = [
   {
@@ -132,6 +151,76 @@ const cases = [
   {
     name: "Rust evaluator stdio host",
     paths: ["rust-evaluator/src/bin/evaluation_stdio.rs"],
+    expected: flags({ rust: true, node: true, full_node: true, parity: true })
+  },
+  {
+    name: "Rust evaluator output module",
+    paths: ["rust-evaluator/src/output/mod.rs"],
+    expected: flags({ rust: true, node: true, full_node: true })
+  },
+  {
+    name: "Rust evaluator output payload",
+    paths: ["rust-evaluator/src/output/payload.rs"],
+    expected: flags({ rust: true, node: true, full_node: true })
+  },
+  {
+    name: "Rust evaluator PDF output",
+    paths: ["rust-evaluator/src/output/pdf.rs"],
+    expected: flags({ rust: true, node: true, full_node: true })
+  },
+  {
+    name: "Rust evaluator SVG output",
+    paths: ["rust-evaluator/src/output/svg.rs"],
+    expected: flags({ rust: true, node: true, full_node: true })
+  },
+  {
+    name: "Rust evaluator embedded PDF font resource",
+    paths: ["rust-evaluator/src/output/pdf_cmap/UniJIS-UCS2-H"],
+    expected: flags({ rust: true, node: true, full_node: true })
+  },
+  {
+    name: "Rust evaluator embedded PDF supplement resource",
+    paths: ["rust-evaluator/src/output/pdf_cmap/ucs2_supplement2.bin"],
+    expected: flags({ rust: true, node: true, full_node: true })
+  },
+  {
+    name: "Rust evaluator output documentation keeps docs-only classification",
+    paths: ["rust-evaluator/src/output/README.md"],
+    expected: flags()
+  },
+  {
+    name: "Rust evaluator output policy file keeps docs-only classification",
+    paths: ["rust-evaluator/src/output/AGENTS.md"],
+    expected: flags()
+  },
+  {
+    name: "Rust evaluator non-output source stays rust-only",
+    paths: ["rust-evaluator/src/outputOther.rs"],
+    expected: flags({ rust: true })
+  },
+  {
+    name: "Rust evaluator manifest stays rust-only",
+    paths: ["rust-evaluator/Cargo.toml"],
+    expected: flags({ rust: true })
+  },
+  {
+    name: "Rust evaluator lockfile stays rust-only",
+    paths: ["rust-evaluator/Cargo.lock"],
+    expected: flags({ rust: true })
+  },
+  {
+    name: "Rust evaluator library root stays rust-only",
+    paths: ["rust-evaluator/src/lib.rs"],
+    expected: flags({ rust: true })
+  },
+  {
+    name: "Rust evaluator example keeps parity classification",
+    paths: ["rust-evaluator/examples/evaluate_fixture.rs"],
+    expected: flags({ rust: true, parity: true })
+  },
+  {
+    name: "Rust evaluator ordinary integration test stays rust-only",
+    paths: ["rust-evaluator/tests/offset_hover_metadata.rs"],
     expected: flags({ rust: true })
   },
   {
@@ -183,6 +272,21 @@ const cases = [
     name: "mixed setup, parity, and Canvas paths preserve the flag union",
     paths: ["src/test/setup.ts", "test/extractIntervalRuntime.test.ts", "src/components/Canvas.tsx"],
     expected: flags({ node: true, full_node: true, vscode: true, parity: true })
+  },
+  {
+    name: "Rust output and ordinary Canvas changes preserve the flag union",
+    paths: ["rust-evaluator/src/output/pdf.rs", "src/components/Canvas.tsx"],
+    expected: flags({ node: true, full_node: true, vscode: true, rust: true })
+  },
+  {
+    name: "Rust output and parity test changes preserve the flag union",
+    paths: ["rust-evaluator/src/output/svg.rs", "test/evaluationParity.test.ts"],
+    expected: flags({ node: true, full_node: true, rust: true, parity: true })
+  },
+  {
+    name: "Rust stdio and output changes preserve the flag union",
+    paths: ["rust-evaluator/src/bin/evaluation_stdio.rs", "rust-evaluator/src/output/pdf.rs"],
+    expected: flags({ node: true, full_node: true, rust: true, parity: true })
   },
   {
     name: "mixed setup and parity paths with unknown input fail safe",
@@ -325,3 +429,37 @@ test("invalid path input uses the fail-safe full check set", () => {
     })
   );
 });
+
+const cliCases = [
+  {
+    name: "singleton stdio path selects its independent flags",
+    paths: ["rust-evaluator/src/bin/evaluation_stdio.rs"],
+    expected: flags({ rust: true, node: true, full_node: true, parity: true })
+  },
+  {
+    name: "singleton output path selects no parity or VS Code job",
+    paths: ["rust-evaluator/src/output/pdf.rs"],
+    expected: flags({ rust: true, node: true, full_node: true })
+  },
+  {
+    name: "mixed output and Canvas paths union independent flags",
+    paths: ["rust-evaluator/src/output/svg.rs", "src/components/Canvas.tsx"],
+    expected: flags({ rust: true, node: true, full_node: true, vscode: true })
+  },
+  {
+    name: "near-prefix output path does not select full Node",
+    paths: ["rust-evaluator/src/outputOther.rs"],
+    expected: flags({ rust: true })
+  },
+  {
+    name: "NUL-delimited stdio and output paths union flags",
+    paths: ["rust-evaluator/src/bin/evaluation_stdio.rs", "rust-evaluator/src/output/pdf.rs"],
+    expected: flags({ rust: true, node: true, full_node: true, parity: true })
+  }
+];
+
+for (const { name, paths, expected } of cliCases) {
+  test(`classifier CLI: ${name}`, () => {
+    assert.deepEqual(classifyChangedPathsViaCli(paths), expected);
+  });
+}

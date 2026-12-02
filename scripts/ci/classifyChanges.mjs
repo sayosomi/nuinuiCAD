@@ -167,7 +167,12 @@ const classifyPath = (path) => {
   if (isRustPath(path)) {
     const flags = emptyFlags();
     flags.rust = true;
-    flags.parity = isRustParityPath(path);
+    const rustStdioHost = path === "rust-evaluator/src/bin/evaluation_stdio.rs";
+    flags.parity = isRustParityPath(path) || rustStdioHost;
+    if (rustStdioHost || path.startsWith("rust-evaluator/src/output/")) {
+      flags.node = true;
+      flags.full_node = true;
+    }
     return flags;
   }
 
