@@ -1,5 +1,5 @@
 import { forwardRef, useImperativeHandle } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,7 +30,11 @@ vi.mock("../components/DrawingCanvas", () => ({
     hostAdapter: CanvasHostAdapter;
     canvasFocusRef: RefObject<HTMLDivElement | null>;
   }>(({ hostAdapter, canvasFocusRef }, ref) => {
-    useImperativeHandle(ref, () => ({ finalizeCanvasInteraction: () => undefined } as DrawingCanvasHandle));
+    useImperativeHandle(ref, () => ({
+      clearPendingCanvasPointerIntent: () => undefined,
+      clearEditorFocusReservation: () => undefined,
+      finalizeCanvasInteraction: () => undefined
+    }));
     return <div ref={canvasFocusRef} tabIndex={0} data-testid="pick-viewport">
       {hostAdapter.renderCanvasModeChrome?.()}
       {hostAdapter.renderHostDrawingOverlay?.({ width: 400, height: 300 })}
@@ -907,7 +911,10 @@ path Dependent = from(source: E::upper)`;
     expect(results(api).at(-1)).toMatchObject({ status: "copy", reference: { base: "A" }, requestId: started.requestId, snapshot: started.snapshot });
     fireEvent.click(screen.getByRole("button", { name: "参照を閲覧" }));
     expect(screen.getByText("参照を閲覧中（挿入先未確定）")).toBeInTheDocument();
-    pickAt(50, 0, "C");
+    pickAt(50, 0);
+    const browseMenu = within(screen.getByRole("tree"));
+    fireEvent.click(browseMenu.getByRole("treeitem", { name: /^C\b/, expanded: false }));
+    fireEvent.click(browseMenu.getByRole("treeitem", { name: "C 正規参照 · 未検証" }));
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceText);
     fireEvent.click(screen.getByRole("button", { name: "参照をコピー" }));
     expect(results(api).at(-1)).toMatchObject({ status: "copy", reference: { base: "C" }, requestId: started.requestId, snapshot: started.snapshot });
