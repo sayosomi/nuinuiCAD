@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { constants, copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { accessSync, constants, copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { CadElement } from "../src/types/geometry";
@@ -9,7 +9,7 @@ import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geomet
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { buildRustEvaluationInput, type EvaluateDocumentInput } from "../src/geometry/rustEvaluationInput";
-import { resolveRustEvaluationBinaryPath, RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
+import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { runtimeScalarDiagnostics } from "../src/scalars/runtimeScalarDiagnostics";
 import type { EvaluateElementsOptions } from "../src/geometry/evaluate";
 
@@ -110,27 +110,74 @@ export const createRustStdioParityClient = (
     | { targetDirectory: string; prebuiltBinaryPath?: never }
     | { targetDirectory?: undefined; prebuiltBinaryPath?: undefined } = {}
 ) => {
+  if (!options || typeof options !== "object" || Array.isArray(options)) {
+    throw new Error("Rust stdio options must be an object");
+  }
   if (options.prebuiltBinaryPath !== undefined && options.targetDirectory !== undefined) {
     throw new Error("prebuiltBinaryPath and targetDirectory are mutually exclusive");
   }
 
   const cargoManifest = join(repoRoot, "rust-evaluator", "Cargo.toml");
+  const binaryName = process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio";
+  const validateExecutable = (path: unknown, source: string): string => {
+    if (typeof path !== "string" || path.trim().length === 0) {
+      throw new Error(`${source} must be a non-empty executable path`);
+    }
+    let stats;
+    try {
+      stats = statSync(path);
+      accessSync(path, constants.X_OK);
+    } catch (error) {
+      throw new Error(`${source} is missing or not executable: ${path}`, { cause: error });
+    }
+    if (!stats.isFile()) throw new Error(`${source} is not an executable file: ${path}`);
+    if (process.platform !== "win32" && (stats.mode & 0o111) === 0) {
+      throw new Error(`${source} is not executable: ${path}`);
+    }
+    return path;
+  };
+  const resolveTargetDirectory = (path: unknown): string => {
+    if (typeof path !== "string" || path.trim().length === 0) {
+      throw new Error("targetDirectory must be a non-empty path");
+    }
+    return resolve(repoRoot, path);
+  };
+
   let binaryPath: string;
   if (options.prebuiltBinaryPath !== undefined) {
-    if (!options.prebuiltBinaryPath) throw new Error("prebuiltBinaryPath must be a non-empty path");
-    binaryPath = options.prebuiltBinaryPath;
-  } else {
-    const cargoEnvironment = options.targetDirectory
-      ? { ...process.env, CARGO_TARGET_DIR: options.targetDirectory }
-      : process.env;
+    binaryPath = validateExecutable(options.prebuiltBinaryPath, "prebuiltBinaryPath");
+  } else if (options.targetDirectory !== undefined) {
+    const targetDirectory = resolveTargetDirectory(options.targetDirectory);
     execFileSync(
       "cargo",
       ["build", "--quiet", "--manifest-path", cargoManifest, "--bin", "evaluation_stdio"],
-      { cwd: repoRoot, stdio: "inherit", env: cargoEnvironment, timeout: 120_000 }
+      {
+        cwd: repoRoot,
+        stdio: "inherit",
+        env: { ...process.env, CARGO_TARGET_DIR: targetDirectory },
+        timeout: 120_000
+      }
     );
-    binaryPath = options.targetDirectory
-      ? join(options.targetDirectory, "debug", "evaluation_stdio")
-      : resolveRustEvaluationBinaryPath(repoRoot);
+    binaryPath = validateExecutable(join(targetDirectory, "debug", binaryName), "Rust evaluation_stdio Cargo output");
+  } else if (process.env.NUINUICAD_RUST_EVALUATION_BINARY !== undefined) {
+    binaryPath = validateExecutable(
+      process.env.NUINUICAD_RUST_EVALUATION_BINARY,
+      "NUINUICAD_RUST_EVALUATION_BINARY"
+    );
+  } else {
+    const configuredTarget = process.env.CARGO_TARGET_DIR ?? join("rust-evaluator", "target");
+    const targetDirectory = resolveTargetDirectory(configuredTarget);
+    execFileSync(
+      "cargo",
+      ["build", "--quiet", "--manifest-path", cargoManifest, "--bin", "evaluation_stdio"],
+      {
+        cwd: repoRoot,
+        stdio: "inherit",
+        env: { ...process.env, CARGO_TARGET_DIR: targetDirectory },
+        timeout: 120_000
+      }
+    );
+    binaryPath = validateExecutable(join(targetDirectory, "debug", binaryName), "Rust evaluation_stdio Cargo output");
   }
   const rustProcess = new RustEvaluationProcess(binaryPath);
   const evaluateInput = async (input: EvaluateDocumentInput): Promise<EvaluationPayload> => {
