@@ -16,6 +16,7 @@ import {
   validateSnapshot,
   type DogfoodDependencies,
   type DogfoodDependencyOverrides,
+  type DogfoodExecFileOptions,
   type DogfoodFileSystem,
   type DogfoodSpawnOptions,
   type ValidatedMacApplication
@@ -227,6 +228,10 @@ describe("dogfood snapshot identity and paths", () => {
   it("parses exact-SHA build and launch options and rejects invalid combinations", () => {
     expect(parseBuildArguments(["--root", "/tmp/dogfood", "--tested-head", SHA_A]))
       .toEqual({ root: "/tmp/dogfood", testedHead: SHA_A });
+    expect(() => parseBuildArguments(["--root", "--tested-head", SHA_A]))
+      .toThrow("Missing path after --root");
+    expect(() => parseBuildArguments(["--root", "--surprise"]))
+      .toThrow("Missing path after --root");
     expect(parseBuildArguments(["--tested-head", SHA_A])).toEqual({ testedHead: SHA_A });
     expect(() => parseBuildArguments(["--tested-head"])).toThrow("Missing SHA after --tested-head");
     expect(() => parseBuildArguments(["--tested-head", "--root", "/tmp/dogfood"]))
@@ -239,6 +244,14 @@ describe("dogfood snapshot identity and paths", () => {
     expect(parseLaunchArguments([
       "--root", "/tmp/dogfood", "--tested-sha", SHA_A, "--isolated", "--locale", "ja", "--", "/tmp/pattern.nui"
     ])).toEqual({ root: "/tmp/dogfood", testedSha: SHA_A, isolated: true, locale: "ja", target: "/tmp/pattern.nui" });
+    expect(() => parseLaunchArguments(["--root", "--tested-sha", SHA_A, "--isolated", "/tmp/pattern.nui"]))
+      .toThrow("Missing path after --root");
+    expect(() => parseLaunchArguments(["--root", "--isolated", "--tested-sha", SHA_A, "/tmp/pattern.nui"]))
+      .toThrow("Missing path after --root");
+    expect(() => parseLaunchArguments(["--root", "--locale", "ja"]))
+      .toThrow("Missing path after --root");
+    expect(() => parseLaunchArguments(["--root", "--surprise"]))
+      .toThrow("Missing path after --root");
     expect(parseLaunchArguments(["--tested-sha", SHA_A, "pattern.nui"]))
       .toEqual({ testedSha: SHA_A, target: "pattern.nui" });
     expect(() => parseLaunchArguments(["--tested-sha"])).toThrow("Missing SHA after --tested-sha");
@@ -631,6 +644,38 @@ describe("dogfood build and immutable publication", () => {
 });
 
 describe("dogfood launcher validation and runtime boundary", () => {
+  it("rejects malformed option-valued roots before snapshot lookup, profile creation, or spawn", async () => {
+    const fileSystem = {
+      lstatSync: vi.fn(),
+      mkdirSync: vi.fn(),
+      mkdtempSync: vi.fn()
+    } as unknown as DogfoodFileSystem;
+    const validateMacApplication = vi.fn(async () => ({ executablePath: "/unused/Code", cliPath: "/unused/code" }));
+    const spawn = vi.fn();
+    const cases: Array<{ argv: string[]; message: string }> = [
+      { argv: ["--root", "--tested-sha", SHA_A, "--isolated", "/tmp/pattern.nui"], message: "Missing path after --root" },
+      { argv: ["--root", "--isolated", "--tested-sha", SHA_A, "/tmp/pattern.nui"], message: "Missing path after --root" },
+      { argv: ["--root", "--locale", "ja"], message: "Missing path after --root" },
+      { argv: ["--root", "--surprise"], message: "Missing path after --root" },
+      { argv: ["--tested-sha", SHA_A, "--isolated", "--surprise"], message: "Unknown dogfood:launch option" }
+    ];
+
+    for (const { argv, message } of cases) {
+      await expect(launchDogfood(argv, {
+        fileSystem,
+        platform: "darwin",
+        validateMacApplication,
+        spawn: spawn as unknown as DogfoodDependencies["spawn"]
+      })).rejects.toThrow(message);
+    }
+
+    expect(fileSystem.lstatSync).not.toHaveBeenCalled();
+    expect(fileSystem.mkdirSync).not.toHaveBeenCalled();
+    expect(fileSystem.mkdtempSync).not.toHaveBeenCalled();
+    expect(validateMacApplication).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it("launches the exact tested snapshot without reading or changing current.json", async () => {
     const context = makeBuildContext();
     const testedSnapshot = buildSelectedSnapshot(context, SHA_A);
@@ -680,26 +725,6 @@ describe("dogfood launcher validation and runtime boundary", () => {
     expect(capture.args?.[1]).toBe(`--extensionDevelopmentPath=${resolve(snapshotPathFor(context, metadata.identity), "extension")}`);
     expect(fs.existsSync(currentPath)).toBe(selectionState === "corrupt");
     if (previousSelection !== undefined) expect(fs.readFileSync(currentPath, "utf8")).toBe(previousSelection);
-  });
-
-  it("copies and validates a required snippet resource through the existing snapshot validator", async () => {
-    const context = makeBuildContext();
-    const extensionPackagePath = join(context.repositoryPath, "vscode-extension", "package.json");
-    const extensionPackage = JSON.parse(fs.readFileSync(extensionPackagePath, "utf8")) as Record<string, unknown>;
-    const contributes = extensionPackage.contributes as Record<string, unknown>;
-    contributes.snippets = [{ language: "nui", path: "./snippets/nui.json" }];
-    fs.writeFileSync(extensionPackagePath, `${JSON.stringify(extensionPackage, null, 2)}\n`, "utf8");
-    writeText(join(context.repositoryPath, "vscode-extension", "snippets", "nui.json"), "{}\n");
-    const metadata = buildSelectedSnapshot(context, SHA_A);
-    const capture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions } = {};
-
-    expect(metadata.files["extension/snippets/nui.json"]).toMatch(/^[0-9a-f]{64}$/);
-    expect(validateSnapshot(snapshotPathFor(context, metadata.identity)).files["extension/snippets/nui.json"])
-      .toBe(metadata.files["extension/snippets/nui.json"]);
-    await launchDogfood(["--root", context.dogfoodRoot, "--tested-sha", SHA_A], launchOverrides(context, {
-      spawn: failingOrSuccessfulSpawn(capture)
-    }));
-    expect(capture.args?.[1]).toBe(`--extensionDevelopmentPath=${resolve(snapshotPathFor(context, metadata.identity), "extension")}`);
   });
 
   it("rejects a platform mismatch before spawning VS Code", async () => {
@@ -807,8 +832,19 @@ describe("dogfood launcher validation and runtime boundary", () => {
     const metadata = buildSelectedSnapshot(context);
     const capture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions } = {};
     const messages: string[] = [];
+    const environment: NodeJS.ProcessEnv = {
+      NUINUICAD_VSCODE_CLI: "/custom/code",
+      ELECTRON_RUN_AS_NODE: "ordinary-electron",
+      VSCODE_IPC_HOOK_CLI: "ordinary-ipc-cli",
+      VSCODE_IPC_HOOK: "ordinary-ipc",
+      VSCODE_PORTABLE: "/ordinary/portable",
+      VSCODE_DEV: "/ordinary/dev",
+      KEEP_ME: "yes"
+    };
+    const originalEnvironment = { ...environment };
+    const originalProcessEnvironment = { ...process.env };
     const result = await launchDogfood(["--root", context.dogfoodRoot], launchOverrides(context, {
-      environment: { NUINUICAD_VSCODE_CLI: "/custom/code", KEEP_ME: "yes" },
+      environment,
       spawn: failingOrSuccessfulSpawn(capture, 0),
       print: (message) => messages.push(message)
     }));
@@ -819,12 +855,14 @@ describe("dogfood launcher validation and runtime boundary", () => {
       "--new-window",
       `--extensionDevelopmentPath=${resolve(snapshotPathFor(context, metadata.identity), "extension")}`
     ]);
-    expect(capture.options?.env).toMatchObject({
-      KEEP_ME: "yes",
+    expect(capture.options?.env).toEqual({
+      ...originalEnvironment,
       NUINUICAD_RUST_EVALUATION_BINARY: resolve(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/"))
     });
     expect(capture.options?.env?.NUINUICAD_RUST_EVALUATION_BINARY).not.toContain(context.repositoryPath);
     expect(capture.options?.stdio).toBe("inherit");
+    expect(environment).toEqual(originalEnvironment);
+    expect(process.env).toEqual(originalProcessEnvironment);
     expect(messages).toEqual([
       `Dogfood SHA: ${metadata.gitSha}`,
       `Snapshot: ${resolve(snapshotPathFor(context, metadata.identity))}`
@@ -932,20 +970,38 @@ describe("dogfood launcher validation and runtime boundary", () => {
     const application = makeMacApplicationFixture(context.parent);
     const fixture = join(context.parent, "fixtures", "sleeve.nui");
     writeText(fixture, "nui 1\n");
-    const calls: Array<{ command: string; args: string[] }> = [];
-    const executeFile = vi.fn(async (command: string, args: string[]) => {
-      calls.push({ command, args });
+    const calls: Array<{ command: string; args: string[]; options?: DogfoodExecFileOptions }> = [];
+    const executeFile = vi.fn(async (command: string, args: string[], options?: DogfoodExecFileOptions) => {
+      calls.push({ command, args, options });
       if (args.includes("--list-extensions")) {
         return { stdout: "ms-ceintl.VSCODE-LANGUAGE-PACK-JA@1.0.0\n", stderr: "" };
       }
       return { stdout: "", stderr: "" };
     });
     const capture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions } = {};
+    const environment: NodeJS.ProcessEnv = {
+      NUINUICAD_VSCODE_CLI: "/ignored/daily-code",
+      ELECTRON_RUN_AS_NODE: "inherited-electron",
+      VSCODE_IPC_HOOK_CLI: "inherited-ipc-cli",
+      VSCODE_IPC_HOOK: "inherited-ipc",
+      VSCODE_PORTABLE: "/inherited/portable",
+      VSCODE_DEV: "/inherited/dev",
+      KEEP_ME: "yes",
+      PATH: "/usr/bin:/bin"
+    };
+    const originalEnvironment = { ...environment };
+    const originalProcessEnvironment = { ...process.env };
+    const sanitizedEnvironment = {
+      NUINUICAD_VSCODE_CLI: "/ignored/daily-code",
+      KEEP_ME: "yes",
+      PATH: "/usr/bin:/bin"
+    };
 
     await launchDogfood([
       "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
     ], launchOverrides(context, {
       platform: "darwin",
+      environment,
       validateMacApplication: async () => application,
       executeFile,
       spawn: failingOrSuccessfulSpawn(capture)
@@ -958,12 +1014,29 @@ describe("dogfood launcher validation and runtime boundary", () => {
       ...(userDataArguments ?? []), "--install-extension", "MS-CEINTL.vscode-language-pack-ja"
     ]);
     expect(calls[1]?.args).toEqual([...(userDataArguments ?? []), "--list-extensions", "--show-versions"]);
+    expect(calls.map(({ options }) => options?.env)).toEqual([
+      sanitizedEnvironment,
+      sanitizedEnvironment
+    ]);
     expect(capture.command).toBe(application.executablePath);
     expect(capture.args).toContain("--locale=ja");
     expect(capture.args?.at(-1)).toBe(fixture);
     expect(capture.args?.[0]).toBe("--new-window");
-    expect(capture.options?.env?.NUINUICAD_RUST_EVALUATION_BINARY)
-      .toBe(resolve(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/")));
+    expect(capture.options?.env).toEqual({
+      ...sanitizedEnvironment,
+      NUINUICAD_RUST_EVALUATION_BINARY: resolve(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/"))
+    });
+    for (const variable of [
+      "ELECTRON_RUN_AS_NODE",
+      "VSCODE_IPC_HOOK_CLI",
+      "VSCODE_IPC_HOOK",
+      "VSCODE_PORTABLE",
+      "VSCODE_DEV"
+    ]) {
+      expect(capture.options?.env).not.toHaveProperty(variable);
+    }
+    expect(environment).toEqual(originalEnvironment);
+    expect(process.env).toEqual(originalProcessEnvironment);
   });
 
   it("returns the isolated host exit code unchanged", async () => {
