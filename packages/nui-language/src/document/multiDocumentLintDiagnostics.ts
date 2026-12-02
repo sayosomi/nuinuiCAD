@@ -8,7 +8,8 @@ import {
   type MultiDocumentModuleSemanticAnalysis
 } from "./multiDocumentModuleSemantics";
 import {
-  buildMultiDocumentSemanticOccurrenceIndex,
+  reExportReferenceOccurrencesForNode,
+  type MultiDocumentSemanticOccurrence,
   type MultiDocumentSemanticOccurrenceIndex
 } from "./multiDocumentLanguageQueries";
 import {
@@ -85,26 +86,28 @@ const exactGraphProof = (graph: MultiDocumentImportGraph<unknown>): boolean => {
 const exactSemanticProof = (
   graph: MultiDocumentImportGraph<unknown>,
   analysis: MultiDocumentModuleSemanticAnalysis,
-  occurrenceIndex: MultiDocumentSemanticOccurrenceIndex
+  occurrenceIndex?: MultiDocumentSemanticOccurrenceIndex
 ): boolean => {
   if (
     analysis.graph !== graph ||
     !analysis.valid ||
     analysis.diagnostics.length > 0 ||
     analysis.analysesByDocument.size !== graph.nodes.size ||
-    occurrenceIndex.graph !== graph ||
-    !occurrenceIndex.valid ||
-    occurrenceIndex.sourceByDocument.size !== graph.nodes.size
+    (occurrenceIndex && (
+      occurrenceIndex.graph !== graph ||
+      !occurrenceIndex.valid ||
+      occurrenceIndex.sourceByDocument.size !== graph.nodes.size
+    ))
   ) return false;
 
   for (const [documentId, node] of graph.nodes) {
     const documentAnalysis = analysis.analysesByDocument.get(documentId);
-    const activeSource = occurrenceIndex.sourceByDocument.get(documentId);
+    const activeSource = occurrenceIndex?.sourceByDocument.get(documentId);
     if (
       !documentAnalysis ||
       documentAnalysis.documentId !== documentId ||
-      !activeSource ||
-      !exactSourceIdentity(sourceIdentityOf(node.artifact.source), sourceIdentityOf(activeSource)) ||
+      (occurrenceIndex && (!activeSource ||
+        !exactSourceIdentity(sourceIdentityOf(node.artifact.source), sourceIdentityOf(activeSource)))) ||
       (documentAnalysis.source !== undefined &&
         !exactSourceIdentity(documentAnalysis.source, sourceIdentityOf(node.artifact.source)))
     ) return false;
@@ -140,10 +143,10 @@ const importDirectiveForIdentity = (
 
 const addReExportUses = (
   graph: MultiDocumentImportGraph<unknown>,
-  occurrenceIndex: MultiDocumentSemanticOccurrenceIndex,
+  occurrences: Iterable<MultiDocumentSemanticOccurrence>,
   used: Set<string>
 ): void => {
-  for (const occurrence of occurrenceIndex.occurrences) {
+  for (const occurrence of occurrences) {
     if (occurrence.kind !== "reference") continue;
     const node = graph.nodes.get(occurrence.identity.documentId);
     const directive = node ? importDirectiveForIdentity(node, occurrence.identity) : null;
@@ -235,12 +238,18 @@ export const analyzeMultiDocumentLintDiagnostics = (
 ): readonly MultiDocumentLintDiagnostic[] => {
   try {
     if (!exactGraphProof(input.graph)) return [];
-    const occurrenceIndex = input.occurrenceIndex ?? buildMultiDocumentSemanticOccurrenceIndex({ graph: input.graph });
+    const { occurrenceIndex } = input;
     const moduleAnalysis = input.moduleAnalysis ?? analyzeMultiDocumentModuleSemantics(input.graph);
     if (!exactSemanticProof(input.graph, moduleAnalysis, occurrenceIndex)) return [];
 
     const used = new Set<string>();
-    addReExportUses(input.graph, occurrenceIndex, used);
+    if (occurrenceIndex) {
+      addReExportUses(input.graph, occurrenceIndex.occurrences, used);
+    } else {
+      for (const node of input.graph.nodes.values()) {
+        addReExportUses(input.graph, reExportReferenceOccurrencesForNode(input.graph, node), used);
+      }
+    }
     addDirectModuleUses(input.graph, moduleAnalysis, used);
     addRecordUses(input.graph, moduleAnalysis, used);
 
