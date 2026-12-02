@@ -104,16 +104,24 @@ jobs:
         env:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           BASE_VALID: ${{ steps.base.outputs.valid }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
 
+          set --
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            set -- --pr-head "$PR_HEAD_SHA" --pr-base "$PR_BASE_SHA" --tested-sha "$GITHUB_SHA"
+          fi
+
           if [[ "$BASE_VALID" == "true" ]]; then
             git diff --check "$BASE_SHA" "$GITHUB_SHA"
             git diff --no-renames --name-only -z "$BASE_SHA" "$GITHUB_SHA" |
-              node scripts/ci/classifyChanges.mjs >> "$GITHUB_OUTPUT"
+              node scripts/ci/classifyChanges.mjs "$@" >> "$GITHUB_OUTPUT"
           else
-            node scripts/ci/classifyChanges.mjs --full </dev/null >> "$GITHUB_OUTPUT"
+            node scripts/ci/classifyChanges.mjs --full "$@" </dev/null >> "$GITHUB_OUTPUT"
           fi
 
       - name: Upload structured test results
@@ -218,6 +226,10 @@ jobs:
       - name: Test evaluator crate
         if: ${{ needs.classification.outputs.rust == 'true' }}
         run: node scripts/ci/runNextestWithJunit.mjs rust-evaluator.xml --manifest-path rust-evaluator/Cargo.toml
+
+      - name: Test evaluator documentation
+        if: ${{ needs.classification.outputs.rust == 'true' }}
+        run: cargo test --locked --manifest-path rust-evaluator/Cargo.toml --doc
 
       - name: Clippy evaluator crate
         if: ${{ needs.classification.outputs.rust == 'true' }}
