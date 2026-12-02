@@ -18,6 +18,7 @@ const requiredExtensionFiles = [
   "dist/webview.js",
   "dist/webview.css"
 ] as const;
+const japaneseLanguagePackId = "MS-CEINTL.vscode-language-pack-ja";
 
 export type SnapshotMetadata = {
   schemaVersion: typeof DOGFOOD_SCHEMA_VERSION;
@@ -1011,12 +1012,11 @@ const installJapaneseLanguagePack = async (
     `--user-data-dir=${profile.userDataPath}`,
     `--extensions-dir=${profile.extensionsPath}`
   ];
-  const languagePack = "MS-CEINTL.vscode-language-pack-ja";
   try {
     await dependencies.executeFile(application.cliPath, [
       ...profileArguments,
       "--install-extension",
-      languagePack
+      japaneseLanguagePackId
     ], { env: environment });
   } catch (error) {
     throw new Error(`Could not install the Japanese VS Code language pack in the isolated profile: ${errorMessage(error)}`, { cause: error });
@@ -1033,9 +1033,84 @@ const installJapaneseLanguagePack = async (
     throw new Error(`Could not verify the Japanese VS Code language pack in the isolated profile: ${errorMessage(error)}`, { cause: error });
   }
   const hasLanguagePack = installedExtensions.split(/\r?\n/).some((line) =>
-    line.trim().split("@", 1)[0]?.toLowerCase() === languagePack.toLowerCase()
+    line.trim().split("@", 1)[0]?.toLowerCase() === japaneseLanguagePackId.toLowerCase()
   );
   if (!hasLanguagePack) throw new Error("Japanese VS Code language pack is missing from the isolated profile after installation");
+};
+
+type JapaneseLanguagePackMetadataState =
+  | { kind: "absent" }
+  | { kind: "valid" }
+  | { kind: "invalid"; reason: string };
+
+const isStrictlyInsideDirectory = (directoryPath: string, candidatePath: string): boolean => {
+  const pathFromDirectory = relative(directoryPath, candidatePath);
+  return pathFromDirectory !== "" && pathFromDirectory !== ".." &&
+    !pathFromDirectory.startsWith(`..${sep}`) && !isAbsolute(pathFromDirectory);
+};
+
+const inspectJapaneseLanguagePackMetadata = (
+  profile: { userDataPath: string; extensionsPath: string },
+  fileSystem: DogfoodFileSystem
+): JapaneseLanguagePackMetadataState => {
+  const metadataPath = join(profile.userDataPath, "languagepacks.json");
+  let metadataStat: fs.Stats;
+  try {
+    metadataStat = fileSystem.lstatSync(metadataPath);
+  } catch (error) {
+    if (isMissingPathError(error)) return { kind: "absent" };
+    return { kind: "invalid", reason: `Could not inspect ${metadataPath}: ${errorMessage(error)}` };
+  }
+  if (metadataStat.isSymbolicLink() || !metadataStat.isFile()) {
+    return { kind: "invalid", reason: `${metadataPath} is not a regular file` };
+  }
+
+  let metadata: unknown;
+  try {
+    metadata = JSON.parse(fileSystem.readFileSync(metadataPath, "utf8")) as unknown;
+  } catch (error) {
+    return { kind: "invalid", reason: `Could not parse ${metadataPath}: ${errorMessage(error)}` };
+  }
+  if (!isRecord(metadata) || !isRecord(metadata.ja)) {
+    return { kind: "invalid", reason: `${metadataPath} has no valid Japanese locale entry` };
+  }
+
+  const japaneseEntry = metadata.ja;
+  if (typeof japaneseEntry.hash !== "string" || japaneseEntry.hash.trim() === "") {
+    return { kind: "invalid", reason: `${metadataPath} Japanese locale entry has no nonempty hash` };
+  }
+  const identifiesInstalledJapanesePack = Array.isArray(japaneseEntry.extensions) && japaneseEntry.extensions.some((entry) =>
+    isRecord(entry) && isRecord(entry.extensionIdentifier) &&
+    typeof entry.extensionIdentifier.id === "string" &&
+    entry.extensionIdentifier.id.toLowerCase() === japaneseLanguagePackId.toLowerCase()
+  );
+  if (!identifiesInstalledJapanesePack) {
+    return { kind: "invalid", reason: `${metadataPath} Japanese locale entry does not identify ${japaneseLanguagePackId}` };
+  }
+  if (!isRecord(japaneseEntry.translations) || typeof japaneseEntry.translations.vscode !== "string" ||
+    !isAbsolute(japaneseEntry.translations.vscode)) {
+    return { kind: "invalid", reason: `${metadataPath} Japanese locale entry has no absolute translations.vscode path` };
+  }
+
+  const translationPath = japaneseEntry.translations.vscode;
+  try {
+    const extensionsStat = fileSystem.lstatSync(profile.extensionsPath);
+    if (extensionsStat.isSymbolicLink() || !extensionsStat.isDirectory()) {
+      return { kind: "invalid", reason: `Isolated extensions path is not a real directory: ${profile.extensionsPath}` };
+    }
+    const extensionsRealPath = String(fileSystem.realpathSync(profile.extensionsPath));
+    const translationRealPath = String(fileSystem.realpathSync(translationPath));
+    if (!isStrictlyInsideDirectory(extensionsRealPath, translationRealPath)) {
+      return { kind: "invalid", reason: `Japanese translation file resolves outside the isolated extensions directory: ${translationPath}` };
+    }
+    if (!fileSystem.statSync(translationRealPath).isFile()) {
+      return { kind: "invalid", reason: `Japanese translation resource is not a regular file: ${translationPath}` };
+    }
+  } catch (error) {
+    return { kind: "invalid", reason: `Japanese translation resource is missing or unsafe: ${errorMessage(error)}` };
+  }
+
+  return { kind: "valid" };
 };
 
 const selectedSnapshot = (
@@ -1067,6 +1142,24 @@ const selectedSnapshot = (
     evaluatorPath: resolve(snapshotPath, ...metadata.evaluatorPath.split("/")),
     metadata
   };
+};
+
+type DogfoodHostExit = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+};
+
+const launchDogfoodHost = (
+  command: string,
+  args: string[],
+  environment: NodeJS.ProcessEnv,
+  dependencies: DogfoodDependencies
+): Promise<DogfoodHostExit> => {
+  const child = dependencies.spawn(command, args, { env: environment, stdio: "inherit" });
+  return new Promise<DogfoodHostExit>((resolveExit, rejectExit) => {
+    child.once("error", (error) => rejectExit(new Error(`Could not launch VS Code: ${errorMessage(error)}`, { cause: error })));
+    child.once("exit", (code, signal) => resolveExit({ code, signal: signal ?? null }));
+  });
 };
 
 export const launchDogfood = async (
@@ -1120,11 +1213,44 @@ export const launchDogfood = async (
   dependencies.print(`Snapshot: ${selected.snapshotPath}`);
   if (profile !== undefined) dependencies.print(`Isolated root: ${profile.isolatedRoot}`);
 
-  const child = dependencies.spawn(command, args, { env: environment, stdio: "inherit" });
-  return await new Promise<number>((resolveExit, rejectExit) => {
-    child.once("error", (error) => rejectExit(new Error(`Could not launch VS Code: ${errorMessage(error)}`, { cause: error })));
-    child.once("exit", (code) => resolveExit(code ?? 1));
-  });
+  if (parsed.locale === "ja" && profile !== undefined) {
+    const beforeLaunch = inspectJapaneseLanguagePackMetadata(profile, dependencies.fileSystem);
+    if (beforeLaunch.kind === "invalid") {
+      throw new Error(`Japanese language-pack metadata is invalid or unsafe; refusing to launch: ${beforeLaunch.reason}`);
+    }
+    if (beforeLaunch.kind === "absent") {
+      dependencies.print(
+        "Japanese locale preparation only: the first Extension Development Host may display English. Close only that preparation window; the launcher will continue after it exits."
+      );
+      const preparationExit = await launchDogfoodHost(command, args, environment, dependencies);
+      if (preparationExit.signal !== null || preparationExit.code !== 0) {
+        const outcome = preparationExit.signal !== null
+          ? `signal ${preparationExit.signal}`
+          : `exit code ${preparationExit.code ?? "unknown"}`;
+        throw new Error(`Japanese locale preparation window did not exit successfully (${outcome}); the final Japanese host was not launched.`);
+      }
+
+      const afterPreparation = inspectJapaneseLanguagePackMetadata(profile, dependencies.fileSystem);
+      if (afterPreparation.kind !== "valid") {
+        const reason = afterPreparation.kind === "absent"
+          ? `languagepacks.json was not created at ${join(profile.userDataPath, "languagepacks.json")}`
+          : afterPreparation.reason;
+        throw new Error(
+          `Japanese locale setup did not produce safe language-pack metadata after the preparation window closed: ${reason}. ` +
+          `The isolated profile is retained at ${profile.isolatedRoot}; verify its Japanese language-pack installation before trying again.`
+        );
+      }
+
+      if (parsed.testedSha === undefined) throw new Error("Japanese isolated launch requires an exact tested SHA");
+      const revalidated = selectedSnapshot(root, dependencies, parsed.testedSha);
+      if (revalidated.snapshotPath !== selected.snapshotPath || revalidated.metadata.identity !== selected.metadata.identity) {
+        throw new Error("The exact selected dogfood snapshot changed during Japanese locale preparation; refusing to relaunch.");
+      }
+    }
+  }
+
+  const finalExit = await launchDogfoodHost(command, args, environment, dependencies);
+  return finalExit.code ?? 1;
 };
 
 export const getDogfoodRepositoryRoot = (): string => sourceRepositoryRoot;
