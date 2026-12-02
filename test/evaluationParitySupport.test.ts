@@ -8,7 +8,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 
 const harness = vi.hoisted(() => ({
   execFileSync: vi.fn(),
@@ -16,6 +16,9 @@ const harness = vi.hoisted(() => ({
   fixtureExecutions: [] as Array<{ file: string; args: string[]; options: Record<string, unknown> }>,
   copiedFiles: [] as Array<{ source: string; destination: string }>,
   writeCargoArtifact: true,
+  cargoArtifactPath: null as string | null,
+  cargoArtifactFresh: false,
+  cargoOutputOverride: null as string | null,
   buildError: null as Error | null
 }));
 
@@ -62,6 +65,7 @@ let temporaryRoot: string;
 let repositoryRoot: string;
 let workerRoot: string;
 let previousCwd: string;
+let previousPath: string | undefined;
 let previousEnvironment: Partial<Record<(typeof environmentKeys)[number], string | undefined>>;
 
 const writeExecutable = (path: string, mode = 0o755) => {
@@ -91,6 +95,7 @@ const cargoCall = (index = 0) => {
 
 beforeEach(() => {
   previousCwd = process.cwd();
+  previousPath = process.env.PATH;
   previousEnvironment = Object.fromEntries(environmentKeys.map(key => [key, process.env[key]]));
   temporaryRoot = mkdtempSync(join(tmpdir(), "nuinuicad-parity-helper-test-"));
   repositoryRoot = join(temporaryRoot, "repository");
@@ -105,6 +110,9 @@ beforeEach(() => {
   harness.fixtureExecutions.length = 0;
   harness.copiedFiles.length = 0;
   harness.writeCargoArtifact = true;
+  harness.cargoArtifactPath = null;
+  harness.cargoArtifactFresh = false;
+  harness.cargoOutputOverride = null;
   harness.buildError = null;
   harness.execFileSync.mockImplementation((command: string, args: string[], options: {
     cwd?: string;
@@ -119,19 +127,28 @@ beforeEach(() => {
       options.cwd ?? repositoryRoot,
       options.env?.[targetEnvironmentKey] ?? process.env[targetEnvironmentKey] ?? join("rust-evaluator", "target")
     );
-    if (harness.writeCargoArtifact) {
-      const fixtureExample = args.includes("--example") && args.includes("evaluate_fixture");
-      const artifactPath = fixtureExample
+    const fixtureExample = args.includes("--example") && args.includes("evaluate_fixture");
+    const artifactPath = harness.cargoArtifactPath ?? (fixtureExample
         ? join(targetDirectory, "debug", "examples", fixtureExecutableName)
-        : join(targetDirectory, "debug", executableName);
-      writeExecutable(artifactPath);
-    }
-    return Buffer.alloc(0);
+        : join(targetDirectory, "debug", executableName));
+    if (harness.writeCargoArtifact) writeExecutable(artifactPath);
+    const targetName = fixtureExample ? "evaluate_fixture" : "evaluation_stdio";
+    return harness.cargoOutputOverride ?? [
+      JSON.stringify({
+        reason: "compiler-artifact",
+        target: { name: targetName, kind: [fixtureExample ? "example" : "bin"] },
+        executable: artifactPath,
+        fresh: harness.cargoArtifactFresh
+      }),
+      JSON.stringify({ reason: "build-finished", success: true })
+    ].join("\n");
   });
 });
 
 afterEach(() => {
   process.chdir(previousCwd);
+  if (previousPath === undefined) delete process.env.PATH;
+  else process.env.PATH = previousPath;
   for (const key of environmentKeys) {
     const value = previousEnvironment[key];
     if (value === undefined) delete process.env[key];
@@ -151,7 +168,7 @@ describe("createRustStdioParityClient executable selection", () => {
     createClient({ prebuiltBinaryPath: prebuiltRelativePath });
 
     expect(harness.execFileSync).not.toHaveBeenCalled();
-    expect(harness.startedBinaryPaths).toEqual([prebuiltRelativePath]);
+    expect(harness.startedBinaryPaths).toEqual([resolve(process.cwd(), prebuiltRelativePath)]);
   });
 
   it("rejects a prebuilt executable combined with a target directory before building", () => {
@@ -248,8 +265,27 @@ describe("createRustStdioParityClient executable selection", () => {
     createClient();
 
     expect(harness.execFileSync).not.toHaveBeenCalled();
-    expect(harness.startedBinaryPaths).toEqual([relativePath]);
+    expect(harness.startedBinaryPaths).toEqual([resolve(process.cwd(), relativePath)]);
   });
+
+  it.each(["prebuilt", "external"] as const)(
+    "resolves a bare %s filename before execution despite a conflicting PATH executable",
+    mode => {
+      const bareName = executableName;
+      writeExecutable(join(workerRoot, bareName));
+      const callerExecutable = resolve(process.cwd(), bareName);
+      const conflictDirectory = join(temporaryRoot, "conflicting-path");
+      const pathExecutable = writeExecutable(join(conflictDirectory, bareName));
+      process.env.PATH = `${conflictDirectory}${delimiter}${previousPath ?? ""}`;
+      if (mode === "external") process.env[binaryEnvironmentKey] = bareName;
+
+      createClient(mode === "prebuilt" ? { prebuiltBinaryPath: bareName } : undefined);
+
+      expect(harness.execFileSync).not.toHaveBeenCalled();
+      expect(harness.startedBinaryPaths).toEqual([callerExecutable]);
+      expect(harness.startedBinaryPaths[0]).not.toBe(pathExecutable);
+    }
+  );
 
   it("resolves ambient relative Cargo targets from repoRoot, not the worker cwd", () => {
     const relativeTarget = "worker-independent-target";
@@ -290,6 +326,52 @@ describe("createRustStdioParityClient executable selection", () => {
       .toThrow(/Cargo output|evaluation_stdio/);
     expect(harness.execFileSync).toHaveBeenCalledTimes(1);
     expect(harness.startedBinaryPaths).toEqual([]);
+  });
+
+  it("rejects a stale expected executable when Cargo reports its executable at a different path", () => {
+    const targetDirectory = join(temporaryRoot, "requested-target");
+    const expectedBinary = writeExecutable(join(targetDirectory, "debug", executableName));
+    const reportedBinary = writeExecutable(join(temporaryRoot, "actual-cargo-output", executableName));
+    harness.cargoArtifactPath = reportedBinary;
+
+    expect(() => createRustStdioParityClient(repositoryRoot, { targetDirectory }))
+      .toThrow(/Cargo artifact identity mismatch/);
+    expect(harness.execFileSync).toHaveBeenCalledTimes(1);
+    expect(cargoCall().args).toContain("--message-format=json-render-diagnostics");
+    expect(harness.startedBinaryPaths).toEqual([]);
+    expect(expectedBinary).not.toBe(reportedBinary);
+  });
+
+  it.each([
+    ["missing", JSON.stringify({ reason: "build-finished", success: true })],
+    ["missing executable path", JSON.stringify({
+      reason: "compiler-artifact",
+      target: { name: "evaluation_stdio", kind: ["bin"] },
+      fresh: false
+    })],
+    ["ambiguous", [
+      JSON.stringify({ reason: "compiler-artifact", target: { name: "evaluation_stdio", kind: ["bin"] }, executable: "/tmp/first/evaluation_stdio", fresh: true }),
+      JSON.stringify({ reason: "compiler-artifact", target: { name: "evaluation_stdio", kind: ["bin"] }, executable: "/tmp/second/evaluation_stdio", fresh: false })
+    ].join("\n")]
+  ])("rejects %s Cargo executable artifact evidence despite a stale expected file", (caseKind, output) => {
+    expect(["missing", "missing executable path", "ambiguous"]).toContain(caseKind);
+    harness.cargoOutputOverride = output;
+    writeExecutable(defaultBinaryPath());
+
+    expect(() => createRustStdioParityClient(repositoryRoot, { targetDirectory: "target-with-stale-executable" }))
+      .toThrow(/Cargo executable artifact/);
+    expect(harness.execFileSync).toHaveBeenCalledTimes(1);
+    expect(harness.startedBinaryPaths).toEqual([]);
+  });
+
+  it.each([true, false])("accepts the exact host-debug artifact identity when Cargo reports fresh=%s", fresh => {
+    harness.cargoArtifactFresh = fresh;
+    const targetDirectory = join(temporaryRoot, "identity-target");
+
+    createClient({ targetDirectory });
+
+    expect(cargoCall().args).toContain("--message-format=json-render-diagnostics");
+    expect(harness.startedBinaryPaths).toEqual([join(targetDirectory, "debug", executableName)]);
   });
 
   it("propagates Cargo build failures before constructing a Rust process", () => {
