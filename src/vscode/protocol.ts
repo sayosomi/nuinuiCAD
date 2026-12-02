@@ -242,6 +242,7 @@ export type VscodeRustEvaluationRequest = {
   type: "rustEvaluationRequest";
   id: number;
   input: unknown;
+  canvasGraphIdentity?: import("./surfaceFeedbackProtocol").VscodeCanvasFeedbackGraphIdentity & { documentVersion: number };
 };
 
 export type VscodeDocumentChangeReason = "edit" | "undo" | "redo";

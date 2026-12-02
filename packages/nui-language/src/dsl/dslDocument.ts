@@ -4999,7 +4999,8 @@ export const compileDslDocument = (
     ...versionValidation.diagnostics,
     ...sourceOutputPlacementDiagnostics,
     ...compiled.diagnostics.map((diagnostic) =>
-      (diagnostic.code === "undefined-geometry-reference" || diagnostic.code === "unused-drawing-style")
+      (diagnostic.code === "undefined-geometry-reference" || diagnostic.code === "unused-drawing-style" ||
+        diagnostic.code === "source-reference-undefined")
         ? projectCompilerDiagnostic(diagnostic)
         : diagnostic
     ),

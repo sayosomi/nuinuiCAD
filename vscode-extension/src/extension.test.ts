@@ -4,6 +4,7 @@ import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationC
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { realpathSync } from "node:fs";
+import * as vscode from "vscode";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2144,6 +2145,109 @@ describe("VS Code production document lifecycle", () => {
     });
     expect(missing?.relatedInformation?.[0]?.message).toEqual(expect.any(String));
   });
+
+  it("publishes native graph errors and rejects obsolete reports after a same-version saved dependency change", async () => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1742-problems-")));
+    const rootPath = join(directory, "root.nui");
+    const dependencyPath = join(directory, "marker.nui");
+    const dependencySource = (x: number) => `nui 1\nexport module Marker() {\n  export point Tip = coordinate(x: ${x}, y: 0)\n}\n`;
+    const dependentStatement = "line Dependent = segment(start: C::bad.end, end: (0, 80))";
+    const source = [
+      "nui 1", 'import "./marker.nui" as lib', "instance N = lib::Marker()",
+      "line L = segment(start: (0, 0), end: (100, 0))",
+      "extract E(source: L, parts: [whole: start..end])",
+      "transformCopy C(", "  startPoint: (0, 0),", "  parts: [good: E::whole, bad: E::Missing]", ")",
+      dependentStatement, ""
+    ].join("\n");
+    const graphHost = createVscodeModuleMultiDocumentHost();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      await writeFile(rootPath, source);
+      await writeFile(dependencyPath, dependencySource(10));
+      mocks.evaluateRust = rust.evaluateInput;
+      mocks.multiDocumentHost = {
+        diagnosticsStateFor: vi.fn(candidate => graphHost.diagnosticsStateFor(candidate)),
+        onDiagnosticsChanged: vi.fn()
+      };
+      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      document.languageId = "nui";
+      const editor = editorFor(document);
+      setup(false, editor, [document], undefined, () => graphHost.start());
+      const panel = openPanelFor(editor);
+      const handle = messageHandlerFor(panel);
+      await handle({ type: "webviewReady" });
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      const collection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
+      const errorTexts = () => (collection.entries.get(document.uri.toString()) ?? [])
+        .filter((diagnostic: { severity: number }) => diagnostic.severity === 0)
+        .map(({ range }: { range: { start: { line: number; character: number }; end: { line: number; character: number } } }) =>
+          source.slice(document.offsetAt(range.start), document.offsetAt(range.end)));
+      const latest = () => panel.webview.postMessage.mock.calls
+        .map(([message]) => message as ExtensionToVscodeMessage)
+        .filter((message): message is Extract<ExtensionToVscodeMessage, { type: "multiDocumentGraphPublication"; status: "current" }> =>
+          message.type === "multiDocumentGraphPublication" && message.status === "current" && !!message.canvasRuntime)
+        .at(-1);
+      const evaluate = async (publication: NonNullable<ReturnType<typeof latest>>, id: number) => {
+        const graphIdentity = {
+          hostDocumentUri: document.uri.toString(),
+          graphRevision: publication.graph.revision,
+          sourceRevision: publication.graph.rootSource.sourceRevision
+        };
+        await handle({
+          type: "rustEvaluationRequest", id,
+          input: publication.canvasRuntime!.preparedRustEvaluation.input,
+          canvasGraphIdentity: { ...graphIdentity, documentVersion: document.version }
+        });
+        const response = panel.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage)
+          .find(message => message.type === "rustEvaluationResponse" && message.id === id);
+        if (response?.type !== "rustEvaluationResponse") throw new Error("Expected the Rust stdio result");
+        const payload = response.payload as Awaited<ReturnType<typeof rust.evaluateInput>>;
+        return {
+          type: "runtimeDiagnosticsPublication" as const, documentVersion: document.version,
+          graphIdentity, evaluationRequestRevision: id, rustRequestId: id,
+          runtimeGeometry: { errors: payload.errors, geometryValueErrors: payload.geometryValueErrors ?? [] }
+        };
+      };
+      await vi.waitFor(() => expect(latest()).toBeDefined());
+      const refreshDiagnostics = () => {
+        for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+      };
+      const first = latest()!;
+      refreshDiagnostics();
+      expect(errorTexts(), JSON.stringify({
+        keys: [...collection.entries.keys()], rows: collection.entries.get(document.uri.toString()),
+        state: graphHost.diagnosticsStateFor(document as unknown as import("vscode").TextDocument).status,
+        listeners: mocks.multiDocumentDiagnosticsListeners.length
+      })).toEqual(["E::Missing"]);
+      const report = await evaluate(first, 10);
+      await handle(report);
+      expect(errorTexts().sort(), JSON.stringify(report.runtimeGeometry)).toEqual(["E::Missing", dependentStatement].sort());
+
+      await writeFile(dependencyPath, dependencySource(20));
+      await (graphHost as unknown as {
+        savedFileChanged(uri: ReturnType<typeof vscode.Uri.file>, kind: "change"): Promise<void>;
+      }).savedFileChanged(vscode.Uri.file(dependencyPath), "change");
+      await vi.waitFor(() => expect(latest()?.graph.revision).toBeGreaterThan(first.graph.revision));
+      refreshDiagnostics();
+      expect(document.version).toBe(report.documentVersion);
+      expect(latest()?.graph.rootSource.sourceRevision).toBe(report.graphIdentity.sourceRevision);
+      expect(errorTexts()).toEqual(["E::Missing"]);
+      await handle(report);
+      expect(errorTexts()).toEqual(["E::Missing"]);
+
+      const current = await evaluate(latest()!, 11);
+      await handle(current);
+      expect(errorTexts().sort()).toEqual(["E::Missing", dependentStatement].sort());
+      await handle({ ...report, runtimeGeometry: { errors: [], geometryValueErrors: [] } });
+      await handle({ type: "runtimeDiagnosticsPublication", documentVersion: document.version, diagnostics: [] });
+      expect(errorTexts().sort()).toEqual(["E::Missing", dependentStatement].sort());
+    } finally {
+      rust.dispose();
+      graphHost.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 15000);
 
   it("aggregates exact-current runtime diagnostics after compiler diagnostics", async () => {
     const source = "nui 1\npoint A = offset(from: missing, dx: 1, dy: 2)\n";

@@ -1,42 +1,62 @@
 import type { DslDiagnostic } from "@nuinuicad/nui-language";
-import type { VscodeRuntimeDiagnosticsPublication } from "../../src/vscode/runtimeDiagnosticsProtocol";
+import type { VscodeCanvasFeedbackGraphIdentity } from "../../src/vscode/surfaceFeedbackProtocol";
 
 export type RuntimeDiagnosticsSidecarSnapshot = {
   documentVersion: number;
   diagnostics: readonly DslDiagnostic[];
+  graphIdentity?: VscodeCanvasFeedbackGraphIdentity;
+  evaluationRequestRevision?: number;
+};
+
+type RuntimeDiagnosticsSidecarPublication = RuntimeDiagnosticsSidecarSnapshot & {
+  type: "runtimeDiagnosticsPublication";
 };
 
 export type RuntimeDiagnosticsSidecar = {
   accept: (
     currentDocumentVersion: number,
-    publication: VscodeRuntimeDiagnosticsPublication
+    publication: RuntimeDiagnosticsSidecarPublication,
+    currentGraph?: VscodeCanvasFeedbackGraphIdentity
   ) => boolean;
   clear: () => void;
-  snapshotFor: (currentDocumentVersion: number) => RuntimeDiagnosticsSidecarSnapshot | null;
+  snapshotFor: (
+    currentDocumentVersion: number,
+    currentGraph?: VscodeCanvasFeedbackGraphIdentity
+  ) => RuntimeDiagnosticsSidecarSnapshot | null;
 };
 
-/**
- * Stores the last exact-current canonical runtime diagnostic publication for one
- * open VS Code document session. Session ownership/open-document checks stay in
- * the Extension Host adapter; this sidecar owns only version freshness and the
- * original structured payload.
- */
+const sameGraph = (
+  left: VscodeCanvasFeedbackGraphIdentity | undefined,
+  right: VscodeCanvasFeedbackGraphIdentity | undefined
+) => left === undefined || right === undefined ? left === right :
+  left.hostDocumentUri === right.hostDocumentUri &&
+  left.graphRevision === right.graphRevision &&
+  left.sourceRevision === right.sourceRevision;
+
+/** Stores canonical diagnostics for one open document and its current authority. */
 export const createRuntimeDiagnosticsSidecar = (): RuntimeDiagnosticsSidecar => {
   let snapshot: RuntimeDiagnosticsSidecarSnapshot | null = null;
 
   return {
-    accept: (currentDocumentVersion, publication) => {
-      if (publication.documentVersion !== currentDocumentVersion) return false;
+    accept: (currentDocumentVersion, publication, currentGraph) => {
+      if (publication.documentVersion !== currentDocumentVersion || !sameGraph(publication.graphIdentity, currentGraph)) return false;
+      if (currentGraph) {
+        const request = publication.evaluationRequestRevision;
+        if (request === undefined || !Number.isSafeInteger(request) || request < 1 ||
+          (snapshot?.documentVersion === currentDocumentVersion && sameGraph(snapshot.graphIdentity, currentGraph) &&
+            request <= (snapshot.evaluationRequestRevision ?? 0))) return false;
+      }
+      const { documentVersion, diagnostics, graphIdentity, evaluationRequestRevision } = publication;
       snapshot = {
-        documentVersion: publication.documentVersion,
-        diagnostics: publication.diagnostics
+        documentVersion, diagnostics,
+        ...(graphIdentity ? { graphIdentity, evaluationRequestRevision } : {})
       };
       return true;
     },
     clear: () => {
       snapshot = null;
     },
-    snapshotFor: (currentDocumentVersion) =>
-      snapshot?.documentVersion === currentDocumentVersion ? snapshot : null
+    snapshotFor: (currentDocumentVersion, currentGraph) =>
+      snapshot?.documentVersion === currentDocumentVersion && sameGraph(snapshot.graphIdentity, currentGraph) ? snapshot : null
   };
 };

@@ -1119,6 +1119,23 @@ line Joined = join(paths: ${paths}, closed: false)`;
     });
   }, 30000);
 
+  it("publishes the current imported graph's runtime failures for native Problems", async () => {
+    await withIssue1742Canvas(namedCopySource, async ({ publication, api }) => {
+      await waitFor(() => expect(canvas.evaluation?.errors).toHaveLength(2));
+      expect(api.postMessage.mock.calls.map(([message]) => message)).toContainEqual(expect.objectContaining({
+        type: "runtimeDiagnosticsPublication",
+        documentVersion: publication.documentVersion,
+        graphIdentity: {
+          hostDocumentUri: publication.hostDocumentUri,
+          sourceRevision: publication.graph.rootSource.sourceRevision,
+          graphRevision: publication.graph.revision
+        },
+        runtimeGeometry: expect.objectContaining({ errors: canvas.evaluation!.errors }),
+        evaluationRequestRevision: expect.any(Number)
+      }));
+    });
+  }, 30000);
+
   it("reopens Stage 8 with current Source diagnostics and a coherent graph-backed Canvas frame", async () => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());

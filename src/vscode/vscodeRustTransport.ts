@@ -4,6 +4,8 @@ import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
 import type { ExtensionToVscodeMessage, VscodeToExtensionMessage } from "./protocol";
 import type { CanvasOpenPhaseIdentityPatch } from "../performance/canvasOpenPhaseTracker";
 
+type CanvasGraphIdentity = Extract<VscodeToExtensionMessage, { type: "rustEvaluationRequest" }>["canvasGraphIdentity"];
+
 type QueuedRequest = {
   id: number;
   input: EvaluateDocumentInput;
@@ -37,6 +39,7 @@ export class VscodeRustTransport {
   private sourceQuietTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
   private readonly requestIdByInput = new WeakMap<EvaluateDocumentInput, number>();
+  private readonly canvasGraphIdentityByInput = new WeakMap<EvaluateDocumentInput, NonNullable<CanvasGraphIdentity>>();
   private readonly phaseIdentityByInput = new WeakMap<EvaluateDocumentInput, CanvasOpenPhaseIdentityPatch>();
   private readonly now: () => number;
   private onPhase: VscodeRustTransportOptions["onPhase"];
@@ -65,6 +68,10 @@ export class VscodeRustTransport {
   /** Attach passive current-document identity before this exact input is enqueued. */
   setPhaseIdentityForInput(input: EvaluateDocumentInput, identity: CanvasOpenPhaseIdentityPatch): void {
     this.phaseIdentityByInput.set(input, identity);
+  }
+
+  setCanvasGraphIdentityForInput(input: EvaluateDocumentInput, identity: NonNullable<CanvasGraphIdentity>): void {
+    this.canvasGraphIdentityByInput.set(input, identity);
   }
 
   setPhaseObserver(observer: VscodeRustTransportOptions["onPhase"] | undefined): void {
@@ -130,7 +137,11 @@ export class VscodeRustTransport {
 
   private send(request: QueuedRequest): void {
     this.observePhase("rustRequestSent", request);
-    this.postMessage({ type: "rustEvaluationRequest", id: request.id, input: request.input });
+    const canvasGraphIdentity = this.canvasGraphIdentityByInput.get(request.input);
+    this.postMessage({
+      type: "rustEvaluationRequest", id: request.id, input: request.input,
+      ...(canvasGraphIdentity ? { canvasGraphIdentity } : {})
+    });
   }
 
   handleMessage(message: ExtensionToVscodeMessage): boolean {

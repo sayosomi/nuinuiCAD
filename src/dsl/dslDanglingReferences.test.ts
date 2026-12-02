@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { evaluateElements } from "../geometry/evaluate";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import type { CadElement } from "../types/geometry";
 import { buildSourceLexicalNamespaceIndex, compileDslDocument, parseDsl, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { createNameIndex, resolveId } from "@nuinuicad/nui-language";
@@ -235,6 +236,19 @@ describe("dangling automatic recovery and evaluation", () => {
     const after = compileRecoverable(`nui 1\npoint Missing = coordinate(x: 0, y: 0)\npoint User = offset(from: Missing, dx: 1, dy: 0)`);
     expect(after.diagnostics).toEqual([]);
     expect(evaluateElements(after.document!.elements).errors).toEqual([]);
+  });
+
+  it("preserves the physical token of a qualified missing reference in current source", () => {
+    const normalized = [
+      "nui 1", "group 形 {", "  point Good = coordinate(x: 0, y: 0)", "}",
+      "point User = offset(", "  from: 形::Missing,", "  dx: 1,", "  dy: 0,", ")"
+    ].join("\n");
+    const compiled = compileFreshCanonicalText(normalized.replaceAll("\n", "\r\n")).currentCompiled;
+    const from = normalized.indexOf("形::Missing");
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
+      code: "source-reference-undefined", severity: "warning", exactSpanOnly: true,
+      physicalSpan: { sourceRevision: compiled.spans.sourceMap.sourceRevision, segments: [{ from, to: from + "形::Missing".length }] }
+    }));
   });
 
   it("resolves a qualified target with a nested path after it is added", () => {
