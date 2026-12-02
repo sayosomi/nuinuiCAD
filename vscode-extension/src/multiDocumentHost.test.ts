@@ -1,12 +1,5 @@
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
-
-vi.mock("../../packages/nui-language/src/document/multiDocumentLanguageQueries", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../packages/nui-language/src/document/multiDocumentLanguageQueries")>();
-  return {
-    ...actual,
-    buildMultiDocumentSemanticOccurrenceIndex: vi.fn(actual.buildMultiDocumentSemanticOccurrenceIndex)
-  };
-});
+import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

@@ -1,12 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-
-vi.mock("../../packages/nui-language/src/document/multiDocumentLanguageQueries", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../packages/nui-language/src/document/multiDocumentLanguageQueries")>();
-  return {
-    ...actual,
-    buildMultiDocumentSemanticOccurrenceIndex: vi.fn(actual.buildMultiDocumentSemanticOccurrenceIndex)
-  };
-});
+import {
+  getDefiningModuleSemanticOccurrenceIndexBuilderForTest
+} from "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import {
   analyzeMultiDocumentLintDiagnostics,
   analyzeMultiDocumentModuleSemantics,
@@ -90,6 +85,7 @@ describe("multi-document unused-import lint diagnostics", () => {
     const { graph, analysis } = await buildFixture(source, dependencyMap("lint-root", {
       "./library.nui": library(), "./other.nui": library("other-library")
     }));
+    expect(buildMultiDocumentSemanticOccurrenceIndex).toBe(await getDefiningModuleSemanticOccurrenceIndexBuilderForTest());
     const builds = vi.mocked(buildMultiDocumentSemanticOccurrenceIndex);
     builds.mockClear();
     const index = buildMultiDocumentSemanticOccurrenceIndex({ graph });
