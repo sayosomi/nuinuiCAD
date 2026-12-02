@@ -165,6 +165,7 @@ import {
   activeVscodeMultiDocumentHost,
   canonicalVscodeDocumentId,
   observeVscodeMultiDocumentGraphPhases,
+  type VscodeMultiDocumentHost,
   type VscodeMultiDocumentDiagnostic,
   type VscodeMultiDocumentDiagnosticSnapshot,
   type VscodeMultiDocumentDiagnosticsState
@@ -739,13 +740,18 @@ export const activate = (
       recordCanvasOpenHostPhase(session as DocumentSession, "rustRequestReceived", rustIdentity, requestStartedAt);
     }
     try {
-      const payload = await rustProcessOwner.get().request(message.input);
+      const payload = await rustProcessOwner.get().request(message.input) as EvaluationPayload;
+      let retainedErrorGeometry: ReturnType<VscodeMultiDocumentHost["recordCanvasEvaluationShapes"]> | undefined;
       if (session.surfaceKind === "canvas" && graphRequest && session.graphDiagnosticRequest === graphRequest &&
+        sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document) &&
         graphRequest.publication === currentCanvasGraphRuntimePublicationFor(session.document)) {
         graphRequest.resultFingerprint = JSON.stringify({
           errors: payload.errors,
           geometryValueErrors: payload.geometryValueErrors ?? []
         });
+        retainedErrorGeometry = activeVscodeMultiDocumentHost()?.recordCanvasEvaluationShapes?.(
+          session.document, graphRequest.publication.graph.revision, payload
+        );
       }
       const serviceCompletedAt = capture ? performance.now() : null;
       if (capture && serviceCompletedAt !== null) {
@@ -755,7 +761,10 @@ export const activate = (
         });
         recordCanvasOpenHostPhase(session as DocumentSession, "rustServiceCompleted", rustIdentity, serviceCompletedAt);
       }
-      void session.panel.webview.postMessage({ type: "rustEvaluationResponse", id: message.id, payload } satisfies ExtensionToVscodeMessage);
+      void session.panel.webview.postMessage({
+        type: "rustEvaluationResponse", id: message.id, payload,
+        ...(retainedErrorGeometry?.length ? { retainedErrorGeometry } : {})
+      } satisfies ExtensionToVscodeMessage);
       if (capture) {
         const responseAt = performance.now();
         recordCanvasOpenHostPhase(session as DocumentSession, "rustResponseDispatched", rustIdentity, responseAt);

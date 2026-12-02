@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { evaluateElements } from "../geometry/evaluate";
+import { runtimeGeometryDiagnostics } from "../geometry/runtimeGeometryDiagnostics";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import type { CadElement } from "../types/geometry";
 import { buildSourceLexicalNamespaceIndex, compileDslDocument, parseDsl, serializeDocumentToDsl } from "@nuinuicad/nui-language";
@@ -247,6 +248,12 @@ describe("dangling automatic recovery and evaluation", () => {
     const from = normalized.indexOf("形::Missing");
     expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
       code: "source-reference-undefined", severity: "warning", exactSpanOnly: true,
+      physicalSpan: { sourceRevision: compiled.spans.sourceMap.sourceRevision, segments: [{ from, to: from + "形::Missing".length }] }
+    }));
+    const evaluation = evaluateElements(compiled.document!.elements);
+    expect(evaluation.errors).toHaveLength(1);
+    expect(runtimeGeometryDiagnostics({ compiledDocument: compiled, errors: evaluation.errors })).toContainEqual(expect.objectContaining({
+      severity: "error", origin: "runtime", exactSpanOnly: true,
       physicalSpan: { sourceRevision: compiled.spans.sourceMap.sourceRevision, segments: [{ from, to: from + "形::Missing".length }] }
     }));
   });

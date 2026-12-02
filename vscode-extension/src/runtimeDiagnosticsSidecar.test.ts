@@ -19,13 +19,30 @@ const diagnostic = (bindingId: string): RuntimeScalarDiagnostic => ({
 const publication = (
   documentVersion: number,
   diagnostics: readonly RuntimeScalarDiagnostic[]
-): VscodeRuntimeDiagnosticsPublication => ({
+): Extract<VscodeRuntimeDiagnosticsPublication, { diagnostics: unknown }> => ({
   type: "runtimeDiagnosticsPublication",
   documentVersion,
   diagnostics
 });
 
 describe("VS Code runtime diagnostics sidecar", () => {
+  it("keys graph diagnostics by exact authority and rejects older requests and local clears", () => {
+    const sidecar = createRuntimeDiagnosticsSidecar();
+    const graph = { hostDocumentUri: "file:///root.nui", graphRevision: 5, sourceRevision: 2 };
+    const nextGraph = { ...graph, graphRevision: 6 };
+    const diagnostics = [diagnostic("binding:current")];
+    const report = { ...publication(7, diagnostics), graphIdentity: graph, evaluationRequestRevision: 10 };
+    expect(sidecar.accept(7, report, graph)).toBe(true);
+    expect(sidecar.snapshotFor(7, graph)?.diagnostics).toBe(diagnostics);
+    expect(sidecar.snapshotFor(7)).toBeNull();
+    expect(sidecar.snapshotFor(7, nextGraph)).toBeNull();
+    expect(sidecar.accept(7, { ...report, diagnostics: [], evaluationRequestRevision: 9 }, graph)).toBe(false);
+    expect(sidecar.accept(7, { ...report, diagnostics: [] }, nextGraph)).toBe(false);
+    expect(sidecar.accept(7, publication(7, []), graph)).toBe(false);
+    expect(sidecar.accept(7, { ...report, graphIdentity: nextGraph, diagnostics: [] }, nextGraph)).toBe(true);
+    expect(sidecar.snapshotFor(7, nextGraph)?.diagnostics).toEqual([]);
+  });
+
   it("accepts only an exact-current document version and preserves the structured payload", () => {
     const sidecar = createRuntimeDiagnosticsSidecar();
     const diagnostics = [diagnostic("binding:1")];

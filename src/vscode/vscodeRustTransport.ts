@@ -1,3 +1,4 @@
+import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type { EvaluationPayload } from "../geometry/evaluationPayload";
 import type { RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
@@ -38,6 +39,7 @@ export class VscodeRustTransport {
   private retainedSourcePending: QueuedRequest | null = null;
   private sourceQuietTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  private readonly retainedErrorGeometryByInput = new WeakMap<EvaluateDocumentInput, readonly CanvasErrorShape[]>();
   private readonly requestIdByInput = new WeakMap<EvaluateDocumentInput, number>();
   private readonly canvasGraphIdentityByInput = new WeakMap<EvaluateDocumentInput, NonNullable<CanvasGraphIdentity>>();
   private readonly phaseIdentityByInput = new WeakMap<EvaluateDocumentInput, CanvasOpenPhaseIdentityPatch>();
@@ -63,6 +65,10 @@ export class VscodeRustTransport {
   /** The ID sent over the existing Rust protocol for this exact prepared input. */
   requestIdForInput(input: EvaluateDocumentInput): number | null {
     return this.requestIdByInput.get(input) ?? null;
+  }
+
+  retainedErrorGeometryForInput(input: EvaluateDocumentInput): readonly CanvasErrorShape[] | undefined {
+    return this.retainedErrorGeometryByInput.get(input);
   }
 
   /** Attach passive current-document identity before this exact input is enqueued. */
@@ -98,6 +104,7 @@ export class VscodeRustTransport {
     const id = this.nextRequestId;
     this.nextRequestId += 1;
     this.requestIdByInput.set(input, id);
+    this.retainedErrorGeometryByInput.delete(input);
     const waitForSourceQuiet = sourceAutomatic && this.sourceQuietTimer !== null;
     const request = new Promise<EvaluationPayload>((resolve, reject) => {
       const queuedRequest = { id, input, resolve, reject, sourceAutomatic, waitForSourceQuiet };
@@ -151,7 +158,12 @@ export class VscodeRustTransport {
     this.observePhase("rustResponseReceived", request);
     this.inFlight = null;
     if (message.type === "rustEvaluationError") request.reject(new Error(message.error));
-    else request.resolve(message.payload as EvaluationPayload);
+    else {
+      if (message.retainedErrorGeometry?.length && this.canvasGraphIdentityByInput.has(request.input)) {
+        this.retainedErrorGeometryByInput.set(request.input, message.retainedErrorGeometry);
+      } else this.retainedErrorGeometryByInput.delete(request.input);
+      request.resolve(message.payload as EvaluationPayload);
+    }
     this.flushLatestPending();
     return true;
   }

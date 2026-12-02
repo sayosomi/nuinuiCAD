@@ -1,3 +1,4 @@
+import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type {
   PointerEvent as ReactPointerEvent,
   RefObject,
@@ -118,6 +119,7 @@ import {
 
 type DrawingCanvasProps = {
   evaluation: EvaluationResult;
+  retainedErrorGeometry?: readonly CanvasErrorShape[];
   evaluationState?: EvaluationEngineState;
   onProductionDrawCompleted?: (draw: {
     drawablePrimitiveCount: number;
@@ -470,6 +472,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   hostAdapter,
   nativePointerBoundaryFallback = false,
   suppressEvaluationCountOverlay = false,
+  retainedErrorGeometry,
   renderDragProjection = false,
   cancelHostDragPreview,
   retainedImageSourceUrl
@@ -1141,6 +1144,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           canvasTheme,
           canvasGridSettings,
           showCanvasPoints,
+          retainedErrorGeometry,
+          showCanvasGeometryNames,
+          showCanvasPointNames,
           isPointPickActive,
           isNumericReferencePickActive,
           isLinePickActive,
@@ -1202,7 +1208,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     selectedElementIdSet,
     showCanvasPoints,
     viewportSize,
-    visibleElementIds
+    visibleElementIds,
+    retainedErrorGeometry,
+    showCanvasGeometryNames,
+    showCanvasPointNames
   ]);
 
   const clearPointDragFeedback = useCallback(() => {

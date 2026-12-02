@@ -1,3 +1,4 @@
+import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import { canvasImageSourceUrl } from "./canvasImageResources";
 import type { VscodeCanvasGraphCommitAuthority, VscodeCanvasImageResources } from "./protocol";
 import type { RefObject } from "react";
@@ -126,6 +127,7 @@ type VSCodeDrawingCanvasProps = {
   onConfigureCanvasGrid?: () => void;
   onToggleCanvasGridSnap?: () => void;
   multiDocumentRuntimePresentation?: VscodeMultiDocumentCanvasRuntimePresentation | null;
+  retainedGraphErrorGeometry?: readonly CanvasErrorShape[];
   staleCanvasPresentation?: {
     status: "loading" | "ready" | "failed";
     currentGraphRevision: number;
@@ -192,6 +194,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     onConfigureCanvasGrid,
     onToggleCanvasGridSnap,
     multiDocumentRuntimePresentation: runtimePresentation = null,
+    retainedGraphErrorGeometry,
     staleCanvasPresentation = null,
     documentVersion = null,
     feedbackGraphIdentity = null,
@@ -234,12 +237,26 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const moduleSemanticAnalysis = useCadDocumentStore((state) => state.doc.moduleSemanticAnalysis);
     const sourceLexicalNamespace = useCadDocumentStore((state) => state.doc.sourceLexicalNamespace);
     const statementInfoByElementId = useCadDocumentStore((state) => state.doc.statementMap?.byElementId);
-    const holdLastStableCanvasPresentation = useCadDocumentStore((state) =>
-      state.sourceUpdate.kind === "editor" && (
-        state.diagnostics.some((diagnostic) => diagnostic.severity === "error") ||
-        state.bindingIssueDiagnostics.some((diagnostic) => diagnostic.severity === "error")
-      )
-    );
+    const holdLastStableCanvasPresentation = useCadDocumentStore((state) => {
+      if (state.sourceUpdate.kind !== "editor") return false;
+      if (state.bindingIssueDiagnostics.some(diagnostic => diagnostic.severity === "error")) return true;
+      return state.diagnostics.some(diagnostic => {
+        if (diagnostic.severity !== "error") return false;
+        const owner = diagnostic.isolatedExtractPart;
+        const compiled = state.currentCompiled;
+        const member = owner && compiled.statements[owner.statementIndex];
+        const declaration = member?.kind === "element" && member.extractPart
+          ? compiled.statements[member.extractPart.declarationIndex] : undefined;
+        // The current local compiler already admits this isolated member.
+        // Its error must not pin independently evaluated geometry to an old frame.
+        return state.sourceText !== state.docText || !compiled.document ||
+          diagnostic.code !== "module-undefined-geometry-reference" ||
+          diagnostic.physicalSpan?.sourceRevision !== state.currentSourceRevision ||
+          owner?.boundary !== "source" ||
+          compiled.statementMap?.statementIdByStatementIndex?.get(owner.statementIndex) !== owner.sourceStatementId ||
+          declaration?.kind !== "extract" || declaration.declaration !== "transformCopy" || Boolean(declaration.enclosing);
+      });
+    });
     const selectedElementId = useCadUiStore((state) => state.selectedElementId);
     const selectedElementIds = useCadUiStore((state) => state.selectedElementIds);
     const selectionAnchorElementId = useCadUiStore((state) => state.selectionAnchorElementId);
@@ -565,7 +582,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       allowCoherentPinnedCurrent: !suppressUnverifiedGeometry && stalePresentationIsCurrent,
       retainLastStable: !rejectedRootOnlyPresentation && !suppressUnverifiedGeometry,
       scopeKey: hostRootDocumentId ? JSON.stringify([hostRootDocumentId, hostDocumentEpoch]) : undefined,
-      awaitingGraph: awaitingHostGraph
+      awaitingGraph: awaitingHostGraph,
+      ...(!runtimePresentation && hostRootDocumentId ? { localOccurrenceScope: {
+        rootDocumentId: hostRootDocumentId,
+        sourceRevision: currentSourceRevision,
+        canRetain: sourceMatchesLastGoodDocument && elements === canonicalElements
+      } } : {})
     });
     const frameEvaluationState = canvasPresentation.renderEvaluationState;
     const frameSourceRevision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
@@ -1673,6 +1695,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         <DrawingCanvas
           ref={drawingCanvasRef}
           evaluation={canvasPresentation.renderEvaluation}
+          retainedErrorGeometry={canvasPresentation.isPinned || awaitingHostGraph || suppressUnverifiedGeometry
+            ? undefined
+            : multiDocumentRuntimePresentation ? retainedGraphErrorGeometry : canvasPresentation.retainedErrorGeometry}
           evaluationState={canvasPresentation.renderEvaluationState}
           onProductionDrawCompleted={onProductionDrawCompleted}
           onCanvasFrameDrawn={frameIdentity ? onCanvasFrameDrawn : undefined}

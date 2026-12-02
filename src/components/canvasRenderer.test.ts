@@ -417,6 +417,29 @@ const renderPointAndReturnLastPaintStyles = ({
 };
 
 describe("renderCanvasGeometry", () => {
+  it("strokes retained failed geometry with the error band and dashed centerline", () => {
+    const { ctx, snapshots } = strokeContext();
+    const shape = line("failed", point("start", 1, 2), point("end", 11, 2));
+    const hidden = line("hidden", point("left", 30, 2), point("right", 50, 2));
+    ctx.fillText = vi.fn();
+    const retained = { retainedErrorGeometry: [shape, hidden], showCanvasGeometryNames: true };
+    renderCanvasGeometry({
+      ctx, size: { width: 200, height: 200 }, viewport: { panX: 0, panY: 0, zoom: 1 },
+      lines: [], arcs: [], curves: [], offsetLines: [], points: [],
+      visibleElementIds: new Set(["failed"]), selectedElementIdSet: new Set(), selectedElementId: null,
+      showCanvasPoints: true, isPointPickActive: false, isNumericReferencePickActive: false, isLinePickActive: false,
+      ...retained
+    });
+    expect(snapshots).toEqual(expect.arrayContaining([
+      expect.objectContaining({ strokeStyle: LEGACY_CANVAS_THEME.error, lineWidth: 8, lineDash: [] }),
+      expect.objectContaining({ strokeStyle: LEGACY_CANVAS_THEME.error, lineWidth: 1.5, lineDash: [5, 4] })
+    ]));
+    expect(snapshots.filter(stroke => stroke.strokeStyle === LEGACY_CANVAS_THEME.error)).toHaveLength(2);
+    expect(ctx.fillText).toHaveBeenCalledTimes(1);
+    expect(ctx.fillText).toHaveBeenCalledWith("failed", expect.any(Number), expect.any(Number));
+    expect(ctx.fill).toHaveBeenCalledTimes(1);
+  });
+
   it("draws preview primitives only when both owner and source gates are visible", () => {
     const preview: MirrorCopyPreview = {
       groups: [{

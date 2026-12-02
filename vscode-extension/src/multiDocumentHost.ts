@@ -1,3 +1,8 @@
+import {
+  canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
+  type CanvasErrorShape, type CanvasShapeHistory
+} from "../../src/model/canvasOccurrencePresentation";
+import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import * as path from "node:path";
@@ -237,8 +242,17 @@ export type VscodeCanvasSourceDefinitionTarget = {
   sourceIdentity: DocumentSourceIdentity;
 };
 
+type RootStatementIdentity = {
+  source: RootCurrentSourceSnapshot;
+  statements: CompiledDslDocument["statements"];
+  statementIds: ReadonlyMap<number, string>;
+};
+
 type RootState = {
   historyDocumentVersion?: number;
+  canvasShapeHistory?: CanvasShapeHistory;
+  canvasEvaluationOnly?: boolean;
+  rootStatementIdentity?: RootStatementIdentity;
   documentId: DocumentId;
   documentUri: string;
   documentVersion: number;
@@ -802,14 +816,38 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   }
 
   /** Revalidate the exact imported graph used to prepare a Canvas source edit. */
+  recordCanvasEvaluationShapes(
+    document: vscode.TextDocument,
+    graphRevision: number,
+    payload: EvaluationPayload
+  ): readonly CanvasErrorShape[] {
+    const documentId = this.documentIdForUri(document.uri);
+    const state = this.rootByDocumentId.get(documentId);
+    if (!state?.compiled || state.diagnosticsStatus !== "current" || state.graphRevision !== graphRevision ||
+      state.documentVersion !== document.version || state.documentUri !== document.uri.toString() ||
+      state.compiled.spans.sourceMap.source !== normalizedSourceFor(document.getText())) return [];
+    const source = canvasShapeSourceFor(state.compiled, String(documentId));
+    if (!source) return [];
+    const { history, retained } = reconcileCanvasErrorShapes(state.canvasShapeHistory, source, {
+      computedGeometry: new Map(payload.computedGeometry.map(geometry => [geometry.elementId, geometry])),
+      errors: payload.errors,
+      forGroupGeneratedRows: payload.forGroupGeneratedRows
+    });
+    state.canvasShapeHistory = history;
+    return retained;
+  }
+
   /** An unqualified Canvas commit must also respect the current graph's edit boundary. */
   async isCanvasEvaluationOnlyFor(document: vscode.TextDocument): Promise<boolean> {
+    const documentId = this.documentIdForUri(document.uri);
+    const restrictedSourceIsCurrent = () => {
+      const state = this.rootByDocumentId.get(documentId);
+      return state?.canvasEvaluationOnly === true && state.documentUri === document.uri.toString() &&
+        state.rootStatementIdentity?.source.normalizedSource === normalizedSourceFor(document.getText());
+    };
+    if (restrictedSourceIsCurrent()) return true;
     await this.activateRoot(document);
-    const snapshot = this.diagnosticsStateFor(document);
-    return snapshot.status === "current" && snapshot.owner === "multi-document" &&
-      snapshot.documentVersion === document.version &&
-      snapshot.snapshot.graph.rootSource.normalizedSource === normalizedSourceFor(document.getText()) &&
-      Boolean(snapshot.snapshot.compiled?.moduleRuntimeContext?.isolatedRootTransformCopyDiagnostic);
+    return restrictedSourceIsCurrent();
   }
 
   async isCanvasGraphCommitAuthorityCurrent(
@@ -1837,6 +1875,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     state.graph = null;
     state.index = null;
     state.compiled = null;
+    state.canvasShapeHistory = undefined;
+    state.rootStatementIdentity = undefined;
+    state.canvasEvaluationOnly = undefined;
     state.diagnostics = null;
     state.diagnosticsStatus = "unavailable";
     state.pending = null;
@@ -1893,12 +1934,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       graphBuildRequestRevision: requestRevision
     });
     const semanticCompiled = currentCompiledFor(session, normalizedSource, root.sourceRevision);
-    const rootStatementIds = semanticCompiled
-      ? this.options.semanticRootCompiler
-        ? this.statementIdsForCurrentSource(state.documentId, normalizedSource, semanticCompiled)
-        : this.statementIdsForExactSource(state.documentId, normalizedSource) ??
-          semanticCompiled.statementMap?.statementIdByStatementIndex
-      : undefined;
+    const rootStatementIds = this.options.semanticRootCompiler
+      ? this.statementIdsForCurrentSource(state.documentId, normalizedSource, semanticCompiled)
+      : this.statementIdsForExactSource(state.documentId, normalizedSource) ??
+        semanticCompiled?.statementMap?.statementIdByStatementIndex;
     const result = await this.coordinator.rebuild({
       root,
       loader: this.savedLoaderForBuild(buildRequest),
@@ -1966,6 +2005,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     state.graph = result.graph;
     state.index = index;
     state.compiled = compiled;
+    const rootNode = result.graph.nodes.get(state.documentId);
+    if (rootNode?.artifact.source.kind === "root-current") {
+      state.rootStatementIdentity = {
+        source: rootNode.artifact.source,
+        statements: rootNode.artifact.parsed.statements,
+        statementIds: rootNode.artifact.statementIdByStatementIndex
+      };
+    }
+    if (state.canvasShapeHistory) {
+      const shapeSource = compiled && canvasShapeSourceFor(compiled, String(state.documentId));
+      state.canvasShapeHistory = shapeSource ? pruneCanvasShapeHistory(state.canvasShapeHistory, shapeSource) : undefined;
+    }
     state.graphRevision = ++this.publicationRevision;
     state.diagnostics = this.options.diagnosticsProjector
       ? {
@@ -1986,6 +2037,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           graphRevision: state.graphRevision
         })
       : null;
+    state.canvasEvaluationOnly = canvasRuntime?.evaluationOnly;
     if (
       canvasRuntime &&
       !canvasRuntime.identityOnly &&
@@ -2463,23 +2515,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private statementIdsForCurrentSource(
     documentId: DocumentId,
     normalizedSource: string,
-    currentCompiled: CompiledDslDocument
+    currentCompiled: CompiledDslDocument | undefined
   ): ReadonlyMap<number, string> | undefined {
+    // Saved dependency invalidation retires graph authority. The same open
+    // root still owns its authored statement identities.
+    const previous = this.rootByDocumentId.get(documentId)?.rootStatementIdentity;
+    if (previous?.source.normalizedSource === normalizedSource) return previous.statementIds;
     const exact = this.statementIdsForExactSource(documentId, normalizedSource);
     if (exact) return exact;
-    const state = this.rootByDocumentId.get(documentId);
-    const previousGraph = state?.graph;
-    const previousNode = previousGraph?.rootDocumentId === documentId
-      ? previousGraph.nodes.get(documentId)
-      : undefined;
-    const currentIds = currentCompiled.statementMap?.statementIdByStatementIndex;
-    if (!previousNode || previousNode.artifact.source.kind !== "root-current" || !currentIds) return currentIds;
+    if (!previous || !currentCompiled) return currentCompiled?.statementMap?.statementIdByStatementIndex;
     try {
       return reconcileStatements({
-        oldStatements: previousNode.artifact.parsed.statements,
-        oldLines: previousNode.artifact.source.normalizedSource.split("\n"),
+        oldStatements: previous.statements,
+        oldLines: previous.source.normalizedSource.split("\n"),
         oldElementIds: new Map(),
-        oldStatementIds: previousNode.artifact.statementIdByStatementIndex,
+        oldStatementIds: previous.statementIds,
         newStatements: currentCompiled.statements,
         newLines: currentCompiled.sourceLines
       }).assignedIds;

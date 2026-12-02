@@ -325,6 +325,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const surfaceCompilerFailureRef = useRef<VscodeSurfaceCompilerFailure | null>(null);
   const multiDocumentGraphPublicationRef = useRef<VscodeMultiDocumentGraphPublication | null>(null);
   const lastGraphPublicationRef = useRef<{ rootDocumentId: string; revision: number } | null>(null);
+  const evaluationOnlySourceRef = useRef<{
+    documentVersion: number; hostDocumentUri: string; normalizedSource: string;
+  } | null>(null);
   const multiDocumentRuntimePresentationRef = useRef<VscodeMultiDocumentCanvasRuntimePresentation | null>(null);
   const hostDocumentGenerationRef = useRef(0);
   const lastAuthoritativeHostSourceSnapshotRef = useRef<AuthoritativeHostSourceSnapshot | null>(null);
@@ -546,9 +549,18 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     [activeMultiDocumentRuntimeSnapshot]
   );
   useEffect(() => {
+    if (currentHostGraph) {
+      evaluationOnlySourceRef.current = currentHostGraph.canvasRuntime?.evaluationOnly && currentHostGraph.hostDocumentUri
+        ? {
+            documentVersion: currentHostGraph.documentVersion,
+            hostDocumentUri: currentHostGraph.hostDocumentUri,
+            normalizedSource: currentHostGraph.graph.rootSource.normalizedSource
+          }
+        : null;
+    }
     multiDocumentGraphPublicationRef.current = multiDocumentGraphPublication;
     multiDocumentRuntimePresentationRef.current = multiDocumentRuntimePresentation;
-  }, [multiDocumentGraphPublication, multiDocumentRuntimePresentation]);
+  }, [currentHostGraph, multiDocumentGraphPublication, multiDocumentRuntimePresentation]);
   const graphEvaluationTransport = useCallback((input: EvaluateDocumentInput) => {
     if (activeMultiDocumentRuntimeSnapshot && currentHostGraph) {
       rustTransport.setCanvasGraphIdentityForInput(input, {
@@ -1039,12 +1051,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, [pumpCanvasHistory]);
 
   const currentGraphIsEvaluationOnly = useCallback((documentVersion: number) => {
-    const publication = multiDocumentGraphPublicationRef.current;
+    const partial = evaluationOnlySourceRef.current;
     const source = lastAuthoritativeHostSourceSnapshotRef.current;
-    return publication?.status === "current" && publication.documentVersion === documentVersion &&
-      source?.documentVersion === documentVersion && publication.hostDocumentUri === source.hostDocumentUri &&
-      publication.graph.rootSource.normalizedSource === source.normalizedSource &&
-      Boolean(publication.canvasRuntime?.evaluationOnly);
+    return partial?.documentVersion === documentVersion && source?.documentVersion === documentVersion &&
+      partial.hostDocumentUri === source.hostDocumentUri && partial.normalizedSource === source.normalizedSource;
   }, []);
 
   const postCanvasCommit = useCallback((
@@ -3131,6 +3141,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           ? staleMultiDocumentRuntimeEvaluationState
           : evaluationState}
         multiDocumentRuntimePresentation={multiDocumentRuntimePresentation ?? staleMultiDocumentRuntimePresentation}
+        retainedGraphErrorGeometry={activeMultiDocumentRuntimeSnapshot &&
+          evaluationStateIsCurrentFor(evaluationState, activeMultiDocumentRuntimeSnapshot.graphRevision)
+          ? rustTransport.retainedErrorGeometryForInput(activeMultiDocumentRuntimeSnapshot.preparedRustEvaluation.input)
+          : undefined}
         staleCanvasPresentation={staleCanvasPresentation}
         canvasUpdateProgress={canvasUpdateProgress}
         surfaceFeedbackIncarnationId={surfaceFeedbackIncarnationId}

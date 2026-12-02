@@ -185,6 +185,7 @@ const mocks = vi.hoisted(() => ({
     onDiagnosticsChanged: ReturnType<typeof vi.fn>;
     isCanvasGraphCommitAuthorityCurrent?: ReturnType<typeof vi.fn>;
     isCanvasEvaluationOnlyFor?: ReturnType<typeof vi.fn>;
+    recordCanvasEvaluationShapes?: ReturnType<typeof vi.fn>;
     canvasOpenMeasurementAuthorityFor?: ReturnType<typeof vi.fn>;
     isSavedGraphSnapshotCurrent?: ReturnType<typeof vi.fn>;
     languageSemanticSnapshotFor?: ReturnType<typeof vi.fn>;
@@ -2159,35 +2160,46 @@ describe("VS Code production document lifecycle", () => {
       "transformCopy C(", "  startPoint: (0, 0),", "  parts: [good: E::whole, bad: E::Missing]", ")",
       dependentStatement, ""
     ].join("\n");
+    const validSource = source.replace("E::Missing", "E::whole");
     const graphHost = createVscodeModuleMultiDocumentHost();
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     try {
-      await writeFile(rootPath, source);
+      await writeFile(rootPath, validSource);
       await writeFile(dependencyPath, dependencySource(10));
       mocks.evaluateRust = rust.evaluateInput;
       mocks.multiDocumentHost = {
         diagnosticsStateFor: vi.fn(candidate => graphHost.diagnosticsStateFor(candidate)),
-        onDiagnosticsChanged: vi.fn()
+        onDiagnosticsChanged: vi.fn(),
+        recordCanvasEvaluationShapes: vi.fn((...args: Parameters<typeof graphHost.recordCanvasEvaluationShapes>) =>
+          graphHost.recordCanvasEvaluationShapes(...args))
       };
-      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      const document = documentFor(rootPath, `file://${rootPath}`, validSource);
       document.languageId = "nui";
       const editor = editorFor(document);
       setup(false, editor, [document], undefined, () => graphHost.start());
-      const panel = openPanelFor(editor);
-      const handle = messageHandlerFor(panel);
+      let panel = openPanelFor(editor);
+      let handle = messageHandlerFor(panel);
       await handle({ type: "webviewReady" });
       await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
       const collection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
-      const errorTexts = () => (collection.entries.get(document.uri.toString()) ?? [])
-        .filter((diagnostic: { severity: number }) => diagnostic.severity === 0)
-        .map(({ range }: { range: { start: { line: number; character: number }; end: { line: number; character: number } } }) =>
-          source.slice(document.offsetAt(range.start), document.offsetAt(range.end)));
+      const errorTexts = () => {
+        type TestPosition = { line: number; character: number };
+        const rows = (collection.entries.get(document.uri.toString()) ?? []) as readonly {
+          severity: number; range: { start: TestPosition; end: TestPosition };
+        }[];
+        return rows.filter(diagnostic => diagnostic.severity === 0)
+          .map(({ range }) => source.slice(document.offsetAt(range.start), document.offsetAt(range.end)));
+      };
       const latest = () => panel.webview.postMessage.mock.calls
         .map(([message]) => message as ExtensionToVscodeMessage)
         .filter((message): message is Extract<ExtensionToVscodeMessage, { type: "multiDocumentGraphPublication"; status: "current" }> =>
           message.type === "multiDocumentGraphPublication" && message.status === "current" && !!message.canvasRuntime)
         .at(-1);
+      const responseFor = (id: number) => panel.webview.postMessage.mock.calls
+        .map(([message]) => message as ExtensionToVscodeMessage)
+        .find((message): message is Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }> =>
+          message.type === "rustEvaluationResponse" && message.id === id);
       const evaluate = async (publication: NonNullable<ReturnType<typeof latest>>, id: number) => {
         const graphIdentity = {
           hostDocumentUri: document.uri.toString(),
@@ -2199,8 +2211,7 @@ describe("VS Code production document lifecycle", () => {
           input: publication.canvasRuntime!.preparedRustEvaluation.input,
           canvasGraphIdentity: { ...graphIdentity, documentVersion: document.version }
         });
-        const response = panel.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage)
-          .find(message => message.type === "rustEvaluationResponse" && message.id === id);
+        const response = responseFor(id);
         if (response?.type !== "rustEvaluationResponse") throw new Error("Expected the Rust stdio result");
         const payload = response.payload as Awaited<ReturnType<typeof rust.evaluateInput>>;
         return {
@@ -2213,7 +2224,19 @@ describe("VS Code production document lifecycle", () => {
       const refreshDiagnostics = () => {
         for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
       };
-      const first = latest()!;
+      const valid = latest()!;
+      await evaluate(valid, 9);
+      expect(responseFor(9)?.retainedErrorGeometry).toBeUndefined();
+      const advance = async (nextSource: string) => {
+        document.version += 1;
+        document.setSourceText(nextSource);
+        emitDocumentChange(document);
+        await vi.waitFor(() => expect(latest()?.documentVersion).toBe(document.version));
+        await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+        refreshDiagnostics();
+        return latest()!;
+      };
+      const first = await advance(source);
       refreshDiagnostics();
       expect(errorTexts(), JSON.stringify({
         keys: [...collection.entries.keys()], rows: collection.entries.get(document.uri.toString()),
@@ -2221,6 +2244,12 @@ describe("VS Code production document lifecycle", () => {
         listeners: mocks.multiDocumentDiagnosticsListeners.length
       })).toEqual(["E::Missing"]);
       const report = await evaluate(first, 10);
+      const retained = responseFor(10)?.retainedErrorGeometry;
+      expect(retained?.map(shape => shape.name).sort()).toEqual(["Dependent", "bad"]);
+      expect(retained?.find(shape => shape.name === "bad")).toMatchObject({ length: 100 });
+      const failedIds = new Set(report.runtimeGeometry.errors.map(error => error.elementId));
+      expect((responseFor(10)?.payload as Awaited<ReturnType<typeof rust.evaluateInput>>).computedGeometry
+        .every(shape => !failedIds.has(shape.elementId))).toBe(true);
       await handle(report);
       expect(errorTexts().sort(), JSON.stringify(report.runtimeGeometry)).toEqual(["E::Missing", dependentStatement].sort());
 
@@ -2236,12 +2265,33 @@ describe("VS Code production document lifecycle", () => {
       await handle(report);
       expect(errorTexts()).toEqual(["E::Missing"]);
 
+      (panel as unknown as { dispose(): void }).dispose();
+      panel = openPanelFor(editor);
+      handle = messageHandlerFor(panel);
+      await handle({ type: "webviewReady" });
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      await vi.waitFor(() => expect(latest()?.graph.revision).toBeGreaterThan(first.graph.revision));
       const current = await evaluate(latest()!, 11);
+      expect(responseFor(11)?.retainedErrorGeometry, JSON.stringify({
+        records: mocks.multiDocumentHost?.recordCanvasEvaluationShapes?.mock.results.map(result =>
+          result.value?.map((item: { elementId: string }) => item.elementId)),
+        responseId: responseFor(11)?.id,
+        previous: first.canvasRuntime?.preparedRustEvaluation.input.elements.map(({ id, name }) => [id, name]),
+        current: latest()?.canvasRuntime?.preparedRustEvaluation.input.elements.map(({ id, name }) => [id, name])
+      })).toEqual(retained);
       await handle(current);
       expect(errorTexts().sort()).toEqual(["E::Missing", dependentStatement].sort());
       await handle({ ...report, runtimeGeometry: { errors: [], geometryValueErrors: [] } });
       await handle({ type: "runtimeDiagnosticsPublication", documentVersion: document.version, diagnostics: [] });
       expect(errorTexts().sort()).toEqual(["E::Missing", dependentStatement].sort());
+
+      const invalidAgain = await advance(source.replace("E::Missing", "E::StillMissing"));
+      await evaluate(invalidAgain, 12);
+      expect(responseFor(12)?.retainedErrorGeometry).toEqual(retained);
+      const repaired = await advance(validSource.replace("(100, 0)", "(120, 0)"));
+      const repairedReport = await evaluate(repaired, 13);
+      expect(repairedReport.runtimeGeometry.errors).toEqual([]);
+      expect(responseFor(13)?.retainedErrorGeometry).toBeUndefined();
     } finally {
       rust.dispose();
       graphHost.dispose();

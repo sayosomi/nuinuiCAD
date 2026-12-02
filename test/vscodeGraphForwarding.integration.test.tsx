@@ -942,7 +942,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
         throw new Error("Expected a compiled Stage 8 root");
       }
       const exact = { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion };
-      const options = buildEvaluationOptions({ compiledDocument: exact });
+      const options = buildEvaluationOptions({ compiledDocument: exact, evaluationLimitIndex: exact.document.evaluationLimitIndex });
       const elements = exact.document.elements;
       const probe = elements.find(element => element.name === "Probe");
       const dependent = elements.find(element => element.name === "Dependent");
@@ -967,11 +967,21 @@ line Joined = join(paths: ${paths}, closed: false)`;
         physicalSpan: { sourceRevision: publication.graph.rootSource.sourceRevision, segments: [{ from, to: from + 7 }] }
       }));
       expect(prepareRustEvaluation(elements, options).rustEligible).toBe(false);
-      expect(projectVscodeMultiDocumentCanvasRuntime({
-        graph,
-        compiled: { ...exact, diagnostics: exact.diagnostics.filter(diagnostic => diagnostic.code !== "undefined-geometry-reference") },
-        graphRevision: publication.graph.revision
-      })).toBeNull();
+      const contradictingTargets = new Map(exact.geometryInputTargetsByElementId);
+      const probeTargets = new Map(contradictingTargets.get(probe.id));
+      probeTargets.set(parameter, { kind: "coordinate", anchor: { mode: "coordinate", x: 0, y: 0 } });
+      contradictingTargets.set(probe.id, probeTargets);
+      for (const contradictory of [
+        { ...exact, diagnostics: exact.diagnostics.filter(diagnostic => diagnostic.code !== "undefined-geometry-reference") },
+        { ...exact, diagnostics: exact.diagnostics.map(diagnostic => diagnostic.physicalSpan
+          ? { ...diagnostic, physicalSpan: { ...diagnostic.physicalSpan, sourceRevision: 0 } }
+          : diagnostic) },
+        { ...exact, geometryInputTargetsByElementId: contradictingTargets }
+      ]) {
+        expect(projectVscodeMultiDocumentCanvasRuntime({
+          graph, compiled: contradictory, graphRevision: publication.graph.revision
+        })).toBeNull();
+      }
       const runtime = publication.canvasRuntime;
       expect(runtime).toMatchObject({
         graphRevision: publication.graph.revision, rootSourceRevision: publication.graph.rootSource.sourceRevision,
@@ -1056,7 +1066,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       });
       if (!runtime) throw new Error("Expected current partial Canvas runtime");
       const exact = { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion };
-      const options = buildEvaluationOptions({ compiledDocument: exact });
+      const options = buildEvaluationOptions({ compiledDocument: exact, evaluationLimitIndex: exact.document.evaluationLimitIndex });
       const elements = exact.document.elements;
       const bad = elements.find(element => sourceOwnerForRuntimeElementId(exact, element.id)?.sourceStatementId === proof.sourceStatementId);
       const dependent = elements.find(element => element.name === "Dependent");
@@ -1186,6 +1196,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       }
     });
 
+    const host = createVscodeModuleMultiDocumentHost();
     const requests: Array<{ id: number; input: EvaluateDocumentInput }> = [];
     const completions = new Set<number>();
     const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
@@ -1194,8 +1205,12 @@ line Joined = join(paths: ${paths}, closed: false)`;
       void rust.evaluateInput(message.input).then(
         payload => {
           completions.add(message.id);
+          const graphIdentity = message.canvasGraphIdentity;
+          const retainedErrorGeometry = graphIdentity ? host.recordCanvasEvaluationShapes(
+            document as unknown as vscode.TextDocument, graphIdentity.graphRevision, payload
+          ) : undefined;
           act(() => window.dispatchEvent(new MessageEvent("message", {
-            data: { type: "rustEvaluationResponse", id: message.id, payload }
+            data: { type: "rustEvaluationResponse", id: message.id, payload, retainedErrorGeometry }
           })));
         },
         error => act(() => window.dispatchEvent(new MessageEvent("message", {
@@ -1208,7 +1223,6 @@ line Joined = join(paths: ${paths}, closed: false)`;
       .map(([message]) => message)
       .filter(message => message.type === "surfaceDiagnosticsPublication" && message.surface === "canvas");
     const app = render(<VSCodeApp api={api} />);
-    const host = createVscodeModuleMultiDocumentHost();
     try {
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", { data: {
@@ -1260,6 +1274,16 @@ line Joined = join(paths: ${paths}, closed: false)`;
       }));
       await waitFor(() => expect(canvas.evaluation?.errors).toHaveLength(1));
       expect(canvas.props?.staleCanvasPresentation).toBeNull();
+      const livePartial = render(<realCanvasModule.VSCodeDrawingCanvas {...canvas.props as never} />);
+      const renderedPartial = drawingSurface.props;
+      expect(renderedPartial?.retainedErrorGeometry).toEqual([expect.objectContaining({
+        name: "Probe", length: 120
+      })]);
+      expect([...renderedPartial!.evaluation.computedGeometry.values()].some(shape => shape.name === "Probe")).toBe(false);
+      const failedProbe = renderedPartial?.hostAdapter.elements.find(element => element.name === "Probe");
+      if (!failedProbe) throw new Error("Expected the current authored failed Probe");
+      expect(renderedPartial?.hostAdapter.selectElement(failedProbe.id, "replace", false)).toBe(false);
+      livePartial.unmount();
 
       sourceText = invalidSource;
       document.version = 3;

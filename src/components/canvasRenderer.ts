@@ -1,3 +1,4 @@
+import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type { CanvasViewport } from "../state/cadUiStore";
 import type {
   ComputedArcLine,
@@ -5,6 +6,7 @@ import type {
   ComputedJoinedPath,
   ComputedLine,
   ComputedOffsetLine,
+  ComputedOffsetLineSegment,
   ComputedPolyline,
   ComputedPoint,
   DrawingModifierStroke,
@@ -110,6 +112,9 @@ type RenderCanvasGeometryArgs = {
   canvasTheme?: CanvasTheme;
   canvasGridSettings?: CanvasGridSettings;
   showCanvasPoints: boolean;
+  retainedErrorGeometry?: readonly CanvasErrorShape[];
+  showCanvasGeometryNames?: boolean;
+  showCanvasPointNames?: boolean;
   isPointPickActive: boolean;
   isNumericReferencePickActive: boolean;
   isLinePickActive: boolean;
@@ -238,6 +243,109 @@ const applyGeometryStroke = ({
   return lineWidth > 0;
 };
 
+const traceCanvasArc = (
+  ctx: CanvasRenderingContext2D,
+  size: ViewportSize,
+  viewport: CanvasViewport,
+  arc: Pick<ComputedArcLine, "center" | "radius" | "startAngleDeg" | "sweepAngleDeg">
+) => {
+  const center = worldToScreen(arc.center, size, viewport);
+  ctx.arc(center.x, center.y, Math.max(arc.radius, 0) * viewport.zoom,
+    -(arc.startAngleDeg * Math.PI) / 180,
+    -((arc.startAngleDeg + arc.sweepAngleDeg) * Math.PI) / 180,
+    arc.sweepAngleDeg >= 0);
+};
+
+const traceCanvasSegments = (
+  ctx: CanvasRenderingContext2D,
+  size: ViewportSize,
+  viewport: CanvasViewport,
+  segments: readonly (ComputedOffsetLineSegment | ComputedBezierCurve["segments"][number])[]
+) => {
+  for (const [index, segment] of segments.entries()) {
+    if (index === 0) {
+      const start = worldToScreen(segment.start, size, viewport);
+      ctx.moveTo(start.x, start.y);
+    }
+    if ("control1" in segment) {
+      const control1 = worldToScreen(segment.control1, size, viewport);
+      const control2 = worldToScreen(segment.control2, size, viewport);
+      const end = worldToScreen(segment.end, size, viewport);
+      ctx.bezierCurveTo(control1.x, control1.y, control2.x, control2.y, end.x, end.y);
+    } else if (segment.kind === "arc") {
+      traceCanvasArc(ctx, size, viewport, segment);
+    } else {
+      const end = worldToScreen(segment.end, size, viewport);
+      ctx.lineTo(end.x, end.y);
+    }
+  }
+};
+
+const drawRetainedErrorGeometry = (
+  ctx: CanvasRenderingContext2D,
+  size: ViewportSize,
+  viewport: CanvasViewport,
+  theme: CanvasTheme,
+  shape: CanvasErrorShape,
+  showName: boolean
+) => {
+  ctx.save();
+  ctx.beginPath();
+  let anchor;
+  if (shape.kind === "point") {
+    anchor = worldToScreen(shape, size, viewport);
+    ctx.arc(anchor.x, anchor.y, 3, 0, Math.PI * 2);
+  } else if (shape.kind === "line") {
+    const start = worldToScreen(shape.start, size, viewport);
+    const end = worldToScreen(shape.end, size, viewport);
+    ctx.moveTo(start.x, start.y);
+    ctx.lineTo(end.x, end.y);
+    anchor = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+  } else if (shape.kind === "arcLine") {
+    traceCanvasArc(ctx, size, viewport, shape);
+    anchor = worldToScreen(shape.start, size, viewport);
+  } else {
+    const firstSegment = shape.segments[0];
+    if (!firstSegment) { ctx.restore(); return; }
+    traceCanvasSegments(ctx, size, viewport, shape.segments);
+    anchor = worldToScreen(firstSegment.start, size, viewport);
+  }
+  ctx.strokeStyle = theme.error;
+  ctx.globalAlpha = 0.28;
+  ctx.lineWidth = 8;
+  ctx.setLineDash([]);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([5, 4]);
+  ctx.stroke();
+
+  const { x, y } = anchor;
+  ctx.setLineDash([]);
+  ctx.fillStyle = theme.error;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 18);
+  ctx.lineTo(x + 8, y - 4);
+  ctx.lineTo(x - 8, y - 4);
+  ctx.lineTo(x, y - 18);
+  ctx.fill();
+
+  ctx.strokeStyle = theme.background;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 13);
+  ctx.lineTo(x, y - 9);
+  ctx.moveTo(x, y - 6.5);
+  ctx.lineTo(x, y - 6.4);
+  ctx.stroke();
+  if (showName && shape.name.trim()) {
+    ctx.fillStyle = theme.error;
+    ctx.font = "12px sans-serif";
+    ctx.fillText(shape.name, x + 11, y - 6);
+  }
+  ctx.restore();
+};
+
 export const renderCanvasGeometry = ({
   ctx,
   size,
@@ -258,6 +366,9 @@ export const renderCanvasGeometry = ({
   canvasTheme = LEGACY_CANVAS_THEME,
   canvasGridSettings = DEFAULT_CANVAS_GRID_SETTINGS,
   showCanvasPoints,
+  retainedErrorGeometry = [],
+  showCanvasGeometryNames = false,
+  showCanvasPointNames = false,
   isPointPickActive,
   isNumericReferencePickActive,
   isLinePickActive,
@@ -335,17 +446,8 @@ export const renderCanvasGeometry = ({
     if (!visibleElementIds.has(arc.elementId)) continue;
     const isSelected = selectedElementIdSet.has(arc.elementId);
     const isPrimarySelected = arc.elementId === selectedElementId;
-    const center = worldToScreen(arc.center, size, viewport);
-    const radius = Math.max(arc.radius, 0) * viewport.zoom;
     ctx.beginPath();
-    ctx.arc(
-      center.x,
-      center.y,
-      radius,
-      -((arc.startAngleDeg * Math.PI) / 180),
-      -(((arc.startAngleDeg + arc.sweepAngleDeg) * Math.PI) / 180),
-      arc.sweepAngleDeg >= 0
-    );
+    traceCanvasArc(ctx, size, viewport, arc);
     const shouldStroke = applyGeometryStroke({
       ctx,
       elementId: arc.elementId,
@@ -366,14 +468,7 @@ export const renderCanvasGeometry = ({
     const isSelected = selectedElementIdSet.has(curve.elementId);
     const isPrimarySelected = curve.elementId === selectedElementId;
     ctx.beginPath();
-    curve.segments.forEach((segment, index) => {
-      const start = worldToScreen(segment.start, size, viewport);
-      const control1 = worldToScreen(segment.control1, size, viewport);
-      const control2 = worldToScreen(segment.control2, size, viewport);
-      const end = worldToScreen(segment.end, size, viewport);
-      if (index === 0) ctx.moveTo(start.x, start.y);
-      ctx.bezierCurveTo(control1.x, control1.y, control2.x, control2.y, end.x, end.y);
-    });
+    traceCanvasSegments(ctx, size, viewport, curve.segments);
     const shouldStroke = applyGeometryStroke({
       ctx,
       elementId: curve.elementId,
@@ -394,31 +489,7 @@ export const renderCanvasGeometry = ({
     const isSelected = selectedElementIdSet.has(line.elementId);
     const isPrimarySelected = line.elementId === selectedElementId;
     ctx.beginPath();
-    line.segments.forEach((segment, index) => {
-      const start = worldToScreen(segment.start, size, viewport);
-      if (index === 0) ctx.moveTo(start.x, start.y);
-      if (segment.kind === "line") {
-        const end = worldToScreen(segment.end, size, viewport);
-        ctx.lineTo(end.x, end.y);
-        return;
-      }
-      if (segment.kind === "bezier") {
-        const control1 = worldToScreen(segment.control1, size, viewport);
-        const control2 = worldToScreen(segment.control2, size, viewport);
-        const end = worldToScreen(segment.end, size, viewport);
-        ctx.bezierCurveTo(control1.x, control1.y, control2.x, control2.y, end.x, end.y);
-        return;
-      }
-      const center = worldToScreen(segment.center, size, viewport);
-      ctx.arc(
-        center.x,
-        center.y,
-        Math.max(segment.radius, 0) * viewport.zoom,
-        -((segment.startAngleDeg * Math.PI) / 180),
-        -(((segment.startAngleDeg + segment.sweepAngleDeg) * Math.PI) / 180),
-        segment.sweepAngleDeg >= 0
-      );
-    });
+    traceCanvasSegments(ctx, size, viewport, line.segments);
     const shouldStroke = applyGeometryStroke({
       ctx,
       elementId: line.elementId,
@@ -441,12 +512,7 @@ export const renderCanvasGeometry = ({
     const isSelected = selectedElementIdSet.has(polyline.elementId);
     const isPrimarySelected = polyline.elementId === selectedElementId;
     ctx.beginPath();
-    polyline.segments.forEach((segment, index) => {
-      const start = worldToScreen(segment.start, size, viewport);
-      const end = worldToScreen(segment.end, size, viewport);
-      if (index === 0) ctx.moveTo(start.x, start.y);
-      ctx.lineTo(end.x, end.y);
-    });
+    traceCanvasSegments(ctx, size, viewport, polyline.segments);
     const shouldStroke = applyGeometryStroke({
       ctx,
       elementId: polyline.elementId,
@@ -529,6 +595,12 @@ export const renderCanvasGeometry = ({
     else if (kind === "polyline") drawPolylines();
     else if (kind === "text") continue;
     else drawPoints();
+  }
+
+  for (const shape of retainedErrorGeometry) {
+    if (!visibleElementIds.has(shape.elementId) || (shape.kind === "point" && !showCanvasPoints)) continue;
+    drawRetainedErrorGeometry(ctx, size, viewport, canvasTheme, shape,
+      shape.kind === "point" ? showCanvasPointNames : showCanvasGeometryNames);
   }
 
   if (mirrorCopyPreviews?.size) {
