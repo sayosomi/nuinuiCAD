@@ -4957,6 +4957,16 @@ textarea {
   overscroll-behavior: contain;
 }
 
+.canvas-overlap-candidate-menu.reference-pick-candidate-tree {
+  width: max-content;
+  min-width: 0;
+  max-width: calc(100% - 16px);
+}
+
+.reference-pick-candidate-tree .canvas-overlap-candidate-menu__contents {
+  overflow-y: auto;
+}
+
 .canvas-overlap-candidate-menu__disclosure {
   border-top: 1px solid color-mix(in srgb, var(--canvas-foreground) 54%, var(--canvas-background)) !important;
   color: var(--canvas-foreground) !important;
@@ -4990,6 +5000,12 @@ textarea {
   padding: 8px 10px;
   color: var(--canvas-foreground);
   text-align: left;
+}
+
+.reference-pick-candidate-tree button {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  overflow-wrap: anywhere;
 }
 
 .canvas-overlap-candidate-menu button small {

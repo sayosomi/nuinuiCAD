@@ -263,12 +263,24 @@ describe("useVSCodeReferencePickSession readiness lifecycle", () => {
     const { context, request, snapshot } = incompleteFixtureFor(candidates === "empty", partialList);
     const prepareCandidateSnapshot = vi.fn(async () => snapshot);
     const api = createApi();
+    const onBeforeSessionStart = vi.fn(() => {
+      expect(resultMessages(api)).toEqual([]);
+    });
     const hook = renderHook(() => useVSCodeReferencePickSession({ api,
       currentContextFor: () => context,
       currentReferencePickAuthorityFor: () => ({ documentVersion: DOCUMENT_VERSION, normalizedSource: context.source.normalizedSource }),
-      prepareCandidateSnapshot
+      prepareCandidateSnapshot,
+      onBeforeSessionStart
     }));
-    await act(async () => dispatch(request));
+    if (candidates === "empty") {
+      dispatch(request);
+      expect(onBeforeSessionStart).not.toHaveBeenCalled();
+      expect(hook.result.current.session).toBeNull();
+      await act(async () => {});
+    } else {
+      dispatch(request);
+    }
+    expect(onBeforeSessionStart).toHaveBeenCalledTimes(1);
     expect(prepareCandidateSnapshot).toHaveBeenCalledTimes(candidates === "empty" ? 1 : 0);
     expect(resultMessages(api)).toMatchObject([{ status: "started", candidateReferences: expect.arrayContaining([{ base: "A" }]) }]);
     expect(hook.result.current.session?.candidates).toHaveLength(1);
@@ -353,19 +365,25 @@ describe("useVSCodeReferencePickSession readiness lifecycle", () => {
     expect(resultMessages(api)).toHaveLength(1);
   });
 
-  it("keeps the warm current path immediate and starts it once", () => {
+  it("runs the interaction cleanup once before publishing a warm start", () => {
     const fixture = fixtureFor();
     const api = createApi();
-    const hook = renderHook(({ evaluationIsCurrent }) => useVSCodeReferencePickSession({
+    const onBeforeSessionStart = vi.fn(() => {
+      expect(resultMessages(api)).toEqual([]);
+      expect(hook.result.current.session).toBeNull();
+    });
+    const hook = renderHook(() => useVSCodeReferencePickSession({
       api,
-      currentContextFor: () => contextFor(fixture, evaluationIsCurrent),
-      currentReferencePickAuthorityFor: () => authorityFor(fixture)
-    }), { initialProps: { evaluationIsCurrent: true } });
+      currentContextFor: () => contextFor(fixture, true),
+      currentReferencePickAuthorityFor: () => authorityFor(fixture),
+      onBeforeSessionStart
+    }));
 
     dispatch(fixture.request);
+    hook.rerender();
 
-    expect(resultMessages(api)).toHaveLength(1);
-    expect(resultMessages(api)[0]?.status).toBe("started");
+    expect(onBeforeSessionStart).toHaveBeenCalledTimes(1);
+    expect(resultMessages(api)).toMatchObject([{ status: "started" }]);
     expect(hook.result.current.session).not.toBeNull();
   });
 
@@ -446,10 +464,12 @@ describe("useVSCodeReferencePickSession readiness lifecycle", () => {
     const fixture = fixtureFor();
     const mismatched = fixtureFor(sourceFor(20));
     const api = createApi();
+    const onBeforeSessionStart = vi.fn();
     const mismatchedHook = renderHook(() => useVSCodeReferencePickSession({
       api,
       currentContextFor: () => contextFor(mismatched, true),
-      currentReferencePickAuthorityFor: () => authorityFor(fixture)
+      currentReferencePickAuthorityFor: () => authorityFor(fixture),
+      onBeforeSessionStart
     }));
 
     dispatch(fixture.request);
@@ -465,19 +485,23 @@ describe("useVSCodeReferencePickSession readiness lifecycle", () => {
     renderHook(() => useVSCodeReferencePickSession({
       api: validContextApi,
       currentContextFor: () => contextFor(fixture, true),
-      currentReferencePickAuthorityFor: () => authorityFor(fixture)
+      currentReferencePickAuthorityFor: () => authorityFor(fixture),
+      onBeforeSessionStart
     }));
     dispatch(invalidProofRequest);
+    expect(onBeforeSessionStart).not.toHaveBeenCalled();
     expect(resultMessages(validContextApi)).toMatchObject([{ status: "stale", requestId: invalidProofRequest.requestId }]);
   });
 
   it("cancels pending and active requests without mutating Source", () => {
     const pendingFixture = fixtureFor();
     const pendingApi = createApi();
+    const onBeforeSessionStart = vi.fn();
     const pendingHook = renderHook(({ evaluationIsCurrent }) => useVSCodeReferencePickSession({
       api: pendingApi,
       currentContextFor: () => contextFor(pendingFixture, evaluationIsCurrent),
-      currentReferencePickAuthorityFor: () => authorityFor(pendingFixture)
+      currentReferencePickAuthorityFor: () => authorityFor(pendingFixture),
+      onBeforeSessionStart
     }), { initialProps: { evaluationIsCurrent: false } });
     const pendingSource = pendingFixture.source;
     dispatch(pendingFixture.request);
@@ -488,6 +512,7 @@ describe("useVSCodeReferencePickSession readiness lifecycle", () => {
       documentVersion: pendingFixture.request.documentVersion
     });
     act(() => pendingHook.rerender({ evaluationIsCurrent: true }));
+    expect(onBeforeSessionStart).not.toHaveBeenCalled();
     expect(resultMessages(pendingApi)).toEqual([]);
     expect(pendingHook.result.current.session).toBeNull();
     expect(pendingFixture.source).toBe(pendingSource);
@@ -535,20 +560,27 @@ it.each(["C", "F"] as const)("#1623 %s consumes a graph Pick snapshot despite a 
     let context: VscodeReferencePickCurrentContext = { source: f.source, compiled: f.standalone, evaluation: f.evaluation,
       evaluationIsCurrent: false, graph: { rootDocumentId: f.request.documentUri, graphRevision: 41, sourceRevision: 12, ready: false } };
     const prepare = vi.fn();
+    const onBeforeSessionStart = vi.fn(() => {
+      expect(resultMessages(api).at(-1)?.status).not.toBe("started");
+      expect(hook.result.current.session).toBeNull();
+    });
     const hook = renderHook(() => useVSCodeReferencePickSession({ api, currentContextFor: () => context,
       currentReferencePickAuthorityFor: version => version === 7 ? { documentVersion: 7, normalizedSource: f.source.normalizedSource } : null,
-      prepareCandidateSnapshot: prepare }));
+      prepareCandidateSnapshot: prepare, onBeforeSessionStart }));
     dispatch(message);
     expect(resultMessages(api)).toEqual([]);
+    expect(onBeforeSessionStart).not.toHaveBeenCalled();
     context = { ...context, graph: { ...context.graph!, ready: true } };
     hook.rerender();
     expect(resultMessages(api).at(-1)?.status).toBe("started");
+    expect(onBeforeSessionStart).toHaveBeenCalledTimes(1);
     expect(prepare).not.toHaveBeenCalled();
     expect(hook.result.current.session?.candidates.flatMap(c => c.options.map(o => o.reference.base))).toContain("A");
     act(() => hook.result.current.cancel());
     expect(resultMessages(api).at(-1)?.status).toBe("canceled");
     dispatch({ ...message, requestId: 2, graphSnapshot: { ...graphSnapshot, result: { ...graphSnapshot.result, requestId: 2 } } });
     expect(resultMessages(api).at(-1)?.status).toBe("started");
+    expect(onBeforeSessionStart).toHaveBeenCalledTimes(2);
     context = { ...context, graph: { ...context.graph!, graphRevision: 42 } };
     hook.rerender();
     expect(resultMessages(api).at(-1)?.status).toBe("stale");

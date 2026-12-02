@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { createElement } from "react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -136,6 +136,7 @@ const renderOverlay = (
     canvasLayerPresentation?: CanvasLayerPresentation;
     canvasTheme?: typeof LEGACY_CANVAS_THEME;
     showCanvasGeometryNames?: boolean;
+    viewportSize?: { width: number; height: number };
   } = {},
   presentation?: ReturnType<typeof webviewCanvasPresentationFor>
 ) => {
@@ -152,7 +153,7 @@ const renderOverlay = (
   const elementFor = (nextSession: VscodeReferencePickCanvasSession, nextSurface: typeof surface) =>
     createElement(VSCodeReferencePickOverlay, ({
       canvasFocusRef: { current: viewport },
-      viewportSize: { width: 640, height: 480 },
+      viewportSize: nextSurface.viewportSize ?? { width: 640, height: 480 },
       canvasViewport: { panX: 0, panY: 0, zoom: 1 },
       canvasTheme: nextSurface.canvasTheme ?? LEGACY_CANVAS_THEME,
       elements: nextSurface.elements ?? [],
@@ -1122,6 +1123,242 @@ describe("VSCodeReferencePickOverlay", () => {
     expect(screen.getByRole("option", { name: /startPoint\.x/ })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /長さ/ })).toBeNull();
 
+    view.unmount();
+    viewport.remove();
+  });
+
+  it("starts with drawable roots and preserves the geometry, endpoint and numeric leaves", () => {
+    const base = { base: "draft::Seam", occurrenceIndex: 2 };
+    const candidate: ReferencePickCandidate = {
+      ...numericLineCandidate,
+      options: [
+        { kind: "geometry", label: "Seam", reference: base, authority: { status: "unverified", reason: "Browse" } },
+        { ...pointCandidate({ elementId: "Base", reference: { ...base, pointKey: "start" }, x: -100 }).options[0]!,
+          reference: { ...base, pointKey: "start" } },
+        ...numericLineStartCandidate.options.map(option => ({
+          ...option, reference: base,
+          ...(option.kind === "numericProperty" && option.subgeometry.kind === "body"
+            ? { authority: { status: "incompatible" as const, reason: "Fixture destination excludes length" } }
+            : {})
+        }))
+      ]
+    };
+    const session = { ...sessionFor({ candidates: [candidate] }), target: null };
+    const surface = { elements: [numericLineElement], evaluation: numericLineEvaluation };
+    const { viewport, view, callbacks } = renderOverlay(session, {}, surface);
+    const open = () => fireEvent.pointerDown(viewport, { button: 0, clientX: 220, clientY: 240 });
+    const tree = () => screen.getByRole("tree", { name: "Reference Pick geometry candidates" });
+    const rows = () => within(tree()).getAllByRole("treeitem");
+    const rowNames = () => rows().map(row => row.querySelector("strong")?.lastChild?.textContent);
+    const expand = () => {
+      fireEvent.click(rows()[0]!);
+      fireEvent.click(within(tree()).getByRole("treeitem", { name: /^startPoint/ }));
+    };
+    open();
+    // On the base checkpoint these are four separate options for one drawable.
+    expect(screen.queryAllByRole("treeitem").length || screen.getAllByRole("option").length).toBe(1);
+    expect(rowNames()).toEqual(["draft::Seam[2]"]);
+    expect(rows()[0]).toHaveAttribute("aria-expanded", "false");
+    expand();
+    expect(rowNames()).toEqual([
+      "draft::Seam[2]", "startPoint", ".x", ".y",
+      "startAngleDeg", "draft::Seam[2].start", "draft::Seam[2]", "length"
+    ]);
+    expect(within(tree()).getByRole("treeitem", { name: "draft::Seam[2] 正規参照 · 未検証" })).toBeInTheDocument();
+    expect(within(tree()).getByRole("treeitem", { name: "length draft::Seam[2].length · 不適合" })).toBeInTheDocument();
+    expect(callbacks.onSelect).not.toHaveBeenCalled();
+    expect(callbacks.onSelectNumericProperty).not.toHaveBeenCalled();
+    expect(callbacks.onConfirm).not.toHaveBeenCalled();
+
+    const leaves = [
+      { index: 2, reference: base, property: "startPoint.x", point: true },
+      { index: 3, reference: base, property: "startPoint.y", point: true },
+      { index: 4, reference: base, property: "startAngleDeg", point: true },
+      { index: 5, reference: { ...base, pointKey: "start" } },
+      { index: 6, reference: base },
+      { index: 7, reference: base, property: "length", point: false }
+    ];
+    for (const [index, leaf] of leaves.entries()) {
+      if (index > 0) { open(); expand(); }
+      vi.mocked(callbacks.onSelect).mockClear();
+      vi.mocked(callbacks.onSelectNumericProperty).mockClear();
+      fireEvent.click(rows()[leaf.index]!);
+      expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith({
+        candidateElementId: "Base",
+        reference: leaf.reference,
+        ...(leaf.property ? { numericSubgeometry: leaf.point
+          ? { kind: "point", anchor: { mode: "derived", elementId: "Base", pointKey: "start" } }
+          : { kind: "body" } } : {})
+      });
+      if (leaf.property) expect(callbacks.onSelectNumericProperty).toHaveBeenCalledExactlyOnceWith(leaf.property);
+      else expect(callbacks.onSelectNumericProperty).not.toHaveBeenCalled();
+      expect(screen.queryByRole("tree")).toBeNull();
+      expect(viewport).toHaveFocus();
+    }
+    expect(callbacks.onConfirm).not.toHaveBeenCalled();
+    view.unmount();
+    viewport.remove();
+  });
+
+  it("rejects a removed numeric property even when the same drawable remains visible", () => {
+    const browse = (candidate: ReferencePickCandidate) => ({ ...sessionFor({ candidates: [candidate] }), target: null });
+    const surface = { elements: [numericLineElement], evaluation: numericLineEvaluation };
+    const { viewport, view, callbacks, rerender } = renderOverlay(browse(numericLineCandidate), {}, surface);
+    fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    const option = numericLineCandidate.options[0]!;
+    if (option.kind !== "numericProperty") throw new Error("Expected numeric option");
+    rerender(browse({ ...numericLineCandidate, options: [{ ...option, properties: ["startAngleDeg"] }] }));
+    expect(screen.queryByRole("option", { name: /length/ })).toBeNull();
+    fireEvent.keyDown(viewport, { key: "Enter" });
+    expect(callbacks.onSelectNumericProperty).toHaveBeenCalledExactlyOnceWith("startAngleDeg");
+    view.unmount();
+    viewport.remove();
+  });
+
+  it("dismisses the previous Browse property chooser when clicking a different single reference", () => {
+    const point = pointCandidate({ elementId: "other", reference: { base: "Other" }, x: 140 });
+    const session = { ...sessionFor({ candidates: [numericLineCandidate, point] }), target: null };
+    const { viewport, view, callbacks } = renderOverlay(session, {}, {
+      elements: [numericLineElement], evaluation: numericLineEvaluation
+    });
+    fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+    expect(screen.getByRole("listbox", { name: "Reference Pick numeric properties" })).toBeInTheDocument();
+    fireEvent.pointerDown(viewport, { button: 0, clientX: 460, clientY: 240 });
+    expect(callbacks.onSelect).toHaveBeenLastCalledWith({ candidateElementId: "other", reference: { base: "Other" } });
+    expect(screen.queryByRole("listbox", { name: "Reference Pick numeric properties" })).toBeNull();
+    expect(callbacks.onSelectNumericProperty).not.toHaveBeenCalled();
+    view.unmount();
+    viewport.remove();
+  });
+
+  it("navigates and scrolls visible Browse rows in a narrow Canvas with same-name drawables", () => {
+    const candidates = [
+      pointCandidate({ elementId: "first", reference: { base: "group::LongPoint" } }),
+      pointCandidate({ elementId: "second", reference: { base: "group::LongPoint" } })
+    ];
+    const session = { ...sessionFor({ candidates }), target: null };
+    const { viewport, view, callbacks } = renderOverlay(session, {}, { viewportSize: { width: 112, height: 96 } });
+    fireEvent.pointerDown(viewport, { button: 0, clientX: 56, clientY: 48 });
+    const tree = screen.getByRole("tree");
+    const active = () => document.getElementById(tree.getAttribute("aria-activedescendant")!);
+    expect(tree).toHaveFocus();
+    expect(tree).toHaveStyle({ maxHeight: "78px" });
+    expect(cssValue(".canvas-overlap-candidate-menu.reference-pick-candidate-tree", "max-width")).toBe("calc(100% - 16px)");
+    expect(cssValue(".reference-pick-candidate-tree button", "overflow-wrap")).toBe("anywhere");
+    expect(active()).toHaveTextContent("second");
+    expect(screen.getAllByRole("treeitem")).toHaveLength(2);
+
+    const key = (key: string) => fireEvent.keyDown(tree, { key });
+    key("Enter");
+    expect(active()).toHaveAttribute("aria-expanded", "true");
+    const [, child] = screen.getAllByRole("treeitem");
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(child!, "scrollIntoView", { value: scrollIntoView });
+    key("ArrowRight");
+    expect(active()).toBe(child);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    key("ArrowLeft");
+    expect(active()).toHaveTextContent("second");
+    key("ArrowLeft");
+    expect(active()).toHaveAttribute("aria-expanded", "false");
+    expect(callbacks.onSelect).not.toHaveBeenCalled();
+    key("ArrowUp");
+    expect(active()).toHaveTextContent("first");
+
+    const viewportWheel = vi.fn();
+    viewport.addEventListener("wheel", viewportWheel);
+    const wheel = () => {
+      const event = new WheelEvent("wheel", { deltaY: 24, cancelable: true, bubbles: true });
+      act(() => tree.dispatchEvent(event));
+      return event;
+    };
+    expect(wheel().defaultPrevented).toBe(true);
+    expect(active()).toHaveTextContent("second");
+    Object.defineProperties(tree, { scrollHeight: { value: 150 }, clientHeight: { value: 78 } });
+    expect(wheel().defaultPrevented).toBe(false);
+    expect(active()).toHaveTextContent("second");
+    expect(viewportWheel).not.toHaveBeenCalled();
+    key("ArrowDown");
+    expect(active()).toHaveTextContent("first");
+    fireEvent.click(active()!);
+    expect(active()).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(active()!);
+    expect(active()).toHaveAttribute("aria-expanded", "false");
+    key("ArrowRight");
+    key("ArrowRight");
+    key("Enter");
+    expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith({ candidateElementId: "first", reference: { base: "group::LongPoint" } });
+    expect(viewport).toHaveFocus();
+    expect(callbacks.onConfirm).not.toHaveBeenCalled();
+    view.unmount();
+    viewport.remove();
+  });
+
+  it("discards Browse leaves removed by visibility, request replacement and session end", () => {
+    const candidates = [
+      pointCandidate({ elementId: "A", reference: { base: "A" } }),
+      pointCandidate({ elementId: "B", reference: { base: "B" } })
+    ];
+    const session = { ...sessionFor({ candidates }), target: null };
+    const defaultLayerId = "source-layer:builtin:default";
+    const presentation: CanvasLayerPresentation = {
+      layers: [{ id: defaultLayerId, name: "default", label: "default", isDefault: true },
+        { id: "marks", name: "marks", label: "marks", isDefault: false }],
+      hiddenLayerIds: new Set(),
+      layerIdByElementId: new Map([["A", defaultLayerId], ["B", "marks"]]),
+      unmappedModuleDrawableIds: new Set()
+    };
+    const surface = { canvasLayerPresentation: presentation };
+    const { viewport, view, callbacks, rerender } = renderOverlay(session, {}, surface);
+    const open = () => fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+    const expand = () => {
+      const tree = screen.getByRole("tree");
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      const leaf = tree.querySelector<HTMLElement>('[role="treeitem"][aria-level="2"]');
+      if (!leaf) throw new Error("Expected an expanded leaf");
+      return leaf;
+    };
+
+    open();
+    const hiddenLeaf = expand();
+    expect(hiddenLeaf).toHaveTextContent("B");
+    rerender(session, { canvasLayerPresentation: { ...presentation, hiddenLayerIds: new Set(["marks"]) } });
+    expect(screen.getAllByRole("treeitem")).toHaveLength(1);
+    fireEvent.click(hiddenLeaf);
+    expect(callbacks.onSelect).not.toHaveBeenCalled();
+
+    rerender(session, surface);
+    expect(screen.getAllByRole("treeitem")).toHaveLength(1);
+    const replacedLeaf = expand();
+    expect(replacedLeaf).toHaveTextContent("A");
+    const replacement = { ...session, request: { ...session.request, requestId: 2 } };
+    rerender(replacement, surface);
+    expect(screen.queryByRole("tree")).toBeNull();
+    fireEvent.click(replacedLeaf);
+    expect(callbacks.onSelect).not.toHaveBeenCalled();
+    expect(viewport).toHaveFocus();
+
+    open();
+    const endedLeaf = expand();
+    rerender({ ...replacement, draft: { ...replacement.draft, status: "canceled" } }, surface);
+    expect(screen.queryByRole("tree")).toBeNull();
+    fireEvent.click(endedLeaf);
+    expect(callbacks.onSelect).not.toHaveBeenCalled();
+    expect(viewport).toHaveFocus();
+
+    rerender(replacement, surface);
+    open();
+    expand();
+    rerender({ ...replacement, candidates: [] }, surface);
+    expect(screen.queryByRole("tree")).toBeNull();
+    expect(viewport).toHaveFocus();
+    open();
+    expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith(null);
+    rerender({ ...replacement, candidates: [candidates[0]!] }, surface);
+    open();
+    expect(screen.queryByRole("tree")).toBeNull();
+    expect(callbacks.onSelect).toHaveBeenLastCalledWith({ candidateElementId: "A", reference: { base: "A" } });
     view.unmount();
     viewport.remove();
   });

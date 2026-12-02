@@ -960,6 +960,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       currentReferencePickAuthorityFor,
       canvasLayerPresentation,
       ...(evaluateReferencePickCandidate ? { prepareCandidateSnapshot } : {}),
+      onBeforeSessionStart: () => {
+        const canvas = drawingCanvasRef.current;
+        canvas?.clearPendingCanvasPointerIntent();
+        canvas?.clearEditorFocusReservation();
+        canvas?.finalizeCanvasInteraction();
+      },
       canStart: () => !suppressUnverifiedGeometry && !compilerFailureMessage && !staleCanvasPresentation && !coordinatePointCreationActive && !(
         useCadUiStore.getState().activePickModeSession || referencePickActiveRef.current
       )

@@ -2,8 +2,17 @@ import type { ElementId } from "../types/geometry";
 import {
   referencePickCandidateOptionKey,
   type ReferencePickCandidate,
+  type ReferencePickCandidateOption,
   type ReferencePickGeometryOption
 } from "../model/referencePickCandidates";
+import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
+import { referencePickReferenceKey, referencePickSourceForReference } from "./referencePickProtocol";
+
+export type ReferencePickCandidateMenuHit = {
+  candidateElementId: ElementId;
+  option: ReferencePickCandidateOption;
+  explanation?: ReferencePickCandidateExplanation;
+};
 
 export type ReferencePickCandidateExplanation =
   | "individualOccurrence"
@@ -75,4 +84,115 @@ export const referencePickCandidatePresentationForHits = (
   }
 
   return { primary, details };
+};
+
+
+type BrowseCandidateLeaf = {
+  id: string;
+  label: string;
+  kind: "leaf";
+  hit: ReferencePickCandidateMenuHit;
+  property?: NumericComputedGeometryProperty;
+};
+
+type BrowseCandidateBranch = {
+  id: string;
+  label: string;
+  kind: "branch";
+  children: BrowseCandidateNode[];
+  explanation?: ReferencePickCandidateExplanation;
+  drawableLabel?: string;
+};
+
+type BrowseCandidateNode = BrowseCandidateBranch | BrowseCandidateLeaf;
+
+export const referencePickBrowseTree = (hits: readonly ReferencePickCandidateMenuHit[]): BrowseCandidateBranch[] => {
+  const roots = new Map<string, BrowseCandidateBranch & { candidateElementId: ElementId }>();
+  const branches = new Map<string, BrowseCandidateBranch>();
+  const occurrencesByDrawable = new Set(hits.filter(({ option }) => option.reference.occurrenceIndex !== undefined)
+    .map(({ candidateElementId, option }) => JSON.stringify([candidateElementId, option.reference.base])));
+
+  for (const hit of hits) {
+    const { candidateElementId, option } = hit;
+    const { base, occurrenceIndex } = option.reference;
+    const rootReference = { base, occurrenceIndex };
+    const rootId = JSON.stringify([candidateElementId, referencePickReferenceKey(rootReference)]);
+    let root = roots.get(rootId);
+    if (!root) {
+      root = {
+        id: rootId,
+        kind: "branch",
+        candidateElementId,
+        label: referencePickSourceForReference(rootReference),
+        explanation: occurrenceIndex !== undefined ? "individualOccurrence"
+          : occurrencesByDrawable.has(JSON.stringify([candidateElementId, base])) ? "allOccurrences" : "sourceGeometry",
+        children: []
+      };
+      roots.set(rootId, root);
+    }
+    const optionKey = referencePickCandidateOptionKey(option);
+    if (option.kind !== "numericProperty") {
+      root.children.push({
+        id: JSON.stringify([rootId, optionKey]),
+        kind: "leaf",
+        label: referencePickSourceForReference(option.reference),
+        hit
+      });
+      continue;
+    }
+    for (const property of option.properties) {
+      const path = property.split(".");
+      const leafName = path.pop()!;
+      let parent: BrowseCandidateBranch = root;
+      for (const segment of path) {
+        const id = JSON.stringify([parent.id, segment]);
+        let branch = branches.get(id);
+        if (!branch) {
+          branch = { id, kind: "branch", label: segment, children: [] };
+          parent.children.push(branch);
+          branches.set(id, branch);
+        }
+        parent = branch;
+      }
+      parent.children.push({
+        id: JSON.stringify([rootId, optionKey, property]),
+        kind: "leaf",
+        label: path.length ? `.${leafName}` : leafName,
+        hit,
+        property
+      });
+    }
+  }
+
+  const labelCounts = new Map<string, number>();
+  for (const { label } of roots.values()) {
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  }
+  for (const root of roots.values()) {
+    if ((labelCounts.get(root.label) ?? 0) > 1) root.drawableLabel = root.candidateElementId;
+  }
+  return [...roots.values()];
+};
+
+export type ReferencePickBrowseRow = {
+  node: BrowseCandidateNode;
+  level: number;
+  position: number;
+  siblingCount: number;
+  parentId?: string;
+};
+
+export const visibleReferencePickBrowseRows = (
+  roots: readonly BrowseCandidateNode[],
+  expanded: ReadonlySet<string>
+): ReferencePickBrowseRow[] => {
+  const rows: ReferencePickBrowseRow[] = [];
+  const append = (nodes: readonly BrowseCandidateNode[], level: number, parentId?: string) => {
+    nodes.forEach((node, index) => {
+      rows.push({ node, level, position: index + 1, siblingCount: nodes.length, parentId });
+      if (node.kind === "branch" && expanded.has(node.id)) append(node.children, level + 1, node.id);
+    });
+  };
+  append(roots, 1);
+  return rows;
 };

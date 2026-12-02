@@ -2,6 +2,7 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { createRef } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +16,12 @@ import type { VscodeMultiDocumentCanvasRuntimePresentation } from "./multiDocume
 import { canvasPointerBoundaryFallbackShouldRun } from "../components/DrawingCanvas";
 import { worldToScreen } from "../components/canvasViewport";
 import { buildIssue1651ImportedModuleCanvasEditFixture } from "./testSupport/issue1651ImportedModuleCanvasEditFixture";
+
+import { projectReferencePickGraphSnapshot } from "./referencePickGraphSnapshot";
+import { referencePickTargetProofFor, type VscodeReferencePickStartRequest } from "./referencePickProtocol";
+
+const { pickApi } = vi.hoisted(() => ({ pickApi: { postMessage: vi.fn() } }));
+vi.mock("./vscodeWebviewApiContext", () => ({ vscodeWebviewApi: () => pickApi }));
 
 const stylesheet = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 
@@ -177,6 +184,7 @@ const clickRenderedGeometry = (
 
 describe("VSCodeDrawingCanvas transient invalid-source selection presentation", () => {
   beforeEach(() => {
+    pickApi.postMessage.mockClear();
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
 
@@ -227,6 +235,167 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     }
 
     vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+  });
+
+  it.each([
+    { mode: "browse", graph: false },
+    { mode: "target-bound", graph: false },
+    { mode: "browse", graph: true },
+    { mode: "target-bound", graph: true }
+  ] as const)("finalizes ordinary overlap before publishing a $mode Pick (graph=$graph)", ({ mode, graph }) => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 0, y: 0)",
+      "point C = coordinate(x: 60, y: 0)",
+      "line AC = segment(start: A, end: C)"
+    ].join("\n");
+    const postCanonicalSourceText = vi.fn();
+    useCadDocumentStore.getState().replaceTextDocument(source, {
+      currentFilePath: null, dirtySinceSave: false
+    });
+    const { elements, doc, compiledDocumentRevision, currentSourceRevision } = useCadDocumentStore.getState();
+    const idOf = (name: string) => elements.find(element => element.name === name)!.id;
+    const before = {
+      selectedElementId: idOf("C"),
+      selectedElementIds: [idOf("C")],
+      selectionAnchorElementId: idOf("C")
+    };
+    const evaluation = evaluateElements(elements);
+    const documentUri = "file:///workspace/root.nui";
+    const runtimePresentation: VscodeMultiDocumentCanvasRuntimePresentation | undefined = graph ? {
+      graphRevision: compiledDocumentRevision,
+      rootDocumentId: documentUri,
+      rootSourceRevision: currentSourceRevision,
+      elements,
+      evaluationLimitIndex: elements.length,
+      visibilityProfiles: [],
+      activeVisibilityProfileId: "",
+      layerSourceDocuments: [],
+      moduleMaterialization: { instanceBaseGeometrySnapshots: [], originByRuntimeElementId: new Map() }
+    } : undefined;
+    const canvas = (
+      <VSCodeDrawingCanvas
+        evaluation={evaluation}
+        evaluationState={evaluationState(evaluation, compiledDocumentRevision, compiledDocumentRevision)}
+        canvasFocusRef={createRef()}
+        multiDocumentRuntimePresentation={runtimePresentation}
+        postCanonicalSourceText={postCanonicalSourceText}
+        currentReferencePickAuthorityFor={() => ({ documentVersion: 7, normalizedSource: source })}
+      />
+    );
+    const view = render(canvas);
+    act(() => useCadUiStore.getState().applySelection(elements, before));
+    expect(useCadUiStore.getState().selectedElementId).toBe(idOf("C"));
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const ordinaryMenu = () => viewport.querySelector('[id^="canvas-overlap-candidate-"]');
+    const pickMenu = () => viewport.querySelector('[data-reference-pick-ui="true"] :is([role="listbox"], [role="tree"])');
+    const { x, y } = worldToScreen({ x: 0, y: 0 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+    const coordinates = { clientX: x, clientY: y };
+    clickRenderedGeometry(viewport, coordinates);
+    expect(ordinaryMenu()).toBeInTheDocument();
+    const initial = useCadUiStore.getState().selectedElementId;
+    fireEvent.keyDown(viewport, { key: "ArrowDown" });
+    const selected = useCadUiStore.getState().selectedElementId;
+    expect(new Set([initial, selected])).toEqual(new Set([idOf("A"), idOf("B")]));
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+
+    const position = source.indexOf("start: A") + "start: ".length;
+    const target = queryDslReferencePickTarget({
+      source: { normalizedSource: source, sourceRevision: currentSourceRevision }, position,
+      semantic: { sourceRevision: currentSourceRevision, sourceText: source, compiled: doc }
+    });
+    if (!target) throw new Error("Expected a target at segment start");
+    const request: VscodeReferencePickStartRequest = {
+      type: "referencePickStartRequest", requestId: 44, documentUri,
+      documentVersion: 7, mode, normalizedSourceOffset: position,
+      targetProof: mode === "browse" ? null : referencePickTargetProofFor(source, target)
+    };
+    const dispatch = (data: VscodeReferencePickStartRequest) => {
+      act(() => window.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    dispatch({ ...request, requestId: 43, documentVersion: 6 });
+    expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({ requestId: 43, status: "stale" }));
+    expect(ordinaryMenu()).toBeInTheDocument();
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+
+    pickApi.postMessage.mockImplementationOnce((message) => {
+      expect(message.status).toBe("started");
+      expect(useCadDocumentStore.getState().selectionPast).toEqual([before]);
+    });
+    if (runtimePresentation) {
+      const graphSnapshot = projectReferencePickGraphSnapshot({
+        request, evaluation, semantic: {
+          sourceDocumentUri: documentUri,
+          rootDocumentId: runtimePresentation.rootDocumentId,
+          documentVersion: request.documentVersion,
+          graphRevision: runtimePresentation.graphRevision,
+          sourceRevision: currentSourceRevision,
+          sourceText: source,
+          compiled: doc
+        }
+      });
+      if (!graphSnapshot) throw new Error("Expected a host graph Pick snapshot");
+      dispatch({ ...request, graphSnapshot });
+    } else {
+      dispatch(request);
+    }
+    expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({ requestId: 44, status: "started" }));
+    expect(ordinaryMenu()).toBeNull();
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([before]);
+    expect(useCadUiStore.getState().selectedElementId).toBe(selected);
+
+    fireEvent.pointerUp(viewport, { button: 0, ...coordinates, pointerId: 1 });
+    clickRenderedGeometry(viewport, coordinates, 2);
+    expect(pickMenu()).toBeInTheDocument();
+    expect(ordinaryMenu()).toBeNull();
+    if (mode === "browse") {
+      expect(pickMenu()).toHaveAttribute("role", "tree");
+      const tree = pickMenu()!;
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      expect(tree.querySelector('[aria-level="2"]')).toBeInTheDocument();
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      expect(tree.querySelector('[aria-selected="true"] small')).toHaveTextContent("AC.startPoint.x");
+      fireEvent.keyDown(tree, { key: "Enter" });
+      expect(pickMenu()).toBeNull();
+      expect(viewport).toHaveFocus();
+      expect(screen.getByText("AC.startPoint.x", { exact: true })).toBeInTheDocument();
+      expect(pickApi.postMessage.mock.calls.map(([message]) => message.status)).toEqual(["stale", "started"]);
+      fireEvent.click(screen.getByRole("button", { name: "参照をコピー" }));
+      expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        requestId: 44, status: "copy", reference: { base: "AC" }, property: "startPoint.x"
+      }));
+      fireEvent.keyDown(viewport, { key: "Enter" });
+      expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        requestId: 44, status: "explicit-edit", reference: { base: "AC" }, property: "startPoint.x"
+      }));
+      expect(useCadUiStore.getState().selectedElementId).toBe(selected);
+      expect(useCadDocumentStore.getState().selectionPast).toEqual([before]);
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      clickRenderedGeometry(viewport, coordinates, 4);
+      expect(pickMenu()).toBeInTheDocument();
+    }
+    fireEvent.keyDown(viewport, { key: "Escape" });
+    expect(pickMenu()).toBeNull();
+    if (mode === "target-bound") {
+      clickRenderedGeometry(viewport, coordinates, 4);
+      fireEvent.keyDown(viewport, { key: "Enter" });
+      expect(pickMenu()).toBeNull();
+      fireEvent.keyDown(viewport, { key: "Enter" });
+      expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({ requestId: 44, status: "confirmed" }));
+    } else {
+      fireEvent.keyDown(viewport, { key: "Escape" });
+      expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({ requestId: 44, status: "canceled" }));
+    }
+    expect(ordinaryMenu()).toBeNull();
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([before]);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(postCanonicalSourceText).not.toHaveBeenCalled();
+
+    clickRenderedGeometry(viewport, coordinates, 3);
+    expect(ordinaryMenu()).toBeInTheDocument();
   });
 
   it("excludes the complete Layers overlay from native Canvas pointer fallback while keeping geometry eligible", () => {

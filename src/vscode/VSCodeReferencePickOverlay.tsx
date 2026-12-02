@@ -1,11 +1,12 @@
 import type { RefObject } from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CanvasIdentityCandidate } from "../components/DrawingCanvasTypes";
 import { hitTestCanvasGeometryAll, type ScreenPoint } from "../components/DrawingCanvasHitTest";
 import { useCanvasOverlayData } from "../components/useCanvasOverlayData";
 import { type ViewportSize, worldToScreen } from "../components/canvasViewport";
 import { canvasThemeCssVariables, type CanvasTheme } from "../components/canvasTheme";
 import { CanvasOverlapCandidateMenu } from "../components/CanvasOverlapCandidateMenu";
+import { VSCodeReferencePickCandidateTree } from "./VSCodeReferencePickCandidateTree";
 import { candidateWheelDeltaFor } from "../components/canvasCandidateWheel";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import {
@@ -16,11 +17,14 @@ import type { ReferencePickPointHit } from "../model/referencePickHitTest";
 import {
   referencePickCandidateOptionKey,
   type ReferencePickCandidate,
-  type ReferencePickCandidateOption,
   type ReferencePickNumericPropertyOption
 } from "../model/referencePickCandidates";
 import {
+  referencePickBrowseTree,
   referencePickCandidatePresentationForHits,
+  visibleReferencePickBrowseRows,
+  type ReferencePickBrowseRow,
+  type ReferencePickCandidateMenuHit,
   type ReferencePickCandidateExplanation,
   type PresentedReferencePickGeometryOption
 } from "./referencePickCandidatePresentation";
@@ -119,12 +123,11 @@ type ReferencePickCandidateMenu = {
   detailsExpanded: boolean;
   activeIndex: number;
   requestId: number;
-};
-
-type ReferencePickCandidateMenuHit = {
-  candidateElementId: string;
-  option: ReferencePickCandidateOption;
-  explanation?: ReferencePickCandidateExplanation;
+  browse?: {
+    request: VscodeReferencePickCanvasSessionLike["request"];
+    expanded: ReadonlySet<string>;
+    activeId?: string;
+  };
 };
 
 const visibleReferencePickCandidateHits = (
@@ -138,12 +141,53 @@ const visibleReferencePickCandidateHits = (
     )
   ));
 
+type ReferencePickNumericPropertyMenu = {
+  anchor: ScreenPoint;
+  candidateElementId: string;
+  reference: ReferencePickHover["reference"];
+  optionKey: string;
+  properties: readonly NumericComputedGeometryProperty[];
+  activeIndex: number;
+  requestId: number;
+};
+
 const visibleNumericMenuProperties = (
-  menu: { candidateElementId: string; reference: ReferencePickHover["reference"]; properties: readonly NumericComputedGeometryProperty[] },
+  menu: ReferencePickNumericPropertyMenu,
   candidates: readonly ReferencePickCandidate[]
-): readonly NumericComputedGeometryProperty[] => candidates.some(candidate =>
-  candidate.elementId === menu.candidateElementId
-) ? menu.properties : [];
+): readonly NumericComputedGeometryProperty[] => {
+  const option = candidates.find(candidate => candidate.elementId === menu.candidateElementId)
+    ?.options.find(option => referencePickCandidateOptionKey(option) === menu.optionKey);
+  return option?.kind === "numericProperty"
+    ? menu.properties.filter(property => option.properties.includes(property))
+    : [];
+};
+
+const liveBrowseHits = (
+  hits: readonly ReferencePickCandidateMenuHit[],
+  candidates: readonly ReferencePickCandidate[]
+): ReferencePickCandidateMenuHit[] => {
+  const candidatesById = new Map(candidates.map(candidate => [candidate.elementId, candidate]));
+  return hits.flatMap(hit => {
+    const key = referencePickCandidateOptionKey(hit.option);
+    const option = candidatesById.get(hit.candidateElementId)?.options.find(option =>
+      referencePickCandidateOptionKey(option) === key
+    );
+    if (!option) return [];
+    if (option.kind !== "numericProperty" || hit.option.kind !== "numericProperty") {
+      return [option === hit.option ? hit : { ...hit, option }];
+    }
+    const properties = hit.option.properties.filter(property => option.properties.includes(property));
+    if (!properties.length) return [];
+    if (option === hit.option) return [hit];
+    return [{ ...hit, option: { ...option, properties } }];
+  });
+};
+
+const activeBrowseRow = (rows: readonly ReferencePickBrowseRow[], activeId?: string) =>
+  rows.find(row => row.node.id === activeId) ?? rows[0];
+
+const referencePickAuthorityLabel = (hit: ReferencePickCandidateMenuHit): string =>
+  hit.option.authority?.status === "incompatible" ? "不適合" : "未検証";
 
 const referencePickMenuKey = (menu: ReferencePickCandidateMenu): string => JSON.stringify([
   menu.requestId,
@@ -232,14 +276,6 @@ export const VSCodeReferencePickOverlay = ({
     });
     canvasFocusRef.current?.focus({ preventScroll: true });
   }, [canvasFocusRef, session.request.requestId, setCandidateMenu]);
-  type ReferencePickNumericPropertyMenu = {
-    anchor: ScreenPoint;
-    candidateElementId: string;
-    reference: ReferencePickHover["reference"];
-    properties: readonly NumericComputedGeometryProperty[];
-    activeIndex: number;
-    requestId: number;
-  };
   const [numericPropertyMenu, setNumericPropertyMenuState] = useState<ReferencePickNumericPropertyMenu | null>(null);
   const numericPropertyMenuRef = useRef<ReferencePickNumericPropertyMenu | null>(null);
   const numericPropertyWheelRemainderRef = useRef(0);
@@ -250,7 +286,7 @@ export const VSCodeReferencePickOverlay = ({
       previous.anchor.x === next.anchor.x &&
       previous.anchor.y === next.anchor.y &&
       previous.candidateElementId === next.candidateElementId &&
-      referencePickDraftKey(previous.reference) === referencePickDraftKey(next.reference) &&
+      previous.optionKey === next.optionKey &&
       previous.properties.length === next.properties.length &&
       previous.properties.every((property, index) => property === next.properties[index]);
     if (!sameMenu) numericPropertyWheelRemainderRef.current = 0;
@@ -343,71 +379,116 @@ export const VSCodeReferencePickOverlay = ({
     return candidate ? numericPropertyOptionForHover(candidate, hover) : null;
   }, [canvasVisibleCandidates]);
 
-  const activateCandidate = useCallback((index: number) => {
-    const menu = candidateMenuRef.current;
-    const visibleHits = menu ? visibleReferencePickCandidateHits(menu, canvasVisibleCandidates) : [];
-    if (!menu || menu.requestId !== session.request.requestId) return;
-    if (visibleHits.length === 0) {
-      setCandidateMenu(null);
+  const activateNumericProperty = useCallback((
+    property: NumericComputedGeometryProperty | undefined,
+    menu = numericPropertyMenuRef.current
+  ) => {
+    if (!menu || menu.requestId !== session.request.requestId || session.draft.status !== "active") return;
+    const properties = visibleNumericMenuProperties(menu, canvasVisibleCandidates);
+    if (!properties.length) {
+      setNumericPropertyMenu(null);
       return;
     }
-    const wrappedIndex = ((index % visibleHits.length) + visibleHits.length) % visibleHits.length;
-    const hit = visibleHits[wrappedIndex];
-    if (!hit) return;
-    const candidate = canvasVisibleCandidates.find((item) => item.elementId === hit.candidateElementId);
+    if (!property || !properties.includes(property)) return;
+    onSelectNumericProperty?.(property);
+    setNumericPropertyMenu(null);
+    canvasFocusRef.current?.focus({ preventScroll: true });
+  }, [canvasFocusRef, canvasVisibleCandidates, onSelectNumericProperty, session.draft.status, session.request.requestId, setNumericPropertyMenu]);
+
+  const selectCandidateHit = useCallback((
+    menu: Pick<ReferencePickCandidateMenu, "anchor" | "requestId">,
+    hit: ReferencePickCandidateMenuHit,
+    property?: NumericComputedGeometryProperty
+  ) => {
+    const candidate = canvasVisibleCandidates.find(item => item.elementId === hit.candidateElementId);
     if (!candidate) return;
     const hover = referencePickHoverForCanvasOption(candidate, hit.option);
     onSelect(hover);
-    if (
-      hit.option.kind === "numericProperty"
-    ) {
-      setNumericPropertyMenu({
+    if (hit.option.kind === "numericProperty") {
+      const numericMenu = {
         anchor: menu.anchor,
         candidateElementId: hit.candidateElementId,
         reference: hit.option.reference,
+        optionKey: referencePickCandidateOptionKey(hit.option),
         properties: hit.option.properties,
         activeIndex: 0,
-        requestId: session.request.requestId
-      });
+        requestId: menu.requestId
+      };
+      if (property) activateNumericProperty(property, numericMenu);
+      else setNumericPropertyMenu(numericMenu);
     }
     setCandidateMenu(null);
     canvasFocusRef.current?.focus({ preventScroll: true });
-  }, [
-    canvasFocusRef,
-    onSelect,
-    canvasVisibleCandidates,
-    session.request.requestId,
-    setNumericPropertyMenu,
-    setCandidateMenu
-  ]);
+  }, [activateNumericProperty, canvasFocusRef, canvasVisibleCandidates, onSelect, setCandidateMenu, setNumericPropertyMenu]);
+
+  const activateCandidate = useCallback((index: number) => {
+    const menu = candidateMenuRef.current;
+    if (!menu || menu.requestId !== session.request.requestId) return;
+    const hits = visibleReferencePickCandidateHits(menu, canvasVisibleCandidates);
+    const hit = hits[index % hits.length];
+    if (hit) selectCandidateHit(menu, hit);
+    else setCandidateMenu(null);
+  }, [canvasVisibleCandidates, selectCandidateHit, session.request.requestId, setCandidateMenu]);
+
+  const browseHits = candidateMenu?.browse ? candidateMenu.hits : null;
+  const browseTree = useMemo(() => browseHits
+    ? referencePickBrowseTree(liveBrowseHits(browseHits, canvasVisibleCandidates))
+    : [], [browseHits, canvasVisibleCandidates]);
+  const restoreCanvasFocus = useCallback(() => canvasFocusRef.current?.focus({ preventScroll: true }), [canvasFocusRef]);
+  const browseMenuIsCurrent = useCallback((menu: ReferencePickCandidateMenu) =>
+    menu.browse?.request === session.request && !session.target && session.draft.status === "active",
+    [session.draft.status, session.request, session.target]);
+
+  const navigateBrowseCandidate = useCallback((key: string | number, clickedId?: string) => {
+    const menu = candidateMenuRef.current;
+    if (!menu?.browse || !browseMenuIsCurrent(menu)) return;
+    const browse = menu.browse;
+    const rows = visibleReferencePickBrowseRows(browseTree, browse.expanded);
+    const row = clickedId ? rows.find(({ node }) => node.id === clickedId)
+      : activeBrowseRow(rows, browse.activeId);
+    if (!row) return;
+    const { node, parentId } = row;
+    const setBrowseState = (activeId: string, expanded = browse.expanded) => {
+      setCandidateMenu({ ...menu, browse: { request: session.request, activeId, expanded } });
+    };
+    const setExpanded = (open: boolean) => {
+      const next = new Set(browse.expanded);
+      if (open) next.add(node.id);
+      else next.delete(node.id);
+      setBrowseState(node.id, next);
+    };
+
+    if (typeof key === "number") {
+      const index = rows.indexOf(row);
+      const next = ((index + key) % rows.length + rows.length) % rows.length;
+      setBrowseState(rows[next]!.node.id);
+    } else if (key === "Enter" || key === "click") {
+      if (node.kind === "leaf") selectCandidateHit(menu, node.hit, node.property);
+      else setExpanded(key === "Enter" || !browse.expanded.has(node.id));
+    } else if (key === "ArrowRight" && node.kind === "branch") {
+      if (browse.expanded.has(node.id)) setBrowseState(node.children[0]!.id);
+      else setExpanded(true);
+    } else if (key === "ArrowLeft") {
+      if (node.kind === "branch" && browse.expanded.has(node.id)) setExpanded(false);
+      else if (parentId) setBrowseState(parentId);
+    }
+  }, [browseMenuIsCurrent, browseTree, selectCandidateHit, session.request, setCandidateMenu]);
 
   const cycleCandidate = useCallback((offset: number) => {
     const menu = candidateMenuRef.current;
-    const visibleHits = menu ? visibleReferencePickCandidateHits(menu, canvasVisibleCandidates) : [];
     if (!menu || menu.requestId !== session.request.requestId) return;
+    if (menu.browse) {
+      navigateBrowseCandidate(offset);
+      return;
+    }
+    const visibleHits = visibleReferencePickCandidateHits(menu, canvasVisibleCandidates);
     if (visibleHits.length === 0) {
       setCandidateMenu(null);
       return;
     }
     const next = ((menu.activeIndex + offset) % visibleHits.length + visibleHits.length) % visibleHits.length;
     setCandidateMenu({ ...menu, activeIndex: next });
-  }, [canvasVisibleCandidates, session.request.requestId, setCandidateMenu]);
-
-  const activateNumericProperty = useCallback((index: number) => {
-    const menu = numericPropertyMenuRef.current;
-    if (!menu || menu.requestId !== session.request.requestId) return;
-    const properties = visibleNumericMenuProperties(menu, canvasVisibleCandidates);
-    if (!properties.length) {
-      setNumericPropertyMenu(null);
-      return;
-    }
-    const wrappedIndex = ((index % properties.length) + properties.length) % properties.length;
-    const property = properties[wrappedIndex];
-    if (!property) return;
-    onSelectNumericProperty?.(property);
-    setNumericPropertyMenu(null);
-    canvasFocusRef.current?.focus({ preventScroll: true });
-  }, [canvasFocusRef, canvasVisibleCandidates, onSelectNumericProperty, session.request.requestId, setNumericPropertyMenu]);
+  }, [canvasVisibleCandidates, navigateBrowseCandidate, session.request.requestId, setCandidateMenu]);
 
   const cycleNumericProperty = useCallback((offset: number) => {
     const menu = numericPropertyMenuRef.current;
@@ -515,17 +596,28 @@ export const VSCodeReferencePickOverlay = ({
       event.stopImmediatePropagation();
       const screen = pointerScreenPoint(event, viewport);
       if (!session.target) {
+        const geometryHits = geometryHitsAt(screen).flatMap(hit => {
+          const candidate = canvasVisibleCandidates.find(candidate => candidate.elementId === hit.elementId);
+          return candidate?.options.flatMap(option =>
+            option.kind === "geometry" || (option.kind === "numericProperty" && option.subgeometry.kind === "body")
+              ? [{ candidateElementId: candidate.elementId, option }] : []
+          ) ?? [];
+        });
         const seen = new Set<string>();
-        const hits = [...pointHitsAt(screen), ...geometryHitsAt(screen).flatMap(hit => {
-          const candidate = canvasVisibleCandidates.find(c => c.elementId === hit.elementId);
-          return candidate?.options.filter(o => o.kind === "geometry" || (o.kind === "numericProperty" && o.subgeometry.kind === "body")).map(option => ({ candidateElementId: candidate.elementId, option })) ?? [];
-        })].filter(hit => { const key = JSON.stringify([hit.candidateElementId, referencePickCandidateOptionKey(hit.option)]); if (seen.has(key)) return false; seen.add(key); return true; });
-        if (hits.length > 1) setCandidateMenu({ anchor: screen, hits, detailHits: [], detailsExpanded: false, activeIndex: 0, requestId: session.request.requestId });
-        else {
-          const hit = hits[0];
-          const candidate = hit && canvasVisibleCandidates.find(c => c.elementId === hit.candidateElementId);
-          onSelect(candidate && hit ? referencePickHoverForCanvasOption(candidate, hit.option) : null);
-          if (hit?.option.kind === "numericProperty") setNumericPropertyMenu({ anchor: screen, candidateElementId: hit.candidateElementId, reference: hit.option.reference, properties: hit.option.properties, activeIndex: 0, requestId: session.request.requestId });
+        const hits = [...pointHitsAt(screen), ...geometryHits].filter(hit => {
+          const key = JSON.stringify([hit.candidateElementId, referencePickCandidateOptionKey(hit.option)]);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        const menu = { anchor: screen, hits, detailHits: [], detailsExpanded: false, activeIndex: 0, requestId: session.request.requestId };
+        setNumericPropertyMenu(null);
+        if (hits.length > 1) {
+          setCandidateMenu({ ...menu, browse: { request: session.request, expanded: new Set() } });
+        } else if (hits[0]) {
+          selectCandidateHit(menu, hits[0]);
+        } else {
+          onSelect(null);
         }
         viewport.focus();
         return;
@@ -621,6 +713,7 @@ export const VSCodeReferencePickOverlay = ({
                 anchor: screen,
                 candidateElementId: hit.candidateElementId,
                 reference: hit.reference,
+                optionKey: referencePickCandidateOptionKey(option),
                 properties: option.properties,
                 activeIndex: 0,
                 requestId: session.request.requestId
@@ -643,7 +736,8 @@ export const VSCodeReferencePickOverlay = ({
         if (event.key === "Enter") {
           event.preventDefault();
           event.stopImmediatePropagation();
-          activateNumericProperty(numericMenu.activeIndex);
+          const properties = visibleNumericMenuProperties(numericMenu, canvasVisibleCandidates);
+          activateNumericProperty(properties[numericMenu.activeIndex % properties.length]);
           return;
         }
         if (event.key === "Escape") {
@@ -673,6 +767,12 @@ export const VSCodeReferencePickOverlay = ({
           event.preventDefault();
           event.stopImmediatePropagation();
           cycleCandidate(event.key === "ArrowDown" ? 1 : -1);
+          return;
+        }
+        if (pointMenu.browse && ["Enter", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          navigateBrowseCandidate(event.key);
           return;
         }
         if (event.key === "Enter") {
@@ -729,15 +829,17 @@ export const VSCodeReferencePickOverlay = ({
     cycleCandidate,
     hitAt,
     geometryHitsAt,
+    navigateBrowseCandidate,
     numericPropertyForHit,
     onCancel,
     onConfirm,
     onHover,
     onSelect,
     pointHitsAt,
+    selectCandidateHit,
     canvasVisibleCandidates,
     session.draft,
-    session.request.requestId,
+    session.request,
     session.target,
     setNumericPropertyMenu,
     setPointerCandidateCursor,
@@ -862,19 +964,46 @@ export const VSCodeReferencePickOverlay = ({
       return [];
     })
   ), [canvasVisibleCandidates]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pointMenu = candidateMenuRef.current;
-    if (pointMenu && pointMenu.requestId === session.request.requestId &&
+    if (pointMenu?.browse) {
+      const hits = browseMenuIsCurrent(pointMenu) ? liveBrowseHits(pointMenu.hits, canvasVisibleCandidates) : [];
+      if (!hits.length) {
+        setCandidateMenu(null);
+      } else if (hits.length !== pointMenu.hits.length || hits.some((hit, index) => hit !== pointMenu.hits[index])) {
+        setCandidateMenu({ ...pointMenu, hits });
+      }
+    } else if (pointMenu && pointMenu.requestId === session.request.requestId &&
         visibleReferencePickCandidateHits(pointMenu, canvasVisibleCandidates).length === 0) {
       setCandidateMenu(null);
     }
     const propertyMenu = numericPropertyMenuRef.current;
-    if (propertyMenu && propertyMenu.requestId === session.request.requestId &&
-        visibleNumericMenuProperties(propertyMenu, canvasVisibleCandidates).length === 0) {
-      setNumericPropertyMenu(null);
+    if (propertyMenu && propertyMenu.requestId === session.request.requestId) {
+      const properties = visibleNumericMenuProperties(propertyMenu, canvasVisibleCandidates);
+      if (!properties.length) setNumericPropertyMenu(null);
+      else if (properties.length !== propertyMenu.properties.length) {
+        setNumericPropertyMenu({ ...propertyMenu, properties, activeIndex: propertyMenu.activeIndex % properties.length });
+      }
     }
-  }, [canvasVisibleCandidates, session.request.requestId, setCandidateMenu, setNumericPropertyMenu]);
-  const candidateMenuHits = candidateMenu && session.draft.status === "active" && candidateMenu.requestId === session.request.requestId
+  }, [browseMenuIsCurrent, canvasVisibleCandidates, session.request.requestId, setCandidateMenu, setNumericPropertyMenu]);
+
+  const currentBrowseMenu = candidateMenu?.browse && browseMenuIsCurrent(candidateMenu) ? candidateMenu : null;
+  const browseRows = currentBrowseMenu?.browse
+    ? visibleReferencePickBrowseRows(browseTree, currentBrowseMenu.browse.expanded)
+    : [];
+  const browseActiveRow = activeBrowseRow(browseRows, currentBrowseMenu?.browse?.activeId);
+  const browseRowDetail = (node: ReferencePickBrowseRow["node"]) => {
+    if (node.kind === "branch") return [
+      node.explanation && referencePickCandidateExplanationText(node.explanation, presentation),
+      node.drawableLabel
+    ].filter(Boolean).join(" · ");
+    const { hit, property } = node;
+    const detail = property
+      ? [`${referencePickSourceForReference(hit.option.reference)}.${property}`, referencePickPropertyHelp(property, presentation)]
+      : ["正規参照"];
+    return [...detail, referencePickAuthorityLabel(hit)].filter(Boolean).join(" · ");
+  };
+  const candidateMenuHits = candidateMenu && !candidateMenu.browse && session.draft.status === "active" && candidateMenu.requestId === session.request.requestId
     ? visibleReferencePickCandidateHits(candidateMenu, canvasVisibleCandidates)
     : [];
   const currentCandidateMenu = session.draft.status === "active" && candidateMenu?.requestId === session.request.requestId
@@ -894,9 +1023,7 @@ export const VSCodeReferencePickOverlay = ({
   const pointMenuCandidates = visibleCandidateMenuHits.map((hit, index) => ({
     id: `${index}-${hit.candidateElementId}-${referencePickCandidateOptionKey(hit.option)}`,
     name: referencePickSourceForReference(hit.option.reference),
-    detail: !session.target
-      ? `${hit.option.kind === "numericProperty" ? `数値プロパティ: ${hit.option.properties.join(" / ")}` : "正規参照"} · ${hit.option.authority?.status === "incompatible" ? "不適合" : "未検証"}`
-      : hit.explanation
+    detail: hit.explanation
       ? [
           referencePickCandidateExplanationText(hit.explanation, presentation),
           (candidateOwnersByOptionKey.get(referencePickCandidateOptionKey(hit.option))?.size ?? 0) > 1
@@ -917,6 +1044,9 @@ export const VSCodeReferencePickOverlay = ({
     name: [property, referencePickPropertyHelp(property, presentation)].filter(Boolean).join(" — "),
     detail: referencePickSourceForReference(currentNumericPropertyMenu.reference)
   })) ?? [];
+  const geometryMenuLabel = presentation?.text(
+    "canvas.referencePick.menu.geometryCandidates", "Reference Pick geometry candidates"
+  ) ?? "Reference Pick geometry candidates";
   return (
     <>
       <svg
@@ -987,6 +1117,21 @@ export const VSCodeReferencePickOverlay = ({
           />
         </>
       ) : null}
+      {currentBrowseMenu?.browse && browseActiveRow ? (
+        <div data-reference-pick-ui="true">
+          <VSCodeReferencePickCandidateTree
+            anchor={currentBrowseMenu.anchor}
+            viewportSize={viewportSize}
+            rows={browseRows}
+            expanded={currentBrowseMenu.browse.expanded}
+            activeId={browseActiveRow.node.id}
+            ariaLabel={geometryMenuLabel}
+            detailFor={browseRowDetail}
+            onActivate={id => navigateBrowseCandidate("click", id)}
+            onRestoreFocus={restoreCanvasFocus}
+          />
+        </div>
+      ) : null}
       {currentCandidateMenu ? (
         <div data-reference-pick-ui="true">
           <CanvasOverlapCandidateMenu
@@ -997,7 +1142,7 @@ export const VSCodeReferencePickOverlay = ({
             idPrefix="reference-pick-point-candidate"
             ariaLabel={session.target?.expectedGeometryInterface === "point" || session.target?.role === "numericPropertyBase"
               ? presentation?.text("canvas.referencePick.menu.pointCandidates", "Reference Pick point candidates") ?? "Reference Pick point candidates"
-              : presentation?.text("canvas.referencePick.menu.geometryCandidates", "Reference Pick geometry candidates") ?? "Reference Pick geometry candidates"}
+              : geometryMenuLabel}
             disclosure={currentCandidateMenu.detailHits.length > 0 ? {
               label: presentation?.text(
                 "canvas.referencePick.menu.otherCandidates",
@@ -1025,7 +1170,7 @@ export const VSCodeReferencePickOverlay = ({
               "Reference Pick numeric properties"
             ) ?? "Reference Pick numeric properties"}
             onFocusViewport={() => canvasFocusRef.current?.focus()}
-            onActivate={activateNumericProperty}
+            onActivate={index => activateNumericProperty(numericMenuProperties[index])}
           />
         </div>
       ) : null}

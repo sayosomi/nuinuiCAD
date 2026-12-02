@@ -1604,7 +1604,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     selectionMode: CanvasSelectionMode,
     selectionBefore?: SelectionSnapshot
   ) => {
-    if (candidates.length < 2) return false;
+    if (canvasModalMode || candidates.length < 2) return false;
     const first = candidates[0];
     if (!first) return false;
     const before = selectionBefore ?? hostAdapter.getCanvasSelectionSnapshot();
@@ -1619,6 +1619,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     clearHoveredElement();
     return true;
   }, [
+    canvasModalMode,
     clearHoveredElement,
     hostAdapter,
     previewOverlapSelection,
@@ -1631,8 +1632,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     isBezierHandleDragging ||
     rectangleSelectionSession ||
     pendingPointerState.kind === "waiting" ||
-    isPickModeActive ||
-    isCoordinatePointCreationActive ||
+    Boolean(canvasModalMode) ||
     hasCommandLineGhost ||
     overlapCandidateSession ||
     !evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)
@@ -1717,15 +1717,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   ]);
 
   useEffect(() => {
-    if (overlapCandidateSession && (isPickModeActive || isCoordinatePointCreationActive || commandLineSession)) {
+    if (overlapCandidateSession && (canvasModalMode || commandLineSession)) {
       finalizeOverlapSession();
     }
   }, [
-    activeNumericReferencePickTarget,
+    canvasModalMode,
     commandLineSession,
     finalizeOverlapSession,
-    isCoordinatePointCreationActive,
-    isPickModeActive,
     overlapCandidateSession
   ]);
 
@@ -1966,7 +1964,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     // selection, rectangle selection, overlap activation, and drag setup out
     // of the same gesture; the VS Code host adapter remains the authoritative
     // execution guard for any command that reaches it.
-    if (isPickModeActive) {
+    if (canvasModalMode) {
       focusCanvas();
       return;
     }
@@ -2133,7 +2131,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     isLinePickActive,
     isNumericReferencePickActive,
     isPointPickActive,
-    isPickModeActive,
+    canvasModalMode,
     isCoordinatePointCreationActive,
     hasCommandLineGhost,
     linePickCandidatesAt,
