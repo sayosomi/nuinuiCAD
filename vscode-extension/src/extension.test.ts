@@ -1,3 +1,4 @@
+import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -21,6 +22,7 @@ import {
 import {
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
+  buildMultiDocumentSemanticOccurrenceIndex,
   documentIdFromHost,
   moduleDeclarationContributor,
   savedSourceFingerprintFromHost,
@@ -64,7 +66,8 @@ import type { NuiElementsTreeNode } from "./elementsTreeProvider";
 import {
   canonicalVscodeDocumentId,
   observeVscodeMultiDocumentGraphPhases,
-  type VscodeMultiDocumentDiagnosticsState
+  type VscodeMultiDocumentDiagnosticsState,
+  type VscodeMultiDocumentGraphPhaseEvent
 } from "./multiDocumentHost";
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
 import { publishVscodeMultiDocumentGraphPublication } from "../../src/vscode/vscodeWebviewSession";
@@ -727,6 +730,21 @@ const issue1654GraphSnapshotFor = async (
     compiled
   };
 };
+
+const imageGraphDiagnosticsFor = (snapshot: Awaited<ReturnType<typeof issue1654GraphSnapshotFor>>) => ({
+  status: "current" as const,
+  owner: "multi-document" as const,
+  documentVersion: snapshot.documentVersion,
+  rootGeneration: snapshot.documentVersion,
+  snapshot: {
+    documentVersion: snapshot.documentVersion,
+    rootGeneration: snapshot.documentVersion,
+    graphRevision: snapshot.graphRevision,
+    graph: snapshot.compiled.moduleRuntimeContext!.graph,
+    compiled: snapshot.compiled,
+    diagnostics: []
+  }
+});
 
 const h3Source = [
   "nui 1",
@@ -2145,6 +2163,167 @@ describe("VS Code production document lifecycle", () => {
       }
     });
     expect(missing?.relatedInformation?.[0]?.message).toEqual(expect.any(String));
+  });
+
+  it.each(["instance before building", "instance during building", "local line", "publication reentry"])(
+    "#1841 settles a Canvas edit with %s",
+    async (focus) => {
+      const directory = await mkdtemp(join(realpathSync(tmpdir()), "nuinui-1841-canvas-"));
+      const rootPath = join(directory, "root.nui");
+      const source = [
+        "nui 1", 'import "./library.nui" as lib', 'import "./other.nui" as other',
+        "instance Bodice = lib::Panel()", "line Local = segment(start: (0, 40), end: (150, 40))"
+      ].join("\n");
+      const panelSource = (x: number, y: number) =>
+        `nui 1\nexport module Panel() {\n  export line Waist = segment(start: (0, ${y}), end: (${x}, ${y}))\n}`;
+      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      const uri = document.uri.toString();
+      const editor = editorFor(document);
+      const host = createVscodeModuleMultiDocumentHost();
+      const documentRef = document as unknown as vscode.TextDocument;
+      const phases: VscodeMultiDocumentGraphPhaseEvent[] = [];
+      const observer = observeVscodeMultiDocumentGraphPhases(event => {
+        if (event.documentUri !== uri) return;
+        phases.push(event);
+        // Bound the feedback if the old implementation repeatedly enters the Source consumer.
+        if (phases.filter(phase => phase.name === "graphBuildStarted" && phase.documentVersion === 2).length >= 6) {
+          mocks.activeTextEditor = null;
+        }
+      });
+      let panel: TestPanel | undefined;
+      const reentrantRequests: Array<ReturnType<typeof host.languageSemanticSnapshotFor>> = [];
+      try {
+        await Promise.all([
+          writeFile(join(directory, "library.nui"), panelSource(10, 0)),
+          writeFile(join(directory, "other.nui"), panelSource(60, -40))
+        ]);
+        setup(false, editor, [document], undefined, () => host.start());
+        panel = openPanelFor(editor);
+        const canvas = panel;
+        const handle = messageHandlerFor(canvas);
+        await handle({ type: "webviewReady" });
+        await vi.waitFor(() => expect(host.canvasOpenMeasurementAuthorityFor(documentRef)?.graphValid).toBe(true));
+        const first = await host.languageSemanticSnapshotFor(documentRef);
+        expect(first).toMatchObject({ documentVersion: 1, sourceText: source });
+
+        canvas.webview.postMessage.mockClear();
+        if (focus === "publication reentry") {
+          const statuses = new Set<string>();
+          canvas.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+            if (message.type === "multiDocumentGraphPublication" && message.documentVersion === 2 &&
+                !statuses.has(message.status)) {
+              statuses.add(message.status);
+              reentrantRequests.push(host.languageSemanticSnapshotFor(documentRef));
+            }
+            return Promise.resolve(true);
+          });
+        }
+        document.version = 2;
+        document.isDirty = true;
+        const edited = source + "\ninstance Extra = other::Panel()";
+        document.setSourceText(edited);
+        const focusAt = (name: string) => {
+          const position = document.positionAt(edited.indexOf(name));
+          editor.selection = { anchor: position, active: position, start: position, end: position };
+        };
+        focusAt(focus === "instance before building" ? "other::Panel" : "Local");
+        emitDocumentChange(document);
+        if (focus === "instance during building") focusAt("other::Panel");
+        await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: 2 });
+
+        const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+        const editedPhases = () => phases.filter(phase => phase.documentVersion === 2);
+        await vi.waitFor(() => {
+          expect(editedPhases().filter(phase => phase.name === "graphBuildStarted")).toHaveLength(1);
+          expect(messages()).toContainEqual(expect.objectContaining({
+            type: "multiDocumentGraphPublication", status: "current", documentVersion: 2,
+            graph: expect.objectContaining({ valid: true })
+          }));
+        });
+        const current = host.canvasOpenMeasurementAuthorityFor(documentRef);
+        expect(current).toMatchObject({ documentVersion: 2, graphValid: true });
+        expect(editedPhases().map(phase => phase.name)).toEqual(["graphBuildStarted", "currentGraphPrepared"]);
+        const publications = messages().filter(message => message.type === "multiDocumentGraphPublication");
+        expect(publications.map(message => message.status)).toEqual(["building", "building", "current"]);
+        const publication = publications.at(-1);
+        if (publication?.status !== "current" || !publication.canvasRuntime || !current) throw new Error("missing Canvas graph");
+        expect(publication.graph.rootSource.normalizedSource).toBe(edited);
+        expect(publication.graph.diagnostics).toEqual([]);
+        expect(publication.canvasRuntime.preparedRustEvaluation.rustEligible).toBe(true);
+        const { input } = publication.canvasRuntime.preparedRustEvaluation;
+        const evaluation = evaluateElementsReference(input.elements);
+        expect([...evaluation.computedGeometry.values()]).toContainEqual(expect.objectContaining({
+          kind: "line", length: 60, start: expect.objectContaining({ x: 0, y: -40 }),
+          end: expect.objectContaining({ x: 60, y: -40 })
+        }));
+        const progress = messages().filter(message => message.type === "canvasUpdateProgress").at(-1);
+        expect(progress).toMatchObject({ documentVersion: 2 });
+        expect(canvasUpdateStatusItemFor().text).toContain("$(sync~spin)");
+        const frame = {
+          documentVersion: 2, updateGeneration: progress!.generation, sourceRevision: current.sourceRevision,
+          graphIdentity: { hostDocumentUri: current.rootDocumentId, graphRevision: current.graphRevision, sourceRevision: current.sourceRevision },
+          evaluationRevision: 1, evaluationRequestRevision: 1
+        };
+        await handle({
+          type: "surfaceDiagnosticsPublication", surface: "canvas", documentVersion: 2,
+          presentationId: 1, graphIdentity: frame.graphIdentity,
+          canvasUpdate: { generation: frame.updateGeneration, frameIdentity: frame }, diagnostics: []
+        });
+        await handle({ type: "canvasFrameDrawn", ...frame });
+        expect(canvasUpdateStatusItemFor().text).not.toContain("$(sync~spin)");
+        const stable = await Promise.all([host.languageSemanticSnapshotFor(documentRef), host.languageSemanticSnapshotFor(documentRef)]);
+        expect(stable).toEqual([expect.objectContaining({ graphRevision: current.graphRevision }),
+          expect.objectContaining({ graphRevision: current.graphRevision })]);
+        if (focus === "publication reentry") {
+          expect(await Promise.all(reentrantRequests)).toEqual([
+            expect.objectContaining({ graphRevision: current.graphRevision }),
+            expect.objectContaining({ graphRevision: current.graphRevision })
+          ]);
+        }
+        expect(editedPhases().map(phase => phase.name)).toEqual(["graphBuildStarted", "currentGraphPrepared"]);
+      } finally {
+        observer.dispose();
+        panel?.dispose();
+        host.dispose();
+        await Promise.allSettled(reentrantRequests);
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it("#1841 opens an imported Canvas without automatically constructing a search index", async () => {
+    const directory = await mkdtemp(join(realpathSync(tmpdir()), "nuinui-1841-canvas-index-"));
+    const rootPath = join(directory, "root.nui");
+    const source = issue1654CaseCSource;
+    const document = documentFor(rootPath, `file://${rootPath}`, source);
+    const editor = editorFor(document);
+    const host = createVscodeModuleMultiDocumentHost();
+    const builds = vi.mocked(buildMultiDocumentSemanticOccurrenceIndex);
+    builds.mockClear();
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(join(directory, "probe.nui"), issue1654ProbeSource);
+      setup(false, editor, [document], undefined, () => host.start());
+      panel = openPanelFor(editor);
+      const canvas = panel;
+      canvas.webview.asWebviewUri = uri => `https://file.vscode-resource.test${new URL(String(uri)).pathname}`;
+      await messageHandlerFor(canvas)({ type: "webviewReady" });
+      await vi.waitFor(() => expect(canvas.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "replaceTextDocument", documentVersion: document.version,
+        imageResources: { "./reference.png": expect.stringContaining("/reference.png") }
+      })));
+      expect(builds).toHaveBeenCalledTimes(0);
+
+      const selection = document.positionAt(source.indexOf("probe::Probe") + "probe::".length);
+      const explicit = await host.provideDefinition(document as unknown as vscode.TextDocument, selection);
+      expect(explicit).toMatchObject({ handled: true, value: [{ targetUri: { fsPath: join(directory, "probe.nui") } }] });
+      expect(builds).toHaveBeenCalledTimes(1);
+    } finally {
+      builds.mockClear();
+      panel?.dispose();
+      host.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("publishes native graph errors and rejects obsolete reports after a same-version saved dependency change", async () => {
@@ -5801,12 +5980,13 @@ describe("VS Code production document lifecycle", () => {
     const document = documentFor("/tmp/front_import_instance.nui", "file:///tmp/front_import_instance.nui", issue1654CaseCSource);
     const editor = editorFor(document);
     const snapshot = await issue1654GraphSnapshotFor(document);
+    const diagnostics = imageGraphDiagnosticsFor(snapshot);
     const authorityCheck = vi.fn(async () => true);
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
+      diagnosticsStateFor: vi.fn(() => diagnostics),
       onDiagnosticsChanged: vi.fn(),
       languageSemanticSnapshotFor: vi.fn(async () => snapshot),
-      isCanvasGraphCommitAuthorityCurrent: authorityCheck
+      isSavedGraphSnapshotCurrent: authorityCheck
     };
     setup(false, editor);
 
@@ -5829,10 +6009,7 @@ describe("VS Code production document lifecycle", () => {
 
     const firstPanel = openPanelFor(editor);
     await assertPublishedRootImage(firstPanel);
-    expect(authorityCheck).toHaveBeenCalledWith(document, {
-      rootDocumentId: snapshot.rootDocumentId,
-      graphRevision: snapshot.graphRevision
-    });
+    expect(authorityCheck).toHaveBeenCalledWith(document, diagnostics.snapshot);
 
     firstPanel.dispose();
     const reopenedPanel = openPanelFor(editor);
@@ -5843,12 +6020,13 @@ describe("VS Code production document lifecycle", () => {
     const document = documentFor("/tmp/front_import_instance.nui", "file:///tmp/front_import_instance.nui", issue1654CaseCSource);
     const editor = editorFor(document);
     let snapshot = await issue1654GraphSnapshotFor(document);
+    let diagnostics = imageGraphDiagnosticsFor(snapshot);
     const authorityCheck = vi.fn(async () => true);
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: document.version, rootGeneration: document.version })),
+      diagnosticsStateFor: vi.fn(() => diagnostics),
       onDiagnosticsChanged: vi.fn(),
       languageSemanticSnapshotFor: vi.fn(async () => snapshot),
-      isCanvasGraphCommitAuthorityCurrent: authorityCheck
+      isSavedGraphSnapshotCurrent: authorityCheck
     };
     setup(false, editor);
     const panel = openPanelFor(editor);
@@ -5873,6 +6051,7 @@ describe("VS Code production document lifecycle", () => {
     document.version = 3;
     document.setSourceText(issue1654CaseCSource);
     snapshot = await issue1654GraphSnapshotFor(document, issue1654CaseCSource, 3, 43);
+    diagnostics = imageGraphDiagnosticsFor(snapshot);
     emitDocumentChange(document, 2);
     expect(commitFor(3)).toMatchObject({
       reason: "redo",
@@ -5891,10 +6070,7 @@ describe("VS Code production document lifecycle", () => {
       reason: "undo",
       imageResources: { "./reference.png": "https://file.vscode-resource.test/tmp/reference.png" }
     });
-    expect(authorityCheck).toHaveBeenCalledWith(document, {
-      rootDocumentId: snapshot.rootDocumentId,
-      graphRevision: snapshot.graphRevision
-    });
+    expect(authorityCheck).toHaveBeenCalledWith(document, diagnostics.snapshot);
   });
 
   it("#1654 rejects stale graph completions after source edits, dependency invalidation and invalid graphs", async () => {
@@ -5906,16 +6082,17 @@ describe("VS Code production document lifecycle", () => {
       resolveStale = resolve;
     });
     let currentSnapshot: Awaited<ReturnType<typeof issue1654GraphSnapshotFor>> | null = null;
+    let diagnostics = imageGraphDiagnosticsFor(staleSnapshot);
     const authorityCheck = vi.fn(async () => false);
     const semanticSnapshotFor = vi.fn()
       .mockReturnValueOnce(pendingStale)
       .mockImplementationOnce(async () => currentSnapshot)
       .mockResolvedValueOnce(null);
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: document.version, rootGeneration: document.version })),
+      diagnosticsStateFor: vi.fn(() => diagnostics),
       onDiagnosticsChanged: vi.fn(),
       languageSemanticSnapshotFor: semanticSnapshotFor,
-      isCanvasGraphCommitAuthorityCurrent: authorityCheck
+      isSavedGraphSnapshotCurrent: authorityCheck
     };
     setup(false, editor);
     const panel = openPanelFor(editor);
@@ -5943,11 +6120,9 @@ describe("VS Code production document lifecycle", () => {
     document.version = 3;
     document.setSourceText(issue1654CaseCSource);
     currentSnapshot = await issue1654GraphSnapshotFor(document, issue1654CaseCSource, 3, 53);
+    diagnostics = imageGraphDiagnosticsFor(currentSnapshot);
     emitDocumentChange(document);
-    await vi.waitFor(() => expect(authorityCheck).toHaveBeenCalledWith(document, {
-      rootDocumentId: currentSnapshot!.rootDocumentId,
-      graphRevision: currentSnapshot!.graphRevision
-    }));
+    await vi.waitFor(() => expect(authorityCheck).toHaveBeenCalledWith(document, diagnostics.snapshot));
     expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: "commitText",
       documentVersion: 3,
@@ -5977,12 +6152,13 @@ describe("VS Code production document lifecycle", () => {
     const snapshot = await issue1654GraphSnapshotFor(document);
     let resolveSnapshot!: (value: typeof snapshot) => void;
     const pendingSnapshot = new Promise<typeof snapshot>((resolve) => { resolveSnapshot = resolve; });
+    const diagnostics = imageGraphDiagnosticsFor(snapshot);
     const authorityCheck = vi.fn(async () => true);
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
+      diagnosticsStateFor: vi.fn(() => diagnostics),
       onDiagnosticsChanged: vi.fn(),
       languageSemanticSnapshotFor: vi.fn(async () => pendingSnapshot),
-      isCanvasGraphCommitAuthorityCurrent: authorityCheck
+      isSavedGraphSnapshotCurrent: authorityCheck
     };
     setup(false, editor);
     const closedPanel = openPanelFor(editor);
