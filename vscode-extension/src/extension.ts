@@ -1816,8 +1816,8 @@ export const activate = (
         compiledDocument: state.snapshot.compiled,
         rootDocumentId: currentGraph.hostDocumentUri
       });
-      if (!analysis.acceptRuntimeDiagnostics(session.document.version, { ...message, diagnostics }, currentGraph)) return;
-    } else if (!analysis.acceptRuntimeDiagnostics(session.document.version, message, currentGraph)) return;
+      if (!analysis.acceptRuntimeDiagnostics(session.document.version, { ...message, diagnostics }, currentGraph, session)) return;
+    } else if (!analysis.acceptRuntimeDiagnostics(session.document.version, message, currentGraph, session)) return;
     publishCurrentDiagnostics(session.document, analysis);
   };
 
@@ -2556,11 +2556,20 @@ export const activate = (
     session: DocumentSession,
     message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>
   ): Promise<void> => {
-    const matchingDocumentAvailable = isOpenDocument(session.document);
+    const document = session.document;
+    const documentUri = document.uri.toString();
+    const sourceText = document.getText();
+    const canvasSessionAndDocumentAreCurrent = (): boolean =>
+      sessions.get(session.documentUri, "canvas") === session &&
+      session.document === document &&
+      session.documentUri === documentUri &&
+      document.uri.toString() === documentUri &&
+      isOpenDocument(document) &&
+      document.version === message.expectedDocumentVersion &&
+      document.getText() === sourceText;
 
     if (
-      !matchingDocumentAvailable ||
-      session.document.version !== message.expectedDocumentVersion ||
+      !canvasSessionAndDocumentAreCurrent() ||
       (message.hostDocumentUri !== undefined && message.hostDocumentUri !== session.hostDocumentUri) ||
       (message.mutationKind === "text-insertion" && message.hostDocumentUri !== session.hostDocumentUri)
     ) {
@@ -2571,7 +2580,7 @@ export const activate = (
 
     if (!message.graphAuthority) {
       const partial = await activeVscodeMultiDocumentHost()?.isCanvasEvaluationOnlyFor?.(session.document);
-      if (partial || !isOpenDocument(session.document) || session.document.version !== message.expectedDocumentVersion) {
+      if (partial || !canvasSessionAndDocumentAreCurrent()) {
         resync(session);
         postCanvasCommitResult(session, message, "rejected");
         return;
@@ -2585,7 +2594,6 @@ export const activate = (
       return;
     }
 
-    const sourceText = session.document.getText();
     const lineEdits: Array<{ range: vscode.Range; replacement: string }> = [];
     let textInsertionEdit: { position: vscode.Position; insertedText: string } | null = null;
     if (message.mutationKind === "model-patch") {
@@ -2635,7 +2643,7 @@ export const activate = (
     if (message.graphAuthority) {
       const graphAuthorityCurrent = await activeVscodeMultiDocumentHost()
         ?.isCanvasGraphCommitAuthorityCurrent(session.document, message.graphAuthority);
-      if (!graphAuthorityCurrent) {
+      if (!graphAuthorityCurrent || !canvasSessionAndDocumentAreCurrent()) {
         resync(session);
         postCanvasCommitResult(session, message, "rejected");
         return;

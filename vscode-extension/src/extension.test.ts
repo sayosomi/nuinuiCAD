@@ -2164,6 +2164,7 @@ describe("VS Code production document lifecycle", () => {
     const graphHost = createVscodeModuleMultiDocumentHost();
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    let releaseIndexBuild: (() => void) | undefined;
     try {
       await writeFile(rootPath, validSource);
       await writeFile(dependencyPath, dependencySource(10));
@@ -2171,6 +2172,9 @@ describe("VS Code production document lifecycle", () => {
       mocks.multiDocumentHost = {
         diagnosticsStateFor: vi.fn(candidate => graphHost.diagnosticsStateFor(candidate)),
         onDiagnosticsChanged: vi.fn(),
+        isCanvasEvaluationOnlyFor: vi.fn(candidate => graphHost.isCanvasEvaluationOnlyFor(candidate)),
+        isCanvasGraphCommitAuthorityCurrent: vi.fn((candidate, authority) =>
+          graphHost.isCanvasGraphCommitAuthorityCurrent(candidate, authority)),
         recordCanvasEvaluationShapes: vi.fn((...args: Parameters<typeof graphHost.recordCanvasEvaluationShapes>) =>
           graphHost.recordCanvasEvaluationShapes(...args))
       };
@@ -2180,6 +2184,13 @@ describe("VS Code production document lifecycle", () => {
       setup(false, editor, [document], undefined, () => graphHost.start());
       let panel = openPanelFor(editor);
       let handle = messageHandlerFor(panel);
+      let forgedCommitEditedWhileGraphWasPending = false;
+      let partialAuthorityAfterGraphSettled: boolean | null = null;
+      let forgedCommitStatus: string | null = null;
+      const replacementSessionRequestObservations: {
+        replacementRevision?: number;
+        retiredReportRevision?: number;
+      } = {};
       await handle({ type: "webviewReady" });
       await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
       const collection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
@@ -2220,7 +2231,36 @@ describe("VS Code production document lifecycle", () => {
           runtimeGeometry: { errors: payload.errors, geometryValueErrors: payload.geometryValueErrors ?? [] }
         };
       };
+      const indexBuildGate = new Promise<void>(resolve => { releaseIndexBuild = resolve; });
+      let markIndexStarted!: () => void;
+      const indexStarted = new Promise<void>(resolve => { markIndexStarted = resolve; });
+      const hostInternals = graphHost as unknown as {
+        semanticIndexForGraph: (
+          graph: { rootSource: { normalizedSource: string } },
+          rootView?: unknown
+        ) => Promise<unknown>;
+      };
+      const originalSemanticIndexForGraph = hostInternals.semanticIndexForGraph.bind(graphHost);
+      let deferPartialRootIndex = true;
+      hostInternals.semanticIndexForGraph = async (graph, rootView) => {
+        if (deferPartialRootIndex && graph.rootSource.normalizedSource === source) {
+          deferPartialRootIndex = false;
+          markIndexStarted();
+          await indexBuildGate;
+        }
+        return originalSemanticIndexForGraph(graph, rootView);
+      };
       await vi.waitFor(() => expect(latest()).toBeDefined());
+      expect(await graphHost.isCanvasEvaluationOnlyFor(document as unknown as import("vscode").TextDocument)).toBe(false);
+      await handle({
+        type: "canvasCommit", mutationKind: "reset", expectedDocumentVersion: document.version,
+        operationId: -1741, sourceText: `${validSource}\n// valid imported graph commit\n`
+      });
+      expect(editor.edit).toHaveBeenCalledTimes(1);
+      expect(panel.webview.postMessage).toHaveBeenCalledWith({
+        type: "canvasCommitResult", operationId: -1741, status: "accepted", documentVersion: document.version
+      });
+      editor.edit.mockClear();
       const refreshDiagnostics = () => {
         for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
       };
@@ -2231,6 +2271,24 @@ describe("VS Code production document lifecycle", () => {
         document.version += 1;
         document.setSourceText(nextSource);
         emitDocumentChange(document);
+        if (nextSource === source) {
+          await indexStarted;
+          await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+          const pendingAuthority = graphHost.isCanvasEvaluationOnlyFor(document as unknown as import("vscode").TextDocument);
+          editor.edit.mockClear();
+          const forgedCommit = handle({
+            type: "canvasCommit", mutationKind: "reset", expectedDocumentVersion: document.version,
+            operationId: -1742, sourceText: `${nextSource}\n// forged while Host graph authority is pending\n`
+          });
+          await new Promise<void>(resolve => setImmediate(resolve));
+          forgedCommitEditedWhileGraphWasPending = editor.edit.mock.calls.length > 0;
+          releaseIndexBuild?.();
+          partialAuthorityAfterGraphSettled = await pendingAuthority;
+          await forgedCommit;
+          forgedCommitStatus = panel.webview.postMessage.mock.calls
+            .map(([message]) => message as ExtensionToVscodeMessage)
+            .find(message => message.type === "canvasCommitResult" && message.operationId === -1742)?.status ?? null;
+        }
         await vi.waitFor(() => expect(latest()?.documentVersion).toBe(document.version));
         await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
         refreshDiagnostics();
@@ -2252,6 +2310,25 @@ describe("VS Code production document lifecycle", () => {
         .every(shape => !failedIds.has(shape.elementId))).toBe(true);
       await handle(report);
       expect(errorTexts().sort(), JSON.stringify(report.runtimeGeometry)).toEqual(["E::Missing", dependentStatement].sort());
+
+      const firstCanvas = panel;
+      const firstCanvasHandler = handle;
+      const unchangedGraphRevision = first.graph.revision;
+      (firstCanvas as unknown as { dispose(): void }).dispose();
+      panel = openPanelFor(editor);
+      handle = messageHandlerFor(panel);
+      await handle({ type: "webviewReady" });
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      await vi.waitFor(() => expect(latest()?.graph.revision).toBe(unchangedGraphRevision));
+      const replacementReport = await evaluate(latest()!, 1);
+      expect(replacementReport.graphIdentity).toEqual(report.graphIdentity);
+      await handle(replacementReport);
+      const analysis = observationInstrumentation.languageSessions.at(-1) as ReturnType<typeof createLanguageAnalysisSession>;
+      replacementSessionRequestObservations.replacementRevision = analysis.runtimeDiagnosticsSnapshotFor(document.version, replacementReport.graphIdentity)
+        ?.evaluationRequestRevision;
+      await firstCanvasHandler({ ...report, evaluationRequestRevision: 99 });
+      replacementSessionRequestObservations.retiredReportRevision = analysis.runtimeDiagnosticsSnapshotFor(document.version, replacementReport.graphIdentity)
+        ?.evaluationRequestRevision;
 
       await writeFile(dependencyPath, dependencySource(20));
       await (graphHost as unknown as {
@@ -2292,7 +2369,14 @@ describe("VS Code production document lifecycle", () => {
       const repairedReport = await evaluate(repaired, 13);
       expect(repairedReport.runtimeGeometry.errors).toEqual([]);
       expect(responseFor(13)?.retainedErrorGeometry).toBeUndefined();
+
+      expect.soft(forgedCommitEditedWhileGraphWasPending).toBe(false);
+      expect.soft(partialAuthorityAfterGraphSettled).toBe(true);
+      expect.soft(forgedCommitStatus).toBe("rejected");
+      expect.soft(replacementSessionRequestObservations.replacementRevision).toBe(1);
+      expect.soft(replacementSessionRequestObservations.retiredReportRevision).toBe(1);
     } finally {
+      releaseIndexBuild?.();
       rust.dispose();
       graphHost.dispose();
       await rm(directory, { recursive: true, force: true });
@@ -6719,6 +6803,65 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommitResult", operationId: -1, status: "rejected", documentVersion: 1
     });
   });
+
+  it.each(["Source changes without a version bump", "Canvas session is replaced"] as const)(
+    "rejects an unqualified Canvas commit when %s during the Host authority check",
+    async race => {
+      const document = documentFor("/tmp/canvas-unqualified-async-race.nui", "file:///tmp/canvas-unqualified-async-race.nui");
+      const editor = editorFor(document);
+      let releaseAuthority!: (evaluationOnly: boolean) => void;
+      const pendingAuthority = new Promise<boolean>(resolve => { releaseAuthority = resolve; });
+      const isCanvasEvaluationOnlyFor = vi.fn(() => pendingAuthority);
+      setup(false, editor, [document]);
+      mocks.multiDocumentHost = {
+        diagnosticsStateFor: vi.fn(),
+        onDiagnosticsChanged: vi.fn(),
+        isCanvasEvaluationOnlyFor
+      };
+      const oldPanel = openPanelFor(editor);
+      const oldHandler = messageHandlerFor(oldPanel);
+      await oldHandler({ type: "webviewReady" });
+      await oldHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+
+      const pendingCommit = oldHandler({
+        type: "canvasCommit", mutationKind: "reset", expectedDocumentVersion: document.version,
+        operationId: -301, sourceText: `${document.getText()}// pending commit\n`
+      });
+
+      let currentHandler = oldHandler;
+      if (race === "Source changes without a version bump") {
+        document.setSourceText("nui 1\n// current Source after async boundary\n");
+        emitDocumentChange(document);
+      } else {
+        (oldPanel.dispose as unknown as () => void)();
+        const replacementPanel = openPanelFor(editor);
+        currentHandler = messageHandlerFor(replacementPanel);
+        await currentHandler({ type: "webviewReady" });
+        await currentHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      }
+
+      releaseAuthority(false);
+      await pendingCommit;
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(oldPanel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "canvasCommitResult", operationId: -301, status: "rejected"
+      }));
+
+      if (race === "Source changes without a version bump") {
+        await currentHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      }
+      isCanvasEvaluationOnlyFor.mockResolvedValue(false);
+      await currentHandler({
+        type: "canvasCommit", mutationKind: "reset", expectedDocumentVersion: document.version,
+        operationId: -302, sourceText: `${document.getText()}// valid current local edit\n`
+      });
+      expect(editor.edit).toHaveBeenCalledTimes(1);
+      expect((race === "Canvas session is replaced" ? mocks.panels.at(-1) : oldPanel)?.webview.postMessage)
+        .toHaveBeenCalledWith(expect.objectContaining({
+          type: "canvasCommitResult", operationId: -302, status: "accepted"
+        }));
+    }
+  );
 
   it("rejects a prepared graph-backed coordinate-point insertion after imported dependency authority invalidates", async () => {
     const source = [

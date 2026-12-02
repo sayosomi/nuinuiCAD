@@ -840,14 +840,76 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   /** An unqualified Canvas commit must also respect the current graph's edit boundary. */
   async isCanvasEvaluationOnlyFor(document: vscode.TextDocument): Promise<boolean> {
     const documentId = this.documentIdForUri(document.uri);
-    const restrictedSourceIsCurrent = () => {
+    const documentUri = document.uri.toString();
+    const documentVersion = document.version;
+    const sourceText = document.getText();
+    const normalizedSource = normalizedSourceFor(sourceText);
+    if (this.openDocumentFor(documentId) !== document) return true;
+    const currentAuthority = (): boolean | null => {
       const state = this.rootByDocumentId.get(documentId);
-      return state?.canvasEvaluationOnly === true && state.documentUri === document.uri.toString() &&
-        state.rootStatementIdentity?.source.normalizedSource === normalizedSourceFor(document.getText());
+      const graph = state?.graph;
+      const index = state?.index;
+      const rootNode = graph?.nodes.get(documentId);
+      const session = this.sessionByDocumentId.get(documentId);
+      if (
+        this.disposed ||
+        !state ||
+        !graph ||
+        !index ||
+        !rootNode ||
+        this.rootByDocumentId.get(documentId) !== state ||
+        this.openDocumentFor(documentId) !== document ||
+        state.documentId !== documentId ||
+        state.documentUri !== documentUri ||
+        state.documentVersion !== documentVersion ||
+        document.uri.toString() !== documentUri ||
+        document.version !== documentVersion ||
+        document.getText() !== sourceText ||
+        state.diagnosticsStatus !== "current" ||
+        state.pending !== null ||
+        state.buildRequest !== null ||
+        graph.rootDocumentId !== documentId ||
+        graph.rootSource.kind !== "root-current" ||
+        graph.rootSource.documentId !== documentId ||
+        graph.rootSource.normalizedSource !== normalizedSource ||
+        rootNode.artifact.source !== graph.rootSource ||
+        index.graph !== graph ||
+        state.rootStatementIdentity?.source !== graph.rootSource ||
+        !session ||
+        session.getSource() !== sourceText ||
+        session.getSourceRevision() !== graph.rootSource.sourceRevision
+      ) return null;
+
+      const hasGraphDependencies = rootNode.artifact.imports.length > 0 || graph.edges.length > 0 || graph.nodes.size > 1;
+      if (hasGraphDependencies) {
+        const compiled = state.compiled;
+        const moduleContext = compiled?.moduleRuntimeContext;
+        if (
+          !graph.valid ||
+          !compiled ||
+          compiled.spans.sourceMap.source !== normalizedSource ||
+          compiled.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
+          !moduleContext ||
+          moduleContext.graph !== graph ||
+          moduleContext.rootDocumentId !== String(documentId) ||
+          (!moduleContext.valid && state.canvasEvaluationOnly !== true)
+        ) return true;
+      }
+      return state.canvasEvaluationOnly === true;
     };
-    if (restrictedSourceIsCurrent()) return true;
+
+    const initialAuthority = currentAuthority();
+    if (initialAuthority !== null) return initialAuthority;
+    const existingState = this.rootByDocumentId.get(documentId);
+    if (existingState?.pending || existingState?.diagnosticsStatus === "building") return true;
+
     await this.activateRoot(document);
-    return restrictedSourceIsCurrent();
+    if (
+      document.uri.toString() !== documentUri ||
+      document.version !== documentVersion ||
+      document.getText() !== sourceText
+    ) return true;
+    return currentAuthority() ?? true;
   }
 
   async isCanvasGraphCommitAuthorityCurrent(

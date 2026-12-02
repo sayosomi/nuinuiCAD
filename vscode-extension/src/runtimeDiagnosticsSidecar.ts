@@ -16,7 +16,8 @@ export type RuntimeDiagnosticsSidecar = {
   accept: (
     currentDocumentVersion: number,
     publication: RuntimeDiagnosticsSidecarPublication,
-    currentGraph?: VscodeCanvasFeedbackGraphIdentity
+    currentGraph?: VscodeCanvasFeedbackGraphIdentity,
+    hostCanvasSession?: object
   ) => boolean;
   clear: () => void;
   snapshotFor: (
@@ -36,25 +37,44 @@ const sameGraph = (
 /** Stores canonical diagnostics for one open document and its current authority. */
 export const createRuntimeDiagnosticsSidecar = (): RuntimeDiagnosticsSidecar => {
   let snapshot: RuntimeDiagnosticsSidecarSnapshot | null = null;
+  let graphOrderingSession: object | null = null;
+  let graphOrderingRequestRevision: number | null = null;
 
   return {
-    accept: (currentDocumentVersion, publication, currentGraph) => {
+    accept: (currentDocumentVersion, publication, currentGraph, hostCanvasSession) => {
       if (publication.documentVersion !== currentDocumentVersion || !sameGraph(publication.graphIdentity, currentGraph)) return false;
       if (currentGraph) {
         const request = publication.evaluationRequestRevision;
-        if (request === undefined || !Number.isSafeInteger(request) || request < 1 ||
-          (snapshot?.documentVersion === currentDocumentVersion && sameGraph(snapshot.graphIdentity, currentGraph) &&
-            request <= (snapshot.evaluationRequestRevision ?? 0))) return false;
+        if (
+          !hostCanvasSession ||
+          request === undefined ||
+          !Number.isSafeInteger(request) ||
+          request < 1 ||
+          (graphOrderingSession === hostCanvasSession &&
+            snapshot?.documentVersion === currentDocumentVersion &&
+            sameGraph(snapshot.graphIdentity, currentGraph) &&
+            graphOrderingRequestRevision !== null &&
+            request <= graphOrderingRequestRevision)
+        ) return false;
       }
       const { documentVersion, diagnostics, graphIdentity, evaluationRequestRevision } = publication;
       snapshot = {
         documentVersion, diagnostics,
         ...(graphIdentity ? { graphIdentity, evaluationRequestRevision } : {})
       };
+      if (currentGraph) {
+        graphOrderingSession = hostCanvasSession!;
+        graphOrderingRequestRevision = evaluationRequestRevision!;
+      } else {
+        graphOrderingSession = null;
+        graphOrderingRequestRevision = null;
+      }
       return true;
     },
     clear: () => {
       snapshot = null;
+      graphOrderingSession = null;
+      graphOrderingRequestRevision = null;
     },
     snapshotFor: (currentDocumentVersion, currentGraph) =>
       snapshot?.documentVersion === currentDocumentVersion && sameGraph(snapshot.graphIdentity, currentGraph) ? snapshot : null

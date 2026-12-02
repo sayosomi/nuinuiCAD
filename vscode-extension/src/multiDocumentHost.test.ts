@@ -786,6 +786,34 @@ instance One = Shape()`;
 });
 
 describe("VS Code multi-document host lifecycle", () => {
+  it("keeps settled local and import-only graph authorities unrestricted", async () => {
+    const local = documentFor("/workspace/canvas-authority-local.nui", "nui 1\npoint Local = coordinate(x: 0, y: 0)");
+    const dependencyPath = "/workspace/canvas-authority-library.nui";
+    const importOnly = documentFor("/workspace/canvas-authority-import-only.nui", [
+      "nui 1",
+      'import "./canvas-authority-library.nui" as lib',
+      "line Local = segment(start: (0, 0), end: (20, 0))"
+    ].join("\n"));
+    mocks.files.set(dependencyPath, encoder.encode([
+      "nui 1",
+      "export module Marker() {",
+      "}"
+    ].join("\n")));
+    mocks.textDocuments = [local, importOnly];
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      await vi.waitFor(() => {
+        expect(latestCurrentGraphFor(local.uri.toString())?.valid).toBe(true);
+        expect(latestCurrentGraphFor(importOnly.uri.toString())?.nodes).toHaveLength(2);
+      });
+      expect(await host.isCanvasEvaluationOnlyFor(local as unknown as vscode.TextDocument)).toBe(false);
+      expect(await host.isCanvasEvaluationOnlyFor(importOnly as unknown as vscode.TextDocument)).toBe(false);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it("attributes a dependent semantic-index failure to its importing root and recovers it", async () => {
     const rootPath = "/workspace/issue-1811-b3-root.nui";
     const dependencyPath = "/workspace/issue-1811-b3-dependency.nui";
