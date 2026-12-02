@@ -22,6 +22,7 @@ import {
   type VscodeReferencePickCanvasSnapshot,
   type VscodeReferencePickCanvasSession
 } from "./referencePickCanvasSession";
+import type { VscodeReferencePickResult } from "./referencePickProtocol";
 import type {
   ExtensionToVscodeMessage,
   VscodeWebviewApi
@@ -214,6 +215,24 @@ export const useVSCodeReferencePickSession = ({
     });
   }, [api]);
 
+  const publishStart = useCallback((
+    result: VscodeReferencePickResult,
+    next: VscodeReferencePickCanvasSession | null,
+    compiled: CompiledDslDocument,
+    projected?: VscodeReferencePickCanvasSnapshot
+  ) => {
+    pendingStartRequestRef.current = null;
+    if (next) onBeforeSessionStart?.();
+    // Keep the complete authoritative allowlist for the Pick lifetime. The
+    // live Canvas layer projection gates visibility and interaction.
+    api?.postMessage(result);
+    replaceSession(next);
+    if (next) {
+      activeCompiledRef.current = compiled;
+      setCandidateSnapshot(projected ?? null);
+    }
+  }, [api, onBeforeSessionStart, replaceSession]);
+
   const start = useCallback((
     message: ReferencePickStartRequest,
     current: VscodeReferencePickCurrentContext,
@@ -240,19 +259,9 @@ export const useVSCodeReferencePickSession = ({
     // render must not suppress incomplete-source projection. The projected
     // result and ordinary current/empty selections keep their existing policy.
     if (deferUnusableSnapshot && (started.result.status === "stale" || started.result.status === "rejected" || (started.session?.mode === "browse" && started.session.candidates.length === 0))) return false;
-    pendingStartRequestRef.current = null;
-    if (started.session) onBeforeSessionStart?.();
-    // The Extension Host retains this full compiler-authoritative allowlist for
-    // the Pick lifetime. The live Webview projection below gates what can be
-    // shown or acted on while still allowing a hidden candidate to return.
-    api?.postMessage(started.result);
-    replaceSession(started.session);
-    if (started.session) {
-      activeCompiledRef.current = current.compiled;
-      setCandidateSnapshot(projected ?? null);
-    }
+    publishStart(started.result, started.session, current.compiled, projected);
     return true;
-  }, [api, onBeforeSessionStart, replaceSession]);
+  }, [publishStart]);
 
   const tryStart = useCallback((message: ReferencePickStartRequest) => {
     if (!api) return;
@@ -300,13 +309,7 @@ export const useVSCodeReferencePickSession = ({
     }
     if (message.graphSnapshot) {
       const prepared = message.graphSnapshot;
-      pendingStartRequestRef.current = null;
-      const next = { ...prepared.session, request: message };
-      // Keep the same host authority as locally projected sessions; only the
-      // Canvas session exposed to rendering and interaction is layer-filtered.
-      api.postMessage(prepared.result);
-      replaceSession(next);
-      activeCompiledRef.current = current.compiled;
+      publishStart(prepared.result, { ...prepared.session, request: message }, current.compiled);
       return;
     }
     const needsProjection = !current.compiled.document || [...current.compiled.diagnostics, ...current.compiled.bindingIssueDiagnostics ?? []].some(d => d.severity === "error");
@@ -339,7 +342,7 @@ export const useVSCodeReferencePickSession = ({
     } else if (current.evaluationIsCurrent || current.canvasSnapshot) {
       start(message, current, authoritative, current.canvasSnapshot, false, true);
     }
-  }, [api, canStart, currentContextFor, currentReferencePickAuthorityFor, postStale, prepareCandidateSnapshot, replaceSession, start]);
+  }, [api, canStart, currentContextFor, currentReferencePickAuthorityFor, postStale, prepareCandidateSnapshot, publishStart, start]);
 
   useEffect(() => {
     const current = currentContextFor();

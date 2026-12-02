@@ -17,6 +17,7 @@ import { canvasPointerBoundaryFallbackShouldRun } from "../components/DrawingCan
 import { worldToScreen } from "../components/canvasViewport";
 import { buildIssue1651ImportedModuleCanvasEditFixture } from "./testSupport/issue1651ImportedModuleCanvasEditFixture";
 
+import { projectReferencePickGraphSnapshot } from "./referencePickGraphSnapshot";
 import { referencePickTargetProofFor, type VscodeReferencePickStartRequest } from "./referencePickProtocol";
 
 const { pickApi } = vi.hoisted(() => ({ pickApi: { postMessage: vi.fn() } }));
@@ -236,7 +237,12 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     vi.stubGlobal("ResizeObserver", ResizeObserverMock);
   });
 
-  it.each(["browse", "target-bound"] as const)("finalizes ordinary overlap before publishing a %s Pick", (mode) => {
+  it.each([
+    { mode: "browse", graph: false },
+    { mode: "target-bound", graph: false },
+    { mode: "browse", graph: true },
+    { mode: "target-bound", graph: true }
+  ] as const)("finalizes ordinary overlap before publishing a $mode Pick (graph=$graph)", ({ mode, graph }) => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -256,11 +262,24 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
       selectionAnchorElementId: idOf("C")
     };
     const evaluation = evaluateElements(elements);
+    const documentUri = "file:///workspace/root.nui";
+    const runtimePresentation: VscodeMultiDocumentCanvasRuntimePresentation | undefined = graph ? {
+      graphRevision: compiledDocumentRevision,
+      rootDocumentId: documentUri,
+      rootSourceRevision: currentSourceRevision,
+      elements,
+      evaluationLimitIndex: elements.length,
+      visibilityProfiles: [],
+      activeVisibilityProfileId: "",
+      layerSourceDocuments: [],
+      moduleMaterialization: { instanceBaseGeometrySnapshots: [], originByRuntimeElementId: new Map() }
+    } : undefined;
     const canvas = (
       <VSCodeDrawingCanvas
         evaluation={evaluation}
         evaluationState={evaluationState(evaluation, compiledDocumentRevision, compiledDocumentRevision)}
         canvasFocusRef={createRef()}
+        multiDocumentRuntimePresentation={runtimePresentation}
         postCanonicalSourceText={postCanonicalSourceText}
         currentReferencePickAuthorityFor={() => ({ documentVersion: 7, normalizedSource: source })}
       />
@@ -288,7 +307,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     });
     if (!target) throw new Error("Expected a target at segment start");
     const request: VscodeReferencePickStartRequest = {
-      type: "referencePickStartRequest", requestId: 44, documentUri: "file:///pick.nui",
+      type: "referencePickStartRequest", requestId: 44, documentUri,
       documentVersion: 7, mode, normalizedSourceOffset: position,
       targetProof: mode === "browse" ? null : referencePickTargetProofFor(source, target)
     };
@@ -300,7 +319,27 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(ordinaryMenu()).toBeInTheDocument();
     expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
 
-    dispatch(request);
+    pickApi.postMessage.mockImplementationOnce((message) => {
+      expect(message.status).toBe("started");
+      expect(useCadDocumentStore.getState().selectionPast).toEqual([before]);
+    });
+    if (runtimePresentation) {
+      const graphSnapshot = projectReferencePickGraphSnapshot({
+        request, evaluation, semantic: {
+          sourceDocumentUri: documentUri,
+          rootDocumentId: runtimePresentation.rootDocumentId,
+          documentVersion: request.documentVersion,
+          graphRevision: runtimePresentation.graphRevision,
+          sourceRevision: currentSourceRevision,
+          sourceText: source,
+          compiled: doc
+        }
+      });
+      if (!graphSnapshot) throw new Error("Expected a host graph Pick snapshot");
+      dispatch({ ...request, graphSnapshot });
+    } else {
+      dispatch(request);
+    }
     expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({ requestId: 44, status: "started" }));
     expect(ordinaryMenu()).toBeNull();
     expect(useCadDocumentStore.getState().selectionPast).toEqual([before]);
