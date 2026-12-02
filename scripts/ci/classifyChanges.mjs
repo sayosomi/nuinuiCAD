@@ -396,7 +396,7 @@ const extractCommitMessage = (headSha) => {
 const parseCommitVerification = (message) => {
   const rawLines = message.split("\n");
   const reservedLines = rawLines.filter(isReservedVerificationLine);
-  const parsedTrailers = runGit(["interpret-trailers", "--parse"], message)
+  const parsedTrailers = runGit(["interpret-trailers", "--parse", "--no-divider"], message)
     .split("\n")
     .filter((line) => line.length > 0);
   const parsedVerificationLines = parsedTrailers.filter(isReservedVerificationLine);

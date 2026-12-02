@@ -531,15 +531,11 @@ const makePullRequestCommits = ({
   mergeMessage = "synthetic merge\n",
   base = fixture.base,
   headParents = [base],
-  testedParents = [base],
+  testedParents,
   checkout = true
 }) => {
   const head = fixture.commit(headParents, headMessage);
-  const tested = fixture.commit(testedParents.includes("$HEAD")
-    ? testedParents.map((parent) => parent === "$HEAD" ? head : parent)
-    : testedParents.length === 1 && testedParents[0] === base
-      ? [base, head]
-      : testedParents, mergeMessage);
+  const tested = fixture.commit(testedParents ?? [base, head], mergeMessage);
   if (checkout) fixture.git(["checkout", "--quiet", "--detach", tested]);
   return { base, head, tested };
 };
@@ -601,16 +597,57 @@ test("classifier CLI: only the verified PR HEAD request is authoritative across 
     const second = makePullRequestCommits({
       fixture,
       headMessage: "Follow-up with no request\n",
+      headParents: [first.head],
       mergeMessage: "Merge inherited request?\n\nCI-Verification: rust\n"
     });
+    assert.equal(
+      fixture.git(["rev-list", "--parents", "-n", "1", second.head]).split(/\s+/)[1],
+      first.head
+    );
+    assert.deepEqual(
+      fixture.git(["rev-list", "--parents", "-n", "1", second.tested]).split(/\s+/).slice(1),
+      [second.base, second.head]
+    );
     result = runClassifierCli({ cwd: fixture.root, paths: ["docs/ci.md"], args: prArgs(second) });
     assertBooleanOutputs(result, flags());
 
     const third = makePullRequestCommits({
       fixture,
-      headMessage: "Follow-up request\n\nCI-Verification: parity\n"
+      headMessage: "Follow-up request\n\nCI-Verification: parity\n",
+      headParents: [second.head],
+      mergeMessage: "Synthetic merge\n\nCI-Verification: rust\n"
     });
+    assert.equal(
+      fixture.git(["rev-list", "--parents", "-n", "1", third.head]).split(/\s+/)[1],
+      second.head
+    );
+    assert.deepEqual(
+      fixture.git(["rev-list", "--parents", "-n", "1", third.tested]).split(/\s+/).slice(1),
+      [third.base, third.head]
+    );
     result = runClassifierCli({ cwd: fixture.root, paths: ["docs/ci.md"], args: prArgs(third) });
+    assertBooleanOutputs(result, requestedFlags(["parity"]));
+  });
+});
+
+test("classifier CLI: a reserved trailer before --- and trailing prose is rejected", async () => {
+  await withGitFixture(async (fixture) => {
+    const commits = makePullRequestCommits({
+      fixture,
+      headMessage: "Change\n\nCI-Verification: parity\n---\nordinary commit-message text\n"
+    });
+    const result = runClassifierCli({ cwd: fixture.root, paths: ["docs/ci.md"], args: prArgs(commits) });
+    assertRejectedWithoutOutputs(result);
+  });
+});
+
+test("classifier CLI: a valid final trailer after --- in the message body is accepted", async () => {
+  await withGitFixture(async (fixture) => {
+    const commits = makePullRequestCommits({
+      fixture,
+      headMessage: "Change\n\n---\nBody text\n\nCI-Verification: parity\n"
+    });
+    const result = runClassifierCli({ cwd: fixture.root, paths: ["docs/ci.md"], args: prArgs(commits) });
     assertBooleanOutputs(result, requestedFlags(["parity"]));
   });
 });
@@ -754,33 +791,51 @@ test("classifier CLI: PR identity requires commit objects, matching checkout, an
     const oneParentMerge = fixture.commit([fixture.base], "one parent\n");
     const threeParentMerge = fixture.commit([fixture.base, commits.head, alternateHead], "three parents\n");
 
-    const badIdentities = [
-      { ...commits, head: fixture.tree },
-      { ...commits, base: alternateBase },
-      { ...commits, head: alternateHead },
-      { ...commits, tested: wrongBaseMerge },
-      { ...commits, tested: wrongHeadMerge },
-      { ...commits, tested: wrongOrderMerge },
-      { ...commits, tested: oneParentMerge },
-      { ...commits, tested: threeParentMerge },
-      { ...commits, tested: "f".repeat(40) }
+    const invalidParents = [
+      { name: "incorrect base parent", tested: wrongBaseMerge },
+      { name: "incorrect head parent", tested: wrongHeadMerge },
+      { name: "incorrect parent order", tested: wrongOrderMerge },
+      { name: "one parent", tested: oneParentMerge },
+      { name: "three parents", tested: threeParentMerge }
     ];
-    for (const identity of badIdentities) {
-      fixture.git(["checkout", "--quiet", "--detach", commits.tested]);
-      assertRejectedWithoutOutputs(runClassifierCli({
+    for (const invalid of invalidParents) {
+      const identity = { base: fixture.base, head: commits.head, tested: invalid.tested };
+      fixture.git(["checkout", "--quiet", "--detach", identity.tested]);
+      assert.equal(fixture.git(["rev-parse", "--verify", "HEAD"]), identity.tested, invalid.name);
+      const result = runClassifierCli({
         cwd: fixture.root,
         paths: ["docs/ci.md"],
         args: prArgs(identity)
-      }));
+      });
+      assertRejectedWithoutOutputs(result);
+      assert.match(result.stderr, /Tested commit parents do not match PR base and head/, invalid.name);
     }
+
+    fixture.git(["checkout", "--quiet", "--detach", commits.tested]);
+    const nonCommit = runClassifierCli({
+      cwd: fixture.root,
+      paths: ["docs/ci.md"],
+      args: prArgs({ ...commits, head: fixture.tree })
+    });
+    assertRejectedWithoutOutputs(nonCommit);
+    assert.match(nonCommit.stderr, /PR head SHA is not a commit/);
+
+    const invalidSha = runClassifierCli({
+      cwd: fixture.root,
+      paths: ["docs/ci.md"],
+      args: prArgs({ ...commits, head: "f".repeat(40) })
+    });
+    assertRejectedWithoutOutputs(invalidSha);
 
     const wrongCheckout = fixture.commit([fixture.base, commits.head], "other tested commit\n");
     fixture.git(["checkout", "--quiet", "--detach", wrongCheckout]);
-    assertRejectedWithoutOutputs(runClassifierCli({
+    const wrongCheckoutResult = runClassifierCli({
       cwd: fixture.root,
       paths: ["docs/ci.md"],
       args: prArgs(commits)
-    }));
+    });
+    assertRejectedWithoutOutputs(wrongCheckoutResult);
+    assert.match(wrongCheckoutResult.stderr, /Checkout HEAD does not match tested SHA/);
   });
 });
 
