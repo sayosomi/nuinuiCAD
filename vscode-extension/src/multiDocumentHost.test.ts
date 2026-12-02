@@ -169,7 +169,14 @@ import * as languageAnalysisSession from "./languageAnalysisSession";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { CanvasImageResources } from "./canvasImageResources";
 import { canvasImageSourceUrl } from "../../src/vscode/canvasImageResources";
-import { canonicalVscodeDocumentId, observeVscodeMultiDocumentGraphPhases, VscodeMultiDocumentHost, type VscodeMultiDocumentHandled } from "./multiDocumentHost";
+import {
+  canonicalVscodeDocumentId,
+  observeVscodeMultiDocumentGraphPhases,
+  VscodeMultiDocumentHost,
+  type VscodeMultiDocumentHandled,
+  type VscodeMultiDocumentHostOptions,
+  type VscodeMultiDocumentSemanticRootCompiler
+} from "./multiDocumentHost";
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
@@ -1267,6 +1274,99 @@ instance One = Shape()`;
 });
 
 describe("VS Code multi-document host lifecycle", () => {
+  it("#1841 retries explicit Definition after a one-shot graph compiler failure", async () => {
+    const libraryPath = "/workspace/issue-1841-recovery-library.nui";
+    const rootPath = "/workspace/issue-1841-recovery-root.nui";
+    const librarySource = (endX: number) => [
+      "nui 1",
+      "export module Panel() {",
+      `  export line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      "}"
+    ].join("\n");
+    const rootSource = [
+      "nui 1",
+      'import "./issue-1841-recovery-library.nui" as lib',
+      "instance Bodice = lib::Panel()"
+    ].join("\n");
+    const root = documentFor(rootPath, rootSource);
+    mocks.files.set(libraryPath, encoder.encode(librarySource(10)));
+    mocks.textDocuments = [root];
+
+    const moduleHost = createVscodeModuleMultiDocumentHost();
+    const moduleOptions = (moduleHost as unknown as { options: VscodeMultiDocumentHostOptions }).options;
+    moduleHost.dispose();
+    const compileModuleRoot = moduleOptions.semanticRootCompiler;
+    if (!compileModuleRoot) throw new Error("expected the Module root compiler");
+    const position = root.positionAt(rootSource.indexOf("Panel"));
+    let compileCalls = 0;
+    let failNextCompile = false;
+    let markFailedCompileStarted!: () => void;
+    const failedCompileStarted = new Promise<void>(resolve => { markFailedCompileStarted = resolve; });
+    let failedRequest: ReturnType<VscodeMultiDocumentHost["provideDefinition"]> | undefined;
+    const hostRef: { current?: VscodeMultiDocumentHost } = {};
+    const failOnce: VscodeMultiDocumentSemanticRootCompiler = (graph, identityContext) => {
+      compileCalls += 1;
+      if (failNextCompile) {
+        failNextCompile = false;
+        markFailedCompileStarted();
+        const activeHost = hostRef.current;
+        if (!activeHost) throw new Error("expected the Module host to be initialized");
+        failedRequest = activeHost.provideDefinition(asTextDocument(root), position);
+        throw new Error("injected one-shot Module compiler failure");
+      }
+      return compileModuleRoot(graph, identityContext);
+    };
+    const host = new VscodeMultiDocumentHost({ ...moduleOptions, semanticRootCompiler: failOnce });
+    hostRef.current = host;
+    const builds = vi.mocked(buildMultiDocumentSemanticOccurrenceIndex);
+    builds.mockClear();
+    const savedFileChanged = vi.spyOn(
+      host as unknown as { savedFileChanged: (uri: vscode.Uri, kind: "change") => Promise<void> },
+      "savedFileChanged"
+    );
+    host.start();
+
+    try {
+      await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.valid).toBe(true));
+      expect(compileCalls).toBe(1);
+      expect(builds).toHaveBeenCalledTimes(0);
+
+      mocks.files.set(libraryPath, encoder.encode(librarySource(20)));
+      failNextCompile = true;
+      mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath) as unknown as TestUri);
+      await failedCompileStarted;
+      if (!failedRequest) throw new Error("expected the explicit Definition request to join the failed build");
+      const failedResult = await failedRequest;
+      await savedFileChanged.mock.results.at(-1)?.value;
+      expect(failedResult).toEqual({ handled: true, value: undefined });
+      expect(host.diagnosticsStateFor(asTextDocument(root)).status).toBe("unavailable");
+      expect(compileCalls).toBe(2);
+      expect(builds).toHaveBeenCalledTimes(0);
+      expect(mocks.textDocuments).toEqual([root]);
+      expect(root.version).toBe(1);
+      expect(root.getText()).toBe(rootSource);
+
+      const recovered = await host.provideDefinition(asTextDocument(root), position);
+      expect(recovered).toMatchObject({
+        handled: true,
+        value: [{
+          targetUri: { fsPath: libraryPath },
+          targetSelectionRange: {
+            start: { line: 1, character: 14 },
+            end: { line: 1, character: 19 }
+          }
+        }]
+      });
+      expect(compileCalls).toBe(3);
+      expect(builds).toHaveBeenCalledTimes(1);
+      expect(mocks.textDocuments).toEqual([root]);
+      expect(root.version).toBe(1);
+      expect(root.getText()).toBe(rootSource);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it("keeps settled local and import-only graph authorities unrestricted", async () => {
     const local = documentFor("/workspace/canvas-authority-local.nui", "nui 1\npoint Local = coordinate(x: 0, y: 0)");
     const dependencyPath = "/workspace/canvas-authority-library.nui";
@@ -1345,8 +1445,11 @@ describe("VS Code multi-document host lifecycle", () => {
         (publication as VscodeMultiDocumentGraphPublication).status === "unavailable")).toBe(false);
 
       const recovered = await host.provideDefinition(asTextDocument(root), position);
-      expect(handledValue(recovered)?.[0]?.targetUri.toString()).toBe(dirty.uri.toString());
-      expect(handledValue(recovered)?.[0]?.targetSelectionRange.start.line).toBe(2);
+      const recoveredTarget = handledValue(recovered)?.[0];
+      expect(recoveredTarget?.targetUri.toString()).toBe(dirty.uri.toString());
+      const recoveredSelectionRange = recoveredTarget?.targetSelectionRange;
+      if (!recoveredSelectionRange) throw new Error("expected a Definition target selection range");
+      expect(recoveredSelectionRange.start.line).toBe(2);
       expect(builds).toHaveBeenCalledTimes(2);
       expect(latestCurrentPublicationFor(root.uri.toString())).toBe(rootPublication);
       expect(host.diagnosticsStateFor(asTextDocument(root))).toEqual(before);

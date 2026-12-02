@@ -1750,7 +1750,17 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const version = document.version;
     const sourceText = document.getText();
     const existing = this.rootByDocumentId.get(documentId);
-    const activation = existing ? existing.pending : this.activateRoot(document);
+    const requestMatchesRoot = existing?.document === document &&
+      existing.documentUri === document.uri.toString() &&
+      existing.documentVersion === version &&
+      existing.sourceText === sourceText;
+    const activation = !existing
+      ? this.activateRoot(document)
+      : requestMatchesRoot && existing.pending
+        ? existing.pending
+        : requestMatchesRoot && existing.diagnosticsStatus !== "building"
+          ? this.activateRoot(document)
+          : Promise.resolve();
     const state = this.rootByDocumentId.get(documentId);
     if (!state || state.document !== document || state.documentVersion !== version ||
       state.sourceText !== sourceText) return null;
