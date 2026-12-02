@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -42,6 +42,9 @@ const requireRustStdioSnapshotPath = (): string => {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new Error("rustStdioParityBinaryPath must be a non-empty executable file path");
   }
+  if (!isAbsolute(value)) {
+    throw new Error("rustStdioParityBinaryPath must be an absolute executable file path");
+  }
   let stats: ReturnType<typeof statSync>;
   try {
     stats = statSync(value);
@@ -51,10 +54,16 @@ const requireRustStdioSnapshotPath = (): string => {
   if (!stats.isFile() || (stats.mode & 0o111) === 0) {
     throw new Error("rustStdioParityBinaryPath must point to an executable file");
   }
+  try {
+    accessSync(value, constants.X_OK);
+  } catch (error) {
+    throw new Error("rustStdioParityBinaryPath must be executable", { cause: error });
+  }
   return value;
 };
 
 let rust: RustEvaluationProcess | undefined;
+let setupCompleted = false;
 let child: ChildProcessWithoutNullStreams | undefined;
 let closed: Promise<void> | undefined;
 let closure: { code: number | null; signal: NodeJS.Signals | null } | undefined;
@@ -94,6 +103,7 @@ beforeAll(() => {
       return child;
     }) as typeof spawn
   });
+  setupCompleted = true;
 }, 125_000);
 
 afterAll(async () => {
@@ -101,7 +111,7 @@ afterAll(async () => {
   if (closed) await bounded(closed, "process cleanup", 5_000);
   if (artifactDirectory) rmSync(artifactDirectory, { recursive: true, force: true });
   expect(childError).toBeUndefined();
-  expect(closure).toBeDefined();
+  if (setupCompleted || child) expect(closure).toBeDefined();
 });
 
 const expectedPaths = [

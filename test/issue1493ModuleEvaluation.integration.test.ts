@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { statSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
@@ -21,6 +22,9 @@ const requireRustStdioSnapshotPath = (): string => {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new Error("rustStdioParityBinaryPath must be a non-empty executable file path");
   }
+  if (!isAbsolute(value)) {
+    throw new Error("rustStdioParityBinaryPath must be an absolute executable file path");
+  }
   let stats: ReturnType<typeof statSync>;
   try {
     stats = statSync(value);
@@ -29,6 +33,11 @@ const requireRustStdioSnapshotPath = (): string => {
   }
   if (!stats.isFile() || (stats.mode & 0o111) === 0) {
     throw new Error("rustStdioParityBinaryPath must point to an executable file");
+  }
+  try {
+    accessSync(value, constants.X_OK);
+  } catch (error) {
+    throw new Error("rustStdioParityBinaryPath must be executable", { cause: error });
   }
   return value;
 };

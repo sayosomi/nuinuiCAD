@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, writeFileSync, appendFileSync } from "node:fs";
-import { join } from "node:path";
+import { accessSync, constants, mkdirSync, readFileSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { emptyDocument } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
@@ -27,6 +27,9 @@ const requireRustStdioSnapshotPath = (): string => {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new Error("rustStdioParityBinaryPath must be a non-empty executable file path");
   }
+  if (!isAbsolute(value)) {
+    throw new Error("rustStdioParityBinaryPath must be an absolute executable file path");
+  }
   let stats: ReturnType<typeof statSync>;
   try {
     stats = statSync(value);
@@ -35,6 +38,11 @@ const requireRustStdioSnapshotPath = (): string => {
   }
   if (!stats.isFile() || (stats.mode & 0o111) === 0) {
     throw new Error("rustStdioParityBinaryPath must point to an executable file");
+  }
+  try {
+    accessSync(value, constants.X_OK);
+  } catch (error) {
+    throw new Error("rustStdioParityBinaryPath must be executable", { cause: error });
   }
   return value;
 };
