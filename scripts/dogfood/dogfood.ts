@@ -96,6 +96,7 @@ export type DogfoodDependencies = {
   getWorkingTreeStatus: (repositoryPath: string) => string;
   getHeadSha: (repositoryPath: string) => string;
   getOriginMainSha: (repositoryPath: string) => string;
+  readProcessList: () => string;
   buildVscode: (repositoryPath: string) => void;
   buildEvaluator: (repositoryPath: string) => void;
   spawn: (command: string, args: string[], options: DogfoodSpawnOptions) => Pick<ChildProcess, "once">;
@@ -143,6 +144,10 @@ const defaultDependencies = (): DogfoodDependencies => ({
   getWorkingTreeStatus: (repositoryPath) => runGitText(repositoryPath, ["status", "--porcelain=v1", "--untracked-files=all"]).trimEnd(),
   getHeadSha: (repositoryPath) => runGitText(repositoryPath, ["rev-parse", "HEAD"]).trim(),
   getOriginMainSha: (repositoryPath) => runGitText(repositoryPath, ["rev-parse", "refs/remotes/origin/main"]).trim(),
+  readProcessList: () => {
+    if (process.platform !== "darwin") throw new Error(`Process inspection is unsupported on ${process.platform}`);
+    return execFileSync("/bin/ps", ["-axww", "-o", "pid=", "-o", "command="], { encoding: "utf8" });
+  },
   buildVscode: (repositoryPath) => {
     const npm = process.platform === "win32" ? "npm.cmd" : "npm";
     execFileSync(npm, ["run", "build:vscode"], { cwd: repositoryPath, stdio: "inherit" });
@@ -740,6 +745,285 @@ const readCurrentIdentityIfValid = (root: string, fileSystem: DogfoodFileSystem)
   }
 };
 
+type SnapshotGarbageCandidate = {
+  identity: string;
+  path: string;
+  realPath: string;
+  birthtimeMs: number;
+  platform: string;
+  architecture: string;
+};
+
+type ProcessEvidence = {
+  liveIdentities: Set<string>;
+  ambiguousReason?: string;
+  relevantSignature: string;
+};
+
+const currentIdentityForGarbageCollection = (root: string, dependencies: DogfoodDependencies): string => {
+  const currentPath = join(root, CURRENT_SELECTION_FILE);
+  const stat = dependencies.fileSystem.lstatSync(currentPath);
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("current.json is not a regular file");
+  return currentSelectionFromUnknown(readJson(dependencies.fileSystem, currentPath, "current.json")).identity;
+};
+
+const containsPathReference = (command: string, path: string): boolean => {
+  let offset = 0;
+  while (offset < command.length) {
+    const index = command.indexOf(path, offset);
+    if (index < 0) return false;
+    const before = index === 0 ? "" : command[index - 1] ?? "";
+    const afterIndex = index + path.length;
+    const after = afterIndex >= command.length ? "" : command[afterIndex] ?? "";
+    const startsAtBoundary = before === "" || /[\s'"=([{,;]/.test(before);
+    const endsAtBoundary = after === "" || /[\s/'"),;\]}]/.test(after);
+    if (startsAtBoundary && endsAtBoundary) return true;
+    offset = index + 1;
+  }
+  return false;
+};
+
+const isVisualStudioCodeProcess = (command: string): boolean =>
+  /Visual Studio Code(?:\.app)?|Code Helper|com\.microsoft\.VSCode|(?:^|\s)\/Code(?:\s|$)|(?:^|\s)\/code(?:\s|$)/i.test(command);
+
+const isDogfoodOperationProcess = (command: string): boolean =>
+  /(?:^|[\s/])scripts\/dogfood\/(?:build|launch)\.ts(?:\s|$)/.test(command);
+
+const inspectProcessEvidence = (
+  rawProcessList: string,
+  candidates: readonly SnapshotGarbageCandidate[]
+): ProcessEvidence => {
+  if (typeof rawProcessList !== "string" || rawProcessList.trim() === "") {
+    throw new Error("process list was empty");
+  }
+  const processIds = new Set<number>();
+  const records: Array<{ pid: number; command: string }> = [];
+  for (const line of rawProcessList.split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+    if (!match) throw new Error("process list contained an unreadable row");
+    const pid = Number(match[1]);
+    const command = match[2];
+    if (!Number.isSafeInteger(pid) || pid < 1 || command === undefined || command.length === 0 || processIds.has(pid)) {
+      throw new Error("process list contained an invalid or duplicate process identity");
+    }
+    processIds.add(pid);
+    records.push({ pid, command });
+  }
+  if (records.length === 0) throw new Error("process list contained no process rows");
+
+  const liveIdentities = new Set<string>();
+  const relevantRecords: string[] = [];
+  let ambiguousReason: string | undefined;
+  for (const { pid, command } of records) {
+    const isSelf = pid === process.pid;
+    const isVsCode = isVisualStudioCodeProcess(command);
+    const isDogfoodOperation = isDogfoodOperationProcess(command);
+    const referencedIdentities: string[] = [];
+    for (const candidate of candidates) {
+      if ([candidate.path, candidate.realPath].some((path) => containsPathReference(command, path))) {
+        liveIdentities.add(candidate.identity);
+        referencedIdentities.push(candidate.identity);
+      }
+    }
+    if (isDogfoodOperation && !isSelf) ambiguousReason = "another dogfood build or launch process was observed";
+    if (isVsCode && referencedIdentities.length === 0) {
+      ambiguousReason = "a VS Code process has no attributable snapshot path";
+    }
+    if (isVsCode || (isDogfoodOperation && !isSelf) || referencedIdentities.length > 0) {
+      relevantRecords.push(`${pid} ${command}`);
+    }
+  }
+  return {
+    liveIdentities,
+    ...(ambiguousReason === undefined ? {} : { ambiguousReason }),
+    relevantSignature: relevantRecords.sort(compareStrings).join("\n")
+  };
+};
+
+const snapshotDirectoryBytes = (path: string, dependencies: DogfoodDependencies): number => {
+  const fileSystem = dependencies.fileSystem;
+  const walk = (directory: string): number => {
+    let bytes = 0;
+    for (const entry of fileSystem.readdirSync(directory, { withFileTypes: true })) {
+      const entryPath = join(directory, entry.name);
+      const stat = fileSystem.lstatSync(entryPath);
+      if (stat.isSymbolicLink()) throw new Error(`snapshot contains a symbolic link: ${entryPath}`);
+      if (stat.isDirectory()) bytes += walk(entryPath);
+      else if (stat.isFile()) bytes += stat.size;
+      else throw new Error(`snapshot contains an unsupported directory entry: ${entryPath}`);
+    }
+    return bytes;
+  };
+  return walk(path);
+};
+
+const assertSnapshotIsContainedDirectory = (
+  snapshotPath: string,
+  snapshotsRealPath: string,
+  expectedRealPath: string,
+  dependencies: DogfoodDependencies
+): void => {
+  const stat = dependencies.fileSystem.lstatSync(snapshotPath);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("snapshot candidate is not a real directory");
+  const realPath = dependencies.fileSystem.realpathSync(snapshotPath);
+  if (realPath !== expectedRealPath || dirname(realPath) !== snapshotsRealPath) {
+    throw new Error("snapshot candidate escaped or changed its selected snapshots directory");
+  }
+};
+
+const logGarbageCollection = (dependencies: DogfoodDependencies, message: string): void => {
+  try {
+    dependencies.print(message);
+  } catch {
+    // Best-effort maintenance diagnostics must not change build success.
+  }
+};
+
+const collectDogfoodSnapshots = (
+  root: string,
+  selectedIdentity: string,
+  dependencies: DogfoodDependencies,
+  priorSelectionWasInvalid = false
+): void => {
+  let keptCount = 0;
+  let deletedCount = 0;
+  let reclaimedBytes = 0;
+  try {
+    const fileSystem = dependencies.fileSystem;
+    const rootRealPath = fileSystem.realpathSync(root);
+    const snapshotsPath = join(root, "snapshots");
+    const snapshotsStat = fileSystem.lstatSync(snapshotsPath);
+    if (snapshotsStat.isSymbolicLink() || !snapshotsStat.isDirectory()) {
+      throw new Error("snapshots is not a real directory under the selected root");
+    }
+    const snapshotsRealPath = fileSystem.realpathSync(snapshotsPath);
+    if (dirname(snapshotsRealPath) !== rootRealPath) {
+      throw new Error("snapshots resolves outside the selected root");
+    }
+
+    const candidates: SnapshotGarbageCandidate[] = [];
+    const entries = fileSystem.readdirSync(snapshotsPath, { withFileTypes: true });
+    keptCount = entries.length;
+    if (dependencies.platform !== "darwin") {
+      throw new Error(`automatic collection is supported only on macOS (current platform: ${dependencies.platform})`);
+    }
+    if (priorSelectionWasInvalid) throw new Error("current.json was invalid before the successful selection");
+    for (const entry of entries) {
+      const candidatePath = join(snapshotsPath, entry.name);
+      if (entry.name.startsWith(".tmp-")) throw new Error(`incomplete temporary snapshot blocks collection: ${entry.name}`);
+      const lstat = fileSystem.lstatSync(candidatePath);
+      if (entry.isSymbolicLink() || lstat.isSymbolicLink() || !entry.isDirectory() || !lstat.isDirectory()) {
+        throw new Error(`unsafe snapshots entry blocks collection: ${entry.name}`);
+      }
+      const realPath = fileSystem.realpathSync(candidatePath);
+      if (dirname(realPath) !== snapshotsRealPath) throw new Error(`snapshot resolves outside snapshots/: ${entry.name}`);
+      const metadata = validateSnapshot(candidatePath, { fileSystem });
+      if (metadata.identity !== entry.name) throw new Error(`snapshot identity does not match directory entry: ${entry.name}`);
+      const stat = fileSystem.statSync(candidatePath);
+      if (!Number.isFinite(stat.birthtimeMs) || stat.birthtimeMs <= 0) {
+        throw new Error(`snapshot birthtime is unavailable or invalid: ${entry.name}`);
+      }
+      candidates.push({
+        identity: metadata.identity,
+        path: candidatePath,
+        realPath,
+        birthtimeMs: stat.birthtimeMs,
+        platform: metadata.platform,
+        architecture: metadata.architecture
+      });
+    }
+    if (candidates.length === 0) throw new Error("no validated snapshots were found");
+    keptCount = candidates.length;
+
+    const currentIdentity = currentIdentityForGarbageCollection(root, dependencies);
+    if (currentIdentity !== selectedIdentity) throw new Error("current.json does not select the successfully built snapshot");
+    if (!candidates.some((candidate) => candidate.identity === currentIdentity)) {
+      throw new Error("current.json points to a missing or unvalidated snapshot");
+    }
+
+    const initialEvidence = inspectProcessEvidence(dependencies.readProcessList(), candidates);
+    if (initialEvidence.ambiguousReason !== undefined) throw new Error(initialEvidence.ambiguousReason);
+
+    const newestFirst = [...candidates].sort((left, right) =>
+      left.birthtimeMs === right.birthtimeMs ? 0 : left.birthtimeMs > right.birthtimeMs ? -1 : 1
+    );
+    if (newestFirst.length > 3 && newestFirst[2]?.birthtimeMs === newestFirst[3]?.birthtimeMs) {
+      throw new Error("snapshot birthtimes tie at the three-generation retention boundary");
+    }
+
+    const retainedIdentities = new Set(newestFirst.slice(0, 3).map((candidate) => candidate.identity));
+    retainedIdentities.add(currentIdentity);
+    for (const candidate of candidates) {
+      if (initialEvidence.liveIdentities.has(candidate.identity) ||
+          candidate.platform !== dependencies.platform || candidate.architecture !== dependencies.architecture) {
+        retainedIdentities.add(candidate.identity);
+      }
+    }
+
+    const deletionCandidates = newestFirst
+      .filter((candidate) => !retainedIdentities.has(candidate.identity))
+      .sort((left, right) => left.birthtimeMs === right.birthtimeMs ? 0 : left.birthtimeMs < right.birthtimeMs ? -1 : 1);
+
+    for (const candidate of deletionCandidates) {
+      let removalAttempted = false;
+      try {
+        const observedEvidence = inspectProcessEvidence(dependencies.readProcessList(), candidates);
+        if (observedEvidence.ambiguousReason !== undefined) throw new Error(observedEvidence.ambiguousReason);
+        if (observedEvidence.relevantSignature !== initialEvidence.relevantSignature) {
+          throw new Error("relevant process evidence changed during collection");
+        }
+        if (observedEvidence.liveIdentities.has(candidate.identity)) {
+          throw new Error(`snapshot became live during collection: ${candidate.identity}`);
+        }
+        const observedCurrentIdentity = currentIdentityForGarbageCollection(root, dependencies);
+        if (observedCurrentIdentity !== currentIdentity) throw new Error("current.json changed during collection");
+        const selectedCandidate = candidates.find((entry) => entry.identity === observedCurrentIdentity);
+        if (selectedCandidate === undefined) throw new Error("current.json points to a missing snapshot during collection");
+        assertSnapshotIsContainedDirectory(
+          selectedCandidate.path,
+          snapshotsRealPath,
+          selectedCandidate.realPath,
+          dependencies
+        );
+        validateSnapshot(selectedCandidate.path, { fileSystem, expectedIdentity: observedCurrentIdentity });
+
+        assertSnapshotIsContainedDirectory(candidate.path, snapshotsRealPath, candidate.realPath, dependencies);
+        const metadata = validateSnapshot(candidate.path, { fileSystem, expectedIdentity: candidate.identity });
+        if (metadata.platform !== candidate.platform || metadata.architecture !== candidate.architecture) {
+          throw new Error(`snapshot platform or architecture changed: ${candidate.identity}`);
+        }
+        if (metadata.platform !== dependencies.platform || metadata.architecture !== dependencies.architecture) {
+          throw new Error(`refusing to remove another platform or architecture snapshot: ${candidate.identity}`);
+        }
+        const observedBirthtime = fileSystem.statSync(candidate.path).birthtimeMs;
+        if (!Number.isFinite(observedBirthtime) || observedBirthtime !== candidate.birthtimeMs) {
+          throw new Error(`snapshot birthtime changed or became uncertain: ${candidate.identity}`);
+        }
+        const bytes = snapshotDirectoryBytes(candidate.path, dependencies);
+        removalAttempted = true;
+        fileSystem.rmSync(candidate.path, { recursive: true, force: false });
+        deletedCount += 1;
+        reclaimedBytes += bytes;
+      } catch (error) {
+        const reason = errorMessage(error);
+        keptCount = candidates.length - deletedCount;
+        const outcome = removalAttempted || deletedCount > 0 ? "partial cleanup" : "skipped";
+        logGarbageCollection(dependencies,
+          `Dogfood GC ${outcome}: kept=${keptCount} deleted=${deletedCount} approx reclaimed=${reclaimedBytes} bytes; ${reason}`);
+        return;
+      }
+    }
+
+    keptCount = candidates.length - deletedCount;
+    logGarbageCollection(dependencies,
+      `Dogfood GC: kept=${keptCount} deleted=${deletedCount} approx reclaimed=${reclaimedBytes} bytes`);
+  } catch (error) {
+    logGarbageCollection(dependencies,
+      `Dogfood GC skipped: kept=${keptCount} deleted=${deletedCount} approx reclaimed=${reclaimedBytes} bytes; ${errorMessage(error)}`);
+  }
+};
+
 const atomicallyWriteCurrentSelection = (
   root: string,
   selection: CurrentSelection,
@@ -799,11 +1083,15 @@ export const buildDogfood = (
       architecture: dependencies.architecture,
       expectedIdentity: identity
     });
+    const currentPath = join(root, CURRENT_SELECTION_FILE);
+    const priorCurrentSelectionExists = pathExists(dependencies.fileSystem, currentPath);
     const selectedIdentity = readCurrentIdentityIfValid(root, dependencies.fileSystem);
+    const priorSelectionWasInvalid = priorCurrentSelectionExists && selectedIdentity === undefined;
     assertSourceUnchanged(effectiveRepositoryPath, gitSha, dependencies, "select");
     if (selectedIdentity !== identity) {
       atomicallyWriteCurrentSelection(root, makeCurrentSelection(identity), dependencies);
     }
+    collectDogfoodSnapshots(root, identity, dependencies, priorSelectionWasInvalid);
     return metadata;
   }
 
@@ -843,11 +1131,15 @@ export const buildDogfood = (
       architecture: dependencies.architecture,
       expectedIdentity: identity
     });
+    const currentPath = join(root, CURRENT_SELECTION_FILE);
+    const priorCurrentSelectionExists = pathExists(dependencies.fileSystem, currentPath);
     const selectedIdentity = readCurrentIdentityIfValid(root, dependencies.fileSystem);
+    const priorSelectionWasInvalid = priorCurrentSelectionExists && selectedIdentity === undefined;
     assertSourceUnchanged(effectiveRepositoryPath, gitSha, dependencies, "select");
     if (selectedIdentity !== identity) {
       atomicallyWriteCurrentSelection(root, makeCurrentSelection(identity), dependencies);
     }
+    collectDogfoodSnapshots(root, identity, dependencies, priorSelectionWasInvalid);
     return publishedMetadata;
   } catch (error) {
     if (temporarySnapshotPath !== undefined) {
