@@ -1367,6 +1367,155 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
+  it("#1841 retries Definition after initial language session creation fails", async () => {
+    const libraryPath = "/workspace/issue-1841-session-create-library.nui";
+    const rootPath = "/workspace/issue-1841-session-create-root.nui";
+    const librarySource = "nui 1\nexport module Panel() {\n}";
+    const rootSource = [
+      "nui 1",
+      'import "./issue-1841-session-create-library.nui" as lib',
+      "instance Bodice = lib::Panel()"
+    ].join("\n");
+    const root = documentFor(rootPath, rootSource);
+    mocks.files.set(libraryPath, encoder.encode(librarySource));
+    mocks.textDocuments = [root];
+
+    const createSession = languageAnalysisSession.createLanguageAnalysisSession;
+    let failNextCreation = true;
+    const createSpy = vi.spyOn(languageAnalysisSession, "createLanguageAnalysisSession")
+      .mockImplementation(sourceText => {
+        if (failNextCreation) {
+          failNextCreation = false;
+          throw new Error("injected one-shot language session creation failure");
+        }
+        return createSession(sourceText);
+      });
+    const host = createVscodeModuleMultiDocumentHost();
+    const builds = vi.mocked(buildMultiDocumentSemanticOccurrenceIndex);
+    builds.mockClear();
+    host.start();
+
+    try {
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(asTextDocument(root))).toMatchObject({
+        status: "unavailable",
+        documentVersion: 1
+      }));
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      expect(builds).toHaveBeenCalledTimes(0);
+
+      const result = await host.provideDefinition(
+        asTextDocument(root),
+        root.positionAt(rootSource.indexOf("Panel"))
+      );
+      expect(result).toMatchObject({
+        handled: true,
+        value: [{
+          targetUri: { fsPath: libraryPath },
+          targetSelectionRange: {
+            start: { line: 1, character: 14 },
+            end: { line: 1, character: 19 }
+          }
+        }]
+      });
+      expect(createSpy).toHaveBeenCalledTimes(2);
+      expect(builds).toHaveBeenCalledTimes(1);
+      expect(mocks.textDocuments).toEqual([root]);
+      expect(root.version).toBe(1);
+      expect(root.getText()).toBe(rootSource);
+    } finally {
+      host.dispose();
+      createSpy.mockRestore();
+    }
+  });
+
+  it("#1841 retries Definition after edit-time language session replacement fails", async () => {
+    const libraryPath = "/workspace/issue-1841-session-replace-library.nui";
+    const rootPath = "/workspace/issue-1841-session-replace-root.nui";
+    const librarySource = "nui 1\nexport module Panel() {\n}";
+    let rootSource = [
+      "nui 1",
+      'import "./issue-1841-session-replace-library.nui" as lib',
+      "instance Bodice = lib::Panel()"
+    ].join("\n");
+    const rootBase = documentFor(rootPath, rootSource);
+    const root = {
+      ...rootBase,
+      getText: () => rootSource,
+      offsetAt: (position: { line: number; character: number }) => normalizedOffsetAt(rootSource, position),
+      positionAt: (offset: number) => normalizedPositionAt(rootSource, offset),
+      lineAt: (line: number) => ({
+        range: new vscode.Range(
+          new vscode.Position(line, 0),
+          new vscode.Position(line, rootSource.split("\n")[line]?.length ?? 0)
+        )
+      })
+    } satisfies TestDocument;
+    mocks.files.set(libraryPath, encoder.encode(librarySource));
+    mocks.textDocuments = [root];
+
+    const createSession = languageAnalysisSession.createLanguageAnalysisSession;
+    let failNextReplacement = false;
+    let replaceCalls = 0;
+    const createSpy = vi.spyOn(languageAnalysisSession, "createLanguageAnalysisSession")
+      .mockImplementation(sourceText => {
+        const session = createSession(sourceText);
+        const replaceSource = session.replaceSource.bind(session);
+        session.replaceSource = nextSource => {
+          replaceCalls += 1;
+          if (failNextReplacement) {
+            failNextReplacement = false;
+            throw new Error("injected one-shot language session replacement failure");
+          }
+          replaceSource(nextSource);
+        };
+        return session;
+      });
+    const host = createVscodeModuleMultiDocumentHost();
+    const builds = vi.mocked(buildMultiDocumentSemanticOccurrenceIndex);
+    builds.mockClear();
+    host.start();
+
+    try {
+      await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.valid).toBe(true));
+      expect(builds).toHaveBeenCalledTimes(0);
+
+      const originalSource = rootSource;
+      rootSource = `${rootSource}\n// single simulated editor change`;
+      root.version = 2;
+      failNextReplacement = true;
+      mocks.changeListeners[0]?.({ document: root });
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(asTextDocument(root))).toMatchObject({
+        status: "unavailable",
+        documentVersion: 2
+      }));
+      expect(replaceCalls).toBe(1);
+      expect(builds).toHaveBeenCalledTimes(0);
+
+      const result = await host.provideDefinition(
+        asTextDocument(root),
+        root.positionAt(rootSource.indexOf("Panel"))
+      );
+      expect(result).toMatchObject({
+        handled: true,
+        value: [{
+          targetUri: { fsPath: libraryPath },
+          targetSelectionRange: {
+            start: { line: 1, character: 14 },
+            end: { line: 1, character: 19 }
+          }
+        }]
+      });
+      expect(replaceCalls).toBe(2);
+      expect(builds).toHaveBeenCalledTimes(1);
+      expect(mocks.textDocuments).toEqual([root]);
+      expect(root.version).toBe(2);
+      expect(root.getText()).toBe(`${originalSource}\n// single simulated editor change`);
+    } finally {
+      host.dispose();
+      createSpy.mockRestore();
+    }
+  });
+
   it("keeps settled local and import-only graph authorities unrestricted", async () => {
     const local = documentFor("/workspace/canvas-authority-local.nui", "nui 1\npoint Local = coordinate(x: 0, y: 0)");
     const dependencyPath = "/workspace/canvas-authority-library.nui";
