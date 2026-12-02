@@ -24,7 +24,11 @@ const targetTestFiles = new Set([
   resolve(repositoryRoot, "test/rootConstPointRust.integration.test.ts"),
   resolve(repositoryRoot, "test/vscodeGraphForwarding.integration.test.tsx"),
   resolve(repositoryRoot, "vscode-extension/src/multiDocumentHost.test.ts"),
-  resolve(repositoryRoot, "src/vscode/OutputPreviewApp.test.tsx")
+  resolve(repositoryRoot, "src/vscode/OutputPreviewApp.test.tsx"),
+  resolve(repositoryRoot, "test/moduleQualifiedGeometryPropertyRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue1649ConstExtend.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue1410HighOrderLineAngleRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/moduleCollectionCarryRust.integration.test.ts")
 ]);
 
 type VitestSelectionContext = TestProject["vitest"] & { filenamePattern?: string[] };

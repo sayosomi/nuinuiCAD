@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import {
@@ -17,7 +17,11 @@ describe("SAY-451 caller-qualified Module geometry properties over Rust stdio", 
   let rustStdio: ReturnType<typeof createRustStdioParityClient> | undefined;
 
   beforeAll(() => {
-    rustStdio = createRustStdioParityClient(repoRoot);
+    const prebuiltBinaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof prebuiltBinaryPath !== "string" || !prebuiltBinaryPath) {
+      throw new Error("Vitest did not provide a prebuilt Rust evaluation binary path");
+    }
+    rustStdio = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath });
   }, 30000);
 
   afterAll(() => rustStdio?.dispose());

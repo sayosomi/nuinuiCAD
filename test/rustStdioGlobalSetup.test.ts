@@ -12,7 +12,13 @@ const existingTargetFiles = [
   targetFile("test/vscodeGraphForwarding.integration.test.tsx"),
   targetFile("vscode-extension/src/multiDocumentHost.test.ts")
 ];
-const allTargetFiles = [...existingTargetFiles, outputPreviewFile];
+const migratedTargetFiles = [
+  targetFile("test/moduleQualifiedGeometryPropertyRust.integration.test.ts"),
+  targetFile("test/issue1649ConstExtend.integration.test.ts"),
+  targetFile("test/issue1410HighOrderLineAngleRust.integration.test.ts"),
+  targetFile("test/moduleCollectionCarryRust.integration.test.ts")
+];
+const allTargetFiles = [...existingTargetFiles, outputPreviewFile, ...migratedTargetFiles];
 const binaryKey = "rustStdioParityBinaryPath";
 
 type RerunHandler = (specifications: TestSpecification[]) => Promise<void>;
@@ -86,12 +92,26 @@ describe("Rust stdio global prebuild selection", () => {
     cleanup?.();
   });
 
-  it("does not select an unrelated or similarly named test file", async () => {
+  it.each(migratedTargetFiles)("selects each migrated Rust stdio suite by its exact test-file identity: %s", async file => {
     const dependencies = createDependencies();
-    const { project } = createProject([
-      targetFile("src/vscode/OutputPreviewApp.test.tsx.backup"),
-      targetFile("src/vscode/OutputPreviewApp.tsx")
-    ]);
+    const { project, provided } = createProject([file]);
+
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
+
+    expect(dependencies.runCargoBuild).toHaveBeenCalledTimes(1);
+    expect(dependencies.createSnapshot).toHaveBeenCalledTimes(1);
+    expect(provided.filter(([key]) => key === binaryKey).at(-1)?.[1])
+      .toBe("/tmp/nuinuicad-rust-snapshot-generation-1/evaluation_stdio");
+    cleanup?.();
+  });
+
+  it.each([
+    targetFile("src/vscode/OutputPreviewApp.test.tsx.backup"),
+    targetFile("src/vscode/OutputPreviewApp.tsx"),
+    ...migratedTargetFiles.map(file => `${file}.backup`)
+  ])("does not select an unrelated or similarly named test file: %s", async file => {
+    const dependencies = createDependencies();
+    const { project } = createProject([file]);
 
     const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
 
@@ -159,6 +179,29 @@ describe("Rust stdio global prebuild selection", () => {
     expect(dependencies.createSnapshot).toHaveBeenCalledTimes(2);
     cleanup?.();
     expect(dependencies.removeSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the previous snapshot before a failed watch-generation rebuild", async () => {
+    const dependencies = createDependencies(2);
+    const harness = createProject(allTargetFiles, true);
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+    const firstPath = harness.provided.filter(([key]) => key === binaryKey).at(-1)?.[1];
+    expect(firstPath).toBe("/tmp/nuinuicad-rust-snapshot-generation-1/evaluation_stdio");
+    dependencies.runCargoBuild.mockRejectedValueOnce(Object.assign(new Error("Cargo stopped"), {
+      code: 101,
+      stdout: "",
+      stderr: "Cargo diagnostic"
+    }));
+
+    await expect(harness.rerunHandler!(specificationsFor(allTargetFiles)))
+      .rejects.toThrow(/Rust evaluation_stdio Cargo build failed.*exit code 101/);
+
+    expect(harness.provided.filter(([key]) => key === binaryKey).map(([, value]) => value))
+      .toEqual(["", firstPath, ""]);
+    expect(dependencies.createSnapshot).toHaveBeenCalledTimes(1);
+    cleanup?.();
+    expect(dependencies.removeSnapshot.mock.calls.map(([directory]) => directory))
+      .toEqual(["/tmp/nuinuicad-rust-snapshot-generation-1"]);
   });
 
   it("preserves a clear failure and empty injection when Cargo prebuild fails", async () => {
