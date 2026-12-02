@@ -207,7 +207,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     onFinishCoordinatePointCreation,
     postCoordinatePointCreationClick
   }, ref) {
-    const compilerEditingBlocked = Boolean(compilerFailureMessage || suppressUnverifiedGeometry);
+    const compilerEditingBlocked = Boolean(compilerFailureMessage || suppressUnverifiedGeometry || runtimePresentation?.evaluationOnly);
     const drawingCanvasRef = useRef<DrawingCanvasHandle>(null);
     const runtimePresentationForRoot = runtimePresentation?.rootDocumentId === hostRootDocumentId
       ? runtimePresentation
@@ -334,7 +334,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       operationId?: number,
       graphAuthority?: VscodeCanvasGraphCommitAuthority
     ) => {
-      if (compilerFailureMessage) {
+      if (compilerEditingBlocked) {
         useCadUiStore.getState().setCommandErrorMessage(
           "Canvas editing is disabled because the current Source could not be compiled."
         );
@@ -357,7 +357,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       if (operationId !== undefined) return postCanonicalSourceText(nextSourceText, operationId);
       return postCanonicalSourceText(nextSourceText);
     },
-    [compilerFailureMessage, currentGraphCommitAuthority, postCanonicalSourceText, rejectedRootOnlyPresentation, staleCanvasPresentation]);
+    [compilerEditingBlocked, currentGraphCommitAuthority, postCanonicalSourceText, rejectedRootOnlyPresentation, staleCanvasPresentation]);
     const graphRuntimeElementIds = useMemo(
       () => new Set(multiDocumentRuntimePresentation?.elements.map((element) => element.id) ?? []),
       [multiDocumentRuntimePresentation]

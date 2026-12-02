@@ -802,6 +802,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   }
 
   /** Revalidate the exact imported graph used to prepare a Canvas source edit. */
+  /** An unqualified Canvas commit must also respect the current graph's edit boundary. */
+  async isCanvasEvaluationOnlyFor(document: vscode.TextDocument): Promise<boolean> {
+    await this.activateRoot(document);
+    const snapshot = this.diagnosticsStateFor(document);
+    return snapshot.status === "current" && snapshot.owner === "multi-document" &&
+      snapshot.documentVersion === document.version &&
+      snapshot.snapshot.graph.rootSource.normalizedSource === normalizedSourceFor(document.getText()) &&
+      Boolean(snapshot.snapshot.compiled?.moduleRuntimeContext?.isolatedRootTransformCopyDiagnostic);
+  }
+
   async isCanvasGraphCommitAuthorityCurrent(
     document: vscode.TextDocument,
     authority: VscodeCanvasGraphCommitAuthority

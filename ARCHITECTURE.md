@@ -546,6 +546,12 @@ Cross-document Canvas runtime is supplied by the Extension Host as a prepared
 projection. Dependency-owned imported runtime remains presentation-only unless a
 command explicitly resolves legal source ownership for a source edit.
 
+The Module semantic graph can supply an evaluation-only compiler context for
+a proven isolated root member failure. That context keeps the original
+diagnostic and full semantic validity status. Canvas may use the prepared
+result, while graph-backed mutation, rename, and output continue to require
+full authority.
+
 ### Output Preview
 
 Primary:

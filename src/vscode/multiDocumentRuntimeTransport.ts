@@ -29,7 +29,7 @@ import { canvasLayerSourceDocumentFor } from "../model/canvasLayerPresentation";
 import type { CanvasLayerSourceDocument } from "../model/canvasLayerPresentation";
 import type { LogicalStatement, LogicalStatementSourceMap } from "@nuinuicad/nui-language";
 import {
-  anchorReferenceElementId, parseDslSourceReference, physicalSpanForLogicalRange, sourceOwnerForRuntimeElementId
+  anchorReferenceElementId, hasIsolatedRootTransformCopyFailure, parseDslSourceReference, physicalSpanForLogicalRange, sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
 import type {
   DuplicateSnapshotRuntimeSourceOwnership,
@@ -115,6 +115,8 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
   identityOnly?: boolean;
   /** Current geometry may be partial. This input cannot seed the last-good frame. */
   partialEvaluation?: true;
+  /** Compiler errors leave this graph without source mutation authority. */
+  evaluationOnly?: true;
   /** Uses the exact compiled Host root and Rust input without Module materialization. */
   rootOnly?: true;
   graphRevision: number;
@@ -158,6 +160,7 @@ export type VscodeMultiDocumentRevealMaterialization = {
 
 export type VscodeMultiDocumentCanvasRuntimePresentation = {
   rootOnly?: true;
+  evaluationOnly?: true;
   graphRevision: number;
   rootDocumentId: string;
   rootSourceRevision: number;
@@ -509,14 +512,18 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
   compiled: CompiledDslDocument;
   graphRevision: number;
 }): VscodeMultiDocumentCanvasRuntimeSnapshot | null => {
-  if (!graph.valid || graph.rootSource.kind !== "root-current" || hasGatingError(compiled)) return null;
+  if (!graph.valid || graph.rootSource.kind !== "root-current") return null;
+  const evaluationOnly = hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics);
+  if (evaluationOnly
+    ? (compiled.bindingIssueDiagnostics ?? []).some(diagnostic => diagnostic.severity === "error")
+    : hasGatingError(compiled)) return null;
   const document = exactLastGoodDocument(compiled);
   const context = compiled.moduleRuntimeContext;
   const materialization = compiled.moduleMaterialization;
   if (
     !document ||
     !context ||
-    !context.valid ||
+    (!context.valid && !evaluationOnly) ||
     context.graph !== graph ||
     context.rootDocumentId !== graph.rootDocumentId ||
     document.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
@@ -542,7 +549,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
   });
   const requiresModuleRuntime = hasCrossDocumentMaterialization || hasImportedInstance;
   const requiresRootOnlyRuntime = hasImportedNominalRecordDependency(graph, compiled);
-  if (!requiresModuleRuntime && !requiresRootOnlyRuntime) return null;
+  if (!requiresModuleRuntime && (!requiresRootOnlyRuntime || evaluationOnly)) return null;
 
   const provenMissingSegmentEndpoints = requiresModuleRuntime
     ? provenMissingSegmentEndpointsFor(document, graph)
@@ -594,7 +601,8 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
   if (!materialization) return null;
 
   return {
-    ...(provenMissingSegmentEndpoints?.size ? { partialEvaluation: true } : {}),
+    ...(provenMissingSegmentEndpoints?.size || evaluationOnly ? { partialEvaluation: true } : {}),
+    ...(evaluationOnly ? { evaluationOnly: true } : {}),
     graphRevision,
     rootDocumentId: String(graph.rootDocumentId),
     rootSourceRevision: graph.rootSource.sourceRevision,
@@ -626,7 +634,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
         ...(origin.sourceDocumentId ? { sourceDocumentId: String(origin.sourceDocumentId) } : {}),
         ...(origin.runtimeInstancePath ? { runtimeInstancePath: [...origin.runtimeInstancePath] } : {})
       })),
-      sourceEditing: serializeSourceEditingDocument(document),
+      ...(!evaluationOnly ? { sourceEditing: serializeSourceEditingDocument(document) } : {}),
       sourceOwnership,
       revealMaterialization: {
         executionStatements: materialization.executionStatements,
@@ -731,6 +739,7 @@ export const canvasRuntimePresentationFor = (
     : undefined;
   return {
     ...(snapshot.rootOnly ? { rootOnly: true as const } : {}),
+    ...(snapshot.evaluationOnly ? { evaluationOnly: true as const } : {}),
     graphRevision: snapshot.graphRevision,
     rootDocumentId: snapshot.rootDocumentId,
     rootSourceRevision: snapshot.rootSourceRevision,

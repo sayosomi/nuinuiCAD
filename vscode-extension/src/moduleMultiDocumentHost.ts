@@ -1,7 +1,7 @@
 import { knotIdsForRevision } from "@nuinuicad/nui-language/document";
 import { analyzeDslLintDiagnostics, compileDslDocument } from "@nuinuicad/nui-language";
 import type { DslCompletionSemanticSnapshot } from "@nuinuicad/nui-language";
-import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { createModuleRuntimeContext, hasIsolatedRootTransformCopyFailure } from "@nuinuicad/nui-language";
 import {
   createMultiDocumentModuleIdentityResolver,
   createMultiDocumentModuleRenameDocumentProof
@@ -59,11 +59,11 @@ const moduleRootCompilationFor = (graph: Parameters<VscodeMultiDocumentSemanticR
   if (!rootNode || !rootNode.valid || rootNode.artifact.source !== graph.rootSource) return null;
 
   const analysis = analyzeMultiDocumentModuleSemantics(graph);
-  if (!analysis.valid || analysis.graph !== graph || !analysis.analysesByDocument.has(graph.rootDocumentId)) {
+  if ((!analysis.valid && !analysis.isolatedRootTransformCopyDiagnostic) || analysis.graph !== graph || !analysis.analysesByDocument.has(graph.rootDocumentId)) {
     return null;
   }
   const context = createModuleRuntimeContext(graph, analysis);
-  if (!context.valid || context.graph !== graph || context.rootDocumentId !== graph.rootDocumentId) return null;
+  if ((!context.valid && !context.isolatedRootTransformCopyDiagnostic) || context.graph !== graph || context.rootDocumentId !== graph.rootDocumentId) return null;
 
   const knots = identityContext?.previous ? knotIdsForRevision(identityContext.previous, graph.rootSource.normalizedSource, rootNode.artifact.parsed.statements, rootNode.artifact.statementIdByStatementIndex, identityContext.restoreKnotHistory) : null;
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
@@ -94,7 +94,8 @@ const exactModuleRootCompile: VscodeMultiDocumentSemanticRootCompiler = (graph, 
   }
   if (
     !rootAnalysis ||
-    compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error") ||
+    (compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error") &&
+      !hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics)) ||
     compiled.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
     compiled.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
     compiled.moduleRuntimeContext?.graph !== graph ||

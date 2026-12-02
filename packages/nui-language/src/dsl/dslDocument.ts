@@ -1331,7 +1331,7 @@ export const compileDslDocument = (
     parsed.statements.every(
       (statement, statementIndex) => !sourceNamespaceRequiresIdentity(statement) || stableStatementIdByIndex.has(statementIndex)
     );
-  const graphRoot = options.moduleRuntimeContext?.valid
+  const graphRoot = (options.moduleRuntimeContext?.valid || options.moduleRuntimeContext?.isolatedRootTransformCopyDiagnostic)
     ? options.moduleRuntimeContext.documentFor(options.moduleRuntimeContext.rootDocumentId) : undefined;
   const graphNamespace = graphRoot?.source.kind === "root-current" &&
     graphRoot.source.normalizedSource === normalized && graphRoot.source.sourceRevision === parsed.sourceRevision &&
@@ -1448,7 +1448,7 @@ export const compileDslDocument = (
   }) ?? false;
   const moduleRuntimeContext = (() => {
     const candidate = options.moduleRuntimeContext;
-    if (!candidate?.valid || !stableStatementIdByIndex || !sourceLexicalNamespace) return undefined;
+    if (!(candidate?.valid || candidate?.isolatedRootTransformCopyDiagnostic) || !stableStatementIdByIndex || !sourceLexicalNamespace) return undefined;
     const root = candidate.documentFor(candidate.rootDocumentId);
     if (!root || root.source.kind !== "root-current" ||
         root.source.normalizedSource !== normalized ||

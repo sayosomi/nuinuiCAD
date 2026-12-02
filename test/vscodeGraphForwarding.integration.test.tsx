@@ -25,7 +25,7 @@ import { initialCadUiState, useCadUiStore } from "../src/state/cadUiStore";
 import { VSCodeApp } from "../src/vscode/VSCodeApp";
 import * as vscode from "vscode";
 import { createVscodeModuleMultiDocumentHost } from "../vscode-extension/src/moduleMultiDocumentHost";
-import { observeVscodeMultiDocumentGraphPhases } from "../vscode-extension/src/multiDocumentHost";
+import { observeVscodeMultiDocumentGraphPhases, type VscodeMultiDocumentDiagnosticSnapshot } from "../vscode-extension/src/multiDocumentHost";
 import { VscodeWebviewSessionRegistry } from "../src/vscode/vscodeWebviewSession";
 import { setVscodeWebviewApi } from "../src/vscode/vscodeWebviewApiContext";
 import type { CanvasHostAdapter } from "../src/components/canvasHostAdapter";
@@ -854,23 +854,21 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }
   }, 30000);
 
-  it.each(["start", "end"] as const)("publishes current Stage 8 partial geometry for a missing %s endpoint", async endpoint => {
+  const withIssue1742Canvas = async (
+    sourceText: string,
+    verify: (context: {
+      publication: Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>;
+      snapshot: VscodeMultiDocumentDiagnosticSnapshot;
+      api: { postMessage: ReturnType<typeof vi.fn<(message: VscodeToExtensionMessage) => void>> };
+      host: ReturnType<typeof createVscodeModuleMultiDocumentHost>;
+      document: vscode.TextDocument;
+    }) => Promise<void>
+  ) => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
     canvas.evaluation = null;
-    const fixtureDirectory = join(process.cwd(), "test/fixtures/issue-1710");
-    const missing = `Missing.${endpoint}`;
-    const sourceText = [
-      readFileSync(join(fixtureDirectory, "stage8.nui"), "utf8")
-        .replace("(80, 0)", "(100, 0)")
-        .replace("start: Visible.start, end: (120, 0)", endpoint === "start"
-          ? `start: ${missing}, end: (120, 0)`
-          : `start: Visible.start, end: ${missing}`).trimEnd(),
-      "line Dependent = segment(start: Probe.end, end: (120, 30))",
-      "line Independent = segment(start: Base, end: (0, 90))"
-    ].join("\n");
-    const rootPath = "/tmp/issue-1742/stage8.nui";
+    const rootPath = "/tmp/issue-1742/root.nui";
     const uri = vscode.Uri.file(rootPath) as unknown as HostTestUri;
     const document: HostTestDocument = {
       uri, fileName: rootPath, version: 1, isDirty: false, getText: () => sourceText,
@@ -882,7 +880,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       }
     };
     vscodeHost.documents = [document];
-    vscodeHost.files.set("/tmp/issue-1742/mini_lib.nui", readFileSync(join(fixtureDirectory, "mini_lib.nui")));
+    vscodeHost.files.set("/tmp/issue-1742/mini_lib.nui", readFileSync(join(process.cwd(), "test/fixtures/issue-1710/mini_lib.nui")));
     const registry = new VscodeWebviewSessionRegistry();
     const publications: VscodeMultiDocumentGraphPublication[] = [];
     registry.set({
@@ -918,7 +916,28 @@ line Joined = join(paths: ${paths}, closed: false)`;
       if (publication?.status !== "current" || diagnostics.status !== "current" || diagnostics.owner !== "multi-document") {
         throw new Error("Expected the production Host graph and compiler snapshot");
       }
-      const { compiled, graph } = diagnostics.snapshot;
+      await verify({ publication, snapshot: diagnostics.snapshot, api, host, document: document as unknown as vscode.TextDocument });
+    } finally {
+      host.dispose();
+      registry.clear();
+      app.unmount();
+    }
+  };
+
+  it.each(["start", "end"] as const)("publishes current Stage 8 partial geometry for a missing %s endpoint", async endpoint => {
+    const fixtureDirectory = join(process.cwd(), "test/fixtures/issue-1710");
+    const missing = `Missing.${endpoint}`;
+    const sourceText = [
+      readFileSync(join(fixtureDirectory, "stage8.nui"), "utf8")
+        .replace("(80, 0)", "(100, 0)")
+        .replace("start: Visible.start, end: (120, 0)", endpoint === "start"
+          ? `start: ${missing}, end: (120, 0)`
+          : `start: Visible.start, end: ${missing}`).trimEnd(),
+      "line Dependent = segment(start: Probe.end, end: (120, 30))",
+      "line Independent = segment(start: Base, end: (0, 90))"
+    ].join("\n");
+    await withIssue1742Canvas(sourceText, async ({ publication, snapshot, api }) => {
+      const { compiled, graph } = snapshot;
       if (!compiled?.document || !compiled.statementMap || compiled.majorVersion !== 1) {
         throw new Error("Expected a compiled Stage 8 root");
       }
@@ -981,11 +1000,123 @@ line Joined = join(paths: ${paths}, closed: false)`;
       ]));
       expect(canvas.evaluation!.preMutationGeometry.has(probe.id)).toBe(false);
       expect(canvas.evaluation!.preMutationGeometry.has(dependent.id)).toBe(false);
-    } finally {
-      host.dispose();
-      registry.clear();
-      app.unmount();
-    }
+    });
+  }, 30000);
+
+  const namedCopySource = [
+      "nui 1",
+      'import "./mini_lib.nui" as lib',
+      "point Base = coordinate(x: 0, y: 0)",
+      "instance N = lib::Marker(origin: Base)",
+      "line L = segment(start: Base, end: (100, 0))",
+      "point Cut = coordinate(x: 40, y: 0)",
+      "extract E(source: L, parts: [lower: start..Cut, upper: Cut..end])",
+      "transformCopy C(startPoint: (0, 0), endPoint: (10, 5), parts: [lower: E::lower, upper: E::Missing])",
+      "line Dependent = segment(start: C::upper.end, end: (0, 80))",
+      "line Independent = segment(start: Base, end: (0, 90))"
+    ].join("\n");
+  it("publishes current imported Canvas geometry for one isolated named copy member failure", async () => {
+    const source = namedCopySource;
+    await withIssue1742Canvas(source, async ({ publication, snapshot, host, document, api }) => {
+      const { compiled, graph } = snapshot;
+      const analysis = analyzeMultiDocumentModuleSemantics(graph);
+      const from = source.indexOf("E::Missing");
+      const to = from + "E::Missing".length;
+      const diagnostic = analysis.root?.diagnostics.find(item => item.isolatedExtractPart);
+      const proof = diagnostic?.isolatedExtractPart;
+      if (!proof) throw new Error("Expected the raw module diagnostic with isolated member ownership");
+      expect(graph.valid).toBe(true);
+      expect(analysis.valid).toBe(false);
+      expect(diagnostic).toMatchObject({
+        code: "module-undefined-geometry-reference", severity: "error",
+        physicalSpan: { segments: [{ from, to }] },
+        isolatedExtractPart: { boundary: "source", sourceDocumentId: graph.rootDocumentId }
+      });
+      const root = graph.nodes.get(graph.rootDocumentId)!;
+      expect(root.artifact.statementIdByStatementIndex.get(proof.statementIndex)).toBe(proof.sourceStatementId);
+      expect(root.artifact.parsed.statements[proof.statementIndex]).toMatchObject({
+        kind: "element", name: "upper", extractPart: { declaration: "transformCopy", partIndex: 1 }
+      });
+      expect(analysis.diagnostics).toContainEqual(expect.objectContaining({
+        code: "module-undefined-geometry-reference", isolatedExtractPart: proof,
+        location: { source: { kind: "root-current", documentId: graph.rootDocumentId, sourceRevision: graph.rootSource.sourceRevision }, range: { from, to } }
+      }));
+      if (!compiled?.document || !compiled.statementMap || compiled.majorVersion !== 1) {
+        throw new Error("Expected an evaluation-only result from the production Host compiler");
+      }
+      expect(compiled.moduleRuntimeContext?.valid).toBe(false);
+      expect(compiled.moduleRuntimeContext?.graph).toBe(graph);
+      expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ isolatedExtractPart: proof }));
+      const runtime = publication.canvasRuntime;
+      expect(runtime).toMatchObject({
+        graphRevision: publication.graph.revision,
+        evaluationOnly: true,
+        partialEvaluation: true,
+        preparedRustEvaluation: { rustEligible: true }
+      });
+      if (!runtime) throw new Error("Expected current partial Canvas runtime");
+      const exact = { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion };
+      const options = buildEvaluationOptions({ compiledDocument: exact });
+      const elements = exact.document.elements;
+      const bad = elements.find(element => sourceOwnerForRuntimeElementId(exact, element.id)?.sourceStatementId === proof.sourceStatementId);
+      const dependent = elements.find(element => element.name === "Dependent");
+      if (!bad || !dependent) throw new Error("Expected the authored failed member and dependent");
+      const input = runtime.preparedRustEvaluation.input;
+      expect(normalizeParityPayload(await rust.evaluateInput(input)))
+        .toEqual(normalizeParityPayload(evaluateElementsReferencePayload(elements, options)));
+      await waitFor(() => expect(canvas.evaluation?.errors).toContainEqual(expect.objectContaining({
+        elementId: dependent.id, missingDependencyId: bad.id
+      })));
+      const evaluation = canvas.evaluation!;
+      expect(evaluation.computedGeometry.has(bad.id)).toBe(false);
+      expect(evaluation.computedGeometry.has(dependent.id)).toBe(false);
+      expect(evaluation.preMutationGeometry.has(bad.id)).toBe(false);
+      expect(evaluation.preMutationGeometry.has(dependent.id)).toBe(false);
+      expect(evaluation.errors.map(error => error.elementId)).toEqual([bad.id, dependent.id]);
+      const member = exact.statements[proof.statementIndex];
+      if (member.kind !== "element" || !member.extractPart) throw new Error("Expected the failing source member");
+      const siblingIndex = exact.statements.findIndex(statement => statement.kind === "element" &&
+        statement.extractPart?.declarationIndex === member.extractPart?.declarationIndex && statement.extractPart?.partIndex === 0);
+      const copied = elements.find(element => sourceOwnerForRuntimeElementId(exact, element.id)?.sourceStatementIndex === siblingIndex);
+      if (!copied) throw new Error("Expected the healthy sibling from the same transformCopy declaration");
+      expect(evaluation.computedGeometry.get(copied.id)).toMatchObject({
+        start: { x: 10, y: 5 }, end: { x: 50, y: 5 }, length: 40
+      });
+      expect([...evaluation.computedGeometry.values()]).toContainEqual(expect.objectContaining({ name: "Tip", x: 10, y: 0 }));
+      expect([...evaluation.computedGeometry.values()].find(geometry => geometry.name === "Independent")).toMatchObject({ length: 90 });
+      expect(await host.isCanvasEvaluationOnlyFor(document)).toBe(true);
+      for (const authority of [
+        { rootDocumentId: runtime.rootDocumentId, graphRevision: runtime.graphRevision },
+        { rootDocumentId: runtime.rootDocumentId, graphRevision: runtime.graphRevision - 1 },
+        { rootDocumentId: "file:///another.nui", graphRevision: runtime.graphRevision }
+      ]) {
+        expect(await host.isCanvasGraphCommitAuthorityCurrent(document, authority)).toBe(false);
+      }
+      const postSourceText = canvas.props?.postCanonicalSourceText as
+        (sourceText: string, operationId: number, proof?: { rootDocumentId: string; graphRevision: number }) => void;
+      expect(postSourceText).toBeTypeOf("function");
+      const forgedSource = source.replace("(0, 90)", "(0, 91)");
+      postSourceText(forgedSource, -70);
+      postSourceText(forgedSource, -71, { rootDocumentId: runtime.rootDocumentId, graphRevision: runtime.graphRevision });
+      expect(api.postMessage.mock.calls.map(([message]) => message)).not.toContainEqual(expect.objectContaining({ type: "canvasCommit" }));
+      expect(api.postMessage.mock.calls.map(([message]) => message)).toContainEqual(expect.objectContaining({
+        type: "rustEvaluationRequest", input
+      }));
+    });
+  }, 30000);
+
+  it.each([
+    ["bare missing source", namedCopySource.replace("E::Missing", "Missing")],
+    ["multiple missing members", namedCopySource.replace("E::lower", "E::AlsoMissing")],
+    ["an additional shared argument failure", namedCopySource.replace("startPoint: (0, 0)", "startPoint: Missing")]
+  ])("keeps imported named copy evaluation unavailable for %s", async (_name, source) => {
+    await withIssue1742Canvas(source, async ({ publication, snapshot }) => {
+      const analysis = analyzeMultiDocumentModuleSemantics(snapshot.graph);
+      expect(analysis.valid).toBe(false);
+      expect(analysis.isolatedRootTransformCopyDiagnostic).toBeUndefined();
+      expect(snapshot.compiled).toBeNull();
+      expect(publication.canvasRuntime).toBeNull();
+    });
   }, 30000);
 
   it("reopens Stage 8 with current Source diagnostics and a coherent graph-backed Canvas frame", async () => {

@@ -183,6 +183,7 @@ const mocks = vi.hoisted(() => ({
     diagnosticsStateFor: ReturnType<typeof vi.fn>;
     onDiagnosticsChanged: ReturnType<typeof vi.fn>;
     isCanvasGraphCommitAuthorityCurrent?: ReturnType<typeof vi.fn>;
+    isCanvasEvaluationOnlyFor?: ReturnType<typeof vi.fn>;
     canvasOpenMeasurementAuthorityFor?: ReturnType<typeof vi.fn>;
     isSavedGraphSnapshotCurrent?: ReturnType<typeof vi.fn>;
     languageSemanticSnapshotFor?: ReturnType<typeof vi.fn>;
@@ -6534,6 +6535,34 @@ describe("VS Code production document lifecycle", () => {
       operationId: -1,
       status: "rejected",
       documentVersion: 2
+    });
+  });
+
+  it("rejects a Canvas commit that omits graph authority in the evaluation-only graph", async () => {
+    const source = "nui 1\npoint Root = coordinate(x: 0, y: 0)";
+    const path = "/tmp/partial-graph-commit.nui";
+    const document = documentFor(path, `file://${path}`, source);
+    const editor = editorFor(document);
+    setup(false, editor, [document]);
+    const panel = openPanelFor(editor);
+    const handler = messageHandlerFor(panel);
+    await handler({ type: "webviewReady" });
+    const isCanvasEvaluationOnlyFor = vi.fn(async () => true);
+    mocks.multiDocumentHost = {
+      diagnosticsStateFor: vi.fn(),
+      onDiagnosticsChanged: vi.fn(),
+      isCanvasEvaluationOnlyFor
+    };
+
+    await handler({
+      type: "canvasCommit", mutationKind: "reset", expectedDocumentVersion: 1,
+      operationId: -1, sourceText: source.replace("x: 0", "x: 20")
+    });
+
+    expect(isCanvasEvaluationOnlyFor).toHaveBeenCalledWith(document);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(panel.webview.postMessage).toHaveBeenCalledWith({
+      type: "canvasCommitResult", operationId: -1, status: "rejected", documentVersion: 1
     });
   });
 

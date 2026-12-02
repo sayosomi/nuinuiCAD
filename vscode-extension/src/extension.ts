@@ -2454,6 +2454,15 @@ export const activate = (
       return;
     }
 
+    if (!message.graphAuthority) {
+      const partial = await activeVscodeMultiDocumentHost()?.isCanvasEvaluationOnlyFor?.(session.document);
+      if (partial || !isOpenDocument(session.document) || session.document.version !== message.expectedDocumentVersion) {
+        resync(session);
+        postCanvasCommitResult(session, message, "rejected");
+        return;
+      }
+    }
+
     const editor = visibleEditorFor(session.document);
     if (!editor) {
       resync(session);
