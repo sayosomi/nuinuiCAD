@@ -5,7 +5,7 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { referencePickCandidates } from "../model/referencePickCandidates";
-import type { ReferencePickCandidate, ReferencePickGeometryOption } from "../model/referencePickCandidates";
+import type { ReferencePickCandidate, ReferencePickGeometryOption, ReferencePickNumericPropertyOption } from "../model/referencePickCandidates";
 import {
   confirmVscodeReferencePickCanvasSession,
   referencePickHoverForCanvasOption,
@@ -13,7 +13,11 @@ import {
   startVscodeReferencePickCanvasSession
 } from "./referencePickCanvasSession";
 import { referencePickTargetProofFor } from "./referencePickProtocol";
-import { referencePickCandidatePresentationForHits } from "./referencePickCandidatePresentation";
+import {
+  referencePickBrowseTree,
+  referencePickCandidatePresentationForHits,
+  visibleReferencePickBrowseRows
+} from "./referencePickCandidatePresentation";
 
 const geometryOption = (
   base: string,
@@ -178,5 +182,50 @@ for i in range(min: 0, max: 1, step: 1, showGenerated: true) {
       ["real-hit-first", "display label does not define identity"]
     ]);
     expect(result.details).toEqual([]);
+  });
+});
+
+
+describe("Browse candidate tree presentation", () => {
+  it("keeps distinct drawable and occurrence identities, ordered leaves, and indexed properties", () => {
+    const occurrence = geometryOption("module::Curve", undefined, 4);
+    const allOccurrences = geometryOption("module::Curve");
+    const endpoint = geometryOption("module::Curve", "end", 4);
+    const indexed: ReferencePickNumericPropertyOption = {
+      kind: "numericProperty",
+      label: "Indexed numeric property",
+      reference: { base: "module::Curve", occurrenceIndex: 4 },
+      subgeometry: { kind: "body" },
+      properties: ["intermediatePoints[2].x", "intermediatePoints[2].y"]
+    };
+    const roots = referencePickBrowseTree([
+      { candidateElementId: "drawn", option: occurrence },
+      { candidateElementId: "drawn", option: allOccurrences },
+      { candidateElementId: "independent", option: occurrence },
+      { candidateElementId: "drawn", option: endpoint },
+      { candidateElementId: "drawn", option: indexed }
+    ]);
+    expect(roots.map(root => [root.label, root.explanation, root.drawableLabel])).toEqual([
+      ["module::Curve[4]", "individualOccurrence", "drawn"],
+      ["module::Curve", "allOccurrences", undefined],
+      ["module::Curve[4]", "individualOccurrence", "independent"]
+    ]);
+    expect(new Set(roots.map(root => root.id)).size).toBe(3);
+    expect(visibleReferencePickBrowseRows(roots, new Set()).map(({ level }) => level)).toEqual([1, 1, 1]);
+    const [first] = roots;
+    const indexedBranch = first!.children.find(node => node.kind === "branch")!;
+    expect(indexedBranch.label).toBe("intermediatePoints[2]");
+    const expanded = new Set([...roots.map(root => root.id), indexedBranch.id]);
+    const leaves = visibleReferencePickBrowseRows(roots, expanded).flatMap(({ node }) =>
+      node.kind === "leaf" ? [[node.hit.candidateElementId, node.hit.option, node.property]] : []
+    );
+    expect(leaves).toEqual([
+      ["drawn", occurrence, undefined],
+      ["drawn", endpoint, undefined],
+      ["drawn", indexed, "intermediatePoints[2].x"],
+      ["drawn", indexed, "intermediatePoints[2].y"],
+      ["drawn", allOccurrences, undefined],
+      ["independent", occurrence, undefined]
+    ]);
   });
 });

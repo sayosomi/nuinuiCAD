@@ -270,7 +270,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(useCadUiStore.getState().selectedElementId).toBe(idOf("C"));
     const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
     const ordinaryMenu = () => viewport.querySelector('[id^="canvas-overlap-candidate-"]');
-    const pickMenu = () => viewport.querySelector('[data-reference-pick-ui="true"] [role="listbox"]');
+    const pickMenu = () => viewport.querySelector('[data-reference-pick-ui="true"] :is([role="listbox"], [role="tree"])');
     const { x, y } = worldToScreen({ x: 0, y: 0 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
     const coordinates = { clientX: x, clientY: y };
     clickRenderedGeometry(viewport, coordinates);
@@ -310,6 +310,30 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     clickRenderedGeometry(viewport, coordinates, 2);
     expect(pickMenu()).toBeInTheDocument();
     expect(ordinaryMenu()).toBeNull();
+    if (mode === "browse") {
+      expect(pickMenu()).toHaveAttribute("role", "tree");
+      const tree = pickMenu()!;
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      expect(tree.querySelector('[aria-level="2"]')).toBeInTheDocument();
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      expect(tree.querySelector('[aria-selected="true"] small')).toHaveTextContent("AC.startPoint.x");
+      fireEvent.keyDown(tree, { key: "Enter" });
+      expect(pickMenu()).toBeNull();
+      expect(viewport).toHaveFocus();
+      expect(screen.getByText("AC.startPoint.x", { exact: true })).toBeInTheDocument();
+      expect(pickApi.postMessage.mock.calls.map(([message]) => message.status)).toEqual(["stale", "started"]);
+      fireEvent.click(screen.getByRole("button", { name: "参照をコピー" }));
+      expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        requestId: 44, status: "copy", reference: { base: "AC" }, property: "startPoint.x"
+      }));
+      expect(useCadUiStore.getState().selectedElementId).toBe(selected);
+      expect(useCadDocumentStore.getState().selectionPast).toEqual([before]);
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      clickRenderedGeometry(viewport, coordinates, 4);
+      expect(pickMenu()).toBeInTheDocument();
+    }
     fireEvent.keyDown(viewport, { key: "Escape" });
     expect(pickMenu()).toBeNull();
     if (mode === "target-bound") {
