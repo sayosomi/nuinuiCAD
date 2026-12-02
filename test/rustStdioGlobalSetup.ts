@@ -78,6 +78,7 @@ const buildArguments = (artifact: RustArtifact) => artifact === "stdio"
 const artifactBinaryPath = (artifact: RustArtifact) => artifact === "stdio" ? stdioBinaryPath : fixtureBinaryPath;
 const artifactBinaryName = (artifact: RustArtifact) => artifact === "stdio" ? stdioBinaryName : fixtureBinaryName;
 const artifactLabel = (artifact: RustArtifact) => artifact === "stdio" ? "evaluation_stdio" : "evaluate_fixture";
+const artifactProvidedKey = (artifact: RustArtifact) => artifact === "stdio" ? providedBinaryKey : providedFixtureBinaryKey;
 
 const runCargoBuild = (artifact: RustArtifact = "stdio") => new Promise<{ stdout: string; stderr: string }>((resolveBuild, rejectBuild) => {
   execFile(
@@ -194,17 +195,45 @@ export const createRustStdioGlobalSetup = (
   const buildQueue = { current: Promise.resolve() as Promise<void> };
   const prepareForRun = (artifacts: RustArtifact[]) => {
     const buildSelectedArtifacts = async () => {
-      for (const artifact of artifacts) await buildAndProvide(artifact);
+      const providedKeys = artifacts.map(artifactProvidedKey);
+      for (const providedKey of providedKeys) project.provide(providedKey as never, "" as never);
+
+      const stagedSnapshots: Array<{
+        artifact: RustArtifact;
+        snapshot: ReturnType<typeof createSnapshot>;
+        startedAt: number;
+      }> = [];
+      try {
+        for (const artifact of artifacts) stagedSnapshots.push(await buildAndSnapshot(artifact));
+
+        for (const { artifact, snapshot } of stagedSnapshots) {
+          project.provide(artifactProvidedKey(artifact) as never, snapshot.binary as never);
+        }
+        for (const { artifact, snapshot, startedAt } of stagedSnapshots) {
+          snapshots.add(snapshot.directory);
+          console.info(
+            `[nuinuicad] Rust ${artifactLabel(artifact)} build completed in ${(performance.now() - startedAt).toFixed(1)} ms; snapshot ${snapshot.binary}`
+          );
+        }
+      } catch (error) {
+        for (const providedKey of providedKeys) project.provide(providedKey as never, "" as never);
+        for (const { snapshot } of stagedSnapshots) {
+          try {
+            dependencies.removeSnapshot(snapshot.directory, { recursive: true, force: true });
+          } catch (cleanupError) {
+            console.error(`[nuinuiCAD] Failed to remove staged Rust snapshot ${snapshot.directory}: ${String(cleanupError)}`);
+          }
+        }
+        throw error;
+      }
     };
     const nextBuild = buildQueue.current.then(buildSelectedArtifacts, buildSelectedArtifacts);
     buildQueue.current = nextBuild;
     return nextBuild;
   };
 
-  const buildAndProvide = async (artifact: RustArtifact) => {
-    const providedKey = artifact === "stdio" ? providedBinaryKey : providedFixtureBinaryKey;
+  const buildAndSnapshot = async (artifact: RustArtifact) => {
     const label = artifactLabel(artifact);
-    project.provide(providedKey as never, "" as never);
     const startedAt = performance.now();
     let stdout = "";
     let stderr = "";
@@ -223,17 +252,10 @@ export const createRustStdioGlobalSetup = (
     }
 
     writeCargoDiagnostics(stdout, stderr);
-    let snapshotDirectory: string | undefined;
     try {
       const snapshot = dependencies.createSnapshot(artifact);
-      snapshotDirectory = snapshot.directory;
-      project.provide(providedKey as never, snapshot.binary as never);
-      snapshots.add(snapshot.directory);
-      console.info(`[nuinuicad] Rust ${label} build completed in ${(performance.now() - startedAt).toFixed(1)} ms; snapshot ${snapshot.binary}`);
-      return;
+      return { artifact, snapshot, startedAt };
     } catch (error) {
-      project.provide(providedKey as never, "" as never);
-      if (snapshotDirectory) dependencies.removeSnapshot(snapshotDirectory, { recursive: true, force: true });
       const message = `[nuinuicad] Rust ${label} build succeeded, but its executable snapshot could not be published: ${String(error)}`;
       console.error(message);
       throw new Error(message, { cause: error });

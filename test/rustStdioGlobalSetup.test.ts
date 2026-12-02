@@ -71,6 +71,8 @@ const createProject = (files: string[], watch = false) => {
 const createDependencies = (stdioSnapshotCount = 1, fixtureSnapshotCount = stdioSnapshotCount) => {
   const stdioSnapshots = Array.from({ length: stdioSnapshotCount }, (_, index) => stdioSnapshot(index + 1));
   const fixtureSnapshots = Array.from({ length: fixtureSnapshotCount }, (_, index) => fixtureSnapshot(index + 1));
+  const liveSnapshots = new Set<string>();
+  let failingSnapshotArtifact: unknown;
   let activeBuilds = 0;
   let maximumConcurrentBuilds = 0;
   const runCargoBuild = vi.fn(async (artifact?: unknown) => {
@@ -84,19 +86,27 @@ const createDependencies = (stdioSnapshotCount = 1, fixtureSnapshotCount = stdio
     return { stdout: "", stderr: "" };
   });
   const createSnapshot = vi.fn((artifact?: unknown) => {
+    if (artifact === failingSnapshotArtifact) {
+      failingSnapshotArtifact = undefined;
+      throw new Error(`Injected ${String(artifact)} snapshot publication failure`);
+    }
     const snapshot = artifact === "fixture" ? fixtureSnapshots.shift() : stdioSnapshots.shift();
     if (!snapshot) throw new Error(`No ${String(artifact ?? "stdio")} test snapshot remains`);
+    liveSnapshots.add(snapshot.directory);
     return snapshot;
   });
   const removeSnapshot = vi.fn((directory: string, options: { recursive: true; force: true }) => {
     if (directory.length === 0 || !options.recursive || !options.force) {
       throw new Error("Snapshot cleanup must be recursive and forced");
     }
+    liveSnapshots.delete(directory);
   });
   return {
     runCargoBuild,
     createSnapshot,
     removeSnapshot,
+    liveSnapshots,
+    failSnapshotPublication(artifact: unknown) { failingSnapshotArtifact = artifact; },
     get maximumConcurrentBuilds() { return maximumConcurrentBuilds; }
   };
 };
@@ -213,6 +223,242 @@ describe("Rust stdio global prebuild selection", () => {
     cleanup?.();
   });
 
+  it("invalidates all selected keys before mixed builds and removes the first snapshot when the second Cargo build fails", async () => {
+    const dependencies = createDependencies();
+    const { project, provided } = createProject(mixedTargetFiles);
+    const buildStartPaths: unknown[][] = [];
+    dependencies.runCargoBuild.mockImplementation(async artifact => {
+      buildStartPaths.push([
+        provided.filter(([key]) => key === binaryKey).at(-1)?.[1],
+        provided.filter(([key]) => key === fixtureBinaryKey).at(-1)?.[1]
+      ]);
+      if (artifact === "fixture") {
+        throw Object.assign(new Error("fixture Cargo stopped"), {
+          code: 101,
+          stdout: "",
+          stderr: "fixture Cargo diagnostic"
+        });
+      }
+      return { stdout: "", stderr: "" };
+    });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      await expect(createRustStdioGlobalSetup(dependencies)(project))
+        .rejects.toThrow(/Rust evaluate_fixture Cargo build failed.*exit code 101/);
+
+      expect(buildStartPaths).toEqual([["", ""], ["", ""]]);
+      expect(dependencies.createSnapshot.mock.calls.map(([artifact]) => artifact)).toEqual(["stdio"]);
+      expect(dependencies.removeSnapshot.mock.calls.map(([directory]) => directory))
+        .toEqual([stdioSnapshot(1).directory]);
+      for (const key of [binaryKey, fixtureBinaryKey]) {
+        const values = provided.filter(([providedKey]) => providedKey === key).map(([, value]) => value);
+        expect(values.length).toBeGreaterThan(0);
+        expect(values.every(value => value === "")).toBe(true);
+      }
+      expect(dependencies.liveSnapshots.size).toBe(0);
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("evaluate_fixture Cargo build failed"));
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("leaves both keys invalid and no snapshots when the first mixed Cargo build fails", async () => {
+    const dependencies = createDependencies();
+    dependencies.runCargoBuild.mockRejectedValueOnce(Object.assign(new Error("stdio Cargo stopped"), {
+      code: 101,
+      stdout: "",
+      stderr: "stdio Cargo diagnostic"
+    }));
+    const { project, provided } = createProject(mixedTargetFiles);
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      await expect(createRustStdioGlobalSetup(dependencies)(project))
+        .rejects.toThrow(/Rust evaluation_stdio Cargo build failed.*exit code 101/);
+
+      expect(dependencies.runCargoBuild.mock.calls.map(([artifact]) => artifact)).toEqual(["stdio"]);
+      expect(dependencies.createSnapshot).not.toHaveBeenCalled();
+      for (const key of [binaryKey, fixtureBinaryKey]) {
+        const values = provided.filter(([providedKey]) => providedKey === key).map(([, value]) => value);
+        expect(values.length).toBeGreaterThan(0);
+        expect(values.every(value => value === "")).toBe(true);
+      }
+      expect(dependencies.liveSnapshots.size).toBe(0);
+      expect(dependencies.removeSnapshot).not.toHaveBeenCalled();
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("evaluation_stdio Cargo build failed"));
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("cleans the staged first snapshot and invalidates both keys when the second mixed snapshot fails", async () => {
+    const dependencies = createDependencies();
+    dependencies.failSnapshotPublication("fixture");
+    const { project, provided } = createProject(mixedTargetFiles);
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      await expect(createRustStdioGlobalSetup(dependencies)(project))
+        .rejects.toThrow(/Rust evaluate_fixture build succeeded.*snapshot could not be published/);
+
+      expect(dependencies.runCargoBuild.mock.calls.map(([artifact]) => artifact)).toEqual(["stdio", "fixture"]);
+      expect(dependencies.createSnapshot.mock.calls.map(([artifact]) => artifact)).toEqual(["stdio", "fixture"]);
+      expect(dependencies.removeSnapshot.mock.calls.map(([directory]) => directory))
+        .toEqual([stdioSnapshot(1).directory]);
+      for (const key of [binaryKey, fixtureBinaryKey]) {
+        const values = provided.filter(([providedKey]) => providedKey === key).map(([, value]) => value);
+        expect(values.length).toBeGreaterThan(0);
+        expect(values.every(value => value === "")).toBe(true);
+      }
+      expect(dependencies.liveSnapshots.size).toBe(0);
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("fixture build succeeded"));
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("retains both successful mixed watch generations until teardown", async () => {
+    const dependencies = createDependencies(2, 2);
+    const harness = createProject(mixedTargetFiles, true);
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+
+    await harness.rerunHandler!(specificationsFor(mixedTargetFiles));
+
+    expect(dependencies.runCargoBuild.mock.calls.map(([artifact]) => artifact))
+      .toEqual(["stdio", "fixture", "stdio", "fixture"]);
+    expect(dependencies.liveSnapshots).toEqual(new Set([
+      stdioSnapshot(1).directory,
+      fixtureSnapshot(1).directory,
+      stdioSnapshot(2).directory,
+      fixtureSnapshot(2).directory
+    ]));
+    expect(dependencies.removeSnapshot).not.toHaveBeenCalled();
+
+    cleanup?.();
+
+    expect(dependencies.liveSnapshots.size).toBe(0);
+    expect(dependencies.removeSnapshot.mock.calls.map(([directory]) => directory)).toEqual([
+      stdioSnapshot(1).directory,
+      fixtureSnapshot(1).directory,
+      stdioSnapshot(2).directory,
+      fixtureSnapshot(2).directory
+    ]);
+  });
+
+  it("keeps prior mixed snapshots but invalidates both keys when the first watch Cargo build fails", async () => {
+    const dependencies = createDependencies(2, 2);
+    const harness = createProject(mixedTargetFiles, true);
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+    const firstStdioPath = harness.provided.filter(([key]) => key === binaryKey).at(-1)?.[1];
+    const firstFixturePath = harness.provided.filter(([key]) => key === fixtureBinaryKey).at(-1)?.[1];
+    dependencies.runCargoBuild.mockRejectedValueOnce(Object.assign(new Error("stdio watch Cargo stopped"), {
+      code: 101,
+      stdout: "",
+      stderr: "stdio watch diagnostic"
+    }));
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      await expect(harness.rerunHandler!(specificationsFor(mixedTargetFiles)))
+        .rejects.toThrow(/Rust evaluation_stdio Cargo build failed.*exit code 101/);
+
+      expect(harness.provided.filter(([key]) => key === binaryKey).at(-1)?.[1]).toBe("");
+      expect(harness.provided.filter(([key]) => key === fixtureBinaryKey).at(-1)?.[1]).toBe("");
+      expect(dependencies.liveSnapshots).toEqual(new Set([stdioSnapshot(1).directory, fixtureSnapshot(1).directory]));
+      expect(dependencies.removeSnapshot).not.toHaveBeenCalled();
+    } finally {
+      errorLog.mockRestore();
+    }
+
+    expect(firstStdioPath).toBe(stdioSnapshot(1).binary);
+    expect(firstFixturePath).toBe(fixtureSnapshot(1).binary);
+    cleanup?.();
+    expect(dependencies.liveSnapshots.size).toBe(0);
+    expect(dependencies.removeSnapshot.mock.calls.map(([directory]) => directory)).toEqual([
+      stdioSnapshot(1).directory,
+      fixtureSnapshot(1).directory
+    ]);
+  });
+
+  it("cleans the staged stdio snapshot and retains prior mixed snapshots when fixture watch Cargo fails", async () => {
+    const dependencies = createDependencies(2, 2);
+    const harness = createProject(mixedTargetFiles, true);
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+    dependencies.runCargoBuild
+      .mockResolvedValueOnce({ stdout: "", stderr: "" })
+      .mockRejectedValueOnce(Object.assign(new Error("fixture watch Cargo stopped"), {
+        code: 101,
+        stdout: "",
+        stderr: "fixture watch diagnostic"
+      }));
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      await expect(harness.rerunHandler!(specificationsFor(mixedTargetFiles)))
+        .rejects.toThrow(/Rust evaluate_fixture Cargo build failed.*exit code 101/);
+
+      expect(harness.provided.filter(([key]) => key === binaryKey).at(-1)?.[1]).toBe("");
+      expect(harness.provided.filter(([key]) => key === fixtureBinaryKey).at(-1)?.[1]).toBe("");
+      expect(dependencies.removeSnapshot.mock.calls.map(([directory]) => directory))
+        .toEqual([stdioSnapshot(2).directory]);
+      expect(dependencies.liveSnapshots).toEqual(new Set([stdioSnapshot(1).directory, fixtureSnapshot(1).directory]));
+    } finally {
+      errorLog.mockRestore();
+    }
+
+    cleanup?.();
+    expect(dependencies.liveSnapshots.size).toBe(0);
+    expect(dependencies.removeSnapshot.mock.calls.map(([directory]) => directory)).toEqual([
+      stdioSnapshot(2).directory,
+      stdioSnapshot(1).directory,
+      fixtureSnapshot(1).directory
+    ]);
+  });
+
+  it("cleans the staged stdio snapshot when fixture snapshot publication fails during watch refresh", async () => {
+    const dependencies = createDependencies(2, 2);
+    const harness = createProject(mixedTargetFiles, true);
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+    dependencies.failSnapshotPublication("fixture");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      await expect(harness.rerunHandler!(specificationsFor(mixedTargetFiles)))
+        .rejects.toThrow(/Rust evaluate_fixture build succeeded.*snapshot could not be published/);
+
+      expect(harness.provided.filter(([key]) => key === binaryKey).at(-1)?.[1]).toBe("");
+      expect(harness.provided.filter(([key]) => key === fixtureBinaryKey).at(-1)?.[1]).toBe("");
+      expect(dependencies.removeSnapshot.mock.calls.map(([directory]) => directory))
+        .toEqual([stdioSnapshot(2).directory]);
+      expect(dependencies.liveSnapshots).toEqual(new Set([stdioSnapshot(1).directory, fixtureSnapshot(1).directory]));
+    } finally {
+      errorLog.mockRestore();
+    }
+
+    cleanup?.();
+    expect(dependencies.liveSnapshots.size).toBe(0);
+    expect(dependencies.removeSnapshot.mock.calls.map(([directory]) => directory)).toEqual([
+      stdioSnapshot(2).directory,
+      stdioSnapshot(1).directory,
+      fixtureSnapshot(1).directory
+    ]);
+  });
+
+  it("does not invalidate an unselected fixture key during a stdio-only watch refresh", async () => {
+    const dependencies = createDependencies(2, 1);
+    const harness = createProject(mixedTargetFiles, true);
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
+
+    await harness.rerunHandler!(specificationsFor([allTargetFiles[0]!]));
+
+    expect(dependencies.runCargoBuild.mock.calls.map(([artifact]) => artifact)).toEqual(["stdio", "fixture", "stdio"]);
+    expect(harness.provided.filter(([key]) => key === fixtureBinaryKey).at(-1)?.[1])
+      .toBe(fixtureSnapshot(1).binary);
+    cleanup?.();
+    expect(dependencies.liveSnapshots.size).toBe(0);
+  });
+
   it("reuses the published snapshot identity and cleans up every run generation", async () => {
     const dependencies = createDependencies(2);
     const harness = createProject(allTargetFiles, true);
@@ -320,7 +566,7 @@ describe("Rust stdio global prebuild selection", () => {
       .rejects.toThrow(/Rust evaluation_stdio Cargo build failed.*exit code 101/);
 
     expect(harness.provided.filter(([key]) => key === binaryKey).map(([, value]) => value))
-      .toEqual(["", firstPath, ""]);
+      .toEqual(["", firstPath, "", ""]);
     expect(dependencies.createSnapshot).toHaveBeenCalledTimes(1);
     cleanup?.();
     expect(dependencies.removeSnapshot.mock.calls.map(([directory]) => directory))

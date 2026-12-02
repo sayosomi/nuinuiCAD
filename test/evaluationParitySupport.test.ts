@@ -419,6 +419,26 @@ describe("createRustStdioParityClient executable selection", () => {
     expect(harness.copiedFiles).toEqual([]);
   });
 
+  it("resolves a bare single-shot prebuilt filename before execution despite a conflicting PATH executable", () => {
+    const bareName = fixtureExecutableName;
+    writeExecutable(join(workerRoot, bareName));
+    const callerExecutable = resolve(process.cwd(), bareName);
+    const conflictDirectory = join(temporaryRoot, "fixture-conflicting-path");
+    const pathExecutable = writeExecutable(join(conflictDirectory, bareName));
+    process.env.PATH = `${conflictDirectory}${delimiter}${previousPath ?? ""}`;
+    const fixture = fixtureFromSource("nui 1\npoint P = coordinate(x: 2, y: 3)");
+
+    expect(evaluateWithRustFixture(repositoryRoot, fixture, { prebuiltBinaryPath: bareName })).toEqual({});
+    expect(evaluateWithRustOptions(repositoryRoot, fixture.elements, optionsFor(fixture), {
+      prebuiltBinaryPath: bareName
+    })).toEqual({});
+
+    expect(harness.execFileSync).toHaveBeenCalledTimes(2);
+    expect(harness.fixtureExecutions.map(({ file }) => file)).toEqual([callerExecutable, callerExecutable]);
+    expect(harness.fixtureExecutions.every(({ file }) => file !== pathExecutable)).toBe(true);
+    expect(harness.copiedFiles).toEqual([]);
+  });
+
   it.each(["", "   ", "missing/evaluate_fixture", "fixture-directory", "non-executable"])(
     "fails closed for an invalid explicit fixture snapshot: %s",
     path => {

@@ -73,18 +73,19 @@ const validatePrebuiltFixtureBinary = (path: unknown): string => {
   if (typeof path !== "string" || path.trim().length === 0) {
     throw new Error("prebuiltBinaryPath must be a non-empty executable path");
   }
+  const absolutePath = resolve(process.cwd(), path);
   let stats;
   try {
-    stats = statSync(path);
-    accessSync(path, constants.X_OK);
+    stats = statSync(absolutePath);
+    accessSync(absolutePath, constants.X_OK);
   } catch (error) {
-    throw new Error(`prebuiltBinaryPath is missing or not executable: ${path}`, { cause: error });
+    throw new Error(`prebuiltBinaryPath is missing or not executable: ${absolutePath}`, { cause: error });
   }
-  if (!stats.isFile()) throw new Error(`prebuiltBinaryPath is not an executable file: ${path}`);
+  if (!stats.isFile()) throw new Error(`prebuiltBinaryPath is not an executable file: ${absolutePath}`);
   if (process.platform !== "win32" && (stats.mode & 0o111) === 0) {
-    throw new Error(`prebuiltBinaryPath is not executable: ${path}`);
+    throw new Error(`prebuiltBinaryPath is not executable: ${absolutePath}`);
   }
-  return path;
+  return absolutePath;
 };
 
 export const evaluateWithRustOptions = (
