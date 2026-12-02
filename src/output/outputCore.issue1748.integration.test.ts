@@ -1,9 +1,9 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
@@ -32,6 +32,27 @@ const compare = (actual: readonly number[], expected: readonly number[], toleran
   expect(actual).toHaveLength(expected.length);
   actual.forEach((value, index) => expect(Math.abs(value - expected[index]!)).toBeLessThanOrEqual(tolerance));
 };
+const requireRustStdioSnapshotPath = (): string => {
+  let value: unknown;
+  try {
+    value = inject("rustStdioParityBinaryPath" as never) as unknown;
+  } catch (error) {
+    throw new Error("rustStdioParityBinaryPath injection is missing", { cause: error });
+  }
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error("rustStdioParityBinaryPath must be a non-empty executable file path");
+  }
+  let stats: ReturnType<typeof statSync>;
+  try {
+    stats = statSync(value);
+  } catch (error) {
+    throw new Error("rustStdioParityBinaryPath does not point to an executable file", { cause: error });
+  }
+  if (!stats.isFile() || (stats.mode & 0o111) === 0) {
+    throw new Error("rustStdioParityBinaryPath must point to an executable file");
+  }
+  return value;
+};
 
 let rust: RustEvaluationProcess | undefined;
 let child: ChildProcessWithoutNullStreams | undefined;
@@ -57,14 +78,9 @@ const bounded = async <T,>(operation: Promise<T>, label: string, timeoutMs = 10_
 };
 
 beforeAll(() => {
+  const binaryPath = requireRustStdioSnapshotPath();
   artifactDirectory = mkdtempSync(join(tmpdir(), "nuinui-1748-output-"));
-  execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], {
-    cwd: process.cwd(),
-    timeout: 120_000,
-    stdio: "inherit"
-  });
-  const binary = resolve(process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target", "debug", process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio");
-  rust = new RustEvaluationProcess(binary, {
+  rust = new RustEvaluationProcess(binaryPath, {
     spawnProcess: ((...args: Parameters<typeof spawn>) => {
       child = spawn(...args) as ChildProcessWithoutNullStreams;
       // Observe process failure and completion before the evaluator starts any request.

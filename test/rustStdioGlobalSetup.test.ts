@@ -16,7 +16,10 @@ const migratedTargetFiles = [
   targetFile("test/moduleQualifiedGeometryPropertyRust.integration.test.ts"),
   targetFile("test/issue1649ConstExtend.integration.test.ts"),
   targetFile("test/issue1410HighOrderLineAngleRust.integration.test.ts"),
-  targetFile("test/moduleCollectionCarryRust.integration.test.ts")
+  targetFile("test/moduleCollectionCarryRust.integration.test.ts"),
+  targetFile("test/issue1412LineAngleInteractionRust.integration.test.ts"),
+  targetFile("src/output/outputCore.issue1748.integration.test.ts"),
+  targetFile("test/issue1493ModuleEvaluation.integration.test.ts")
 ];
 const allTargetFiles = [...existingTargetFiles, outputPreviewFile, ...migratedTargetFiles];
 const binaryKey = "rustStdioParityBinaryPath";
