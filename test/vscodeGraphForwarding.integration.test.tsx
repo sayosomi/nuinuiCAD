@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import {
   analyzeDslLintDiagnostics, compileDslDocument, createModuleRuntimeContext,
-  geometryValueOccurrenceKey
+  geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
@@ -16,6 +16,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import * as evaluationEngine from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { buildRustEvaluationInput, type EvaluateDocumentInput } from "../src/geometry/rustEvaluationInput";
 import { useEvaluationEngine } from "../src/geometry/useEvaluationEngine";
 import type { EvaluationResult } from "../src/types/geometry";
@@ -24,7 +25,7 @@ import { initialCadUiState, useCadUiStore } from "../src/state/cadUiStore";
 import { VSCodeApp } from "../src/vscode/VSCodeApp";
 import * as vscode from "vscode";
 import { createVscodeModuleMultiDocumentHost } from "../vscode-extension/src/moduleMultiDocumentHost";
-import { observeVscodeMultiDocumentGraphPhases } from "../vscode-extension/src/multiDocumentHost";
+import { observeVscodeMultiDocumentGraphPhases, type VscodeMultiDocumentDiagnosticSnapshot } from "../vscode-extension/src/multiDocumentHost";
 import { VscodeWebviewSessionRegistry } from "../src/vscode/vscodeWebviewSession";
 import { setVscodeWebviewApi } from "../src/vscode/vscodeWebviewApiContext";
 import type { CanvasHostAdapter } from "../src/components/canvasHostAdapter";
@@ -853,6 +854,298 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }
   }, 30000);
 
+  const withIssue1742Canvas = async (
+    sourceText: string,
+    verify: (context: {
+      publication: Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>;
+      snapshot: VscodeMultiDocumentDiagnosticSnapshot;
+      api: { postMessage: ReturnType<typeof vi.fn<(message: VscodeToExtensionMessage) => void>> };
+      host: ReturnType<typeof createVscodeModuleMultiDocumentHost>;
+      document: vscode.TextDocument;
+    }) => Promise<void>
+  ) => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    canvas.evaluation = null;
+    const rootPath = "/tmp/issue-1742/root.nui";
+    const uri = vscode.Uri.file(rootPath) as unknown as HostTestUri;
+    const document: HostTestDocument = {
+      uri, fileName: rootPath, version: 1, isDirty: false, getText: () => sourceText,
+      offsetAt: ({ line, character }) => sourceText.split("\n").slice(0, line)
+        .reduce((length, text) => length + text.length + 1, character),
+      positionAt: (offset) => {
+        const lines = sourceText.slice(0, offset).split("\n");
+        return { line: lines.length - 1, character: lines.at(-1)!.length };
+      }
+    };
+    vscodeHost.documents = [document];
+    vscodeHost.files.set("/tmp/issue-1742/mini_lib.nui", readFileSync(join(process.cwd(), "test/fixtures/issue-1710/mini_lib.nui")));
+    const registry = new VscodeWebviewSessionRegistry();
+    const publications: VscodeMultiDocumentGraphPublication[] = [];
+    registry.set({
+      documentUri: uri.toString(),
+      surfaceKind: "canvas",
+      receiveMultiDocumentGraphPublication: publication => {
+        publications.push(publication);
+        act(() => window.dispatchEvent(new MessageEvent("message", { data: publication })));
+      }
+    });
+    const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
+      if (message.type !== "rustEvaluationRequest") return;
+      void rust.evaluateInput(message.input).then(
+        payload => act(() => window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "rustEvaluationResponse", id: message.id, payload }
+        }))),
+        error => act(() => window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "rustEvaluationError", id: message.id, error: String(error) }
+        })))
+      );
+    }) };
+    setVscodeWebviewApi(api);
+    const app = render(<VSCodeApp api={api} />);
+    const host = createVscodeModuleMultiDocumentHost();
+    try {
+      act(() => window.dispatchEvent(new MessageEvent("message", { data: {
+        type: "replaceTextDocument", sourceText, documentVersion: 1, hostDocumentUri: uri.toString()
+      } })));
+      host.start();
+      await waitFor(() => expect(publications.at(-1)?.status).toBe("current"));
+      const publication = publications.at(-1);
+      const diagnostics = host.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+      if (publication?.status !== "current" || diagnostics.status !== "current" || diagnostics.owner !== "multi-document") {
+        throw new Error("Expected the production Host graph and compiler snapshot");
+      }
+      await verify({ publication, snapshot: diagnostics.snapshot, api, host, document: document as unknown as vscode.TextDocument });
+    } finally {
+      host.dispose();
+      registry.clear();
+      app.unmount();
+    }
+  };
+
+  it.each(["start", "end"] as const)("publishes current Stage 8 partial geometry for a missing %s endpoint", async endpoint => {
+    const fixtureDirectory = join(process.cwd(), "test/fixtures/issue-1710");
+    const missing = `Missing.${endpoint}`;
+    const sourceText = [
+      readFileSync(join(fixtureDirectory, "stage8.nui"), "utf8")
+        .replace("(80, 0)", "(100, 0)")
+        .replace("start: Visible.start, end: (120, 0)", endpoint === "start"
+          ? `start: ${missing}, end: (120, 0)`
+          : `start: Visible.start, end: ${missing}`).trimEnd(),
+      "line Dependent = segment(start: Probe.end, end: (120, 30))",
+      "line Independent = segment(start: Base, end: (0, 90))"
+    ].join("\n");
+    await withIssue1742Canvas(sourceText, async ({ publication, snapshot, api }) => {
+      const { compiled, graph } = snapshot;
+      if (!compiled?.document || !compiled.statementMap || compiled.majorVersion !== 1) {
+        throw new Error("Expected a compiled Stage 8 root");
+      }
+      const exact = { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion };
+      const options = buildEvaluationOptions({ compiledDocument: exact, evaluationLimitIndex: exact.document.evaluationLimitIndex });
+      const elements = exact.document.elements;
+      const probe = elements.find(element => element.name === "Probe");
+      const dependent = elements.find(element => element.name === "Dependent");
+      if (probe?.type !== "line" || !dependent) throw new Error("Expected authored Probe and Dependent");
+      const parameter = endpoint === "start" ? "startPoint" : "endPoint";
+      expect(graph.valid).toBe(true);
+      expect(compiled.moduleRuntimeContext?.graph).toBe(graph);
+      expect(compiled.spans.sourceMap.source).toBe(sourceText);
+      expect(sourceOwnerForRuntimeElementId(exact, probe.id)).toMatchObject({
+        kind: "ordinary", sourceStatementId: probe.id, sourceStatementIndex: 5,
+        statement: { sourceRevision: publication.graph.rootSource.sourceRevision }
+      });
+      expect(probe[parameter]).toMatchObject({ mode: "derived", elementId: "Missing", pointKey: endpoint });
+      expect(options.geometryInputTargetsByElementId?.get(probe.id)?.has(parameter) ?? false).toBe(false);
+      expect(compiled.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
+        kind: "geometry", from: expect.objectContaining({ kind: "element", id: dependent.id }),
+        to: expect.objectContaining({ ownerId: probe.id, stagePath: ["final"] })
+      }));
+      const from = sourceText.indexOf(missing);
+      expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
+        code: "undefined-geometry-reference", severity: "warning", exactSpanOnly: true,
+        physicalSpan: { sourceRevision: publication.graph.rootSource.sourceRevision, segments: [{ from, to: from + 7 }] }
+      }));
+      expect(prepareRustEvaluation(elements, options).rustEligible).toBe(false);
+      const contradictingTargets = new Map(exact.geometryInputTargetsByElementId);
+      const probeTargets = new Map(contradictingTargets.get(probe.id));
+      probeTargets.set(parameter, { kind: "coordinate", anchor: { mode: "coordinate", x: 0, y: 0 } });
+      contradictingTargets.set(probe.id, probeTargets);
+      for (const contradictory of [
+        { ...exact, diagnostics: exact.diagnostics.filter(diagnostic => diagnostic.code !== "undefined-geometry-reference") },
+        { ...exact, diagnostics: exact.diagnostics.map(diagnostic => diagnostic.physicalSpan
+          ? { ...diagnostic, physicalSpan: { ...diagnostic.physicalSpan, sourceRevision: 0 } }
+          : diagnostic) },
+        { ...exact, geometryInputTargetsByElementId: contradictingTargets }
+      ]) {
+        expect(projectVscodeMultiDocumentCanvasRuntime({
+          graph, compiled: contradictory, graphRevision: publication.graph.revision
+        })).toBeNull();
+      }
+      const runtime = publication.canvasRuntime;
+      expect(runtime).toMatchObject({
+        graphRevision: publication.graph.revision, rootSourceRevision: publication.graph.rootSource.sourceRevision,
+        preparedRustEvaluation: { rustEligible: true }
+      });
+      expect(runtime?.staleForCurrent).toBeUndefined();
+      if (!runtime) throw new Error("Expected current partial Canvas runtime");
+      const preparedInput = runtime.preparedRustEvaluation.input;
+      expect(normalizeParityPayload(await rust.evaluateInput(preparedInput)))
+        .toEqual(normalizeParityPayload(evaluateElementsReferencePayload(elements, options)));
+      await waitFor(() => expect(canvas.evaluation?.errors).toEqual([
+        expect.objectContaining({ elementId: probe.id, missingDependencyId: "Missing" }),
+        expect.objectContaining({ elementId: dependent.id, missingDependencyId: probe.id })
+      ]));
+      expect(api.postMessage.mock.calls.map(([message]) => message)).toContainEqual(expect.objectContaining({
+        type: "rustEvaluationRequest", input: preparedInput
+      }));
+      expect(canvas.props?.staleCanvasPresentation).toBeNull();
+      const geometry = [...canvas.evaluation!.computedGeometry.values()];
+      expect(geometry).toHaveLength(4);
+      expect(geometry).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "Base", x: 0, y: 0 }),
+        expect.objectContaining({ name: "Tip", x: 10, y: 0 }),
+        expect.objectContaining({ name: "Visible", length: 100, start: expect.objectContaining({ x: 0, y: 0 }), end: expect.objectContaining({ x: 100, y: 0 }) }),
+        expect.objectContaining({ name: "Independent", length: 90, start: expect.objectContaining({ x: 0, y: 0 }), end: expect.objectContaining({ x: 0, y: 90 }) })
+      ]));
+      expect(canvas.evaluation!.preMutationGeometry.has(probe.id)).toBe(false);
+      expect(canvas.evaluation!.preMutationGeometry.has(dependent.id)).toBe(false);
+    });
+  }, 30000);
+
+  const namedCopySource = [
+      "nui 1",
+      'import "./mini_lib.nui" as lib',
+      "point Base = coordinate(x: 0, y: 0)",
+      "instance N = lib::Marker(origin: Base)",
+      "line L = segment(start: Base, end: (100, 0))",
+      "point Cut = coordinate(x: 40, y: 0)",
+      "extract E(source: L, parts: [lower: start..Cut, upper: Cut..end])",
+      "transformCopy C(startPoint: (0, 0), endPoint: (10, 5), parts: [lower: E::lower, upper: E::Missing])",
+      "line Dependent = segment(start: C::upper.end, end: (0, 80))",
+      "line Independent = segment(start: Base, end: (0, 90))"
+    ].join("\n");
+  it("publishes current imported Canvas geometry for one isolated named copy member failure", async () => {
+    const source = namedCopySource;
+    await withIssue1742Canvas(source, async ({ publication, snapshot, host, document, api }) => {
+      const { compiled, graph } = snapshot;
+      const analysis = analyzeMultiDocumentModuleSemantics(graph);
+      const from = source.indexOf("E::Missing");
+      const to = from + "E::Missing".length;
+      const diagnostic = analysis.root?.diagnostics.find(item => item.isolatedExtractPart);
+      const proof = diagnostic?.isolatedExtractPart;
+      if (!proof) throw new Error("Expected the raw module diagnostic with isolated member ownership");
+      expect(graph.valid).toBe(true);
+      expect(analysis.valid).toBe(false);
+      expect(diagnostic).toMatchObject({
+        code: "module-undefined-geometry-reference", severity: "error",
+        physicalSpan: { segments: [{ from, to }] },
+        isolatedExtractPart: { boundary: "source", sourceDocumentId: graph.rootDocumentId }
+      });
+      const root = graph.nodes.get(graph.rootDocumentId)!;
+      expect(root.artifact.statementIdByStatementIndex.get(proof.statementIndex)).toBe(proof.sourceStatementId);
+      expect(root.artifact.parsed.statements[proof.statementIndex]).toMatchObject({
+        kind: "element", name: "upper", extractPart: { declaration: "transformCopy", partIndex: 1 }
+      });
+      expect(analysis.diagnostics).toContainEqual(expect.objectContaining({
+        code: "module-undefined-geometry-reference", isolatedExtractPart: proof,
+        location: { source: { kind: "root-current", documentId: graph.rootDocumentId, sourceRevision: graph.rootSource.sourceRevision }, range: { from, to } }
+      }));
+      if (!compiled?.document || !compiled.statementMap || compiled.majorVersion !== 1) {
+        throw new Error("Expected an evaluation-only result from the production Host compiler");
+      }
+      expect(compiled.moduleRuntimeContext?.valid).toBe(false);
+      expect(compiled.moduleRuntimeContext?.graph).toBe(graph);
+      expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ isolatedExtractPart: proof }));
+      const runtime = publication.canvasRuntime;
+      expect(runtime).toMatchObject({
+        graphRevision: publication.graph.revision,
+        evaluationOnly: true,
+        partialEvaluation: true,
+        preparedRustEvaluation: { rustEligible: true }
+      });
+      if (!runtime) throw new Error("Expected current partial Canvas runtime");
+      const exact = { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion };
+      const options = buildEvaluationOptions({ compiledDocument: exact, evaluationLimitIndex: exact.document.evaluationLimitIndex });
+      const elements = exact.document.elements;
+      const bad = elements.find(element => sourceOwnerForRuntimeElementId(exact, element.id)?.sourceStatementId === proof.sourceStatementId);
+      const dependent = elements.find(element => element.name === "Dependent");
+      if (!bad || !dependent) throw new Error("Expected the authored failed member and dependent");
+      const input = runtime.preparedRustEvaluation.input;
+      expect(normalizeParityPayload(await rust.evaluateInput(input)))
+        .toEqual(normalizeParityPayload(evaluateElementsReferencePayload(elements, options)));
+      await waitFor(() => expect(canvas.evaluation?.errors).toContainEqual(expect.objectContaining({
+        elementId: dependent.id, missingDependencyId: bad.id
+      })));
+      const evaluation = canvas.evaluation!;
+      expect(evaluation.computedGeometry.has(bad.id)).toBe(false);
+      expect(evaluation.computedGeometry.has(dependent.id)).toBe(false);
+      expect(evaluation.preMutationGeometry.has(bad.id)).toBe(false);
+      expect(evaluation.preMutationGeometry.has(dependent.id)).toBe(false);
+      expect(evaluation.errors.map(error => error.elementId)).toEqual([bad.id, dependent.id]);
+      const member = exact.statements[proof.statementIndex];
+      if (member.kind !== "element" || !member.extractPart) throw new Error("Expected the failing source member");
+      const siblingIndex = exact.statements.findIndex(statement => statement.kind === "element" &&
+        statement.extractPart?.declarationIndex === member.extractPart?.declarationIndex && statement.extractPart?.partIndex === 0);
+      const copied = elements.find(element => sourceOwnerForRuntimeElementId(exact, element.id)?.sourceStatementIndex === siblingIndex);
+      if (!copied) throw new Error("Expected the healthy sibling from the same transformCopy declaration");
+      expect(evaluation.computedGeometry.get(copied.id)).toMatchObject({
+        start: { x: 10, y: 5 }, end: { x: 50, y: 5 }, length: 40
+      });
+      expect([...evaluation.computedGeometry.values()]).toContainEqual(expect.objectContaining({ name: "Tip", x: 10, y: 0 }));
+      expect([...evaluation.computedGeometry.values()].find(geometry => geometry.name === "Independent")).toMatchObject({ length: 90 });
+      expect(await host.isCanvasEvaluationOnlyFor(document)).toBe(true);
+      for (const authority of [
+        { rootDocumentId: runtime.rootDocumentId, graphRevision: runtime.graphRevision },
+        { rootDocumentId: runtime.rootDocumentId, graphRevision: runtime.graphRevision - 1 },
+        { rootDocumentId: "file:///another.nui", graphRevision: runtime.graphRevision }
+      ]) {
+        expect(await host.isCanvasGraphCommitAuthorityCurrent(document, authority)).toBe(false);
+      }
+      const postSourceText = canvas.props?.postCanonicalSourceText as
+        (sourceText: string, operationId: number, proof?: { rootDocumentId: string; graphRevision: number }) => void;
+      expect(postSourceText).toBeTypeOf("function");
+      const forgedSource = source.replace("(0, 90)", "(0, 91)");
+      postSourceText(forgedSource, -70);
+      postSourceText(forgedSource, -71, { rootDocumentId: runtime.rootDocumentId, graphRevision: runtime.graphRevision });
+      expect(api.postMessage.mock.calls.map(([message]) => message)).not.toContainEqual(expect.objectContaining({ type: "canvasCommit" }));
+      expect(api.postMessage.mock.calls.map(([message]) => message)).toContainEqual(expect.objectContaining({
+        type: "rustEvaluationRequest", input
+      }));
+    });
+  }, 30000);
+
+  it.each([
+    ["bare missing source", namedCopySource.replace("E::Missing", "Missing")],
+    ["multiple missing members", namedCopySource.replace("E::lower", "E::AlsoMissing")],
+    ["an additional shared argument failure", namedCopySource.replace("startPoint: (0, 0)", "startPoint: Missing")]
+  ])("keeps imported named copy evaluation unavailable for %s", async (_name, source) => {
+    await withIssue1742Canvas(source, async ({ publication, snapshot }) => {
+      const analysis = analyzeMultiDocumentModuleSemantics(snapshot.graph);
+      expect(analysis.valid).toBe(false);
+      expect(analysis.isolatedRootTransformCopyDiagnostic).toBeUndefined();
+      expect(snapshot.compiled).toBeNull();
+      expect(publication.canvasRuntime).toBeNull();
+    });
+  }, 30000);
+
+  it("publishes the current imported graph's runtime failures for native Problems", async () => {
+    await withIssue1742Canvas(namedCopySource, async ({ publication, api }) => {
+      await waitFor(() => expect(canvas.evaluation?.errors).toHaveLength(2));
+      expect(api.postMessage.mock.calls.map(([message]) => message)).toContainEqual(expect.objectContaining({
+        type: "runtimeDiagnosticsPublication",
+        documentVersion: publication.documentVersion,
+        graphIdentity: {
+          hostDocumentUri: publication.hostDocumentUri,
+          sourceRevision: publication.graph.rootSource.sourceRevision,
+          graphRevision: publication.graph.revision
+        },
+        runtimeGeometry: expect.objectContaining({ errors: canvas.evaluation!.errors }),
+        evaluationRequestRevision: expect.any(Number)
+      }));
+    });
+  }, 30000);
+
   it("reopens Stage 8 with current Source diagnostics and a coherent graph-backed Canvas frame", async () => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());
@@ -866,7 +1159,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const stage9Source = readFileSync(join(fixtureDirectory, "stage9.nui"), "utf8");
     const invalidSource = validSource.replace(
       "line Probe = segment(start: Visible.start, end: (120, 0))",
-      "line Probe = segment(start: Missing.start, end: (120, 0))"
+      "line Probe = segment(start: Missing, end: (120, 0))"
     );
     expect(invalidSource).not.toBe(validSource);
     const rootPath = "/tmp/issue-1710/stage8.nui";
@@ -903,6 +1196,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       }
     });
 
+    const host = createVscodeModuleMultiDocumentHost();
     const requests: Array<{ id: number; input: EvaluateDocumentInput }> = [];
     const completions = new Set<number>();
     const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
@@ -911,8 +1205,12 @@ line Joined = join(paths: ${paths}, closed: false)`;
       void rust.evaluateInput(message.input).then(
         payload => {
           completions.add(message.id);
+          const graphIdentity = message.canvasGraphIdentity;
+          const retainedErrorGeometry = graphIdentity ? host.recordCanvasEvaluationShapes(
+            document as unknown as vscode.TextDocument, graphIdentity.graphRevision, payload
+          ) : undefined;
           act(() => window.dispatchEvent(new MessageEvent("message", {
-            data: { type: "rustEvaluationResponse", id: message.id, payload }
+            data: { type: "rustEvaluationResponse", id: message.id, payload, retainedErrorGeometry }
           })));
         },
         error => act(() => window.dispatchEvent(new MessageEvent("message", {
@@ -925,7 +1223,6 @@ line Joined = join(paths: ${paths}, closed: false)`;
       .map(([message]) => message)
       .filter(message => message.type === "surfaceDiagnosticsPublication" && message.surface === "canvas");
     const app = render(<VSCodeApp api={api} />);
-    const host = createVscodeModuleMultiDocumentHost();
     try {
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", { data: {
@@ -963,15 +1260,40 @@ line Joined = join(paths: ${paths}, closed: false)`;
       });
       canvasView.unmount();
 
-      sourceText = invalidSource;
+      const partialSource = validSource.replace("Visible.start", "Missing.start");
+      sourceText = partialSource;
       document.version = 2;
+      await act(async () => {
+        for (const listener of vscodeHost.changeListeners) listener({ document, contentChanges: [{ text: partialSource }] });
+        window.dispatchEvent(new MessageEvent("message", { data: {
+          type: "commitText", sourceText: partialSource, documentVersion: 2, reason: "edit", hostDocumentUri: uri.toString()
+        } }));
+      });
+      await waitFor(() => expect(publications.at(-1)).toMatchObject({
+        status: "current", documentVersion: 2, canvasRuntime: { partialEvaluation: true }
+      }));
+      await waitFor(() => expect(canvas.evaluation?.errors).toHaveLength(1));
+      expect(canvas.props?.staleCanvasPresentation).toBeNull();
+      const livePartial = render(<realCanvasModule.VSCodeDrawingCanvas {...canvas.props as never} />);
+      const renderedPartial = drawingSurface.props;
+      expect(renderedPartial?.retainedErrorGeometry).toEqual([expect.objectContaining({
+        name: "Probe", length: 120
+      })]);
+      expect([...renderedPartial!.evaluation.computedGeometry.values()].some(shape => shape.name === "Probe")).toBe(false);
+      const failedProbe = renderedPartial?.hostAdapter.elements.find(element => element.name === "Probe");
+      if (!failedProbe) throw new Error("Expected the current authored failed Probe");
+      expect(renderedPartial?.hostAdapter.selectElement(failedProbe.id, "replace", false)).toBe(false);
+      livePartial.unmount();
+
+      sourceText = invalidSource;
+      document.version = 3;
       await act(async () => {
         for (const listener of vscodeHost.changeListeners) listener({ document, contentChanges: [{ text: invalidSource }] });
         window.dispatchEvent(new MessageEvent("message", { data: {
-          type: "commitText", sourceText: invalidSource, documentVersion: 2, reason: "edit", hostDocumentUri: uri.toString()
+          type: "commitText", sourceText: invalidSource, documentVersion: 3, reason: "edit", hostDocumentUri: uri.toString()
         } }));
       });
-      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 2 }));
+      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 3 }));
       const invalidPublication = publications.at(-1);
       if (invalidPublication?.status !== "current") throw new Error("Stage 8 Host did not publish the invalid current graph");
       const sourceDiagnostics = host.diagnosticsStateFor(document as unknown as vscode.TextDocument);
@@ -1052,7 +1374,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       expect(reopenedCanvas.queryByTestId("stale-canvas-status")).toBeNull();
       expect(canvasDiagnosticPublications().at(-1)).toMatchObject({
         surface: "canvas",
-        documentVersion: 2,
+        documentVersion: 3,
         diagnostics: [expect.objectContaining({ id: "canvas-stale-geometry", severity: "warning" })]
       });
       const staleVisible = reopenedSurface?.hostAdapter.elements.find(element => element.name === "Visible");
@@ -1074,10 +1396,10 @@ line Joined = join(paths: ${paths}, closed: false)`;
       // Closing/reopening the Host root must publish a new exact graph revision and
       // leave the Source error observable instead of relying on session-local state.
       for (const listener of vscodeHost.closeListeners) listener(document);
-      const reopenedDocument = { ...document, getText: () => sourceText, version: 2 };
+      const reopenedDocument = { ...document, getText: () => sourceText, version: 3 };
       vscodeHost.documents = [reopenedDocument];
       for (const listener of vscodeHost.openListeners) listener(reopenedDocument);
-      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 2 }));
+      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 3 }));
       const freshPublication = publications.at(-1);
       if (freshPublication?.status !== "current") throw new Error("Stage 8 Host did not republish after reopen");
       expect(freshPublication.graph.revision).toBeGreaterThan(invalidPublication.graph.revision);
@@ -1094,7 +1416,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
 
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", { data: {
-          type: "replaceTextDocument", sourceText: invalidSource, documentVersion: 2, hostDocumentUri: uri.toString()
+          type: "replaceTextDocument", sourceText: invalidSource, documentVersion: 3, hostDocumentUri: uri.toString()
         } }));
         window.dispatchEvent(new MessageEvent("message", { data: freshPublication }));
       });
@@ -1110,20 +1432,20 @@ line Joined = join(paths: ${paths}, closed: false)`;
       expect(freshlyReopenedCanvas.queryByTestId("stale-canvas-status")).toBeNull();
       expect(canvasDiagnosticPublications().at(-1)).toMatchObject({
         surface: "canvas",
-        documentVersion: 2,
+        documentVersion: 3,
         diagnostics: [expect.objectContaining({ id: "canvas-stale-geometry", severity: "warning" })]
       });
       freshlyReopenedCanvas.unmount();
 
       sourceText = validSource;
-      reopenedDocument.version = 3;
+      reopenedDocument.version = 4;
       await act(async () => {
         for (const listener of vscodeHost.changeListeners) listener({ document: reopenedDocument, contentChanges: [{ text: validSource }] });
         window.dispatchEvent(new MessageEvent("message", { data: {
-          type: "commitText", sourceText: validSource, documentVersion: 3, reason: "edit", hostDocumentUri: uri.toString()
+          type: "commitText", sourceText: validSource, documentVersion: 4, reason: "edit", hostDocumentUri: uri.toString()
         } }));
       });
-      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 3 }));
+      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 4 }));
       await waitFor(() => {
         expect(canvas.evaluation?.errors).toEqual([]);
         expect([...canvas.evaluation?.computedGeometry.values() ?? []].filter(g => g.name === "Visible" || g.name === "Probe"))
@@ -1154,14 +1476,14 @@ line Joined = join(paths: ${paths}, closed: false)`;
       // a no-import/no-instance control must not inherit the Issue 1710 stale path.
       vscodeHost.files.set(emptyLibraryPath, new TextEncoder().encode(emptyLibrary));
       sourceText = stage9Source;
-      reopenedDocument.version = 4;
+      reopenedDocument.version = 5;
       await act(async () => {
         for (const listener of vscodeHost.changeListeners) listener({ document: reopenedDocument, contentChanges: [{ text: stage9Source }] });
         window.dispatchEvent(new MessageEvent("message", { data: {
-          type: "commitText", sourceText: stage9Source, documentVersion: 4, reason: "edit", hostDocumentUri: uri.toString()
+          type: "commitText", sourceText: stage9Source, documentVersion: 5, reason: "edit", hostDocumentUri: uri.toString()
         } }));
       });
-      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 4 }));
+      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 5 }));
       const stage9Publication = publications.at(-1);
       if (stage9Publication?.status !== "current") throw new Error("Stage 9 Host did not publish its graph");
       await waitFor(() => {
@@ -1193,14 +1515,14 @@ line Joined = join(paths: ${paths}, closed: false)`;
         "line Probe = segment(start: Visible.start, end: (120, 0))"
       ].join("\n");
       sourceText = noImportSource;
-      reopenedDocument.version = 5;
+      reopenedDocument.version = 6;
       await act(async () => {
         for (const listener of vscodeHost.changeListeners) listener({ document: reopenedDocument, contentChanges: [{ text: noImportSource }] });
         window.dispatchEvent(new MessageEvent("message", { data: {
-          type: "commitText", sourceText: noImportSource, documentVersion: 5, reason: "edit", hostDocumentUri: uri.toString()
+          type: "commitText", sourceText: noImportSource, documentVersion: 6, reason: "edit", hostDocumentUri: uri.toString()
         } }));
       });
-      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 5 }));
+      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 6 }));
       const noImportPublication = publications.at(-1);
       if (noImportPublication?.status !== "current") throw new Error("No-import Host did not publish its graph");
       await waitFor(() => {
@@ -1217,14 +1539,14 @@ line Joined = join(paths: ${paths}, closed: false)`;
         "line Probe = segment(start: Missing.start, end: (120, 0))"
       );
       sourceText = invalidNoImportSource;
-      reopenedDocument.version = 6;
+      reopenedDocument.version = 7;
       await act(async () => {
         for (const listener of vscodeHost.changeListeners) listener({ document: reopenedDocument, contentChanges: [{ text: invalidNoImportSource }] });
         window.dispatchEvent(new MessageEvent("message", { data: {
-          type: "commitText", sourceText: invalidNoImportSource, documentVersion: 6, reason: "edit", hostDocumentUri: uri.toString()
+          type: "commitText", sourceText: invalidNoImportSource, documentVersion: 7, reason: "edit", hostDocumentUri: uri.toString()
         } }));
       });
-      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 6 }));
+      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 7 }));
       const invalidNoImportPublication = publications.at(-1);
       if (invalidNoImportPublication?.status !== "current") throw new Error("No-import invalid Host did not publish its graph");
       expect(invalidNoImportPublication.canvasRuntime?.staleForCurrent).toBeUndefined();
@@ -1241,14 +1563,14 @@ line Joined = join(paths: ${paths}, closed: false)`;
       }
 
       sourceText = noImportSource;
-      reopenedDocument.version = 7;
+      reopenedDocument.version = 8;
       await act(async () => {
         for (const listener of vscodeHost.changeListeners) listener({ document: reopenedDocument, contentChanges: [{ text: noImportSource }] });
         window.dispatchEvent(new MessageEvent("message", { data: {
-          type: "commitText", sourceText: noImportSource, documentVersion: 7, reason: "edit", hostDocumentUri: uri.toString()
+          type: "commitText", sourceText: noImportSource, documentVersion: 8, reason: "edit", hostDocumentUri: uri.toString()
         } }));
       });
-      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 7 }));
+      await waitFor(() => expect(publications.at(-1)).toMatchObject({ status: "current", documentVersion: 8 }));
       const noImportRecovered = publications.at(-1);
       if (noImportRecovered?.status !== "current") throw new Error("No-import Host did not recover");
       await waitFor(() => {

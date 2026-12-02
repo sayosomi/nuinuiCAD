@@ -157,6 +157,7 @@ import {
 } from "./canvasGridCommandFeature";
 import { registerSourceContextCommandAliases } from "./sourceContextCommandAliases";
 import {
+  latestVscodeMultiDocumentGraphPublicationFor,
   VscodeWebviewSessionRegistry,
   type VscodeWebviewSessionBase
 } from "../../src/vscode/vscodeWebviewSession";
@@ -164,10 +165,12 @@ import {
   activeVscodeMultiDocumentHost,
   canonicalVscodeDocumentId,
   observeVscodeMultiDocumentGraphPhases,
+  type VscodeMultiDocumentHost,
   type VscodeMultiDocumentDiagnostic,
   type VscodeMultiDocumentDiagnosticSnapshot,
   type VscodeMultiDocumentDiagnosticsState
 } from "./multiDocumentHost";
+import { runtimeGeometryDiagnostics } from "../../src/geometry/runtimeGeometryDiagnostics";
 import type { VscodeMultiDocumentGraphPublication } from "../../src/vscode/multiDocumentGraphTransport";
 import type {
   DocumentQualifiedSourceLocation,
@@ -221,6 +224,12 @@ import {
 import { applySourceLineSplices, textEditForLineSplice } from "./textDocumentLineSplices";
 import type { WebviewEditableFocusContext } from "./webviewEditableFocusContext";
 
+type CanvasGraphDiagnosticRequest = {
+  id: number;
+  publication: Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>;
+  resultFingerprint: string | null;
+};
+
 type DocumentSession = VscodeWebviewSessionBase & {
   surfaceKind: "canvas";
   documentUri: string;
@@ -231,6 +240,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
   canvasGraphObservationKey?: string;
   canvasGraphUpdateDocumentVersion?: number;
   canvasCurrentGraphIdentityKey?: string;
+  graphDiagnosticRequest?: CanvasGraphDiagnosticRequest;
   disposables: vscode.Disposable[];
   inFlightCanvasHistory: {
     direction: "undo" | "redo";
@@ -705,6 +715,18 @@ export const activate = (
     message: Extract<VscodeToExtensionMessage, { type: "rustEvaluationRequest" }>
   ): Promise<void> => {
     const capture = session.surfaceKind === "canvas" ? session.canvasOpenCapture : undefined;
+    const identity = message.canvasGraphIdentity;
+    const graphPublication = session.surfaceKind === "canvas" && identity
+      ? currentCanvasGraphRuntimePublicationFor(session.document) : null;
+    const graphRequest: CanvasGraphDiagnosticRequest | null = graphPublication?.canvasRuntime &&
+      identity?.documentVersion === graphPublication.documentVersion &&
+      identity.hostDocumentUri === graphPublication.hostDocumentUri &&
+      identity.graphRevision === graphPublication.graph.revision &&
+      identity.sourceRevision === graphPublication.graph.rootSource.sourceRevision &&
+      JSON.stringify(graphPublication.canvasRuntime.preparedRustEvaluation.input) === JSON.stringify(message.input)
+      ? { id: message.id, publication: graphPublication, resultFingerprint: null }
+      : null;
+    if (session.surfaceKind === "canvas" && graphRequest) session.graphDiagnosticRequest = graphRequest;
     const requestStartedAt = performance.now();
     const authority = capture ? activeVscodeMultiDocumentHost()?.canvasOpenMeasurementAuthorityFor(session.document) : null;
     const rustIdentity = {
@@ -718,7 +740,19 @@ export const activate = (
       recordCanvasOpenHostPhase(session as DocumentSession, "rustRequestReceived", rustIdentity, requestStartedAt);
     }
     try {
-      const payload = await rustProcessOwner.get().request(message.input);
+      const payload = await rustProcessOwner.get().request(message.input) as EvaluationPayload;
+      let retainedErrorGeometry: ReturnType<VscodeMultiDocumentHost["recordCanvasEvaluationShapes"]> | undefined;
+      if (session.surfaceKind === "canvas" && graphRequest && session.graphDiagnosticRequest === graphRequest &&
+        sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document) &&
+        graphRequest.publication === currentCanvasGraphRuntimePublicationFor(session.document)) {
+        graphRequest.resultFingerprint = JSON.stringify({
+          errors: payload.errors,
+          geometryValueErrors: payload.geometryValueErrors ?? []
+        });
+        retainedErrorGeometry = activeVscodeMultiDocumentHost()?.recordCanvasEvaluationShapes?.(
+          session.document, graphRequest.publication.graph.revision, payload
+        );
+      }
       const serviceCompletedAt = capture ? performance.now() : null;
       if (capture && serviceCompletedAt !== null) {
         capture.rustRequests.set(message.id, {
@@ -727,7 +761,10 @@ export const activate = (
         });
         recordCanvasOpenHostPhase(session as DocumentSession, "rustServiceCompleted", rustIdentity, serviceCompletedAt);
       }
-      void session.panel.webview.postMessage({ type: "rustEvaluationResponse", id: message.id, payload } satisfies ExtensionToVscodeMessage);
+      void session.panel.webview.postMessage({
+        type: "rustEvaluationResponse", id: message.id, payload,
+        ...(retainedErrorGeometry?.length ? { retainedErrorGeometry } : {})
+      } satisfies ExtensionToVscodeMessage);
       if (capture) {
         const responseAt = performance.now();
         recordCanvasOpenHostPhase(session as DocumentSession, "rustResponseDispatched", rustIdentity, responseAt);
@@ -1060,7 +1097,7 @@ export const activate = (
     const local = analysis?.getSource() === document.getText()
       ? [
           ...analysis.getDiagnostics(),
-          ...(analysis.runtimeDiagnosticsSnapshotFor(document.version)?.diagnostics ?? [])
+          ...(analysis.runtimeDiagnosticsSnapshotFor(document.version, runtimeDiagnosticGraphIdentityFor(document))?.diagnostics ?? [])
         ]
       : [];
     const graph = currentMultiDocumentSnapshotFor(document);
@@ -1165,6 +1202,14 @@ export const activate = (
           canvasSession.authoritativeDocumentVersion !== document.version) {
         return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.canvasVersionUnconfirmed" };
       }
+      const analysis = languageAnalysisSessions.get(surfaceFeedbackSession.documentUri);
+      const canonicalRuntime = analysis?.runtimeDiagnosticsSnapshotFor(
+        document.version, runtimeDiagnosticGraphIdentityFor(document)
+      );
+      if (analysis?.getSource() === document.getText() && canonicalRuntime?.diagnostics.some(existing =>
+        existing.elementId === diagnostic.elementId && existing.severity === diagnostic.severity &&
+        existing.message === diagnostic.message
+      )) return { kind: "represented" };
       const graphIdentity = publication.graphIdentity;
       if (!graphIdentity) {
         return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.canvasGraphIdentityMissing" };
@@ -1444,6 +1489,38 @@ export const activate = (
       left.snapshot.rootGeneration === right.snapshot.rootGeneration;
   };
 
+  const currentCanvasGraphRuntimePublicationFor = (
+    document: vscode.TextDocument,
+    state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document)
+  ): Extract<VscodeMultiDocumentGraphPublication, { status: "current" }> | null => {
+    if (state?.status !== "current" || state.owner !== "multi-document" ||
+      state.documentVersion !== document.version) return null;
+    const uri = String(canonicalVscodeDocumentId(document.uri));
+    const publication = latestVscodeMultiDocumentGraphPublicationFor(documentKey(document));
+    if (publication?.status !== "current" || publication.documentVersion !== document.version ||
+      publication.hostDocumentUri !== uri || publication.graph.rootDocumentId !== uri ||
+      publication.graph.rootSource.sourceRevision !== state.snapshot.graph.rootSource.sourceRevision ||
+      publication.graph.revision !== state.snapshot.graphRevision ||
+      publication.graph.rootSource.normalizedSource !== normalizedSourceFor(document.getText()) ||
+      !publication.canvasRuntime || publication.canvasRuntime.identityOnly || publication.canvasRuntime.staleForCurrent ||
+      publication.canvasRuntime.graphRevision !== publication.graph.revision ||
+      publication.canvasRuntime.rootDocumentId !== uri ||
+      publication.canvasRuntime.rootSourceRevision !== publication.graph.rootSource.sourceRevision) return null;
+    return publication;
+  };
+
+  const runtimeDiagnosticGraphIdentityFor = (
+    document: vscode.TextDocument,
+    state?: VscodeMultiDocumentDiagnosticsState | null
+  ) => {
+    const publication = currentCanvasGraphRuntimePublicationFor(document, state ?? undefined);
+    return publication?.hostDocumentUri ? {
+      hostDocumentUri: publication.hostDocumentUri,
+      graphRevision: publication.graph.revision,
+      sourceRevision: publication.graph.rootSource.sourceRevision
+    } : undefined;
+  };
+
   const publishCurrentDiagnostics = (
     document: vscode.TextDocument,
     session: NuiLanguageAnalysisSession
@@ -1459,9 +1536,28 @@ export const activate = (
     ) return;
 
     const runtimeDiagnostics = session
-      .runtimeDiagnosticsSnapshotFor(document.version)
+      .runtimeDiagnosticsSnapshotFor(document.version, runtimeDiagnosticGraphIdentityFor(document, capturedState))
       ?.diagnostics ?? [];
     const projectedRuntimeDiagnostics = runtimeDiagnostics
+      .filter(diagnostic => {
+        if (!diagnostic.isolatedExtractPart || !diagnostic.physicalSpan) return true;
+        const span = diagnostic.physicalSpan.segments[0];
+        if (capturedState?.status !== "current" || capturedState.owner !== "multi-document") {
+          const projected = toCompilerDiagnostic(sourceText, diagnostic);
+          return !projected || !session.getDiagnostics().some(existing =>
+            existing.code === projected.code &&
+            existing.range.start.line === projected.range.start.line &&
+            existing.range.start.character === projected.range.start.character &&
+            existing.range.end.line === projected.range.end.line &&
+            existing.range.end.character === projected.range.end.character
+          );
+        }
+        return !capturedState.snapshot.diagnostics.some(existing =>
+            existing.code === diagnostic.code && existing.location.source.kind === "root-current" &&
+            String(existing.location.source.documentId) === String(capturedState.snapshot.graph.rootDocumentId) &&
+            existing.location.range.from === span?.from && existing.location.range.to === span?.to
+          );
+      })
       .map((diagnostic) => toCompilerDiagnostic(sourceText, diagnostic))
       .filter((diagnostic): diagnostic is CompilerDiagnostic => diagnostic !== null)
       .map((diagnostic) => toVscodeDiagnostic(document, diagnostic));
@@ -1702,7 +1798,26 @@ export const activate = (
 
     const analysis = languageAnalysisSessions.get(session.documentUri);
     if (!analysis || analysis.getSource() !== session.document.getText()) return;
-    if (!analysis.acceptRuntimeDiagnostics(session.document.version, message)) return;
+    const state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(session.document);
+    const currentGraph = runtimeDiagnosticGraphIdentityFor(session.document, state);
+    const diagnosticRequest = session.graphDiagnosticRequest;
+    if (message.graphIdentity) {
+      if (!currentGraph || state?.status !== "current" || state.owner !== "multi-document" ||
+        !state.snapshot.compiled ||
+        !diagnosticRequest?.resultFingerprint || diagnosticRequest.id !== message.rustRequestId ||
+        diagnosticRequest.resultFingerprint !== JSON.stringify(message.runtimeGeometry) ||
+        diagnosticRequest.publication !== currentCanvasGraphRuntimePublicationFor(session.document, state) ||
+        message.graphIdentity.hostDocumentUri !== currentGraph.hostDocumentUri ||
+        message.graphIdentity.graphRevision !== currentGraph.graphRevision ||
+        message.graphIdentity.sourceRevision !== currentGraph.sourceRevision) return;
+      const diagnostics = runtimeGeometryDiagnostics({
+        errors: message.runtimeGeometry.errors,
+        geometryValueErrors: message.runtimeGeometry.geometryValueErrors,
+        compiledDocument: state.snapshot.compiled,
+        rootDocumentId: currentGraph.hostDocumentUri
+      });
+      if (!analysis.acceptRuntimeDiagnostics(session.document.version, { ...message, diagnostics }, currentGraph, session)) return;
+    } else if (!analysis.acceptRuntimeDiagnostics(session.document.version, message, currentGraph, session)) return;
     publishCurrentDiagnostics(session.document, analysis);
   };
 
@@ -1753,7 +1868,7 @@ export const activate = (
     const currentGraph = currentMultiDocumentSnapshotFor(session.document);
     const representedDiagnostics: readonly DslDiagnostic[] = [
       ...(analysis?.getSource() === session.document.getText()
-        ? analysis.runtimeDiagnosticsSnapshotFor(session.document.version)?.diagnostics ?? []
+        ? analysis.runtimeDiagnosticsSnapshotFor(session.document.version, runtimeDiagnosticGraphIdentityFor(session.document))?.diagnostics ?? []
         : []),
       ...(currentGraph ? [...currentGraph.graph.nodes.values()].flatMap((node) => node.sourceDiagnostics) : []),
       ...(currentGraph?.compiled?.diagnostics ?? []),
@@ -2441,17 +2556,35 @@ export const activate = (
     session: DocumentSession,
     message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>
   ): Promise<void> => {
-    const matchingDocumentAvailable = isOpenDocument(session.document);
+    const document = session.document;
+    const documentUri = document.uri.toString();
+    const sourceText = document.getText();
+    const canvasSessionAndDocumentAreCurrent = (): boolean =>
+      sessions.get(session.documentUri, "canvas") === session &&
+      session.document === document &&
+      session.documentUri === documentUri &&
+      document.uri.toString() === documentUri &&
+      isOpenDocument(document) &&
+      document.version === message.expectedDocumentVersion &&
+      document.getText() === sourceText;
 
     if (
-      !matchingDocumentAvailable ||
-      session.document.version !== message.expectedDocumentVersion ||
+      !canvasSessionAndDocumentAreCurrent() ||
       (message.hostDocumentUri !== undefined && message.hostDocumentUri !== session.hostDocumentUri) ||
       (message.mutationKind === "text-insertion" && message.hostDocumentUri !== session.hostDocumentUri)
     ) {
       resync(session);
       postCanvasCommitResult(session, message, "rejected");
       return;
+    }
+
+    if (!message.graphAuthority) {
+      const partial = await activeVscodeMultiDocumentHost()?.isCanvasEvaluationOnlyFor?.(session.document);
+      if (partial || !canvasSessionAndDocumentAreCurrent()) {
+        resync(session);
+        postCanvasCommitResult(session, message, "rejected");
+        return;
+      }
     }
 
     const editor = visibleEditorFor(session.document);
@@ -2461,7 +2594,6 @@ export const activate = (
       return;
     }
 
-    const sourceText = session.document.getText();
     const lineEdits: Array<{ range: vscode.Range; replacement: string }> = [];
     let textInsertionEdit: { position: vscode.Position; insertedText: string } | null = null;
     if (message.mutationKind === "model-patch") {
@@ -2511,7 +2643,7 @@ export const activate = (
     if (message.graphAuthority) {
       const graphAuthorityCurrent = await activeVscodeMultiDocumentHost()
         ?.isCanvasGraphCommitAuthorityCurrent(session.document, message.graphAuthority);
-      if (!graphAuthorityCurrent) {
+      if (!graphAuthorityCurrent || !canvasSessionAndDocumentAreCurrent()) {
         resync(session);
         postCanvasCommitResult(session, message, "rejected");
         return;

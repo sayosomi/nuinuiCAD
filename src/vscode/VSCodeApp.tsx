@@ -325,6 +325,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const surfaceCompilerFailureRef = useRef<VscodeSurfaceCompilerFailure | null>(null);
   const multiDocumentGraphPublicationRef = useRef<VscodeMultiDocumentGraphPublication | null>(null);
   const lastGraphPublicationRef = useRef<{ rootDocumentId: string; revision: number } | null>(null);
+  const evaluationOnlySourceRef = useRef<{
+    documentVersion: number; hostDocumentUri: string; normalizedSource: string;
+  } | null>(null);
   const multiDocumentRuntimePresentationRef = useRef<VscodeMultiDocumentCanvasRuntimePresentation | null>(null);
   const hostDocumentGenerationRef = useRef(0);
   const lastAuthoritativeHostSourceSnapshotRef = useRef<AuthoritativeHostSourceSnapshot | null>(null);
@@ -546,12 +549,32 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     [activeMultiDocumentRuntimeSnapshot]
   );
   useEffect(() => {
+    if (currentHostGraph) {
+      evaluationOnlySourceRef.current = currentHostGraph.canvasRuntime?.evaluationOnly && currentHostGraph.hostDocumentUri
+        ? {
+            documentVersion: currentHostGraph.documentVersion,
+            hostDocumentUri: currentHostGraph.hostDocumentUri,
+            normalizedSource: currentHostGraph.graph.rootSource.normalizedSource
+          }
+        : null;
+    }
     multiDocumentGraphPublicationRef.current = multiDocumentGraphPublication;
     multiDocumentRuntimePresentationRef.current = multiDocumentRuntimePresentation;
-  }, [multiDocumentGraphPublication, multiDocumentRuntimePresentation]);
+  }, [currentHostGraph, multiDocumentGraphPublication, multiDocumentRuntimePresentation]);
+  const graphEvaluationTransport = useCallback((input: EvaluateDocumentInput) => {
+    if (activeMultiDocumentRuntimeSnapshot && currentHostGraph) {
+      rustTransport.setCanvasGraphIdentityForInput(input, {
+        documentVersion: currentHostGraph.documentVersion,
+        hostDocumentUri: activeMultiDocumentRuntimeSnapshot.rootDocumentId,
+        graphRevision: activeMultiDocumentRuntimeSnapshot.graphRevision,
+        sourceRevision: activeMultiDocumentRuntimeSnapshot.rootSourceRevision
+      });
+    }
+    return sourceEvaluationTransport(input);
+  }, [activeMultiDocumentRuntimeSnapshot, currentHostGraph, rustTransport, sourceEvaluationTransport]);
   const multiDocumentRuntimeEvaluationState = useVscodeMultiDocumentRuntimeEvaluation(
     activeMultiDocumentRuntimeSnapshot,
-    sourceEvaluationTransport
+    graphEvaluationTransport
   );
   const staleRuntimeEvaluationTransport = useCanvasOpenPhaseAwareRustTransport(
     selectedSourceEvaluationTransport,
@@ -1027,6 +1050,13 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     pumpCanvasHistory();
   }, [pumpCanvasHistory]);
 
+  const currentGraphIsEvaluationOnly = useCallback((documentVersion: number) => {
+    const partial = evaluationOnlySourceRef.current;
+    const source = lastAuthoritativeHostSourceSnapshotRef.current;
+    return partial?.documentVersion === documentVersion && source?.documentVersion === documentVersion &&
+      partial.hostDocumentUri === source.hostDocumentUri && partial.normalizedSource === source.normalizedSource;
+  }, []);
+
   const postCanvasCommit = useCallback((
     operationId?: number,
     coordinatePointConversionRequestId?: number,
@@ -1035,7 +1065,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   ) => {
     if (benchmarkConfig) return;
     const expectedDocumentVersion = latestHostDocumentVersionRef.current;
-    if (expectedDocumentVersion === null) return;
+    if (expectedDocumentVersion === null || currentGraphIsEvaluationOnly(expectedDocumentVersion)) return;
     const sourceText = sourceTextOverride ?? useCadDocumentStore.getState().sourceText;
     const sourceUpdate = useCadDocumentStore.getState().sourceUpdate;
     const mutationKind = sourceUpdate.kind === "model-patch"
@@ -1073,7 +1103,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       ...(coordinatePointConversionRequestId === undefined ? {} : { coordinatePointConversionRequestId }),
       ...(sourceUpdate.kind === "model-patch" ? { splices: sourceUpdate.splices } : {})
     });
-  }, [api, benchmarkConfig]);
+  }, [api, benchmarkConfig, currentGraphIsEvaluationOnly]);
 
   const currentHostSourceAuthorityFor = useCallback((expectedDocumentVersion: number) => {
     const state = useCadDocumentStore.getState();
@@ -1112,7 +1142,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const currentAuthoritativeDocument = useCallback((expectedDocumentVersion: number) => {
     const currentHostSource = currentHostSourceAuthorityFor(expectedDocumentVersion);
-    if (!currentHostSource) return null;
+    if (!currentHostSource || currentGraphIsEvaluationOnly(expectedDocumentVersion)) return null;
     const compiled = effectiveCompiledDocument(currentHostSource.state);
     if (
       !compiled.document ||
@@ -1129,11 +1159,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         sourceRevision: compiled.spans.sourceMap.sourceRevision
       }
     };
-  }, [currentHostSourceAuthorityFor]);
+  }, [currentGraphIsEvaluationOnly, currentHostSourceAuthorityFor]);
 
   const currentAuthoritativeCanvasSourceDocument = useCallback((expectedDocumentVersion: number) => {
     const hostSource = currentHostSourceAuthorityFor(expectedDocumentVersion);
-    if (!hostSource) return null;
+    if (!hostSource || currentGraphIsEvaluationOnly(expectedDocumentVersion)) return null;
     const publication = multiDocumentGraphPublicationRef.current;
     if (publication?.status === "current" && (
       !hostSource.source.hostDocumentUri ||
@@ -1238,7 +1268,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         graphRevision: graph.revision
       }
     };
-  }, [currentAuthoritativeDocument, currentHostSourceAuthorityFor]);
+  }, [currentAuthoritativeDocument, currentGraphIsEvaluationOnly, currentHostSourceAuthorityFor]);
 
   const finishCoordinatePointCreation = useCallback(() => {
     const modeRun = coordinatePointCreationModeRunRef.current;
@@ -1563,6 +1593,39 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, [publishCanvasTheme]);
 
   const publishCanonicalRuntimeDiagnostics = useCallback((documentVersion: number) => {
+    const publication = multiDocumentGraphPublicationRef.current;
+    const runtime = publication?.status === "current" ? publication.canvasRuntime : null;
+    if (runtime && !runtime.identityOnly && !runtime.staleForCurrent) {
+      const source = lastAuthoritativeHostSourceSnapshotRef.current;
+      const active = evaluationStateRef.current;
+      const rustRequestId = rustTransport.requestIdForInput(runtime.preparedRustEvaluation.input);
+      if (latestHostDocumentVersionRef.current !== documentVersion ||
+        publication?.status !== "current" || publication.canvasRuntime !== runtime ||
+        publication.documentVersion !== documentVersion || publication.hostDocumentUri !== runtime.rootDocumentId ||
+        source?.documentVersion !== documentVersion || source.hostDocumentUri !== runtime.rootDocumentId ||
+        source.normalizedSource !== publication.graph.rootSource.normalizedSource ||
+        normalizedSourceFor(useCadDocumentStore.getState().sourceText) !== source.normalizedSource ||
+        multiDocumentRuntimePresentationRef.current?.graphRevision !== runtime.graphRevision ||
+        !evaluationStateIsCurrentFor(active, runtime.graphRevision) || rustRequestId === null) return;
+
+      api.postMessage({
+        type: "runtimeDiagnosticsPublication",
+        documentVersion,
+        graphIdentity: {
+          hostDocumentUri: runtime.rootDocumentId,
+          graphRevision: runtime.graphRevision,
+          sourceRevision: runtime.rootSourceRevision
+        },
+        evaluationRequestRevision: active.evaluationRequestRevision,
+        rustRequestId,
+        runtimeGeometry: {
+          errors: active.evaluation.errors,
+          geometryValueErrors: active.evaluation.geometryValueErrors ?? []
+        }
+      });
+      return;
+    }
+
     const current = currentAuthoritativeDocument(documentVersion);
     if (
       !current ||
@@ -1604,7 +1667,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       // host-neutral diagnostic type later gains readonly/prototype-backed data.
       diagnostics: JSON.parse(JSON.stringify(diagnostics)) as typeof diagnostics
     });
-  }, [api, currentAuthoritativeDocument]);
+  }, [api, currentAuthoritativeDocument, rustTransport]);
 
   useEffect(() => {
     const documentVersion = latestHostDocumentVersionRef.current;
@@ -3078,6 +3141,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           ? staleMultiDocumentRuntimeEvaluationState
           : evaluationState}
         multiDocumentRuntimePresentation={multiDocumentRuntimePresentation ?? staleMultiDocumentRuntimePresentation}
+        retainedGraphErrorGeometry={activeMultiDocumentRuntimeSnapshot &&
+          evaluationStateIsCurrentFor(evaluationState, activeMultiDocumentRuntimeSnapshot.graphRevision)
+          ? rustTransport.retainedErrorGeometryForInput(activeMultiDocumentRuntimeSnapshot.preparedRustEvaluation.input)
+          : undefined}
         staleCanvasPresentation={staleCanvasPresentation}
         canvasUpdateProgress={canvasUpdateProgress}
         surfaceFeedbackIncarnationId={surfaceFeedbackIncarnationId}

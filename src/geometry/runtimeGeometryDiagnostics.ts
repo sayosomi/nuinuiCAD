@@ -1,5 +1,5 @@
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
-import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import type { DslDiagnostic } from "@nuinuicad/nui-language";
 import type { TransformationRecipe } from "@nuinuicad/nui-language";
 import type {
@@ -105,26 +105,59 @@ export const runtimeGeometryDiagnostics = (input: {
   errors?: readonly DependencyError[];
   geometryValueErrors?: readonly GeometryValueEvaluationError[];
   compiledDocument: CompiledDslDocument;
+  /** A graph diagnostic must be attributable to the current root file. */
+  rootDocumentId?: string;
 }): readonly RuntimeGeometryDiagnostic[] => {
-  const statementMap = input.compiledDocument.statementMap;
+  const { compiledDocument, rootDocumentId } = input;
+  const statementMap = compiledDocument.statementMap;
   if (!statementMap) return [];
+  const sourceRevision = compiledDocument.spans.sourceMap.sourceRevision;
+  const compilerDiagnostics = compiledDocument.diagnostics;
 
   const drawableDiagnostics = (input.errors ?? []).flatMap((error): (RuntimeDrawableDiagnostic | RuntimeTransformationDiagnostic)[] => {
     const matchingRecipes = transformationRecipesFor(input.compiledDocument)
       .filter(recipe => recipe.id === error.elementId);
     if (matchingRecipes.length > 0) {
-      if (matchingRecipes.length !== 1) return [];
+      if (matchingRecipes.length !== 1 || (rootDocumentId && matchingRecipes[0]?.runtimeInstancePath?.length)) return [];
       const diagnostic = transformationDiagnostic(matchingRecipes[0]!, error, input.compiledDocument);
       return diagnostic ? [diagnostic] : [];
     }
     const owner = sourceOwnerForRuntimeElementId(
       {
         statementMap,
-        moduleMaterialization: input.compiledDocument.moduleMaterialization
+        moduleMaterialization: compiledDocument.moduleMaterialization,
+        moduleRuntimeContext: compiledDocument.moduleRuntimeContext
       },
       error.elementId
     );
-    if (!owner) return [];
+    if (!owner || (rootDocumentId && owner.sourceDocumentId && String(owner.sourceDocumentId) !== rootDocumentId)) return [];
+    const statement = compiledDocument.statements[owner.sourceStatementIndex];
+    if (!statement || statement.sourceRevision !== sourceRevision || owner.statement.sourceRevision !== sourceRevision) return [];
+    const belongsToStatement = (diagnostic: DslDiagnostic) => diagnostic.physicalSpan?.sourceRevision === sourceRevision &&
+      diagnostic.physicalSpan.segments.length > 0 && diagnostic.physicalSpan.segments.every(segment =>
+        segment.from >= statement.documentRange.from && segment.to <= statement.documentRange.to
+      );
+    const matchingWarnings = compilerDiagnostics.filter(diagnostic =>
+      (diagnostic.code === "undefined-geometry-reference" || diagnostic.code === "source-reference-undefined") &&
+      diagnostic.presentation?.parameters?.reference === error.missingDependencyId && belongsToStatement(diagnostic)
+    );
+    const isolated = compilerDiagnostics.find(diagnostic =>
+      diagnostic.isolatedExtractPart?.boundary === "source" &&
+      diagnostic.isolatedExtractPart.sourceStatementId === owner.sourceStatementId &&
+      diagnostic.isolatedExtractPart.statementIndex === owner.sourceStatementIndex &&
+      (!rootDocumentId || diagnostic.isolatedExtractPart.sourceDocumentId === rootDocumentId) &&
+      belongsToStatement(diagnostic) &&
+      (error.missingDependencyId === error.elementId ||
+        (input.geometryValueErrors ?? []).some(valueError =>
+          valueError.occurrence.sourceStatementId === owner.sourceStatementId &&
+          valueError.occurrence.instancePath.length === 0 &&
+          geometryValueOccurrenceKey(valueError.occurrence) === error.missingDependencyId
+        ))
+    );
+    const physicalSpan = isolated?.physicalSpan ??
+      (matchingWarnings.length === 1 ? matchingWarnings[0]?.physicalSpan : undefined) ??
+      (rootDocumentId ? statement.physicalSpan : undefined);
+    if (rootDocumentId && !physicalSpan?.segments.length) return [];
 
     const sourceElementId = statementMap.elementIdByStatementIndex.get(owner.sourceStatementIndex);
     return [{
@@ -136,6 +169,8 @@ export const runtimeGeometryDiagnostics = (input: {
       origin: "runtime" as const,
       elementId: error.elementId,
       statementIndex: owner.sourceStatementIndex,
+      ...(physicalSpan ? { physicalSpan, exactSpanOnly: true as const } : {}),
+      ...(isolated ? { code: isolated.code, isolatedExtractPart: isolated.isolatedExtractPart } : {}),
       ...(sourceElementId
         ? { navigationTarget: { kind: "element" as const, elementId: sourceElementId } }
         : {})
@@ -143,8 +178,12 @@ export const runtimeGeometryDiagnostics = (input: {
   });
 
   const geometryValueDiagnostics = (input.geometryValueErrors ?? []).flatMap((error): RuntimeGeometryValueDiagnostic[] => {
+    if (rootDocumentId && error.occurrence.instancePath.length > 0) return [];
     const statementIndex = statementMap.statementIndexByStatementId?.get(error.occurrence.sourceStatementId);
     if (statementIndex === undefined) return [];
+    if (drawableDiagnostics.some(diagnostic =>
+      diagnostic.isolatedExtractPart?.sourceStatementId === error.occurrence.sourceStatementId
+    )) return [];
     const statement = input.compiledDocument.statements[statementIndex];
     const part = statement?.kind === "element" ? statement.extractPart : undefined;
     const head = part && input.compiledDocument.statements[part.declarationIndex];
@@ -155,7 +194,7 @@ export const runtimeGeometryDiagnostics = (input: {
         ? boundary === "left" ? authoredPart.leftPhysicalSpan : authoredPart.rightPhysicalSpan
         : statement.namePhysicalSpan
       : statement?.kind === "typedDeclaration" ? statement.namePhysicalSpan : undefined;
-    if (!physicalSpan?.segments.length) return [];
+    if (!physicalSpan?.segments.length || physicalSpan.sourceRevision !== sourceRevision) return [];
     const prefix = input.compiledDocument.spans.sourceMap.source.slice(0, physicalSpan.segments[0]!.from);
     return [{
       severity: "error",

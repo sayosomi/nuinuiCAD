@@ -36,6 +36,9 @@ type PostableSession = VscodeWebviewSessionBase & {
 const publicationSinks = new Set<PublicationSink>();
 const latestMultiDocumentPublicationByDocument = new Map<string, VscodeMultiDocumentGraphPublication>();
 
+export const latestVscodeMultiDocumentGraphPublicationFor = (documentUri: string) =>
+  latestMultiDocumentPublicationByDocument.get(documentUri);
+
 /**
  * Publish one root-owned graph snapshot to every currently registered surface
  * for that document. The latest publication is retained so a Canvas/Output

@@ -19,13 +19,58 @@ const diagnostic = (bindingId: string): RuntimeScalarDiagnostic => ({
 const publication = (
   documentVersion: number,
   diagnostics: readonly RuntimeScalarDiagnostic[]
-): VscodeRuntimeDiagnosticsPublication => ({
+): Extract<VscodeRuntimeDiagnosticsPublication, { diagnostics: unknown }> => ({
   type: "runtimeDiagnosticsPublication",
   documentVersion,
   diagnostics
 });
 
 describe("VS Code runtime diagnostics sidecar", () => {
+  it("keys graph diagnostics by exact authority and rejects older requests and local clears", () => {
+    const sidecar = createRuntimeDiagnosticsSidecar();
+    const graph = { hostDocumentUri: "file:///root.nui", graphRevision: 5, sourceRevision: 2 };
+    const nextGraph = { ...graph, graphRevision: 6 };
+    const canvasSession = {};
+    const diagnostics = [diagnostic("binding:current")];
+    const report = { ...publication(7, diagnostics), graphIdentity: graph, evaluationRequestRevision: 10 };
+    expect(sidecar.accept(7, report, graph, canvasSession)).toBe(true);
+    expect(sidecar.snapshotFor(7, graph)?.diagnostics).toBe(diagnostics);
+    expect(sidecar.snapshotFor(7)).toBeNull();
+    expect(sidecar.snapshotFor(7, nextGraph)).toBeNull();
+    expect(sidecar.accept(7, { ...report, diagnostics: [], evaluationRequestRevision: 9 }, graph, canvasSession)).toBe(false);
+    expect(sidecar.accept(7, { ...report, diagnostics: [] }, nextGraph, canvasSession)).toBe(false);
+    expect(sidecar.accept(7, publication(7, []), graph, canvasSession)).toBe(false);
+    expect(sidecar.accept(7, { ...report, graphIdentity: nextGraph, diagnostics: [] }, nextGraph, canvasSession)).toBe(true);
+    expect(sidecar.snapshotFor(7, nextGraph)?.diagnostics).toEqual([]);
+  });
+
+  it("resets graph request ordering only for a replacement Host Canvas session", () => {
+    const sidecar = createRuntimeDiagnosticsSidecar();
+    const graph = { hostDocumentUri: "file:///root.nui", graphRevision: 5, sourceRevision: 2 };
+    const firstSession = {};
+    const replacementSession = {};
+    const acceptForSession = (
+      session: object,
+      evaluationRequestRevision: number,
+      diagnostics: readonly RuntimeScalarDiagnostic[]
+    ) => sidecar.accept(7, {
+      ...publication(7, diagnostics),
+      graphIdentity: graph,
+      evaluationRequestRevision
+    }, graph, session);
+
+    expect(acceptForSession(firstSession, 12, [diagnostic("binding:first")])).toBe(true);
+    expect(acceptForSession(firstSession, 11, [diagnostic("binding:stale")])).toBe(false);
+    expect(acceptForSession(replacementSession, 1, [diagnostic("binding:replacement")])).toBe(true);
+    expect(sidecar.snapshotFor(7, graph)).toMatchObject({
+      diagnostics: [diagnostic("binding:replacement")],
+      evaluationRequestRevision: 1
+    });
+    expect(acceptForSession(replacementSession, 1, [])).toBe(false);
+    expect(acceptForSession(replacementSession, 2, [])).toBe(true);
+    expect(sidecar.snapshotFor(7, graph)).toMatchObject({ diagnostics: [], evaluationRequestRevision: 2 });
+  });
+
   it("accepts only an exact-current document version and preserves the structured payload", () => {
     const sidecar = createRuntimeDiagnosticsSidecar();
     const diagnostics = [diagnostic("binding:1")];

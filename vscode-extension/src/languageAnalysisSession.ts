@@ -8,20 +8,14 @@ import {
   type NuiWorkspaceCurrentCompiledSemanticSnapshot
 } from "@nuinuicad/nui-language/workspace";
 import type { SourceSnapshot } from "@nuinuicad/nui-language";
-import type { VscodeRuntimeDiagnosticsPublication } from "../../src/vscode/runtimeDiagnosticsProtocol";
-import { createRuntimeDiagnosticsSidecar, type RuntimeDiagnosticsSidecarSnapshot } from "./runtimeDiagnosticsSidecar";
+import { createRuntimeDiagnosticsSidecar, type RuntimeDiagnosticsSidecar } from "./runtimeDiagnosticsSidecar";
 
 export type NuiLanguageAnalysisSession = NuiLanguageSession & {
   /** Compatibility alias for existing host composition. */
   getDiagnostics: () => readonly NuiDiagnostic[];
-  acceptRuntimeDiagnostics: (
-    currentDocumentVersion: number,
-    publication: VscodeRuntimeDiagnosticsPublication
-  ) => boolean;
-  clearRuntimeDiagnostics: () => void;
-  runtimeDiagnosticsSnapshotFor: (
-    currentDocumentVersion: number
-  ) => RuntimeDiagnosticsSidecarSnapshot | null;
+  acceptRuntimeDiagnostics: RuntimeDiagnosticsSidecar["accept"];
+  clearRuntimeDiagnostics: RuntimeDiagnosticsSidecar["clear"];
+  runtimeDiagnosticsSnapshotFor: RuntimeDiagnosticsSidecar["snapshotFor"];
 };
 
 export const currentCompiledSemanticSnapshotFor = (

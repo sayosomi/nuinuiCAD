@@ -1,9 +1,13 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import type { CanvasModuleMaterialization, CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   evaluationStateIsCurrentFor,
   type EvaluationEngineState
 } from "../geometry/useEvaluationEngine";
+import {
+  canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
+  type CanvasErrorShape, type CanvasShapeHistory
+} from "../model/canvasOccurrencePresentation";
 import type { ModuleSemanticCandidateContext } from "../model/moduleSemanticCandidateBoundary";
 import type {
   CanvasLayerMaterialization,
@@ -61,7 +65,14 @@ const EMPTY_CANVAS_PRESENTATION: CanvasRevisionPresentationInputs = {
   canvasLayerSourceDocuments: []
 };
 
-const stableCanvasPresentationByInstance = new WeakMap<object, CanvasRevisionPresentationSnapshot>();
+const canvasPresentationByInstance = new WeakMap<object, {
+  stable: CanvasRevisionPresentationSnapshot | null;
+  scopeKey: string | null | undefined;
+  shapes?: CanvasShapeHistory;
+  occurrenceSource?: ReturnType<typeof canvasShapeSourceFor>;
+  occurrenceFrame?: { evaluation: EvaluationResult; retained: readonly CanvasErrorShape[] };
+}>();
+const NO_ERROR_SHAPES: readonly CanvasErrorShape[] = [];
 
 const pinnedEvaluationState = (
   evaluationState: EvaluationEngineState | undefined,
@@ -196,7 +207,8 @@ export const useRevisionCoherentCanvasPresentation = ({
   allowCoherentPinnedCurrent = false,
   retainLastStable = true,
   scopeKey,
-  awaitingGraph = false
+  awaitingGraph = false,
+  localOccurrenceScope
 }: {
   current: CanvasRevisionPresentationInputs;
   evaluation: EvaluationResult;
@@ -207,10 +219,12 @@ export const useRevisionCoherentCanvasPresentation = ({
   retainLastStable?: boolean;
   scopeKey?: string | null;
   awaitingGraph?: boolean;
+  localOccurrenceScope?: { rootDocumentId: string; sourceRevision: number; canRetain: boolean };
 }) => {
   const [instanceKey] = useState<object>(() => ({}));
-  const previous = stableCanvasPresentationByInstance.get(instanceKey);
-  const lastStable = scopeKey !== null && previous?.scopeKey === scopeKey ? previous ?? null : null;
+  const stored = canvasPresentationByInstance.get(instanceKey);
+  const previous = stored?.scopeKey === scopeKey && scopeKey !== null ? stored : undefined;
+  const lastStable = previous?.stable ?? null;
   // A matching Host root is the only authority for keeping a graph frame
   // across publication gaps where the local evaluator may already be ready.
   const holdGraphFrame = Boolean(lastStable?.inputs.graphRootDocumentId && (
@@ -235,37 +249,41 @@ export const useRevisionCoherentCanvasPresentation = ({
   const evaluationRevision = evaluationState?.evaluationRevision;
   const evaluationRequestRevision = evaluationState?.evaluationRequestRevision;
 
+  const { rootDocumentId, sourceRevision, canRetain } = localOccurrenceScope ?? {};
+  const compiled = current.compiledDocument;
+  const localSource = useMemo(() => rootDocumentId && compiled &&
+    compiled.spans.sourceMap.sourceRevision === sourceRevision
+    ? canvasShapeSourceFor(compiled, rootDocumentId)
+    : null, [compiled, rootDocumentId, sourceRevision]);
+  const exactLocalFrame = canRetain && !hold && !awaitingGraph && evaluationIsCurrent;
+  const sameSource = localSource !== null && previous?.occurrenceSource === localSource;
+  const previousFrame = sameSource ? previous?.occurrenceFrame : undefined;
+  const previousHistory = previous?.shapes;
+  const { shapeHistory, occurrenceFrame } = useMemo(() => {
+    if (!localSource) return {};
+    if (exactLocalFrame) {
+      if (previousFrame?.evaluation === evaluation) {
+        return { shapeHistory: previousHistory, occurrenceFrame: previousFrame };
+      }
+      const { history, retained } = reconcileCanvasErrorShapes(previousHistory, localSource, evaluation);
+      return { shapeHistory: history, occurrenceFrame: { evaluation, retained } };
+    }
+    return { shapeHistory: sameSource ? previousHistory : pruneCanvasShapeHistory(previousHistory, localSource) };
+  }, [exactLocalFrame, evaluation, localSource, previousFrame, previousHistory, sameSource]);
   useLayoutEffect(() => {
-    if (previous && previous.scopeKey !== scopeKey) stableCanvasPresentationByInstance.delete(instanceKey);
-    if (
-      hold ||
-      !retainLastStable ||
-      scopeKey === null ||
-      !evaluationIsCurrent ||
-      evaluationRevision === undefined ||
-      evaluationRequestRevision === undefined ||
-      evaluationRevision !== compiledDocumentRevision
-    ) return;
-    stableCanvasPresentationByInstance.set(instanceKey, {
+    const stable = !hold && retainLastStable && scopeKey !== null && evaluationIsCurrent &&
+      evaluationRevision === compiledDocumentRevision && evaluationRequestRevision !== undefined
+      ? { scopeKey, evaluationRevision, evaluationRequestRevision, inputs: current, evaluation }
+      : lastStable;
+    canvasPresentationByInstance.set(instanceKey, {
+      stable,
       scopeKey,
-      evaluationRevision,
-      evaluationRequestRevision,
-      inputs: current,
-      evaluation
+      ...(shapeHistory ? { shapes: shapeHistory, occurrenceSource: localSource, occurrenceFrame } : {})
     });
   }, [
-    compiledDocumentRevision,
-    current,
-    evaluation,
-    evaluationRevision,
-    evaluationRequestRevision,
-    hold,
-    instanceKey,
-    evaluationIsCurrent,
-    retainLastStable,
-    previous,
-    scopeKey
+    compiledDocumentRevision, current, evaluation, evaluationRevision, evaluationRequestRevision,
+    hold, instanceKey, evaluationIsCurrent, lastStable, localSource, occurrenceFrame, retainLastStable, scopeKey, shapeHistory
   ]);
 
-  return resolved;
+  return { ...resolved, retainedErrorGeometry: occurrenceFrame?.retained ?? NO_ERROR_SHAPES };
 };

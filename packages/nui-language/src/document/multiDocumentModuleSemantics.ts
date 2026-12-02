@@ -28,7 +28,9 @@ import {
   type DocumentQualifiedSourceLocation
 } from "./multiDocumentPrimitives";
 import type { MultiDocumentPublicApiEntry } from "./multiDocumentPublicApi";
-import type { DslDiagnosticPresentation } from "../dsl/dslTypes";
+import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
+import { resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
+import type { DslDiagnostic, DslDiagnosticPresentation } from "../dsl/dslTypes";
 import { scalarExpressionTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import {
@@ -83,7 +85,8 @@ export const moduleDeclarationContributor: MultiDocumentDeclarationContributor<M
 };
 
 export type MultiDocumentModuleSemanticDiagnostic = {
-  code: "module-recursion" | "module-semantic-invalid";
+  code: "module-recursion" | "module-semantic-invalid" | "module-undefined-geometry-reference";
+  isolatedExtractPart?: DslDiagnostic["isolatedExtractPart"];
   message: string;
   presentation?: DslDiagnosticPresentation;
   location: DocumentQualifiedSourceLocation;
@@ -93,6 +96,8 @@ export type MultiDocumentModuleSemanticDiagnostic = {
 export type MultiDocumentModuleSemanticAnalysis = {
   graph: MultiDocumentImportGraph;
   valid: boolean;
+  /** The only semantic error admitted to graph-backed Canvas evaluation. */
+  isolatedRootTransformCopyDiagnostic?: DslDiagnostic;
   root: ModuleSemanticAnalysis | null;
   analysesByDocument: ReadonlyMap<DocumentId, ModuleSemanticAnalysis>;
   definitions: readonly ModuleDefinitionSemantic[];
@@ -176,6 +181,52 @@ const callEdgeFor = (
   calleeModuleDefinitionStatementId: edge.calleeModuleDefinitionStatementId,
   instanceStatementId: edge.instanceStatementId
 });
+
+const isolatedRootTransformCopySourceLocation = (
+  graph: MultiDocumentImportGraph,
+  node: MultiDocumentGraphNode,
+  analysis: ModuleSemanticAnalysis,
+  diagnostic: DslDiagnostic
+): DocumentQualifiedSourceLocation | null => {
+  const ownership = diagnostic.isolatedExtractPart;
+  const source = node.artifact.source;
+  if (node.documentId !== graph.rootDocumentId || source !== graph.rootSource || source.kind !== "root-current" ||
+    diagnostic.severity !== "error" || diagnostic.code !== "module-undefined-geometry-reference" ||
+    ownership?.boundary !== "source" || ownership.sourceDocumentId !== source.documentId ||
+    node.artifact.statementIdByStatementIndex.get(ownership.statementIndex) !== ownership.sourceStatementId) return null;
+
+  const statements = node.artifact.parsed.statements;
+  const member = statements[ownership.statementIndex];
+  if (member?.kind !== "element" || member.extractPart?.declaration !== "transformCopy" ||
+    member.sourceRevision !== source.sourceRevision || member.exported) return null;
+  const declaration = statements[member.extractPart.declarationIndex];
+  if (declaration?.kind !== "extract" || declaration.declaration !== "transformCopy" || declaration.enclosing) return null;
+  const part = declaration.parts[member.extractPart.partIndex];
+  const span = diagnostic.physicalSpan;
+  if (part?.kind !== "source" || part.name !== member.name || !span ||
+    span.sourceRevision !== source.sourceRevision || span.segments.length !== 1) return null;
+  const [range] = span.segments;
+  const partSpan = part.sourcePhysicalSpan;
+  if (partSpan?.sourceRevision !== span.sourceRevision || partSpan.segments.length !== 1 ||
+    partSpan.segments[0]?.from !== range.from || partSpan.segments[0]?.to !== range.to) return null;
+
+  const sites = analysis.rootGeometryReferencesByStatementId.get(ownership.sourceStatementId) ?? [];
+  const matching = sites.filter(site => !site.runtimeOnly &&
+    site.span.start === part.sourceSpan.start && site.span.end === part.sourceSpan.end);
+  if (matching.length !== 1 || matching[0].reference.resolution !== "undefined" ||
+    matching[0].reference.target !== null || matching[0].reference.source !== part.source) return null;
+  const parsed = parseDslSourceReference(part.source);
+  if (parsed.kind !== "valid") return null;
+  const { path, occurrenceIndex, property } = parsed.reference;
+  if (path.absolute || path.segments.length !== 2 || occurrenceIndex !== null || property !== null) return null;
+  const namespace = resolveSourceLexicalPath(node.artifact.sourceLexicalNamespace, ownership.statementIndex, {
+    absolute: false, segments: path.segments.slice(0, 1)
+  });
+  if (namespace.kind !== "resolved" || namespace.declaration.statement.kind !== "extract" ||
+    namespace.declaration.statement.declaration !== "extract" || namespace.declaration.statement.enclosing) return null;
+
+  return qualifySourceLocation(sourceIdentityOf(source), range);
+};
 
 /** Analyze every exact graph artifact with its own lexical namespace and
  * external resolver. Dependencies are analyzed first so imported call
@@ -267,12 +318,24 @@ export const analyzeMultiDocumentModuleSemantics = (
     });
   }
 
+  const isolatedRootTransformCopyDiagnostics: DslDiagnostic[] = [];
   const semanticDiagnostics = [...analysesByDocument.entries()].flatMap(([documentId, analysis]) => {
     const node = graph.nodes.get(documentId);
     if (!node) return [];
     return analysis.diagnostics
       .filter((diagnostic) => diagnostic.code !== "module-recursion")
       .flatMap((diagnostic): MultiDocumentModuleSemanticDiagnostic[] => {
+      const isolatedLocation = isolatedRootTransformCopySourceLocation(graph, node, analysis, diagnostic);
+      if (isolatedLocation) {
+        isolatedRootTransformCopyDiagnostics.push(diagnostic);
+        return [{
+          code: "module-undefined-geometry-reference",
+          isolatedExtractPart: diagnostic.isolatedExtractPart,
+          message: diagnostic.message,
+          ...(diagnostic.presentation ? { presentation: diagnostic.presentation } : {}),
+          location: isolatedLocation
+        }];
+      }
       const statement = node.artifact.parsed.statements.find((candidate) => candidate.line === diagnostic.line);
       const location = statement
         ? sourceLocationForStatement(node, node.artifact.parsed.statements.indexOf(statement))
@@ -288,10 +351,16 @@ export const analyzeMultiDocumentModuleSemantics = (
     });
   });
   diagnostics.push(...semanticDiagnostics);
+  const [isolatedRootTransformCopyDiagnostic] = isolatedRootTransformCopyDiagnostics;
+  const evaluationOnly = graph.valid && diagnostics.length === 1 && isolatedRootTransformCopyDiagnostics.length === 1 &&
+    [...analysesByDocument.values()].every(analysis =>
+      analysis.diagnostics.every(diagnostic => diagnostic.severity !== "error" || diagnostic === isolatedRootTransformCopyDiagnostic)
+    );
 
   return {
     graph,
     valid: graph.valid && diagnostics.length === 0,
+    ...(evaluationOnly ? { isolatedRootTransformCopyDiagnostic } : {}),
     root: analysesByDocument.get(graph.rootDocumentId) ?? null,
     analysesByDocument,
     definitions,

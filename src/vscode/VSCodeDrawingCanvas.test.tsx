@@ -3,6 +3,7 @@ import { act, fireEvent, render, renderHook, screen } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import {
   compileDslDocument,
   createModuleRuntimeContext,
@@ -50,6 +51,8 @@ const mocks = vi.hoisted(() => ({
   dispatchCommand: vi.fn(),
   commitCanvasRectangleSelection: vi.fn(),
   hostAdapter: null as CanvasHostAdapter | null,
+  evaluation: null as ReturnType<typeof emptyEvaluationResult> | null,
+  retainedErrorGeometry: undefined as readonly import("../model/canvasOccurrencePresentation").CanvasErrorShape[] | undefined,
   postCanonicalSourceText: null as ((sourceText: string, operationId?: number, graphAuthority?: VscodeCanvasGraphCommitAuthority) => void) | null,
   canvasFocusRef: null as { current: HTMLDivElement | null } | null,
   nativePointerBoundaryFallback: false,
@@ -86,6 +89,8 @@ vi.mock("../components/DrawingCanvas", async (importOriginal) => {
   return {
     DrawingCanvas: React.forwardRef((_props: {
       hostAdapter: CanvasHostAdapter;
+      evaluation: ReturnType<typeof emptyEvaluationResult>;
+      retainedErrorGeometry?: readonly import("../model/canvasOccurrencePresentation").CanvasErrorShape[];
       postCanonicalSourceText: (sourceText: string, operationId?: number, graphAuthority?: VscodeCanvasGraphCommitAuthority) => void;
       canvasFocusRef: { current: HTMLDivElement | null };
       nativePointerBoundaryFallback?: boolean;
@@ -97,6 +102,8 @@ vi.mock("../components/DrawingCanvas", async (importOriginal) => {
       void ref;
       const props = _props;
       mocks.hostAdapter = props.hostAdapter;
+      mocks.evaluation = props.evaluation;
+      mocks.retainedErrorGeometry = props.retainedErrorGeometry;
       mocks.postCanonicalSourceText = props.postCanonicalSourceText;
       mocks.canvasFocusRef = props.canvasFocusRef;
       mocks.nativePointerBoundaryFallback = props.nativePointerBoundaryFallback ?? false;
@@ -120,6 +127,8 @@ afterEach(() => {
   mocks.dispatchCommand.mockReset();
   mocks.commitCanvasRectangleSelection.mockReset();
   mocks.hostAdapter = null;
+  mocks.evaluation = null;
+  mocks.retainedErrorGeometry = undefined;
   mocks.postCanonicalSourceText = null;
   mocks.canvasFocusRef = null;
   mocks.nativePointerBoundaryFallback = false;
@@ -676,6 +685,42 @@ describe("VSCodeDrawingCanvas adapter", () => {
       panY: 84
     });
     canvasView.unmount();
+  });
+
+  it("keeps current local Canvas geometry beside the retained shape of an isolated named member", () => {
+    const initial = [
+      "nui 1",
+      "line L = segment(start: (0, 0), end: (100, 0))",
+      "extract E(source: L, parts: [whole: start..end])",
+      "transformCopy C(startPoint: (0, 0), parts: [good: E::whole, bad: E::whole])",
+      "line Independent = segment(start: (0, 0), end: (0, 20))"
+    ].join("\n");
+    const currentEvaluation = () => {
+      const { doc, compiledDocumentRevision } = useCadDocumentStore.getState();
+      const evaluation = evaluateElements(doc.document.elements, buildEvaluationOptions({
+        compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex
+      }));
+      return { evaluation, evaluationState: makeEvaluationState(evaluation, compiledDocumentRevision, { status: "ready" }) };
+    };
+    act(() => useCadDocumentStore.getState().replaceTextDocument(initial, { currentFilePath: null, dirtySinceSave: false }));
+    const props = {
+      hostRootDocumentId: "file:///local-1742.nui", canvasFocusRef: createRef<HTMLDivElement>(),
+      postCanonicalSourceText: vi.fn(), currentReferencePickAuthorityFor: () => null
+    };
+    const view = render(<VSCodeDrawingCanvas {...props} {...currentEvaluation()} />);
+    expect(mocks.retainedErrorGeometry).toEqual([]);
+
+    const invalid = initial.replace("bad: E::whole", "bad: E::Missing").replace("(0, 20)", "(0, 40)");
+    act(() => useCadDocumentStore.getState().commitText(invalid, "editor", { cursorLineAtBurstStart: null }));
+    const current = currentEvaluation();
+    expect(current.evaluation.errors).toHaveLength(1);
+    expect(useCadDocumentStore.getState().diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", isolatedExtractPart: expect.objectContaining({ boundary: "source" })
+    }));
+    view.rerender(<VSCodeDrawingCanvas {...props} {...current} />);
+    expect([...mocks.evaluation!.computedGeometry.values()].find(shape => shape.name === "Independent")).toMatchObject({ length: 40 });
+    expect([...mocks.evaluation!.computedGeometry.values()].some(shape => shape.name === "bad")).toBe(false);
+    expect(mocks.retainedErrorGeometry).toEqual([expect.objectContaining({ name: "bad", length: 100 })]);
   });
 
   it("pins image URL authority with last-good geometry during source errors", () => {

@@ -6,6 +6,8 @@ import { isRustLinearMutationEligible } from "../scalars/linearMutationEvaluator
 import { hasCanonicalForGroupExecutionOwners } from "../scalars/forGroupMutationControl";
 import { referencesIn } from "@nuinuicad/nui-language";
 
+export type ProvenMissingSegmentEndpoints = ReadonlyMap<ElementId, "startPoint" | "endPoint">;
+
 const rustSupportedElementTypes = new Set<CadElement["type"]>([
   "group",
   "conditionalGroup",
@@ -389,7 +391,8 @@ const canUseRustEvaluationForElement = (
   element: CadElement,
   elementsById: Map<string, CadElement>,
   options: EvaluateElementsOptions,
-  textPropertyBoundElementIds: ReadonlySet<ElementId> | undefined
+  textPropertyBoundElementIds: ReadonlySet<ElementId> | undefined,
+  provenMissingSegmentEndpoints: ProvenMissingSegmentEndpoints | undefined
 ) => {
   if (!rustSupportedElementTypes.has(element.type)) return false;
   if (element.type === "text" && !textElementHasRequiredCompiledData(
@@ -413,7 +416,9 @@ const canUseRustEvaluationForElement = (
   }
   if (pointAnchorInputsForElement(element).some(
     ({ parameterKey, anchor }) => !referencesRustSupportedPointAnchor(anchor, elementsById) &&
-      !hasRustSupportedDeferredPointTarget(element, parameterKey, options, elementsById)
+      !hasRustSupportedDeferredPointTarget(element, parameterKey, options, elementsById) &&
+      !(element.type === "line" && anchor.mode === "derived" && !elementsById.has(anchor.elementId) &&
+        provenMissingSegmentEndpoints?.get(element.id) === parameterKey)
   )) {
     return false;
   }
@@ -502,7 +507,8 @@ const canUseRustEvaluationForElement = (
 
 export const canUseRustEvaluationForElements = (
   elements: CadElement[],
-  options: EvaluateElementsOptions = {}
+  options: EvaluateElementsOptions = {},
+  provenMissingSegmentEndpoints?: ProvenMissingSegmentEndpoints
 ) => {
   if (options.bindingVersions?.requiresExecutionOrdering === true &&
     !isRustLinearMutationEligible(options.bindingVersions)) return false;
@@ -529,6 +535,6 @@ export const canUseRustEvaluationForElements = (
   return elements
     .slice(0, evaluationLimitIndex)
     .every((element) =>
-      canUseRustEvaluationForElement(element, elementsById, options, textPropertyBoundElementIds)
+      canUseRustEvaluationForElement(element, elementsById, options, textPropertyBoundElementIds, provenMissingSegmentEndpoints)
     );
 };

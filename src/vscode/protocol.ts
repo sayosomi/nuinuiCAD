@@ -242,6 +242,7 @@ export type VscodeRustEvaluationRequest = {
   type: "rustEvaluationRequest";
   id: number;
   input: unknown;
+  canvasGraphIdentity?: import("./surfaceFeedbackProtocol").VscodeCanvasFeedbackGraphIdentity & { documentVersion: number };
 };
 
 export type VscodeDocumentChangeReason = "edit" | "undo" | "redo";
@@ -496,7 +497,10 @@ export type ExtensionToVscodeMessage =
       type: "canvasCommand";
       commandId: VscodeCanvasCommandId;
     }
-  | { type: "rustEvaluationResponse"; id: number; payload: unknown }
+  | {
+    type: "rustEvaluationResponse"; id: number; payload: unknown;
+    retainedErrorGeometry?: readonly import("../model/canvasOccurrencePresentation").CanvasErrorShape[];
+  }
   | { type: "rustEvaluationError"; id: number; error: string }
   | { type: "benchmarkConfig"; config: VscodeBenchmarkConfig }
   | { type: "canvasOpenCaptureConfig"; config: CanvasOpenPanelConfig }

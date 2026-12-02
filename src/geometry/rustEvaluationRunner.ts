@@ -4,7 +4,7 @@ import {
   evaluationPayloadToResult,
   type EvaluationPayload
 } from "./evaluationPayload";
-import { canUseRustEvaluationForElements } from "./rustEvaluationEligibility";
+import { canUseRustEvaluationForElements, type ProvenMissingSegmentEndpoints } from "./rustEvaluationEligibility";
 import {
   buildRustEvaluationInput,
   type EvaluateDocumentInput
@@ -21,9 +21,10 @@ export type PreparedRustEvaluation = {
 
 export const prepareRustEvaluation = (
   elements: CadElement[],
-  options: EvaluateElementsOptions = {}
+  options: EvaluateElementsOptions = {},
+  provenMissingSegmentEndpoints?: ProvenMissingSegmentEndpoints
 ): PreparedRustEvaluation => {
-  const rustEligible = canUseRustEvaluationForElements(elements, options);
+  const rustEligible = canUseRustEvaluationForElements(elements, options, provenMissingSegmentEndpoints);
   const input = buildRustEvaluationInput(elements, options, {
     includeBindingVersions: rustEligible
   });

@@ -9,7 +9,7 @@ import type { StatementIdentity } from "../document/statementIdentity";
 import type { MultiDocumentModuleSemanticAnalysis } from "../document/multiDocumentModuleSemantics";
 import type { MultiDocumentGraphNode, MultiDocumentImportGraph } from "../document/multiDocumentImportGraph";
 import { buildStatementMap, type StatementMap } from "./dslDocument";
-import type { DslStatement } from "./dslTypes";
+import type { DslDiagnostic, DslStatement } from "./dslTypes";
 import type { ModuleDocumentationMetadata } from "./moduleDocumentation";
 import type { ModuleDefinitionSemantic, ModuleInstanceSemantic, ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
@@ -37,6 +37,9 @@ export type ModuleRuntimeContext = {
   rootDocumentId: DocumentId;
   documentsById: ReadonlyMap<DocumentId, ModuleRuntimeDocument>;
   valid: boolean;
+  /** This context may compile the exact graph for evaluation. Other authority
+   * continues to require full validity. */
+  isolatedRootTransformCopyDiagnostic?: DslDiagnostic;
   /** True only when the graph contains repeated local identities. */
   qualifiesRuntimePaths: boolean;
   documentFor(documentId: DocumentId | undefined): ModuleRuntimeDocument | undefined;
@@ -93,9 +96,10 @@ export const createModuleRuntimeContext = (
     }
   }
 
-  const valid = graph.valid && analysis.valid && analysis.graph === graph &&
+  const exact = graph.valid && analysis.graph === graph &&
     documentsById.size === graph.nodes.size &&
     documentsById.has(graph.rootDocumentId);
+  const valid = exact && analysis.valid;
   const documentFor = (documentId: DocumentId | undefined) =>
     documentId ? documentsById.get(documentId) : undefined;
   const analysisFor = (documentId: DocumentId | undefined) => documentFor(documentId)?.moduleSemanticAnalysis;
@@ -142,6 +146,7 @@ export const createModuleRuntimeContext = (
     rootDocumentId: graph.rootDocumentId,
     documentsById,
     valid,
+    ...(exact && analysis.isolatedRootTransformCopyDiagnostic ? { isolatedRootTransformCopyDiagnostic: analysis.isolatedRootTransformCopyDiagnostic } : {}),
     qualifiesRuntimePaths,
     documentFor,
     analysisFor,
@@ -151,4 +156,26 @@ export const createModuleRuntimeContext = (
     instanceFor,
     moduleDocumentationFor
   };
+};
+
+
+/** The compiler must retain the same diagnosed member and physical token. */
+export const hasIsolatedRootTransformCopyFailure = (
+  context: ModuleRuntimeContext | undefined,
+  diagnostics: readonly DslDiagnostic[]
+): boolean => {
+  const proof = context?.isolatedRootTransformCopyDiagnostic;
+  if (!proof?.isolatedExtractPart || !proof.physicalSpan) return false;
+  const errors = diagnostics.filter(diagnostic => diagnostic.severity === "error");
+  if (errors.length !== 1) return false;
+  const [error] = errors;
+  const owner = error.isolatedExtractPart;
+  const span = error.physicalSpan;
+  return error.code === proof.code && owner?.boundary === "source" &&
+    owner.sourceDocumentId === proof.isolatedExtractPart.sourceDocumentId &&
+    owner.sourceStatementId === proof.isolatedExtractPart.sourceStatementId &&
+    owner.statementIndex === proof.isolatedExtractPart.statementIndex &&
+    span?.sourceRevision === proof.physicalSpan.sourceRevision && span.segments.length === 1 &&
+    span.segments[0]?.from === proof.physicalSpan.segments[0]?.from &&
+    span.segments[0]?.to === proof.physicalSpan.segments[0]?.to;
 };

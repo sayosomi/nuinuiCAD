@@ -343,7 +343,10 @@ workspace search, or rename planner.
 
 Webviews receive narrow JSON-safe graph/runtime projections when they need
 cross-document runtime presentation. They do not read the filesystem or rebuild
-the import graph.
+the import graph. Graph-backed Canvas diagnostics use the matching completed
+Rust request and the Host's current root compiler snapshot for native source
+ranges. The diagnostic sidecar tracks graph changes independently of root
+document versions.
 
 ## Evaluation architecture
 
@@ -545,6 +548,17 @@ Webview does not directly replace the authoritative TextDocument.
 Cross-document Canvas runtime is supplied by the Extension Host as a prepared
 projection. Dependency-owned imported runtime remains presentation-only unless a
 command explicitly resolves legal source ownership for a source edit.
+
+The Module semantic graph can supply an evaluation-only compiler context for
+a proven isolated root member failure. That context keeps the original
+diagnostic and full semantic validity status. Canvas may use the prepared
+result, while graph-backed mutation, rename, and output continue to require
+full authority.
+The Extension Host retains one evaluated shape per proven surviving graph
+occurrence while its root Source session stays open. Ordinary local Canvas
+tracks the equivalent shapes in its coherent presentation state. The renderer
+receives failed occurrences' retained shapes on a separate display path.
+Current evaluation remains the sole source for interaction and output geometry.
 
 ### Output Preview
 
