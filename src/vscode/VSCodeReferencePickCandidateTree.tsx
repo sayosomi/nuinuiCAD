@@ -65,10 +65,14 @@ export const VSCodeReferencePickCandidateTree = ({
           const isExpanded = node.kind === "branch" ? expanded.has(node.id) : undefined;
           const active = node.id === activeId;
           const detail = detailFor(node);
+          const id = itemId(index);
+          const labelId = `${id}-label`;
+          const detailId = `${id}-detail`;
           return (
             <button
               key={node.id}
-              id={itemId(index)}
+              id={id}
+              aria-labelledby={detail ? `${labelId} ${detailId}` : labelId}
               type="button"
               role="treeitem"
               tabIndex={-1}
@@ -85,11 +89,11 @@ export const VSCodeReferencePickCandidateTree = ({
                 onActivate(node.id);
               }}
             >
-              <strong>
+              <strong id={labelId}>
                 {isExpanded !== undefined ? <span aria-hidden="true">{isExpanded ? "▾ " : "▸ "}</span> : null}
                 {node.label}
               </strong>
-              {detail ? <small>{detail}</small> : null}
+              {detail ? <small id={detailId}>{detail}</small> : null}
             </button>
           );
         })}

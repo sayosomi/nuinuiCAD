@@ -143,7 +143,7 @@ export const referencePickBrowseTree = (hits: readonly ReferencePickCandidateMen
     for (const property of option.properties) {
       const path = property.split(".");
       const leafName = path.pop()!;
-      let parent = root;
+      let parent: BrowseCandidateBranch = root;
       for (const segment of path) {
         const id = JSON.stringify([parent.id, segment]);
         let branch = branches.get(id);

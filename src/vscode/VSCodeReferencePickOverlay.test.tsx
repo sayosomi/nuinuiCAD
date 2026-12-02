@@ -1135,7 +1135,12 @@ describe("VSCodeReferencePickOverlay", () => {
         { kind: "geometry", label: "Seam", reference: base, authority: { status: "unverified", reason: "Browse" } },
         { ...pointCandidate({ elementId: "Base", reference: { ...base, pointKey: "start" }, x: -100 }).options[0]!,
           reference: { ...base, pointKey: "start" } },
-        ...numericLineStartCandidate.options.map(option => ({ ...option, reference: base }))
+        ...numericLineStartCandidate.options.map(option => ({
+          ...option, reference: base,
+          ...(option.kind === "numericProperty" && option.subgeometry.kind === "body"
+            ? { authority: { status: "incompatible" as const, reason: "Fixture destination excludes length" } }
+            : {})
+        }))
       ]
     };
     const session = { ...sessionFor({ candidates: [candidate] }), target: null };
@@ -1159,6 +1164,8 @@ describe("VSCodeReferencePickOverlay", () => {
       "draft::Seam[2]", "startPoint", ".x", ".y",
       "startAngleDeg", "draft::Seam[2].start", "draft::Seam[2]", "length"
     ]);
+    expect(within(tree()).getByRole("treeitem", { name: "draft::Seam[2] 正規参照 · 未検証" })).toBeInTheDocument();
+    expect(within(tree()).getByRole("treeitem", { name: "length draft::Seam[2].length · 不適合" })).toBeInTheDocument();
     expect(callbacks.onSelect).not.toHaveBeenCalled();
     expect(callbacks.onSelectNumericProperty).not.toHaveBeenCalled();
     expect(callbacks.onConfirm).not.toHaveBeenCalled();

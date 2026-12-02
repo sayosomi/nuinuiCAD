@@ -367,6 +367,10 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
       expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({
         requestId: 44, status: "copy", reference: { base: "AC" }, property: "startPoint.x"
       }));
+      fireEvent.keyDown(viewport, { key: "Enter" });
+      expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        requestId: 44, status: "explicit-edit", reference: { base: "AC" }, property: "startPoint.x"
+      }));
       expect(useCadUiStore.getState().selectedElementId).toBe(selected);
       expect(useCadDocumentStore.getState().selectionPast).toEqual([before]);
       expect(useCadDocumentStore.getState().sourceText).toBe(source);
