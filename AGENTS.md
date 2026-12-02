@@ -289,9 +289,10 @@ report that clearly.
 
 ## Git / GitHub workflow
 
-Repository execution follows the current nuinuiCAD Project Context and the
-workflow documents routed from it. This file does not own execution-lane,
-checkout, handoff, integration-checkpoint, PR, merge, or completion lifecycle.
+Repository work follows this file, applicable repository-local instructions
+and skills, the current GitHub Issue and material comments, and the supplied
+task instructions. Implementation authority is repository-local and supplied
+with the task; do not route it through an external coordinator context.
 
 Before repository mutation, verify the current authoritative remote state and
 the freshness of the target being changed. Do not assume a local `main`,
@@ -299,10 +300,13 @@ branch, checkout, worktree, or state recorded in an earlier chat or Task is
 current.
 
 If expected and actual repository state differ, do not silently recover with
-reset, stash, rebase, merge, force-switch, force-push, or redesign. Follow the
-current routed workflow and fail closed when repository identity, ownership, or
-expected state cannot be proven.
+reset, stash, rebase, merge, force-switch, force-push, or redesign. Stop and
+fail closed when repository identity, ownership, or expected state cannot be
+proven.
 
-Keep repository changes scoped to the current Task and review them against their
-authoritative pushed state according to the current project workflow. Do not
-delete, overwrite, reset, or otherwise disturb unrelated user work.
+Keep repository changes scoped to the current Task and review them against the
+exact pushed state. Do not delete, overwrite, reset, or otherwise disturb
+unrelated user work.
+
+Require an independent review of the exact pushed HEAD before integration. The
+implementing agent's own review is not independent review.

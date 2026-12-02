@@ -1,11 +1,15 @@
 ---
 name: nuinuicad-luna-mcp-e2e
-description: Run predeclared objective nuinuiCAD Manual E2E units in an isolated VS Code Extension Development Host as the Luna test operator. Use Playwright/CDP for deterministic UI operation, nuinuiCAD MCP for exact-current structured evidence, and Computer Use only for required GUI/pixel-only gaps. Do not use this skill for implementation, root-cause investigation, test-plan design, product judgment, or Human-assigned units.
+description: Historical nuinuiCAD Luna MCP Manual E2E procedure and calibration notes. Inactive for ordinary work; any future explicitly authorized use requires the complete procedure in the task prompt. Do not retrieve external context or use this skill to initiate agent-executed Manual E2E.
 ---
 
-# nuinuiCAD Luna MCP-backed Manual E2E
+# Historical nuinuiCAD Luna MCP Manual E2E procedure (inactive)
 
-Use this skill only for a current Manual E2E plan that already declares objective `Executor: Luna` units, exact initial state/actions, predeclared oracles, and required evidence.
+This is a retained historical procedure, not an active execution route. Do not select it for ordinary implementation or testing, and do not conduct agent-executed Manual E2E from these notes.
+
+Any future explicitly authorized use must include the complete tested-state, launch, fixture, action, oracle, evidence, deadline, retry, and cleanup procedure in the task prompt. Do not retrieve external context or infer missing steps from this historical document.
+
+The historical procedure was limited to Manual E2E plans that declared objective `Executor: Luna` units, exact initial state/actions, predeclared oracles, and required evidence.
 
 Luna is the test operator, not the test designer:
 
@@ -20,17 +24,9 @@ prepare exact state
 
 Do not modify implementation files, fix failures, investigate implementation root causes, redesign or weaken the test plan, invent missing semantics, or perform Human-assigned judgment.
 
-## Authority routing
+## Historical authority note
 
-This skill is the reusable execution procedure, not a competing policy owner. Sol High applies the current authorities before creating the execution prompt:
-
-- classification / executor / PASS-FAIL-BLOCKED: `sayosomi/dev-context/projects/nuinuiCAD/MANUAL-E2E.md`
-- isolated VS Code host baseline: `sayosomi/dev-context/projects/nuinuiCAD/VS-CODE-E2E.md`
-- tested state / prompt / evidence / retry / pitfalls / result handling: `sayosomi/dev-context/projects/nuinuiCAD/LUNA-E2E-PLAYBOOK.md`
-- skill selection: `sayosomi/dev-context/projects/nuinuiCAD/AGENT-SKILLS.md`
-- fixture / action / oracle / acceptance: the current Manual E2E plan supplied by Sol High
-
-If execution instructions are ambiguous or conflict in a way that changes the oracle or allowed operations, return `BLOCKED`; do not choose a new contract.
+This historical document adds no authority. The supplied task instructions, local repository instructions, and current GitHub Issue body and material comments govern any future explicitly authorized work. If supplied instructions are incomplete or conflict in a way that changes the oracle or allowed operations, stop and request a complete task procedure.
 
 ## Human transport is not Human execution
 
@@ -68,7 +64,7 @@ Return `BLOCKED` for a rewritten/missing tested ref or for a checkout that canno
 
 ## 2. Launch the isolated VS Code host and preflight it
 
-Use the current canonical launch procedure from `VS-CODE-E2E.md`; do not rebuild a parallel launcher in this skill. Preserve its fresh profile, empty extension directory, run-unique fixture outside the checkout, current extension build, matching Rust evaluator binary, explicit extension development path, trust isolation, dedicated-machine process cleanup, and dedicated CDP port.
+The historical route depended on a separate launch procedure. Its recorded constraints were a fresh profile, empty extension directory, run-unique fixture outside the checkout, current extension build, matching Rust evaluator binary, explicit extension development path, trust isolation, dedicated-machine process cleanup, and dedicated CDP port. These notes are not a complete launch procedure and must not be used to launch a host without a complete task-supplied procedure.
 
 When any unit uses `vscode_observe`, start the tested Extension Development Host with the current read-only observation bridge explicitly enabled. The current implementation uses:
 
@@ -78,11 +74,11 @@ NUINUICAD_MCP_OBSERVATION=1
 
 Keep the MCP observation path read-only. Do not expose bridge credentials or add command/mutation/shell/keyboard/pointer/screenshot surfaces to MCP.
 
-### GUI launch lifetime fallback
+### Historical GUI launch lifetime fallback
 
-The canonical `VS-CODE-E2E.md` launch remains the baseline. On macOS runner environments, a one-shot shell/runner process can occasionally terminate or lose ownership of the GUI child before the VS Code process and CDP listener become usable even though the launch arguments are otherwise correct.
+The historical procedure recorded that on macOS runner environments, a one-shot shell/runner process could terminate or lose ownership of the GUI child before the VS Code process and CDP listener became usable even when the launch arguments were otherwise correct.
 
-When diagnostics show that specific runner-lifetime symptom, a persistent PTY/session may be used as a bounded environment fallback to keep the exact same VS Code GUI invocation alive long enough for the normal CDP readiness check. This is not a universal requirement and must not change the tested commit, fixture, launch flags, profile, oracle, or product action. Record that the PTY fallback was used. If the canonical bounded launch attempts still cannot establish the host, return environment `BLOCKED`.
+The recorded fallback was a persistent PTY/session for the same VS Code invocation, with the tested commit, fixture, launch flags, profile, oracle, and product action unchanged. Record its use. A host that cannot be established within the bounded readiness procedure is environment `BLOCKED`.
 
 ### Command Palette operation
 
@@ -105,7 +101,7 @@ Do not require a Canvas-only command while Source is active merely because the t
 
 Registration/launch/observation-bridge setup failure is environment `BLOCKED`, not product `FAIL`.
 
-Use the bounded launch retry from `VS-CODE-E2E.md`: wait through the canonical CDP readiness window, preserve diagnostics on failure, cleanup, then retry once with a new fresh profile. A second failure is environment `BLOCKED`. Do not convert this into repeated product-behavior retries.
+The historical launch retry allowed one retry after a bounded CDP readiness failure: preserve diagnostics, clean up, and use one new fresh profile. A second failure is environment `BLOCKED`. Do not convert this into repeated product-behavior retries.
 
 A bounded prompt/operation mistake may be corrected only while the predeclared action and oracle remain unchanged. Do not loop on instructions that require redesign.
 

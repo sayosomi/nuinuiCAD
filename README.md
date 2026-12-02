@@ -67,8 +67,6 @@ I use ChatGPT as the project coordinator, separately from the coding agents that
 
 The human role focuses on product decisions, supervision, and final UI/UX judgment.
 
-The rules and project context used by ChatGPT are maintained in the [`dev-context`](https://github.com/sayosomi/dev-context/tree/main/projects/nuinuiCAD) repository.
-
 ## Third-party licenses
 
 Icons from [Lucide](https://lucide.dev/) are used under the ISC License.
