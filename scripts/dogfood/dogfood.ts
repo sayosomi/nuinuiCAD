@@ -1,8 +1,8 @@
-import { execFileSync, spawn as nodeSpawn, type ChildProcess } from "node:child_process";
+import { execFile, execFileSync, spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const DOGFOOD_SCHEMA_VERSION = 1;
@@ -37,12 +37,21 @@ export type CurrentSelection = {
 
 export type BuildDogfoodOptions = {
   root?: string;
+  testedHead?: string;
   repositoryPath?: string;
 };
 
 export type LaunchDogfoodOptions = {
   root?: string;
+  testedSha?: string;
+  isolated?: boolean;
+  locale?: "ja";
   target?: string;
+};
+
+export type ValidatedMacApplication = {
+  executablePath: string;
+  cliPath: string;
 };
 
 export type DogfoodFileSystem = Pick<typeof fs,
@@ -55,6 +64,7 @@ export type DogfoodFileSystem = Pick<typeof fs,
   | "mkdtempSync"
   | "openSync"
   | "readFileSync"
+  | "realpathSync"
   | "readdirSync"
   | "renameSync"
   | "rmSync"
@@ -84,16 +94,30 @@ export type DogfoodDependencies = {
   buildVscode: (repositoryPath: string) => void;
   buildEvaluator: (repositoryPath: string) => void;
   spawn: (command: string, args: string[], options: DogfoodSpawnOptions) => Pick<ChildProcess, "once">;
+  executeFile: (command: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
+  validateMacApplication?: (appPath: string) => Promise<ValidatedMacApplication>;
   print: (message: string) => void;
 };
 
 export type DogfoodDependencyOverrides = Partial<DogfoodDependencies> & { repositoryPath?: string };
 
-export type ParsedBuildArguments = { root?: string };
-export type ParsedLaunchArguments = { root?: string; target?: string };
+export type ParsedBuildArguments = { root?: string; testedHead?: string };
+export type ParsedLaunchArguments = { root?: string; testedSha?: string; isolated?: boolean; locale?: "ja"; target?: string };
 
 const runGitText = (repositoryPath: string, args: string[]): string =>
   execFileSync("git", args, { cwd: repositoryPath, encoding: "utf8" });
+
+const executeFile = (command: string, args: string[]): Promise<{ stdout: string; stderr: string }> =>
+  new Promise((resolveOutput, rejectOutput) => {
+    execFile(command, args, { encoding: "utf8" }, (error, stdout, stderr) => {
+      if (error) {
+        const details = String(stderr).trim();
+        rejectOutput(new Error(details ? `${error.message}\n${details}` : error.message, { cause: error }));
+        return;
+      }
+      resolveOutput({ stdout: String(stdout), stderr: String(stderr) });
+    });
+  });
 
 const defaultDependencies = (): DogfoodDependencies => ({
   fileSystem: fs,
@@ -121,13 +145,17 @@ const defaultDependencies = (): DogfoodDependencies => ({
     });
   },
   spawn: (command, args, options) => nodeSpawn(command, args, options),
+  executeFile,
   print: (message) => console.log(message)
 });
 
-const withDependencies = (overrides: DogfoodDependencyOverrides = {}): DogfoodDependencies => ({
-  ...defaultDependencies(),
-  ...overrides
-});
+const withDependencies = (overrides: DogfoodDependencyOverrides = {}): DogfoodDependencies => {
+  const dependencies = { ...defaultDependencies(), ...overrides };
+  if (overrides.validateMacApplication === undefined) {
+    dependencies.validateMacApplication = (appPath) => validateMacApplication(appPath, dependencies);
+  }
+  return dependencies;
+};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -164,6 +192,7 @@ export const resolveDogfoodRoot = (
 
 export const parseBuildArguments = (argv: readonly string[]): ParsedBuildArguments => {
   let root: string | undefined;
+  let testedHead: string | undefined;
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === "--root") {
@@ -172,17 +201,30 @@ export const parseBuildArguments = (argv: readonly string[]): ParsedBuildArgumen
       if (value === undefined || value === "" || value === "--") throw new Error("Missing path after --root");
       root = value;
       index += 1;
+    } else if (argument === "--tested-head") {
+      if (testedHead !== undefined) throw new Error("Use --tested-head at most once");
+      const value = argv[index + 1];
+      if (value === undefined || value === "" || value.startsWith("-")) throw new Error("Missing SHA after --tested-head");
+      if (!isFullGitSha(value)) throw new Error("--tested-head must be a full lowercase 40-character Git SHA");
+      testedHead = value;
+      index += 1;
     } else if (argument.startsWith("-")) {
       throw new Error(`Unknown dogfood:build option: ${argument}`);
     } else {
       throw new Error(`dogfood:build does not accept a positional target: ${argument}`);
     }
   }
-  return root === undefined ? {} : { root };
+  return {
+    ...(root === undefined ? {} : { root }),
+    ...(testedHead === undefined ? {} : { testedHead })
+  };
 };
 
 export const parseLaunchArguments = (argv: readonly string[]): ParsedLaunchArguments => {
   let root: string | undefined;
+  let testedSha: string | undefined;
+  let isolated = false;
+  let locale: "ja" | undefined;
   const targets: string[] = [];
   let positionalOnly = false;
   for (let index = 0; index < argv.length; index += 1) {
@@ -195,6 +237,23 @@ export const parseLaunchArguments = (argv: readonly string[]): ParsedLaunchArgum
       if (value === undefined || value === "" || value === "--") throw new Error("Missing path after --root");
       root = value;
       index += 1;
+    } else if (!positionalOnly && argument === "--tested-sha") {
+      if (testedSha !== undefined) throw new Error("Use --tested-sha at most once");
+      const value = argv[index + 1];
+      if (value === undefined || value === "" || value.startsWith("-")) throw new Error("Missing SHA after --tested-sha");
+      if (!isFullGitSha(value)) throw new Error("--tested-sha must be a full lowercase 40-character Git SHA");
+      testedSha = value;
+      index += 1;
+    } else if (!positionalOnly && argument === "--isolated") {
+      if (isolated) throw new Error("Use --isolated at most once");
+      isolated = true;
+    } else if (!positionalOnly && argument === "--locale") {
+      if (locale !== undefined) throw new Error("Use --locale at most once");
+      const value = argv[index + 1];
+      if (value === undefined || value === "" || value.startsWith("-")) throw new Error("Missing locale after --locale");
+      if (value !== "ja") throw new Error(`Unsupported dogfood:launch locale: ${value}`);
+      locale = value;
+      index += 1;
     } else if (!positionalOnly && argument.startsWith("-")) {
       throw new Error(`Unknown dogfood:launch option: ${argument}`);
     } else {
@@ -202,22 +261,33 @@ export const parseLaunchArguments = (argv: readonly string[]): ParsedLaunchArgum
     }
   }
   if (targets.length > 1) throw new Error("dogfood:launch accepts at most one file or workspace target");
+  if (locale !== undefined && !isolated) throw new Error("--locale requires --isolated");
+  if (isolated && testedSha === undefined) throw new Error("--isolated requires --tested-sha");
   return {
     ...(root === undefined ? {} : { root }),
+    ...(testedSha === undefined ? {} : { testedSha }),
+    ...(isolated ? { isolated } : {}),
+    ...(locale === undefined ? {} : { locale }),
     ...(targets[0] === undefined ? {} : { target: targets[0] })
   };
 };
 
-const assertSourcePreconditions = (repositoryPath: string, dependencies: DogfoodDependencies): string => {
+const assertSourcePreconditions = (
+  repositoryPath: string,
+  dependencies: DogfoodDependencies,
+  testedHead?: string
+): string => {
   try {
     dependencies.fetchOrigin(repositoryPath);
   } catch (error) {
     throw new Error(`Could not fetch origin before dogfood build: ${errorMessage(error)}`, { cause: error });
   }
 
-  const branch = dependencies.getBranch(repositoryPath);
-  if (branch !== "main") {
-    throw new Error(`dogfood:build requires branch main; current branch is ${branch || "detached HEAD"}`);
+  if (testedHead === undefined) {
+    const branch = dependencies.getBranch(repositoryPath);
+    if (branch !== "main") {
+      throw new Error(`dogfood:build requires branch main; current branch is ${branch || "detached HEAD"}`);
+    }
   }
   const status = dependencies.getWorkingTreeStatus(repositoryPath);
   if (status !== "") {
@@ -225,12 +295,36 @@ const assertSourcePreconditions = (repositoryPath: string, dependencies: Dogfood
   }
   const headSha = dependencies.getHeadSha(repositoryPath);
   if (!isFullGitSha(headSha)) throw new Error(`HEAD is not a full lowercase 40-character Git SHA: ${headSha}`);
+  if (testedHead !== undefined) {
+    if (headSha !== testedHead) {
+      throw new Error(`dogfood:build requires HEAD to equal --tested-head; HEAD=${headSha}, tested-head=${testedHead}`);
+    }
+    return headSha;
+  }
   const originMainSha = dependencies.getOriginMainSha(repositoryPath);
   if (!isFullGitSha(originMainSha)) throw new Error(`origin/main is not a full lowercase 40-character Git SHA: ${originMainSha}`);
   if (headSha !== originMainSha) {
     throw new Error(`dogfood:build requires HEAD to equal freshly fetched origin/main; HEAD=${headSha}, origin/main=${originMainSha}`);
   }
   return headSha;
+};
+
+const assertSourceUnchanged = (
+  repositoryPath: string,
+  expectedSha: string,
+  dependencies: DogfoodDependencies,
+  boundary: "publish" | "select"
+): void => {
+  const actualSha = dependencies.getHeadSha(repositoryPath);
+  const status = dependencies.getWorkingTreeStatus(repositoryPath);
+  if (!isFullGitSha(actualSha) || actualSha !== expectedSha) {
+    throw new Error(`dogfood source HEAD changed; expected ${expectedSha}, received ${actualSha || "<empty>"}`);
+  }
+  if (status !== "") {
+    throw new Error(
+      `dogfood build left the source checkout dirty; refusing to ${boundary} a snapshot. git status reports:\n${status}`
+    );
+  }
 };
 
 const throwIfNotExists = (fileSystem: DogfoodFileSystem, path: string, label: string): void => {
@@ -291,7 +385,7 @@ const collectExtensionSources = (extensionSource: string, fileSystem: DogfoodFil
     files.add(`extension/${entry.name}`);
   }
 
-  for (const directoryName of ["syntaxes", "media"]) {
+  for (const directoryName of ["syntaxes", "media", "snippets"]) {
     for (const relativePath of collectTreeFiles(join(extensionSource, directoryName), `extension/${directoryName}`, fileSystem)) {
       files.add(relativePath);
     }
@@ -313,7 +407,7 @@ const isRuntimeAllowlisted = (relativePath: string, platform: string): boolean =
   if (relativePath === evaluatorRelativePath(platform)) return true;
   if (requiredExtensionFiles.some((file) => relativePath === `extension/${file}`)) return true;
   return /^extension\/package\.nls.*\.json$/.test(relativePath) ||
-    /^extension\/(?:syntaxes|media)\/.+/.test(relativePath);
+    /^extension\/(?:syntaxes|media|snippets)\/.+/.test(relativePath);
 };
 
 const pathExists = (fileSystem: DogfoodFileSystem, path: string): boolean => {
@@ -490,6 +584,16 @@ const assertExtensionPackageResources = (
     resourcePaths.push(packageResourcePath(language.configuration, "language configuration"));
   }
   if (resourcePaths.length === 0) throw new Error("Snapshot extension package is missing language configuration resources");
+
+  if (contributes.snippets !== undefined) {
+    if (!Array.isArray(contributes.snippets)) throw new Error("Snapshot extension package snippets must be an array");
+    for (const snippet of contributes.snippets) {
+      if (!isRecord(snippet) || typeof snippet.language !== "string" || typeof snippet.path !== "string") {
+        throw new Error("Snapshot extension package contains an invalid snippet resource");
+      }
+      resourcePaths.push(packageResourcePath(snippet.path, "snippet"));
+    }
+  }
 
   const grammars = contributes.grammars;
   if (!Array.isArray(grammars) || grammars.length === 0) throw new Error("Snapshot extension package is missing syntax grammar resources");
@@ -669,7 +773,7 @@ export const buildDogfood = (
   const dependencies = withDependencies(dependencyOverrides);
   const root = resolveDogfoodRoot(parsed.root, dependencies);
   const effectiveRepositoryPath = resolve(dependencyOverrides.repositoryPath ?? sourceRepositoryRoot);
-  const gitSha = assertSourcePreconditions(effectiveRepositoryPath, dependencies);
+  const gitSha = assertSourcePreconditions(effectiveRepositoryPath, dependencies, parsed.testedHead);
   const identity = createSnapshotIdentity(gitSha, dependencies.platform, dependencies.architecture);
   const snapshotsDirectory = join(root, "snapshots");
   const snapshotPath = join(snapshotsDirectory, identity);
@@ -682,7 +786,9 @@ export const buildDogfood = (
       architecture: dependencies.architecture,
       expectedIdentity: identity
     });
-    if (readCurrentIdentityIfValid(root, dependencies.fileSystem) !== identity) {
+    const selectedIdentity = readCurrentIdentityIfValid(root, dependencies.fileSystem);
+    assertSourceUnchanged(effectiveRepositoryPath, gitSha, dependencies, "select");
+    if (selectedIdentity !== identity) {
       atomicallyWriteCurrentSelection(root, makeCurrentSelection(identity), dependencies);
     }
     return metadata;
@@ -713,6 +819,7 @@ export const buildDogfood = (
     if (pathExists(dependencies.fileSystem, snapshotPath)) {
       throw new Error(`Snapshot identity appeared during build; refusing to overwrite it: ${snapshotPath}`);
     }
+    assertSourceUnchanged(effectiveRepositoryPath, gitSha, dependencies, "publish");
     dependencies.fileSystem.renameSync(temporarySnapshotPath, snapshotPath);
     temporarySnapshotPath = undefined;
     snapshotPublished = true;
@@ -723,11 +830,9 @@ export const buildDogfood = (
       architecture: dependencies.architecture,
       expectedIdentity: identity
     });
-    const statusAfterBuild = dependencies.getWorkingTreeStatus(effectiveRepositoryPath);
-    if (statusAfterBuild !== "") {
-      throw new Error(`dogfood build left the source checkout dirty; refusing to select a snapshot. git status reports:\n${statusAfterBuild}`);
-    }
-    if (readCurrentIdentityIfValid(root, dependencies.fileSystem) !== identity) {
+    const selectedIdentity = readCurrentIdentityIfValid(root, dependencies.fileSystem);
+    assertSourceUnchanged(effectiveRepositoryPath, gitSha, dependencies, "select");
+    if (selectedIdentity !== identity) {
       atomicallyWriteCurrentSelection(root, makeCurrentSelection(identity), dependencies);
     }
     return publishedMetadata;
@@ -752,22 +857,196 @@ export const buildDogfood = (
 
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-const selectedSnapshot = (
+const isExecutableRegularFile = (fileSystem: DogfoodFileSystem, path: string): boolean => {
+  try {
+    const stat = fileSystem.lstatSync(path);
+    return !stat.isSymbolicLink() && stat.isFile() && (stat.mode & 0o111) !== 0;
+  } catch {
+    return false;
+  }
+};
+
+export const validateMacApplication = async (
+  appPath: string,
+  dependencies: Pick<DogfoodDependencies, "fileSystem" | "executeFile">
+): Promise<ValidatedMacApplication> => {
+  let appStat: fs.Stats;
+  try {
+    appStat = dependencies.fileSystem.lstatSync(appPath);
+  } catch (error) {
+    throw new Error(`Visual Studio Code app bundle is missing or unreadable at ${appPath}: ${errorMessage(error)}`, { cause: error });
+  }
+  if (appStat.isSymbolicLink() || !appStat.isDirectory()) {
+    throw new Error(`Expected a real Visual Studio Code app bundle at ${appPath}`);
+  }
+
+  try {
+    await dependencies.executeFile("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath]);
+  } catch (error) {
+    throw new Error(`Could not verify the Visual Studio Code app signature: ${errorMessage(error)}`, { cause: error });
+  }
+
+  let signatureDetails: { stdout: string; stderr: string };
+  try {
+    signatureDetails = await dependencies.executeFile("/usr/bin/codesign", ["-dv", "--verbose=4", appPath]);
+  } catch (error) {
+    throw new Error(`Could not read the Visual Studio Code app signature details: ${errorMessage(error)}`, { cause: error });
+  }
+  const signatureOutput = `${signatureDetails.stdout}\n${signatureDetails.stderr}`;
+  const teamIdentifiers = [...signatureOutput.matchAll(/^TeamIdentifier=(.*)$/gm)].map((match) => match[1]?.trim() ?? "");
+  if (teamIdentifiers.length !== 1 || teamIdentifiers[0] !== "UBF8T346G9") {
+    throw new Error(`Visual Studio Code app must have TeamIdentifier=UBF8T346G9; found ${teamIdentifiers.join(", ") || "none"}`);
+  }
+
+  let executableName: string;
+  try {
+    const info = await dependencies.executeFile("/usr/libexec/PlistBuddy", [
+      "-c",
+      "Print :CFBundleExecutable",
+      join(appPath, "Contents", "Info.plist")
+    ]);
+    executableName = info.stdout.trim();
+  } catch (error) {
+    throw new Error(`Could not read CFBundleExecutable from the Visual Studio Code app: ${errorMessage(error)}`, { cause: error });
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(executableName) || executableName === "." || executableName === ".." || basename(executableName) !== executableName) {
+    throw new Error(`Visual Studio Code app has an unsafe CFBundleExecutable name: ${executableName || "<empty>"}`);
+  }
+
+  const executablePath = join(appPath, "Contents", "MacOS", executableName);
+  if (!isExecutableRegularFile(dependencies.fileSystem, executablePath)) {
+    throw new Error(`Visual Studio Code app executable is missing or invalid: ${executablePath}`);
+  }
+  const realAppPath = String(dependencies.fileSystem.realpathSync(appPath));
+  const realExecutablePath = String(dependencies.fileSystem.realpathSync(executablePath));
+  if (relative(realAppPath, realExecutablePath) !== join("Contents", "MacOS", executableName)) {
+    throw new Error(`Visual Studio Code app executable resolves outside Contents/MacOS: ${executablePath}`);
+  }
+  const cliPath = join(appPath, "Contents", "Resources", "app", "bin", "code");
+  if (!isExecutableRegularFile(dependencies.fileSystem, cliPath)) {
+    throw new Error(`Visual Studio Code app CLI is missing or invalid: ${cliPath}`);
+  }
+  const realCliPath = String(dependencies.fileSystem.realpathSync(cliPath));
+  if (relative(realAppPath, realCliPath) !== join("Contents", "Resources", "app", "bin", "code")) {
+    throw new Error(`Visual Studio Code app CLI resolves outside the signed bundle: ${cliPath}`);
+  }
+  return { executablePath, cliPath };
+};
+
+const defaultVisualStudioCodeAppPath = "/Applications/Visual Studio Code.app";
+
+const assertExternalAbsoluteTarget = (
+  target: string | undefined,
+  repositoryPath: string,
+  fileSystem: DogfoodFileSystem
+): string => {
+  if (target === undefined || !isAbsolute(target)) {
+    throw new Error("Isolated dogfood:launch requires an absolute external fixture or workspace target");
+  }
+  let realTarget: string;
+  let realRepository: string;
+  try {
+    realTarget = String(fileSystem.realpathSync(target));
+    realRepository = String(fileSystem.realpathSync(repositoryPath));
+  } catch (error) {
+    throw new Error(`Could not resolve the isolated fixture or source checkout: ${errorMessage(error)}`, { cause: error });
+  }
+  const targetRelativeToRepository = relative(realRepository, realTarget);
+  const insideRepository = targetRelativeToRepository === "" ||
+    (targetRelativeToRepository !== ".." && !targetRelativeToRepository.startsWith(`..${sep}`) && !isAbsolute(targetRelativeToRepository));
+  if (insideRepository) throw new Error(`Isolated Human E2E fixture must be outside the source checkout: ${target}`);
+  return resolve(target);
+};
+
+const createIsolatedProfile = (
   root: string,
   dependencies: DogfoodDependencies
-): { snapshotPath: string; extensionPath: string; evaluatorPath: string; metadata: SnapshotMetadata } => {
-  const currentPath = join(root, CURRENT_SELECTION_FILE);
-  if (!pathExists(dependencies.fileSystem, currentPath)) {
-    throw new Error(`No dogfood snapshot is selected at ${currentPath}; run npm run dogfood:build first`);
+): { isolatedRoot: string; userDataPath: string; extensionsPath: string } => {
+  const fileSystem = dependencies.fileSystem;
+  const sessionsPath = join(root, "human-e2e-sessions");
+  fileSystem.mkdirSync(sessionsPath, { recursive: true, mode: 0o700 });
+  const sessionsStat = fileSystem.lstatSync(sessionsPath);
+  if (sessionsStat.isSymbolicLink() || !sessionsStat.isDirectory()) {
+    throw new Error(`Human E2E session parent must be a real directory: ${sessionsPath}`);
   }
-  throwIfNotExists(dependencies.fileSystem, currentPath, "current.json selection record");
-  const selection = currentSelectionFromUnknown(readJson(dependencies.fileSystem, currentPath, "current.json"));
-  const snapshotPath = join(root, "snapshots", selection.identity);
+  const isolatedRoot = fileSystem.mkdtempSync(join(sessionsPath, "nuinuicad-"));
+  const isolatedStat = fileSystem.lstatSync(isolatedRoot);
+  if (isolatedStat.isSymbolicLink() || !isolatedStat.isDirectory() || (isolatedStat.mode & 0o077) !== 0) {
+    throw new Error(`Human E2E session directory is not a private real directory: ${isolatedRoot}`);
+  }
+  const userDataPath = join(isolatedRoot, "user-data");
+  const extensionsPath = join(isolatedRoot, "extensions");
+  const userSettingsPath = join(userDataPath, "User");
+  fileSystem.mkdirSync(userDataPath, { mode: 0o700 });
+  fileSystem.mkdirSync(extensionsPath, { mode: 0o700 });
+  fileSystem.mkdirSync(userSettingsPath, { mode: 0o700 });
+  fileSystem.writeFileSync(join(userSettingsPath, "settings.json"), `${JSON.stringify({
+    "editor.wordBasedSuggestions": "off",
+    "editor.inlineSuggest.enabled": false,
+    "editor.quickSuggestions": false,
+    "editor.snippetSuggestions": "none"
+  }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  return { isolatedRoot, userDataPath, extensionsPath };
+};
+
+const installJapaneseLanguagePack = async (
+  application: ValidatedMacApplication,
+  profile: { userDataPath: string; extensionsPath: string },
+  dependencies: DogfoodDependencies
+): Promise<void> => {
+  const profileArguments = [
+    `--user-data-dir=${profile.userDataPath}`,
+    `--extensions-dir=${profile.extensionsPath}`
+  ];
+  const languagePack = "MS-CEINTL.vscode-language-pack-ja";
+  try {
+    await dependencies.executeFile(application.cliPath, [
+      ...profileArguments,
+      "--install-extension",
+      languagePack
+    ]);
+  } catch (error) {
+    throw new Error(`Could not install the Japanese VS Code language pack in the isolated profile: ${errorMessage(error)}`, { cause: error });
+  }
+  let installedExtensions: string;
+  try {
+    const result = await dependencies.executeFile(application.cliPath, [
+      ...profileArguments,
+      "--list-extensions",
+      "--show-versions"
+    ]);
+    installedExtensions = result.stdout;
+  } catch (error) {
+    throw new Error(`Could not verify the Japanese VS Code language pack in the isolated profile: ${errorMessage(error)}`, { cause: error });
+  }
+  const hasLanguagePack = installedExtensions.split(/\r?\n/).some((line) =>
+    line.trim().split("@", 1)[0]?.toLowerCase() === languagePack.toLowerCase()
+  );
+  if (!hasLanguagePack) throw new Error("Japanese VS Code language pack is missing from the isolated profile after installation");
+};
+
+const selectedSnapshot = (
+  root: string,
+  dependencies: DogfoodDependencies,
+  testedSha?: string
+): { snapshotPath: string; extensionPath: string; evaluatorPath: string; metadata: SnapshotMetadata } => {
+  let identity: string;
+  if (testedSha !== undefined) {
+    identity = createSnapshotIdentity(testedSha, dependencies.platform, dependencies.architecture);
+  } else {
+    const currentPath = join(root, CURRENT_SELECTION_FILE);
+    if (!pathExists(dependencies.fileSystem, currentPath)) {
+      throw new Error(`No dogfood snapshot is selected at ${currentPath}; run npm run dogfood:build first`);
+    }
+    throwIfNotExists(dependencies.fileSystem, currentPath, "current.json selection record");
+    identity = currentSelectionFromUnknown(readJson(dependencies.fileSystem, currentPath, "current.json")).identity;
+  }
+  const snapshotPath = join(root, "snapshots", identity);
   const metadata = validateSnapshot(snapshotPath, {
     fileSystem: dependencies.fileSystem,
     platform: dependencies.platform,
     architecture: dependencies.architecture,
-    expectedIdentity: selection.identity
+    expectedIdentity: identity
   });
   return {
     snapshotPath: resolve(snapshotPath),
@@ -783,11 +1062,39 @@ export const launchDogfood = async (
 ): Promise<number> => {
   const parsed = parseLaunchArguments(argv);
   const dependencies = withDependencies(dependencyOverrides);
+  if (parsed.isolated && dependencies.platform !== "darwin") {
+    throw new Error(`Isolated dogfood:launch requires macOS; current platform is ${dependencies.platform}`);
+  }
   const root = resolveDogfoodRoot(parsed.root, dependencies);
-  const selected = selectedSnapshot(root, dependencies);
-  const command = dependencies.environment.NUINUICAD_VSCODE_CLI ?? "code";
+  const selected = selectedSnapshot(root, dependencies, parsed.testedSha);
+  let target = parsed.target;
+  let application: ValidatedMacApplication | undefined;
+  let profile: { isolatedRoot: string; userDataPath: string; extensionsPath: string } | undefined;
+  if (parsed.isolated) {
+    target = assertExternalAbsoluteTarget(target, resolve(dependencyOverrides.repositoryPath ?? sourceRepositoryRoot), dependencies.fileSystem);
+    application = dependencies.validateMacApplication
+      ? await dependencies.validateMacApplication(defaultVisualStudioCodeAppPath)
+      : await validateMacApplication(defaultVisualStudioCodeAppPath, dependencies);
+    profile = createIsolatedProfile(root, dependencies);
+    if (parsed.locale === "ja") await installJapaneseLanguagePack(application, profile, dependencies);
+  }
+
+  const command = parsed.isolated
+    ? application?.executablePath
+    : dependencies.environment.NUINUICAD_VSCODE_CLI ?? "code";
+  if (command === undefined) throw new Error("Validated Visual Studio Code app executable is missing");
   const args = ["--new-window", `--extensionDevelopmentPath=${selected.extensionPath}`];
-  if (parsed.target !== undefined) args.push(parsed.target);
+  if (profile !== undefined) {
+    args.push(
+      `--user-data-dir=${profile.userDataPath}`,
+      `--extensions-dir=${profile.extensionsPath}`,
+      "--skip-welcome",
+      "--skip-release-notes",
+      "--disable-workspace-trust"
+    );
+    if (parsed.locale === "ja") args.push("--locale=ja");
+  }
+  if (target !== undefined) args.push(target);
   const environment: NodeJS.ProcessEnv = {
     ...dependencies.environment,
     NUINUICAD_RUST_EVALUATION_BINARY: selected.evaluatorPath
@@ -795,6 +1102,7 @@ export const launchDogfood = async (
 
   dependencies.print(`Dogfood SHA: ${selected.metadata.gitSha}`);
   dependencies.print(`Snapshot: ${selected.snapshotPath}`);
+  if (profile !== undefined) dependencies.print(`Isolated root: ${profile.isolatedRoot}`);
 
   const child = dependencies.spawn(command, args, { env: environment, stdio: "inherit" });
   return await new Promise<number>((resolveExit, rejectExit) => {
