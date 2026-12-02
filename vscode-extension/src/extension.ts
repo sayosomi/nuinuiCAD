@@ -1747,7 +1747,7 @@ export const activate = (
     if (
       !host ||
       typeof host.languageSemanticSnapshotFor !== "function" ||
-      typeof host.isCanvasGraphCommitAuthorityCurrent !== "function"
+      typeof host.isSavedGraphSnapshotCurrent !== "function"
     ) return published;
 
     const graphRequestIsCurrent = (): boolean =>
@@ -1764,19 +1764,25 @@ export const activate = (
         snapshot.compiled.spans.sourceMap.sourceRevision !== snapshot.sourceRevision
       ) return;
 
-      const graphAuthority = {
-        rootDocumentId: snapshot.rootDocumentId,
-        graphRevision: snapshot.graphRevision
+      const diagnostics = host.diagnosticsStateFor(document);
+      if (
+        diagnostics.status !== "current" || diagnostics.owner !== "multi-document" ||
+        diagnostics.snapshot.documentVersion !== snapshot.documentVersion ||
+        diagnostics.snapshot.graphRevision !== snapshot.graphRevision ||
+        diagnostics.snapshot.compiled !== snapshot.compiled ||
+        String(diagnostics.snapshot.graph.rootDocumentId) !== snapshot.rootDocumentId ||
+        diagnostics.snapshot.graph.rootSource.sourceRevision !== snapshot.sourceRevision
+      ) return;
+      const graph = diagnostics.snapshot;
+      const graphIsCurrent = (): boolean => {
+        if (!graphRequestIsCurrent()) return false;
+        const latest = host.diagnosticsStateFor(document);
+        return latest.status === "current" && latest.owner === "multi-document" && latest.snapshot === graph;
       };
-      if (!(await host.isCanvasGraphCommitAuthorityCurrent(document, graphAuthority)) || !graphRequestIsCurrent()) return;
+      if (!(await host.isSavedGraphSnapshotCurrent(document, graph)) || !graphIsCurrent()) return;
 
-      const graphPublished = resources.publishGraphDocument(
-        panel.webview,
-        document,
-        snapshot,
-        graphRequestIsCurrent
-      );
-      if (!graphPublished || !graphRequestIsCurrent()) return;
+      const graphPublished = resources.publishGraphDocument(panel.webview, document, snapshot, graphIsCurrent);
+      if (!graphPublished || !graphIsCurrent()) return;
       postAuthoritativeDocument(panel, document, graphPublished);
     })().catch(() => {
       // A missing or stale graph snapshot leaves this panel's last-good grants in place.
