@@ -140,6 +140,73 @@ const cases = [
     expected: flags({ node: true, parity: true })
   },
   {
+    name: "shared Rust stdio global setup",
+    paths: ["test/rustStdioGlobalSetup.ts"],
+    expected: flags({ node: true, full_node: true })
+  },
+  {
+    name: "shared Vitest setup file",
+    paths: ["src/test/setup.ts"],
+    expected: flags({ node: true, full_node: true })
+  },
+  {
+    name: "extract interval runtime parity test",
+    paths: ["test/extractIntervalRuntime.test.ts"],
+    expected: flags({ node: true, parity: true })
+  },
+  {
+    name: "extract declaration runtime parity test",
+    paths: ["test/extractDeclarationRuntime.test.ts"],
+    expected: flags({ node: true, parity: true })
+  },
+  {
+    name: "path distance runtime parity test",
+    paths: ["test/pathDistanceRuntime.test.ts"],
+    expected: flags({ node: true, parity: true })
+  },
+  {
+    name: "transform copy declaration runtime parity test",
+    paths: ["test/transformCopyDeclarationRuntime.test.ts"],
+    expected: flags({ node: true, parity: true })
+  },
+  {
+    name: "issue 1701 extract move const parity test",
+    paths: ["test/issue1701ExtractMoveConst.test.ts"],
+    expected: flags({ node: true, parity: true })
+  },
+  {
+    name: "mixed setup and parity paths preserve the flag union",
+    paths: ["test/rustStdioGlobalSetup.ts", "test/extractIntervalRuntime.test.ts"],
+    expected: flags({ node: true, full_node: true, parity: true })
+  },
+  {
+    name: "mixed setup, parity, and Canvas paths preserve the flag union",
+    paths: ["src/test/setup.ts", "test/extractIntervalRuntime.test.ts", "src/components/Canvas.tsx"],
+    expected: flags({ node: true, full_node: true, vscode: true, parity: true })
+  },
+  {
+    name: "mixed setup and parity paths with unknown input fail safe",
+    paths: ["test/rustStdioGlobalSetup.ts", "test/extractIntervalRuntime.test.ts", "unknown-verification-path"],
+    expected: flags({
+      node: true,
+      full_node: true,
+      vscode: true,
+      rust: true,
+      parity: true,
+      unknown: true
+    })
+  },
+  {
+    name: "near-name setup tests remain ordinary test-only paths",
+    paths: ["test/rustStdioGlobalSetup.test.ts", "src/test/setupSupport.ts"],
+    expected: flags({ node: true })
+  },
+  {
+    name: "near-name parity helper remains ordinary test-only path",
+    paths: ["test/pathDistanceRuntimeHelpers.test.ts"],
+    expected: flags({ node: true })
+  },
+  {
     name: "evaluation parity support",
     paths: ["test/evaluationParitySupport.ts"],
     expected: flags({ node: true, full_node: true, parity: true })
