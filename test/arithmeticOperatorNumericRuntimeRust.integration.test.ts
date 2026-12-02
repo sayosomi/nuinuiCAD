@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -8,6 +8,14 @@ import {
   normalizeParityPayload,
   optionsFor
 } from "./evaluationParitySupport";
+
+const evaluateWithProvidedRust = (repoRoot: string, fixture: Parameters<typeof evaluateWithRustFixture>[1]) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustFixture(repoRoot, fixture, { prebuiltBinaryPath });
+};
 
 describe("arithmetic operator numeric runtime Rust parity", () => {
   it("retains an empty scalar program for ref-free typed module expressions", () => {
@@ -31,7 +39,7 @@ describe("arithmetic operator numeric runtime Rust parity", () => {
     expect(input.bindingVersions?.versions).toHaveLength(0);
 
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
-    const rustPayload = evaluateWithRustFixture(process.cwd(), fixture);
+    const rustPayload = evaluateWithProvidedRust(process.cwd(), fixture);
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const tsResult = evaluationPayloadToResult(tsPayload);
@@ -57,7 +65,7 @@ describe("arithmetic operator numeric runtime Rust parity", () => {
     expect(numericBindings.some((entry) => JSON.stringify(entry.typedExpression).includes('"operator":"%"'))).toBe(true);
 
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
-    const rustPayload = evaluateWithRustFixture(process.cwd(), fixture);
+    const rustPayload = evaluateWithProvidedRust(process.cwd(), fixture);
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const tsResult = evaluationPayloadToResult(tsPayload);

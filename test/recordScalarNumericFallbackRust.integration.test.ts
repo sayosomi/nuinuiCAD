@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -10,6 +10,14 @@ import {
   normalizeParityPayload,
   optionsFor
 } from "./evaluationParitySupport";
+
+const evaluateWithProvidedRust = (repoRoot: string, fixture: Parameters<typeof evaluateWithRustFixture>[1]) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustFixture(repoRoot, fixture, { prebuiltBinaryPath });
+};
 
 describe("SAY-128 record scalar mixed numeric fallback parity", () => {
   it("materializes record fields before the legacy forGroup iteration runtime in TS and Rust", () => {
@@ -50,7 +58,7 @@ describe("SAY-128 record scalar mixed numeric fallback parity", () => {
     expect(payloadBinding?.references.map((reference) => reference.name)).toEqual(["config.amount", "offset", "i"]);
 
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
-    const rustPayload = evaluateWithRustFixture(process.cwd(), fixture);
+    const rustPayload = evaluateWithProvidedRust(process.cwd(), fixture);
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
     const result = evaluationPayloadToResult(tsPayload);

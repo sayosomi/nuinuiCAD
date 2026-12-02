@@ -1,16 +1,12 @@
 # Luna MCP E2E calibration
 
-This document owns the controlled calibration procedure for the `nuinuicad-luna-mcp-e2e` Skill. It calibrates the Luna operator / Skill / MCP evidence path against a known fixture; it does not define new nuinuiCAD product semantics.
+This document retains the historical controlled calibration procedure for the `nuinuicad-luna-mcp-e2e` Skill. It records calibration of the Luna operator / Skill / MCP evidence path against a known fixture; it does not define nuinuiCAD product semantics.
 
-## Authority
+## Status and authority
 
-Use the current authorities before every certification or trial:
+This is a retained historical calibration procedure and is inactive for ordinary work. Do not conduct agent-executed Manual E2E from this document. Any future explicitly authorized use must include the complete tested-state, launch, fixture, action, oracle, evidence, deadline, retry, and cleanup procedure in the task prompt. Do not retrieve external context or infer missing steps from this historical document.
 
-- Manual E2E classification and PASS / FAIL / BLOCKED: `sayosomi/dev-context/projects/nuinuiCAD/MANUAL-E2E.md`
-- isolated VS Code production-host baseline: `sayosomi/dev-context/projects/nuinuiCAD/VS-CODE-E2E.md`
-- tested-state, evidence, retry, and Luna-operation rules: `sayosomi/dev-context/projects/nuinuiCAD/LUNA-E2E-PLAYBOOK.md`
-- reusable Luna operator procedure: this directory's `SKILL.md`
-- fixture-specific units and oracle: this document
+The task instructions, local repository instructions, current GitHub Issue body, and material comments govern any future explicitly authorized work. This document and the sibling Skill add no authority.
 
 If current repository behavior invalidates an oracle below, stop calibration and repair the fixture/procedure contract before treating a Luna result as product evidence.
 
@@ -55,7 +51,7 @@ Consequences:
 
 ## Preflight common to Human and Luna runs
 
-Use the canonical isolated-host baseline from `VS-CODE-E2E.md` and the current Skill. At minimum:
+The historical preflight required the following. This list is not a complete host launch procedure; a future explicitly authorized use must receive the complete procedure in its task prompt. At minimum:
 
 1. verify the exact tested commit/ref and a safe clean checkout;
 2. create a fresh run root and copy the repository fixture to a run-unique `.nui` path;

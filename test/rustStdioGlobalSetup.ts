@@ -14,13 +14,18 @@ import { fileURLToPath } from "node:url";
 import type { TestProject, TestSpecification, WatcherTriggerPattern } from "vitest/node";
 
 const providedBinaryKey = "rustStdioParityBinaryPath";
+const providedFixtureBinaryKey = "rustFixtureParityBinaryPath";
 const buildTimeoutMs = 5 * 60 * 1000;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const cargoManifest = join(repositoryRoot, "rust-evaluator", "Cargo.toml");
 const cargoTargetDirectory = join(repositoryRoot, "rust-evaluator", "target", "issue-1656-vitest");
-const binaryName = process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio";
-const binaryPath = join(cargoTargetDirectory, "debug", binaryName);
-const targetTestFiles = new Set([
+const stdioBinaryName = process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio";
+const fixtureBinaryName = process.platform === "win32" ? "evaluate_fixture.exe" : "evaluate_fixture";
+const stdioBinaryPath = join(cargoTargetDirectory, "debug", stdioBinaryName);
+const fixtureBinaryPath = join(cargoTargetDirectory, "debug", "examples", fixtureBinaryName);
+type RustArtifact = "stdio" | "fixture";
+
+const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/rootConstPointRust.integration.test.ts"),
   resolve(repositoryRoot, "test/vscodeGraphForwarding.integration.test.tsx"),
   resolve(repositoryRoot, "vscode-extension/src/multiDocumentHost.test.ts"),
@@ -29,6 +34,12 @@ const targetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue1649ConstExtend.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1410HighOrderLineAngleRust.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleCollectionCarryRust.integration.test.ts")
+]);
+const fixtureTargetTestFiles = new Set([
+  resolve(repositoryRoot, "test/arithmeticOperatorNumericRuntimeRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/recordScalarNumericFallbackRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/geometryValueForRust.integration.test.ts"),
+  resolve(repositoryRoot, "src/dsl/bezierNamedKnots.integration.test.ts")
 ]);
 
 type VitestSelectionContext = TestProject["vitest"] & { filenamePattern?: string[] };
@@ -40,8 +51,11 @@ type CargoBuildError = Error & {
   stderr?: string;
 };
 
-const isTargetSpecification = (specification: TestSpecification) =>
-  targetTestFiles.has(resolve(specification.moduleId));
+const isStdioTargetSpecification = (specification: TestSpecification) =>
+  stdioTargetTestFiles.has(resolve(specification.moduleId));
+
+const isFixtureTargetSpecification = (specification: TestSpecification) =>
+  fixtureTargetTestFiles.has(resolve(specification.moduleId));
 
 const isWithinDirectory = (directory: string, candidate: string) => {
   const pathFromDirectory = relative(directory, candidate);
@@ -57,10 +71,19 @@ const writeCargoDiagnostics = (stdout: string, stderr: string) => {
   if (stderr) process.stderr.write(stderr.endsWith("\n") ? stderr : `${stderr}\n`);
 };
 
-const runCargoBuild = () => new Promise<{ stdout: string; stderr: string }>((resolveBuild, rejectBuild) => {
+const buildArguments = (artifact: RustArtifact) => artifact === "stdio"
+  ? ["build", "--quiet", "--manifest-path", cargoManifest, "--bin", "evaluation_stdio"]
+  : ["build", "--quiet", "--manifest-path", cargoManifest, "--example", "evaluate_fixture"];
+
+const artifactBinaryPath = (artifact: RustArtifact) => artifact === "stdio" ? stdioBinaryPath : fixtureBinaryPath;
+const artifactBinaryName = (artifact: RustArtifact) => artifact === "stdio" ? stdioBinaryName : fixtureBinaryName;
+const artifactLabel = (artifact: RustArtifact) => artifact === "stdio" ? "evaluation_stdio" : "evaluate_fixture";
+const artifactProvidedKey = (artifact: RustArtifact) => artifact === "stdio" ? providedBinaryKey : providedFixtureBinaryKey;
+
+const runCargoBuild = (artifact: RustArtifact = "stdio") => new Promise<{ stdout: string; stderr: string }>((resolveBuild, rejectBuild) => {
   execFile(
     "cargo",
-    ["build", "--quiet", "--manifest-path", cargoManifest, "--bin", "evaluation_stdio"],
+    buildArguments(artifact),
     {
       cwd: repositoryRoot,
       env: { ...process.env, CARGO_TARGET_DIR: cargoTargetDirectory },
@@ -82,13 +105,16 @@ const runCargoBuild = () => new Promise<{ stdout: string; stderr: string }>((res
   );
 });
 
-const createSnapshot = () => {
+const createSnapshot = (artifact: RustArtifact = "stdio") => {
+  const binaryPath = artifactBinaryPath(artifact);
+  const binaryName = artifactBinaryName(artifact);
   const builtBinaryStats = statSync(binaryPath);
   if (!builtBinaryStats.isFile() || (builtBinaryStats.mode & 0o111) === 0) {
     throw new Error(`Cargo output is missing or not executable: ${binaryPath}`);
   }
 
-  const snapshotDirectory = mkdtempSync(join(tmpdir(), "nuinuicad-issue-1656-rust-"));
+  const snapshotPrefix = artifact === "stdio" ? "nuinuicad-issue-1656-rust-" : "nuinuicad-issue-1855-rust-";
+  const snapshotDirectory = mkdtempSync(join(tmpdir(), snapshotPrefix));
   try {
     const realRepositoryRoot = realpathSync(repositoryRoot);
     const realSnapshotDirectory = realpathSync(snapshotDirectory);
@@ -110,24 +136,35 @@ const createSnapshot = () => {
   }
 };
 
-const installRustSourceWatchTrigger = (project: TestProject, selectedFiles: string[]) => {
+const installRustSourceWatchTriggers = (
+  project: TestProject,
+  selectedStdioFiles: string[],
+  selectedFixtureFiles: string[]
+) => {
   if (!project.vitest.config.watch) return;
 
   const root = resolve(project.vitest.config.root).replace(/\\/g, "/");
   const escapedRoot = root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const trigger: WatcherTriggerPattern = {
+  const rustInputsTrigger: WatcherTriggerPattern = {
     pattern: new RegExp(`^${escapedRoot}/rust-evaluator/(?:Cargo\\.(?:toml|lock)|build\\.rs|src/.+\\.rs)$`),
-    testsToRun: () => selectedFiles.map((file) => relative(project.vitest.config.root, file).replace(/\\/g, "/"))
+    testsToRun: () => [...selectedStdioFiles, ...selectedFixtureFiles]
+      .map((file) => relative(project.vitest.config.root, file).replace(/\\/g, "/"))
   };
-  project.vitest.config.watchTriggerPatterns = [
-    ...(project.vitest.config.watchTriggerPatterns ?? []),
-    trigger
-  ];
+  const triggers: WatcherTriggerPattern[] = [];
+  if (selectedStdioFiles.length > 0 || selectedFixtureFiles.length > 0) triggers.push(rustInputsTrigger);
+  if (selectedFixtureFiles.length > 0) {
+    triggers.push({
+      pattern: new RegExp(`^${escapedRoot}/rust-evaluator/examples/evaluate_fixture\\.rs$`),
+      testsToRun: () => selectedFixtureFiles
+        .map((file) => relative(project.vitest.config.root, file).replace(/\\/g, "/"))
+    });
+  }
+  project.vitest.config.watchTriggerPatterns = [...(project.vitest.config.watchTriggerPatterns ?? []), ...triggers];
 };
 
 type RustStdioSetupDependencies = {
-  runCargoBuild: typeof runCargoBuild;
-  createSnapshot: typeof createSnapshot;
+  runCargoBuild: (artifact?: RustArtifact) => ReturnType<typeof runCargoBuild>;
+  createSnapshot: (artifact?: RustArtifact) => ReturnType<typeof createSnapshot>;
   removeSnapshot: (directory: string, options: { recursive: true; force: true }) => void;
 };
 
@@ -142,27 +179,66 @@ export const createRustStdioGlobalSetup = (
 ) => async (project: TestProject): Promise<(() => void) | void> => {
   const vitest = project.vitest as VitestSelectionContext;
   const selectedSpecifications = await project.vitest.getRelevantTestSpecifications(vitest.filenamePattern);
-  const selectedTargets = selectedSpecifications.filter(isTargetSpecification);
-  if (selectedTargets.length === 0) return;
+  const selectedStdioTargets = selectedSpecifications.filter(isStdioTargetSpecification);
+  const selectedFixtureTargets = selectedSpecifications.filter(isFixtureTargetSpecification);
+  if (selectedStdioTargets.length === 0 && selectedFixtureTargets.length === 0) return;
 
-  const selectedTargetFiles = [...new Set(selectedTargets.map((specification) => resolve(specification.moduleId)))];
+  const selectedStdioFiles = [...new Set(selectedStdioTargets.map((specification) => resolve(specification.moduleId)))];
+  const selectedFixtureFiles = [...new Set(selectedFixtureTargets.map((specification) => resolve(specification.moduleId)))];
+  const selectedArtifacts: RustArtifact[] = [
+    ...(selectedStdioFiles.length > 0 ? ["stdio" as const] : []),
+    ...(selectedFixtureFiles.length > 0 ? ["fixture" as const] : [])
+  ];
   const snapshots = new Set<string>();
-  installRustSourceWatchTrigger(project, selectedTargetFiles);
+  installRustSourceWatchTriggers(project, selectedStdioFiles, selectedFixtureFiles);
 
   const buildQueue = { current: Promise.resolve() as Promise<void> };
-  const prepareForRun = () => {
-    const nextBuild = buildQueue.current.then(buildAndProvide, buildAndProvide);
+  const prepareForRun = (artifacts: RustArtifact[]) => {
+    const buildSelectedArtifacts = async () => {
+      const providedKeys = artifacts.map(artifactProvidedKey);
+      for (const providedKey of providedKeys) project.provide(providedKey as never, "" as never);
+
+      const stagedSnapshots: Array<{
+        artifact: RustArtifact;
+        snapshot: ReturnType<typeof createSnapshot>;
+        startedAt: number;
+      }> = [];
+      try {
+        for (const artifact of artifacts) stagedSnapshots.push(await buildAndSnapshot(artifact));
+
+        for (const { artifact, snapshot } of stagedSnapshots) {
+          project.provide(artifactProvidedKey(artifact) as never, snapshot.binary as never);
+        }
+        for (const { artifact, snapshot, startedAt } of stagedSnapshots) {
+          snapshots.add(snapshot.directory);
+          console.info(
+            `[nuinuicad] Rust ${artifactLabel(artifact)} build completed in ${(performance.now() - startedAt).toFixed(1)} ms; snapshot ${snapshot.binary}`
+          );
+        }
+      } catch (error) {
+        for (const providedKey of providedKeys) project.provide(providedKey as never, "" as never);
+        for (const { snapshot } of stagedSnapshots) {
+          try {
+            dependencies.removeSnapshot(snapshot.directory, { recursive: true, force: true });
+          } catch (cleanupError) {
+            console.error(`[nuinuiCAD] Failed to remove staged Rust snapshot ${snapshot.directory}: ${String(cleanupError)}`);
+          }
+        }
+        throw error;
+      }
+    };
+    const nextBuild = buildQueue.current.then(buildSelectedArtifacts, buildSelectedArtifacts);
     buildQueue.current = nextBuild;
     return nextBuild;
   };
 
-  const buildAndProvide = async () => {
-    project.provide(providedBinaryKey as never, "" as never);
+  const buildAndSnapshot = async (artifact: RustArtifact) => {
+    const label = artifactLabel(artifact);
     const startedAt = performance.now();
     let stdout = "";
     let stderr = "";
     try {
-      ({ stdout, stderr } = await dependencies.runCargoBuild());
+      ({ stdout, stderr } = await dependencies.runCargoBuild(artifact));
     } catch (error) {
       const buildError = error as CargoBuildError;
       writeCargoDiagnostics(buildError.stdout ?? stdout, buildError.stderr ?? stderr);
@@ -170,34 +246,30 @@ export const createRustStdioGlobalSetup = (
       const failureReason = buildError.killed
         ? `timed out or was killed after the ${buildTimeoutMs} ms limit`
         : `exit code ${String(buildError.code ?? "unknown")}${buildError.signal ? `, signal ${buildError.signal}` : ""}`;
-      const message = `[nuinuicad] Rust evaluation_stdio Cargo build failed after ${elapsedMs.toFixed(1)} ms (${failureReason})`;
+      const message = `[nuinuicad] Rust ${label} Cargo build failed after ${elapsedMs.toFixed(1)} ms (${failureReason})`;
       console.error(message);
       throw new Error(message, { cause: error });
     }
 
     writeCargoDiagnostics(stdout, stderr);
-    let snapshotDirectory: string | undefined;
     try {
-      const snapshot = dependencies.createSnapshot();
-      snapshotDirectory = snapshot.directory;
-      project.provide(providedBinaryKey as never, snapshot.binary as never);
-      snapshots.add(snapshot.directory);
-      console.info(`[nuinuicad] Rust evaluation_stdio build completed in ${(performance.now() - startedAt).toFixed(1)} ms; snapshot ${snapshot.binary}`);
-      return;
+      const snapshot = dependencies.createSnapshot(artifact);
+      return { artifact, snapshot, startedAt };
     } catch (error) {
-      project.provide(providedBinaryKey as never, "" as never);
-      if (snapshotDirectory) dependencies.removeSnapshot(snapshotDirectory, { recursive: true, force: true });
-      const message = `[nuinuicad] Rust evaluation_stdio build succeeded, but its executable snapshot could not be published: ${String(error)}`;
+      const message = `[nuinuicad] Rust ${label} build succeeded, but its executable snapshot could not be published: ${String(error)}`;
       console.error(message);
       throw new Error(message, { cause: error });
     }
   };
 
   project.onTestsRerun(async (specifications) => {
-    if (specifications.some(isTargetSpecification)) await prepareForRun();
+    const artifacts: RustArtifact[] = [];
+    if (specifications.some(isStdioTargetSpecification)) artifacts.push("stdio");
+    if (specifications.some(isFixtureTargetSpecification)) artifacts.push("fixture");
+    if (artifacts.length > 0) await prepareForRun(artifacts);
   });
 
-  await prepareForRun();
+  await prepareForRun(selectedArtifacts);
   return () => {
     for (const snapshotDirectory of snapshots) {
       dependencies.removeSnapshot(snapshotDirectory, { recursive: true, force: true });

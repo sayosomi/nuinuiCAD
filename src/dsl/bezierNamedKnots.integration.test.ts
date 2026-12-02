@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import {
   compileFreshCanonicalText, compileCanonicalText, commitModelBridge,
 } from "@nuinuicad/nui-language/document";
@@ -36,6 +36,13 @@ const evaluate = (source: string) => {
 };
 const semanticFor = (state: ReturnType<typeof compileFreshCanonicalText>) => ({ compiled: state.currentCompiled, sourceRevision: state.currentCompiled.spans.sourceMap.sourceRevision });
 const querySource = (state: ReturnType<typeof compileFreshCanonicalText>) => ({ normalizedSource: state.sourceText, sourceRevision: state.currentCompiled.spans.sourceMap.sourceRevision });
+const evaluateWithProvidedRust = (repoRoot: string, fixture: Parameters<typeof evaluateWithRustFixture>[1]) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustFixture(repoRoot, fixture, { prebuiltBinaryPath });
+};
 
 describe("Bezier named knots (#1537)", () => {
   it.each(["", "[]", `[${knot()}]`, `[${knot()}, ${knot("C", "0", "3", "5")}]`])("round-trips ordered knots: %s", knots => {
@@ -135,7 +142,7 @@ move Curve(from: (0, 0), to: (10, -5))`;
     const fixture = fixtureFromSource(source);
     expect(fixture.compiled!.diagnostics).toEqual([]);
     const ts = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
-    const rust = evaluateWithRustFixture(fileURLToPath(new URL("../../", import.meta.url)), fixture);
+    const rust = evaluateWithProvidedRust(fileURLToPath(new URL("../../", import.meta.url)), fixture);
     expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
     const result = evaluationPayloadToResult(rust);
     expect(result.errors).toEqual([]);

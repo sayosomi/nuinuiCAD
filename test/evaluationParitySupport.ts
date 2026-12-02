@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { constants, copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { accessSync, constants, copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { CadElement } from "../src/types/geometry";
@@ -9,7 +9,7 @@ import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geomet
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { buildRustEvaluationInput, type EvaluateDocumentInput } from "../src/geometry/rustEvaluationInput";
-import { resolveRustEvaluationBinaryPath, RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
+import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { runtimeScalarDiagnostics } from "../src/scalars/runtimeScalarDiagnostics";
 import type { EvaluateElementsOptions } from "../src/geometry/evaluate";
 
@@ -54,20 +54,59 @@ export const optionsFor = (fixture: EvaluationFixture): EvaluateElementsOptions 
 
 export const evaluateWithRustFixture = (
   repoRoot: string,
-  fixture: EvaluationFixture
+  fixture: EvaluationFixture,
+  executionOptions: RustFixtureExecutionOptions = {}
 ): EvaluationPayload => evaluateWithRustOptions(
   repoRoot,
   fixture.elements,
-  optionsFor(fixture)
+  optionsFor(fixture),
+  executionOptions
 );
 
 const builtFixtureExecutables = new Set<string>();
 
+export type RustFixtureExecutionOptions = {
+  prebuiltBinaryPath?: string;
+};
+
+const validatePrebuiltFixtureBinary = (path: unknown): string => {
+  if (typeof path !== "string" || path.trim().length === 0) {
+    throw new Error("prebuiltBinaryPath must be a non-empty executable path");
+  }
+  const absolutePath = resolve(process.cwd(), path);
+  let stats;
+  try {
+    stats = statSync(absolutePath);
+    accessSync(absolutePath, constants.X_OK);
+  } catch (error) {
+    throw new Error(`prebuiltBinaryPath is missing or not executable: ${absolutePath}`, { cause: error });
+  }
+  if (!stats.isFile()) throw new Error(`prebuiltBinaryPath is not an executable file: ${absolutePath}`);
+  if (process.platform !== "win32" && (stats.mode & 0o111) === 0) {
+    throw new Error(`prebuiltBinaryPath is not executable: ${absolutePath}`);
+  }
+  return absolutePath;
+};
+
 export const evaluateWithRustOptions = (
   repoRoot: string,
   elements: CadElement[],
-  options: EvaluateElementsOptions
+  options: EvaluateElementsOptions,
+  executionOptions: RustFixtureExecutionOptions = {}
 ): EvaluationPayload => {
+  if (executionOptions.prebuiltBinaryPath !== undefined) {
+    const executable = validatePrebuiltFixtureBinary(executionOptions.prebuiltBinaryPath);
+    const input = buildRustEvaluationInput(elements, options);
+    const output = execFileSync(executable, [], {
+      encoding: "utf8",
+      input: JSON.stringify(input),
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: 15_000,
+      killSignal: "SIGKILL"
+    });
+    return JSON.parse(output) as EvaluationPayload;
+  }
+
   const cargoManifest = join(repoRoot, "rust-evaluator", "Cargo.toml");
   const targetPath = resolve(repoRoot, process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target");
   const executableName = process.platform === "win32" ? "evaluate_fixture.exe" : "evaluate_fixture";
@@ -102,6 +141,54 @@ export const evaluateWithRustOptions = (
   }
 };
 
+type CargoCompilerArtifact = {
+  reason?: unknown;
+  target?: { name?: unknown; kind?: unknown };
+  executable?: unknown;
+};
+
+const cargoExecutableArtifactPath = (
+  stdout: string,
+  repoRoot: string,
+  binaryName: string,
+  expectedBinaryPath: string
+) => {
+  const artifacts: CargoCompilerArtifact[] = [];
+  for (const [index, line] of stdout.split(/\r?\n/).entries()) {
+    if (line.trim().length === 0) continue;
+    let message: CargoCompilerArtifact;
+    try {
+      message = JSON.parse(line) as CargoCompilerArtifact;
+    } catch (error) {
+      throw new Error(
+        `Cargo build output was not structured JSON at line ${index + 1}; cannot verify ${binaryName} artifact identity`,
+        { cause: error }
+      );
+    }
+    if (message.reason !== "compiler-artifact") continue;
+    if (message.target?.name !== binaryName) continue;
+    if (!Array.isArray(message.target.kind) || !message.target.kind.includes("bin")) continue;
+    artifacts.push(message);
+  }
+
+  if (artifacts.length !== 1) {
+    const detail = artifacts.length === 0 ? "missing" : `ambiguous (${artifacts.length} matching artifacts)`;
+    throw new Error(`Cargo executable artifact evidence for ${binaryName} is ${detail}`);
+  }
+
+  const reportedPath = artifacts[0]?.executable;
+  if (typeof reportedPath !== "string" || reportedPath.length === 0) {
+    throw new Error(`Cargo executable artifact evidence for ${binaryName} has no executable path`);
+  }
+  const actualBinaryPath = resolve(repoRoot, reportedPath);
+  if (actualBinaryPath !== expectedBinaryPath) {
+    throw new Error(
+      `Cargo artifact identity mismatch for ${binaryName}: Cargo reported ${actualBinaryPath}, expected ${expectedBinaryPath}`
+    );
+  }
+  return actualBinaryPath;
+};
+
 /** Issue regressions that must cross the production persistent Node→Rust stdio boundary. */
 export const createRustStdioParityClient = (
   repoRoot: string,
@@ -110,27 +197,86 @@ export const createRustStdioParityClient = (
     | { targetDirectory: string; prebuiltBinaryPath?: never }
     | { targetDirectory?: undefined; prebuiltBinaryPath?: undefined } = {}
 ) => {
+  if (!options || typeof options !== "object" || Array.isArray(options)) {
+    throw new Error("Rust stdio options must be an object");
+  }
   if (options.prebuiltBinaryPath !== undefined && options.targetDirectory !== undefined) {
     throw new Error("prebuiltBinaryPath and targetDirectory are mutually exclusive");
   }
 
+  const callerCwd = process.cwd();
   const cargoManifest = join(repoRoot, "rust-evaluator", "Cargo.toml");
+  const binaryName = process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio";
+  const validateExecutable = (path: unknown, source: string): string => {
+    if (typeof path !== "string" || path.trim().length === 0) {
+      throw new Error(`${source} must be a non-empty executable path`);
+    }
+    const absolutePath = resolve(callerCwd, path);
+    let stats;
+    try {
+      stats = statSync(absolutePath);
+      accessSync(absolutePath, constants.X_OK);
+    } catch (error) {
+      throw new Error(`${source} is missing or not executable: ${absolutePath}`, { cause: error });
+    }
+    if (!stats.isFile()) throw new Error(`${source} is not an executable file: ${absolutePath}`);
+    if (process.platform !== "win32" && (stats.mode & 0o111) === 0) {
+      throw new Error(`${source} is not executable: ${absolutePath}`);
+    }
+    return absolutePath;
+  };
+  const resolveTargetDirectory = (path: unknown): string => {
+    if (typeof path !== "string" || path.trim().length === 0) {
+      throw new Error("targetDirectory must be a non-empty path");
+    }
+    return resolve(repoRoot, path);
+  };
+  const buildLocalExecutable = (targetDirectory: string) => {
+    const expectedBinaryPath = join(targetDirectory, "debug", binaryName);
+    const cargoOutput = execFileSync(
+      "cargo",
+      [
+        "build",
+        "--quiet",
+        "--message-format=json-render-diagnostics",
+        "--manifest-path",
+        cargoManifest,
+        "--bin",
+        "evaluation_stdio"
+      ],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        stdio: ["inherit", "pipe", "inherit"],
+        env: { ...process.env, CARGO_TARGET_DIR: targetDirectory },
+        timeout: 120_000,
+        maxBuffer: 64 * 1024 * 1024
+      }
+    );
+    const reportedBinaryPath = cargoExecutableArtifactPath(
+      cargoOutput,
+      repoRoot,
+      "evaluation_stdio",
+      expectedBinaryPath
+    );
+    return validateExecutable(reportedBinaryPath, "Rust evaluation_stdio Cargo output");
+  };
+
   let binaryPath: string;
   if (options.prebuiltBinaryPath !== undefined) {
-    if (!options.prebuiltBinaryPath) throw new Error("prebuiltBinaryPath must be a non-empty path");
-    binaryPath = options.prebuiltBinaryPath;
-  } else {
-    const cargoEnvironment = options.targetDirectory
-      ? { ...process.env, CARGO_TARGET_DIR: options.targetDirectory }
-      : process.env;
-    execFileSync(
-      "cargo",
-      ["build", "--quiet", "--manifest-path", cargoManifest, "--bin", "evaluation_stdio"],
-      { cwd: repoRoot, stdio: "inherit", env: cargoEnvironment, timeout: 120_000 }
+    binaryPath = validateExecutable(options.prebuiltBinaryPath, "prebuiltBinaryPath");
+  } else if (options.targetDirectory !== undefined) {
+    const targetDirectory = resolveTargetDirectory(options.targetDirectory);
+    binaryPath = buildLocalExecutable(targetDirectory);
+  } else if (process.env.NUINUICAD_RUST_EVALUATION_BINARY !== undefined) {
+    binaryPath = validateExecutable(
+      process.env.NUINUICAD_RUST_EVALUATION_BINARY,
+      "NUINUICAD_RUST_EVALUATION_BINARY"
     );
-    binaryPath = options.targetDirectory
-      ? join(options.targetDirectory, "debug", "evaluation_stdio")
-      : resolveRustEvaluationBinaryPath(repoRoot);
+  } else {
+    const configuredTarget = process.env.CARGO_TARGET_DIR ?? join("rust-evaluator", "target");
+    const targetDirectory = resolveTargetDirectory(configuredTarget);
+    binaryPath = buildLocalExecutable(targetDirectory);
   }
   const rustProcess = new RustEvaluationProcess(binaryPath);
   const evaluateInput = async (input: EvaluateDocumentInput): Promise<EvaluationPayload> => {
