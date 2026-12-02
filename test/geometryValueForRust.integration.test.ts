@@ -1,10 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import {
   evaluateWithRustOptions,
   fixtureFromSource,
   isRustEligibleFixture,
   optionsFor
 } from "./evaluationParitySupport";
+
+const evaluateWithProvidedRust = (
+  repoRoot: string,
+  elements: Parameters<typeof evaluateWithRustOptions>[1],
+  options: Parameters<typeof evaluateWithRustOptions>[2]
+) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustOptions(repoRoot, elements, options, { prebuiltBinaryPath });
+};
 
 describe("geometry collection value-for Rust evaluation", () => {
   it("preserves coordinate-backed map members through the Rust evaluation boundary", () => {
@@ -15,7 +27,7 @@ describe("geometry collection value-for Rust evaluation", () => {
       "line Selected = segment(start: mapped[0], end: mapped[1])"
     ].join("\n"));
     expect(isRustEligibleFixture(fixture)).toBe(true);
-    const payload = evaluateWithRustOptions(process.cwd(), fixture.elements, optionsFor(fixture));
+    const payload = evaluateWithProvidedRust(process.cwd(), fixture.elements, optionsFor(fixture));
 
     expect(payload.errors).toEqual([]);
     const selected = fixture.elements.find((element) => element.name === "Selected");
@@ -39,7 +51,7 @@ describe("geometry collection value-for Rust evaluation", () => {
       "line Selected = segment(start: mapped[0], end: mapped[1])"
     ].join("\n"));
     expect(isRustEligibleFixture(fixture)).toBe(true);
-    const payload = evaluateWithRustOptions(process.cwd(), fixture.elements, optionsFor(fixture));
+    const payload = evaluateWithProvidedRust(process.cwd(), fixture.elements, optionsFor(fixture));
 
     expect(payload.errors).toEqual([]);
     const selected = fixture.elements.find((element) => element.name === "Selected");
@@ -61,7 +73,7 @@ describe("geometry collection value-for Rust evaluation", () => {
       "line Selected = offset(sources: [mapped[0]], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
     ].join("\n"));
     expect(isRustEligibleFixture(fixture)).toBe(true);
-    const payload = evaluateWithRustOptions(process.cwd(), fixture.elements, optionsFor(fixture));
+    const payload = evaluateWithProvidedRust(process.cwd(), fixture.elements, optionsFor(fixture));
 
     expect(payload.errors).toEqual([]);
     const selected = fixture.elements.find((element) => element.name === "Selected");

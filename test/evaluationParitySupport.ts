@@ -54,20 +54,58 @@ export const optionsFor = (fixture: EvaluationFixture): EvaluateElementsOptions 
 
 export const evaluateWithRustFixture = (
   repoRoot: string,
-  fixture: EvaluationFixture
+  fixture: EvaluationFixture,
+  executionOptions: RustFixtureExecutionOptions = {}
 ): EvaluationPayload => evaluateWithRustOptions(
   repoRoot,
   fixture.elements,
-  optionsFor(fixture)
+  optionsFor(fixture),
+  executionOptions
 );
 
 const builtFixtureExecutables = new Set<string>();
 
+export type RustFixtureExecutionOptions = {
+  prebuiltBinaryPath?: string;
+};
+
+const validatePrebuiltFixtureBinary = (path: unknown): string => {
+  if (typeof path !== "string" || path.trim().length === 0) {
+    throw new Error("prebuiltBinaryPath must be a non-empty executable path");
+  }
+  let stats;
+  try {
+    stats = statSync(path);
+    accessSync(path, constants.X_OK);
+  } catch (error) {
+    throw new Error(`prebuiltBinaryPath is missing or not executable: ${path}`, { cause: error });
+  }
+  if (!stats.isFile()) throw new Error(`prebuiltBinaryPath is not an executable file: ${path}`);
+  if (process.platform !== "win32" && (stats.mode & 0o111) === 0) {
+    throw new Error(`prebuiltBinaryPath is not executable: ${path}`);
+  }
+  return path;
+};
+
 export const evaluateWithRustOptions = (
   repoRoot: string,
   elements: CadElement[],
-  options: EvaluateElementsOptions
+  options: EvaluateElementsOptions,
+  executionOptions: RustFixtureExecutionOptions = {}
 ): EvaluationPayload => {
+  if (executionOptions.prebuiltBinaryPath !== undefined) {
+    const executable = validatePrebuiltFixtureBinary(executionOptions.prebuiltBinaryPath);
+    const input = buildRustEvaluationInput(elements, options);
+    const output = execFileSync(executable, [], {
+      encoding: "utf8",
+      input: JSON.stringify(input),
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: 15_000,
+      killSignal: "SIGKILL"
+    });
+    return JSON.parse(output) as EvaluationPayload;
+  }
+
   const cargoManifest = join(repoRoot, "rust-evaluator", "Cargo.toml");
   const targetPath = resolve(repoRoot, process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target");
   const executableName = process.platform === "win32" ? "evaluate_fixture.exe" : "evaluate_fixture";

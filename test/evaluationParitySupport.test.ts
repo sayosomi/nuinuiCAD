@@ -13,11 +13,23 @@ import { join, resolve } from "node:path";
 const harness = vi.hoisted(() => ({
   execFileSync: vi.fn(),
   startedBinaryPaths: [] as string[],
+  fixtureExecutions: [] as Array<{ file: string; args: string[]; options: Record<string, unknown> }>,
+  copiedFiles: [] as Array<{ source: string; destination: string }>,
   writeCargoArtifact: true,
   buildError: null as Error | null
 }));
 
 vi.mock("node:child_process", () => ({ execFileSync: harness.execFileSync }));
+vi.mock("node:fs", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    copyFileSync: (...args: Parameters<typeof actual.copyFileSync>) => {
+      harness.copiedFiles.push({ source: String(args[0]), destination: String(args[1]) });
+      return actual.copyFileSync(...args);
+    }
+  };
+});
 vi.mock("../src/node/rustEvaluationProcess", async importOriginal => {
   const actual = await importOriginal<typeof import("../src/node/rustEvaluationProcess")>();
   return {
@@ -32,11 +44,18 @@ vi.mock("../src/node/rustEvaluationProcess", async importOriginal => {
   };
 });
 
-import { createRustStdioParityClient } from "./evaluationParitySupport";
+import {
+  createRustStdioParityClient,
+  evaluateWithRustFixture,
+  evaluateWithRustOptions,
+  fixtureFromSource,
+  optionsFor
+} from "./evaluationParitySupport";
 
 const targetEnvironmentKey = "CARGO_TARGET_DIR";
 const binaryEnvironmentKey = "NUINUICAD_RUST_EVALUATION_BINARY";
 const executableName = process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio";
+const fixtureExecutableName = process.platform === "win32" ? "evaluate_fixture.exe" : "evaluate_fixture";
 const environmentKeys = [targetEnvironmentKey, binaryEnvironmentKey] as const;
 
 let temporaryRoot: string;
@@ -83,19 +102,30 @@ beforeEach(() => {
 
   harness.execFileSync.mockReset();
   harness.startedBinaryPaths.length = 0;
+  harness.fixtureExecutions.length = 0;
+  harness.copiedFiles.length = 0;
   harness.writeCargoArtifact = true;
   harness.buildError = null;
   harness.execFileSync.mockImplementation((command: string, args: string[], options: {
-    cwd: string;
+    cwd?: string;
     env?: NodeJS.ProcessEnv;
-  }) => {
-    if (command !== "cargo") throw new Error(`unexpected command ${command}`);
+  } & Record<string, unknown>) => {
+    if (command !== "cargo") {
+      harness.fixtureExecutions.push({ file: command, args, options });
+      return JSON.stringify({});
+    }
     if (harness.buildError) throw harness.buildError;
     const targetDirectory = resolve(
-      options.cwd,
-      options.env?.[targetEnvironmentKey] ?? join("rust-evaluator", "target")
+      options.cwd ?? repositoryRoot,
+      options.env?.[targetEnvironmentKey] ?? process.env[targetEnvironmentKey] ?? join("rust-evaluator", "target")
     );
-    if (harness.writeCargoArtifact) writeExecutable(join(targetDirectory, "debug", executableName));
+    if (harness.writeCargoArtifact) {
+      const fixtureExample = args.includes("--example") && args.includes("evaluate_fixture");
+      const artifactPath = fixtureExample
+        ? join(targetDirectory, "debug", "examples", fixtureExecutableName)
+        : join(targetDirectory, "debug", executableName);
+      writeExecutable(artifactPath);
+    }
     return Buffer.alloc(0);
   });
 });
@@ -276,5 +306,64 @@ describe("createRustStdioParityClient executable selection", () => {
     expect(() => createRustStdioParityClient(repositoryRoot, [] as never)).toThrow(/options/);
     expect(harness.execFileSync).not.toHaveBeenCalled();
     expect(harness.startedBinaryPaths).toEqual([]);
+  });
+
+  it("executes an explicit fixture snapshot directly for each synchronous evaluation", () => {
+    const fixture = fixtureFromSource("nui 1\npoint P = coordinate(x: 2, y: 3)");
+    const prebuiltBinaryPath = writeExecutable(join(workerRoot, "fixture-snapshot", "evaluate_fixture"));
+
+    expect(evaluateWithRustFixture(repositoryRoot, fixture, { prebuiltBinaryPath })).toEqual({});
+    expect(evaluateWithRustOptions(repositoryRoot, fixture.elements, optionsFor(fixture), { prebuiltBinaryPath })).toEqual({});
+
+    expect(harness.execFileSync).toHaveBeenCalledTimes(2);
+    expect(harness.fixtureExecutions.map(call => call.file)).toEqual([prebuiltBinaryPath, prebuiltBinaryPath]);
+    expect(harness.fixtureExecutions.map(call => call.args)).toEqual([[], []]);
+    expect(harness.fixtureExecutions.map(call => call.options)).toEqual([
+      expect.objectContaining({
+        encoding: "utf8",
+        timeout: 15_000,
+        killSignal: "SIGKILL",
+        maxBuffer: 64 * 1024 * 1024
+      }),
+      expect.objectContaining({
+        encoding: "utf8",
+        timeout: 15_000,
+        killSignal: "SIGKILL",
+        maxBuffer: 64 * 1024 * 1024
+      })
+    ]);
+    expect(JSON.parse(harness.fixtureExecutions[0]!.options.input as string).elements)
+      .toEqual(JSON.parse(JSON.stringify(fixture.elements)));
+    expect(harness.copiedFiles).toEqual([]);
+  });
+
+  it.each(["", "   ", "missing/evaluate_fixture", "fixture-directory", "non-executable"])(
+    "fails closed for an invalid explicit fixture snapshot: %s",
+    path => {
+      if (path === "fixture-directory") mkdirSync(join(workerRoot, path));
+      if (path === "non-executable") writeExecutable(join(workerRoot, path), 0o644);
+      writeExecutable(join(repositoryRoot, "rust-evaluator", "target", "debug", "examples", "evaluate_fixture"));
+      const fixture = fixtureFromSource("nui 1");
+
+      expect(() => evaluateWithRustOptions(repositoryRoot, fixture.elements, optionsFor(fixture), {
+        prebuiltBinaryPath: path
+      })).toThrow(/prebuiltBinaryPath/);
+      expect(harness.execFileSync).not.toHaveBeenCalled();
+      expect(harness.fixtureExecutions).toEqual([]);
+      expect(harness.copiedFiles).toEqual([]);
+    }
+  );
+
+  it("preserves legacy build-and-copy execution when no fixture snapshot is provided", () => {
+    const fixture = fixtureFromSource("nui 1\npoint P = coordinate(x: 2, y: 3)");
+
+    expect(evaluateWithRustFixture(repositoryRoot, fixture)).toEqual({});
+
+    expect(harness.execFileSync).toHaveBeenCalledTimes(2);
+    expect(cargoCall().args).toContain("--example");
+    expect(cargoCall().args).toContain("evaluate_fixture");
+    expect(harness.copiedFiles).toHaveLength(1);
+    expect(harness.fixtureExecutions).toHaveLength(1);
+    expect(harness.fixtureExecutions[0]!.file).toContain("nuinuicad-fixture-parity-");
   });
 });
