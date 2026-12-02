@@ -2164,7 +2164,7 @@ describe("VS Code production document lifecycle", () => {
     const graphHost = createVscodeModuleMultiDocumentHost();
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-    let releaseIndexBuild: (() => void) | undefined;
+    let releasePublicationProof: (() => void) | undefined;
     try {
       await writeFile(rootPath, validSource);
       await writeFile(dependencyPath, dependencySource(10));
@@ -2231,24 +2231,24 @@ describe("VS Code production document lifecycle", () => {
           runtimeGeometry: { errors: payload.errors, geometryValueErrors: payload.geometryValueErrors ?? [] }
         };
       };
-      const indexBuildGate = new Promise<void>(resolve => { releaseIndexBuild = resolve; });
-      let markIndexStarted!: () => void;
-      const indexStarted = new Promise<void>(resolve => { markIndexStarted = resolve; });
+      const publicationProofGate = new Promise<void>(resolve => { releasePublicationProof = resolve; });
+      let markPublicationProofStarted!: () => void;
+      const publicationProofStarted = new Promise<void>(resolve => { markPublicationProofStarted = resolve; });
       const hostInternals = graphHost as unknown as {
-        semanticIndexForGraph: (
-          graph: { rootSource: { normalizedSource: string } },
-          rootView?: unknown
+        staleDependenciesForBuild: (
+          request: { documentUri: string; documentVersion: number }
         ) => Promise<unknown>;
       };
-      const originalSemanticIndexForGraph = hostInternals.semanticIndexForGraph.bind(graphHost);
-      let deferPartialRootIndex = true;
-      hostInternals.semanticIndexForGraph = async (graph, rootView) => {
-        if (deferPartialRootIndex && graph.rootSource.normalizedSource === source) {
-          deferPartialRootIndex = false;
-          markIndexStarted();
-          await indexBuildGate;
+      const originalProof = hostInternals.staleDependenciesForBuild.bind(graphHost);
+      let partialDocumentVersion: number | undefined;
+      let partialProofCalls = 0;
+      hostInternals.staleDependenciesForBuild = async request => {
+        if (request.documentUri === document.uri.toString() && request.documentVersion === partialDocumentVersion &&
+          ++partialProofCalls === 2) {
+          markPublicationProofStarted();
+          await publicationProofGate;
         }
-        return originalSemanticIndexForGraph(graph, rootView);
+        return originalProof(request);
       };
       await vi.waitFor(() => expect(latest()).toBeDefined());
       expect(await graphHost.isCanvasEvaluationOnlyFor(document as unknown as import("vscode").TextDocument)).toBe(false);
@@ -2270,9 +2270,10 @@ describe("VS Code production document lifecycle", () => {
       const advance = async (nextSource: string) => {
         document.version += 1;
         document.setSourceText(nextSource);
+        if (nextSource === source) partialDocumentVersion = document.version;
         emitDocumentChange(document);
         if (nextSource === source) {
-          await indexStarted;
+          await publicationProofStarted;
           await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
           const pendingAuthority = graphHost.isCanvasEvaluationOnlyFor(document as unknown as import("vscode").TextDocument);
           editor.edit.mockClear();
@@ -2282,7 +2283,7 @@ describe("VS Code production document lifecycle", () => {
           });
           await new Promise<void>(resolve => setImmediate(resolve));
           forgedCommitEditedWhileGraphWasPending = editor.edit.mock.calls.length > 0;
-          releaseIndexBuild?.();
+          releasePublicationProof?.();
           partialAuthorityAfterGraphSettled = await pendingAuthority;
           await forgedCommit;
           forgedCommitStatus = panel.webview.postMessage.mock.calls
@@ -2376,7 +2377,7 @@ describe("VS Code production document lifecycle", () => {
       expect.soft(replacementSessionRequestObservations.replacementRevision).toBe(1);
       expect.soft(replacementSessionRequestObservations.retiredReportRevision).toBe(1);
     } finally {
-      releaseIndexBuild?.();
+      releasePublicationProof?.();
       rust.dispose();
       graphHost.dispose();
       await rm(directory, { recursive: true, force: true });

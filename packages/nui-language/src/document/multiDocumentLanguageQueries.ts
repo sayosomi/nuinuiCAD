@@ -160,6 +160,15 @@ const graphOccurrencesForNode = (
     });
   }
 
+  for (const reference of reExportReferenceOccurrencesForNode(graph, node)) occurrences.push(reference);
+  return occurrences;
+};
+
+/** Internal projection shared with graph-backed unused-import lint. */
+export function* reExportReferenceOccurrencesForNode(
+  graph: MultiDocumentImportGraph<unknown>,
+  node: MultiDocumentGraphNode<unknown>
+): Iterable<MultiDocumentSemanticOccurrence> {
   const externalNamespaceResolver = createGraphExternalNamespaceResolver(graph, node.documentId);
   for (const [statementIndex, statement] of node.artifact.parsed.statements.entries()) {
     if (statement.kind !== "fileReExport") continue;
@@ -177,22 +186,21 @@ const graphOccurrencesForNode = (
     const aliasLocation = exactPayloadLocation(node, statementIndex, "importAlias");
     const memberLocation = exactPayloadLocation(node, statementIndex, "exportedName");
     if (importDirective && aliasLocation) {
-      occurrences.push({
+      yield {
         kind: "reference",
         identity: importDirective.identity,
         location: aliasLocation
-      });
+      };
     }
     if (member?.identity && memberLocation) {
-      occurrences.push({
+      yield {
         kind: "reference",
         identity: member.identity,
         location: memberLocation
-      });
+      };
     }
   }
-  return occurrences;
-};
+}
 
 /**
  * Build the exact occurrence universe for one root graph. A supplied view may

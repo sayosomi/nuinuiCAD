@@ -1,8 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../../packages/nui-language/src/document/multiDocumentLanguageQueries", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../packages/nui-language/src/document/multiDocumentLanguageQueries")>();
+  return {
+    ...actual,
+    buildMultiDocumentSemanticOccurrenceIndex: vi.fn(actual.buildMultiDocumentSemanticOccurrenceIndex)
+  };
+});
 import {
   analyzeMultiDocumentLintDiagnostics,
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
+  buildMultiDocumentSemanticOccurrenceIndex,
   documentIdFromHost,
   moduleDeclarationContributor,
   savedSourceFingerprintFromHost,
@@ -71,6 +80,37 @@ const lintFor = async (
 };
 
 describe("multi-document unused-import lint diagnostics", () => {
+  it("#1841 instruments the real explicit builder and keeps automatic re-export lint independent", async () => {
+    const source = [
+      "nui 1",
+      'import "./library.nui" as used',
+      'import "./other.nui" as unused',
+      "export used::Pocket"
+    ].join("\n");
+    const { graph, analysis } = await buildFixture(source, dependencyMap("lint-root", {
+      "./library.nui": library(), "./other.nui": library("other-library")
+    }));
+    const builds = vi.mocked(buildMultiDocumentSemanticOccurrenceIndex);
+    builds.mockClear();
+    const index = buildMultiDocumentSemanticOccurrenceIndex({ graph });
+    expect(index.valid).toBe(true);
+    expect(builds).toHaveBeenCalledTimes(1);
+    const from = source.indexOf("unused");
+    const expected = [expect.objectContaining({
+      severity: "warning", code: "unused-import",
+      location: {
+        source: { kind: "root-current", documentId: "lint-root", sourceRevision: 2 },
+        range: { from, to: from + "unused".length }
+      }
+    })];
+    expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis, occurrenceIndex: index })).toEqual(expected);
+    expect(builds).toHaveBeenCalledTimes(1);
+    builds.mockClear();
+    expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis })).toEqual(expected);
+    console.info("#1841 automatic lint builder calls", builds.mock.calls.length);
+    expect(builds).toHaveBeenCalledTimes(0);
+  });
+
   it("warns once for a resolved import with no semantic alias use and spans only the alias", async () => {
     const source = ["nui 1", "import \"./library.nui\" as library"].join("\n");
     const result = await lintFor(source, dependencyMap("lint-root", { "./library.nui": library() }));
@@ -149,6 +189,51 @@ describe("multi-document unused-import lint diagnostics", () => {
     expect(result.diagnostics.map((diagnostic) => [diagnostic.location.source.documentId, diagnostic.presentation.parameters?.name])).toEqual([
       ["lint-root", "facade"]
     ]);
+  });
+
+  it("proves imported Record types and constructors against their exact aliases", async () => {
+    const record = (id: string) => savedSource(id, `sha256:${id}`, "nui 1\nexport record Settings(width: number)");
+    const source = [
+      "nui 1",
+      'import "./first.nui" as used',
+      'import "./second.nui" as unused',
+      "const optional: used::Settings? = none",
+      "const settings: used::Settings = used::Settings(width: 10)"
+    ].join("\n");
+    const result = await lintFor(source, dependencyMap("lint-root", {
+      "./first.nui": record("record-first"), "./second.nui": record("record-second")
+    }));
+    const from = source.indexOf("unused");
+    expect(result.analysis.valid).toBe(true);
+    expect(result.diagnostics).toEqual([expect.objectContaining({
+      severity: "warning", code: "unused-import",
+      location: {
+        source: { kind: "root-current", documentId: "lint-root", sourceRevision: 2 },
+        range: { from, to: from + "unused".length }
+      }
+    })]);
+  });
+
+  it("rejects a supplied index from a different graph and stale root and saved source identities", async () => {
+    const source = 'nui 1\nimport "./library.nui" as library';
+    const dependencies = dependencyMap("lint-root", { "./library.nui": library() });
+    const { graph, analysis } = await buildFixture(source, dependencies);
+    const other = await buildFixture(source, dependencies);
+    const index = buildMultiDocumentSemanticOccurrenceIndex({ graph });
+    expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis, occurrenceIndex: index })).toHaveLength(1);
+    expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: other.analysis })).toEqual([]);
+    expect(analyzeMultiDocumentLintDiagnostics({
+      graph, moduleAnalysis: analysis, occurrenceIndex: buildMultiDocumentSemanticOccurrenceIndex({ graph: other.graph })
+    })).toEqual([]);
+    for (const [id, snapshot] of index.sourceByDocument) {
+      const sourceByDocument = new Map(index.sourceByDocument);
+      sourceByDocument.set(id, snapshot.kind === "root-current"
+        ? { ...snapshot, sourceRevision: snapshot.sourceRevision + 1 }
+        : { ...snapshot, savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:stale") });
+      expect(analyzeMultiDocumentLintDiagnostics({
+        graph, moduleAnalysis: analysis, occurrenceIndex: { ...index, sourceByDocument }
+      })).toEqual([]);
+    }
   });
 
   it("fails closed for missing, stale, cyclic, and invalid re-export proof", async () => {

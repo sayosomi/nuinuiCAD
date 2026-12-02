@@ -3,6 +3,25 @@ export * from "./document/multiDocumentImportGraph";
 export * from "./document/multiDocumentPublicApi";
 export * from "./document/multiDocumentModuleSemantics";
 export * from "./document/multiDocumentModuleLanguage";
-export * from "./document/multiDocumentLanguageQueries";
+export {
+  buildMultiDocumentSemanticOccurrenceIndex,
+  planMultiDocumentRename,
+  projectDslSemanticDocumentView,
+  queryMultiDocumentDefinition,
+  queryMultiDocumentReferences,
+  type DslSemanticIdentityResolver,
+  type MultiDocumentDefinitionResult,
+  type MultiDocumentReferencesResult,
+  type MultiDocumentRenameDocumentPlan,
+  type MultiDocumentRenameDocumentProof,
+  type MultiDocumentRenameDocumentProofResult,
+  type MultiDocumentRenameEdit,
+  type MultiDocumentRenamePlan,
+  type MultiDocumentRenamePlanResult,
+  type MultiDocumentReverseImporterDiscovery,
+  type MultiDocumentSemanticDocumentView,
+  type MultiDocumentSemanticOccurrence,
+  type MultiDocumentSemanticOccurrenceIndex
+} from "./document/multiDocumentLanguageQueries";
 export * from "./document/multiDocumentLintDiagnostics";
 export * from "./workspace/currentCompiledSemanticSnapshot";
