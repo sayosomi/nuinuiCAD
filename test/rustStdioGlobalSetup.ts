@@ -33,7 +33,10 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/moduleQualifiedGeometryPropertyRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1649ConstExtend.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1410HighOrderLineAngleRust.integration.test.ts"),
-  resolve(repositoryRoot, "test/moduleCollectionCarryRust.integration.test.ts")
+  resolve(repositoryRoot, "test/moduleCollectionCarryRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue1412LineAngleInteractionRust.integration.test.ts"),
+  resolve(repositoryRoot, "src/output/outputCore.issue1748.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue1493ModuleEvaluation.integration.test.ts")
 ]);
 const fixtureTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/arithmeticOperatorNumericRuntimeRust.integration.test.ts"),

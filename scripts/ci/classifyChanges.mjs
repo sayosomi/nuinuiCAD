@@ -40,7 +40,17 @@ const FULL_NODE_FILES = new Set([
   "tsconfig.node.json",
   "vscode-extension/package.json",
   "vscode-extension/tsconfig.json",
-  "vscode-extension/language-configuration.json"
+  "vscode-extension/language-configuration.json",
+  "test/rustStdioGlobalSetup.ts",
+  "src/test/setup.ts"
+]);
+const PARITY_TEST_FILES = new Set([
+  "test/evaluationParity.test.ts",
+  "test/extractIntervalRuntime.test.ts",
+  "test/extractDeclarationRuntime.test.ts",
+  "test/pathDistanceRuntime.test.ts",
+  "test/transformCopyDeclarationRuntime.test.ts",
+  "test/issue1701ExtractMoveConst.test.ts"
 ]);
 
 const LIFECYCLE_STRESS_RUNNER = "scripts/ci/runLifecycleStress.mjs";
@@ -175,7 +185,7 @@ const classifyPath = (path) => {
     return flags;
   }
 
-  if (path === "test/evaluationParity.test.ts") {
+  if (PARITY_TEST_FILES.has(path)) {
     const flags = emptyFlags();
     flags.node = true;
     flags.parity = true;
