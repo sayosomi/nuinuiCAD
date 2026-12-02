@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -144,6 +144,85 @@ const buildSelectedSnapshotForPlatform = (
 
 const snapshotPathFor = (context: BuildContext, identity: string): string =>
   join(context.dogfoodRoot, "snapshots", identity);
+
+const gcFixtureFileSystem = (
+  birthtimeFor: (sha: string) => number = (sha) => Number.parseInt(sha[0] ?? "0", 16) * 1000 + 1
+): DogfoodFileSystem => new Proxy(fs as unknown as DogfoodFileSystem, {
+  get(target, property) {
+    if (property === "statSync") {
+      return (path: string): ReturnType<typeof fs.statSync> => {
+        const stat = fs.statSync(path);
+        const identity = basename(path);
+        const sha = /^[0-9a-f]{40}-/.test(identity) && basename(dirname(path)) === "snapshots"
+          ? identity.slice(0, 40)
+          : undefined;
+        if (sha === undefined) return stat;
+        const birthtimeMs = birthtimeFor(sha);
+        return new Proxy(stat, {
+          get(stats, key, receiver) {
+            if (key === "birthtimeMs") return birthtimeMs;
+            if (key === "birthtime") return new Date(birthtimeMs);
+            return Reflect.get(stats, key, receiver) as unknown;
+          }
+        });
+      };
+    }
+    const value = Reflect.get(target, property) as unknown;
+    return typeof value === "function" ? value.bind(target) : value;
+  }
+});
+
+const gcProcessList = (...commands: string[]): string => [
+  `${process.pid} 1 node scripts/dogfood/build.ts`,
+  `1 0 /sbin/launchd`,
+  ...commands.map((command, index) => `${process.pid + 100 + index} 1 ${command}`)
+].join("\n");
+
+const gcBuildInvocationProcessList = (ancestorSnapshotPath?: string): string => {
+  const firstWrapperPid = Math.max(process.pid + 10_000, 50_000);
+  const tsxPid = firstWrapperPid;
+  const npmShellPid = firstWrapperPid + 1;
+  const npmPid = firstWrapperPid + 2;
+  const callerShellPid = firstWrapperPid + 3;
+  const snapshotArgument = ancestorSnapshotPath === undefined ? "" : ` --extensionDevelopmentPath=${ancestorSnapshotPath}/extension`;
+  return [
+    `${process.pid} ${tsxPid} ${process.execPath} /checkout/node_modules/tsx/dist/cli.mjs scripts/dogfood/build.ts --root /tmp/dogfood`,
+    `${tsxPid} ${npmShellPid} node /checkout/node_modules/tsx/dist/cli.mjs scripts/dogfood/build.ts --root /tmp/dogfood`,
+    `${npmShellPid} ${npmPid} /bin/sh -c 'tsx scripts/dogfood/build.ts --root /tmp/dogfood${snapshotArgument}'`,
+    `${npmPid} ${callerShellPid} node /checkout/node_modules/npm/bin/npm-cli.js run dogfood:build -- --root /tmp/dogfood`,
+    `${callerShellPid} 1 /bin/zsh -c 'npm run dogfood:build -- --root /tmp/dogfood'`,
+    `1 0 /sbin/launchd`
+  ].join("\n");
+};
+
+const gcBuildOverrides = (
+  context: BuildContext,
+  sha: string,
+  overrides: DogfoodDependencyOverrides = {}
+): DogfoodDependencyOverrides => buildOverrides(context, { headSha: sha }, {
+  platform: "darwin",
+  fileSystem: gcFixtureFileSystem(),
+  readProcessList: () => gcProcessList(),
+  ...overrides
+});
+
+const buildGcSnapshot = (context: BuildContext, sha: string, overrides: DogfoodDependencyOverrides = {}): ReturnType<typeof buildDogfood> =>
+  buildDogfood(["--root", context.dogfoodRoot, "--tested-head", sha], gcBuildOverrides(context, sha, overrides));
+
+const snapshotEntries = (context: BuildContext): string[] =>
+  fs.readdirSync(join(context.dogfoodRoot, "snapshots")).filter((name) => !name.startsWith(".tmp-")).sort();
+
+const numberedSha = (number: number): string => String(number).repeat(40);
+
+const prepareSkippedGcSnapshots = (context: BuildContext, count: number): void => {
+  for (let number = 1; number <= count; number += 1) {
+    const sha = numberedSha(number);
+    buildGcSnapshot(context, sha, { readProcessList: () => "" });
+  }
+};
+
+const selectedIdentity = (context: BuildContext): string =>
+  (JSON.parse(currentSelectionText(context)) as { identity: string }).identity;
 
 const currentSelectionText = (context: BuildContext): string =>
   fs.readFileSync(join(context.dogfoodRoot, "current.json"), "utf8");
@@ -714,6 +793,422 @@ describe("dogfood build and immutable publication", () => {
       expect(fs.readdirSync(context.dogfoodRoot).some((name) => name.startsWith(".current.json."))).toBe(false);
     }
   );
+});
+
+describe("dogfood sequential snapshot garbage collection", () => {
+  it("T1 keeps the three newest birthtimes, deletes the older generation, and reports reclaimed bytes", () => {
+    const context = makeBuildContext();
+    context.dogfoodRoot = join(context.parent, "dogfood root with spaces");
+    const timestamps = new Map<string, number>([
+      [numberedSha(1), 4_001],
+      [numberedSha(2), 1_001],
+      [numberedSha(3), 3_001],
+      [numberedSha(4), 2_001]
+    ]);
+    const reports: string[] = [];
+    const fileSystem = gcFixtureFileSystem((sha) => timestamps.get(sha) ?? 0);
+
+    for (let number = 1; number <= 4; number += 1) {
+      const sha = numberedSha(number);
+      buildGcSnapshot(context, sha, {
+        fileSystem,
+        print: (message) => reports.push(message),
+        readProcessList: () => gcProcessList()
+      });
+    }
+
+    expect(snapshotEntries(context)).toEqual([
+      `${numberedSha(1)}-darwin-${process.arch}`,
+      `${numberedSha(3)}-darwin-${process.arch}`,
+      `${numberedSha(4)}-darwin-${process.arch}`
+    ]);
+    expect(selectedIdentity(context)).toBe(`${numberedSha(4)}-darwin-${process.arch}`);
+    expect(reports.at(-1)).toMatch(/kept=3 deleted=1 approx reclaimed=[1-9]\d* bytes/);
+  });
+
+  it("T2 runs after existing-snapshot reselection and leaves its publication birthtime untouched", () => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 5);
+    const oldestIdentity = `${numberedSha(1)}-darwin-${process.arch}`;
+    const oldestPath = snapshotPathFor(context, oldestIdentity);
+    const originalBirthtime = fs.statSync(oldestPath).birthtimeMs;
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(1), {
+      print: (message) => reports.push(message),
+      readProcessList: () => gcProcessList()
+    });
+
+    expect(snapshotEntries(context)).toEqual([
+      oldestIdentity,
+      `${numberedSha(3)}-darwin-${process.arch}`,
+      `${numberedSha(4)}-darwin-${process.arch}`,
+      `${numberedSha(5)}-darwin-${process.arch}`
+    ]);
+    expect(selectedIdentity(context)).toBe(oldestIdentity);
+    expect(fs.statSync(oldestPath).birthtimeMs).toBe(originalBirthtime);
+    expect(reports.at(-1)).toMatch(/kept=4 deleted=1/);
+  });
+
+  it("T3 retains current and live VS Code snapshots beyond the newest three, including spaced lexical and realpath aliases", () => {
+    const context = makeBuildContext();
+    const actualRoot = join(context.parent, "dogfood root with spaces");
+    const aliasRoot = join(context.parent, "dogfood root alias with spaces");
+    fs.mkdirSync(actualRoot, { recursive: true });
+    fs.symlinkSync(actualRoot, aliasRoot, "dir");
+    context.dogfoodRoot = aliasRoot;
+    prepareSkippedGcSnapshots(context, 5);
+    const firstPath = snapshotPathFor(context, `${numberedSha(1)}-darwin-${process.arch}`);
+    const secondPath = snapshotPathFor(context, `${numberedSha(2)}-darwin-${process.arch}`);
+    const processRows = gcProcessList(
+      `/Applications/Visual Studio Code.app/Contents/MacOS/Electron --extensionDevelopmentPath=${fs.realpathSync(firstPath)}/extension`,
+      `/Applications/Visual Studio Code.app/Contents/MacOS/Electron --extensionDevelopmentPath=${secondPath}/extension`
+    );
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(5), {
+      print: (message) => reports.push(message),
+      readProcessList: () => processRows
+    });
+
+    expect(snapshotEntries(context)).toHaveLength(5);
+    expect(reports.at(-1)).toMatch(/kept=5 deleted=0/);
+  });
+
+  it("T3 keeps live references found in same-invocation wrapper ancestors", () => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 5);
+    const ancestorLivePath = snapshotPathFor(context, `${numberedSha(1)}-darwin-${process.arch}`);
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(5), {
+      print: (message) => reports.push(message),
+      readProcessList: () => gcBuildInvocationProcessList(ancestorLivePath)
+    });
+
+    expect(snapshotEntries(context)).toHaveLength(4);
+    expect(snapshotEntries(context)).toContain(`${numberedSha(1)}-darwin-${process.arch}`);
+    expect(snapshotEntries(context)).not.toContain(`${numberedSha(2)}-darwin-${process.arch}`);
+    expect(reports.at(-1)).toMatch(/kept=4 deleted=1/);
+  });
+
+  it("protects a validated snapshot for another platform instead of inferring it is disposable", () => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 4);
+    const otherPlatformSha = numberedSha(0);
+    buildDogfood(["--root", context.dogfoodRoot, "--tested-head", otherPlatformSha], buildOverrides(context, {
+      headSha: otherPlatformSha
+    }, {
+      platform: "linux",
+      readProcessList: () => ""
+    }));
+
+    buildGcSnapshot(context, numberedSha(4), { readProcessList: () => gcProcessList() });
+
+    expect(snapshotEntries(context)).toContain(`${otherPlatformSha}-linux-${process.arch}`);
+    expect(snapshotEntries(context)).not.toContain(`${numberedSha(1)}-darwin-${process.arch}`);
+    expect(snapshotEntries(context)).toHaveLength(4);
+  });
+
+  it("T4 defers on ambiguous VS Code ownership", () => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 4);
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(4), {
+      print: (message) => reports.push(message),
+      readProcessList: () => gcProcessList("/Applications/Visual Studio Code.app/Contents/MacOS/Electron --profile daily")
+    });
+    expect(snapshotEntries(context)).toHaveLength(4);
+    expect(reports.at(-1)).toContain("no attributable snapshot path");
+  });
+
+  it.each(["build", "launch"] as const)("T4 detects an unrelated concurrent dogfood %s process", (operation) => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 4);
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(4), {
+      print: (message) => reports.push(message),
+      readProcessList: () => gcProcessList(`/checkout/scripts/dogfood/${operation}.ts --root /tmp/dogfood`)
+    });
+
+    expect(snapshotEntries(context)).toHaveLength(4);
+    expect(reports.at(-1)).toContain("another dogfood build or launch process");
+  });
+
+  it("T4 allows GC with the current npm, shell, and tsx build ancestry", () => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 4);
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(4), {
+      print: (message) => reports.push(message),
+      readProcessList: () => gcBuildInvocationProcessList()
+    });
+
+    expect(snapshotEntries(context)).toHaveLength(3);
+    expect(snapshotEntries(context)).not.toContain(`${numberedSha(1)}-darwin-${process.arch}`);
+    expect(reports.at(-1)).toMatch(/kept=3 deleted=1/);
+  });
+
+  it("T4 ignores a settled session directory as live-use evidence", () => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 4);
+    const oldSession = join(context.dogfoodRoot, "human-e2e-sessions", "settled-session");
+    writeText(join(oldSession, "user-data", "settings.json"), "{}\n");
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(4), {
+      print: (message) => reports.push(message),
+      readProcessList: () => gcProcessList()
+    });
+
+    expect(snapshotEntries(context)).toHaveLength(3);
+    expect(fs.existsSync(join(oldSession, "user-data", "settings.json"))).toBe(true);
+    expect(reports.at(-1)).toMatch(/kept=3 deleted=1/);
+  });
+
+  it.each([
+    "process failure",
+    "empty process evidence",
+    "incomplete process evidence",
+    "ambiguous ancestry",
+    "unavailable birthtime",
+    "uncertain retention boundary",
+    "invalid snapshot",
+    "symlink entry",
+    "temporary publication"
+  ] as const)("T5 deletes nothing for %s", (failure) => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 4);
+    const reports: string[] = [];
+    let fileSystem = gcFixtureFileSystem();
+    let readProcessList: () => string = () => gcProcessList();
+    const snapshotsPath = join(context.dogfoodRoot, "snapshots");
+    if (failure === "process failure") readProcessList = () => { throw new Error("ps unavailable"); };
+    else if (failure === "empty process evidence") readProcessList = () => "";
+    else if (failure === "incomplete process evidence") readProcessList = () => "not a process row\n";
+    else if (failure === "ambiguous ancestry") readProcessList = () => `${process.pid} 999999 node scripts/dogfood/build.ts\n1 0 /sbin/launchd`;
+    else if (failure === "unavailable birthtime") fileSystem = gcFixtureFileSystem(() => 0);
+    else if (failure === "uncertain retention boundary") {
+      fileSystem = gcFixtureFileSystem((sha) => ({
+        [numberedSha(1)]: 101,
+        [numberedSha(2)]: 101,
+        [numberedSha(3)]: 301,
+        [numberedSha(4)]: 201
+      }[sha] ?? 1));
+    } else if (failure === "invalid snapshot") {
+      fs.writeFileSync(join(snapshotPathFor(context, `${numberedSha(1)}-darwin-${process.arch}`), "snapshot.json"), "invalid\n");
+    } else if (failure === "symlink entry") {
+      fs.symlinkSync(context.parent, join(snapshotsPath, "unsafe-link"), "dir");
+    } else {
+      fs.mkdirSync(join(snapshotsPath, ".tmp-stale"));
+    }
+
+    buildGcSnapshot(context, numberedSha(4), { fileSystem, readProcessList, print: (message) => reports.push(message) });
+
+    expect(snapshotEntries(context)).toHaveLength(failure === "symlink entry" ? 5 : 4);
+    expect(reports.at(-1)).toContain("Dogfood GC skipped:");
+  });
+
+  it("T5 skips when current.json becomes invalid after successful selection", () => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 4);
+    const base = gcFixtureFileSystem();
+    const fileSystem = new Proxy(base, {
+      get(target, property) {
+        if (property === "renameSync") {
+          return (from: string, to: string): void => {
+            fs.renameSync(from, to);
+            if (to === join(context.dogfoodRoot, "current.json")) fs.writeFileSync(to, "not-json\n", "utf8");
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    }) as DogfoodFileSystem;
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(1), {
+      fileSystem,
+      print: (message) => reports.push(message),
+      readProcessList: () => gcProcessList()
+    });
+
+    expect(snapshotEntries(context)).toHaveLength(4);
+    expect(currentSelectionText(context)).toBe("not-json\n");
+    expect(reports.at(-1)).toContain("Malformed current.json");
+  });
+
+  it("T5 skips when the pre-build current selection was invalid even after replacing it successfully", () => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 4);
+    fs.writeFileSync(join(context.dogfoodRoot, "current.json"), "not-json\n", "utf8");
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(1), {
+      print: (message) => reports.push(message),
+      readProcessList: () => gcProcessList()
+    });
+
+    expect(snapshotEntries(context)).toHaveLength(4);
+    expect(selectedIdentity(context)).toBe(`${numberedSha(1)}-darwin-${process.arch}`);
+    expect(reports.at(-1)).toContain("current.json was invalid before the successful selection");
+  });
+
+  it.each(["source proof", "build", "copy", "validation", "current selection"] as const)(
+    "T6 does not inspect or collect after a failed %s stage",
+    (failure) => {
+      const context = makeBuildContext();
+      const readProcessList = vi.fn(() => gcProcessList());
+      const base = gcFixtureFileSystem();
+      let fileSystem = base;
+      const state: GitState = { headSha: SHA_A };
+      if (failure === "source proof") state.status = " M unfinished.ts";
+      if (failure === "copy") fs.rmSync(join(context.repositoryPath, "vscode-extension", "dist", "webview.css"));
+      if (failure === "validation") {
+        fileSystem = new Proxy(base, {
+          get(target, property) {
+            if (property === "writeFileSync") {
+              return (path: string | number, data: string | NodeJS.ArrayBufferView): void => {
+                if (typeof path === "string" && path.endsWith("snapshot.json")) {
+                  const metadata = JSON.parse(String(data)) as Record<string, unknown>;
+                  metadata.schemaVersion = 99;
+                  fs.writeFileSync(path, JSON.stringify(metadata), "utf8");
+                } else {
+                  fs.writeFileSync(path as string, data as string);
+                }
+              };
+            }
+            const value = Reflect.get(target, property) as unknown;
+            return typeof value === "function" ? value.bind(target) : value;
+          }
+        }) as DogfoodFileSystem;
+      }
+      if (failure === "current selection") {
+        fileSystem = new Proxy(base, {
+          get(target, property) {
+            if (property === "renameSync") {
+              return (from: string, to: string): void => {
+                if (to === join(context.dogfoodRoot, "current.json")) throw new Error("selection write failed");
+                fs.renameSync(from, to);
+              };
+            }
+            const value = Reflect.get(target, property) as unknown;
+            return typeof value === "function" ? value.bind(target) : value;
+          }
+        }) as DogfoodFileSystem;
+      }
+      const dependencies = buildOverrides(context, state, {
+        platform: "darwin",
+        fileSystem,
+        readProcessList,
+        ...(failure === "build" ? { buildVscode: () => { throw new Error("build failed"); } } : {})
+      });
+
+      expect(() => buildDogfood(["--root", context.dogfoodRoot, "--tested-head", SHA_A], dependencies)).toThrow();
+      expect(readProcessList).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(["selection changes", "process evidence changes"] as const)(
+    "T7 stops before removal when %s during the final recheck",
+    (change) => {
+      const context = makeBuildContext();
+      prepareSkippedGcSnapshots(context, 5);
+      const reports: string[] = [];
+      let processReads = 0;
+      const readProcessList = (): string => {
+        processReads += 1;
+        if (change === "selection changes" && processReads === 2) {
+          fs.writeFileSync(join(context.dogfoodRoot, "current.json"), JSON.stringify({
+            schemaVersion: 1,
+            identity: `${numberedSha(4)}-darwin-${process.arch}`
+          }), "utf8");
+        }
+        if (change === "process evidence changes" && processReads === 2) {
+          const livePath = snapshotPathFor(context, `${numberedSha(1)}-darwin-${process.arch}`);
+          return gcProcessList(`/Applications/Visual Studio Code.app/Contents/MacOS/Electron --extensionDevelopmentPath=${livePath}/extension`);
+        }
+        return gcProcessList();
+      };
+
+      buildGcSnapshot(context, numberedSha(5), { readProcessList, print: (message) => reports.push(message) });
+
+      expect(snapshotEntries(context)).toHaveLength(5);
+      expect(reports.at(-1)).toContain("Dogfood GC skipped:");
+      expect(reports.at(-1)).toContain(change === "selection changes" ? "current.json changed" : "process evidence changed");
+      if (change === "selection changes") expect(selectedIdentity(context)).toBe(`${numberedSha(4)}-darwin-${process.arch}`);
+    }
+  );
+
+  it("T7 reports a partial cleanup and preserves the successful current selection after an I/O failure", () => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 5);
+    const base = gcFixtureFileSystem();
+    let removals = 0;
+    const fileSystem = new Proxy(base, {
+      get(target, property) {
+        if (property === "rmSync") {
+          return (path: string): void => {
+            removals += 1;
+            if (removals === 2) throw new Error("injected removal failure");
+            fs.rmSync(path, { recursive: true, force: false });
+          };
+        }
+        const value = Reflect.get(target, property) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+    }) as DogfoodFileSystem;
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(5), {
+      fileSystem,
+      print: (message) => reports.push(message),
+      readProcessList: () => gcProcessList()
+    });
+
+    expect(snapshotEntries(context)).toHaveLength(4);
+    expect(snapshotEntries(context)).not.toContain(`${numberedSha(1)}-darwin-${process.arch}`);
+    expect(snapshotEntries(context)).toContain(`${numberedSha(2)}-darwin-${process.arch}`);
+    expect(selectedIdentity(context)).toBe(`${numberedSha(5)}-darwin-${process.arch}`);
+    expect(reports.at(-1)).toContain("Dogfood GC partial cleanup: kept=4 deleted=1");
+    expect(reports.at(-1)).toContain("injected removal failure");
+  });
+
+  it("T8 launches the validator-selected extension and evaluator paths", async () => {
+    const context = makeBuildContext();
+    const metadata = buildGcSnapshot(context, SHA_A);
+    const capture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions } = {};
+    const exitCode = await launchDogfood(["--root", context.dogfoodRoot], launchOverrides(context, {
+      platform: "darwin",
+      spawn: failingOrSuccessfulSpawn(capture)
+    }));
+
+    expect(exitCode).toBe(0);
+    expect(capture.args).toContain(`--extensionDevelopmentPath=${join(snapshotPathFor(context, metadata.identity), "extension")}`);
+    expect(capture.options?.env.NUINUICAD_RUST_EVALUATION_BINARY)
+      .toBe(join(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/")));
+  });
+
+  it("T9 skips automatically on non-macOS without querying or deleting snapshots", () => {
+    const context = makeBuildContext();
+    const readProcessList = vi.fn(() => { throw new Error("process query must not run"); });
+    const reports: string[] = [];
+    for (let number = 1; number <= 4; number += 1) {
+      const sha = numberedSha(number);
+      buildDogfood(["--root", context.dogfoodRoot, "--tested-head", sha], buildOverrides(context, { headSha: sha }, {
+        platform: "linux",
+        readProcessList,
+        print: (message) => reports.push(message)
+      }));
+    }
+
+    expect(snapshotEntries(context)).toHaveLength(4);
+    expect(readProcessList).not.toHaveBeenCalled();
+    expect(reports.at(-1)).toContain("supported only on macOS");
+  });
 });
 
 describe("dogfood launcher validation and runtime boundary", () => {
