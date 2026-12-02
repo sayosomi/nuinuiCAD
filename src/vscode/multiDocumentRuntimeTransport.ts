@@ -22,12 +22,15 @@ import type {
   ModuleOrigin,
   SourceExecutionUnit
 } from "@nuinuicad/nui-language";
+import type { ProvenMissingSegmentEndpoints } from "../geometry/rustEvaluationEligibility";
 import type { VisibilityProfile, CadElement, ElementId } from "../types/geometry";
 import type { CanvasModuleMaterialization } from "@nuinuicad/nui-language";
 import { canvasLayerSourceDocumentFor } from "../model/canvasLayerPresentation";
 import type { CanvasLayerSourceDocument } from "../model/canvasLayerPresentation";
 import type { LogicalStatement, LogicalStatementSourceMap } from "@nuinuicad/nui-language";
-import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import {
+  anchorReferenceElementId, parseDslSourceReference, physicalSpanForLogicalRange, sourceOwnerForRuntimeElementId
+} from "@nuinuicad/nui-language";
 import type {
   DuplicateSnapshotRuntimeSourceOwnership,
   DuplicateSnapshotRuntimeSourceOwner
@@ -110,6 +113,8 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
   /** Carries only cross-compiler Canvas identity projection; the Webview keeps
    * its local presentation and evaluation when this is true. */
   identityOnly?: boolean;
+  /** Current geometry may be partial. This input cannot seed the last-good frame. */
+  partialEvaluation?: true;
   /** Uses the exact compiled Host root and Rust input without Module materialization. */
   rootOnly?: true;
   graphRevision: number;
@@ -424,6 +429,72 @@ const sourceOwnershipFor = (
   };
 };
 
+const provenMissingSegmentEndpointsFor = (
+  compiled: LastGoodDslDocument,
+  graph: MultiDocumentImportGraph<unknown>
+): ProvenMissingSegmentEndpoints => {
+  const endpoints = new Map<ElementId, "startPoint" | "endPoint">();
+  const warnings = compiled.diagnostics.filter(diagnostic =>
+    diagnostic.severity === "warning" && diagnostic.code === "undefined-geometry-reference" &&
+    diagnostic.exactSpanOnly && diagnostic.physicalSpan?.sourceRevision === graph.rootSource.sourceRevision
+  );
+  const root = graph.nodes.get(graph.rootDocumentId);
+  const dependencies = compiled.typedDependencyGraph;
+  if (!root || !dependencies || warnings.length === 0) return endpoints;
+  const elements = compiled.document.elements;
+  const ids = new Set(elements.map(({ id }) => id));
+  for (const element of elements) {
+    if (element.type !== "line") continue;
+    const missing = (["startPoint", "endPoint"] as const).filter(parameter => {
+      const anchor = element[parameter];
+      return anchor.mode === "derived" && !ids.has(anchor.elementId);
+    });
+    if (missing.length !== 1) continue;
+    const [parameter] = missing;
+    const anchor = element[parameter];
+    if (anchor.mode !== "derived" || compiled.geometryInputTargetsByElementId?.get(element.id)?.has(parameter)) continue;
+
+    const owner = sourceOwnerForRuntimeElementId(compiled, element.id);
+    if (owner?.kind !== "ordinary" || owner.statement.sourceRevision !== graph.rootSource.sourceRevision ||
+      root.artifact.statementIdByStatementIndex.get(owner.sourceStatementIndex) !== owner.sourceStatementId) continue;
+    const statement = root.artifact.parsed.statements[owner.sourceStatementIndex];
+    if (statement?.kind !== "element" || statement.construction !== "segment" || statement.type !== "line" ||
+      statement.sourceRevision !== graph.rootSource.sourceRevision || statement.enclosing) continue;
+    const slot = parameter === "startPoint" ? "start" : "end";
+    const argument = statement.payloadSpans[slot];
+    const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    if (!argument || !logical) continue;
+    const parsed = parseDslSourceReference(logical.logicalText.slice(argument.start, argument.end));
+    if (parsed.kind !== "valid") continue;
+    const reference = parsed.reference;
+    if (reference.path.absolute || reference.path.segments.length !== 1 || reference.occurrenceIndex !== null ||
+      reference.path.segments[0] !== anchor.elementId || reference.property !== anchor.pointKey ||
+      (reference.property !== "start" && reference.property !== "end")) continue;
+
+    const span = {
+      start: argument.start + reference.pathRange.start,
+      end: argument.start + reference.pathRange.end
+    };
+    const physical = physicalSpanForLogicalRange(compiled.spans.sourceMap, logical, span);
+    if (!physical || warnings.filter(diagnostic =>
+      diagnostic.presentation?.parameters?.reference === anchor.elementId &&
+      diagnostic.physicalSpan?.segments.length === physical.segments.length &&
+      physical.segments.every((segment, index) =>
+        diagnostic.physicalSpan?.segments[index]?.from === segment.from &&
+        diagnostic.physicalSpan.segments[index]?.to === segment.to
+      )
+    ).length !== 1) continue;
+
+    const opposite = element[slot === "start" ? "endPoint" : "startPoint"];
+    const otherId = anchorReferenceElementId(opposite);
+    if ((dependencies.directByEndpointId.get(element.id) ?? []).some(edge =>
+      edge.kind === "geometry" && (edge.to.kind === "geometry-stage" ? edge.to.ownerId : edge.to.id) !== otherId
+    )) continue;
+    endpoints.set(element.id, parameter);
+  }
+  return endpoints;
+};
+
 /**
  * Project the exact graph-backed Module root into the narrow data contract
  * consumed by the VS Code Canvas. This is deliberately the only production
@@ -473,12 +544,16 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
   const requiresRootOnlyRuntime = hasImportedNominalRecordDependency(graph, compiled);
   if (!requiresModuleRuntime && !requiresRootOnlyRuntime) return null;
 
+  const provenMissingSegmentEndpoints = requiresModuleRuntime
+    ? provenMissingSegmentEndpointsFor(document, graph)
+    : undefined;
   const preparedRustEvaluation = prepareRustEvaluation(
     document.document.elements,
     buildEvaluationOptions({
       compiledDocument: document,
       evaluationLimitIndex: document.document.evaluationLimitIndex
-    })
+    }),
+    provenMissingSegmentEndpoints
   );
   if (!preparedRustEvaluation.rustEligible) return null;
   const sourceOwnership = sourceOwnershipFor(document, graph, graphRevision);
@@ -519,6 +594,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
   if (!materialization) return null;
 
   return {
+    ...(provenMissingSegmentEndpoints?.size ? { partialEvaluation: true } : {}),
     graphRevision,
     rootDocumentId: String(graph.rootDocumentId),
     rootSourceRevision: graph.rootSource.sourceRevision,

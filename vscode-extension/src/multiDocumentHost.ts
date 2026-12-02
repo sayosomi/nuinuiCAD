@@ -1979,6 +1979,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (
       canvasRuntime &&
       !canvasRuntime.identityOnly &&
+      !canvasRuntime.partialEvaluation &&
       canvasRuntime.graphRevision === state.graphRevision &&
       canvasRuntime.rootDocumentId === String(state.documentId) &&
       canvasRuntime.rootSourceRevision === result.graph.rootSource.sourceRevision &&
