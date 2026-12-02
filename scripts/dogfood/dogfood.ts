@@ -146,7 +146,7 @@ const defaultDependencies = (): DogfoodDependencies => ({
   getOriginMainSha: (repositoryPath) => runGitText(repositoryPath, ["rev-parse", "refs/remotes/origin/main"]).trim(),
   readProcessList: () => {
     if (process.platform !== "darwin") throw new Error(`Process inspection is unsupported on ${process.platform}`);
-    return execFileSync("/bin/ps", ["-axww", "-o", "pid=", "-o", "command="], { encoding: "utf8" });
+    return execFileSync("/bin/ps", ["-axww", "-o", "pid=", "-o", "ppid=", "-o", "command="], { encoding: "utf8" });
   },
   buildVscode: (repositoryPath) => {
     const npm = process.platform === "win32" ? "npm.cmd" : "npm";
@@ -758,7 +758,11 @@ type ProcessEvidence = {
   liveIdentities: Set<string>;
   ambiguousReason?: string;
   relevantSignature: string;
+  ancestrySignature: string;
 };
+
+type DogfoodProcessOperation = "build" | "launch" | "ambiguous" | undefined;
+type ProcessListRow = { pid: number; ppid: number; command: string };
 
 const currentIdentityForGarbageCollection = (root: string, dependencies: DogfoodDependencies): string => {
   const currentPath = join(root, CURRENT_SELECTION_FILE);
@@ -786,31 +790,66 @@ const containsPathReference = (command: string, path: string): boolean => {
 const isVisualStudioCodeProcess = (command: string): boolean =>
   /Visual Studio Code(?:\.app)?|Code Helper|com\.microsoft\.VSCode|(?:^|\s)\/Code(?:\s|$)|(?:^|\s)\/code(?:\s|$)/i.test(command);
 
-const isDogfoodOperationProcess = (command: string): boolean =>
-  /(?:^|[\s/])scripts\/dogfood\/(?:build|launch)\.ts(?:\s|$)/.test(command);
+const dogfoodOperationFromCommand = (command: string): DogfoodProcessOperation => {
+  const isBuild = /(?:^|[\s/])scripts\/dogfood\/build\.ts(?:[\s'"]|$)|(?:^|\s)dogfood:build(?:\s|$)/.test(command);
+  const isLaunch = /(?:^|[\s/])scripts\/dogfood\/launch\.ts(?:[\s'"]|$)|(?:^|\s)dogfood:launch(?:\s|$)/.test(command);
+  if (isBuild && isLaunch) return "ambiguous";
+  if (isBuild) return "build";
+  if (isLaunch) return "launch";
+  return undefined;
+};
 
 const inspectProcessEvidence = (
   rawProcessList: string,
-  candidates: readonly SnapshotGarbageCandidate[]
+  candidates: readonly SnapshotGarbageCandidate[],
+  currentOperation: Exclude<DogfoodProcessOperation, "ambiguous" | undefined>
 ): ProcessEvidence => {
   if (typeof rawProcessList !== "string" || rawProcessList.trim() === "") {
     throw new Error("process list was empty");
   }
   const processIds = new Set<number>();
-  const records: Array<{ pid: number; command: string }> = [];
+  const records: ProcessListRow[] = [];
   for (const line of rawProcessList.split(/\r?\n/)) {
     if (line.trim() === "") continue;
-    const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
     if (!match) throw new Error("process list contained an unreadable row");
     const pid = Number(match[1]);
-    const command = match[2];
-    if (!Number.isSafeInteger(pid) || pid < 1 || command === undefined || command.length === 0 || processIds.has(pid)) {
+    const ppid = Number(match[2]);
+    const command = match[3];
+    if (!Number.isSafeInteger(pid) || pid < 0 || !Number.isSafeInteger(ppid) || ppid < 0 ||
+        command === undefined || command.length === 0 || processIds.has(pid) ||
+        (pid > 0 && pid === ppid) || (pid === 1 && ppid !== 0) || (pid === 0 && ppid !== 0)) {
       throw new Error("process list contained an invalid or duplicate process identity");
     }
     processIds.add(pid);
-    records.push({ pid, command });
+    records.push({ pid, ppid, command });
   }
   if (records.length === 0) throw new Error("process list contained no process rows");
+
+  const recordsByPid = new Map(records.map((record) => [record.pid, record]));
+  if (records.some((record) => record.ppid !== 0 && !recordsByPid.has(record.ppid))) {
+    throw new Error("process list contained an unresolved parent process");
+  }
+  const currentProcess = recordsByPid.get(process.pid);
+  if (currentProcess === undefined) throw new Error("current process was missing from process evidence");
+  const ancestryRows: ProcessListRow[] = [];
+  const ancestryPids = new Set<number>();
+  let ancestorPid = currentProcess.ppid;
+  while (ancestorPid !== 0) {
+    if (ancestryPids.has(ancestorPid) || ancestorPid === currentProcess.pid) {
+      throw new Error("current process ancestry contains a cycle");
+    }
+    const ancestor = recordsByPid.get(ancestorPid);
+    if (ancestor === undefined) throw new Error("current process ancestry is incomplete");
+    ancestryPids.add(ancestorPid);
+    ancestryRows.push(ancestor);
+    if (ancestor.pid === 1) break;
+    ancestorPid = ancestor.ppid;
+  }
+  const rootProcess = ancestryRows.at(-1);
+  if (rootProcess?.pid !== 1 || rootProcess.ppid !== 0) {
+    throw new Error("current process ancestry did not reach the system process root");
+  }
 
   const liveIdentities = new Set<string>();
   const relevantRecords: string[] = [];
@@ -818,7 +857,7 @@ const inspectProcessEvidence = (
   for (const { pid, command } of records) {
     const isSelf = pid === process.pid;
     const isVsCode = isVisualStudioCodeProcess(command);
-    const isDogfoodOperation = isDogfoodOperationProcess(command);
+    const operation = dogfoodOperationFromCommand(command);
     const referencedIdentities: string[] = [];
     for (const candidate of candidates) {
       if ([candidate.path, candidate.realPath].some((path) => containsPathReference(command, path))) {
@@ -826,18 +865,23 @@ const inspectProcessEvidence = (
         referencedIdentities.push(candidate.identity);
       }
     }
-    if (isDogfoodOperation && !isSelf) ambiguousReason = "another dogfood build or launch process was observed";
+    if (operation === "ambiguous") ambiguousReason = "process command ambiguously identifies multiple dogfood operations";
+    else if (operation !== undefined && !isSelf &&
+        !(ancestryPids.has(pid) && operation === currentOperation)) {
+      ambiguousReason = "another dogfood build or launch process was observed";
+    }
     if (isVsCode && referencedIdentities.length === 0) {
       ambiguousReason = "a VS Code process has no attributable snapshot path";
     }
-    if (isVsCode || (isDogfoodOperation && !isSelf) || referencedIdentities.length > 0) {
+    if (isVsCode || operation !== undefined || referencedIdentities.length > 0) {
       relevantRecords.push(`${pid} ${command}`);
     }
   }
   return {
     liveIdentities,
     ...(ambiguousReason === undefined ? {} : { ambiguousReason }),
-    relevantSignature: relevantRecords.sort(compareStrings).join("\n")
+    relevantSignature: relevantRecords.sort(compareStrings).join("\n"),
+    ancestrySignature: ancestryRows.map(({ pid, ppid, command }) => `${pid} ${ppid} ${command}`).join("\n")
   };
 };
 
@@ -942,7 +986,7 @@ const collectDogfoodSnapshots = (
       throw new Error("current.json points to a missing or unvalidated snapshot");
     }
 
-    const initialEvidence = inspectProcessEvidence(dependencies.readProcessList(), candidates);
+    const initialEvidence = inspectProcessEvidence(dependencies.readProcessList(), candidates, "build");
     if (initialEvidence.ambiguousReason !== undefined) throw new Error(initialEvidence.ambiguousReason);
 
     const newestFirst = [...candidates].sort((left, right) =>
@@ -968,10 +1012,13 @@ const collectDogfoodSnapshots = (
     for (const candidate of deletionCandidates) {
       let removalAttempted = false;
       try {
-        const observedEvidence = inspectProcessEvidence(dependencies.readProcessList(), candidates);
+        const observedEvidence = inspectProcessEvidence(dependencies.readProcessList(), candidates, "build");
         if (observedEvidence.ambiguousReason !== undefined) throw new Error(observedEvidence.ambiguousReason);
         if (observedEvidence.relevantSignature !== initialEvidence.relevantSignature) {
           throw new Error("relevant process evidence changed during collection");
+        }
+        if (observedEvidence.ancestrySignature !== initialEvidence.ancestrySignature) {
+          throw new Error("current process ancestry changed during collection");
         }
         if (observedEvidence.liveIdentities.has(candidate.identity)) {
           throw new Error(`snapshot became live during collection: ${candidate.identity}`);

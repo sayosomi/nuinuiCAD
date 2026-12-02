@@ -173,9 +173,27 @@ const gcFixtureFileSystem = (
 });
 
 const gcProcessList = (...commands: string[]): string => [
-  `${process.pid} node scripts/dogfood/build.ts`,
-  ...commands.map((command, index) => `${process.pid + 100 + index} ${command}`)
+  `${process.pid} 1 node scripts/dogfood/build.ts`,
+  `1 0 /sbin/launchd`,
+  ...commands.map((command, index) => `${process.pid + 100 + index} 1 ${command}`)
 ].join("\n");
+
+const gcBuildInvocationProcessList = (ancestorSnapshotPath?: string): string => {
+  const firstWrapperPid = Math.max(process.pid + 10_000, 50_000);
+  const tsxPid = firstWrapperPid;
+  const npmShellPid = firstWrapperPid + 1;
+  const npmPid = firstWrapperPid + 2;
+  const callerShellPid = firstWrapperPid + 3;
+  const snapshotArgument = ancestorSnapshotPath === undefined ? "" : ` --extensionDevelopmentPath=${ancestorSnapshotPath}/extension`;
+  return [
+    `${process.pid} ${tsxPid} ${process.execPath} /checkout/node_modules/tsx/dist/cli.mjs scripts/dogfood/build.ts --root /tmp/dogfood`,
+    `${tsxPid} ${npmShellPid} node /checkout/node_modules/tsx/dist/cli.mjs scripts/dogfood/build.ts --root /tmp/dogfood`,
+    `${npmShellPid} ${npmPid} /bin/sh -c 'tsx scripts/dogfood/build.ts --root /tmp/dogfood${snapshotArgument}'`,
+    `${npmPid} ${callerShellPid} node /checkout/node_modules/npm/bin/npm-cli.js run dogfood:build -- --root /tmp/dogfood`,
+    `${callerShellPid} 1 /bin/zsh -c 'npm run dogfood:build -- --root /tmp/dogfood'`,
+    `1 0 /sbin/launchd`
+  ].join("\n");
+};
 
 const gcBuildOverrides = (
   context: BuildContext,
@@ -857,6 +875,23 @@ describe("dogfood sequential snapshot garbage collection", () => {
     expect(reports.at(-1)).toMatch(/kept=5 deleted=0/);
   });
 
+  it("T3 keeps live references found in same-invocation wrapper ancestors", () => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 5);
+    const ancestorLivePath = snapshotPathFor(context, `${numberedSha(1)}-darwin-${process.arch}`);
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(5), {
+      print: (message) => reports.push(message),
+      readProcessList: () => gcBuildInvocationProcessList(ancestorLivePath)
+    });
+
+    expect(snapshotEntries(context)).toHaveLength(4);
+    expect(snapshotEntries(context)).toContain(`${numberedSha(1)}-darwin-${process.arch}`);
+    expect(snapshotEntries(context)).not.toContain(`${numberedSha(2)}-darwin-${process.arch}`);
+    expect(reports.at(-1)).toMatch(/kept=4 deleted=1/);
+  });
+
   it("protects a validated snapshot for another platform instead of inferring it is disposable", () => {
     const context = makeBuildContext();
     prepareSkippedGcSnapshots(context, 4);
@@ -875,7 +910,7 @@ describe("dogfood sequential snapshot garbage collection", () => {
     expect(snapshotEntries(context)).toHaveLength(4);
   });
 
-  it("T4 defers on ambiguous VS Code ownership and detects another dogfood operation", () => {
+  it("T4 defers on ambiguous VS Code ownership", () => {
     const context = makeBuildContext();
     prepareSkippedGcSnapshots(context, 4);
     const reports: string[] = [];
@@ -886,14 +921,35 @@ describe("dogfood sequential snapshot garbage collection", () => {
     });
     expect(snapshotEntries(context)).toHaveLength(4);
     expect(reports.at(-1)).toContain("no attributable snapshot path");
+  });
 
-    const concurrentReports: string[] = [];
+  it.each(["build", "launch"] as const)("T4 detects an unrelated concurrent dogfood %s process", (operation) => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 4);
+    const reports: string[] = [];
+
     buildGcSnapshot(context, numberedSha(4), {
-      print: (message) => concurrentReports.push(message),
-      readProcessList: () => gcProcessList("node /checkout/scripts/dogfood/launch.ts --root /tmp/dogfood")
+      print: (message) => reports.push(message),
+      readProcessList: () => gcProcessList(`/checkout/scripts/dogfood/${operation}.ts --root /tmp/dogfood`)
     });
+
     expect(snapshotEntries(context)).toHaveLength(4);
-    expect(concurrentReports.at(-1)).toContain("another dogfood build or launch process");
+    expect(reports.at(-1)).toContain("another dogfood build or launch process");
+  });
+
+  it("T4 allows GC with the current npm, shell, and tsx build ancestry", () => {
+    const context = makeBuildContext();
+    prepareSkippedGcSnapshots(context, 4);
+    const reports: string[] = [];
+
+    buildGcSnapshot(context, numberedSha(4), {
+      print: (message) => reports.push(message),
+      readProcessList: () => gcBuildInvocationProcessList()
+    });
+
+    expect(snapshotEntries(context)).toHaveLength(3);
+    expect(snapshotEntries(context)).not.toContain(`${numberedSha(1)}-darwin-${process.arch}`);
+    expect(reports.at(-1)).toMatch(/kept=3 deleted=1/);
   });
 
   it("T4 ignores a settled session directory as live-use evidence", () => {
@@ -917,6 +973,7 @@ describe("dogfood sequential snapshot garbage collection", () => {
     "process failure",
     "empty process evidence",
     "incomplete process evidence",
+    "ambiguous ancestry",
     "unavailable birthtime",
     "uncertain retention boundary",
     "invalid snapshot",
@@ -932,6 +989,7 @@ describe("dogfood sequential snapshot garbage collection", () => {
     if (failure === "process failure") readProcessList = () => { throw new Error("ps unavailable"); };
     else if (failure === "empty process evidence") readProcessList = () => "";
     else if (failure === "incomplete process evidence") readProcessList = () => "not a process row\n";
+    else if (failure === "ambiguous ancestry") readProcessList = () => `${process.pid} 999999 node scripts/dogfood/build.ts\n1 0 /sbin/launchd`;
     else if (failure === "unavailable birthtime") fileSystem = gcFixtureFileSystem(() => 0);
     else if (failure === "uncertain retention boundary") {
       fileSystem = gcFixtureFileSystem((sha) => ({
