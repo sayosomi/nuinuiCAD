@@ -62,7 +62,7 @@ import {
   queryDslReferences,
   type NormalizedSourceRange
 } from "@nuinuicad/nui-language";
-import { vscodeMultiDocumentGraphSnapshot } from "../../src/vscode/multiDocumentGraphTransport";
+import { vscodeMultiDocumentGraphSnapshot, type VscodeMultiDocumentGraphPublication } from "../../src/vscode/multiDocumentGraphTransport";
 import type { VscodeCanvasGraphCommitAuthority } from "../../src/vscode/protocol";
 import {
   projectVscodeMultiDocumentCanvasIdentity,
@@ -1898,55 +1898,46 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     state.sourceText = rawSource;
     state.documentUri = documentUri;
     state.documentVersion = documentVersion;
-    const requestRevision = ++state.requestRevision;
-    const rootGeneration = ++state.rootGeneration;
+    const buildRequest: RootBuildRequest = {
+      requestRevision: ++state.requestRevision,
+      rootGeneration: ++state.rootGeneration,
+      documentVersion,
+      documentUri,
+      dependencyReads: new Map()
+    };
     state.diagnosticsStatus = "building";
     state.diagnostics = null;
-    publishVscodeMultiDocumentGraphPublication(state.documentUri, {
+    // Install the request before invoking subscribers that can ask for this root again.
+    const root = state;
+    const pending = Promise.resolve().then(() => this.rebuildRoot(document, root, buildRequest));
+    state.buildRequest = buildRequest;
+    state.pending = pending;
+    publishVscodeMultiDocumentGraphPublication(documentUri, {
       type: "multiDocumentGraphPublication",
-      documentVersion: document.version,
+      documentVersion,
       status: "building",
       hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
       graph: null
     });
-    this.notifyDiagnosticsChanged(state.documentUri);
-    const pending = this.rebuildRoot(document, state, requestRevision, rootGeneration, documentVersion, documentUri);
-    state.pending = pending;
-    try {
-      await pending;
-    } finally {
-      if (state.pending === pending) state.pending = null;
-    }
+    if (this.rootBuildIsCurrent(document, state, buildRequest)) this.notifyDiagnosticsChanged(documentUri);
+    return pending;
   }
 
   private async rebuildRoot(
     document: vscode.TextDocument,
     state: RootState,
-    requestRevision: number,
-    rootGeneration: number,
-    documentVersion: number,
-    documentUri: string
+    buildRequest: RootBuildRequest
   ): Promise<void> {
-    const buildRequest: RootBuildRequest = {
-      requestRevision,
-      rootGeneration,
-      documentVersion,
-      documentUri,
-      dependencyReads: new Map()
-    };
-    state.buildRequest = buildRequest;
     try {
-      await this.rebuildRootWithRequest(document, state, requestRevision, buildRequest);
+      if (!this.rootBuildIsCurrent(document, state, buildRequest)) return;
+      await this.rebuildRootWithRequest(document, state, buildRequest);
     } catch (error) {
-      this.publishRootUnavailable(document, state.documentId, error, {
-        state,
-        requestRevision,
-        rootGeneration,
-        documentVersion,
-        documentUri
-      });
+      this.publishRootUnavailable(document, state.documentId, error, { state, ...buildRequest });
     } finally {
-      if (state.buildRequest === buildRequest) state.buildRequest = null;
+      if (state.buildRequest === buildRequest) {
+        state.buildRequest = null;
+        state.pending = null;
+      }
     }
   }
 
@@ -2041,9 +2032,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private async rebuildRootWithRequest(
     document: vscode.TextDocument,
     state: RootState,
-    requestRevision: number,
     buildRequest: RootBuildRequest
   ): Promise<void> {
+    const { requestRevision, documentUri, documentVersion } = buildRequest;
     const rawSource = document.getText();
     const session = this.syncSession(document, state.documentId);
     const normalizedSource = normalizedSourceFor(rawSource);
@@ -2118,9 +2109,50 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       return;
     }
     if (!this.rootBuildIsCurrent(document, state, buildRequest)) return;
-    state.graph = result.graph;
+    const graph = result.graph;
+    const graphRevision = ++this.publicationRevision;
+    const diagnostics = this.options.diagnosticsProjector
+      ? {
+          documentVersion,
+          rootGeneration: buildRequest.rootGeneration,
+          graphRevision,
+          graph,
+          compiled,
+          diagnostics: this.options.diagnosticsProjector({ graph, compiled })
+        }
+      : null;
+    const canvasRuntime = compiled && this.options.canvasRuntimeProjector
+      ? this.options.canvasRuntimeProjector({ graph, compiled, graphRevision })
+      : null;
+    const staleCanvasRuntime = !canvasRuntime && compiled
+      ? staleCanvasRuntimeForUnresolvedGeometry(
+          graph, compiled, graphRevision, this.lastGoodCanvasRuntimeByRootId.get(state.documentId)
+        )
+      : null;
+    const canvasIdentity = !canvasRuntime && compiled && this.options.canvasRuntimeProjector
+      ? projectVscodeMultiDocumentCanvasIdentity({ graph, compiled, graphRevision })
+      : null;
+    const publication: VscodeMultiDocumentGraphPublication = {
+      type: "multiDocumentGraphPublication",
+      documentVersion,
+      status: "current",
+      hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
+      graph: vscodeMultiDocumentGraphSnapshot(graph, graphRevision),
+      canvasRuntime: canvasRuntime ?? staleCanvasRuntime ?? canvasIdentity
+    };
+    publishMultiDocumentGraphPhase({
+      name: "currentGraphPrepared",
+      documentUri,
+      documentVersion,
+      sourceRevision: graph.rootSource.sourceRevision,
+      graphRevision,
+      graphBuildRequestRevision: requestRevision
+    });
+    if (!this.rootBuildIsCurrent(document, state, buildRequest)) return;
+
+    state.graph = graph;
     state.compiled = compiled;
-    const rootNode = result.graph.nodes.get(state.documentId);
+    const rootNode = graph.nodes.get(state.documentId);
     if (rootNode?.artifact.source.kind === "root-current") {
       state.rootStatementIdentity = {
         source: rootNode.artifact.source,
@@ -2132,69 +2164,26 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const shapeSource = compiled && canvasShapeSourceFor(compiled, String(state.documentId));
       state.canvasShapeHistory = shapeSource ? pruneCanvasShapeHistory(state.canvasShapeHistory, shapeSource) : undefined;
     }
-    state.graphRevision = ++this.publicationRevision;
-    state.diagnostics = this.options.diagnosticsProjector
-      ? {
-          documentVersion: state.documentVersion,
-          rootGeneration: state.rootGeneration,
-          graphRevision: state.graphRevision,
-          graph: result.graph,
-          compiled,
-          diagnostics: this.options.diagnosticsProjector({ graph: result.graph, compiled })
-        }
-      : null;
-    state.diagnosticsStatus = "current";
-    this.notifyDiagnosticsChanged(state.documentUri);
-    const canvasRuntime = compiled && this.options.canvasRuntimeProjector
-      ? this.options.canvasRuntimeProjector({
-          graph: result.graph,
-          compiled,
-          graphRevision: state.graphRevision
-        })
-      : null;
-    state.canvasEvaluationOnly = canvasRuntime?.evaluationOnly;
     if (
       canvasRuntime &&
       !canvasRuntime.identityOnly &&
       !canvasRuntime.partialEvaluation &&
-      canvasRuntime.graphRevision === state.graphRevision &&
+      canvasRuntime.graphRevision === graphRevision &&
       canvasRuntime.rootDocumentId === String(state.documentId) &&
-      canvasRuntime.rootSourceRevision === result.graph.rootSource.sourceRevision &&
+      canvasRuntime.rootSourceRevision === graph.rootSource.sourceRevision &&
       canvasRuntime.preparedRustEvaluation.rustEligible
     ) {
       this.lastGoodCanvasRuntimeByRootId.set(state.documentId, canvasRuntime);
     }
-    const staleCanvasRuntime = !canvasRuntime && compiled
-      ? staleCanvasRuntimeForUnresolvedGeometry(
-          result.graph,
-          compiled,
-          state.graphRevision,
-          this.lastGoodCanvasRuntimeByRootId.get(state.documentId)
-        )
-      : null;
-    const canvasIdentity = !canvasRuntime && compiled && this.options.canvasRuntimeProjector
-      ? projectVscodeMultiDocumentCanvasIdentity({
-          graph: result.graph,
-          compiled,
-          graphRevision: state.graphRevision
-        })
-      : null;
-    publishMultiDocumentGraphPhase({
-      name: "currentGraphPrepared",
-      documentUri: state.documentUri,
-      documentVersion: state.documentVersion,
-      sourceRevision: result.graph.rootSource.sourceRevision,
-      graphRevision: state.graphRevision,
-      graphBuildRequestRevision: requestRevision
-    });
-    publishVscodeMultiDocumentGraphPublication(state.documentUri, {
-      type: "multiDocumentGraphPublication",
-      documentVersion: state.documentVersion,
-      status: "current",
-      hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
-      graph: vscodeMultiDocumentGraphSnapshot(result.graph, state.graphRevision),
-      canvasRuntime: canvasRuntime ?? staleCanvasRuntime ?? canvasIdentity
-    });
+    // A published graph is already settled, including its Canvas edit and diagnostic authority.
+    state.graphRevision = graphRevision;
+    state.diagnostics = diagnostics;
+    state.canvasEvaluationOnly = canvasRuntime?.evaluationOnly;
+    state.diagnosticsStatus = "current";
+    state.buildRequest = null;
+    state.pending = null;
+    publishVscodeMultiDocumentGraphPublication(documentUri, publication);
+    if (this.rootBuildIsCurrent(document, state, buildRequest)) this.notifyDiagnosticsChanged(documentUri);
   }
 
   private savedDependencyUriFor(
