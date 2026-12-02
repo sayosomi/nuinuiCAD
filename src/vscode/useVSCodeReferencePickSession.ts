@@ -159,6 +159,7 @@ export const useVSCodeReferencePickSession = ({
   currentReferencePickAuthorityFor,
   prepareCandidateSnapshot,
   canvasLayerPresentation,
+  onBeforeSessionStart,
   canStart = () => true
 }: {
   api: VscodeWebviewApi | null;
@@ -171,6 +172,7 @@ export const useVSCodeReferencePickSession = ({
   /** The exact live Canvas Layer projection used by the host Canvas. */
   canvasLayerPresentation?: CanvasLayerPresentation;
   canStart?: () => boolean;
+  onBeforeSessionStart?: () => void;
 }) => {
   const [session, setSession] = useState<VscodeReferencePickCanvasSession | null>(null);
   const sessionRef = useRef<VscodeReferencePickCanvasSession | null>(null);
@@ -239,6 +241,7 @@ export const useVSCodeReferencePickSession = ({
     // result and ordinary current/empty selections keep their existing policy.
     if (deferUnusableSnapshot && (started.result.status === "stale" || started.result.status === "rejected" || (started.session?.mode === "browse" && started.session.candidates.length === 0))) return false;
     pendingStartRequestRef.current = null;
+    if (started.session) onBeforeSessionStart?.();
     // The Extension Host retains this full compiler-authoritative allowlist for
     // the Pick lifetime. The live Webview projection below gates what can be
     // shown or acted on while still allowing a hidden candidate to return.
@@ -249,7 +252,7 @@ export const useVSCodeReferencePickSession = ({
       setCandidateSnapshot(projected ?? null);
     }
     return true;
-  }, [api, replaceSession]);
+  }, [api, onBeforeSessionStart, replaceSession]);
 
   const tryStart = useCallback((message: ReferencePickStartRequest) => {
     if (!api) return;
