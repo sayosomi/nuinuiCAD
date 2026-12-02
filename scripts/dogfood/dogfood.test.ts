@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -12,11 +12,14 @@ import {
   parseBuildArguments,
   parseLaunchArguments,
   resolveDogfoodRoot,
+  validateMacApplication as validateMacAppBundle,
   validateSnapshot,
   type DogfoodDependencies,
   type DogfoodDependencyOverrides,
+  type DogfoodExecFileOptions,
   type DogfoodFileSystem,
-  type DogfoodSpawnOptions
+  type DogfoodSpawnOptions,
+  type ValidatedMacApplication
 } from "./dogfood";
 
 const SHA_A = "a".repeat(40);
@@ -129,6 +132,16 @@ const buildOverrides = (
 const buildSelectedSnapshot = (context: BuildContext, sha = SHA_A): ReturnType<typeof buildDogfood> =>
   buildDogfood(["--root", context.dogfoodRoot], buildOverrides(context, { headSha: sha, originMainSha: sha }));
 
+const buildSelectedSnapshotForPlatform = (
+  context: BuildContext,
+  sha: string,
+  platform: string
+): ReturnType<typeof buildDogfood> =>
+  buildDogfood(["--root", context.dogfoodRoot, "--tested-head", sha], buildOverrides(context, {
+    branch: "topic-branch",
+    headSha: sha
+  }, { platform }));
+
 const snapshotPathFor = (context: BuildContext, identity: string): string =>
   join(context.dogfoodRoot, "snapshots", identity);
 
@@ -139,6 +152,7 @@ const launchOverrides = (
   context: BuildContext,
   overrides: DogfoodDependencyOverrides = {}
 ): DogfoodDependencyOverrides => ({
+  repositoryPath: context.repositoryPath,
   homeDirectory: () => context.parent,
   workingDirectory: () => context.parent,
   environment: {},
@@ -147,6 +161,18 @@ const launchOverrides = (
   print: () => undefined,
   ...overrides
 });
+
+const makeMacApplicationFixture = (parent: string): ValidatedMacApplication => {
+  const appPath = join(parent, "Visual Studio Code.app");
+  const executablePath = join(appPath, "Contents", "MacOS", "Code");
+  const cliPath = join(appPath, "Contents", "Resources", "app", "bin", "code");
+  writeText(join(appPath, "Contents", "Info.plist"), "fixture plist\n");
+  writeText(executablePath, "fixture app executable\n");
+  writeText(cliPath, "fixture CLI executable\n");
+  fs.chmodSync(executablePath, 0o755);
+  fs.chmodSync(cliPath, 0o755);
+  return { executablePath, cliPath };
+};
 
 const failingOrSuccessfulSpawn = (
   capture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions },
@@ -197,6 +223,54 @@ describe("dogfood snapshot identity and paths", () => {
       workingDirectory: () => context.parent
     }));
     expect(fs.existsSync(join(context.parent, relativeRoot, "snapshots", metadata.identity, "snapshot.json"))).toBe(true);
+  });
+
+  it("parses exact-SHA build and launch options and rejects invalid combinations", () => {
+    expect(parseBuildArguments(["--root", "/tmp/dogfood", "--tested-head", SHA_A]))
+      .toEqual({ root: "/tmp/dogfood", testedHead: SHA_A });
+    expect(() => parseBuildArguments(["--root", "--tested-head", SHA_A]))
+      .toThrow("Missing path after --root");
+    expect(() => parseBuildArguments(["--root", "--surprise"]))
+      .toThrow("Missing path after --root");
+    expect(parseBuildArguments(["--tested-head", SHA_A])).toEqual({ testedHead: SHA_A });
+    expect(() => parseBuildArguments(["--tested-head"])).toThrow("Missing SHA after --tested-head");
+    expect(() => parseBuildArguments(["--tested-head", "--root", "/tmp/dogfood"]))
+      .toThrow("Missing SHA after --tested-head");
+    expect(() => parseBuildArguments(["--tested-head", "A".repeat(40)]))
+      .toThrow("full lowercase 40-character Git SHA");
+    expect(() => parseBuildArguments(["--tested-head", SHA_A, "--tested-head", SHA_B]))
+      .toThrow("Use --tested-head at most once");
+
+    expect(parseLaunchArguments([
+      "--root", "/tmp/dogfood", "--tested-sha", SHA_A, "--isolated", "--locale", "ja", "--", "/tmp/pattern.nui"
+    ])).toEqual({ root: "/tmp/dogfood", testedSha: SHA_A, isolated: true, locale: "ja", target: "/tmp/pattern.nui" });
+    expect(() => parseLaunchArguments(["--root", "--tested-sha", SHA_A, "--isolated", "/tmp/pattern.nui"]))
+      .toThrow("Missing path after --root");
+    expect(() => parseLaunchArguments(["--root", "--isolated", "--tested-sha", SHA_A, "/tmp/pattern.nui"]))
+      .toThrow("Missing path after --root");
+    expect(() => parseLaunchArguments(["--root", "--locale", "ja"]))
+      .toThrow("Missing path after --root");
+    expect(() => parseLaunchArguments(["--root", "--surprise"]))
+      .toThrow("Missing path after --root");
+    expect(parseLaunchArguments(["--tested-sha", SHA_A, "pattern.nui"]))
+      .toEqual({ testedSha: SHA_A, target: "pattern.nui" });
+    expect(() => parseLaunchArguments(["--tested-sha"])).toThrow("Missing SHA after --tested-sha");
+    expect(() => parseLaunchArguments(["--tested-sha", "bad"]))
+      .toThrow("full lowercase 40-character Git SHA");
+    expect(() => parseLaunchArguments(["--tested-sha", SHA_A, "--tested-sha", SHA_B]))
+      .toThrow("Use --tested-sha at most once");
+    expect(() => parseLaunchArguments(["--isolated"])).toThrow("requires --tested-sha");
+    expect(() => parseLaunchArguments(["--tested-sha", SHA_A, "--isolated", "--isolated"]))
+      .toThrow("Use --isolated at most once");
+    expect(() => parseLaunchArguments(["--tested-sha", SHA_A, "--locale", "ja"]))
+      .toThrow("--locale requires --isolated");
+    expect(() => parseLaunchArguments(["--tested-sha", SHA_A, "--isolated", "--locale"]))
+      .toThrow("Missing locale after --locale");
+    expect(() => parseLaunchArguments(["--tested-sha", SHA_A, "--isolated", "--locale", "en"]))
+      .toThrow("Unsupported dogfood:launch locale");
+    expect(() => parseLaunchArguments([
+      "--tested-sha", SHA_A, "--isolated", "--locale", "ja", "--locale", "ja"
+    ])).toThrow("Use --locale at most once");
   });
 });
 
@@ -367,6 +441,7 @@ describe("dogfood build and immutable publication", () => {
       getWorkingTreeStatus: () => (++statusReads === 1 ? "" : " M vscode-extension/dist/extension.js")
     });
     expect(() => buildDogfood(["--root", context.dogfoodRoot], overrides)).toThrow("left the source checkout dirty");
+    expect(fs.existsSync(snapshotPathFor(context, `${SHA_B}-${process.platform}-${process.arch}`))).toBe(false);
     expect(currentSelectionText(context)).toBe(priorSelection);
   });
 
@@ -379,6 +454,117 @@ describe("dogfood build and immutable publication", () => {
     const overrides = buildOverrides(context, state);
     expect(() => buildDogfood(["--root", context.dogfoodRoot], overrides)).toThrow(message);
     expect(context.events).toEqual(["fetch"]);
+  });
+
+  it.each(["topic branch", "detached HEAD"] as const)(
+    "builds an explicitly tested SHA from a %s after fetch and exact clean-state proof",
+    (checkoutKind) => {
+      const context = makeBuildContext();
+      const events: string[] = [];
+      const getBranch = vi.fn(() => checkoutKind === "detached HEAD" ? "" : "topic-branch");
+      const getOriginMainSha = vi.fn(() => SHA_B);
+      const overrides = buildOverrides(context, { headSha: SHA_A }, {
+        fetchOrigin: () => events.push("fetch"),
+        getBranch,
+        getWorkingTreeStatus: () => { events.push("status"); return ""; },
+        getHeadSha: () => { events.push("head"); return SHA_A; },
+        getOriginMainSha,
+        buildVscode: () => events.push("build:vscode"),
+        buildEvaluator: () => events.push("build:evaluator")
+      });
+
+      const metadata = buildDogfood(["--root", context.dogfoodRoot, "--tested-head", SHA_A], overrides);
+
+      expect(metadata.gitSha).toBe(SHA_A);
+      expect(events[0]).toBe("fetch");
+      expect(events.slice(1, 4)).toEqual(["status", "head", "build:vscode"]);
+      expect(events).toContain("build:evaluator");
+      expect(getBranch).not.toHaveBeenCalled();
+      expect(getOriginMainSha).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ["wrong exact HEAD", { headSha: SHA_B }, "equal --tested-head"],
+    ["dirty checkout", { status: "?? unfinished.txt" }, "clean working tree"]
+  ] as const)("rejects an explicit tested-head %s before building or selecting", (_caseName, state, message) => {
+    const context = makeBuildContext();
+    const buildVscode = vi.fn();
+    const buildEvaluator = vi.fn();
+    expect(() => buildDogfood(["--root", context.dogfoodRoot, "--tested-head", SHA_A], buildOverrides(context, state, {
+      buildVscode,
+      buildEvaluator
+    }))).toThrow(message);
+    expect(context.events).toEqual(["fetch"]);
+    expect(buildVscode).not.toHaveBeenCalled();
+    expect(buildEvaluator).not.toHaveBeenCalled();
+    expect(fs.existsSync(join(context.dogfoodRoot, "current.json"))).toBe(false);
+  });
+
+  it("rechecks the exact HEAD before publishing and leaves no mislabeled snapshot", () => {
+    const context = makeBuildContext();
+    buildSelectedSnapshot(context, SHA_A);
+    const priorSelection = currentSelectionText(context);
+    let headReads = 0;
+    const overrides = buildOverrides(context, { headSha: SHA_B }, {
+      getHeadSha: () => (++headReads === 1 ? SHA_B : SHA_A),
+      buildVscode: () => undefined,
+      buildEvaluator: () => undefined
+    });
+
+    expect(() => buildDogfood(["--root", context.dogfoodRoot, "--tested-head", SHA_B], overrides))
+      .toThrow("source HEAD changed");
+    expect(fs.existsSync(snapshotPathFor(context, `${SHA_B}-${process.platform}-${process.arch}`))).toBe(false);
+    expect(currentSelectionText(context)).toBe(priorSelection);
+  });
+
+  it("rechecks the exact HEAD immediately before selecting a newly published snapshot", () => {
+    const context = makeBuildContext();
+    buildSelectedSnapshot(context, SHA_A);
+    const priorSelection = currentSelectionText(context);
+    let headReads = 0;
+    const overrides = buildOverrides(context, { headSha: SHA_B }, {
+      getHeadSha: () => (++headReads <= 2 ? SHA_B : SHA_A),
+      buildVscode: () => undefined,
+      buildEvaluator: () => undefined
+    });
+
+    expect(() => buildDogfood(["--root", context.dogfoodRoot, "--tested-head", SHA_B], overrides))
+      .toThrow("source HEAD changed");
+    expect(fs.existsSync(snapshotPathFor(context, `${SHA_B}-${process.platform}-${process.arch}`))).toBe(true);
+    expect(currentSelectionText(context)).toBe(priorSelection);
+  });
+
+  it("rechecks clean state before selecting a newly published snapshot", () => {
+    const context = makeBuildContext();
+    buildSelectedSnapshot(context, SHA_A);
+    const priorSelection = currentSelectionText(context);
+    let statusReads = 0;
+    const overrides = buildOverrides(context, { headSha: SHA_B }, {
+      getWorkingTreeStatus: () => (++statusReads <= 2 ? "" : " M late-change.ts"),
+      buildVscode: () => undefined,
+      buildEvaluator: () => undefined
+    });
+
+    expect(() => buildDogfood(["--root", context.dogfoodRoot, "--tested-head", SHA_B], overrides))
+      .toThrow("refusing to select a snapshot");
+    expect(fs.existsSync(snapshotPathFor(context, `${SHA_B}-${process.platform}-${process.arch}`))).toBe(true);
+    expect(currentSelectionText(context)).toBe(priorSelection);
+  });
+
+  it("rechecks source state before selecting an existing immutable snapshot", () => {
+    const context = makeBuildContext();
+    buildSelectedSnapshot(context, SHA_A);
+    buildSelectedSnapshot(context, SHA_B);
+    fs.writeFileSync(join(context.dogfoodRoot, "current.json"), `${JSON.stringify({ schemaVersion: 1, identity: `${SHA_A}-${process.platform}-${process.arch}` }, null, 2)}\n`);
+    const priorSelection = currentSelectionText(context);
+    let statusReads = 0;
+    const overrides = buildOverrides(context, { headSha: SHA_B, originMainSha: SHA_B }, {
+      getWorkingTreeStatus: () => (++statusReads === 1 ? "" : "?? new-file.ts")
+    });
+
+    expect(() => buildDogfood(["--root", context.dogfoodRoot], overrides)).toThrow("refusing to select a snapshot");
+    expect(currentSelectionText(context)).toBe(priorSelection);
   });
 
   it("validates an existing immutable identity without rebuilding or rewriting it", () => {
@@ -407,12 +593,14 @@ describe("dogfood build and immutable publication", () => {
     const snapshotPath = snapshotPathFor(context, initial.identity);
     const metadataPath = join(snapshotPath, "snapshot.json");
     fs.writeFileSync(metadataPath, "corrupt immutable metadata\n", "utf8");
+    const previousSelection = currentSelectionText(context);
     const buildVscode = vi.fn();
 
     expect(() => buildDogfood(["--root", context.dogfoodRoot], buildOverrides(context, { headSha: SHA_A, originMainSha: SHA_A }, { buildVscode })))
       .toThrow("Malformed snapshot.json");
     expect(buildVscode).not.toHaveBeenCalled();
     expect(fs.readFileSync(metadataPath, "utf8")).toBe("corrupt immutable metadata\n");
+    expect(currentSelectionText(context)).toBe(previousSelection);
   });
 
   it.each(["snapshot-directory", "current-selection"] as const)(
@@ -456,6 +644,89 @@ describe("dogfood build and immutable publication", () => {
 });
 
 describe("dogfood launcher validation and runtime boundary", () => {
+  it("rejects malformed option-valued roots before snapshot lookup, profile creation, or spawn", async () => {
+    const fileSystem = {
+      lstatSync: vi.fn(),
+      mkdirSync: vi.fn(),
+      mkdtempSync: vi.fn()
+    } as unknown as DogfoodFileSystem;
+    const validateMacApplication = vi.fn(async () => ({ executablePath: "/unused/Code", cliPath: "/unused/code" }));
+    const spawn = vi.fn();
+    const cases: Array<{ argv: string[]; message: string }> = [
+      { argv: ["--root", "--tested-sha", SHA_A, "--isolated", "/tmp/pattern.nui"], message: "Missing path after --root" },
+      { argv: ["--root", "--isolated", "--tested-sha", SHA_A, "/tmp/pattern.nui"], message: "Missing path after --root" },
+      { argv: ["--root", "--locale", "ja"], message: "Missing path after --root" },
+      { argv: ["--root", "--surprise"], message: "Missing path after --root" },
+      { argv: ["--tested-sha", SHA_A, "--isolated", "--surprise"], message: "Unknown dogfood:launch option" }
+    ];
+
+    for (const { argv, message } of cases) {
+      await expect(launchDogfood(argv, {
+        fileSystem,
+        platform: "darwin",
+        validateMacApplication,
+        spawn: spawn as unknown as DogfoodDependencies["spawn"]
+      })).rejects.toThrow(message);
+    }
+
+    expect(fileSystem.lstatSync).not.toHaveBeenCalled();
+    expect(fileSystem.mkdirSync).not.toHaveBeenCalled();
+    expect(fileSystem.mkdtempSync).not.toHaveBeenCalled();
+    expect(validateMacApplication).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("launches the exact tested snapshot without reading or changing current.json", async () => {
+    const context = makeBuildContext();
+    const testedSnapshot = buildSelectedSnapshot(context, SHA_A);
+    buildSelectedSnapshot(context, SHA_B);
+    const currentPath = join(context.dogfoodRoot, "current.json");
+    const previousSelection = currentSelectionText(context);
+    let currentAccesses = 0;
+    const base = fs as unknown as DogfoodFileSystem;
+    const fileSystem = new Proxy(base, {
+      get(target, property) {
+        const value = Reflect.get(target, property) as unknown;
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]): unknown => {
+          if (args.some((argument) => typeof argument === "string" && resolve(argument) === currentPath)) {
+            currentAccesses += 1;
+            throw new Error("tested-sha launch must not access current.json");
+          }
+          return value.apply(target, args);
+        };
+      }
+    }) as DogfoodFileSystem;
+    const capture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions } = {};
+
+    await launchDogfood(["--root", context.dogfoodRoot, "--tested-sha", SHA_A], launchOverrides(context, {
+      fileSystem,
+      spawn: failingOrSuccessfulSpawn(capture)
+    }));
+
+    expect(capture.args?.[1]).toBe(`--extensionDevelopmentPath=${resolve(snapshotPathFor(context, testedSnapshot.identity), "extension")}`);
+    expect(currentAccesses).toBe(0);
+    expect(currentSelectionText(context)).toBe(previousSelection);
+  });
+
+  it.each(["missing", "corrupt"] as const)("leaves a %s current.json untouched during exact-SHA launch", async (selectionState) => {
+    const context = makeBuildContext();
+    const metadata = buildSelectedSnapshot(context, SHA_A);
+    const currentPath = join(context.dogfoodRoot, "current.json");
+    if (selectionState === "missing") fs.rmSync(currentPath);
+    else fs.writeFileSync(currentPath, "not-json\n", "utf8");
+    const previousSelection = fs.existsSync(currentPath) ? fs.readFileSync(currentPath, "utf8") : undefined;
+    const capture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions } = {};
+
+    await launchDogfood(["--root", context.dogfoodRoot, "--tested-sha", SHA_A], launchOverrides(context, {
+      spawn: failingOrSuccessfulSpawn(capture)
+    }));
+
+    expect(capture.args?.[1]).toBe(`--extensionDevelopmentPath=${resolve(snapshotPathFor(context, metadata.identity), "extension")}`);
+    expect(fs.existsSync(currentPath)).toBe(selectionState === "corrupt");
+    if (previousSelection !== undefined) expect(fs.readFileSync(currentPath, "utf8")).toBe(previousSelection);
+  });
+
   it("rejects a platform mismatch before spawning VS Code", async () => {
     const context = makeBuildContext();
     buildSelectedSnapshot(context);
@@ -561,8 +832,19 @@ describe("dogfood launcher validation and runtime boundary", () => {
     const metadata = buildSelectedSnapshot(context);
     const capture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions } = {};
     const messages: string[] = [];
+    const environment: NodeJS.ProcessEnv = {
+      NUINUICAD_VSCODE_CLI: "/custom/code",
+      ELECTRON_RUN_AS_NODE: "ordinary-electron",
+      VSCODE_IPC_HOOK_CLI: "ordinary-ipc-cli",
+      VSCODE_IPC_HOOK: "ordinary-ipc",
+      VSCODE_PORTABLE: "/ordinary/portable",
+      VSCODE_DEV: "/ordinary/dev",
+      KEEP_ME: "yes"
+    };
+    const originalEnvironment = { ...environment };
+    const originalProcessEnvironment = { ...process.env };
     const result = await launchDogfood(["--root", context.dogfoodRoot], launchOverrides(context, {
-      environment: { NUINUICAD_VSCODE_CLI: "/custom/code", KEEP_ME: "yes" },
+      environment,
       spawn: failingOrSuccessfulSpawn(capture, 0),
       print: (message) => messages.push(message)
     }));
@@ -573,12 +855,14 @@ describe("dogfood launcher validation and runtime boundary", () => {
       "--new-window",
       `--extensionDevelopmentPath=${resolve(snapshotPathFor(context, metadata.identity), "extension")}`
     ]);
-    expect(capture.options?.env).toMatchObject({
-      KEEP_ME: "yes",
+    expect(capture.options?.env).toEqual({
+      ...originalEnvironment,
       NUINUICAD_RUST_EVALUATION_BINARY: resolve(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/"))
     });
     expect(capture.options?.env?.NUINUICAD_RUST_EVALUATION_BINARY).not.toContain(context.repositoryPath);
     expect(capture.options?.stdio).toBe("inherit");
+    expect(environment).toEqual(originalEnvironment);
+    expect(process.env).toEqual(originalProcessEnvironment);
     expect(messages).toEqual([
       `Dogfood SHA: ${metadata.gitSha}`,
       `Snapshot: ${resolve(snapshotPathFor(context, metadata.identity))}`
@@ -595,6 +879,388 @@ describe("dogfood launcher validation and runtime boundary", () => {
     expect(capture.args?.at(-1)).toBe("workspace with spaces");
     expect(capture.args).toHaveLength(3);
   });
+
+  it("launches exact tested snapshots in fresh isolated macOS profiles", async () => {
+    const context = makeBuildContext();
+    const metadata = buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const application = makeMacApplicationFixture(context.parent);
+    const fixture = join(context.parent, "fixtures", "bodice.nui");
+    writeText(fixture, "nui 1\n");
+    const currentBefore = currentSelectionText(context);
+    const snapshotMetadataPath = join(snapshotPathFor(context, metadata.identity), "snapshot.json");
+    const originalSnapshotMetadata = fs.readFileSync(snapshotMetadataPath, "utf8");
+    const validations = vi.fn(async (appPath: string) => {
+      expect(appPath).toBe("/Applications/Visual Studio Code.app");
+      return application;
+    });
+    const executeFile = vi.fn(async () => ({ stdout: "", stderr: "" }));
+    const captures: Array<{ command?: string; args?: string[]; options?: DogfoodSpawnOptions }> = [];
+    const messages: string[][] = [];
+
+    for (let index = 0; index < 2; index += 1) {
+      const capture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions } = {};
+      const output: string[] = [];
+      await launchDogfood([
+        "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", fixture
+      ], launchOverrides(context, {
+        platform: "darwin",
+        environment: { NUINUICAD_VSCODE_CLI: "/ignored/daily-code", KEEP_ME: "yes" },
+        validateMacApplication: validations,
+        executeFile,
+        spawn: failingOrSuccessfulSpawn(capture),
+        print: (message) => output.push(message)
+      }));
+      captures.push(capture);
+      messages.push(output);
+    }
+
+    const isolatedRoots = captures.map((capture) => {
+      expect(capture.command).toBe(application.executablePath);
+      const args = capture.args ?? [];
+      const userData = args.find((argument) => argument.startsWith("--user-data-dir="))?.slice("--user-data-dir=".length);
+      const extensions = args.find((argument) => argument.startsWith("--extensions-dir="))?.slice("--extensions-dir=".length);
+      expect(userData).toBeDefined();
+      expect(extensions).toBeDefined();
+      const isolatedRoot = dirname(userData!);
+      expect(isolatedRoot).toContain(join(context.dogfoodRoot, "human-e2e-sessions"));
+      expect(fs.statSync(isolatedRoot).mode & 0o777).toBe(0o700);
+      expect(fs.existsSync(userData!)).toBe(true);
+      expect(fs.existsSync(extensions!)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(join(userData!, "User", "settings.json"), "utf8"))).toEqual({
+        "editor.wordBasedSuggestions": "off",
+        "editor.inlineSuggest.enabled": false,
+        "editor.quickSuggestions": false,
+        "editor.snippetSuggestions": "none"
+      });
+      expect(args).toEqual([
+        "--new-window",
+        `--extensionDevelopmentPath=${resolve(snapshotPathFor(context, metadata.identity), "extension")}`,
+        `--user-data-dir=${userData}`,
+        `--extensions-dir=${extensions}`,
+        "--skip-welcome",
+        "--skip-release-notes",
+        "--disable-workspace-trust",
+        fixture
+      ]);
+      expect(capture.options?.env).toMatchObject({
+        KEEP_ME: "yes",
+        NUINUICAD_RUST_EVALUATION_BINARY: resolve(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/"))
+      });
+      expect(capture.options?.stdio).toBe("inherit");
+      return isolatedRoot;
+    });
+
+    expect(new Set(isolatedRoots).size).toBe(2);
+    expect(validations).toHaveBeenCalledTimes(2);
+    expect(executeFile).not.toHaveBeenCalled();
+    expect(messages.map((output) => output.slice(0, 2))).toEqual(captures.map(() => [
+      `Dogfood SHA: ${SHA_A}`,
+      `Snapshot: ${resolve(snapshotPathFor(context, metadata.identity))}`
+    ]));
+    for (let index = 0; index < captures.length; index += 1) {
+      expect(messages[index]).toContain(`Isolated root: ${isolatedRoots[index]}`);
+    }
+    expect(currentSelectionText(context)).toBe(currentBefore);
+    expect(fs.readFileSync(snapshotMetadataPath, "utf8")).toBe(originalSnapshotMetadata);
+  });
+
+  it("installs and verifies Japanese language support in the same isolated profile", async () => {
+    const context = makeBuildContext();
+    const metadata = buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const application = makeMacApplicationFixture(context.parent);
+    const fixture = join(context.parent, "fixtures", "sleeve.nui");
+    writeText(fixture, "nui 1\n");
+    const calls: Array<{ command: string; args: string[]; options?: DogfoodExecFileOptions }> = [];
+    const executeFile = vi.fn(async (command: string, args: string[], options?: DogfoodExecFileOptions) => {
+      calls.push({ command, args, options });
+      if (args.includes("--list-extensions")) {
+        return { stdout: "ms-ceintl.VSCODE-LANGUAGE-PACK-JA@1.0.0\n", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    });
+    const capture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions } = {};
+    const environment: NodeJS.ProcessEnv = {
+      NUINUICAD_VSCODE_CLI: "/ignored/daily-code",
+      ELECTRON_RUN_AS_NODE: "inherited-electron",
+      VSCODE_IPC_HOOK_CLI: "inherited-ipc-cli",
+      VSCODE_IPC_HOOK: "inherited-ipc",
+      VSCODE_PORTABLE: "/inherited/portable",
+      VSCODE_DEV: "/inherited/dev",
+      KEEP_ME: "yes",
+      PATH: "/usr/bin:/bin"
+    };
+    const originalEnvironment = { ...environment };
+    const originalProcessEnvironment = { ...process.env };
+    const sanitizedEnvironment = {
+      NUINUICAD_VSCODE_CLI: "/ignored/daily-code",
+      KEEP_ME: "yes",
+      PATH: "/usr/bin:/bin"
+    };
+
+    await launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
+    ], launchOverrides(context, {
+      platform: "darwin",
+      environment,
+      validateMacApplication: async () => application,
+      executeFile,
+      spawn: failingOrSuccessfulSpawn(capture)
+    }));
+
+    expect(calls).toHaveLength(2);
+    expect(calls.map(({ command }) => command)).toEqual([application.cliPath, application.cliPath]);
+    const userDataArguments = calls[0]?.args.slice(0, 2);
+    expect(calls[0]?.args).toEqual([
+      ...(userDataArguments ?? []), "--install-extension", "MS-CEINTL.vscode-language-pack-ja"
+    ]);
+    expect(calls[1]?.args).toEqual([...(userDataArguments ?? []), "--list-extensions", "--show-versions"]);
+    expect(calls.map(({ options }) => options?.env)).toEqual([
+      sanitizedEnvironment,
+      sanitizedEnvironment
+    ]);
+    expect(capture.command).toBe(application.executablePath);
+    expect(capture.args).toContain("--locale=ja");
+    expect(capture.args?.at(-1)).toBe(fixture);
+    expect(capture.args?.[0]).toBe("--new-window");
+    expect(capture.options?.env).toEqual({
+      ...sanitizedEnvironment,
+      NUINUICAD_RUST_EVALUATION_BINARY: resolve(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/"))
+    });
+    for (const variable of [
+      "ELECTRON_RUN_AS_NODE",
+      "VSCODE_IPC_HOOK_CLI",
+      "VSCODE_IPC_HOOK",
+      "VSCODE_PORTABLE",
+      "VSCODE_DEV"
+    ]) {
+      expect(capture.options?.env).not.toHaveProperty(variable);
+    }
+    expect(environment).toEqual(originalEnvironment);
+    expect(process.env).toEqual(originalProcessEnvironment);
+  });
+
+  it("returns the isolated host exit code unchanged", async () => {
+    const context = makeBuildContext();
+    buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const application = makeMacApplicationFixture(context.parent);
+    const fixture = join(context.parent, "exit.nui");
+    writeText(fixture, "nui 1\n");
+    const spawnCapture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions } = {};
+
+    const result = await launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", fixture
+    ], launchOverrides(context, {
+      platform: "darwin",
+      validateMacApplication: async () => application,
+      spawn: failingOrSuccessfulSpawn(spawnCapture, 23)
+    }));
+
+    expect(result).toBe(23);
+  });
+
+  it.each(["install", "list", "missing-pack"] as const)(
+    "does not spawn VS Code when Japanese language-pack %s verification fails",
+    async (failure) => {
+      const context = makeBuildContext();
+      buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+      const application = makeMacApplicationFixture(context.parent);
+      const fixture = join(context.parent, "fixture.nui");
+      writeText(fixture, "nui 1\n");
+      const spawn = vi.fn();
+      const executeFile = async (_command: string, args: string[]): Promise<{ stdout: string; stderr: string }> => {
+        if (failure === "install" && args.includes("--install-extension")) throw new Error("install failed");
+        if (failure === "list" && args.includes("--list-extensions")) throw new Error("list failed");
+        if (failure === "missing-pack" && args.includes("--list-extensions")) return { stdout: "other.publisher@1.0.0\n", stderr: "" };
+        return { stdout: "", stderr: "" };
+      };
+
+      await expect(launchDogfood([
+        "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
+      ], launchOverrides(context, {
+        platform: "darwin",
+        validateMacApplication: async () => application,
+        executeFile,
+        spawn: spawn as unknown as DogfoodDependencies["spawn"]
+      }))).rejects.toThrow(/Japanese VS Code language pack/);
+      expect(spawn).not.toHaveBeenCalled();
+    }
+  );
+
+  it("rejects unsupported isolated platforms and source-tree fixtures before creating profiles", async () => {
+    const context = makeBuildContext();
+    buildSelectedSnapshot(context, SHA_A);
+    const fixture = join(context.parent, "external.nui");
+    writeText(fixture, "nui 1\n");
+    const validateMacApplication = vi.fn(async () => makeMacApplicationFixture(context.parent));
+    const spawn = vi.fn();
+
+    await expect(launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", fixture
+    ], launchOverrides(context, {
+      platform: "linux",
+      validateMacApplication,
+      spawn: spawn as unknown as DogfoodDependencies["spawn"]
+    }))).rejects.toThrow("requires macOS");
+    expect(validateMacApplication).not.toHaveBeenCalled();
+    expect(fs.existsSync(join(context.dogfoodRoot, "human-e2e-sessions"))).toBe(false);
+
+    const macMetadata = buildSelectedSnapshotForPlatform(context, SHA_B, "darwin");
+    const inRepositoryFixture = join(context.repositoryPath, "inside.nui");
+    writeText(inRepositoryFixture, "nui 1\n");
+    await expect(launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_B, "--isolated", inRepositoryFixture
+    ], launchOverrides(context, {
+      platform: "darwin",
+      validateMacApplication,
+      spawn: spawn as unknown as DogfoodDependencies["spawn"]
+    }))).rejects.toThrow("outside the source checkout");
+    expect(validateMacApplication).not.toHaveBeenCalled();
+    expect(fs.existsSync(join(context.dogfoodRoot, "human-e2e-sessions"))).toBe(false);
+    expect(fs.existsSync(snapshotPathFor(context, macMetadata.identity))).toBe(true);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["missing-snapshot", "Could not read snapshot.json"],
+    ["missing-metadata", "Could not read snapshot.json"],
+    ["corrupt-metadata", "Malformed snapshot.json"],
+    ["mismatched-metadata", "identity does not match"],
+    ["missing-runtime", "runtime file set differs"],
+    ["manifest", "missing required runtime file: extension/dist/webview.css"],
+    ["hash", "content hash mismatch"],
+    ["evaluator", "runtime file set differs"]
+  ] as const)("rejects an exact snapshot with %s before app validation, profile creation, or spawn", async (failure, expectedMessage) => {
+    const context = makeBuildContext();
+    const metadata = buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const snapshotPath = snapshotPathFor(context, metadata.identity);
+    const metadataPath = join(snapshotPath, "snapshot.json");
+    if (failure === "missing-snapshot") fs.rmSync(snapshotPath, { recursive: true });
+    else if (failure === "missing-metadata") fs.rmSync(metadataPath);
+    else if (failure === "corrupt-metadata") fs.writeFileSync(metadataPath, "not-json\n", "utf8");
+    else if (failure === "mismatched-metadata") {
+      const changed = { ...metadata, identity: `${SHA_B}-darwin-${process.arch}` };
+      fs.writeFileSync(metadataPath, `${JSON.stringify(changed, null, 2)}\n`, "utf8");
+    } else if (failure === "missing-runtime") fs.rmSync(join(snapshotPath, "extension", "dist", "webview.css"));
+    else if (failure === "manifest") {
+      const changedFiles = { ...metadata.files };
+      delete changedFiles["extension/dist/webview.css"];
+      fs.writeFileSync(metadataPath, `${JSON.stringify({ ...metadata, files: changedFiles }, null, 2)}\n`, "utf8");
+    } else if (failure === "hash") {
+      fs.appendFileSync(join(snapshotPath, "extension", "dist", "extension.js"), "tampered\n");
+    } else fs.rmSync(join(snapshotPath, ...metadata.evaluatorPath.split("/")));
+    const fixture = join(context.parent, "fixture.nui");
+    writeText(fixture, "nui 1\n");
+    const validateMacApplication = vi.fn(async () => makeMacApplicationFixture(context.parent));
+    const spawn = vi.fn();
+
+    await expect(launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", fixture
+    ], launchOverrides(context, {
+      platform: "darwin",
+      validateMacApplication,
+      spawn: spawn as unknown as DogfoodDependencies["spawn"]
+    }))).rejects.toThrow(expectedMessage);
+    expect(validateMacApplication).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(fs.existsSync(join(context.dogfoodRoot, "human-e2e-sessions"))).toBe(false);
+  });
+
+  it("validates the fixed Microsoft app signature, TeamIdentifier, bundle executable, and CLI", async () => {
+    const context = makeBuildContext();
+    const application = makeMacApplicationFixture(context.parent);
+    const appPath = join(context.parent, "Visual Studio Code.app");
+    const calls: Array<{ command: string; args: string[] }> = [];
+    const executeFile = vi.fn(async (command: string, args: string[]) => {
+      calls.push({ command, args });
+      if (command === "/usr/bin/codesign" && args[0] === "-dv") {
+        return { stdout: "", stderr: "Identifier=com.microsoft.VSCode\nTeamIdentifier=UBF8T346G9\n" };
+      }
+      if (command === "/usr/libexec/PlistBuddy") return { stdout: "Code\n", stderr: "" };
+      return { stdout: "", stderr: "" };
+    });
+
+    await expect(validateMacAppBundle(appPath, {
+      fileSystem: fs as unknown as DogfoodFileSystem,
+      executeFile
+    })).resolves.toEqual(application);
+    expect(calls).toEqual([
+      { command: "/usr/bin/codesign", args: ["--verify", "--deep", "--strict", appPath] },
+      { command: "/usr/bin/codesign", args: ["-dv", "--verbose=4", appPath] },
+      { command: "/usr/libexec/PlistBuddy", args: ["-c", "Print :CFBundleExecutable", join(appPath, "Contents", "Info.plist")] }
+    ]);
+  });
+
+  it("does not create an isolated profile or spawn an app when signature verification fails", async () => {
+    const context = makeBuildContext();
+    buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const application = makeMacApplicationFixture(context.parent);
+    const fixture = join(context.parent, "fixture.nui");
+    writeText(fixture, "nui 1\n");
+    const executeFile = vi.fn(async () => { throw new Error("signature stderr: invalid seal"); });
+    const validateMacApplication = vi.fn(async (appPath: string) => {
+      expect(appPath).toBe("/Applications/Visual Studio Code.app");
+      return validateMacAppBundle(join(context.parent, "Visual Studio Code.app"), {
+        fileSystem: fs as unknown as DogfoodFileSystem,
+        executeFile
+      });
+    });
+    const spawn = vi.fn();
+
+    await expect(launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", fixture
+    ], launchOverrides(context, {
+      platform: "darwin",
+      validateMacApplication,
+      executeFile,
+      spawn: spawn as unknown as DogfoodDependencies["spawn"]
+    }))).rejects.toThrow("signature stderr: invalid seal");
+    expect(validateMacApplication).toHaveBeenCalledWith("/Applications/Visual Studio Code.app");
+    expect(spawn).not.toHaveBeenCalled();
+    expect(fs.existsSync(join(context.dogfoodRoot, "human-e2e-sessions"))).toBe(false);
+    expect(application.executablePath).toContain("Visual Studio Code.app");
+  });
+
+  it.each(["signature", "team", "unsafe-executable", "missing-executable", "missing-app"] as const)(
+    "rejects a macOS app with %s before isolated launch setup",
+    async (failure) => {
+      const context = makeBuildContext();
+      const application = makeMacApplicationFixture(context.parent);
+      const appPath = join(context.parent, "Visual Studio Code.app");
+      let calls = 0;
+      const executeFile = async (command: string, args: string[]): Promise<{ stdout: string; stderr: string }> => {
+        calls += 1;
+        if (failure === "signature" && command === "/usr/bin/codesign" && args[0] === "--verify") {
+          throw new Error("signature verification failed");
+        }
+        if (failure === "team" && args[0] === "-dv") return { stdout: "", stderr: "TeamIdentifier=OTHER\n" };
+        if (failure === "unsafe-executable" && command === "/usr/libexec/PlistBuddy") return { stdout: "../Code\n", stderr: "" };
+        if (failure === "missing-executable" && command === "/usr/libexec/PlistBuddy") return { stdout: "MissingCode\n", stderr: "" };
+        return command === "/usr/libexec/PlistBuddy"
+          ? { stdout: "Code\n", stderr: "" }
+          : { stdout: "", stderr: "TeamIdentifier=UBF8T346G9\n" };
+      };
+      const targetApp = failure === "missing-app" ? join(context.parent, "Missing.app") : appPath;
+
+      if (failure === "signature") {
+        await expect(validateMacAppBundle(targetApp, { fileSystem: fs as unknown as DogfoodFileSystem, executeFile }))
+          .rejects.toThrow("signature verification failed");
+      } else if (failure === "team") {
+        await expect(validateMacAppBundle(targetApp, { fileSystem: fs as unknown as DogfoodFileSystem, executeFile }))
+          .rejects.toThrow("TeamIdentifier=UBF8T346G9");
+      } else if (failure === "unsafe-executable") {
+        await expect(validateMacAppBundle(targetApp, { fileSystem: fs as unknown as DogfoodFileSystem, executeFile }))
+          .rejects.toThrow("unsafe CFBundleExecutable");
+      } else if (failure === "missing-executable") {
+        await expect(validateMacAppBundle(targetApp, { fileSystem: fs as unknown as DogfoodFileSystem, executeFile }))
+          .rejects.toThrow("app executable is missing or invalid");
+      } else {
+        await expect(validateMacAppBundle(targetApp, { fileSystem: fs as unknown as DogfoodFileSystem, executeFile }))
+          .rejects.toThrow("app bundle is missing or unreadable");
+      }
+      expect(calls).toBe(failure === "missing-app" ? 0 : failure === "signature" ? 1 : failure === "team" ? 2 : 3);
+      expect(application.executablePath).toContain("Visual Studio Code.app");
+    }
+  );
 
   it("rejects multiple positional targets and unknown options", () => {
     expect(() => parseLaunchArguments(["first.nui", "second.nui"])).toThrow("at most one");
