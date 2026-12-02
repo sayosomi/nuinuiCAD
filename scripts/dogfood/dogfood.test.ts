@@ -186,6 +186,79 @@ const failingOrSuccessfulSpawn = (
   return child as unknown as Pick<import("node:child_process").ChildProcess, "once">;
 };
 
+type JapaneseMetadataFixtureOptions = {
+  malformed?: boolean;
+  hash?: string | null;
+  extensionId?: string;
+  translationPath?: string;
+  createTranslation?: boolean;
+  includeJapaneseExtension?: boolean;
+};
+
+const launchDirectoryArgument = (args: readonly string[], name: string): string => {
+  const prefix = `${name}=`;
+  const argument = args.find((entry) => entry.startsWith(prefix));
+  if (argument === undefined) throw new Error(`Missing ${name} in captured launch args`);
+  return argument.slice(prefix.length);
+};
+
+const writeJapaneseLanguagePackMetadata = (
+  userDataPath: string,
+  extensionsPath: string,
+  options: JapaneseMetadataFixtureOptions = {}
+): string => {
+  const metadataPath = join(userDataPath, "languagepacks.json");
+  if (options.malformed) {
+    writeText(metadataPath, "{\"ja\":\n");
+    return metadataPath;
+  }
+  const translationPath = options.translationPath ?? join(
+    extensionsPath,
+    "ms-ceintl.vscode-language-pack-ja-1.0.0",
+    "translations",
+    "main.i18n.json"
+  );
+  if (options.createTranslation !== false) writeText(translationPath, "{}\n");
+  const japaneseEntry: Record<string, unknown> = {
+    hash: options.hash === undefined ? "japanese-pack-hash" : options.hash,
+    extensions: options.includeJapaneseExtension === false ? [] : [{
+      extensionIdentifier: {
+        id: options.extensionId ?? "MS-CEINTL.vscode-language-pack-ja",
+        uuid: "test-language-pack-uuid"
+      },
+      version: "1.0.0"
+    }],
+    translations: { vscode: translationPath }
+  };
+  writeText(metadataPath, `${JSON.stringify({ ja: japaneseEntry }, null, 2)}\n`);
+  return metadataPath;
+};
+
+const createControlledSpawn = () => {
+  const calls: Array<{ command: string; args: string[]; options: DogfoodSpawnOptions }> = [];
+  const children: EventEmitter[] = [];
+  const waiters = new Map<number, () => void>();
+  const waitForCall = (count: number): Promise<void> => {
+    if (calls.length >= count) return Promise.resolve();
+    return new Promise((resolveWaiter) => waiters.set(count, resolveWaiter));
+  };
+  const spawn = vi.fn((command: string, args: string[], options: DogfoodSpawnOptions) => {
+    const child = new EventEmitter();
+    child.on("error", () => undefined);
+    child.on("close", () => undefined);
+    calls.push({ command, args, options });
+    children.push(child);
+    for (const [count, resolveWaiter] of waiters) {
+      if (calls.length >= count) {
+        waiters.delete(count);
+        resolveWaiter();
+      }
+    }
+    return child as unknown as Pick<import("node:child_process").ChildProcess, "once">;
+  });
+  return { spawn, calls, children, waitForCall };
+};
+
 describe("dogfood snapshot identity and paths", () => {
   it("derives an exact deterministic identity and metadata for the process tuple", () => {
     const identity = createSnapshotIdentity(SHA_A, process.platform, process.arch);
@@ -971,14 +1044,21 @@ describe("dogfood launcher validation and runtime boundary", () => {
     const fixture = join(context.parent, "fixtures", "sleeve.nui");
     writeText(fixture, "nui 1\n");
     const calls: Array<{ command: string; args: string[]; options?: DogfoodExecFileOptions }> = [];
+    let languagePackMetadataPath = "";
     const executeFile = vi.fn(async (command: string, args: string[], options?: DogfoodExecFileOptions) => {
       calls.push({ command, args, options });
       if (args.includes("--list-extensions")) {
+        languagePackMetadataPath = writeJapaneseLanguagePackMetadata(
+          launchDirectoryArgument(args, "--user-data-dir"),
+          launchDirectoryArgument(args, "--extensions-dir")
+        );
         return { stdout: "ms-ceintl.VSCODE-LANGUAGE-PACK-JA@1.0.0\n", stderr: "" };
       }
       return { stdout: "", stderr: "" };
     });
     const capture: { command?: string; args?: string[]; options?: DogfoodSpawnOptions } = {};
+    const spawn = vi.fn(failingOrSuccessfulSpawn(capture, 23));
+    const messages: string[] = [];
     const environment: NodeJS.ProcessEnv = {
       NUINUICAD_VSCODE_CLI: "/ignored/daily-code",
       ELECTRON_RUN_AS_NODE: "inherited-electron",
@@ -997,23 +1077,27 @@ describe("dogfood launcher validation and runtime boundary", () => {
       PATH: "/usr/bin:/bin"
     };
 
-    await launchDogfood([
+    const result = await launchDogfood([
       "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
     ], launchOverrides(context, {
       platform: "darwin",
       environment,
       validateMacApplication: async () => application,
       executeFile,
-      spawn: failingOrSuccessfulSpawn(capture)
+      spawn,
+      print: (message) => messages.push(message)
     }));
 
     expect(calls).toHaveLength(2);
+    expect(result).toBe(23);
     expect(calls.map(({ command }) => command)).toEqual([application.cliPath, application.cliPath]);
     const userDataArguments = calls[0]?.args.slice(0, 2);
     expect(calls[0]?.args).toEqual([
       ...(userDataArguments ?? []), "--install-extension", "MS-CEINTL.vscode-language-pack-ja"
     ]);
     expect(calls[1]?.args).toEqual([...(userDataArguments ?? []), "--list-extensions", "--show-versions"]);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(languagePackMetadataPath)).toBe(true);
     expect(calls.map(({ options }) => options?.env)).toEqual([
       sanitizedEnvironment,
       sanitizedEnvironment
@@ -1037,6 +1121,241 @@ describe("dogfood launcher validation and runtime boundary", () => {
     }
     expect(environment).toEqual(originalEnvironment);
     expect(process.env).toEqual(originalProcessEnvironment);
+    expect(messages.some((message) => message.includes("preparation only"))).toBe(false);
+  });
+
+  it("prepares missing Japanese locale metadata, waits for the first exit, then relaunches once identically", async () => {
+    const context = makeBuildContext();
+    const metadata = buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const application = makeMacApplicationFixture(context.parent);
+    const fixture = join(context.parent, "fixture.nui");
+    writeText(fixture, "nui 1\n");
+    const currentPath = join(context.dogfoodRoot, "current.json");
+    fs.writeFileSync(currentPath, "not-json\n", "utf8");
+    const unchangedCurrent = fs.readFileSync(currentPath, "utf8");
+    const executeFile = vi.fn(async () => ({ stdout: "MS-CEINTL.vscode-language-pack-ja@1.0.0\n", stderr: "" }));
+    const controlled = createControlledSpawn();
+    const messages: string[] = [];
+    const forbiddenWrites: string[] = [];
+    const fileSystem = new Proxy(fs as unknown as DogfoodFileSystem, {
+      get(target, property) {
+        const value = Reflect.get(target, property) as unknown;
+        if (property === "writeFileSync" && typeof value === "function") {
+          return (...args: unknown[]): unknown => {
+            const path = typeof args[0] === "string" ? args[0] : "";
+            if (path.endsWith("languagepacks.json") || /[\\/]clp[\\/]/.test(path)) forbiddenWrites.push(path);
+            return value.apply(target, args);
+          };
+        }
+        return value;
+      }
+    }) as DogfoodFileSystem;
+
+    const launchPromise = launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
+    ], launchOverrides(context, {
+      fileSystem,
+      platform: "darwin",
+      validateMacApplication: async () => application,
+      executeFile,
+      spawn: controlled.spawn,
+      print: (message) => messages.push(message)
+    }));
+    const settledLaunch = launchPromise.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error })
+    );
+    await controlled.waitForCall(1);
+
+    expect(controlled.calls).toHaveLength(1);
+    expect(messages.some((message) => message.includes("preparation only"))).toBe(true);
+    expect(executeFile).toHaveBeenCalledTimes(2);
+    const firstCall = controlled.calls[0];
+    expect(firstCall).toBeDefined();
+    writeJapaneseLanguagePackMetadata(
+      launchDirectoryArgument(firstCall!.args, "--user-data-dir"),
+      launchDirectoryArgument(firstCall!.args, "--extensions-dir")
+    );
+    controlled.children[0]?.emit("exit", 0, null);
+    controlled.children[0]?.emit("close", 0, null);
+    await controlled.waitForCall(2);
+
+    expect(controlled.calls).toHaveLength(2);
+    expect(controlled.calls[1]).toEqual(firstCall);
+    expect(executeFile).toHaveBeenCalledTimes(2);
+    controlled.children[1]?.emit("exit", 23, null);
+    controlled.children[1]?.emit("close", 23, null);
+
+    await expect(settledLaunch).resolves.toEqual({ value: 23 });
+    expect(controlled.calls[0]?.command).toBe(application.executablePath);
+    expect(controlled.calls[0]?.args).toContain(`--extensionDevelopmentPath=${resolve(snapshotPathFor(context, metadata.identity), "extension")}`);
+    expect(controlled.calls[0]?.args.at(-1)).toBe(fixture);
+    expect(controlled.calls[0]?.options.env.NUINUICAD_RUST_EVALUATION_BINARY)
+      .toBe(resolve(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/")));
+    expect(forbiddenWrites).toEqual([]);
+    expect(fs.readFileSync(currentPath, "utf8")).toBe(unchangedCurrent);
+  });
+
+  it.each([
+    { label: "malformed", options: { malformed: true } },
+    { label: "empty hash", options: { hash: "" } },
+    { label: "unknown extension", options: { extensionId: "publisher.other-pack" } },
+    { label: "missing translation file", options: { createTranslation: false } },
+    { label: "outside translation path", options: { translationPath: "outside", createTranslation: true } }
+  ] as const)("rejects invalid or unsafe pre-launch Japanese metadata ($label) without spawning", async ({ options }) => {
+    const context = makeBuildContext();
+    buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const application = makeMacApplicationFixture(context.parent);
+    const fixture = join(context.parent, "fixture.nui");
+    writeText(fixture, "nui 1\n");
+    const executeFile = vi.fn(async (_command: string, args: string[]) => {
+      if (args.includes("--list-extensions")) {
+        const userDataPath = launchDirectoryArgument(args, "--user-data-dir");
+        const extensionsPath = launchDirectoryArgument(args, "--extensions-dir");
+        const fixtureOptions: JapaneseMetadataFixtureOptions = {
+          ...options,
+          ...(options.translationPath === "outside" ? { translationPath: join(context.parent, "outside.i18n.json") } : {})
+        };
+        writeJapaneseLanguagePackMetadata(userDataPath, extensionsPath, fixtureOptions);
+      }
+      return { stdout: "MS-CEINTL.vscode-language-pack-ja@1.0.0\n", stderr: "" };
+    });
+    const spawn = vi.fn();
+
+    await expect(launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
+    ], launchOverrides(context, {
+      platform: "darwin",
+      validateMacApplication: async () => application,
+      executeFile,
+      spawn: spawn as unknown as DogfoodDependencies["spawn"]
+    }))).rejects.toThrow(/metadata is invalid or unsafe/);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(executeFile).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["missing", "malformed", "unsafe"] as const)(
+    "does not relaunch when Japanese metadata is %s after the preparation window exits",
+    async (metadataState) => {
+      const context = makeBuildContext();
+      buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+      const application = makeMacApplicationFixture(context.parent);
+      const fixture = join(context.parent, "fixture.nui");
+      writeText(fixture, "nui 1\n");
+      const executeFile = vi.fn(async () => ({ stdout: "MS-CEINTL.vscode-language-pack-ja@1.0.0\n", stderr: "" }));
+      const controlled = createControlledSpawn();
+      const launchPromise = launchDogfood([
+        "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
+      ], launchOverrides(context, {
+        platform: "darwin",
+        validateMacApplication: async () => application,
+        executeFile,
+        spawn: controlled.spawn
+      }));
+      const settledLaunch = launchPromise.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error })
+      );
+      await controlled.waitForCall(1);
+      const firstCall = controlled.calls[0];
+      expect(firstCall).toBeDefined();
+      if (metadataState === "malformed") {
+        writeJapaneseLanguagePackMetadata(
+          launchDirectoryArgument(firstCall!.args, "--user-data-dir"),
+          launchDirectoryArgument(firstCall!.args, "--extensions-dir"),
+          { malformed: true }
+        );
+      } else if (metadataState === "unsafe") {
+        writeJapaneseLanguagePackMetadata(
+          launchDirectoryArgument(firstCall!.args, "--user-data-dir"),
+          launchDirectoryArgument(firstCall!.args, "--extensions-dir"),
+          { translationPath: join(context.parent, "outside-after-preparation.i18n.json") }
+        );
+      }
+      controlled.children[0]?.emit("exit", 0, null);
+      controlled.children[0]?.emit("close", 0, null);
+
+      const outcome = await settledLaunch;
+      expect(outcome).toHaveProperty("error");
+      expect((outcome as { error: Error }).error.message).toContain("Japanese locale setup did not produce safe language-pack metadata");
+      expect(controlled.calls).toHaveLength(1);
+      expect(executeFile).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it.each([
+    { kind: "spawn error", expected: "Could not launch VS Code: preparation spawn failed" },
+    { kind: "signal", expected: "signal SIGTERM" },
+    { kind: "nonzero exit", expected: "exit code 7" }
+  ] as const)("does not relaunch after preparation %s", async ({ kind, expected }) => {
+    const context = makeBuildContext();
+    buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const application = makeMacApplicationFixture(context.parent);
+    const fixture = join(context.parent, "fixture.nui");
+    writeText(fixture, "nui 1\n");
+    const executeFile = vi.fn(async () => ({ stdout: "MS-CEINTL.vscode-language-pack-ja@1.0.0\n", stderr: "" }));
+    const controlled = createControlledSpawn();
+    const launchPromise = launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
+    ], launchOverrides(context, {
+      platform: "darwin",
+      validateMacApplication: async () => application,
+      executeFile,
+      spawn: controlled.spawn
+    }));
+    const settledLaunch = launchPromise.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error })
+    );
+    await controlled.waitForCall(1);
+
+    if (kind === "spawn error") controlled.children[0]?.emit("error", new Error("preparation spawn failed"));
+    else if (kind === "signal") controlled.children[0]?.emit("exit", null, "SIGTERM");
+    else controlled.children[0]?.emit("exit", 7, null);
+    controlled.children[0]?.emit("close", null, null);
+
+    const outcome = await settledLaunch;
+    expect(outcome).toHaveProperty("error");
+    expect((outcome as { error: Error }).error.message).toContain(expected);
+    expect(controlled.calls).toHaveLength(1);
+    expect(executeFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not relaunch when the exact snapshot is corrupted after preparation", async () => {
+    const context = makeBuildContext();
+    const metadata = buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const application = makeMacApplicationFixture(context.parent);
+    const fixture = join(context.parent, "fixture.nui");
+    writeText(fixture, "nui 1\n");
+    const executeFile = vi.fn(async () => ({ stdout: "MS-CEINTL.vscode-language-pack-ja@1.0.0\n", stderr: "" }));
+    const controlled = createControlledSpawn();
+    const launchPromise = launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
+    ], launchOverrides(context, {
+      platform: "darwin",
+      validateMacApplication: async () => application,
+      executeFile,
+      spawn: controlled.spawn
+    }));
+    const settledLaunch = launchPromise.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error })
+    );
+    await controlled.waitForCall(1);
+    const firstCall = controlled.calls[0];
+    expect(firstCall).toBeDefined();
+    writeJapaneseLanguagePackMetadata(
+      launchDirectoryArgument(firstCall!.args, "--user-data-dir"),
+      launchDirectoryArgument(firstCall!.args, "--extensions-dir")
+    );
+    fs.appendFileSync(join(snapshotPathFor(context, metadata.identity), "extension", "dist", "extension.js"), "corrupt after preparation\n");
+    controlled.children[0]?.emit("exit", 0, null);
+    controlled.children[0]?.emit("close", 0, null);
+
+    const outcome = await settledLaunch;
+    expect(outcome).toHaveProperty("error");
+    expect((outcome as { error: Error }).error.message).toContain("content hash mismatch");
+    expect(controlled.calls).toHaveLength(1);
   });
 
   it("returns the isolated host exit code unchanged", async () => {

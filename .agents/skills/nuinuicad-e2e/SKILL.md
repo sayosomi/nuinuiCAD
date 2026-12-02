@@ -41,6 +41,8 @@ Retry the exact tested-SHA launch after a successful build. Stop for any snapsho
 
 Before testing, show the Human the printed SHA, absolute snapshot path, and isolated profile root. The Human confirms that the window is an Extension Development Host with the intended fixture open, and confirms Japanese UI text when `--locale ja` was requested. The isolated profile is fresh and does not use the daily VS Code profile.
 
+For `--locale ja`, the launcher may identify the first window as preparation only because VS Code has not created its language metadata yet. The Human closes only that preparation window when instructed. After the launcher opens the final host, the Human confirms Japanese UI text there.
+
 Give the Human the concrete actions and expected results from the Issue. Record the Human's actual observation for each Issue, test case, fixture, action, and oracle as `PASS`, `FAIL`, `BLOCKED`, or `unexecuted`. Keep environment/setup problems separate from product results. Do not infer a pass from a successful build, spawn, or printed SHA.
 
 The Human closes only the test VS Code window. If it is unclear whether an isolated profile is still in use, leave that exact directory in place and report it for follow-up.

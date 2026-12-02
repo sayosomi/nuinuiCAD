@@ -12,7 +12,8 @@ Use these notes only for the matching problem. They are diagnostics, not routine
 
 - Isolated launch uses `/Applications/Visual Studio Code.app`. It verifies the app signature and requires `TeamIdentifier=UBF8T346G9`; it reads the executable name from `Contents/Info.plist` and uses the executable inside `Contents/MacOS`.
 - `--locale ja` installs and checks `MS-CEINTL.vscode-language-pack-ja` in that isolated session's own user-data and extensions directories. It does not install into the daily profile. If installation or verification fails, the Extension Development Host is not started.
-- The Human confirms the actual UI language. A mismatch is setup `BLOCKED`, not a product `FAIL`.
+- If the launcher identifies the first Japanese window as preparation only, it may display English. The Human closes only that window when instructed. The launcher waits for it to exit before opening the final host; the Human confirms Japanese UI text in that final window.
+- If locale setup stops with an error, keep the isolated profile for diagnosis. Do not modify VS Code's language metadata. A mismatch in the final host is setup `BLOCKED`, not a product `FAIL`.
 
 ## Canvas pointer input appears stuck
 
