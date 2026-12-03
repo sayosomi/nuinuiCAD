@@ -44,7 +44,7 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.pickReferenceFromCanvas", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.convertPointToXYOffset", `(${sourceWhen} && nuinuiCAD.coordinatePointConversionSourceTarget) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (${coordinatePointConversionExplorerWhen})`],
   ["nuinuiCAD.convertPointToAngleDistanceOffset", `(${sourceWhen} && nuinuiCAD.coordinatePointConversionSourceTarget) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (${coordinatePointConversionExplorerWhen})`],
-  ["nuinuiCAD.replaceGeometryReferences", `${sourceWhen} && !editorReadonly && nuinuiCAD.geometryReferenceRetargetSourceTarget`],
+  ["nuinuiCAD.replaceGeometryReferences", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.stepSourceValueForward", `${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`],
   ["nuinuiCAD.stepSourceValueBackward", `${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`],
   ["nuinuiCAD.clearCanvasSelection", canvasSelectionEnablement],

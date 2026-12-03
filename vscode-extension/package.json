@@ -779,7 +779,7 @@
       {
         "command": "nuinuiCAD.replaceGeometryReferences",
         "title": "%command.replaceGeometryReferences.title%",
-        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.geometryReferenceRetargetSourceTarget"
+        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
       },
       {
         "command": "nuinuiCAD.stepSourceValueForward",

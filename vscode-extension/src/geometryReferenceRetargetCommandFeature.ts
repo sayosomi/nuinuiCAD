@@ -4,7 +4,6 @@ import {
   queryDslGeometryReferenceRetargetTarget,
   type DslGeometryReferenceRetargetCandidate,
   type DslGeometryReferenceRetargetEdit,
-  type DslGeometryReferenceRetargetTarget,
   type DslGeometryReferenceRetargetSemanticSnapshot
 } from "@nuinuicad/nui-language";
 import {
@@ -20,14 +19,10 @@ import {
 import { nativeShowQuickPick } from "./nativeQuickInput";
 
 export const VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID = "nuinuiCAD.replaceGeometryReferences";
-export const VSCODE_GEOMETRY_REFERENCE_RETARGET_CONTEXT_KEY = "nuinuiCAD.geometryReferenceRetargetSourceTarget";
 
 type GeometryReferenceRetargetQuickPickItem = vscode.QuickPickItem & {
   candidate: DslGeometryReferenceRetargetCandidate;
 };
-
-const sameDocument = (left: vscode.TextDocument, right: vscode.TextDocument): boolean =>
-  left === right || left.uri.toString() === right.uri.toString();
 
 const isSupportedWritableSourceEditor = (
   editor: vscode.TextEditor | undefined
@@ -48,7 +43,6 @@ type SourceState = {
   };
   semantic: DslGeometryReferenceRetargetSemanticSnapshot | undefined;
   session: NuiLanguageAnalysisSession;
-  target: DslGeometryReferenceRetargetTarget | null;
 };
 
 const sourceStateForEditor = (
@@ -71,17 +65,8 @@ const sourceStateForEditor = (
     normalizedSourceOffset,
     source,
     semantic,
-    session: languageAnalysisSession,
-    target: queryDslGeometryReferenceRetargetTarget({ source, semantic }, normalizedSourceOffset)
+    session: languageAnalysisSession
   };
-};
-
-export const geometryReferenceRetargetTargetForEditor = (
-  editor: vscode.TextEditor | undefined,
-  languageAnalysisSession: NuiLanguageAnalysisSession
-): DslGeometryReferenceRetargetTarget | null => {
-  if (!isSupportedWritableSourceEditor(editor)) return null;
-  return sourceStateForEditor(editor, languageAnalysisSession).target;
 };
 
 const quickPickItemsFor = (
@@ -150,49 +135,43 @@ export const registerVscodeGeometryReferenceRetargetFeature = ({
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
   displayLanguageFor?: () => string;
 }): vscode.Disposable => {
-  let contextUpdate: Promise<void> = Promise.resolve();
-
-  const setContext = (available: boolean): void => {
-    contextUpdate = contextUpdate
-      .catch(() => undefined)
-      .then(() => Promise.resolve(vscode.commands.executeCommand(
-        "setContext",
-        VSCODE_GEOMETRY_REFERENCE_RETARGET_CONTEXT_KEY,
-        available
-      )))
-      .then(() => undefined);
-  };
-
-  const refreshContext = (editor: vscode.TextEditor | undefined = vscode.window.activeTextEditor): void => {
-    setContext(Boolean(
-      isSupportedWritableSourceEditor(editor) &&
-      sourceStateForEditor(editor, languageAnalysisSessionFor(editor.document)).target
-    ));
-  };
-
   const execute = async (): Promise<void> => {
     const editor = vscode.window.activeTextEditor;
     if (!isSupportedWritableSourceEditor(editor)) return;
     const displayLanguage = displayLanguageFor();
 
-    const captured = sourceStateForEditor(editor, languageAnalysisSessionFor(editor.document));
-    if (!captured.target) {
-      refreshContext(editor);
+    const document = editor.document;
+    const documentVersion = document.version;
+    const unavailable = () => void vscode.window.showErrorMessage(
+      `nuinuiCAD: ${plannerFailureMessage("unavailable-semantics", displayLanguage)}`
+    );
+    let captured: SourceState;
+    try {
+      captured = sourceStateForEditor(editor, languageAnalysisSessionFor(document));
+    } catch {
+      unavailable();
+      return;
+    }
+
+    if (!captured.semantic) {
+      unavailable();
+      return;
+    }
+    const target = queryDslGeometryReferenceRetargetTarget(captured, captured.normalizedSourceOffset);
+    if (!target) {
       void vscode.window.showErrorMessage(
         geometryReferenceRetargetTranslatorFor(displayLanguage)("geometryReferenceRetarget.placeCaret")
       );
       return;
     }
-    if (captured.target.candidates.length === 0) {
+    if (target.candidates.length === 0) {
       void vscode.window.showErrorMessage(
         geometryReferenceRetargetTranslatorFor(displayLanguage)("geometryReferenceRetarget.noCandidate")
       );
       return;
     }
 
-    const document = editor.document;
-    const documentVersion = document.version;
-    const items = quickPickItemsFor(captured.target.candidates, displayLanguage);
+    const items = quickPickItemsFor(target.candidates, displayLanguage);
     const selected = await nativeShowQuickPick(items, {
       placeHolder: geometryReferenceRetargetTranslatorFor(displayLanguage)("geometryReferenceRetarget.pickerPlaceholder"),
       matchOnDescription: true,
@@ -202,9 +181,9 @@ export const registerVscodeGeometryReferenceRetargetFeature = ({
 
     const currentEditor = vscode.window.activeTextEditor;
     if (
-      !currentEditor ||
+      !isSupportedWritableSourceEditor(currentEditor) ||
       currentEditor !== editor ||
-      !sameDocument(currentEditor.document, document) ||
+      currentEditor.document !== document ||
       document.version !== documentVersion ||
       document.getText() !== captured.rawSource
     ) {
@@ -214,7 +193,13 @@ export const registerVscodeGeometryReferenceRetargetFeature = ({
       return;
     }
 
-    const current = sourceStateForEditor(editor, captured.session);
+    let current: SourceState;
+    try {
+      current = sourceStateForEditor(editor, captured.session);
+    } catch {
+      unavailable();
+      return;
+    }
     const result = planDslGeometryReferenceRetargetEditsResult(
       {
         source: current.source,
@@ -238,8 +223,10 @@ export const registerVscodeGeometryReferenceRetargetFeature = ({
 
     if (
       vscode.window.activeTextEditor !== editor ||
+      !isSupportedWritableSourceEditor(editor) ||
+      editor.document !== document ||
       document.version !== documentVersion ||
-      document.getText() !== current.rawSource
+      document.getText() !== captured.rawSource
     ) {
       void vscode.window.showErrorMessage(
         geometryReferenceRetargetTranslatorFor(displayLanguage)("geometryReferenceRetarget.sourceChangedBeforeApply")
@@ -256,32 +243,8 @@ export const registerVscodeGeometryReferenceRetargetFeature = ({
       void vscode.window.showErrorMessage(
         geometryReferenceRetargetTranslatorFor(displayLanguage)("geometryReferenceRetarget.applyFailed")
       );
-      return;
     }
-    refreshContext(editor);
   };
 
-  const command = vscode.commands.registerCommand(
-    VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID,
-    execute
-  );
-  const activeEditorListener = vscode.window.onDidChangeActiveTextEditor((editor) => refreshContext(editor));
-  const selectionListener = vscode.window.onDidChangeTextEditorSelection((event) => {
-    if (event.textEditor === vscode.window.activeTextEditor) refreshContext(event.textEditor);
-  });
-  const documentChangeListener = vscode.workspace.onDidChangeTextDocument((event) => {
-    const editor = vscode.window.activeTextEditor;
-    if (editor && sameDocument(editor.document, event.document)) refreshContext(editor);
-  });
-  const closeListener = vscode.workspace.onDidCloseTextDocument(() => refreshContext(vscode.window.activeTextEditor));
-
-  refreshContext();
-  return vscode.Disposable.from(
-    command,
-    activeEditorListener,
-    selectionListener,
-    documentChangeListener,
-    closeListener,
-    { dispose: () => setContext(false) }
-  );
+  return vscode.commands.registerCommand(VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID, execute);
 };
