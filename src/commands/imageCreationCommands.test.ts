@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addImage, commitPendingImageImport } from "./imageCreationCommands";
-import { sampleElements } from "../sampleData";
+import { sampleElements } from "../test/fixtures/sampleData";
 import { DEFAULT_CANVAS_VIEWPORT, useCadStore } from "../state/useCadStore";
 
 const originalCreateObjectUrl = Object.getOwnPropertyDescriptor(URL, "createObjectURL");

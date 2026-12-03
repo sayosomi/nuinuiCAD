@@ -9,6 +9,7 @@ import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { DEFAULT_CANVAS_VIEWPORT, initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import { publishTestCanvasSelectionEligibility } from "../test/canvasSelectionTestUtils";
+import { sampleDocumentData } from "../test/fixtures/sampleData";
 import { viewModeCommandDefinitions } from "./viewModeCommandDefinitions";
 
 const pointElement = (id: string, x: number, y: number): CadElement => ({
@@ -499,6 +500,7 @@ describe("Canvas history fallback commands", () => {
   beforeEach(() => {
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
+    useCadDocumentStore.getState().replaceDocument(sampleDocumentData(), null);
   });
 
   it("consumes local Canvas selection history before document history for Undo", () => {

@@ -170,6 +170,7 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     const valid = transition === "completed"
       ? generatedSource.replace("reverse ()", "reverse Mark[1]()")
       : generatedSource.replace("  reverse ()\n", "");
+    if (prior === "none") await send({ type: "replaceTextDocument", sourceText: base, documentVersion: 0 });
     if (prior === "generated") await send({ type: "replaceTextDocument", sourceText: `${valid}\n// accepted baseline`, documentVersion: 0 });
     if (prior === "empty") await send({ type: "replaceTextDocument", sourceText: "nui 1", documentVersion: 0 });
     if (prior !== "none") {
@@ -181,10 +182,10 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
       ? { type: "commitText", sourceText: valid, documentVersion: 1, reason: "edit" }
       : { type: "replaceTextDocument", sourceText: valid, documentVersion: 1 });
     await waitFor(() => expect(api.held.length).toBeGreaterThan(0));
-    // Drain only the startup request. The same single-flight production
-    // transport now sends (and holds) the generated baseline request.
+    // Drain only the explicit fixture Source request. The same single-flight
+    // production transport then sends (and holds) the generated baseline request.
     if (prior === "none") await act(async () => { api.flush(); });
-    expect(api.held).toHaveLength(1);
+    await waitFor(() => expect(api.held).toHaveLength(1));
     const baselineRequest = api.postMessage.mock.calls.map(([message]) => message)
       .filter(message => message.type === "rustEvaluationRequest").at(-1)!;
     expect((baselineRequest.input as EvaluateDocumentInput).elements).not.toHaveLength(0);
@@ -650,7 +651,7 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
       ? generatedSource.replace("reverse ()", "reverse Mark[1]()")
       : generatedSource.replace("  reverse ()\n", "");
     await send({ type: "replaceTextDocument", sourceText: valid, documentVersion: 1 });
-    await act(async () => { api.flush(); }); // Baseline response is now in flight.
+    await waitFor(() => expect(api.held).toHaveLength(1)); // Baseline response is now in flight.
     expect(api.held).toHaveLength(1);
     await changeSource(generatedSource, "warm");
     const request = requestFor(generatedSource);

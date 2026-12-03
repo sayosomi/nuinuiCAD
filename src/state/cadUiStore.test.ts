@@ -6,6 +6,7 @@ import { startSession } from "../commands/commandLineSession";
 import type { CreationRecipe } from "../commands/creationRecipes";
 import { replaceCanvasSelection, selectElement } from "../commands/selectionCommands";
 import type { CadElement } from "../types/geometry";
+import { sampleDocumentData } from "../test/fixtures/sampleData";
 
 const commandLineRecipe: CreationRecipe = {
   type: "line",
@@ -19,6 +20,7 @@ describe("cadUiStore group fold state", () => {
   beforeEach(() => {
     useCadUiStore.setState(initialCadUiState());
     useCadDocumentStore.setState(initialCadDocumentState());
+    useCadDocumentStore.getState().replaceDocument(sampleDocumentData(), null);
     const elements = useCadDocumentStore.getState().elements;
     useCadUiStore.getState().setCanvasSelectionEligibility(
       elements,
@@ -308,6 +310,7 @@ describe("cadUiStore element/binding selection mutual exclusion", () => {
   beforeEach(() => {
     useCadUiStore.setState(initialCadUiState());
     useCadDocumentStore.setState(initialCadDocumentState());
+    useCadDocumentStore.getState().replaceDocument(sampleDocumentData(), null);
     const elements = useCadDocumentStore.getState().elements;
     useCadUiStore.getState().setCanvasSelectionEligibility(
       elements,

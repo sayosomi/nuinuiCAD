@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { sampleElements } from "../sampleData";
+import { sampleDocumentData, sampleElements } from "../test/fixtures/sampleData";
 import { dslTextForElements } from "@nuinuicad/nui-language";
 import { commitDocumentChangeAndSelect } from "../commands/commitDocumentChangeAndSelect";
 import { defaultVisibilityProfile } from "@nuinuicad/nui-language";
@@ -27,12 +27,25 @@ import {
 describe("cadDocumentStore file state", () => {
   beforeEach(() => {
     useCadDocumentStore.setState(initialCadDocumentState());
+    useCadDocumentStore.getState().replaceDocument(sampleDocumentData(), null);
     publishTestCanvasSelectionEligibility();
   });
 
   afterEach(() => {
     abortBenchmarkSample();
     drainCompletedBenchmarkSamples();
+  });
+
+  it("starts from a canonical empty saved document", () => {
+    const initial = initialCadDocumentState();
+
+    expect(initial.elements).toEqual([]);
+    expect(initial.doc.document.elements).toEqual([]);
+    expect(initial.currentFilePath).toBeNull();
+    expect(initial.savedSourceText).toBe(initial.sourceText);
+    expect(initial.dirtySinceSave).toBe(false);
+    expect(initial.past).toEqual([]);
+    expect(initial.future).toEqual([]);
   });
 
   it("starts and binds source timing only for editor-origin commits", () => {

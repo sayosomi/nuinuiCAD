@@ -5394,6 +5394,9 @@ describe("VS Code production document lifecycle", () => {
             }));
             await waitFor(() => expect(planAt(9)).toBeDefined());
           } else if (scenario === "Source Reveal") {
+            // The formal plan can render while authored export validation is still running.
+            // Let that background check settle so Reveal, not export, detects the disk change.
+            await waitFor(() => expect(screen.getByRole("button", { name: "Export SVG" })).toBeEnabled());
             const position = document.positionAt(source.indexOf("group G") + "group ".length);
             editor.selection = { anchor: position, active: position, start: position, end: position };
             mocks.activeTabInput = new mocks.TabInputText(document.uri);
