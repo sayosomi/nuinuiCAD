@@ -92,12 +92,6 @@
         "when": "activeWebviewPanelId == 'nuinuiCAD.outputPreview'"
       },
       {
-        "command": "nuinuiCAD.createGeometry",
-        "key": "ctrl+shift+alt+n",
-        "mac": "ctrl+shift+n",
-        "when": "editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
-      },
-      {
         "command": "nuinuiCAD.createFreePointAtPointer",
         "key": "ctrl+shift+alt+n",
         "mac": "ctrl+shift+n",
@@ -388,10 +382,6 @@
           "when": "false"
         },
         {
-          "command": "nuinuiCAD.createGeometry",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
-        },
-        {
           "command": "nuinuiCAD.createFreePointAtPointer",
           "when": "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive"
         },
@@ -665,11 +655,6 @@
       ],
       "editor/context": [
         {
-          "command": "nuinuiCAD.createGeometry",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly",
-          "group": "2_nuinuiCAD@0"
-        },
-        {
           "command": "nuinuiCAD.revealInCanvas",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.revealInCanvasSourceTarget",
           "group": "2_nuinuiCAD@1"
@@ -915,10 +900,6 @@
         "shortTitle": "%command.duplicateAsSnapshot.shortTitle%",
         "category": "nuinuiCAD",
         "enablement": "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection"
-      },
-      {
-        "command": "nuinuiCAD.createGeometry",
-        "title": "%command.createGeometry.title%"
       },
       {
         "command": "nuinuiCAD.createFreePointAtPointer",

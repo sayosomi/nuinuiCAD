@@ -621,10 +621,7 @@ language providers do not start runtime evaluation.
 
 Primary:
 
-- `vscode-extension/src/sourceCreationCommandFeature.ts`
-- `vscode-extension/src/sourceCreationFlow.ts`
-- `src/commands/sourceCreationTemplatePlan.ts`
-- `src/commands/sourceCreationInsertion.ts`
+- `src/commands/sourceCreationInsertion.ts` (shared source-edit boundary)
 - `vscode-extension/src/sourceValueStepCommandFeature.ts`
 
 Source uses VS Code's built-in **Insert Snippet** and **Configure Snippets**
@@ -638,11 +635,13 @@ into user files, run a first-use setup flow, or provide its own generic
 insertion command. Previously copied legacy snippets remain user-owned and
 must be updated manually to use current nui syntax.
 
-**Create Geometry** remains a specialized dynamic authoring flow backed by its
-existing plan and materializer. Output Preview displays and exports outputs
-declared in Source; when none exist, its instructions direct the user to add a
-`print` or `svg` declaration in Source. Shared source insertion rules used by
-other semantic edits remain unchanged.
+Geometry and Extract declarations are authored directly in Source or inserted
+with VS Code's built-in **Insert Snippet** command using user-managed snippets.
+There is no extension-owned Create Geometry picker or template generator.
+Output Preview displays and exports outputs declared in Source; when none
+exist, its instructions direct the user to add a `print` or `svg` declaration
+in Source. Shared source insertion rules used by semantic edits remain
+unchanged.
 
 Source value stepping similarly uses a host-neutral edit plan and one guarded
 native source edit.

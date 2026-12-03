@@ -911,9 +911,8 @@ An export checks the selected dependency closure, so an invalid unselected part
 does not block an unrelated healthy layer or placement. Layout group placement
 uses each part's actual enclosing group; the source can be placed separately.
 
-In Source, use **Create Geometry** to build Extract declarations, including
-one-middle, two-part, and three-part forms. VS Code's built-in **Insert
-Snippet** command is available for snippets that you configure in your profile
+In Source, write Extract declarations directly or use VS Code's built-in
+**Insert Snippet** command with a snippet that you configure in your profile
 `nui.json` or workspace `.vscode/*.code-snippets` file; see [VS Code snippets](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/syntax.md#vs-code-snippets).
 Completion, definition, references, F2 rename and independent Reference Pick
 slots cover the source and both boundaries, including an unfinished right
@@ -1856,12 +1855,14 @@ Transformation headers use bare references for targets: `extend AB.end(...)`,
 and occurrences. Arguments read the preceding recipe prefix. Public stages,
 transformation `as`, `.base`, `.final` and stage branches are rejected.
 
-Create Geometry emits an editable header target hole. Pick from Canvas works
-in that empty hole, in an incomplete target list, or on an existing target.
-Extend selects one explicit endpoint, Edge selects two ordered endpoints,
-Move/Mirror Move select one or more paths, and Reverse selects one path. Pick
-replaces the header target while preserving arguments and comments, using the
-existing cancellation, revision and Undo/Redo boundaries.
+Write transformation headers directly in Source or insert one with VS Code's
+built-in **Insert Snippet** command and a user-managed snippet. Pick from
+Canvas works in an empty target position, in an incomplete target list, or on
+an existing target. Extend selects one explicit endpoint, Edge selects two
+ordered endpoints, Move/Mirror Move select one or more paths, and Reverse
+selects one path. Pick replaces the header target while preserving arguments
+and comments, using the existing cancellation, revision and Undo/Redo
+boundaries.
 
 ## How to use the catalog
 
