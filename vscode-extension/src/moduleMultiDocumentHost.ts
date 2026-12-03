@@ -3,7 +3,7 @@ import { analyzeDslLintDiagnostics, compileDslDocument } from "@nuinuicad/nui-la
 import type { DslCompletionSemanticSnapshot } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext, hasIsolatedRootTransformCopyFailure } from "@nuinuicad/nui-language";
 import {
-  createMultiDocumentModuleIdentityResolver,
+  projectMultiDocumentModuleSemanticDocumentView,
   createMultiDocumentModuleRenameDocumentProof
 } from "@nuinuicad/nui-language/workspace";
 import {
@@ -179,12 +179,6 @@ const completionModuleRootCompile: VscodeMultiDocumentCompletionSemanticRootComp
     moduleRuntimeContext: context
   };
 };
-
-const moduleIdentityProjector: VscodeMultiDocumentHostOptions["identityProjector"] = (
-  _documentId,
-  identity,
-  compiled
-) => createMultiDocumentModuleIdentityResolver(compiled)(identity);
 
 const offsetAt = (
   source: string,
@@ -411,7 +405,7 @@ const moduleMultiDocumentHostOptions: VscodeMultiDocumentHostOptions = {
   completionSemanticRootCompiler: completionModuleRootCompile,
   diagnosticsProjector: projectVscodeModuleDiagnostics,
   canvasRuntimeProjector: projectVscodeMultiDocumentCanvasRuntime,
-  identityProjector: moduleIdentityProjector,
+  semanticDocumentViewProjector: projectMultiDocumentModuleSemanticDocumentView,
   renameProofFactory: moduleRenameProofFactory
 };
 

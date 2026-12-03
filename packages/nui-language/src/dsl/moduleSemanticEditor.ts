@@ -13,6 +13,7 @@ import type {
 } from "./moduleSemanticTypes";
 import type { DslSpan } from "./dslTypes";
 import type { StatementIdentity } from "../document/statementIdentity";
+import type { DocumentId, DocumentQualifiedSemanticIdentity } from "../document/multiDocumentPrimitives";
 import type { BindingId } from "../scalars/bindingCatalog";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import { isDslGeometryValueType } from "./dslValueTypes";
@@ -23,7 +24,7 @@ export type ModuleSemanticTarget =
   | { kind: "moduleDefinition"; statementId: StatementIdentity }
   | { kind: "moduleParameter"; slot: ModuleParameterSlot }
   | { kind: "moduleInstance"; statementId: StatementIdentity }
-  | { kind: "moduleSource"; statementId: StatementIdentity }
+  | { kind: "moduleSource"; statementId: StatementIdentity; documentId?: DocumentId }
   | { kind: "moduleElementLocalVariable"; statementId: StatementIdentity; variableIndex: number }
   | { kind: "moduleIteration"; statementId: StatementIdentity }
   | { kind: "documentBinding"; bindingId: BindingId };
@@ -90,6 +91,9 @@ export const moduleSemanticTargetKey = (target: ModuleSemanticTarget): string =>
     return `parameter:${target.slot.definitionStatementId}:${target.slot.parameterIndex}`;
   }
   if (target.kind === "documentBinding") return `documentBinding:${target.bindingId}`;
+  if (target.kind === "moduleSource" && target.documentId !== undefined) {
+    return `foreignModuleSource:${JSON.stringify([target.documentId, target.statementId])}`;
+  }
   return `${target.kind}:${target.statementId}`;
 };
 
@@ -524,6 +528,37 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
 const isModuleBodyStatementId = (analysis: ModuleSemanticAnalysis, statementId: StatementIdentity) =>
   analysis.definitions.some((definition) => definition.bodyStatementIds.includes(statementId));
 
+/** Use the proven compiler export rather than resolving a foreign local ID in the caller. */
+export const moduleSourceTargetForDeferredGeometry = (
+  compiled: CompiledDslDocument,
+  target: {
+    instanceStatementId: StatementIdentity;
+    exportName: string;
+    exportedIdentity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
+  }
+): Extract<ModuleSemanticTarget, { kind: "moduleSource" }> | null => {
+  const analysis = compiled.moduleSemanticAnalysis;
+  if (!analysis) return null;
+  const instance = analysis.instancesByStatementId.get(target.instanceStatementId);
+  const callee = instance?.callee;
+  if (!callee || instance.calleeResolution !== "resolved") return null;
+  const currentDocument = analysis.documentId;
+  if (callee.definitionDocumentId && currentDocument && callee.definitionDocumentId !== currentDocument) {
+    const context = compiled.moduleRuntimeContext;
+    if (!context?.valid || context.rootDocumentId !== currentDocument) return null;
+    const definition = context.definitionFor(callee.definitionIdentity);
+    const entry = definition?.exports.find(item => item.kind === "geometry" && item.name === target.exportName);
+    const identity = entry?.exportedIdentity;
+    if (!identity || identity.documentId !== callee.definitionDocumentId ||
+        (target.exportedIdentity && (target.exportedIdentity.documentId !== identity.documentId ||
+          target.exportedIdentity.localIdentity !== identity.localIdentity))) return null;
+    return { kind: "moduleSource", statementId: identity.localIdentity, documentId: identity.documentId };
+  }
+  const local = analysis.definitionsByStatementId.get(callee.definitionStatementId);
+  const entry = local?.exports.find(item => item.kind === "geometry" && item.name === target.exportName);
+  return entry ? { kind: "moduleSource", statementId: entry.exportedStatementId } : null;
+};
+
 const addGeometryReference = (
   compiled: CompiledDslDocument,
   statementIndex: number,
@@ -535,10 +570,8 @@ const addGeometryReference = (
     const analysis = compiled.moduleSemanticAnalysis;
     if (!analysis) return;
     const deferred = reference.target;
-    const target = analysis.instancesByStatementId.get(deferred.instanceStatementId);
-    const exportTarget = target?.callee && analysis.definitionsByStatementId
-      .get(target.callee.definitionStatementId)?.exports.find((item) => item.name === deferred.exportName);
-    if (exportTarget) add(statementIndex, deferred.memberSpan, { kind: "moduleSource", statementId: exportTarget.exportedStatementId });
+    const exportTarget = moduleSourceTargetForDeferredGeometry(compiled, deferred);
+    if (exportTarget) add(statementIndex, deferred.memberSpan, exportTarget);
     add(statementIndex, deferred.instanceSpan, { kind: "moduleInstance", statementId: deferred.instanceStatementId });
     return;
   }
@@ -584,10 +617,8 @@ const addGeometryPropertyReference = (
     addSourceTarget(statementIndex, target, reference.elementNameSpan);
     return;
   }
-  const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(target.instanceStatementId);
-  const exportTarget = instance?.callee && compiled.moduleSemanticAnalysis?.definitionsByStatementId
-    .get(instance.callee.definitionStatementId)?.exports.find((item) => item.name === target.exportName);
-  if (exportTarget) add(statementIndex, target.memberSpan, { kind: "moduleSource", statementId: exportTarget.exportedStatementId });
+  const exportTarget = moduleSourceTargetForDeferredGeometry(compiled, target);
+  if (exportTarget) add(statementIndex, target.memberSpan, exportTarget);
   add(statementIndex, target.instanceSpan, { kind: "moduleInstance", statementId: target.instanceStatementId });
 };
 

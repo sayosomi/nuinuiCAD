@@ -36,6 +36,12 @@ export type MultiDocumentSemanticDocumentView = {
   source: MultiDocumentSourceSnapshot;
   /** False means the host/semantic owner cannot prove this view current. */
   valid: boolean;
+  /** Family-proved public member declarations; ranges still follow the preferred source. */
+  publicMemberDeclarations?: readonly {
+    source: MultiDocumentSourceSnapshot;
+    identity: DocumentQualifiedSemanticIdentity<string>;
+    range: DocumentTextRange;
+  }[];
   occurrences: readonly {
     kind: MultiDocumentSemanticOccurrence["kind"];
     identity: DocumentQualifiedSemanticIdentity<string>;
@@ -93,6 +99,8 @@ export type MultiDocumentSemanticOccurrenceIndex = {
   graph: MultiDocumentImportGraph<unknown>;
   valid: boolean;
   sourceByDocument: ReadonlyMap<DocumentId, MultiDocumentSourceSnapshot>;
+  publicMemberIdentityKeys?: ReadonlySet<string>;
+  currentPublicMemberIdentityKeys?: ReadonlySet<string>;
   occurrences: readonly MultiDocumentSemanticOccurrence[];
 };
 
@@ -257,10 +265,35 @@ export const buildMultiDocumentSemanticOccurrenceIndex = (input: {
     sourceByDocument.set(documentId, supplied.source);
   }
 
+  const publicMemberIdentityKeys = new Set<string>();
+  const currentPublicMemberIdentityKeys = new Set<string>();
+  for (const view of suppliedViews.values()) {
+    if (!view.valid) continue;
+    for (const member of view.publicMemberDeclarations ?? []) {
+      const source = sourceByDocument.get(member.identity.documentId);
+      if (!source || !sourceRangeIsExact(member.source.normalizedSource, member.range)) continue;
+      const graphSource = input.graph.nodes.get(member.identity.documentId)?.artifact.source;
+      const activeMember = sameSourceOwner(source, member.source);
+      // A dirty view can replace or withdraw the declaration range, not
+      // downgrade an existing public reference to the local rename path.
+      if (activeMember || (graphSource && sameSourceOwner(graphSource, member.source))) {
+        publicMemberIdentityKeys.add(identityKey(member.identity));
+      }
+      if (!activeMember) continue;
+      currentPublicMemberIdentityKeys.add(identityKey(member.identity));
+      const occurrence: MultiDocumentSemanticOccurrence = {
+        kind: "declaration",
+        identity: member.identity,
+        location: qualifySourceLocation(sourceIdentityOf(source), member.range)
+      };
+      occurrences.set(occurrenceKey(occurrence), occurrence);
+    }
+  }
   return {
     graph: input.graph,
     valid,
     sourceByDocument,
+    ...(publicMemberIdentityKeys.size ? { publicMemberIdentityKeys, currentPublicMemberIdentityKeys } : {}),
     occurrences: [...occurrences.values()].sort((left, right) =>
       String(left.location.source.documentId).localeCompare(String(right.location.source.documentId)) ||
       left.location.range.from - right.location.range.from ||
@@ -311,7 +344,7 @@ export const queryMultiDocumentDefinition = (input: {
 }): MultiDocumentDefinitionResult | null => {
   if (!input.index.valid) return null;
   const selected = occurrenceAt(input.index, input.documentId, input.position);
-  if (!selected || selected.kind !== "reference") return null;
+  if (!selected || selected.kind !== "reference" || !publicMemberAuthorityIsCurrent(input.index, selected.identity)) return null;
   const declarations = input.index.occurrences.filter((occurrence) =>
     occurrence.kind === "declaration" && sameIdentity(occurrence.identity, selected.identity)
   );
@@ -329,12 +362,25 @@ export type MultiDocumentReverseImporterDiscovery =
   | { status: "complete"; indexes: readonly MultiDocumentSemanticOccurrenceIndex[] }
   | { status: "incomplete"; indexes?: readonly MultiDocumentSemanticOccurrenceIndex[] };
 
-const isPublicIdentity = (
-  indexes: readonly MultiDocumentSemanticOccurrenceIndex[],
+/** A nested public member is searchable without making it a file-level export. */
+export const isMultiDocumentPublicMemberIdentity = (
+  index: MultiDocumentSemanticOccurrenceIndex,
   identity: DocumentQualifiedSemanticIdentity<string>
-) => indexes.some((index) => [...index.graph.nodes.values()].some((node) =>
-  [...node.publicApi.publicEntriesByName.values()].some((entry) => sameIdentity(entry.identity, identity))
-));
+): boolean => index.publicMemberIdentityKeys?.has(identityKey(identity)) ?? false;
+
+const publicMemberAuthorityIsCurrent = (
+  index: MultiDocumentSemanticOccurrenceIndex,
+  identity: DocumentQualifiedSemanticIdentity<string>
+): boolean => !isMultiDocumentPublicMemberIdentity(index, identity) ||
+  Boolean(index.currentPublicMemberIdentityKeys?.has(identityKey(identity)));
+
+export const isMultiDocumentPublicIdentity = (
+  index: MultiDocumentSemanticOccurrenceIndex,
+  identity: DocumentQualifiedSemanticIdentity<string>
+): boolean => isMultiDocumentPublicMemberIdentity(index, identity) ||
+  [...index.graph.nodes.values()].some((node) =>
+    [...node.publicApi.publicEntriesByName.values()].some((entry) => sameIdentity(entry.identity, identity))
+  );
 
 const authoredIdentityAuthoritiesAreCompatible = (
   indexes: readonly MultiDocumentSemanticOccurrenceIndex[]
@@ -413,8 +459,8 @@ const queryIndexesFor = (
   identity: DocumentQualifiedSemanticIdentity<string>,
   discovery: MultiDocumentReverseImporterDiscovery | undefined
 ): readonly MultiDocumentSemanticOccurrenceIndex[] | null => {
-  if (!root.valid) return null;
-  if (!isPublicIdentity([root], identity)) return [root];
+  if (!root.valid || !publicMemberAuthorityIsCurrent(root, identity)) return null;
+  if (!isMultiDocumentPublicIdentity(root, identity)) return [root];
   if (!discovery || discovery.status !== "complete") return null;
   return [root, ...discovery.indexes];
 };
@@ -469,11 +515,18 @@ export type MultiDocumentRenameDocumentProofResult =
   | { status: "ok"; edits: readonly MultiDocumentRenameEdit[] }
   | { status: "rejected"; reason?: string };
 
+export type MultiDocumentRenameUniverse = {
+  sourceByDocument: ReadonlyMap<DocumentId, MultiDocumentSourceSnapshot>;
+  occurrences: readonly MultiDocumentSemanticOccurrence[];
+};
+
 export type MultiDocumentRenameDocumentProof = (input: {
   source: MultiDocumentSourceSnapshot;
   identity: DocumentQualifiedSemanticIdentity<string>;
   occurrences: readonly MultiDocumentSemanticOccurrence[];
   newName: string;
+  /** Exact preferred sources and all selected occurrences, for coordinated proof. */
+  universe?: MultiDocumentRenameUniverse;
 }) => MultiDocumentRenameDocumentProofResult;
 
 export type MultiDocumentRenameDocumentPlan = {
@@ -530,8 +583,8 @@ export const planMultiDocumentRename = (input: {
 }): MultiDocumentRenamePlanResult => {
   if (!input.index.valid) return { status: "rejected", reason: "stale-or-invalid" };
   const selected = occurrenceAt(input.index, input.documentId, input.position);
-  if (!selected) return { status: "rejected", reason: "unavailable" };
-  const publicTarget = isPublicIdentity([input.index], selected.identity);
+  if (!selected || !publicMemberAuthorityIsCurrent(input.index, selected.identity)) return { status: "rejected", reason: "unavailable" };
+  const publicTarget = isMultiDocumentPublicIdentity(input.index, selected.identity);
   if (publicTarget && (!input.reverseImporters || input.reverseImporters.status !== "complete")) {
     return { status: "rejected", reason: "incomplete-discovery" };
   }
@@ -557,6 +610,7 @@ export const planMultiDocumentRename = (input: {
   }
 
   const documents: MultiDocumentRenameDocumentPlan[] = [];
+  const proofUniverse: MultiDocumentRenameUniverse = { sourceByDocument: universe.sourceByDocument, occurrences: matches };
   for (const [documentId, occurrences] of byDocument) {
     const source = universe.sourceByDocument.get(documentId);
     if (!source || source.normalizedSource.includes("\r")) {
@@ -566,7 +620,8 @@ export const planMultiDocumentRename = (input: {
       source,
       identity: selected.identity,
       occurrences,
-      newName: input.newName
+      newName: input.newName,
+      universe: proofUniverse
     });
     if (proof.status !== "ok" || !editsSafelyCoverOccurrences(source.normalizedSource, proof.edits, occurrences)) {
       return { status: "rejected", reason: "unsafe-edit-proof" };

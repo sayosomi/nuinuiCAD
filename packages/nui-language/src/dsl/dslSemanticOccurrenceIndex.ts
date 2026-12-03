@@ -4,6 +4,7 @@ import type { CompiledDslDocument } from "./dslDocument";
 import {
   createModuleSemanticRangeIndex,
   moduleSemanticTargetKey,
+  moduleSourceTargetForDeferredGeometry,
   moduleShorthandParameterTargetAt,
   type ModuleSemanticTarget
 } from "./moduleSemanticEditor";
@@ -117,7 +118,7 @@ export const semanticIdentityForModuleTarget = (
   target: ModuleSemanticTarget
 ): DslSemanticIdentity | null => {
   if (target.kind === "documentBinding") return { kind: "typed", bindingId: target.bindingId };
-  if (target.kind === "moduleSource") {
+  if (target.kind === "moduleSource" && target.documentId === undefined) {
     const statementIndex = statementIndexForId(compiled, target.statementId);
     const elementId = statementIndex === undefined ? null : elementIdForStatementIndex(compiled, statementIndex);
     if (elementId) return { kind: "element", elementId };
@@ -448,14 +449,16 @@ const addQualifiedPathOccurrences = (
   const lookupIndex = extractOperandLookupIndex(compiled.statements, statementIndex);
   const resolved = resolveSourceLexicalPathSegments(namespace, lookupIndex, path);
   if (resolved.segments.length !== path.segments.length) return;
-  const ranges = readDslReferencePathSegments(source, physical.from, physical.to);
+  // A caller prefix can end immediately before another :: in the full
+  // source. Read the exact proved slice so that separator is not consumed.
+  const ranges = readDslReferencePathSegments(pathText);
   if (ranges.kind !== "valid" || ranges.segments.length !== resolved.segments.length) return;
   resolved.segments.forEach((declaration, index) => {
     const identity = index === resolved.segments.length - 1 && finalTarget?.kind === "typed"
       ? finalTarget
       : declarationIdentity(compiled, declaration) ?? (index === resolved.segments.length - 1 ? finalTarget : null);
     const range = ranges.segments[index];
-    if (range) add("reference", range.start, range.end, identity);
+    if (range) add("reference", physical.from + range.start, physical.from + range.end, identity);
   });
 };
 
@@ -919,6 +922,31 @@ const addModuleGeometryValueExpressionOccurrences = (
   visit(expression);
 };
 
+type DeferredGeometryOccurrenceTarget = Extract<ModuleSourceTarget, {
+  kind: "deferredModuleExport" | "deferredModuleExportProperty";
+}>;
+
+const addDeferredGeometryOccurrences = (
+  compiled: CompiledDslDocument,
+  add: AddOccurrence,
+  statementIndex: number,
+  target: DeferredGeometryOccurrenceTarget,
+  nameSpan: { start: number; end: number }
+) => {
+  // Resolve only the caller-side prefix lexically. The member carries its
+  // defining Module identity, never a declaration from the caller's scope.
+  if (nameSpan.start < target.instanceSpan.start) {
+    addQualifiedPathOccurrences(compiled, add, statementIndex,
+      { start: nameSpan.start, end: target.instanceSpan.end }, null);
+  }
+  addPhysicalOccurrence(add, compiled, statementIndex, target.instanceSpan, {
+    kind: "module", target: { kind: "moduleInstance", statementId: target.instanceStatementId }
+  }, "reference");
+  const member = moduleSourceTargetForDeferredGeometry(compiled, target);
+  if (member) addPhysicalOccurrence(add, compiled, statementIndex, target.memberSpan,
+    semanticIdentityForModuleTarget(compiled, member), "reference");
+};
+
 const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
   const analysis = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
   if (!analysis) return;
@@ -978,7 +1006,16 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
       target: { kind: "moduleInstance", statementId: instanceStatementId }
     });
     const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(instanceStatementId);
-    const definitionIndex = instance?.callee?.definitionStatementIndex;
+    const callee = instance?.callee;
+    const foreign = callee?.definitionDocumentId !== undefined &&
+      callee.definitionDocumentId !== compiled.moduleSemanticAnalysis?.documentId;
+    if (foreign) {
+      const target = moduleSourceTargetForDeferredGeometry(compiled, { instanceStatementId, exportName });
+      const member = ranges.segments[1];
+      if (target && member) add("reference", member.start, member.end, semanticIdentityForModuleTarget(compiled, target));
+      return;
+    }
+    const definitionIndex = callee?.definitionStatementIndex;
     const exported = definitionIndex === undefined
       ? null
       : analysis.values.find((value) =>
@@ -1078,6 +1115,10 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
         addModuleGeometryValueExpressionOccurrences(value.body, (reference) => {
           const target = reference.target as ModuleSourceTarget | null;
           const nameSpan = reference.nameSpan ?? reference.elementNameSpan;
+          if (target?.kind === "deferredModuleExport" || target?.kind === "deferredModuleExportProperty") {
+            addDeferredGeometryOccurrences(compiled, add, statementIndex, target, nameSpan ?? target.referenceSpan);
+            return;
+          }
           if (!nameSpan || !target || !reference.span) return;
           if (target.kind === "geometryValueForBinder") {
             const physical = physicalRange(compiled, statementIndex, nameSpan);
@@ -1157,6 +1198,10 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
             return;
           }
           const nameSpan = reference.nameSpan ?? reference.elementNameSpan;
+          if (target?.kind === "deferredModuleExport" || target?.kind === "deferredModuleExportProperty") {
+            addDeferredGeometryOccurrences(compiled, add, value.statementIndex, target, nameSpan ?? target.referenceSpan);
+            return;
+          }
           if (!nameSpan || !target || !reference.span) return;
           if (target.kind === "sourceGeometry" || target.kind === "geometryValue") {
             addReference(value.statementIndex, reference.span, geometryArrayValueIdentity(compiled, target.statementId));
@@ -1241,6 +1286,10 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const nameSpan = reference.nameSpan ?? reference.elementNameSpan;
     if (!nameSpan || !reference.target) return;
     const target = reference.target as ModuleSourceTarget;
+    if (target.kind === "deferredModuleExport" || target.kind === "deferredModuleExportProperty") {
+      addDeferredGeometryOccurrences(compiled, add, statementIndex, target, nameSpan);
+      return;
+    }
     if (target.kind === "geometryCarry") {
       addQualifiedPathOccurrences(compiled, add, statementIndex, nameSpan, { kind: "typed", bindingId: target.bindingId });
       return;
@@ -1381,10 +1430,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       return;
     }
     if (target.kind === "deferredModuleExportProperty") {
-      addPhysicalOccurrence(add, compiled, statementIndex, target.instanceSpan, {
-        kind: "module",
-        target: { kind: "moduleInstance", statementId: target.instanceStatementId }
-      }, "reference");
+      addGeometry(statementIndex, { elementNameSpan: target.referenceSpan, target });
       return;
     }
     let identity: DslSemanticIdentity | null = null;
@@ -1633,6 +1679,16 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     if (statementIndex === undefined) continue;
     for (const reference of references) if (!reference.runtimeOnly) addGeometry(statementIndex, reference.reference);
   }
+  for (const [statementId, sites] of analysis.rootGeometryReferencesByStatementId) {
+    const statementIndex = statementIndexForId(compiled, statementId);
+    if (statementIndex === undefined) continue;
+    for (const site of sites) {
+      const target = site.reference.target;
+      if (!site.runtimeOnly && target?.kind === "deferredModuleExport" && target.exportedIdentity) {
+        addDeferredGeometryOccurrences(compiled, add, statementIndex, target, target.referenceSpan);
+      }
+    }
+  }
   for (const [statementId, sites] of analysis.rootElementScalarExpressionsByStatementId) {
     const statementIndex = statementIndexForId(compiled, statementId);
     if (statementIndex === undefined) continue;
@@ -1763,7 +1819,7 @@ const addModuleOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence)
       .map((declaration) => declaration.statementId)
   );
   for (const token of index.tokens) {
-    if (token.target.kind === "moduleSource" && recordValueStatementIds.has(token.target.statementId)) continue;
+    if (token.target.kind === "moduleSource" && token.target.documentId === undefined && recordValueStatementIds.has(token.target.statementId)) continue;
     const identity = semanticIdentityForModuleTarget(compiled, token.target);
     if (!identity) continue;
     const declaration = index.declarationByTarget.get(moduleSemanticTargetKey(token.target));
