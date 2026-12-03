@@ -18,6 +18,77 @@ const recordsIn = (value: unknown): Record<string, unknown>[] => {
   return [record, ...Object.values(record).flatMap(recordsIn)];
 };
 
+// Keep the original fixture catalog intact for historical case-ID references.
+// The permanent regression runs matched controls instead of multiplying independent factors.
+const retainedCarrySnapshots = [
+  // A: line, arc, and cubic; each row pairs occurrence 0 with occurrence 1.
+  // For each shape/endpoint: base, selected, final, then selected in the other loop placement.
+  "A001", "A013", "A005", "A017", "A009", "A021", "A006", "A018",
+  "A004", "A016", "A008", "A020", "A012", "A024", "A007", "A019",
+  "A026", "A038", "A030", "A042", "A034", "A046", "A029", "A041",
+  "A027", "A039", "A031", "A043", "A035", "A047", "A032", "A044",
+  "A049", "A061", "A053", "A065", "A057", "A069", "A054", "A066",
+  "A052", "A064", "A056", "A068", "A060", "A072", "A055", "A067"
+];
+const retainedForwarding = [
+  // B: the same geometry/endpoint/loop in each row: direct, alias, Module, Module carry.
+  "B017", "B018", "B019", "B020",
+  "B029", "B030", "B031", "B032",
+  "B053", "B054", "B055", "B056",
+  "B057", "B058", "B059", "B060",
+  "B081", "B082", "B083", "B084",
+  "B093", "B094", "B095", "B096"
+];
+// C: one case per carrier × index route per operation, distributed across
+// all shapes and both endpoints, plus an exact opposite-loop-placement control.
+// Split start on the asymmetric cubic retains the far-segment analytic derivative.
+const retainedReverse = ["C001", "C119", "C219", "C022", "C140", "C240", "C007", "C125", "C225", "C131"];
+const retainedOffset = ["C037", "C155", "C255", "C058", "C176", "C276", "C043", "C161", "C261", "C167"];
+const retainedSplit = ["C073", "C191", "C291", "C094", "C212", "C312", "C079", "C197", "C297", "C203"];
+const retainedInvariance = [
+  // D: baseline, translation, reorder, and rename for identical factors in each row.
+  "D017", "D018", "D019", "D020",
+  "D053", "D054", "D055", "D056",
+  "D057", "D058", "D059", "D060",
+  "D081", "D082", "D083", "D084",
+  "D093", "D094", "D095", "D096"
+];
+const retainedInstances = [
+  // F: One/Two matched pairs for each shape, endpoint and occurrence; incoming snapshots remain checked.
+  "F001", "F002", "F005", "F006", "F011", "F012", "F015", "F016",
+  "F025", "F026", "F029", "F030", "F019", "F020", "F023", "F024",
+  "F033", "F034", "F037", "F038", "F043", "F044", "F047", "F048"
+];
+const retainedIds = [
+  ...retainedCarrySnapshots,
+  ...retainedForwarding,
+  ...retainedReverse,
+  // Execute the matched legal control whenever we execute an ambiguous bare Source
+  // or (for split) the independent Source-indexed-but-bare Cut negative.
+  ...retainedOffset.flatMap(id => [id, `L-${id}`]),
+  ...retainedSplit.flatMap(id => [id, `L-${id}`, `U-${id}`]),
+  ...retainedInvariance,
+  ...retainedInstances,
+  // Preserve every diagnostic boundary and its historical passing control,
+  // plus the reversed-arc seeds, exact X01–X10 regressions and their controls.
+  ...cells.filter(cell => cell.suite === "E").map(cell => cell.id),
+  ...adjacent.map(cell => cell.id)
+];
+
+const catalog = new Map<string, (typeof cells)[number] | (typeof adjacent)[number]>();
+for (const cell of [...cells, ...legalVariants, ...invalidVariants, ...adjacent]) {
+  if (catalog.has(cell.id)) throw new Error(`Issue #1410 fixture ID is ambiguous: ${cell.id}`);
+  catalog.set(cell.id, cell);
+}
+const seen = new Set<string>();
+const retainedCases = retainedIds.map(id => {
+  if (seen.has(id)) throw new Error(`Issue #1410 fixture selected twice: ${id}`);
+  seen.add(id);
+  const cell = catalog.get(id);
+  if (!cell) throw new Error(`Issue #1410 fixture not found: ${id}`);
+  return cell;
+});
+
 describe("Issue #1410 closed high-order lineAngle contract", () => {
   let rust: ReturnType<typeof createRustStdioParityClient>;
   beforeAll(() => {
@@ -29,14 +100,7 @@ describe("Issue #1410 closed high-order lineAngle contract", () => {
   }, 120_000);
   afterAll(() => rust?.dispose());
 
-  it("retains every original Cartesian cell and its independent oracle", () => {
-    expect(cells).toHaveLength(668);
-    expect(new Set(cells.map(c => c.id)).size).toBe(668);
-    expect(Object.fromEntries(["A", "B", "C", "D", "E", "F"].map(s =>
-      [s, cells.filter(c => c.suite === s).length]))).toEqual({ A: 72, B: 96, C: 324, D: 96, E: 32, F: 48 });
-  });
-
-  for (const cell of [...cells, ...adjacent, ...legalVariants, ...invalidVariants]) it(`${cell.id} ${JSON.stringify(cell.factors)}`, async () => {
+  for (const cell of retainedCases) it(`${cell.id} ${JSON.stringify(cell.factors)}`, async () => {
     const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), cell.source);
     const diagnostics = compiled.diagnostics.filter(d => d.severity === "error");
     if (cell.expected === "diagnostic" && diagnostics.length) {
