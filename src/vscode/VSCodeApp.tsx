@@ -98,6 +98,7 @@ import {
 } from "./multiDocumentRuntimeTransport";
 import { inlineModuleCanvasTargetProofsFor } from "./inlineModuleCanvas";
 import { currentRuntimeElementIdsForSourceStatementIndexes } from "./coordinatePointConversionSelection";
+import { coordinatePointCreationOffDocumentVersionFor } from "./coordinatePointCreationModeVersion";
 import { useVscodeMultiDocumentRuntimeEvaluation } from "./useVscodeMultiDocumentRuntimeEvaluation";
 import type { VscodeMultiDocumentGraphPublication } from "./multiDocumentGraphTransport";
 import { canvasNavigationFreshnessFor } from "./canvasNavigationFreshness";
@@ -143,11 +144,6 @@ type CoordinatePointCreationModeRun = {
   modeRunId: number;
   startDocumentVersion: number;
 };
-
-export const coordinatePointCreationOffDocumentVersionFor = (
-  latestHostDocumentVersion: number | null,
-  startDocumentVersion: number
-): number => latestHostDocumentVersion ?? startDocumentVersion;
 
 const normalizedSourceFor = (sourceText: string): string => sourceText.replace(/\r\n/g, "\n");
 
