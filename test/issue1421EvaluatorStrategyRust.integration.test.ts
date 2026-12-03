@@ -1,68 +1,55 @@
-import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { emptyDocument } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { resolveRustEvaluationBinaryPath, RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
+import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { optionsFor } from "./evaluationParitySupport";
 import { checkCompiler, checkValues, recordsIn } from "./fixtures/issue1419/assertions";
 import { json } from "./fixtures/issue1419/model";
-import { matrix, pair, type Candidate } from "./fixtures/issue-stage4/model";
+import { pair, type Candidate } from "./fixtures/issue-stage4/model";
 import { independentOracle } from "./fixtures/issue-stage4/oracles";
 import { finalRepairCandidates } from "./fixtures/issue-stage4/finalRepairs";
 import { repairCandidates } from "./fixtures/issue-stage4/repairs";
 import { canonicalRegressionSource } from "./canonicalRegressionSource";
 
-const root = "test/fixtures/issue-stage4";
-const evidence = process.env.ISSUE1421_EVIDENCE;
-const mode = process.env.ISSUE1421_MODE ?? "verify";
-const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const initial = regenerateCanonicalFromModel(emptyDocument(), 1);
-const pilotIds = matrix.filter(id => Number(id.split("-")[2]) < 2);
-const allPilot = pilotIds.flatMap(pair);
-const freezeFile = join(root, "pilot.json");
-const serializeCandidates = (candidates: Candidate[]) => candidates.map(c => ({ ...JSON.parse(json(c)), independentOracle: JSON.parse(json(independentOracle(c))), sha256: hash(c.program.source) }));
-const frozen = () => serializeCandidates(allPilot);
-const selectionFile = join(root, "selection.json");
-const selected: Record<string, string> = existsSync(selectionFile) ? JSON.parse(readFileSync(selectionFile, "utf8")).methods : {};
-const adaptiveIds = matrix.filter(id => Number(id.split("-")[2]) >= 2 && selected[id[0]] === id[2]);
-const allAdaptive = adaptiveIds.flatMap(pair);
-const adaptiveFile = join(root, "adaptive.json");
+const cases = [
+  // Each E case already crosses every limit. E-B-02/03 duplicate the
+  // rename/alias mechanisms of E-B-00/01 with different numeric seeds.
+  "E-A-00", "E-A-01", "E-B-00", "E-B-01", "E-C-00", "E-C-01",
+  // C-B-02/03 own the two/four-iteration mapped carry cases.
+  "C-A-00", "C-A-01", "C-B-00", "C-B-01", "C-B-02", "C-B-03", "C-C-00", "C-C-01",
+  // D-C-02/03 also change competing-diagnostic order and gate ownership.
+  "D-A-00", "D-A-01", "D-B-00", "D-B-01", "D-C-00", "D-C-01", "D-C-02", "D-C-03"
+];
+const repairs = [...repairCandidates, ...finalRepairCandidates];
 const ids = process.env.ISSUE1421_IDS?.split(",");
-const cases = (mode === "repairs" || mode === "final-repairs" || mode === "freeze-adaptive" ? [] : mode === "pilot" ? pilotIds : mode === "adaptive" ? adaptiveIds : [...pilotIds, ...adaptiveIds]).filter(id => !ids || ids.includes(id));
+for (const id of ids ?? []) {
+  if (!cases.includes(id) && !repairs.some(candidate => candidate.id === id)) {
+    throw new Error(`unknown active Stage-4 regression ID: ${id}; see test/fixtures/issue-stage4/report.md for historical replay`);
+  }
+}
+if (process.env.ISSUE1421_MODE || process.env.ISSUE1421_EVIDENCE) {
+  throw new Error("Stage-4 exploration modes require the historical runner; see test/fixtures/issue-stage4/report.md");
+}
 
-describe("Issue #1421 Stage 4 using the Stage 3 compiler/oracle/persistent-stdio boundaries", () => {
+describe("Issue #1421 evaluator boundary and repaired-defect regressions", () => {
   let rust: RustEvaluationProcess;
   let child: ChildProcessWithoutNullStreams | undefined, closed: Promise<void> | undefined;
   let disposing = false, resourceError: Error | undefined;
   let watchdog: ReturnType<typeof setTimeout>;
   const counts = { compiler: 0, reference: 0, production: 0 };
-  const started = Date.now(), accepted = new Set<string>();
-  const dispositions: unknown[] = [];
+  const started = Date.now();
+  let cells = 0;
   beforeAll(() => {
-    // Historical accepted texts still consume the Issue's global ceiling even
-    // when a continuation uses a new directory for raw run evidence.
-    const historicalLedger = join(root, "accepted.sha256");
-    if (existsSync(historicalLedger)) for (const h of readFileSync(historicalLedger, "utf8").trim().split("\n")) if (h) accepted.add(h);
-    if (evidence) {
-      mkdirSync(evidence, { recursive: true });
-      const ledger = join(evidence, "accepted.sha256");
-      if (existsSync(ledger)) for (const h of readFileSync(ledger, "utf8").trim().split("\n")) if (h) accepted.add(h);
+    const binaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binaryPath !== "string" || !binaryPath) {
+      throw new Error("Vitest did not provide a prebuilt Rust evaluation binary path");
     }
-    if (mode === "freeze") return;
-    expect(JSON.parse(readFileSync(freezeFile, "utf8")), "complete pilot must be frozen before evaluation").toEqual(frozen());
-    if (mode === "freeze-adaptive") return;
-    if (allAdaptive.length && (mode === "adaptive" || mode === "verify"))
-      expect(JSON.parse(readFileSync(adaptiveFile, "utf8")), "selected sources/oracles must be frozen before evaluation").toEqual(serializeCandidates(allAdaptive));
-    execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], { timeout: 120_000, stdio: "inherit" });
-    // Stage 3's production client, bounded requests and close-before-dispose
-    // lifecycle, with listeners installed before any transition is triggered.
-    rust = new RustEvaluationProcess(resolveRustEvaluationBinaryPath(process.cwd()), {
+    rust = new RustEvaluationProcess(binaryPath, {
       spawnProcess: ((...args: Parameters<typeof spawn>) => {
         child = spawn(...args) as ChildProcessWithoutNullStreams;
         closed = new Promise(resolve => {
@@ -85,86 +72,24 @@ describe("Issue #1421 Stage 4 using the Stage 3 compiler/oracle/persistent-stdio
       rust?.dispose(); if (closed) await Promise.race([closed, timeout]);
     } finally {
       clearTimeout(timer);
-      const metrics = { mode, started, ended: Date.now(), elapsedMs: Date.now() - started, counts, uniqueAccepted: accepted.size, dispositions };
-      if (evidence) appendFileSync(join(evidence, "runs.ndjson"), JSON.stringify(metrics) + "\n");
-      console.info(`Stage 4 ${JSON.stringify({ mode, counts, uniqueAccepted: accepted.size, elapsedMs: metrics.elapsedMs, cells: dispositions.length })}`);
+      console.info(`Stage 4 metrics ${JSON.stringify({ counts, elapsedMs: Date.now() - started, cells })}`);
     }
     if (resourceError) throw resourceError;
   }, 10_000);
 
   function compile(c: Candidate) {
-    const sha256 = hash(c.program.source);
-    if (!accepted.has(sha256) && accepted.size >= 200) throw new Error("200 novel accepted exploratory text ceiling");
+    if (resourceError) throw resourceError;
     counts.compiler++;
-    const compiled = compileCanonicalText(initial, canonicalRegressionSource(c.program.source));
-    if (compiled.status === "valid" && !compiled.diagnostics.some(d => d.severity === "error")) {
-      if (!accepted.has(sha256)) {
-        accepted.add(sha256);
-        if (evidence) appendFileSync(join(evidence, "accepted.sha256"), sha256 + "\n");
-      }
-    }
-    return compiled;
+    return compileCanonicalText(initial, canonicalRegressionSource(c.program.source));
   }
 
-  it("freezes all 18 pilot pairs and independent oracles before evaluation", () => {
-    expect(new Set(allPilot.map(c => c.program.source)).size).toBe(36);
-    for (const c of allPilot) {
-      const view = (p: Candidate["program"]) => ({ scalars: p.scalars, geometry: p.geometry, errors: p.errors, diagnosticBindings: p.diagnosticBindings, absent: p.absent });
-      expect(c.limits ? c.limits.map(l => ({ ...view(l.expected), instances: l.instances })) : view(c.program), `${c.id}/${c.member}: independent closed-form oracle`).toEqual(independentOracle(c));
-    }
-    if (mode === "freeze") {
-      const rejections: unknown[] = [];
-      for (const c of allPilot) {
-        const compiled = compile(c);
-        let shapeError: string | undefined;
-        try {
-          // Compiler acceptance alone did not detect the original malformed
-          // drawable name. Check the intended authored shape before freezing.
-          expect(compiled.doc.document.elements.some(e => /[()]/.test(e.name))).toBe(false);
-          if (c.stratum === "E") {
-            expect(compiled.doc.document.elements.filter(e => e.type === "moduleInstance")).toHaveLength(3);
-            expect(compiled.doc.document.elements.filter(e => /^(Renamed)?Fault$/.test(e.name))).toHaveLength(3);
-            for (const fault of compiled.doc.document.elements.filter(e => /^(Renamed)?Fault$/.test(e.name))) {
-              expect(fault.parentGroupId, "Fault belongs to its authored conditional owner").toBeDefined();
-              const owner = compiled.doc.document.elements.find(e => e.id === fault.parentGroupId);
-              expect(owner, "conditional owner is a canonical element").toMatchObject({ type: "conditionalGroup" });
-            }
-          }
-        } catch (error) { shapeError = String(error); }
-        if (compiled.status !== "valid" || compiled.diagnostics.length || shapeError) rejections.push({ id: c.id, member: c.member, sha256: hash(c.program.source), source: c.program.source, status: compiled.status, diagnostics: compiled.diagnostics, shapeError });
-      }
-      if (evidence) writeFileSync(join(evidence, `prevalidation-${Date.now()}.json`), json({ counts, rejections }));
-      expect(rejections).toEqual([]);
-      writeFileSync(freezeFile, JSON.stringify(frozen(), null, 2) + "\n");
-    } else expect(JSON.parse(readFileSync(freezeFile, "utf8"))).toEqual(frozen());
-  });
-
-  it("independently validates the six selected adaptive pairs before execution", () => {
-    if (!allAdaptive.length) return;
-    expect(Object.keys(selected).sort()).toEqual(["C", "D", "E"]);
-    expect(Object.values(selected).every(m => ["A", "B", "C"].includes(m))).toBe(true);
-    const selection = JSON.parse(readFileSync(selectionFile, "utf8"));
-    expect(selection.commentUrl).toMatch(/issues\/1421#issuecomment-/);
-    expect(adaptiveIds).toHaveLength(6);
-    expect(new Set(allAdaptive.map(c => c.program.source)).size).toBe(12);
-    for (const c of allAdaptive) {
-      const view = (p: Candidate["program"]) => ({ scalars: p.scalars, geometry: p.geometry, errors: p.errors, diagnosticBindings: p.diagnosticBindings, absent: p.absent });
-      expect(c.limits ? c.limits.map(l => ({ ...view(l.expected), instances: l.instances })) : view(c.program), `${c.id}/${c.member}: independent closed-form oracle`).toEqual(independentOracle(c));
-    }
-    if (mode === "freeze-adaptive") {
-      const started = Date.now(), rejections: unknown[] = [];
-      for (const c of allAdaptive) {
-        const compiled = compile(c);
-        if (compiled.status !== "valid" || compiled.diagnostics.length)
-          rejections.push({ id: c.id, member: c.member, source: c.program.source, status: compiled.status, diagnostics: compiled.diagnostics });
-        expect(compiled.doc.document.elements.some(e => /[()]/.test(e.name))).toBe(false);
-        if (c.stratum === "E") expect(compiled.doc.document.elements.filter(e => e.type === "moduleInstance")).toHaveLength(3);
-      }
-      if (evidence) writeFileSync(join(evidence, "adaptive-prevalidation.json"), json({ started, ended: Date.now(), counts, rejections }));
-      expect(rejections).toEqual([]);
-      writeFileSync(adaptiveFile, JSON.stringify(serializeCandidates(allAdaptive), null, 2) + "\n");
-    } else expect(JSON.parse(readFileSync(adaptiveFile, "utf8"))).toEqual(serializeCandidates(allAdaptive));
-  });
+  function checkIndependentOracle(c: Candidate) {
+    const view = (p: Candidate["program"]) => ({
+      scalars: p.scalars, geometry: p.geometry, errors: p.errors, diagnosticBindings: p.diagnosticBindings, absent: p.absent
+    });
+    const expected = c.limits ? c.limits.map(l => ({ ...view(l.expected), instances: l.instances })) : view(c.program);
+    expect(expected, `${c.id}/${c.member}: independent closed-form oracle`).toEqual(independentOracle(c));
+  }
 
   async function production(input: Parameters<RustEvaluationProcess["request"]>[0]) {
     if (resourceError) throw resourceError;
@@ -176,29 +101,25 @@ describe("Issue #1421 Stage 4 using the Stage 3 compiler/oracle/persistent-stdio
   }
 
   async function evaluate(c: Candidate) {
-    const t = Date.now(), record: Record<string, unknown> = { id: c.id, member: c.member, method: c.method, stratum: c.stratum, purpose: c.seed === 0 ? "minimization/regression" : c.variant >= 2 ? "selected adaptive" : "pilot", sha256: hash(c.program.source), source: c.program.source, expected: JSON.parse(json(c.limits ?? c.program)), activationClaims: c.activation };
     const failures: string[] = [];
     let boundary = "compiler";
     const capture = (boundary: string, action: () => void) => { try { action(); } catch (error) { failures.push(`${boundary}: ${String(error)}`); } };
     try {
       const compiled = compile(c);
-      record.compilerStatus = compiled.status; record.compilerDiagnostics = compiled.diagnostics;
-      if (mode === "final-repairs") {
-        record.rootElementScalarSites = [...(compiled.currentCompiled.moduleSemanticAnalysis?.rootElementScalarExpressionsByStatementId ?? [])];
-        record.materializedNumericBindings = compiled.currentCompiled.materializedNumericBindings;
-      }
       expect(compiled.status).toBe("valid"); expect(compiled.diagnostics).toEqual([]);
       const fixture = { compiled, elements: compiled.doc.document.elements };
       const p = c.program;
-      record.elements = fixture.elements;
-      record.bindingCatalog = compiled.doc.bindingAnalysis!.catalog.bindings;
-      if (mode === "repairs") {
-        record.dependencyGraph = compiled.doc.typedDependencyGraph;
-        record.bindingVersionOrders = compiled.doc.bindingVersions?.versions.map(v => ({ bindingId: v.bindingId, sourceOrder: v.sourceOrder, initialState: v.initialState }));
-      }
+      if (cases.includes(c.id) && c.stratum === "E") capture("compiler/authored conditional Fault owners", () => {
+        expect(fixture.elements.some(e => /[()]/.test(e.name))).toBe(false);
+        expect(fixture.elements.filter(e => e.type === "moduleInstance")).toHaveLength(3);
+        const faults = fixture.elements.filter(e => /^(Renamed)?Fault$/.test(e.name));
+        expect(faults).toHaveLength(3);
+        for (const fault of faults) {
+          expect(fault.parentGroupId).toBeDefined();
+          expect(fixture.elements.find(e => e.id === fault.parentGroupId)).toMatchObject({ type: "conditionalGroup" });
+        }
+      });
       const placements = c.limits ?? [{ placement: "full", through: undefined, expected: p, instances: [] }];
-      const observations: unknown[] = [];
-      record.observations = observations;
       // A final full→zero replay tests persistent-process request isolation.
       const ordered = c.limits?.length === 4 ? [...placements, placements[0], placements[3]] : placements;
       for (const limit of ordered) {
@@ -215,8 +136,6 @@ describe("Issue #1421 Stage 4 using the Stage 3 compiler/oracle/persistent-stdio
             e.kind === "numeric-expression" && e.from.kind === "element" && e.from.id === observed && e.to.kind === "binding" && e.to.id === index)).toHaveLength(1);
         });
         expect(prepared.rustEligible, "normal host eligibility; no fabricated parity").toBe(true);
-        const observation: Record<string, unknown> = { placement: limit.placement, evaluationLimitIndex: index, rustEligible: prepared.rustEligible, input: prepared.input };
-        observations.push(observation);
         capture("compiler/payload", () => {
           if (c.stratum === "C") { checkCompiler(p, compiled, prepared.input); return; }
           expect(compiled.doc.bindingAnalysis!.issues).toEqual([]);
@@ -295,35 +214,32 @@ describe("Issue #1421 Stage 4 using the Stage 3 compiler/oracle/persistent-stdio
             }
           });
         };
-        // Persist the input before either evaluator runs. A failure in one
-        // boundary must not erase its evidence or suppress the other runtime.
+        // A failure in one boundary does not suppress the other runtime.
         counts.reference++;
         try {
           const reference = evaluateElementsReferencePayload(fixture.elements, options);
-          observation.reference = reference;
           capture(`TS/${limit.placement}`, () => check(reference, "TS"));
-        } catch (error) { observation.referenceError = String(error); failures.push(`TS/execution/${limit.placement}: ${String(error)}`); }
+        } catch (error) { failures.push(`TS/execution/${limit.placement}: ${String(error)}`); }
         try {
           const actual = await production(prepared.input);
-          observation.actual = actual;
           capture(`Rust/${limit.placement}`, () => check(actual, "Rust"));
-        } catch (error) { observation.productionError = String(error); failures.push(`Rust/execution/${limit.placement}: ${String(error)}`); }
+        } catch (error) { failures.push(`Rust/execution/${limit.placement}: ${String(error)}`); }
       }
     } catch (error) { failures.push(`${boundary}: ${String(error)}`); }
-    record.failures = failures; record.status = failures.length ? "UNRESOLVED" : "PASS"; record.elapsedMs = Date.now() - t;
-    if (evidence) appendFileSync(join(evidence, "attempts.ndjson"), json(record) + "\n");
-    return record;
+    return failures;
   }
 
-  if (mode !== "freeze" && mode !== "freeze-adaptive") for (const id of cases) it(id, async () => {
-    const results = [];
-    for (const c of pair(id)) results.push(await evaluate(c));
-    dispositions.push({ id, members: results.map(r => ({ member: r.member, status: r.status, failures: r.failures, elapsedMs: r.elapsedMs })) });
-    expect(results.flatMap(r => r.failures as string[]), id).toEqual([]);
+  for (const id of cases.filter(id => !ids || ids.includes(id))) it(id, async () => {
+    cells++;
+    const candidates = pair(id);
+    expect(candidates[0].program.source).not.toBe(candidates[1].program.source);
+    for (const candidate of candidates) checkIndependentOracle(candidate);
+    const errors = [];
+    for (const candidate of candidates) errors.push(...await evaluate(candidate));
+    expect(errors, id).toEqual([]);
   }, 60_000);
-  if (mode === "repairs" || mode === "final-repairs" || mode === "verify") for (const c of (mode === "final-repairs" ? finalRepairCandidates : mode === "verify" ? [...repairCandidates, ...finalRepairCandidates] : repairCandidates).filter(c => !ids || ids.includes(c.id))) it(c.id, async () => {
-    const result = await evaluate(c);
-    dispositions.push({ id: c.id, status: result.status, failures: result.failures });
-    expect(result.failures, c.id).toEqual([]);
+  for (const candidate of repairs.filter(c => !ids || ids.includes(c.id))) it(candidate.id, async () => {
+    cells++;
+    expect(await evaluate(candidate), candidate.id).toEqual([]);
   }, 60_000);
 });

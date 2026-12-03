@@ -1,8 +1,8 @@
 // @vitest-environment node
-import { execFileSync, spawn } from "node:child_process";
-import { resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { isAbsolute } from "node:path";
 import { readFileSync, writeFileSync } from "node:fs";
-import { afterAll, beforeAll, describe, it } from "vitest";
+import { afterAll, beforeAll, describe, inject, it } from "vitest";
 import { compileCanonicalText, compileFreshCanonicalText, type TextCompileResult } from "@nuinuicad/nui-language/document";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
@@ -17,6 +17,13 @@ let closed: Promise<void> | undefined;
 let spawns = 0;
 let binaryEvidence: { path: string; sha256: string } | undefined;
 const observations: unknown[] = [];
+const record = (observation: unknown) => {
+  if (process.env.ISSUE1515_RECORD) observations.push(observation);
+};
+// All sealed revisions still verify incremental/fresh compilation. Keep
+// end-to-end evaluation at all three shared-width scales (P), all distinct
+// edit routes on S, and fatal/last-good recovery also at largest scale (L-R).
+const runtimeUnits = new Set(["S-P", "M-P", "L-P", "S-M", "S-C", "S-R", "L-R", "R1", "X1"]);
 async function bounded<T>(promise: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -26,8 +33,8 @@ async function bounded<T>(promise: Promise<T>): Promise<T> {
   } finally { clearTimeout(timer); }
 }
 beforeAll(() => {
-  execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], { timeout: 120000, stdio: "inherit" });
-  const binary = resolve(process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target", "debug/evaluation_stdio");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  assert.ok(typeof binary === "string" && isAbsolute(binary), "Expected an absolute prebuilt Rust evaluation binary path");
   binaryEvidence = { path: binary, sha256: hash(readFileSync(binary)) };
   rust = new RustEvaluationProcess(binary, { spawnProcess: ((...args: Parameters<typeof spawn>) => {
     const child = spawn(...args);
@@ -43,7 +50,7 @@ afterAll(async () => {
   assert.equal(spawns, 1);
 });
 describe("#1515 frozen pattern source revisions × persistent production Rust", () => {
-  it.each(manifest.units)("$id incremental/fresh and independent analytic geometry", async unit => {
+  it.each(manifest.units)("$id incremental/fresh and selected independent evaluation", async unit => {
     let current: TextCompileResult | undefined;
     for (const cp of unit.checkpoints) {
       const previous = current;
@@ -51,7 +58,11 @@ describe("#1515 frozen pattern source revisions × persistent production Rust", 
       const fresh = compileFreshCanonicalText(sourceFor(cp));
       assertCompiled(current, fresh, cp, unit, previous);
       if (cp.invalid) {
-        observations.push({ unit: unit.id, file: cp.file, status: "EXPECTED_FATAL_LAST_GOOD_DISTINCT", diagnostics: current.diagnostics });
+        record({ unit: unit.id, file: cp.file, status: "EXPECTED_FATAL_LAST_GOOD_DISTINCT", diagnostics: current.diagnostics });
+        continue;
+      }
+      if (!runtimeUnits.has(unit.id)) {
+        record({ unit: unit.id, file: cp.file, disposition: "COMPILE_ONLY" });
         continue;
       }
       for (const [mode, c] of [["incremental", current], ["fresh", fresh]] as const) {
@@ -60,13 +71,13 @@ describe("#1515 frozen pattern source revisions × persistent production Rust", 
         assert.equal(prepared.rustEligible, true);
         const payload = await bounded(rust.request(prepared.input)) as EvaluationPayload;
         // Preserve the actual production evidence before an oracle can throw.
-        observations.push({ unit: unit.id, file: cp.file, mode, sourceSha256: hash(c.sourceText), archivedSourceSha256: cp.sha256,
+        if (process.env.ISSUE1515_RECORD) record({ unit: unit.id, file: cp.file, mode, sourceSha256: hash(c.sourceText), archivedSourceSha256: cp.sha256,
           sourceRevision: c.currentCompiled.spans.sourceMap.sourceRevision,
           compiledSourceRevision: c.doc.statementMap.sourceRevision,
           owners: [...runtimeOwners(c)], inputSha256: hash(JSON.stringify(prepared.input)), payloadSha256: hash(JSON.stringify(payload)) });
         const evidence = assertResult(c, evaluationPayloadToResult(payload), cp, unit);
         assertResult(c, evaluationPayloadToResult(evaluateElementsReferencePayload(c.doc.document.elements, options)), cp, unit);
-        observations.push({ unit: unit.id, file: cp.file, mode, disposition: "PASS", ...evidence });
+        record({ unit: unit.id, file: cp.file, mode, disposition: "PASS", ...evidence });
       }
     }
   }, 120000);

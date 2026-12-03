@@ -20,6 +20,14 @@ const migratedTargetFiles = [
   targetFile("test/moduleCollectionCarryRust.integration.test.ts"),
   targetFile("test/issue1412LineAngleInteractionRust.integration.test.ts"),
   targetFile("test/issue1415ScalarMetamorphicRust.integration.test.ts"),
+  targetFile("test/issue1417ControlFlowMetamorphicRust.integration.test.ts"),
+  targetFile("test/issue1419EvaluatorBoundaryCalibrationRust.integration.test.ts"),
+  targetFile("test/issue1421EvaluatorStrategyRust.integration.test.ts"),
+  targetFile("test/issue1421SensitivityRust.integration.test.ts"),
+  targetFile("test/issue1423EvaluatorStrategyRust.integration.test.ts"),
+  targetFile("test/issue1426MutationSensitiveRust.integration.test.ts"),
+  targetFile("test/issue1428TargetedStage7Rust.integration.test.ts"),
+  targetFile("test/issue1515PatternEvaluation.integration.test.ts"),
   targetFile("src/output/outputCore.issue1748.integration.test.ts"),
   targetFile("test/issue1493ModuleEvaluation.integration.test.ts")
 ];

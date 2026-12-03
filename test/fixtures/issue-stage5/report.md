@@ -1,4 +1,44 @@
-# Stage 5 campaign result
+# Stage 5 active evaluator regressions and historical discovery evidence
+
+## Active regression (#1866 Slice 5)
+
+- E keeps both waves' four drawable limit placements, success/failure in
+  different instance positions, exact atomic snapshots, independent consumer,
+  and conditional private geometry and collection forms.
+- C keeps all methods and both waves. Zero, one, and two iterations,
+  incoming/final indexed values, simultaneous scalar/array carries, exact
+  dependency edges, and if versus match remain distinct.
+- D keeps selected/unselected failures, direct and ancestor disabled gates,
+  independent survivors and diagnostics, and exact binding/branch ownership.
+- All 12 G activation inputs and all three zero-iteration controls remain.
+  Each active input distinguishes actual output loss on the same test-only
+  lazy-flag mutation in both TS and real Rust. Zero-iteration controls verify
+  nonactivation; a private diagnostic difference is not output detection.
+
+For E and D, the method-C members match method A in the same wave, cell and
+member when numeric literals are normalized. Limit positions, failure
+placements and owners match; values still differ by independent seed.
+Those 16 historical inputs remain reproducible but are not a second execution
+of the same mechanism by default. Method B's collection and choice/ancestor
+paths and the C-stratum algorithm differences are not collapsed.
+
+The existing independent oracle is compared with each active authored input
+before compilation/evaluation. The active runner uses the shared
+selection-aware Rust executable, with the same persistent child and lifecycle
+bounds. It no longer performs freeze verification, quota/evidence accounting,
+or before/after campaign comparisons on ordinary regression runs.
+
+Run `npm test -- test/issue1423EvaluatorStrategyRust.integration.test.ts`.
+Use `ISSUE1423_IDS=G-G-B-01-T` to run a named active source. Unknown or
+historical-only IDs fail explicitly. The former complete W1/W2/G campaign,
+freeze, prediction, evidence and quota controls are reproducible at the
+immutable pre-change
+[runner](https://github.com/sayosomi/nuinuiCAD/blob/d18b3816fb5056585ef8e29b7396103fe611fb17/test/issue1423EvaluatorStrategyRust.integration.test.ts)
+and [fixture tree](https://github.com/sayosomi/nuinuiCAD/tree/d18b3816fb5056585ef8e29b7396103fe611fb17/test/fixtures/issue-stage5).
+The rest of this file documents the historical campaign. No fixture or
+research artifact data is removed.
+
+## Historical Stage 5 campaign report
 
 All **42 primary cells / 84 primary programs**, plus **three G zero-iteration
 controls**, are resolved semantic PASS in TypeScript reference and normal
