@@ -33,6 +33,7 @@ import {
 } from "@nuinuicad/nui-language/workspace";
 import {
   buildMultiDocumentSemanticOccurrenceIndex,
+  isMultiDocumentPublicIdentity,
   planMultiDocumentRename,
   projectDslSemanticDocumentView,
   queryMultiDocumentDefinition,
@@ -223,6 +224,7 @@ export type VscodeMultiDocumentRenameProofFactory = (input: {
 export type VscodeMultiDocumentHostOptions = {
   declarationContributors?: readonly MultiDocumentDeclarationContributor<unknown>[];
   identityProjector?: VscodeMultiDocumentIdentityProjector;
+  semanticDocumentViewProjector?: typeof projectDslSemanticDocumentView;
   semanticRootCompiler?: VscodeMultiDocumentSemanticRootCompiler;
   completionSemanticRootCompiler?: VscodeMultiDocumentCompletionSemanticRootCompiler;
   diagnosticsProjector?: VscodeMultiDocumentDiagnosticsProjector;
@@ -1849,20 +1851,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const occurrence = shortestMatches[0]!;
     return {
       occurrence,
-      publicIdentity: this.isPublicIdentity(index, occurrence.identity),
+      publicIdentity: isMultiDocumentPublicIdentity(index, occurrence.identity),
       importAliasIdentity: this.isImportAliasIdentity(index, occurrence.identity)
     };
-  }
-
-  private isPublicIdentity(
-    index: MultiDocumentSemanticOccurrenceIndex,
-    identity: DocumentQualifiedSemanticIdentity<string>
-  ): boolean {
-    return [...index.graph.nodes.values()].some((node) =>
-      [...node.publicApi.publicEntriesByName.values()].some((entry) =>
-        sameIdentity(entry.identity, identity)
-      )
-    );
   }
 
   private isImportAliasIdentity(
@@ -2504,7 +2495,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     compiled: CompiledDslDocument,
     valid = !compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error")
   ): MultiDocumentSemanticDocumentView {
-    return projectDslSemanticDocumentView({
+    return (this.options.semanticDocumentViewProjector ?? projectDslSemanticDocumentView)({
       source,
       compiled,
       valid,

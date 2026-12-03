@@ -451,6 +451,17 @@ const qualifiedPathDefinitionRangeAt = (
     ? uniqueReferenceIdentityAtRange(index, { from: finalSegment.start, to: finalSegment.end })
     : null;
   if (!finalIdentity) return { qualified: true, declarationRange: null };
+  if (finalIdentity.kind === "module" && finalIdentity.target.kind === "moduleSource" &&
+      finalIdentity.target.documentId !== undefined) {
+    // Every authored segment must have its exact semantic occurrence. A
+    // foreign final member has no local range, but its proven instance does.
+    const allSegmentsResolved = path.segments.every(segment =>
+      uniqueReferenceIdentityAtRange(index, { from: segment.start, to: segment.end }));
+    const localInstance = occurrence.identity.kind === "module" && occurrence.identity.target.kind === "moduleInstance";
+    return { qualified: true, declarationRange: allSegmentsResolved && localInstance
+      ? dslSemanticDeclarationRange(index, occurrence.identity)
+      : null };
+  }
   const geometryTarget = isGeometryTargetIdentity(compiled, finalIdentity);
   const partDeclaration = partDeclarationKind(compiled, finalIdentity);
   const geometryEvidence = geometryPathReferenceEvidence(compiled, pathRange);

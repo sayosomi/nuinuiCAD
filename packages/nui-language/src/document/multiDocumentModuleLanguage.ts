@@ -145,6 +145,9 @@ export const createMultiDocumentModuleIdentityResolver = (
     ? qualifySemanticIdentity(documentId, dslSemanticIdentityKey(identity))
     : null;
   return (identity: DslSemanticIdentity) => {
+    if (identity.kind === "module" && identity.target.kind === "moduleSource" && identity.target.documentId !== undefined) {
+      return publicGeometryMemberIdentity(identity.target.documentId, identity.target.statementId);
+    }
     if (identity.kind !== "module" || identity.target.kind !== "moduleDefinition") return defaultIdentity(identity);
     return resolvedModuleIdentity(compiled, identity.target);
   };
@@ -197,15 +200,60 @@ export const queryMultiDocumentCopyOperandDefinition = (
   return null;
 };
 
+const publicGeometryMemberIdentity = (documentId: DocumentId, statementId: string) =>
+  qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: { kind: "moduleSource", statementId } }));
+
+const publicGeometryMemberDeclarations = (
+  compiled: CompiledDslDocument,
+  source: MultiDocumentSourceSnapshot
+): NonNullable<MultiDocumentSemanticDocumentView["publicMemberDeclarations"]> => {
+  const context = compiled.moduleRuntimeContext;
+  const analysis = context?.analysis;
+  if (!context?.valid || !analysis?.valid || analysis.graph !== context.graph ||
+      !sameSourceSnapshot(source, context.graph.rootSource) || !compiledSourceIsExact(source, compiled)) return [];
+  const result: NonNullable<MultiDocumentSemanticDocumentView["publicMemberDeclarations"]>[number][] = [];
+  for (const [documentId, node] of context.graph.nodes) {
+    const defining = analysis.analysesByDocument.get(documentId);
+    const owner = node.artifact.source;
+    if (!node.valid || !defining?.source || !sameSourceIdentity(defining.source, sourceIdentityOf(owner))) continue;
+    for (const apiEntry of node.publicApi.publicEntriesByName.values()) {
+      if (apiEntry.family !== "module" || apiEntry.identity.documentId !== documentId) continue;
+      const definition = defining.definitionsByStatementId.get(apiEntry.identity.localIdentity);
+      if (!definition?.identity || !sameIdentity(definition.identity, apiEntry.identity) ||
+          node.artifact.statementIdByStatementIndex.get(definition.statementIndex) !== definition.statementId) continue;
+      for (const entry of definition.exports) {
+        if (entry.kind !== "geometry" || !entry.exportedIdentity ||
+            entry.exportedIdentity.documentId !== documentId ||
+            entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
+            entry.ownerModuleDefinitionStatementId !== definition.statementId ||
+            node.artifact.statementIdByStatementIndex.get(entry.exportedStatementIndex) !== entry.exportedStatementId) continue;
+        const declaration = node.artifact.parsed.statements[entry.exportedStatementIndex];
+        if (!declaration || (declaration.kind !== "element" && declaration.kind !== "typedDeclaration") ||
+            !declaration.exported || declaration.name !== entry.name ||
+            declaration.enclosing?.statementIndex !== definition.statementIndex) continue;
+        const spans = declaration.namePhysicalSpan?.segments;
+        if (spans?.length !== 1) continue;
+        const range = spans[0]!;
+        if (owner.normalizedSource.slice(range.from, range.to) !== entry.name) continue;
+        result.push({ source: owner, identity: publicGeometryMemberIdentity(documentId, entry.exportedStatementId), range });
+      }
+    }
+  }
+  return result;
+};
+
 /** Build an exact Module-aware semantic document view for generic queries. */
 export const projectMultiDocumentModuleSemanticDocumentView = (input: {
   source: MultiDocumentSourceSnapshot;
   compiled: CompiledDslDocument;
   occurrenceIndex?: DslSemanticOccurrenceIndex;
   valid?: boolean;
-}): MultiDocumentSemanticDocumentView => projectDslSemanticDocumentView({
-  ...input,
-  identityFor: createMultiDocumentModuleIdentityResolver(input.compiled)
+}): MultiDocumentSemanticDocumentView => ({
+  ...projectDslSemanticDocumentView({
+    ...input,
+    identityFor: createMultiDocumentModuleIdentityResolver(input.compiled)
+  }),
+  publicMemberDeclarations: publicGeometryMemberDeclarations(input.compiled, input.source)
 });
 
 const compiledSourceIsExact = (

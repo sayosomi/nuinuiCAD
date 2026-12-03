@@ -13,6 +13,9 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import {
   analyzeMultiDocumentSource,
   buildMultiDocumentImportGraph,
+  buildMultiDocumentSemanticOccurrenceIndex,
+  projectMultiDocumentModuleSemanticDocumentView,
+  queryMultiDocumentDefinition,
   SavedDocumentArtifactCache,
   type MultiDocumentSavedSourceLoader,
   type SavedDependencyLoadResult
@@ -1747,6 +1750,19 @@ path Rendered = from(source: Use::Curve)`);
     ] as const) {
       expect.soft(analysis.geometryValues.find(value => value.name === name)?.initializer?.target).toMatchObject({
         kind: "deferredModuleExport", exportName, exportedIdentity: expected(documentId, localIdentity)
+      });
+    }
+    const index = buildMultiDocumentSemanticOccurrenceIndex({
+      graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled })]
+    });
+    for (const [prefix, defining] of [["A", first], ["B", second]] as const) {
+      const use = `${prefix}::Edge.length`;
+      const position = root.normalizedSource.indexOf(use) + prefix.length + 2;
+      const declaration = defining.normalizedSource.indexOf("Edge =");
+      const result = queryMultiDocumentDefinition({ index, documentId: root.documentId, position });
+      expect(result?.target).toMatchObject({
+        source: { documentId: defining.documentId },
+        range: { from: declaration, to: declaration + "Edge".length }
       });
     }
   });
