@@ -4912,6 +4912,9 @@ describe("VS Code production document lifecycle", () => {
     };
     const bridgeErrors: unknown[] = [];
     const rendererMessages: VscodeToExtensionMessage[] = [];
+    const exportAvailabilityByPanel = new Map<TestPanel, Extract<
+      VscodeToExtensionMessage, { type: "outputPreviewExportAvailability" }
+    >>();
     const mount = (panel: TestPanel) => {
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
@@ -4921,7 +4924,11 @@ describe("VS Code production document lifecycle", () => {
       const api: VscodeWebviewApi = {
         postMessage: (message) => {
           rendererMessages.push(message);
-          void messageHandlerFor(panel)(message).catch(error => bridgeErrors.push(error));
+          void messageHandlerFor(panel)(message).then(() => {
+            if (message.type === "outputPreviewExportAvailability") {
+              exportAvailabilityByPanel.set(panel, message);
+            }
+          }).catch(error => bridgeErrors.push(error));
         }
       };
       return render(createElement(OutputPreviewApp, { api }));
@@ -5159,9 +5166,22 @@ describe("VS Code production document lifecycle", () => {
       expect(await screen.findByLabelText(/^output preview$/i)).toBeInTheDocument();
       const updatedPlan = planResultsFor(reopened).at(-1);
       expect(updatedPlan).toMatchObject({ graphAuthority: { documentVersion: 2, graphRevision: 4 } });
+      // A rendered plan is not proof that the reopened Host received its export state.
+      await waitFor(() => expect(exportAvailabilityByPanel.get(reopened)).toMatchObject({
+        incarnationId: reopened.incarnationId,
+        documentVersion: 2,
+        graphAuthority: { graphRevision: 4, documentVersion: 2 },
+        format: "svg",
+        outputKey: expect.any(String)
+      }));
+      const dialogCount = mocks.showSaveDialog.mock.calls.length;
+      const exportButton = screen.getByRole("button", { name: /export svg/i });
+      expect(exportButton).toBeEnabled();
       mocks.showSaveDialog.mockResolvedValue({ scheme: "file", fsPath: "/tmp/current-import" });
-      commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
-      await waitFor(() => expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledWith({
+      reopened.active = false;
+      fireEvent.click(exportButton);
+      await waitFor(() => expect(mocks.showSaveDialog).toHaveBeenCalledTimes(dialogCount + 1));
+      await waitFor(() => expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledExactlyOnceWith({
         path: "/tmp/current-import.svg",
         payload: updatedPlan && "plan" in updatedPlan ? updatedPlan.plan.rustPayload : undefined
       }));
@@ -5760,10 +5780,17 @@ describe("VS Code production document lifecycle", () => {
     );
   });
 
-  it("saves the current PDF payload with the output-based default name", async () => {
-    setup();
-    const panel = openOutputPreviewPanelFor();
-    const document = mocks.activeTextEditor!.document;
+  it.each([true, false])("saves the current PDF on the first request with panel.active=%s", async (panelActive) => {
+    const source = [
+      "nui 1",
+      "group Piece { line Seam = segment(start: (0, 0), end: (10, 0)) }",
+      "layout L { place Piece(at: (0, 0)) }",
+      "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
+    ].join("\n");
+    const document = documentFor("/tmp/export-focus.nui", "file:///tmp/export-focus.nui", source);
+    const editor = editorFor(document);
+    setup(false, editor, [document]);
+    const panel = openOutputPreviewPanelFor(editor);
     await messageHandlerFor(panel)({ type: "webviewReady" });
     await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
     await messageHandlerFor(panel)({
@@ -5774,6 +5801,9 @@ describe("VS Code production document lifecycle", () => {
     });
     mocks.showSaveDialog.mockResolvedValue({ scheme: "file", fsPath: "/tmp/chosen", toString: () => "file:///tmp/chosen" });
     const payload = { version: 1, kind: "print" };
+    // Hold native panel activation behind a tab that VS Code already identifies as Output Preview.
+    expect(mocks.activeTabInput).toBeInstanceOf(mocks.TabInputWebview);
+    panel.active = panelActive;
 
     await messageHandlerFor(panel)({
       type: "outputPreviewExportRequest",
@@ -5786,11 +5816,11 @@ describe("VS Code production document lifecycle", () => {
     });
 
     expect(mocks.showSaveDialog).toHaveBeenCalledWith(expect.objectContaining({
-      defaultUri: expect.objectContaining({ fsPath: "/tmp/pattern_家庭用A4.pdf" }),
+      defaultUri: expect.objectContaining({ fsPath: "/tmp/export-focus_家庭用A4.pdf" }),
       filters: { "PDF document": ["pdf"] },
       saveLabel: "Export PDF"
     }));
-    expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledWith({
+    expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledExactlyOnceWith({
       path: "/tmp/chosen.pdf",
       payload
     });
@@ -5801,6 +5831,55 @@ describe("VS Code production document lifecycle", () => {
     });
     expect(mocks.showInformationMessage).toHaveBeenCalledWith("nuinuiCAD: Saved chosen.pdf.");
   });
+
+  it.each(["Source tab", "Canvas tab", "unrelated tab", "hidden panel", "disposed panel", "other active Preview", "ambiguous Previews"] as const)(
+    "rejects an export before saving from a %s",
+    async (scenario) => {
+      setup();
+      const editor = mocks.activeTextEditor!;
+      const panel = openOutputPreviewPanelFor(editor);
+      const document = editor.document;
+      const handle = messageHandlerFor(panel);
+      await handle({ type: "webviewReady" });
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      await handle({
+        type: "outputPreviewExportAvailability",
+        documentVersion: document.version,
+        outputKey: "svg:output",
+        format: "svg"
+      });
+
+      if (scenario === "other active Preview" || scenario === "ambiguous Previews") {
+        const otherDocument = documentFor("/tmp/other-export.nui", "file:///tmp/other-export.nui");
+        const other = openOutputPreviewPanelFor(editorFor(otherDocument));
+        mocks.textDocuments = [document, otherDocument];
+        (panel as TestPanel & { viewStateHandler: () => void }).viewStateHandler();
+        other.active = scenario === "other active Preview";
+      }
+      panel.active = false;
+      if (scenario === "Source tab") mocks.activeTabInput = new mocks.TabInputText(document.uri);
+      if (scenario === "Canvas tab") mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+      if (scenario === "unrelated tab") mocks.activeTabInput = new mocks.TabInputWebview("unrelated.webview");
+      if (scenario === "hidden panel") panel.visible = false;
+      if (scenario === "disposed panel") (panel.dispose as unknown as () => void)();
+
+      await handle({
+        type: "outputPreviewExportRequest",
+        requestId: 1,
+        documentVersion: document.version,
+        outputKey: "svg:output",
+        outputName: "Output",
+        format: "svg",
+        payload: { version: 1, kind: "svg" }
+      });
+
+      expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+      expect(mocks.rustProcesses).toHaveLength(0);
+      expect(mocks.showErrorMessage).toHaveBeenCalledWith(
+        "nuinuiCAD: Output Preview changed. Review the current output and export again."
+      );
+    }
+  );
 
   it("cancels silently and never writes an output file", async () => {
     setup();
