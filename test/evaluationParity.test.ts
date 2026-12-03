@@ -149,21 +149,28 @@ const buildSay433TypeScriptCases = () => {
   return cases;
 };
 
-it("preserves selected stages through immutable geometry aliases (TypeScript/compiler)", () => {
-  expect(buildSay433TypeScriptCases()).toHaveLength(8);
+let rustStdio: ReturnType<typeof createRustStdioParityClient> | undefined;
+beforeAll(() => {
+  if (runRustParity) rustStdio = createRustStdioParityClient(repoRoot);
 });
+afterAll(() => rustStdio?.dispose());
+
+it("preserves selected stages through immutable geometry aliases", async () => {
+  const cases = buildSay433TypeScriptCases();
+  expect(cases).toHaveLength(8);
+  if (!runRustParity) return;
+  for (const { fixture, options, tsPayload } of cases) {
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+    expect(evaluationPayloadToResult(rustPayload).errors).toEqual([]);
+    for (const name of Object.keys(say433Expected) as (keyof typeof say433Expected)[]) {
+      expectScalarNumberClose(scalarBindingFor(fixture, rustPayload, name), say433Expected[name]);
+    }
+  }
+}, 30000);
 
 describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", () => {
-  let rustStdio: ReturnType<typeof createRustStdioParityClient> | undefined;
-
-  beforeAll(() => {
-    rustStdio = createRustStdioParityClient(repoRoot);
-  });
-
-  afterAll(() => {
-    rustStdio?.dispose();
-  });
-
   it("evaluates mirrorCopy as disconnected display-only preview groups", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
@@ -3696,19 +3703,6 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       }
     }
 
-  }, 30000);
-
-  it("preserves selected stages through immutable geometry aliases", async () => {
-    const cases = buildSay433TypeScriptCases();
-    for (const { fixture, options, tsPayload } of cases) {
-      expect(isRustEligibleFixture(fixture)).toBe(true);
-      const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
-      expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
-      expect(evaluationPayloadToResult(rustPayload).errors).toEqual([]);
-      for (const name of Object.keys(say433Expected) as (keyof typeof say433Expected)[]) {
-        expectScalarNumberClose(scalarBindingFor(fixture, rustPayload, name), say433Expected[name]);
-      }
-    }
   }, 30000);
 
   it("matches sequential recipes and independent drawable chains", () => {

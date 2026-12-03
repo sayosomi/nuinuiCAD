@@ -33,7 +33,8 @@ const rootCases = kinds.flatMap(kind => ["-45", "angle"].flatMap(expression => {
     ["fixed label before move", [line, declaration, scalar, 'text Label = label(text: "probe", anchor: (0, 15), size: 3)', move]],
     ["const-to-const probe", [line, declaration, scalar, "const probe: number = angle", move]]
   ] as const;
-  return cases.map(([layout, rows]) => ({
+  // Without a materialized member these two scalar placements produce identical source and lint expectations.
+  return cases.filter(([layout]) => declaration || layout !== "scalar before member").map(([layout, rows]) => ({
     kind, expression, layout, source: sourceFor([...rows]),
     unused: layout === "const-to-const probe" ? ["probe"] : expression === "-45" ? ["angle"] : []
   }));
@@ -76,7 +77,7 @@ const checkGeometry = async (source: string, kind: TargetKind, unused: string[])
 
 describe("M1 canonical recipe scalar readiness", () => {
   it("counts equivalent ordinary-line layouts only once", () => {
-    expect(rootCases).toHaveLength(48);
+    expect(rootCases).toHaveLength(46);
     expect(new Set(rootCases.map(test => test.source)).size).toBe(46);
   });
 
