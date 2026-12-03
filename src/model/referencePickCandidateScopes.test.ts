@@ -1,4 +1,9 @@
-import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { renderHook, waitFor } from "@testing-library/react";
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
+import { evaluationStateIsCurrentFor, useEvaluationEngine } from "../geometry/useEvaluationEngine";
+import type { RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
+import { startVscodeReferencePickCanvasSession } from "../vscode/referencePickCanvasSession";
+import { referencePickTargetProofFor } from "../vscode/referencePickProtocol";
 import { compileDslDocument, resolveSourceLexicalPath, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
@@ -393,6 +398,78 @@ describe("generated Module parameter Pick in both evaluators", () => {
     }
   ])("uses only the third visible occurrence with exported Mark[$selector]", async ({ source }) => {
     await assertPicks(source, [[], [], [{ base: "input" }]], undefined, "visible-generated");
+  });
+
+
+  it("#1760 B-H9 starts Canvas Pick with the selected generated input from the real evaluation hook", async () => {
+    const text = generatedInputFixture.replace("Mark[2]", "Mark[1 + 1]");
+    const compiled = compileSource(text);
+    expect(compiled.diagnostics).toEqual([]);
+    const { elements, options } = evaluationInput(compiled);
+    expect(options.moduleParameterOccurrenceRequests).toHaveLength(1);
+    const transport = vi.fn<RustEvaluationTransport>(input => rust.evaluateInput(input));
+    const { result, rerender, unmount } = renderHook(({ includeRequests }: { includeRequests: boolean }) =>
+      useEvaluationEngine(elements, {
+        ...options,
+        moduleParameterOccurrenceRequests: includeRequests ? options.moduleParameterOccurrenceRequests : undefined
+      }, REVISION, transport), { initialProps: { includeRequests: true } });
+    const target = targetAt(text, compiled, "sources: [input]");
+    const proof = referencePickTargetProofFor(text, target);
+    if (!proof) throw new Error("Missing the native Source target proof");
+    const uri = "file:///generated-input-issue-1760.nui";
+    const started = () => startVscodeReferencePickCanvasSession({
+      request: {
+        type: "referencePickStartRequest", requestId: 1760,
+        documentUri: uri, documentVersion: 1, normalizedSourceOffset: target.range.from + 1,
+        targetProof: proof, initialDraftReferences: [{ base: "input" }]
+      },
+      source: { normalizedSource: text, sourceRevision: REVISION },
+      compiled,
+      evaluation: result.current.evaluation,
+      evaluationIsCurrent: evaluationStateIsCurrentFor(result.current, REVISION),
+      authoritativeDocumentUri: uri,
+      authoritativeDocumentVersion: 1
+    });
+    const assertSelectedRow = () => {
+      expect(result.current.source).toBe("rust");
+      const evaluation = result.current.evaluation;
+      expect(evaluation.errors).toEqual([]);
+      const rows = evaluation.forGroupGeneratedRows ?? [];
+      expect(rows.map(row => evaluation.computedGeometry.get(row.generatedElementId)))
+        .toMatchObject([0, 1, 2].map(y => ({ kind: "line", start: { x: 0, y }, end: { x: 20, y } })));
+      expect(rows.every(row => evaluation.effectiveVisibleElementIds?.has(row.generatedElementId))).toBe(true);
+      const start = started();
+      expect.soft(start.result.status).toBe("started");
+      expect.soft(transport.mock.lastCall?.[0].moduleMaterialization?.parameterOccurrenceRequests).toHaveLength(1);
+      if (!start.session) throw new Error("Canvas rejected the valid authored input");
+      expect(start.session.draft.draftReferences).toEqual([{ base: "input" }]);
+      expect(rows.map(row => start.session?.candidates.find(candidate => candidate.elementId === row.generatedElementId)
+        ?.options.map(option => option.reference) ?? [])).toEqual([[], [], [{ base: "input" }]]);
+    };
+    try {
+      await waitFor(() => expect(result.current.status).toBe("ready"));
+      assertSelectedRow();
+      const firstRequest = result.current.evaluationRequestRevision;
+      rerender({ includeRequests: false });
+      await waitFor(() => {
+        expect(result.current.evaluationRequestRevision).toBeGreaterThan(firstRequest);
+        expect(result.current.status).toBe("ready");
+      });
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(transport.mock.lastCall?.[0].moduleMaterialization?.parameterOccurrenceRequests).toBeUndefined();
+      expect(result.current.evaluation.moduleParameterOccurrences).toBeUndefined();
+      expect(started().result.status).toBe("rejected");
+      const secondRequest = result.current.evaluationRequestRevision;
+      rerender({ includeRequests: true });
+      await waitFor(() => {
+        expect(result.current.evaluationRequestRevision).toBeGreaterThan(secondRequest);
+        expect(result.current.status).toBe("ready");
+      });
+      expect(transport).toHaveBeenCalledTimes(3);
+      assertSelectedRow();
+    } finally {
+      unmount();
+    }
   });
 
   it("retains the hidden generated-row control when showGenerated is false", async () => {
