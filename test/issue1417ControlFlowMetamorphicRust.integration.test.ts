@@ -4,7 +4,8 @@ import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { emptyDocument } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
-import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
+import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
+import type { EvaluateDocumentInput } from "../src/geometry/rustEvaluationInput";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { optionsFor, runtimeDiagnosticsFor } from "./evaluationParitySupport";
@@ -116,17 +117,32 @@ describe("Issue #1417 control-flow metamorphic regression", () => {
     if (resourceError) throw resourceError;
   }, 10_000);
 
-  const evaluate = async (program: Program, errorBinding?: string) => {
+  const prepareSource = (source: string) => {
     // Infrastructure failures stop new requests, including native shrinking.
     if (resourceError || closeError) throw resourceError ?? closeError;
     counts.compiler++;
-    const compiled = compileCanonicalText(initial, program.source);
-    expect(compiled.diagnostics, program.source).toEqual([]);
-    expect(compiled.status, program.source).toBe("valid");
+    const compiled = compileCanonicalText(initial, source);
+    expect(compiled.diagnostics, source).toEqual([]);
+    expect(compiled.status, source).toBe("valid");
     const fixture = { compiled, elements: compiled.doc.document.elements, evaluationLimitIndex: compiled.doc.document.evaluationLimitIndex };
     const options = optionsFor(fixture);
     const prepared = prepareRustEvaluation(fixture.elements, options);
     expect(prepared.rustEligible).toBe(true);
+    return { fixture, options, prepared };
+  };
+
+  const requestProduction = async (input: EvaluateDocumentInput): Promise<EvaluationPayload> => {
+    counts.production++;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      rust.request(input),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => { resourceError = new Error("persistent Rust request timeout"); rust.dispose(); reject(resourceError); }, 10_000); })
+    ]).catch(error => { resourceError = error; throw error; }).finally(() => clearTimeout(timer)) as Promise<EvaluationPayload>;
+  };
+
+  const evaluate = async (program: Program, errorBinding?: string) => {
+    const { fixture, options, prepared } = prepareSource(program.source);
+    const { compiled } = fixture;
     const identities = checkCompiler(program, compiled, prepared.input);
     const checkDiagnostics = (payload: EvaluationPayload) => {
       const diagnostics = runtimeDiagnosticsFor(fixture, payload);
@@ -147,12 +163,7 @@ describe("Issue #1417 control-flow metamorphic regression", () => {
     if (errorBinding) checkError(program, identities, reference, errorBinding);
     else checkValues(program, identities, reference);
     checkDiagnostics(reference);
-    counts.production++;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const production = await Promise.race([
-      rust.request(prepared.input),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => { resourceError = new Error("persistent Rust request timeout"); rust.dispose(); reject(resourceError); }, 10_000); })
-    ]).catch(error => { resourceError = error; throw error; }).finally(() => clearTimeout(timer)) as EvaluationPayload;
+    const production = await requestProduction(prepared.input);
     checkDiagnostics(production);
     if (errorBinding) { checkError(program, identities, production, errorBinding); return []; }
     return checkValues(program, identities, production);
@@ -173,23 +184,61 @@ describe("Issue #1417 control-flow metamorphic regression", () => {
     expect(await evaluate(program)).toEqual([6, 8]);
   });
 
-  it("accepts the current signed and parenthesized numeric array syntax", () => {
-    // These forms were rejected by the historical renderer, then admitted by
-    // #1194. Their lowered collection need not be a literal descriptor.
-    const singleton = (member: string) => `nui 1\nconst items: number[] = [${member}]`;
-    const chained = (members: string) => [
-      singleton(members),
-      "const mapped: number[] = for item in items { (item * 2) }",
-      "const chained: number[] = for other in mapped { (other + 3) }",
-      "const last: number = chained[3]"
-    ].join("\n");
-    for (const source of [singleton("(1)"), singleton("-1"), chained("6, -13, 20, -27"), chained("(6), (-13), (20), (-27)")]) {
+  it("accepts the minimal historical numeric array reductions", () => {
+    for (const member of ["(1)", "-1"]) {
+      const source = `nui 1\nconst items: number[] = [${member}]`;
       counts.compiler++;
       const compiled = compileCanonicalText(initial, source);
       expect(compiled.status, source).toBe("valid");
       expect(compiled.diagnostics, source).toEqual([]);
     }
   });
+
+  it.each(["6, -13, 20, -27", "(6), (-13), (20), (-27)"])(
+    "evaluates ordered chained maps over direct numeric members [%s] in both runtimes",
+    async members => {
+      // Hand-calculated from [6, -13, 20, -27], doubling then adding three.
+      const observations = [
+        ["items", [6, -13, 20, -27]],
+        ["mapped", [12, -26, 40, -54]],
+        ["chained", [15, -23, 43, -51]]
+      ] as const;
+      const source = [
+        "nui 1",
+        `const items: number[] = [${members}]`,
+        "const mapped: number[] = for item in items { (item * 2) }",
+        "const chained: number[] = for other in mapped { (other + 3) }",
+        ...observations.flatMap(([name, values]) => [
+          `const ${name}Length: number = ${name}.length`,
+          ...values.map((_, index) => `const ${name}At${index}: number = ${name}[${index}]`)
+        ])
+      ].join("\n");
+      const { fixture, options, prepared } = prepareSource(source);
+      // The compiler can lower grouped/signed members to a map, not a
+      // literal descriptor. Observe both paths by public scalar bindings.
+      const bindings = fixture.compiled.doc.bindingAnalysis!.catalog.bindings;
+      const check = (payload: EvaluationPayload, runtime: string) => {
+        expect(runtimeDiagnosticsFor(fixture, payload), runtime).toEqual([]);
+        const result = evaluationPayloadToResult(payload);
+        expect(result.errors, runtime).toEqual([]);
+        expect(payload.geometryValueErrors ?? [], runtime).toEqual([]);
+        const read = (name: string, value: number) => {
+          const matches = bindings.filter(binding => binding.name === name);
+          expect(matches, `canonical output ${name}`).toHaveLength(1);
+          expect(result.computedScalarBindings?.get(matches[0].id), `${runtime}: ${name}`).toEqual({
+            status: "ok", type: { kind: "number" }, value: { kind: "number", value }
+          });
+        };
+        for (const [name, values] of observations) {
+          read(`${name}Length`, values.length);
+          values.forEach((value, index) => read(`${name}At${index}`, value));
+        }
+      };
+      counts.reference++;
+      check(evaluateElementsReferencePayload(fixture.elements, options), "TypeScript");
+      check(await requestProduction(prepared.input), "production Rust");
+    }
+  );
 
   it("evaluates literal, numeric-binding and typed-empty array controls", async () => {
     // Retain the ordinary literal/reference and typed-empty runtime controls.

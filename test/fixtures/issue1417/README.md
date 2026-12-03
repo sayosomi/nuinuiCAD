@@ -22,11 +22,12 @@ Retain the independent BigInt model, canonical compiler/graph/wire and runtime
 diagnostic checks, the TS reference and persistent production Rust comparators,
 and the last public binder/incoming/branch-history plus escaped-state checks.
 The separate hand calculation still requires `(3,11) -> (13,1) -> (6,8)`.
-The signed and parenthesized historical forms retain compiler acceptance
-checks both in isolation and in chained maps. They may lower to a map rather
-than a literal descriptor; these are not runtime laziness checks. The ordinary
-literal, numeric-binding and empty controls and generated chained maps still
-exercise both evaluators. Module-specific and geometry-carry tests retain
+The historical singleton reductions are compiler acceptance controls. Separate
+runtime tests evaluate both direct signed and fully parenthesized input
+spellings through two chained maps in TS and real Rust. They assert lengths and
+every numeric index against the hand-calculated arrays
+`[6,-13,20,-27]`, `[12,-26,40,-54]`, and `[15,-23,43,-51]`, without assuming
+a literal descriptor. Module-specific and geometry-carry tests retain
 their own distinct contracts outside this suite.
 
 Run the active suite with
