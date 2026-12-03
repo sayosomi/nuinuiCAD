@@ -1,5 +1,48 @@
 # Issue #1415 — scalar metamorphic Stage 1
 
+## Active regression (#1866 Slice 1)
+
+The production-path test uses fixed historical IDs selected for different graph
+shapes, transformations, and binding paths. It uses the existing fast-check
+seed and native shrinking for each pair, without a matrix or a source-budget
+gate. Each source goes through the canonical compiler, typed graph and
+projections, TS reference evaluation, and one persistent production Rust
+stdio child. The independent BigInt interpreter checks values beyond agreement
+between the two evaluators. The suite also executes the three fixed #1535
+bare-equals/parenthesized controls (each evaluates to `1`).
+
+| Active IDs (native replay seeds) | Why retain them |
+| --- | --- |
+| R1-a-00 (141600), R1-a-03 (141603) | Short and extended forward-reference chains, declaration reordering, mixed arithmetic; observed root results −4 and 11. |
+| R2-a-00 (141700), R2-a-02 (141702) | Shallow and extended fan-out with shared prerequisites and rejoin, declaration reordering; the longer form adds a dependent tail. |
+| R1-b-01 (141601), R2-c-04 (141704) | Unused root declaration stays in the oracle; renamed diamond branch preserves its dependent references. |
+| R1-d-05 (141605), R2-d-08 (141708) | Comments, trivia, and delimited multiline expressions on a chain and a diamond; different source layout, same resolved relationships. |
+| M1-a-01 (241601), M2-a-03 (241703) | Module-local forward references and declaration reorder with one instance; reordered input/output declarations and two asymmetric instances with distinct 51/−93 exports. |
+| M1-b-03 (241603), M1-c-06 (241606), M2-c-08 (241708) | Unused Module-local binding; renamed instance requires correct export reference, including an unchanged sibling with a distinct value. |
+| M1-d-02 (241602), M2-d-04 (241704), M2-d-07 (241707) | Single caller-input alias, separate caller-input aliases (even seed), and separate exported-value aliases (odd seed). The two-instance values remain distinct (23/−29 and 88/−136). |
+
+Run the active pairs and fixed controls:
+
+```sh
+npm test -- test/issue1415ScalarMetamorphicRust.integration.test.ts
+```
+
+For a supported ID, use `ISSUE1415_IDS=M2-d-07` with the same command.
+`ISSUE1415_PATH` replays a native shrink path for exactly one selected ID. An ID
+outside the active set fails explicitly; it does not silently run or skip the
+former matrix. The shared Vitest setup builds a fresh isolated stdio executable
+for the selected file. The suite still owns its single child, close/error
+monitoring, request/lifetime bounds and teardown.
+
+For the old 256-pair matrix and replay inputs, use the immutable pre-change
+[runner](https://github.com/sayosomi/nuinuiCAD/blob/f681b03fb9b7008e41d0ffdc3697caf365973f6c/test/issue1415ScalarMetamorphicRust.integration.test.ts)
+and [fixture directory](https://github.com/sayosomi/nuinuiCAD/tree/f681b03fb9b7008e41d0ffdc3697caf365973f6c/test/fixtures/issue1415)
+(including `manifest.json`, `model.ts`, `assertions.ts`, and `dispositions.tsv`).
+Run the historical commands below only from that revision, not from the active
+checkout. The historical assets are not moved or removed by this change.
+
+## Historical exploration record
+
 Base: `5a7ad367f1da5cbebe61ed9af31479311cb5e589`.
 Branch: `sayosomi/issue-1415-metamorphic-stage1`.
 Pre-exploration manifest checkpoint: `db355371` (all 256 IDs, before the first novel compilation).
@@ -10,7 +53,7 @@ Rust process kill and unhandled pipe error (see below). The final checkpoint als
 contains the subsequently verified public-import boundary correction; matrix
 sources, model and semantic assertions are unchanged by that correction.
 [dispositions.tsv](dispositions.tsv) lists every full ID and its explicit final disposition;
-[manifest.json](manifest.json) is the unchanged pre-execution list. Each ID is an
+[manifest.json](manifest.json) is the unchanged pre-execution list. In the exploratory runner, each ID was an
 individual Vitest test. No production defect was confirmed or production source changed.
 
 The generator builds 2–5 dependency declarations, bounded integer expressions
@@ -80,8 +123,9 @@ const result: number = (
 )
 ```
 
-The deterministic formatting regression retains rejection of the minimal
-candidate and checks both controls through compiler, TS and persistent Rust.
+Under the old language contract, the formatting regression retained rejection
+of the minimal candidate and checked both controls through compiler, TS and
+persistent Rust. See the #1535 section for the current expectation.
 R-d now inserts whitespace/comments between statements and newlines inside an
 explicitly open expression parenthesis. All original and transformed R-d
 programs were rerun, with unchanged IDs. No rejected specimen was counted as a
@@ -91,9 +135,9 @@ removed the graph entirely. This is **not** a confirmed DSL defect or a product
 shrink-to-minimal success. The same initial candidate repeated in 31 additional
 matrix cells; confirmed/known product-family hits remain zero.
 
-## Replay
+### Historical replay at the pinned pre-change revision
 
-Run the complete matrix:
+Run the former matrix from that revision:
 
 ```sh
 npx vitest run test/issue1415ScalarMetamorphicRust.integration.test.ts --maxWorkers=1 --no-file-parallelism
@@ -110,7 +154,7 @@ failures print ID, native seed, counterexample path, configuration and shrink
 count. Set `ISSUE1415_EVIDENCE` to an external directory to accumulate deduplicated
 accepted hashes and compact per-run counters across bounded runs.
 
-## Measured execution and verification
+### Historical measured execution and verification
 
 - Unique compiler-accepted exploratory source texts: **439/640**.
   The fixed matrix contributes **320** unique sources (64 shared originals plus
@@ -177,7 +221,7 @@ protected CI and merge remain for the subsequent phase; Human Manual E2E is not
 required. No normative spec, production owner, dependency, architecture or
 Human E2E checkout was changed. No Stage-2 work or other scope expansion occurred.
 
-## Stage 2 recommendation
+### Original Stage 2 recommendation (historical)
 
 After resolving the verification blocker, independent review and merge, define a separate bounded Stage-2 Issue.
 The final matrix is cheap enough for ordinary regression (about three seconds
