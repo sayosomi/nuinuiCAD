@@ -133,9 +133,28 @@ Base stage blocks were repeated using frozen exact-Base JS bundles against the
 same ordinary Rust executable already used by fixed blocks. Every central
 before/after comparison now verifies SHA-256
 `26de8a1bd3acbe3bd619d3026eaa4446bb331f0a51e9a0f280580dcd2edbd92d`.
-That exact executable is losslessly retained; bundle source maps prove the Base
-owner hash. See `verification-v3/rust-binary-alignment.json` and
-`aligned-base-builds.json`. Build reproducibility is not claimed as a new defect.
+The exact executable is losslessly retained as
+[`normal-rust-26de8a1b.bin.gz`](https://github.com/sayosomi/nuinuiCAD/blob/8393693a4cb7751784a56f60eb18092c90986403/test/fixtures/issue-1515/verification-v3/normal-rust-26de8a1b.bin.gz)
+at the reviewed #1516 commit, not in the current checkout. Bundle source maps
+prove the Base owner hash. See
+[`rust-binary-alignment.json`](verification-v3/rust-binary-alignment.json) and
+[`aligned-base-builds.json`](verification-v3/aligned-base-builds.json).
+Build reproducibility is not claimed as a new defect.
+
+To retrieve and verify the historical bytes without replacing a current build:
+
+```sh
+archive_dir="$(mktemp -d)"
+git show '8393693a4cb7751784a56f60eb18092c90986403:test/fixtures/issue-1515/verification-v3/normal-rust-26de8a1b.bin.gz' \
+  | gzip -dc > "$archive_dir/evaluation_stdio"
+sha256sum "$archive_dir/evaluation_stdio"
+```
+
+Compare the printed SHA-256 to the value above. This archive is only for the
+historical measurement; it is not a fallback for the current build or tests.
+For historical replay, provide the verified executable at the path checked by
+`run-aligned-base.py` in the isolated historical checkout. The measurement
+inputs, logs, alignment metadata, and replay scripts remain in the current tree.
 
 The table uses these **binary-aligned** normal blocks: p50 / p95 / max in ms.
 R rows show recovery; diagnostic-only invalid phases remain separately recorded.
