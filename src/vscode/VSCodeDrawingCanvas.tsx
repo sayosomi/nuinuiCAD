@@ -740,6 +740,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         const displayedReferenceErrorIsCurrent = displayedState?.status === "idle" &&
           displayedState.source === "reference" &&
           !displayedState.rustEligible &&
+          !awaitingHostGraph &&
           canvasPresentation.renderEvaluation.errors.length > 0;
         const displayedStateIsCurrent = displayedState !== undefined &&
           (displayedState?.status === "ready" || displayedReferenceErrorIsCurrent) &&
@@ -818,6 +819,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasPresentation.renderEvaluationState,
       canvasPresentation.hasCoherentSnapshot,
       canvasPresentation.isPinned,
+      awaitingHostGraph,
       documentVersion,
       canvasUpdateProgress,
       canvasUpdateTerminal,
