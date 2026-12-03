@@ -44,6 +44,7 @@ type ExtensionManifest = {
       commandPalette?: CommandPaletteMenu[];
       "webview/context"?: CommandPaletteMenu[];
       "editor/context"?: CommandPaletteMenu[];
+      "nuinuiCAD.sourceContext"?: CommandPaletteMenu[];
       "nuinuiCAD.create"?: CommandPaletteMenu[];
       "nuinuiCAD.convertPoint"?: CommandPaletteMenu[];
       "nuinuiCAD.webview.canvasViewport"?: CommandPaletteMenu[];
@@ -155,8 +156,19 @@ const staticWebviewCanonicalCommandIds = [
   "nuinuiCAD.inlineModuleInstance",
   "nuinuiCAD.extractModule",
 ] as const;
+const sourceContextTitles = [
+  ["nuinuiCAD.revealInCanvas", "Reveal in Canvas", "Canvasで表示"],
+  ["nuinuiCAD.openCanvas", "Open Canvas", "Canvasを開く"],
+  ["nuinuiCAD.revealInOutputPreview", "Reveal in Output Preview", "Output Previewで表示"],
+  ["nuinuiCAD.openOutputPreview", "Open Output Preview", "Output Previewを開く"],
+  ["nuinuiCAD.pickReferenceFromCanvas", "Pick from Canvas", "Canvasから選択"],
+  ["nuinuiCAD.stepSourceValueForward", "Step Source Value Forward", "ソース値を次へ進める"],
+  ["nuinuiCAD.stepSourceValueBackward", "Step Source Value Backward", "ソース値を前へ戻す"]
+] as const;
+const sourceContextMenuId = "nuinuiCAD.sourceContext";
 const canonicalCommandsWithCategory = new Set<string>([
   ...staticWebviewCanonicalCommandIds,
+  ...sourceContextTitles.map(([id]) => id),
   "nuinuiCAD.zoomInCanvas",
   "nuinuiCAD.zoomOutCanvas"
 ]);
@@ -373,7 +385,8 @@ describe("VS Code extension manifest command contributions", () => {
       if (staticWebviewCanonicalCommandIds.some((id) => id === command.command) && command.command !== "nuinuiCAD.createFreePointAtPointer") {
         expect(command.category).toBe("nuinuiCAD");
         expect(japanese[titleKey]).not.toMatch(/^nuinuiCAD: /);
-      } else if (command.command === "nuinuiCAD.zoomInCanvas" || command.command === "nuinuiCAD.zoomOutCanvas") {
+      } else if (command.command === "nuinuiCAD.zoomInCanvas" || command.command === "nuinuiCAD.zoomOutCanvas"
+        || sourceContextTitles.some(([id]) => id === command.command)) {
         expect(command.category).toBe("nuinuiCAD");
         expect(japanese[titleKey]).not.toMatch(/^nuinuiCAD: /);
       } else {
@@ -394,25 +407,24 @@ describe("VS Code extension manifest command contributions", () => {
     }
   });
 
-  it("uses prefixed Source rows and Palette category presentation without changing canonical labels", async () => {
+  it("uses an unprefixed native Source submenu with exact English/Japanese labels and preserves Palette presentation", async () => {
     const manifest = await readManifest();
     const english = JSON.parse(await readFile(packageNlsPath, "utf8")) as Record<string, unknown>;
     const japanese = JSON.parse(await readFile(packageNlsJaPath, "utf8")) as Record<string, unknown>;
     const commands = manifest.contributes?.commands ?? [];
     const commandPalette = manifest.contributes?.menus?.commandPalette ?? [];
-    const sourceMenu = manifest.contributes?.menus?.["editor/context"] ?? [];
-    for (const item of sourceMenu) {
-      if (item.command) {
-        const command = commands.find(({ command: id }) => id === item.command);
-        expect(command, item.command).toBeDefined();
-        expect(resolveNlsToken(command!.title, english), item.command).toMatch(/^nuinuiCAD: /);
-        expect(resolveNlsToken(command!.title, japanese), item.command).toMatch(/^nuinuiCAD: /);
-      } else if (item.submenu) {
-        const submenu = manifest.contributes?.submenus?.find(({ id }) => id === item.submenu);
-        expect(submenu, item.submenu).toBeDefined();
-        expect(resolveNlsToken(submenu!.label, english), item.submenu).toMatch(/^nuinuiCAD: /);
-        expect(resolveNlsToken(submenu!.label, japanese), item.submenu).toMatch(/^nuinuiCAD: /);
-      }
+    const submenu = manifest.contributes?.submenus?.filter(({ id }) => id === sourceContextMenuId);
+    expect(submenu).toEqual([{ id: sourceContextMenuId, label: "%submenu.sourceContext%" }]);
+    expect(resolveNlsToken(submenu![0]!.label, english)).toBe("nuinuiCAD");
+    expect(resolveNlsToken(submenu![0]!.label, japanese)).toBe("nuinuiCAD");
+    for (const [id, expectedEnglish, expectedJapanese] of sourceContextTitles) {
+      const command = commands.find(({ command }) => command === id);
+      expect(command).toBeDefined();
+      expect(command?.category).toBe("nuinuiCAD");
+      expect(resolveNlsToken(command!.title, english), id).toBe(expectedEnglish);
+      expect(resolveNlsToken(command!.title, japanese), id).toBe(expectedJapanese);
+      expect(`${command!.category}: ${resolveNlsToken(command!.title, english)}`).toBe(`nuinuiCAD: ${expectedEnglish}`);
+      expect(`${command!.category}: ${resolveNlsToken(command!.title, japanese)}`).toBe(`nuinuiCAD: ${expectedJapanese}`);
     }
 
     const sourcePaletteCommands = [
@@ -462,19 +474,19 @@ describe("VS Code extension manifest command contributions", () => {
 
     expect(commands.map(({ command }) => command)).toEqual(commandIds);
     expect(commands.map(({ title }) => resolveNlsToken(title, english))).toEqual([
-      "nuinuiCAD: Open Canvas",
-      "nuinuiCAD: Open Output Preview",
+      "Open Canvas",
+      "Open Output Preview",
       "Inline Module Instance",
       "Extract Module",
       "Go to Source Definition",
-      "nuinuiCAD: Reveal in Canvas",
-      "nuinuiCAD: Reveal in Output Preview",
-      "nuinuiCAD: Pick from Canvas",
+      "Reveal in Canvas",
+      "Reveal in Output Preview",
+      "Pick from Canvas",
       "XY Offset…",
       "Angle-Distance Offset…",
       "nuinuiCAD: Replace Geometry References",
-      "nuinuiCAD: Step Source Value Forward",
-      "nuinuiCAD: Step Source Value Backward",
+      "Step Source Value Forward",
+      "Step Source Value Backward",
       "nuinuiCAD: Undo Canvas Transition",
       "nuinuiCAD: Redo Canvas Transition",
       "nuinuiCAD: Undo Output Preview Source Edit",
@@ -859,16 +871,29 @@ describe("VS Code extension manifest command contributions", () => {
 
   it("keeps the consolidated Source hierarchy and places Snapshot directly in Canvas element context", async () => {
     const manifest = await readManifest();
-    expect(manifest.contributes?.menus?.["editor/context"]).toEqual([
-      { command: "nuinuiCAD.revealInCanvas", when: canvasRevealContextWhen, group: "2_nuinuiCAD@1" },
-      { command: "nuinuiCAD.openCanvas", when: canvasOpenFallbackContextWhen, group: "2_nuinuiCAD@1" },
-      { command: "nuinuiCAD.revealInOutputPreview", when: outputPreviewRevealContextWhen, group: "2_nuinuiCAD@2" },
-      { command: "nuinuiCAD.openOutputPreview", when: outputPreviewOpenFallbackContextWhen, group: "2_nuinuiCAD@2" },
-      { command: "nuinuiCAD.pickReferenceFromCanvas", when: referencePickContextWhen, group: "2_nuinuiCAD@6" },
-      { command: "nuinuiCAD.stepSourceValueForward", when: sourceValueStepContextWhen, group: "2_nuinuiCAD@9" },
-      { command: "nuinuiCAD.stepSourceValueBackward", when: sourceValueStepContextWhen, group: "2_nuinuiCAD@10" }
+    const menus = manifest.contributes?.menus;
+    expect(menus?.["editor/context"]).toEqual([
+      { submenu: sourceContextMenuId, when: sourcePaletteWhen, group: "2_nuinuiCAD@1" }
     ]);
+    expect(menus?.[sourceContextMenuId]).toEqual([
+      { command: "nuinuiCAD.revealInCanvas", when: canvasRevealContextWhen, group: "1_view@1" },
+      { command: "nuinuiCAD.openCanvas", when: canvasOpenFallbackContextWhen, group: "1_view@1" },
+      { command: "nuinuiCAD.revealInOutputPreview", when: outputPreviewRevealContextWhen, group: "1_view@2" },
+      { command: "nuinuiCAD.openOutputPreview", when: outputPreviewOpenFallbackContextWhen, group: "1_view@2" },
+      { command: "nuinuiCAD.pickReferenceFromCanvas", when: referencePickContextWhen, group: "2_reference@1" },
+      { command: "nuinuiCAD.stepSourceValueForward", when: sourceValueStepContextWhen, group: "3_value@1" },
+      { command: "nuinuiCAD.stepSourceValueBackward", when: sourceValueStepContextWhen, group: "3_value@2" }
+    ]);
+    const placements = Object.entries(menus ?? {});
+    expect(placements.flatMap(([menu, items]) => items.filter(({ submenu }) => submenu === sourceContextMenuId)
+      .map(() => menu))).toEqual(["editor/context"]);
+    for (const [id] of sourceContextTitles) {
+      const menuIds = placements.flatMap(([menu, items]) => items.filter(({ command }) => command === id).map(() => menu));
+      const launch = id === "nuinuiCAD.openCanvas" || id === "nuinuiCAD.openOutputPreview";
+      expect(menuIds.sort(), id).toEqual(["commandPalette", sourceContextMenuId, ...(launch ? ["view/title"] : [])]);
+    }
     expect(manifest.contributes?.submenus).toEqual([
+      { id: sourceContextMenuId, label: "%submenu.sourceContext%" },
       { id: "nuinuiCAD.convertPoint", label: "%submenu.convert%" },
       { id: "nuinuiCAD.webview.canvasViewport", label: "%submenu.webview.viewport%" },
       { id: "nuinuiCAD.webview.canvasDisplay", label: "%submenu.webview.display%" },
@@ -920,8 +945,9 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.convertPointToAngleDistanceOffset", when: coordinatePointConversionCanvasContextWhen }
     ]);
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.bake"]).toBeUndefined();
-    const editorContextCommands = (manifest.contributes?.menus?.["editor/context"] ?? []).map(({ command, submenu }) => command ?? submenu);
-    expect(editorContextCommands).toEqual([
+    const sourceContextCommands = (menus?.[sourceContextMenuId] ?? []).map(({ command, submenu }) => command ?? submenu);
+    const editorContextCommands = [sourceContextMenuId, ...sourceContextCommands];
+    expect(sourceContextCommands).toEqual([
       "nuinuiCAD.revealInCanvas",
       "nuinuiCAD.openCanvas",
       "nuinuiCAD.revealInOutputPreview",
@@ -944,7 +970,7 @@ describe("VS Code extension manifest command contributions", () => {
     expect(commands.find(({ command }) => command === "nuinuiCAD.revealInOutputPreview")?.enablement)
       .toBe(outputPreviewRevealEnablement);
     expect(commands.find(({ command }) => command === "nuinuiCAD.openOutputPreview")?.enablement).toBeUndefined();
-    expect(manifest.contributes?.menus?.["editor/context"]?.slice(0, 4).every(({ when }) => !when.includes("canReveal")))
+    expect(menus?.[sourceContextMenuId]?.slice(0, 4).every(({ when }) => !when?.includes("canReveal")))
       .toBe(true);
     expect(manifest.contributes?.keybindings?.some(({ command }) => command === "nuinuiCAD.revealInOutputPreview")).toBe(true);
     expect(manifest.contributes?.menus?.commandPalette ?? []).toContainEqual({
@@ -954,7 +980,7 @@ describe("VS Code extension manifest command contributions", () => {
     for (const command of ["nuinuiCAD.outputPreviewUndo", "nuinuiCAD.outputPreviewRedo"] as const) {
       expect(manifest.contributes?.menus?.commandPalette ?? []).toContainEqual({ command, when: "false" });
     }
-    for (const menuId of ["webview/context", "editor/context"] as const) {
+    for (const menuId of ["webview/context", "editor/context", sourceContextMenuId] as const) {
       const contextCommands = (manifest.contributes?.menus?.[menuId] ?? []).map(({ command }) => command);
       expect(contextCommands).not.toContain("nuinuiCAD.toggleCanvasElementNames");
       expect(contextCommands).not.toContain("nuinuiCAD.outputPreviewUndo");
@@ -966,7 +992,10 @@ describe("VS Code extension manifest command contributions", () => {
     const manifest = await readManifest();
     const commands = manifest.contributes?.commands ?? [];
     const commandPalette = manifest.contributes?.menus?.commandPalette ?? [];
-    const editorContext = manifest.contributes?.menus?.["editor/context"] ?? [];
+    const editorContext = [
+      ...(manifest.contributes?.menus?.["editor/context"] ?? []),
+      ...(manifest.contributes?.menus?.[sourceContextMenuId] ?? [])
+    ];
     const webviewContext = manifest.contributes?.menus?.["webview/context"] ?? [];
     const english = JSON.parse(await readFile(packageNlsPath, "utf8")) as Record<string, unknown>;
     const japanese = JSON.parse(await readFile(packageNlsJaPath, "utf8")) as Record<string, unknown>;
@@ -994,7 +1023,10 @@ describe("VS Code extension manifest command contributions", () => {
     const manifest = await readManifest();
     const commands = manifest.contributes?.commands ?? [];
     const commandPalette = manifest.contributes?.menus?.commandPalette ?? [];
-    const editorContext = manifest.contributes?.menus?.["editor/context"] ?? [];
+    const editorContext = [
+      ...(manifest.contributes?.menus?.["editor/context"] ?? []),
+      ...(manifest.contributes?.menus?.[sourceContextMenuId] ?? [])
+    ];
     const webviewContext = manifest.contributes?.menus?.["webview/context"] ?? [];
     const keybindings = manifest.contributes?.keybindings ?? [];
     const retiredCommands = [

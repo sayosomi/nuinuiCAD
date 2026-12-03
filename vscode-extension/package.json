@@ -34,6 +34,10 @@
     },
     "submenus": [
       {
+        "id": "nuinuiCAD.sourceContext",
+        "label": "%submenu.sourceContext%"
+      },
+      {
         "id": "nuinuiCAD.convertPoint",
         "label": "%submenu.convert%"
       },
@@ -655,39 +659,46 @@
       ],
       "editor/context": [
         {
+          "submenu": "nuinuiCAD.sourceContext",
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui",
+          "group": "2_nuinuiCAD@1"
+        }
+      ],
+      "nuinuiCAD.sourceContext": [
+        {
           "command": "nuinuiCAD.revealInCanvas",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.revealInCanvasSourceTarget",
-          "group": "2_nuinuiCAD@1"
+          "group": "1_view@1"
         },
         {
           "command": "nuinuiCAD.openCanvas",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !nuinuiCAD.revealInCanvasSourceTarget",
-          "group": "2_nuinuiCAD@1"
+          "group": "1_view@1"
         },
         {
           "command": "nuinuiCAD.revealInOutputPreview",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.revealInOutputPreviewSourceTarget",
-          "group": "2_nuinuiCAD@2"
+          "group": "1_view@2"
         },
         {
           "command": "nuinuiCAD.openOutputPreview",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !nuinuiCAD.revealInOutputPreviewSourceTarget",
-          "group": "2_nuinuiCAD@2"
+          "group": "1_view@2"
         },
         {
           "command": "nuinuiCAD.pickReferenceFromCanvas",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui",
-          "group": "2_nuinuiCAD@6"
+          "group": "2_reference@1"
         },
         {
           "command": "nuinuiCAD.stepSourceValueForward",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget",
-          "group": "2_nuinuiCAD@9"
+          "group": "3_value@1"
         },
         {
           "command": "nuinuiCAD.stepSourceValueBackward",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget",
-          "group": "2_nuinuiCAD@10"
+          "group": "3_value@2"
         }
       ]
     },
@@ -695,6 +706,7 @@
       {
         "command": "nuinuiCAD.openCanvas",
         "title": "%command.openCanvas.title%",
+        "category": "nuinuiCAD",
         "shortTitle": "%command.openCanvas.shortTitle%",
         "icon": {
           "light": "media/spline.svg",
@@ -704,6 +716,7 @@
       {
         "command": "nuinuiCAD.openOutputPreview",
         "title": "%command.openOutputPreview.title%",
+        "category": "nuinuiCAD",
         "shortTitle": "%command.openOutputPreview.shortTitle%",
         "icon": {
           "light": "media/printer.svg",
@@ -734,16 +747,19 @@
       {
         "command": "nuinuiCAD.revealInCanvas",
         "title": "%command.revealInCanvas.title%",
+        "category": "nuinuiCAD",
         "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.revealInCanvasSourceTarget"
       },
       {
         "command": "nuinuiCAD.revealInOutputPreview",
         "title": "%command.revealInOutputPreview.title%",
+        "category": "nuinuiCAD",
         "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.revealInOutputPreviewSourceTarget"
       },
       {
         "command": "nuinuiCAD.pickReferenceFromCanvas",
         "title": "%command.pickReferenceFromCanvas.title%",
+        "category": "nuinuiCAD",
         "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
       },
       {
@@ -768,11 +784,13 @@
       {
         "command": "nuinuiCAD.stepSourceValueForward",
         "title": "%command.stepSourceValueForward.title%",
+        "category": "nuinuiCAD",
         "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget"
       },
       {
         "command": "nuinuiCAD.stepSourceValueBackward",
         "title": "%command.stepSourceValueBackward.title%",
+        "category": "nuinuiCAD",
         "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget"
       },
       {
