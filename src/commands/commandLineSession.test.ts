@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { creationPlacementForTarget } from "../model/elementCreationPlacement";
 import { referenceAnchor } from "../model/pointAnchors";
-import { sampleElements } from "../sampleData";
+import { sampleElements } from "../test/fixtures/sampleData";
 import type { CadElement } from "../types/geometry";
 import type { CreationRecipe } from "./creationRecipes";
 import {

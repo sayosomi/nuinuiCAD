@@ -258,6 +258,18 @@ point Probe = coordinate(
   y: P.y + 10
 )`;
 
+const publishInitialHostSource = async (documentVersion = 1) => {
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      data: {
+        type: "replaceTextDocument",
+        sourceText: "nui 1\npoint Startup = coordinate(x: -13, y: 4)",
+        documentVersion
+      }
+    }));
+  });
+};
+
 // The same graph-backed compiler products used by the VS Code root, even
 // without imports. This deliberately does not substitute a model-only fixture.
 const compileRoot = async (text: string): Promise<LastGoodDslDocument> => {
@@ -2800,6 +2812,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }) };
     const view = render(<VSCodeApp api={api} />);
     try {
+      await publishInitialHostSource();
       await waitFor(() => expect(requests).toHaveLength(1));
       await waitFor(() => expect(completedRequests).toContain(requests[0].id));
       await new Promise(resolve => setTimeout(resolve, 210));
@@ -3787,6 +3800,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       };
       const view = render(<VSCodeApp api={api} />);
       try {
+        await publishInitialHostSource();
         await waitFor(() => expect(requests).toHaveLength(1));
         await respondWithRust(requests[0]);
         await waitFor(() => expect(completedRequests.has(requests[0].id)).toBe(true));
@@ -3949,6 +3963,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
         );
       }) };
       const view = render(<VSCodeApp api={api} />);
+      await publishInitialHostSource();
       await waitFor(() => expect(requests).toHaveLength(1));
       await waitFor(() => expect(completedRequests).toContain(requests[0].id));
       await new Promise(resolve => setTimeout(resolve, 210));
@@ -3956,7 +3971,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       const startedAt = performance.now();
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "replaceTextDocument", sourceText: fixture.sourceText, documentVersion: index + 1 }
+          data: { type: "replaceTextDocument", sourceText: fixture.sourceText, documentVersion: index + 2 }
         }));
       });
       expect(requests).toHaveLength(1);
@@ -3997,6 +4012,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }) };
     const view = render(<VSCodeApp api={api} />);
     try {
+      await publishInitialHostSource();
       await waitFor(() => expect(requests).toHaveLength(1));
       await waitFor(() => expect(completedRequests).toContain(requests[0].id));
       await new Promise(resolve => setTimeout(resolve, 210));

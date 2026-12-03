@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { evaluateElements } from "../geometry/evaluate";
-import { sampleElements } from "../sampleData";
+import { sampleElements } from "../test/fixtures/sampleData";
 import type { CadElement } from "../types/geometry";
 import {
   moveBezierHandleByDeltaInElements,

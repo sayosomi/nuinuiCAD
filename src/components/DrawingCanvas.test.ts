@@ -22,7 +22,8 @@ import {
 } from "../model/elementDragTransforms";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
 import { LEGACY_CANVAS_THEME } from "./canvasTheme";
-import { sampleElements } from "../sampleData";
+import { sampleElements } from "../test/fixtures/sampleData";
+import { dslTextForElements } from "@nuinuicad/nui-language";
 import { initialCadDocumentState } from "../state/cadDocumentStore";
 import { DEFAULT_CANVAS_VIEWPORT, useCadDocumentStore, useCadStore } from "../state/useCadStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
@@ -3530,14 +3531,20 @@ describe("DrawingCanvas point dragging", () => {
     });
     await act(async () => { await Promise.resolve(); });
     act(() => { dispatchCommand("finishLinePick"); });
+    const lineAbId = useCadDocumentStore.getState().elements.find(element => element.name === "直線AB")?.id;
+    expect(lineAbId).toBeDefined();
     expect(useCadStore.getState().elements.at(-1)).toMatchObject({
       type: "offsetLine",
-      baseLineIds: ["line-ab"]
+      baseLineIds: [lineAbId]
     });
   });
 
   it("routes a command-line Offset Line Canvas click into the shared virtual line-list draft", () => {
     useCadDocumentStore.setState(initialCadDocumentState());
+    useCadDocumentStore.getState().replaceTextDocument(dslTextForElements(sampleElements), {
+      currentFilePath: null,
+      dirtySinceSave: false
+    });
     useCadUiStore.setState(initialCadUiState());
     const recipe = creationRecipeForType("offsetLine");
     if (!recipe) throw new Error("Missing Offset Line creation recipe");
@@ -3565,7 +3572,9 @@ describe("DrawingCanvas point dragging", () => {
       parameterKey: "baseLineIds",
       selectionCardinality: "ordered-multiple"
     });
-    expect(useCadUiStore.getState().activePickModeSession?.draft.map((entry) => entry.kind === "line" ? entry.lineId : null)).toEqual(["line-ab"]);
+    const lineAbId = useCadDocumentStore.getState().elements.find(element => element.name === "直線AB")?.id;
+    expect(lineAbId).toBeDefined();
+    expect(useCadUiStore.getState().activePickModeSession?.draft.map((entry) => entry.kind === "line" ? entry.lineId : null)).toEqual([lineAbId]);
     expect(useCadUiStore.getState().commandLineSession?.args).not.toHaveProperty("baseLineIds");
   });
 

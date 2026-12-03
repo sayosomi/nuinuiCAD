@@ -10,7 +10,7 @@ import { buildForGroupExecutionOwners, forGroupMutationOwnerByElementId } from "
 import { buildTextTemplateEntriesByElementId } from "../geometry/textTemplateRuntime";
 import { buildNumericBindingRuntimeEntries } from "../geometry/numericBindingRuntime";
 import { createCadElement } from "@nuinuicad/nui-language";
-import { sampleElements } from "../sampleData";
+import { sampleElements } from "../test/fixtures/sampleData";
 import { initialCadDocumentState, useCadDocumentStore, type CadDocumentState } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import { publishTestCanvasSelectionEligibility } from "../test/canvasSelectionTestUtils";

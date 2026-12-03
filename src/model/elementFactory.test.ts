@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sampleElements } from "../sampleData";
+import { sampleElements } from "../test/fixtures/sampleData";
 import type { CadElement, CadElementType } from "../types/geometry";
 import { createCadElement } from "@nuinuicad/nui-language";
 

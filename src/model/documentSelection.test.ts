@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sampleElements } from "../sampleData";
+import { sampleElements } from "../test/fixtures/sampleData";
 import {
   elementIdByOffset,
   elementIdsInDocumentOrder,
