@@ -101,7 +101,6 @@ const commandIds = [
   "nuinuiCAD.toggleCanvasGrid",
   "nuinuiCAD.configureCanvasGrid",
   "nuinuiCAD.duplicateAsSnapshot",
-  "nuinuiCAD.createGeometry",
   "nuinuiCAD.createFreePointAtPointer"
 ] as const;
 const webviewContextAliasIds = [
@@ -181,7 +180,6 @@ const canonicalCommandShortTitles: Partial<Record<(typeof commandIds)[number], s
   "nuinuiCAD.createFreePointAtPointer": "Create Coordinate Points"
 };
 const sourcePaletteWhen = "editorLangId == nui && resourceScheme == file && resourceExtname == .nui";
-const sourceCreationContextWhen = `${sourcePaletteWhen} && !editorReadonly`;
 const canvasRevealContextWhen = `${sourcePaletteWhen} && nuinuiCAD.revealInCanvasSourceTarget`;
 const canvasOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.revealInCanvasSourceTarget`;
 const outputPreviewRevealContextWhen = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
@@ -203,7 +201,6 @@ const activeCanvasTabPaletteWhen = "nuinuiCAD.activeCanvasTab";
 const duplicateSnapshotEnablement = "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection";
 const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
 const sourceKeybindingWhen = `editorTextFocus && ${sourcePaletteWhen}`;
-const sourceCreationKeybindingWhen = `${sourceKeybindingWhen} && !editorReadonly`;
 const canvasKeybindingWhen = `${canvasPaletteWhen}`;
 const webviewEditableFocusGuard = "!inputFocus && !nuinuiCAD.webviewEditableFocus";
 const canvasFocusKeybindingWhen = `${canvasKeybindingWhen} && ${webviewEditableFocusGuard}`;
@@ -430,8 +427,7 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD.convertPointToAngleDistanceOffset",
       "nuinuiCAD.replaceGeometryReferences",
       "nuinuiCAD.stepSourceValueForward",
-      "nuinuiCAD.stepSourceValueBackward",
-      "nuinuiCAD.createGeometry"
+      "nuinuiCAD.stepSourceValueBackward"
     ];
     for (const id of sourcePaletteCommands) {
       expect(commandPalette.some(({ command }) => command === id), id).toBe(true);
@@ -503,7 +499,6 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD: Toggle Grid",
       "nuinuiCAD: Configure Canvas Grid…",
       "Duplicate as Snapshot",
-      "nuinuiCAD: Create Geometry…",
       "nuinuiCAD: Create Coordinate Points"
     ]);
     expect(commands.map(({ command, category }) => ({ command, category }))).toEqual(commandIds.map((command) => ({
@@ -858,7 +853,6 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.canvasRedo", when: "false" },
       { command: "nuinuiCAD.outputPreviewUndo", when: "false" },
       { command: "nuinuiCAD.outputPreviewRedo", when: "false" },
-      { command: "nuinuiCAD.createGeometry", when: sourcePaletteWhen },
       { command: "nuinuiCAD.createFreePointAtPointer", when: coordinatePointCreationPaletteWhen }
     ]);
   });
@@ -866,7 +860,6 @@ describe("VS Code extension manifest command contributions", () => {
   it("keeps the consolidated Source hierarchy and places Snapshot directly in Canvas element context", async () => {
     const manifest = await readManifest();
     expect(manifest.contributes?.menus?.["editor/context"]).toEqual([
-      { command: "nuinuiCAD.createGeometry", when: sourceCreationContextWhen, group: "2_nuinuiCAD@0" },
       { command: "nuinuiCAD.revealInCanvas", when: canvasRevealContextWhen, group: "2_nuinuiCAD@1" },
       { command: "nuinuiCAD.openCanvas", when: canvasOpenFallbackContextWhen, group: "2_nuinuiCAD@1" },
       { command: "nuinuiCAD.revealInOutputPreview", when: outputPreviewRevealContextWhen, group: "2_nuinuiCAD@2" },
@@ -929,7 +922,6 @@ describe("VS Code extension manifest command contributions", () => {
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.bake"]).toBeUndefined();
     const editorContextCommands = (manifest.contributes?.menus?.["editor/context"] ?? []).map(({ command, submenu }) => command ?? submenu);
     expect(editorContextCommands).toEqual([
-      "nuinuiCAD.createGeometry",
       "nuinuiCAD.revealInCanvas",
       "nuinuiCAD.openCanvas",
       "nuinuiCAD.revealInOutputPreview",
@@ -970,22 +962,25 @@ describe("VS Code extension manifest command contributions", () => {
     }
   });
 
-  it("cuts Create Geometry to Source and removes configured Canvas Quick Create", async () => {
+  it("omits the retired Source Create Geometry command and keeps Canvas point creation", async () => {
     const manifest = await readManifest();
     const commands = manifest.contributes?.commands ?? [];
     const commandPalette = manifest.contributes?.menus?.commandPalette ?? [];
+    const editorContext = manifest.contributes?.menus?.["editor/context"] ?? [];
     const webviewContext = manifest.contributes?.menus?.["webview/context"] ?? [];
-    expect(commands.filter(({ command }) => command === "nuinuiCAD.createGeometry")).toEqual([{
-      command: "nuinuiCAD.createGeometry",
-      title: "%command.createGeometry.title%"
-    }]);
-    expect(commandPalette.filter(({ command }) => command === "nuinuiCAD.createGeometry")).toEqual([{
-      command: "nuinuiCAD.createGeometry",
-      when: sourcePaletteWhen
-    }]);
+    const english = JSON.parse(await readFile(packageNlsPath, "utf8")) as Record<string, unknown>;
+    const japanese = JSON.parse(await readFile(packageNlsJaPath, "utf8")) as Record<string, unknown>;
+    const menuEntries = Object.values(manifest.contributes?.menus ?? {}).flat() as CommandPaletteMenu[];
+    expect(commands.some(({ command }) => command === "nuinuiCAD.createGeometry")).toBe(false);
+    expect(commandPalette.some(({ command }) => command === "nuinuiCAD.createGeometry")).toBe(false);
+    expect(editorContext.some(({ command }) => command === "nuinuiCAD.createGeometry")).toBe(false);
+    expect(webviewContext.some(({ command }) => command === "nuinuiCAD.createGeometry")).toBe(false);
+    expect(menuEntries.some(({ command }) => command === "nuinuiCAD.createGeometry")).toBe(false);
+    expect(manifest.contributes?.keybindings?.some(({ command }) => command === "nuinuiCAD.createGeometry")).toBe(false);
+    expect(english).not.toHaveProperty("command.createGeometry.title");
+    expect(japanese).not.toHaveProperty("command.createGeometry.title");
     expect(manifest.contributes?.keybindings?.some(({ command }) => command === "nuinuiCAD.replaceGeometryReferences")).toBe(false);
-    expect(commandPalette.some(({ command, when }) => command === "nuinuiCAD.createGeometry" && when === canvasPaletteWhen)).toBe(false);
-    expect(webviewContext.some(({ command, submenu }) => command === "nuinuiCAD.createGeometry" || submenu === "nuinuiCAD.create")).toBe(false);
+    expect(webviewContext.some(({ submenu }) => submenu === "nuinuiCAD.create")).toBe(false);
     expect(commands.some(({ command }) => command === "nuinuiCAD.configureQuickCreate" || (command ?? "").startsWith("nuinuiCAD.create."))).toBe(false);
     expect(commandPalette.some(({ command }) => command === "nuinuiCAD.configureQuickCreate" || (command ?? "").startsWith("nuinuiCAD.create."))).toBe(false);
     expect(manifest.contributes?.submenus?.some(({ id }) => id === "nuinuiCAD.create")).toBe(false);
@@ -1024,7 +1019,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(30);
+    expect(keybindings).toHaveLength(29);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",
@@ -1080,12 +1075,6 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
     const expectedNewBindings = [
-      {
-        command: "nuinuiCAD.createGeometry",
-        key: "ctrl+shift+alt+n",
-        mac: "ctrl+shift+n",
-        when: sourceCreationKeybindingWhen
-      },
       {
         command: "nuinuiCAD.createFreePointAtPointer",
         key: "ctrl+shift+alt+n",

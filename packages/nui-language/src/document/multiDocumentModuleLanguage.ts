@@ -10,6 +10,7 @@ import { moduleSemanticIdentityKey, type ModuleDefinitionSemantic } from "../dsl
 import type { ModuleSemanticTarget } from "../dsl/moduleSemanticEditor";
 import {
   analyzeModuleSemanticRename,
+  moduleSemanticStableFingerprint,
   type ModuleRenameAnalysis
 } from "./moduleSemanticRenameAnalysis";
 import {
@@ -22,6 +23,8 @@ import {
   projectDslSemanticDocumentView,
   type DslSemanticIdentityResolver,
   type MultiDocumentRenameDocumentProof,
+  type MultiDocumentRenameEdit,
+  type MultiDocumentRenameUniverse,
   type MultiDocumentSemanticDocumentView,
   type MultiDocumentSemanticOccurrence
 } from "./multiDocumentLanguageQueries";
@@ -41,6 +44,7 @@ import { bindDocumentRecordSemantics } from "./multiDocumentRecordSemantics";
 import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import {
   sourceIdentityOf,
+  savedSourceFingerprintFromHost,
   qualifySourceLocation,
   qualifySemanticIdentity,
   type DocumentId,
@@ -145,6 +149,9 @@ export const createMultiDocumentModuleIdentityResolver = (
     ? qualifySemanticIdentity(documentId, dslSemanticIdentityKey(identity))
     : null;
   return (identity: DslSemanticIdentity) => {
+    if (identity.kind === "module" && identity.target.kind === "moduleSource" && identity.target.documentId !== undefined) {
+      return publicGeometryMemberIdentity(identity.target.documentId, identity.target.statementId);
+    }
     if (identity.kind !== "module" || identity.target.kind !== "moduleDefinition") return defaultIdentity(identity);
     return resolvedModuleIdentity(compiled, identity.target);
   };
@@ -197,15 +204,60 @@ export const queryMultiDocumentCopyOperandDefinition = (
   return null;
 };
 
+const publicGeometryMemberIdentity = (documentId: DocumentId, statementId: string) =>
+  qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: { kind: "moduleSource", statementId } }));
+
+const publicGeometryMemberDeclarations = (
+  compiled: CompiledDslDocument,
+  source: MultiDocumentSourceSnapshot
+): NonNullable<MultiDocumentSemanticDocumentView["publicMemberDeclarations"]> => {
+  const context = compiled.moduleRuntimeContext;
+  const analysis = context?.analysis;
+  if (!context?.valid || !analysis?.valid || analysis.graph !== context.graph ||
+      !sameSourceSnapshot(source, context.graph.rootSource) || !compiledSourceIsExact(source, compiled)) return [];
+  const result: NonNullable<MultiDocumentSemanticDocumentView["publicMemberDeclarations"]>[number][] = [];
+  for (const [documentId, node] of context.graph.nodes) {
+    const defining = analysis.analysesByDocument.get(documentId);
+    const owner = node.artifact.source;
+    if (!node.valid || !defining?.source || !sameSourceIdentity(defining.source, sourceIdentityOf(owner))) continue;
+    for (const apiEntry of node.publicApi.publicEntriesByName.values()) {
+      if (apiEntry.family !== "module" || apiEntry.identity.documentId !== documentId) continue;
+      const definition = defining.definitionsByStatementId.get(apiEntry.identity.localIdentity);
+      if (!definition?.identity || !sameIdentity(definition.identity, apiEntry.identity) ||
+          node.artifact.statementIdByStatementIndex.get(definition.statementIndex) !== definition.statementId) continue;
+      for (const entry of definition.exports) {
+        if (entry.kind !== "geometry" || !entry.exportedIdentity ||
+            entry.exportedIdentity.documentId !== documentId ||
+            entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
+            entry.ownerModuleDefinitionStatementId !== definition.statementId ||
+            node.artifact.statementIdByStatementIndex.get(entry.exportedStatementIndex) !== entry.exportedStatementId) continue;
+        const declaration = node.artifact.parsed.statements[entry.exportedStatementIndex];
+        if (!declaration || (declaration.kind !== "element" && declaration.kind !== "typedDeclaration") ||
+            !declaration.exported || declaration.name !== entry.name ||
+            declaration.enclosing?.statementIndex !== definition.statementIndex) continue;
+        const spans = declaration.namePhysicalSpan?.segments;
+        if (spans?.length !== 1) continue;
+        const range = spans[0]!;
+        if (owner.normalizedSource.slice(range.from, range.to) !== entry.name) continue;
+        result.push({ source: owner, identity: publicGeometryMemberIdentity(documentId, entry.exportedStatementId), range });
+      }
+    }
+  }
+  return result;
+};
+
 /** Build an exact Module-aware semantic document view for generic queries. */
 export const projectMultiDocumentModuleSemanticDocumentView = (input: {
   source: MultiDocumentSourceSnapshot;
   compiled: CompiledDslDocument;
   occurrenceIndex?: DslSemanticOccurrenceIndex;
   valid?: boolean;
-}): MultiDocumentSemanticDocumentView => projectDslSemanticDocumentView({
-  ...input,
-  identityFor: createMultiDocumentModuleIdentityResolver(input.compiled)
+}): MultiDocumentSemanticDocumentView => ({
+  ...projectDslSemanticDocumentView({
+    ...input,
+    identityFor: createMultiDocumentModuleIdentityResolver(input.compiled)
+  }),
+  publicMemberDeclarations: publicGeometryMemberDeclarations(input.compiled, input.source)
 });
 
 const compiledSourceIsExact = (
@@ -302,8 +354,8 @@ const modulePublicEntryForIdentity = (
  */
 const candidatePublicApiCatalogsForGraph = (
   graph: MultiDocumentImportGraph,
-  identity: DocumentQualifiedSemanticIdentity<string>,
-  newName: string
+  identity?: DocumentQualifiedSemanticIdentity<string>,
+  newName?: string
 ): CandidatePublicApiCatalogs | null => {
   if (!graph.valid) return null;
   const catalogs = new Map<DocumentId, MultiDocumentPublicApiCatalog<unknown>>();
@@ -325,7 +377,7 @@ const candidatePublicApiCatalogsForGraph = (
     }
 
     const declarations = node.artifact.declarations.map((declaration) =>
-      declaration.family === "module" && sameIdentity(declaration.identity, identity)
+      identity && newName !== undefined && declaration.family === "module" && sameIdentity(declaration.identity, identity)
         ? { ...declaration, name: newName }
         : declaration
     );
@@ -338,7 +390,8 @@ const candidatePublicApiCatalogsForGraph = (
       const lookup = targetCatalog
         ? resolveMultiDocumentPublicApiMember(targetCatalog, reExport.exportedName)
         : { kind: "missing" as const };
-      return lookup.kind === "public" && lookup.entry.family === "module" && sameIdentity(lookup.entry.identity, identity)
+      return identity && newName !== undefined && lookup.kind === "public" &&
+        lookup.entry.family === "module" && sameIdentity(lookup.entry.identity, identity)
         ? { ...reExport, exportedName: newName }
         : reExport;
     });
@@ -363,6 +416,7 @@ const candidatePublicApiCatalogsForGraph = (
   }
   if (catalogs.size !== graph.nodes.size || [...catalogs.values()].some((catalog) => !catalog.valid)) return null;
 
+  if (!identity || newName === undefined) return catalogs;
   for (const [documentId, node] of graph.nodes) {
     const currentEntry = modulePublicEntryForIdentity(node.publicApi, identity);
     if (!currentEntry) continue;
@@ -441,32 +495,20 @@ const sameStatementIdMap = (
   right: ReadonlyMap<number, string>
 ) => left.size === right.size && [...left].every(([statementIndex, statementId]) => right.get(statementIndex) === statementId);
 
-const candidateGraphForRename = (input: {
-  graph: MultiDocumentImportGraph;
-  source: MultiDocumentSourceSnapshot;
-  compiled: CompiledDslDocument;
-  identity: DocumentQualifiedSemanticIdentity<string>;
-  newName: string;
-  editedSource: string;
-}): { graph: MultiDocumentImportGraph; rootNode: MultiDocumentGraphNode } | null => {
-  const currentIds = input.compiled.statementMap?.statementIdByStatementIndex;
-  const currentNode = input.graph.nodes.get(input.identity.documentId);
-  if (!currentIds || !currentNode || !currentNode.valid || input.compiled.statements.length === 0) return null;
-  const currentRevision = input.compiled.spans.sourceMap.sourceRevision;
-  if (!Number.isSafeInteger(currentRevision) || currentRevision >= Number.MAX_SAFE_INTEGER) return null;
-  const candidateSource: RootCurrentSourceSnapshot = {
-    kind: "root-current",
-    documentId: input.identity.documentId,
-    normalizedSource: input.editedSource,
-    sourceRevision: currentRevision + 1
-  };
+/** Rebuild exactly one edited source, keeping the graph's authored IDs and import topology. */
+const rebuildRenameNode = (
+  currentNode: MultiDocumentGraphNode,
+  candidateSource: MultiDocumentSourceSnapshot,
+  currentIds: ReadonlyMap<number, string>,
+  statementCount: number
+): MultiDocumentGraphNode | null => {
   const candidateArtifact = analyzeMultiDocumentSource(candidateSource, {
     declarationContributors: [moduleDeclarationContributor],
     statementIdByStatementIndex: currentIds
   });
   if (
     !candidateArtifact.syntaxValid ||
-    candidateArtifact.parsed.statements.length !== input.compiled.statements.length ||
+    candidateArtifact.parsed.statements.length !== statementCount ||
     !sameStatementIdMap(currentIds, candidateArtifact.statementIdByStatementIndex)
   ) return null;
 
@@ -493,6 +535,38 @@ const candidateGraphForRename = (input: {
     });
   }
   if (candidateImports.length !== currentNode.imports.length) return null;
+
+  return {
+    ...currentNode,
+    artifact: candidateArtifact,
+    imports: candidateImports,
+    sourceDiagnostics: [...candidateArtifact.parsed.diagnostics, ...candidateArtifact.sourceLexicalNamespace.diagnostics],
+    valid: candidateArtifact.syntaxValid
+  };
+};
+
+const candidateGraphForRename = (input: {
+  graph: MultiDocumentImportGraph;
+  source: MultiDocumentSourceSnapshot;
+  compiled: CompiledDslDocument;
+  identity: DocumentQualifiedSemanticIdentity<string>;
+  newName: string;
+  editedSource: string;
+}): { graph: MultiDocumentImportGraph; rootNode: MultiDocumentGraphNode } | null => {
+  const currentIds = input.compiled.statementMap?.statementIdByStatementIndex;
+  const currentNode = input.graph.nodes.get(input.identity.documentId);
+  if (!currentIds || !currentNode || !currentNode.valid || input.compiled.statements.length === 0) return null;
+  const currentRevision = input.compiled.spans.sourceMap.sourceRevision;
+  if (!Number.isSafeInteger(currentRevision) || currentRevision >= Number.MAX_SAFE_INTEGER) return null;
+  const candidateSource: RootCurrentSourceSnapshot = {
+    kind: "root-current",
+    documentId: input.identity.documentId,
+    normalizedSource: input.editedSource,
+    sourceRevision: currentRevision + 1
+  };
+  const candidateRootNode = rebuildRenameNode(currentNode, candidateSource, currentIds, input.compiled.statements.length);
+  if (!candidateRootNode) return null;
+  const candidateImports = candidateRootNode.imports;
 
   const reachableDocumentIds = new Set<DocumentId>();
   const collectDependencies = (documentId: DocumentId): boolean => {
@@ -525,18 +599,6 @@ const candidateGraphForRename = (input: {
   for (const [documentId, node] of input.graph.nodes) {
     if (reachableDocumentIds.has(documentId)) candidateNodes.set(documentId, node);
   }
-  const candidateRootNode: MultiDocumentGraphNode = {
-    ...currentNode,
-    artifact: candidateArtifact,
-    imports: candidateImports,
-    publicApi: currentNode.publicApi,
-    publicApiDiagnostics: currentNode.publicApiDiagnostics,
-    sourceDiagnostics: [
-      ...candidateArtifact.parsed.diagnostics,
-      ...candidateArtifact.sourceLexicalNamespace.diagnostics
-    ],
-    valid: candidateArtifact.syntaxValid
-  };
   candidateNodes.set(input.identity.documentId, candidateRootNode);
   const provisionalGraph: MultiDocumentImportGraph = {
     ...input.graph,
@@ -602,6 +664,230 @@ const graphAwareCandidateCompile = (input: {
   return candidateCompiled;
 };
 
+type MemberCandidateSource = {
+  source: MultiDocumentSourceSnapshot;
+  edits: readonly MultiDocumentRenameEdit[];
+  text: string;
+};
+type MemberCandidateEdits = ReadonlyMap<DocumentId, MemberCandidateSource>;
+
+/** Clone the existing topology for proof only. A changed dependency is
+ * substituted in every graph that consumes it, not promoted to a root. */
+const candidateGraphForGeometryMember = (
+  graph: MultiDocumentImportGraph,
+  candidates: MemberCandidateEdits,
+  universe: MultiDocumentRenameUniverse
+): MultiDocumentImportGraph | null => {
+  if (!graph.valid) return null;
+  const nodes = new Map<DocumentId, MultiDocumentGraphNode>();
+  const dependencyFingerprints = new Map(graph.dependencyFingerprints);
+  for (const [documentId, node] of graph.nodes) {
+    const original = node.artifact.source;
+    const preferred = universe.sourceByDocument.get(documentId);
+    if (!preferred || preferred.normalizedSource !== original.normalizedSource ||
+        (preferred.kind === "dependency-saved" && !sameSourceSnapshot(preferred, original))) return null;
+    const candidate = candidates.get(documentId);
+    if (!candidate) {
+      nodes.set(documentId, node);
+      continue;
+    }
+    if (original.kind === "root-current" && !Number.isSafeInteger(original.sourceRevision + 1)) return null;
+    const source: MultiDocumentSourceSnapshot = original.kind === "root-current"
+      ? { ...original, normalizedSource: candidate.text, sourceRevision: original.sourceRevision + 1 }
+      : { ...original, normalizedSource: candidate.text, savedSourceFingerprint: savedSourceFingerprintFromHost(
+          JSON.stringify(["member-rename-candidate", original.savedSourceFingerprint, candidate.edits])
+        ) };
+    const rebuilt = rebuildRenameNode(node, source, node.artifact.statementIdByStatementIndex, node.artifact.parsed.statements.length);
+    if (!rebuilt) return null;
+    nodes.set(documentId, rebuilt);
+    if (source.kind === "dependency-saved") dependencyFingerprints.set(documentId, source.savedSourceFingerprint);
+  }
+
+  const root = nodes.get(graph.rootDocumentId);
+  if (root?.artifact.source.kind !== "root-current") return null;
+  const provisional: MultiDocumentImportGraph = {
+    ...graph, nodes, rootSource: root.artifact.source, dependencyFingerprints,
+    edges: [...nodes.values()].flatMap(node => node.imports)
+  };
+  // A nested member never changes a file-level Module name or re-export.
+  const catalogs = candidatePublicApiCatalogsForGraph(provisional);
+  if (!catalogs) return null;
+  for (const [documentId, node] of nodes) {
+    const publicApi = catalogs.get(documentId);
+    if (!publicApi) return null;
+    nodes.set(documentId, { ...node, publicApi, publicApiDiagnostics: publicApi.diagnostics });
+  }
+  const bound = new Set<DocumentId>();
+  const bind = (documentId: DocumentId): boolean => {
+    if (bound.has(documentId)) return true;
+    const node = nodes.get(documentId);
+    if (!node) return false;
+    for (const edge of node.imports) {
+      if (edge.status !== "resolved" || !edge.targetDocumentId || !bind(edge.targetDocumentId)) return false;
+    }
+    const dependencies = node.imports.map(edge => nodes.get(edge.targetDocumentId!)!.artifact);
+    const sourceLexicalNamespace = bindDocumentRecordSemantics(node.artifact, dependencies,
+      createGraphExternalNamespaceResolver(provisional, documentId));
+    if (sourceLexicalNamespace.diagnostics.some(diagnostic => diagnostic.severity === "error")) return false;
+    nodes.set(documentId, { ...node, artifact: { ...node.artifact, sourceLexicalNamespace },
+      sourceDiagnostics: [...node.artifact.parsed.diagnostics, ...sourceLexicalNamespace.diagnostics] });
+    bound.add(documentId);
+    return true;
+  };
+  return bind(graph.rootDocumentId) && bound.size === nodes.size ? provisional : null;
+};
+
+const geometryMemberRootIsExact = (graph: MultiDocumentImportGraph, compiled: CompiledDslDocument): boolean => {
+  if (compiled.moduleRuntimeContext && compiled.moduleRuntimeContext.graph !== graph) return false;
+  const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
+  const ids = compiled.statementMap?.statementIdByStatementIndex;
+  if (!artifact || !ids || !sameStatementIdMap(ids, artifact.statementIdByStatementIndex)) return false;
+  if (compiledSourceIsExact(graph.rootSource, compiled)) return true;
+  // A facade or another zero-use root may have no Module semantic result.
+  // It still needs a successful exact compile against its candidate graph.
+  return !artifact.parsed.statements.some(statement => statement.kind === "moduleDefinition" || statement.kind === "moduleInstance") &&
+    !compiled.diagnostics.some(diagnostic => diagnostic.severity === "error") &&
+    compiled.spans.sourceMap.source === graph.rootSource.normalizedSource &&
+    compiled.spans.sourceMap.sourceRevision === graph.rootSource.sourceRevision;
+};
+
+const compileGeometryMemberCandidate = (graph: MultiDocumentImportGraph): CompiledDslDocument | null => {
+  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const context = analysis.valid ? createModuleRuntimeContext(graph, analysis) : null;
+  const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
+  if (!context?.valid || !artifact) return null;
+  const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
+    preparsed: artifact.parsed,
+    sourceRevision: graph.rootSource.sourceRevision,
+    assignedStatementIds: artifact.statementIdByStatementIndex,
+    moduleRuntimeContext: context
+  });
+  return geometryMemberRootIsExact(graph, compiled) ? compiled : null;
+};
+
+const translatedRenameRange = (
+  range: { from: number; to: number },
+  edits: readonly MultiDocumentRenameEdit[]
+) => {
+  let shift = 0;
+  for (const edit of edits) {
+    if (edit.to <= range.from) {
+      shift += edit.newText.length - (edit.to - edit.from);
+      continue;
+    }
+    if (edit.from >= range.to) break;
+    // Exact selected token edits may change their width. Any other
+    // overlapping semantic range cannot be proved by remapping offsets.
+    if (edit.from !== range.from || edit.to !== range.to) return null;
+    return { from: range.from + shift, to: range.from + shift + edit.newText.length };
+  }
+  return { from: range.from + shift, to: range.to + shift };
+};
+
+const semanticViewsSurviveMemberRename = (
+  before: MultiDocumentSemanticDocumentView,
+  after: MultiDocumentSemanticDocumentView,
+  edits: readonly MultiDocumentRenameEdit[]
+) => {
+  if (!before.valid || !after.valid) return false;
+  const key = (candidate: MultiDocumentSemanticDocumentView["occurrences"][number]) => JSON.stringify([
+    candidate.kind, candidate.identity.documentId, candidate.identity.localIdentity, candidate.range.from, candidate.range.to
+  ]);
+  const expected = new Set<string>();
+  for (const occurrence of before.occurrences) {
+    const range = translatedRenameRange(occurrence.range, edits);
+    if (!range) return false;
+    expected.add(key({ ...occurrence, range }));
+  }
+  const actual = new Set(after.occurrences.map(key));
+  return actual.size === expected.size && [...expected].every(entry => actual.has(entry));
+};
+
+const proveGeometryMemberRename = (
+  input: MultiDocumentModuleRenameProofInput,
+  identity: DocumentQualifiedSemanticIdentity<string>,
+  newName: string,
+  universe: MultiDocumentRenameUniverse
+): MemberCandidateEdits | null => {
+  const defining = input.compiledByDocument.get(identity.documentId);
+  const definingSource = universe.sourceByDocument.get(identity.documentId);
+  if (!defining || !definingSource || !compiledSourceIsExact(definingSource, defining)) return null;
+  const definingView = projectMultiDocumentModuleSemanticDocumentView({ source: definingSource, compiled: defining });
+  const member = definingView.publicMemberDeclarations?.find(entry =>
+    entry.source.documentId === identity.documentId && sameIdentity(entry.identity, identity));
+  if (!member) return null;
+  const oldName = definingSource.normalizedSource.slice(member.range.from, member.range.to);
+  if (!oldName || newName === oldName) return null;
+
+  const bySource = new Map<DocumentId, MultiDocumentSemanticOccurrence[]>();
+  for (const occurrence of universe.occurrences) {
+    const documentId = occurrence.location.source.documentId;
+    const occurrences = bySource.get(documentId);
+    if (occurrences) occurrences.push(occurrence);
+    else bySource.set(documentId, [occurrence]);
+  }
+  if (universe.occurrences.filter(o => o.kind === "declaration").length !== 1 ||
+      !bySource.has(identity.documentId)) return null;
+
+  const candidates = new Map<DocumentId, MemberCandidateSource>();
+  for (const [documentId, occurrences] of bySource) {
+    const source = universe.sourceByDocument.get(documentId);
+    if (!source) return null;
+    const edits = occurrences.map(({ location }) => ({ ...location.range, expectedText: oldName, newText: newName }))
+      .sort((a, b) => a.from - b.from);
+    if (!editsExactlyCover(source, edits, occurrences, identity) ||
+        edits.some((edit, index) => index > 0 && edit.from < edits[index - 1]!.to)) return null;
+    const text = edits.reduceRight((text, edit) =>
+      text.slice(0, edit.from) + edit.newText + text.slice(edit.to), source.normalizedSource);
+    candidates.set(documentId, { source, edits, text });
+  }
+
+  let definingCandidate: CompiledDslDocument | null = null;
+  const provedRoots = new Set<DocumentId>();
+  for (const graph of new Set([input.graph, ...(input.graphs ?? [])])) {
+    const documentId = graph.rootDocumentId;
+    const before = input.compiledByDocument.get(documentId);
+    const source = universe.sourceByDocument.get(documentId);
+    if (!before || !source || !sameSourceSnapshot(source, graph.rootSource) ||
+        !geometryMemberRootIsExact(graph, before)) return null;
+    const oldView = projectMultiDocumentModuleSemanticDocumentView({ source, compiled: before });
+    const supplied = bySource.get(documentId) ?? [];
+    const actual = oldView.occurrences.filter(occurrence => sameIdentity(occurrence.identity, identity));
+    if (actual.length !== supplied.length || actual.some(o => !supplied.some(occurrence =>
+      o.kind === occurrence.kind && o.range.from === occurrence.location.range.from &&
+      o.range.to === occurrence.location.range.to))) return null;
+
+    const candidateGraph = candidateGraphForGeometryMember(graph, candidates, universe);
+    const after = candidateGraph && compileGeometryMemberCandidate(candidateGraph);
+    if (!after || !candidateGraph || moduleSemanticStableFingerprint(before) !== moduleSemanticStableFingerprint(after)) return null;
+    const afterView = projectMultiDocumentModuleSemanticDocumentView({ source: candidateGraph.rootSource, compiled: after });
+    if (!semanticViewsSurviveMemberRename(oldView, afterView, candidates.get(documentId)?.edits ?? [])) return null;
+    const oldDiagnostics = before.diagnostics.map(d => JSON.stringify([d.severity, d.code ?? null, d.message])).sort();
+    const nextDiagnostics = after.diagnostics.map(d => JSON.stringify([d.severity, d.code ?? null, d.message])).sort();
+    if (oldDiagnostics.join("\n") !== nextDiagnostics.join("\n")) return null;
+    provedRoots.add(documentId);
+    if (documentId === identity.documentId) definingCandidate = after;
+  }
+  if (!definingCandidate || [...candidates.keys()].some(documentId => !provedRoots.has(documentId))) return null;
+
+  const exactMember = (compiled: CompiledDslDocument) =>
+    compiled.moduleSemanticAnalysis?.definitions.flatMap(definition => definition.exports)
+      .find(entry => entry.kind === "geometry" && entry.exportedIdentity?.documentId === identity.documentId &&
+        sameIdentity(publicGeometryMemberIdentity(identity.documentId, entry.exportedStatementId), identity));
+  const declaration = exactMember(defining);
+  const renamed = exactMember(definingCandidate);
+  const definingEdits = candidates.get(identity.documentId);
+  if (declaration?.kind !== "geometry" || renamed?.kind !== "geometry" || !definingEdits ||
+      renamed.name !== newName || renamed.ownerModuleDefinitionStatementId !== declaration.ownerModuleDefinitionStatementId ||
+      renamed.category !== declaration.category || renamed.interfaceType !== declaration.interfaceType) return null;
+  const result = analyzeModuleSemanticRename(definingSource.normalizedSource, defining, {
+    kind: "moduleSource", statementId: declaration.exportedStatementId
+  }, newName, { compileCandidate: edited => edited === definingEdits.text ? definingCandidate : null });
+  const edits = result.verdict === "ok" ? physicalRenameEdits(result) : null;
+  if (!edits || !editsExactlyCover(definingSource, edits, bySource.get(identity.documentId) ?? [], identity)) return null;
+  return candidates;
+};
+
 /**
  * Adapts exact Module source semantics to the generic all-or-nothing rename
  * planner. The defining document delegates all safety decisions to
@@ -611,12 +897,30 @@ const graphAwareCandidateCompile = (input: {
 export const createMultiDocumentModuleRenameDocumentProof = (
   input: MultiDocumentModuleRenameProofInput
 ): MultiDocumentRenameDocumentProof => {
-  return ({ source, identity, occurrences, newName }) => {
+  let memberProof: {
+    universe: MultiDocumentRenameUniverse;
+    identity: DocumentQualifiedSemanticIdentity<string>;
+    newName: string;
+    candidates: MemberCandidateEdits | null;
+  } | undefined;
+  return ({ source, identity, occurrences, newName, universe }) => {
     if (!input.graph.valid || !input.analysis.valid || input.analysis.graph !== input.graph || source.normalizedSource.includes("\r")) {
       return { status: "rejected", reason: "graph or Module semantics are not valid" };
     }
     const globalDefinition = definitionForIdentity(input.analysis, identity);
-    if (!globalDefinition) return { status: "rejected", reason: "Module definition identity is not owned by the graph" };
+    if (!globalDefinition) {
+      if (!universe) return { status: "rejected", reason: "complete public member occurrence evidence is required" };
+      if (!memberProof || memberProof.universe !== universe ||
+          !sameIdentity(memberProof.identity, identity) || memberProof.newName !== newName) {
+        memberProof = { universe, identity, newName, candidates: proveGeometryMemberRename(input, identity, newName, universe) };
+      }
+      const candidate = memberProof.candidates?.get(source.documentId);
+      if (!candidate || !sameSourceSnapshot(candidate.source, source) ||
+          !editsExactlyCover(source, candidate.edits, occurrences, identity)) {
+        return { status: "rejected", reason: "coordinated public geometry rename could not be proved" };
+      }
+      return { status: "ok", edits: candidate.edits };
+    }
     const compiled = input.compiledByDocument.get(source.documentId);
     const compiledAnalysis = compiledAnalysisFor(compiled, source.documentId);
     const graphEvidence: ModuleRenameGraphEvidence[] = [input.graph, ...(input.graphs ?? [])].map((graph) => ({

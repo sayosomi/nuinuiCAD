@@ -49,9 +49,8 @@ An export checks the selected dependency closure, so an invalid unselected part
 does not block an unrelated healthy layer or placement. Layout group placement
 uses each part's actual enclosing group; the source can be placed separately.
 
-In Source, use **Create Geometry** to build Extract declarations, including
-one-middle, two-part, and three-part forms. VS Code's built-in **Insert
-Snippet** command is available for snippets that you configure in your profile
+In Source, write Extract declarations directly or use VS Code's built-in
+**Insert Snippet** command with a snippet that you configure in your profile
 `nui.json` or workspace `.vscode/*.code-snippets` file; see [VS Code snippets](syntax.md#vs-code-snippets).
 Completion, definition, references, F2 rename and independent Reference Pick
 slots cover the source and both boundaries, including an unfinished right

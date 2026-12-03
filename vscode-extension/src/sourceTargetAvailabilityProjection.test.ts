@@ -147,80 +147,80 @@ describe("Source target availability projection", () => {
     };
   };
 
-  it.each([
-    ["standalone", placedSource, false],
-    ["comment", placedSource.replace("nui 1", 'nui 1\n// import "./library.nui" as lib'), false],
-    ["CRLF top-level import", placedSource.replace("nui 1", 'nui 1\nimport "./library.nui" as lib').replace(/\n/g, "\r\n"), true],
-    ["nested import", placedSource.replace("group G {", 'group G {\n  import "./library.nui" as lib'), false],
-    ["partial import", `${placedSource}\nimport`, false],
-    ["top-level import with unrelated syntax error", `${placedSource.replace("nui 1", 'nui 1\nimport "./library.nui" as lib')}\npoint Broken =`, true]
-  ] as const)("#1845 keeps the old root import boundary for %s", (_name, source, graphRequired) => {
-    const { editor } = editorFor(source);
-    const analysis = createLanguageAnalysisSession(source);
-    const diagnosticsStateFor = vi.fn(() => undefined);
-    const host = vi.spyOn(multiDocumentHost, "activeVscodeMultiDocumentHost").mockReturnValue({
-      diagnosticsStateFor
-    } as unknown as ReturnType<typeof multiDocumentHost.activeVscodeMultiDocumentHost>);
-    try {
-      expect(graphTransport.outputPreviewRequiresGraph(source)).toBe(graphRequired);
-      outputPreviewRevealSourceTargetForEditor(editor, analysis);
-      expect(diagnosticsStateFor).toHaveBeenCalledTimes(graphRequired ? 1 : 0);
-    } finally {
-      host.mockRestore();
-    }
-  });
+  const topLevelImport = 'import "./library.nui" as lib';
+  const importSource = placedSource.replace("nui 1", `nui 1\n${topLevelImport}`);
+  const partialPoint = "\npoint Broken = coordinate(x: , y: 0)";
+  const fatalPoint = "\npoint Broken =";
 
-  it("#1845 keeps graph authority for same-version updates, rejects stale graphs and recovers locally after import removal", async () => {
-    const withImport = placedSource.replace("nui 1", 'nui 1\nimport "./library.nui" as lib')
-      .replace("group G {", "group G {\n  instance Inserted = lib::Panel()");
-    const { editor, replaceSource } = editorFor(withImport);
+  it.each([
+    ["standalone", placedSource, false, [], [], true],
+    ["comment", placedSource.replace("nui 1", `nui 1\n// ${topLevelImport}`), false, [], [], true],
+    ["CRLF top-level import", importSource.replace(/\n/g, "\r\n"), true, [], [], true],
+    ["nested import", placedSource.replace("group G {", `group G {\n  ${topLevelImport}`), false,
+      ["import-top-level-only"], ["import-top-level-only"], false],
+    ["unfinished import", `${placedSource}\nimport`, false, ["invalid-import-path"], ["invalid-import-path"], false],
+    ["partial local", placedSource + partialPoint, false, ["missing-attribute-value"], ["missing-attribute-value"], true],
+    ["partial with recognized import", importSource + partialPoint, true,
+      ["missing-attribute-value"], ["missing-attribute-value"], true],
+    ["fatal local", placedSource + fatalPoint, false, ["missing-element-construction"], ["missing-element-construction"], false],
+    ["fatal with recognized import", importSource + fatalPoint, true,
+      ["missing-element-construction"], ["missing-element-construction"], false],
+    ["fatal version with recognized import", importSource.replace("nui 1", "nui 999"), true,
+      [], ["unsupported-dsl-version"], false]
+  ] as const)("#1845 agrees with the root import oracle on exact current %s analysis",
+    (_name, source, graphRequired, parserErrors, compilerErrors, hasDocument) => {
+      const { editor } = editorFor(source);
+      const analysis = createLanguageAnalysisSession(source);
+      const diagnosticsStateFor = vi.fn(() => undefined);
+      const host = vi.spyOn(multiDocumentHost, "activeVscodeMultiDocumentHost").mockReturnValue({
+        diagnosticsStateFor
+      } as unknown as ReturnType<typeof multiDocumentHost.activeVscodeMultiDocumentHost>);
+      try {
+        const snapshot = { normalizedSource: source.replace(/\r\n/g, "\n"), sourceRevision: analysis.getSourceRevision() };
+        const parsed = nuiLanguage.parseDslSnapshot(snapshot);
+        const semantic = currentCompiledSemanticSnapshotFor(analysis, snapshot);
+        expect(semantic).toMatchObject({ sourceText: snapshot.normalizedSource, sourceRevision: snapshot.sourceRevision });
+        if (!semantic) throw new Error("Expected the exact current compiler product");
+        const { compiled } = semantic;
+
+        const rootImports = (statements: typeof compiled.statements) => statements.flatMap(statement =>
+          statement.kind === "import" && !statement.enclosing ? [[statement.importPath, statement.alias]] : []);
+        const expectedImports = graphRequired ? [["./library.nui", "lib"]] : [];
+        expect(graphTransport.outputPreviewRequiresGraph(source)).toBe(graphRequired);
+        expect(rootImports(parsed.statements)).toEqual(expectedImports);
+        expect(rootImports(compiled.statements)).toEqual(expectedImports);
+        expect(parsed.diagnostics.map(d => d.code)).toEqual(parserErrors);
+        expect(compiled.diagnostics.map(d => d.code)).toEqual(compilerErrors);
+
+        const reveal = outputPreviewRevealSourceTargetForEditor(editor, analysis);
+        expect(diagnosticsStateFor).toHaveBeenCalledTimes(graphRequired ? 1 : 0);
+        if (hasDocument) {
+          const line = compiled.document?.elements.find(element => element.name === "L");
+          expect(line).toBeDefined();
+          expect(compiled.statementMap).toBeTruthy();
+          if (!graphRequired) {
+            expect(reveal).toMatchObject({ status: "resolved", target: { kind: "geometry", elementId: line?.id } });
+            expect(reveal).not.toHaveProperty("graphAuthority");
+          }
+        } else {
+          expect(compiled.document).toBeNull();
+          expect(compiled.statementMap).toBeNull();
+          if (!graphRequired) expect(reveal).toEqual({ status: "failed", reason: "source-mismatch" });
+        }
+        if (graphRequired) expect(reveal).toEqual({ status: "failed", reason: "analysis-unavailable" });
+      } finally {
+        host.mockRestore();
+      }
+    }
+  );
+
+  it("#1845 keeps graph authority through same-session local → import → local edits", async () => {
+    const withImport = importSource.replace("group G {", "group G {\n  instance Inserted = lib::Panel()");
+    const { editor, replaceSource } = editorFor(placedSource);
     const { document } = editor;
     mocks.activeTextEditor = editor;
-    const analysis = createLanguageAnalysisSession(withImport);
-    const root = {
-      kind: "root-current" as const,
-      documentId: documentIdFromHost(document.uri.toString()),
-      normalizedSource: withImport,
-      sourceRevision: analysis.getSourceRevision()
-    };
-    const library = {
-      kind: "dependency-saved" as const,
-      documentId: documentIdFromHost("file:///tmp/library.nui"),
-      savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:issue-1845-library"),
-      normalizedSource: "nui 1\nexport module Panel() {\n  line Edge = segment(start: (0, 10), end: (10, 10))\n}"
-    };
-    const graph = await buildMultiDocumentImportGraph({
-      root,
-      loader: {
-        loadSavedDependency: async (importer, path) => importer === root.documentId && path === "./library.nui"
-          ? { status: "loaded", snapshot: library }
-          : { status: "failed", reason: "missing" }
-      },
-      declarationContributors: [moduleDeclarationContributor]
-    });
-    const rootNode = graph.nodes.get(root.documentId);
-    if (!rootNode) throw new Error("Missing the real root graph artifact");
-    const moduleRuntimeContext = nuiLanguage.createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
-    expect(graph.valid).toBe(true);
-    expect(moduleRuntimeContext.valid).toBe(true);
-    const compiled = nuiLanguage.compileDslDocument(root.normalizedSource, {
-      preparsed: rootNode.artifact.parsed,
-      sourceRevision: root.sourceRevision,
-      assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
-      moduleRuntimeContext,
-      sourcePurpose: "formal-output"
-    });
-    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
-    const target = compiled.document?.elements.find(element => element.name === "L");
-    if (!target) throw new Error("Compiled graph is missing the authored line");
-    const snapshot = {
-      documentVersion: document.version, rootGeneration: 3, graphRevision: 7,
-      graph, compiled, diagnostics: []
-    } satisfies multiDocumentHost.VscodeMultiDocumentDiagnosticSnapshot;
-    const stateFor = (next: multiDocumentHost.VscodeMultiDocumentDiagnosticSnapshot) => ({
-      status: "current" as const, owner: "multi-document" as const,
-      documentVersion: document.version, rootGeneration: 3, snapshot: next
-    });
+    const analysis = createLanguageAnalysisSession(placedSource);
+    const firstRevision = analysis.getSourceRevision();
     let current: multiDocumentHost.VscodeMultiDocumentDiagnosticsState | undefined;
     let onGraphUpdate: ((uri: string) => void) | undefined;
     const host = vi.spyOn(multiDocumentHost, "activeVscodeMultiDocumentHost").mockReturnValue({
@@ -248,7 +248,60 @@ describe("Source target availability projection", () => {
     };
     try {
       await flushContextUpdates();
+      expect(contextValue(key)).toBe(true);
+      expect(reveal()).toMatchObject({ status: "resolved", target: { kind: "geometry" } });
+      expect(reveal()).not.toHaveProperty("graphAuthority");
+
+      replaceSource(withImport);
+      await flushContextUpdates();
+      expect(analysis.getSource()).toBe(withImport);
+      expect(analysis.getSourceRevision()).toBe(firstRevision + 1);
       unavailable();
+
+      const root = {
+        kind: "root-current" as const,
+        documentId: documentIdFromHost(document.uri.toString()),
+        normalizedSource: withImport,
+        sourceRevision: analysis.getSourceRevision()
+      };
+      const library = {
+        kind: "dependency-saved" as const,
+        documentId: documentIdFromHost("file:///tmp/library.nui"),
+        savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:issue-1845-library"),
+        normalizedSource: "nui 1\nexport module Panel() {\n  line Edge = segment(start: (0, 10), end: (10, 10))\n}"
+      };
+      const graph = await buildMultiDocumentImportGraph({
+        root,
+        loader: {
+          loadSavedDependency: async (importer, path) => importer === root.documentId && path === "./library.nui"
+            ? { status: "loaded", snapshot: library }
+            : { status: "failed", reason: "missing" }
+        },
+        declarationContributors: [moduleDeclarationContributor]
+      });
+      const rootNode = graph.nodes.get(root.documentId);
+      if (!rootNode) throw new Error("Missing the real root graph artifact");
+      const moduleRuntimeContext = nuiLanguage.createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+      expect(graph.valid).toBe(true);
+      expect(moduleRuntimeContext.valid).toBe(true);
+      const compiled = nuiLanguage.compileDslDocument(root.normalizedSource, {
+        preparsed: rootNode.artifact.parsed,
+        sourceRevision: root.sourceRevision,
+        assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
+        moduleRuntimeContext,
+        sourcePurpose: "formal-output"
+      });
+      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const target = compiled.document?.elements.find(element => element.name === "L");
+      if (!target) throw new Error("Compiled graph is missing the authored line");
+      const snapshot = {
+        documentVersion: document.version, rootGeneration: 3, graphRevision: 7,
+        graph, compiled, diagnostics: []
+      } satisfies multiDocumentHost.VscodeMultiDocumentDiagnosticSnapshot;
+      const stateFor = (next: multiDocumentHost.VscodeMultiDocumentDiagnosticSnapshot) => ({
+        status: "current" as const, owner: "multi-document" as const,
+        documentVersion: document.version, rootGeneration: 3, snapshot: next
+      });
       await publish(stateFor(snapshot));
       expect(contextValue(key)).toBe(true);
       expect(reveal()).toMatchObject({
@@ -256,7 +309,7 @@ describe("Source target availability projection", () => {
         normalizedSourceOffset: withImport.indexOf("line L") + 5,
         target: { kind: "geometry", elementId: target.id },
         graphAuthority: {
-          hostDocumentUri: document.uri.toString(), documentVersion: 1,
+          hostDocumentUri: document.uri.toString(), documentVersion: 2,
           graphRevision: 7, rootSourceRevision: root.sourceRevision
         }
       });
@@ -279,9 +332,20 @@ describe("Source target availability projection", () => {
       replaceSource(placedSource);
       await flushContextUpdates();
       expect(contextValue(key)).toBe(true);
+      expect(analysis.getSource()).toBe(placedSource);
+      expect(analysis.getSourceRevision()).toBe(firstRevision + 2);
       const local = reveal();
       expect(local.status).toBe("resolved");
       expect(local).not.toHaveProperty("graphAuthority");
+
+      // Same text as the first A is not authority for the returned A revision.
+      const stale = vi.spyOn(analysis, "getSourceRevision").mockReturnValue(firstRevision);
+      try {
+        expect(reveal()).toEqual({ status: "failed", reason: "analysis-unavailable" });
+      } finally {
+        stale.mockRestore();
+      }
+      expect(reveal()).toEqual(local);
     } finally {
       feature.dispose();
       await flushContextUpdates();

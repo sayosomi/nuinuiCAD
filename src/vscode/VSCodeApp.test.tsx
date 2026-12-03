@@ -84,7 +84,8 @@ const drawingCanvasProps = vi.hoisted(() => ({
   onToggleCanvasGrid: null as (() => void) | null,
   onConfigureCanvasGrid: null as (() => void) | null,
   onToggleCanvasGridSnap: null as (() => void) | null,
-  evaluation: { computedGeometry: new Map(), errors: [], warnings: [] } as EvaluationResult
+  evaluation: { computedGeometry: new Map(), errors: [], warnings: [] } as EvaluationResult,
+  presentedEvaluation: { computedGeometry: new Map(), errors: [], warnings: [] } as EvaluationResult
 }));
 
 const evaluationStateControl = vi.hoisted(() => ({ isCurrent: true }));
@@ -93,6 +94,7 @@ const evaluationRevisionCapture = vi.hoisted(() => ({ revisions: [] as number[] 
 const buildEvaluationOptionsMock = vi.hoisted(() => vi.fn(() => ({})));
 const evaluationTransportCapture = vi.hoisted(() => ({
   local: null as unknown,
+  localElements: [] as unknown[],
   localActive: true,
   multiDocument: null as unknown,
 }));
@@ -134,8 +136,9 @@ vi.mock("../geometry/useEvaluationEngine", () => ({
     evaluationRevisionCapture.revisions.push(revision);
     return evaluationStateControl.isCurrent;
   },
-  useEvaluationEngine: (_elements: unknown, _options: unknown, revision: unknown, transport: unknown, active = true) => {
+  useEvaluationEngine: (elements: unknown, _options: unknown, revision: unknown, transport: unknown, active = true) => {
     evaluationTransportCapture.local = transport ?? null;
+    evaluationTransportCapture.localElements = Array.isArray(elements) ? elements : [];
     evaluationTransportCapture.localActive = active;
     return {
       evaluation: drawingCanvasProps.evaluation,
@@ -163,6 +166,7 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     fitDrawing: () => void;
   };
   type TestCanvasProps = {
+    evaluation: EvaluationResult;
     imageResources?: VscodeCanvasImageResources;
     canvasFocusRef: RefObject<HTMLDivElement | null>;
     postCanvasCommit: (operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
@@ -207,7 +211,8 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     canvasUpdateProgress,
     canvasUpdateTerminal,
     compilerFailureMessage,
-    suppressUnverifiedGeometry
+    suppressUnverifiedGeometry,
+    evaluation
   }, ref) => {
     React.useImperativeHandle(ref, () => ({
       clearPendingCanvasPointerIntent: () => undefined,
@@ -236,6 +241,7 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     drawingCanvasProps.canvasUpdateTerminal = canvasUpdateTerminal ?? null;
     drawingCanvasProps.compilerFailureMessage = compilerFailureMessage ?? null;
     drawingCanvasProps.suppressUnverifiedGeometry = suppressUnverifiedGeometry ?? false;
+    drawingCanvasProps.presentedEvaluation = evaluation;
     return <div ref={canvasFocusRef} data-testid="canvas" tabIndex={-1} />;
   })
   };
@@ -522,6 +528,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     localEvaluationStateControl.enabled = false;
     evaluationStateControl.isCurrent = true;
     drawingCanvasProps.evaluation = { computedGeometry: new Map(), errors: [], warnings: [] } as EvaluationResult;
+    drawingCanvasProps.presentedEvaluation = { computedGeometry: new Map(), errors: [], warnings: [] } as EvaluationResult;
     drawingCanvasProps.postCanvasCommit = null;
     drawingCanvasProps.postCanonicalSourceText = null;
     drawingCanvasProps.currentReferencePickAuthorityFor = null;
@@ -540,11 +547,95 @@ describe("VSCodeApp Canvas history coordinator", () => {
     evaluationStateControl.isCurrent = true;
     evaluationRevisionCapture.revisions = [];
     evaluationTransportCapture.local = null;
+    evaluationTransportCapture.localElements = [];
     evaluationTransportCapture.localActive = true;
     evaluationTransportCapture.multiDocument = null;
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it("starts the Canvas without evaluating or presenting geometry before Host Source delivery", () => {
+    const api = { postMessage: vi.fn() };
+
+    render(<VSCodeAppForTest api={api} />);
+
+    expect.soft(useCadDocumentStore.getState().elements).toHaveLength(0);
+    expect.soft(evaluationTransportCapture.localElements).toHaveLength(0);
+    expect.soft(evaluationTransportCapture.localActive).toBe(false);
+    expect.soft(drawingCanvasProps.suppressUnverifiedGeometry).toBe(true);
+    expect.soft(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "rustEvaluationRequest" }));
+    expect.soft(useCadUiStore.getState().canvasSelectionEligibleElementIds).toBeNull();
+    expect.soft(useCadUiStore.getState().selectedElementIds).toEqual([]);
+  });
+
+  it("presents only the applied Host Source geometry after delayed evaluation completion", async () => {
+    const api = { postMessage: vi.fn() };
+    const sourceText = [
+      "nui 1",
+      "point HostA = coordinate(x: 123, y: -45)",
+      "point HostB = coordinate(x: 234, y: -67)"
+    ].join("\n");
+    const view = render(<VSCodeAppForTest api={api} />);
+
+    expect(drawingCanvasProps.presentedEvaluation.computedGeometry.size).toBe(0);
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: {
+          type: "replaceTextDocument",
+          sourceText,
+          documentVersion: 1,
+          hostDocumentUri: "file:///workspace/issue-1829-a1.nui"
+        }
+      }));
+    });
+
+    const sourceElements = useCadDocumentStore.getState().elements;
+    expect(sourceElements.map((element) => element.name)).toEqual(["HostA", "HostB"]);
+    expect(evaluationTransportCapture.localElements).toEqual(sourceElements);
+    expect(evaluationTransportCapture.localActive).toBe(true);
+    expect(drawingCanvasProps.suppressUnverifiedGeometry).toBe(false);
+    expect(drawingCanvasProps.presentedEvaluation.computedGeometry.size).toBe(0);
+    expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "rustEvaluationRequest" }));
+
+    const resolvedEvaluation: EvaluationResult = {
+      computedGeometry: new Map(sourceElements.map((element) => [element.id, {
+        kind: "point",
+        elementId: element.id,
+        name: element.name,
+        x: element.name === "HostA" ? 123 : 234,
+        y: element.name === "HostA" ? -45 : -67
+      }])) as EvaluationResult["computedGeometry"],
+      errors: [],
+      warnings: []
+    };
+    drawingCanvasProps.evaluation = resolvedEvaluation;
+    view.rerender(<VSCodeAppForTest api={api} />);
+
+    expect([...drawingCanvasProps.presentedEvaluation.computedGeometry.values()]).toEqual([
+      expect.objectContaining({ name: "HostA", x: 123, y: -45 }),
+      expect.objectContaining({ name: "HostB", x: 234, y: -67 })
+    ]);
+    expect(drawingCanvasProps.presentedEvaluation.errors).toEqual([]);
+  });
+
+  it("distinguishes an internal empty startup state from an applied empty Host Source", async () => {
+    const api = { postMessage: vi.fn() };
+    render(<VSCodeAppForTest api={api} />);
+
+    expect(evaluationTransportCapture.localActive).toBe(false);
+    expect(drawingCanvasProps.suppressUnverifiedGeometry).toBe(true);
+
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "replaceTextDocument", sourceText: "nui 1", documentVersion: 1 }
+      }));
+    });
+
+    expect(useCadDocumentStore.getState().elements).toEqual([]);
+    expect(useCadDocumentStore.getState().diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
+    expect(evaluationTransportCapture.localActive).toBe(true);
+    expect(drawingCanvasProps.suppressUnverifiedGeometry).toBe(false);
+  });
 
   it("contains cold-open and incremental compiler exceptions and recovers the current Canvas revision", async () => {
     const api = { postMessage: vi.fn() };

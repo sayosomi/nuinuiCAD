@@ -483,7 +483,13 @@ also owns session lifecycle, save dialogs, target file writing, source
 interaction, and stale-session checks.
 
 Output Preview reuses the shared Rust process and canonical document/evaluation
-boundaries rather than introducing a separate export evaluator.
+boundaries rather than introducing a separate export evaluator. The formal plan
+does not grant export permission: the Host also requires a clean native document
+and a current full authored Source result (including the root's examples) with
+no compiler or evaluation errors. The Host coalesces that validity check by
+document and authoring authority, and revalidates it and the formal graph before
+opening the dialog and before writing. The toolbar request belongs to the
+visible panel that sent it; native focus chooses a target for the Palette only.
 
 ## VS Code production host
 
@@ -615,10 +621,7 @@ language providers do not start runtime evaluation.
 
 Primary:
 
-- `vscode-extension/src/sourceCreationCommandFeature.ts`
-- `vscode-extension/src/sourceCreationFlow.ts`
-- `src/commands/sourceCreationTemplatePlan.ts`
-- `src/commands/sourceCreationInsertion.ts`
+- `src/commands/sourceCreationInsertion.ts` (shared source-edit boundary)
 - `vscode-extension/src/sourceValueStepCommandFeature.ts`
 
 Source uses VS Code's built-in **Insert Snippet** and **Configure Snippets**
@@ -632,11 +635,13 @@ into user files, run a first-use setup flow, or provide its own generic
 insertion command. Previously copied legacy snippets remain user-owned and
 must be updated manually to use current nui syntax.
 
-**Create Geometry** remains a specialized dynamic authoring flow backed by its
-existing plan and materializer. Output Preview displays and exports outputs
-declared in Source; when none exist, its instructions direct the user to add a
-`print` or `svg` declaration in Source. Shared source insertion rules used by
-other semantic edits remain unchanged.
+Geometry and Extract declarations are authored directly in Source or inserted
+with VS Code's built-in **Insert Snippet** command using user-managed snippets.
+There is no extension-owned Create Geometry picker or template generator.
+Output Preview displays and exports outputs declared in Source; when none
+exist, its instructions direct the user to add a `print` or `svg` declaration
+in Source. Shared source insertion rules used by semantic edits remain
+unchanged.
 
 Source value stepping similarly uses a host-neutral edit plan and one guarded
 native source edit.

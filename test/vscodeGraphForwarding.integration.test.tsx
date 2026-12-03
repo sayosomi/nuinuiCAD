@@ -1,4 +1,4 @@
-import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -13,6 +13,7 @@ import {
   documentIdFromHost, moduleDeclarationContributor, savedSourceFingerprintFromHost
 } from "@nuinuicad/nui-language/workspace";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
+import { worldToScreen } from "../src/geometry/viewport";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import * as evaluationEngine from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -46,11 +47,49 @@ import {
 } from "../src/vscode/testSupport/issue1651ImportedModuleCanvasEditFixture";
 import type { VscodeToExtensionMessage } from "../src/vscode/protocol";
 import { createRustStdioParityClient, normalizeParityPayload } from "./evaluationParitySupport";
+import type { ComponentType } from "react";
 
 const canvas = vi.hoisted(() => ({
   evaluation: null as EvaluationResult | null,
   evaluateReferencePickCandidate: null as ((compiled: LastGoodDslDocument) => Promise<EvaluationResult>) | null,
-  props: null as Record<string, unknown> | null
+  props: null as Record<string, unknown> | null,
+  renderProductionCanvas: false,
+  productionCanvas: null as ComponentType<Record<string, unknown>> | null,
+  hitTestKinds: [] as string[],
+  currentDrawingPresentation: null as {
+    elementNames: string[];
+    geometry: Array<{
+      name: string;
+      kind: string;
+      x?: number;
+      y?: number;
+      start?: { x: number; y: number };
+      end?: { x: number; y: number };
+      length?: number;
+    }>;
+    evaluationStatus?: string;
+    evaluationIsStale?: boolean;
+  } | null,
+  productionFrames: [] as Array<{
+    drawablePrimitiveCount: number;
+    isCurrentDraw: boolean;
+    isProjectedDraw: boolean;
+    elementNames: string[];
+    geometry: Array<{
+      name: string;
+      kind: string;
+      x?: number;
+      y?: number;
+      start?: { x: number; y: number };
+      end?: { x: number; y: number };
+      length?: number;
+    }>;
+    evaluationStatus?: string;
+    evaluationIsStale?: boolean;
+    hostRootDocumentId?: string | null;
+    hostDocumentEpoch?: number;
+    documentVersion?: number | null;
+  }>
 }));
 type HostTestUri = { scheme: string; fsPath: string; toString: () => string };
 type HostTestDocument = {
@@ -95,8 +134,9 @@ const vscodeHost = vi.hoisted(() => ({
 const drawingSurface = vi.hoisted(() => ({ props: null as {
   hostAdapter: CanvasHostAdapter;
   evaluation: EvaluationResult;
-  evaluationState?: { evaluationRevision?: number; isStale?: boolean };
-} | null }));
+  evaluationState?: { evaluationRevision?: number; isStale?: boolean; status?: string };
+} | null,
+productionRenderer: null as ComponentType<Record<string, unknown>> | null }));
 
 vi.mock("vscode", () => {
   const fileUri = (filePath: string): HostTestUri => {
@@ -211,28 +251,99 @@ vi.mock("vscode", () => {
   };
 }, { virtual: true });
 
-vi.mock("../src/vscode/VSCodeDrawingCanvas", () => ({
-  VSCodeDrawingCanvas: (props: {
-    evaluationState: { evaluation: EvaluationResult };
-    evaluateReferencePickCandidate: (compiled: LastGoodDslDocument) => Promise<EvaluationResult>;
-  }) => {
-    canvas.evaluation = props.evaluationState.evaluation;
-    canvas.evaluateReferencePickCandidate = props.evaluateReferencePickCandidate;
-    canvas.props = props as unknown as Record<string, unknown>;
-    return <div data-testid="canvas" />;
-  }
-}));
+vi.mock("../src/vscode/VSCodeDrawingCanvas", async () => {
+  const React = await import("react");
+  return {
+    VSCodeDrawingCanvas: (props: {
+      evaluationState: { evaluation: EvaluationResult };
+      evaluateReferencePickCandidate: (compiled: LastGoodDslDocument) => Promise<EvaluationResult>;
+      onProductionDrawCompleted?: (draw: {
+        drawablePrimitiveCount: number;
+        isCurrentDraw: boolean;
+        isProjectedDraw: boolean;
+      }) => void;
+      hostRootDocumentId?: string | null;
+      hostDocumentEpoch?: number;
+      documentVersion?: number | null;
+    }) => {
+      canvas.evaluation = props.evaluationState.evaluation;
+      canvas.evaluateReferencePickCandidate = props.evaluateReferencePickCandidate;
+      canvas.props = props as unknown as Record<string, unknown>;
+      if (canvas.renderProductionCanvas && canvas.productionCanvas) {
+        return React.createElement(canvas.productionCanvas, {
+          ...props,
+          onProductionDrawCompleted: draw => {
+            canvas.productionFrames.push({
+              ...draw,
+              ...(canvas.currentDrawingPresentation ?? {
+                elementNames: [], geometry: [], evaluationStatus: undefined, evaluationIsStale: undefined
+              }),
+              hostRootDocumentId: typeof props.hostRootDocumentId === "string" ? props.hostRootDocumentId : null,
+              hostDocumentEpoch: props.hostDocumentEpoch,
+              documentVersion: props.documentVersion ?? null
+            });
+            props.onProductionDrawCompleted?.(draw);
+          }
+        } as unknown as Record<string, unknown>);
+      }
+      return <div data-testid="canvas" />;
+    }
+  };
+});
 vi.mock("../src/vscode/VSCodeBenchmarkCaptureRunner", () => ({ VSCodeBenchmarkCaptureRunner: () => null }));
-vi.mock("../src/components/DrawingCanvas", () => ({
-  DrawingCanvas: (props: {
-    hostAdapter: CanvasHostAdapter;
-    evaluation: EvaluationResult;
-    evaluationState?: { evaluationRevision?: number; isStale?: boolean };
-  }) => {
-    drawingSurface.props = props;
-    return <div data-testid="drawing-surface" />;
-  }
-}));
+vi.mock("../src/components/DrawingCanvas", async () => {
+  const React = await import("react");
+  return {
+    DrawingCanvas: (props: {
+      hostAdapter: CanvasHostAdapter;
+      evaluation: EvaluationResult;
+      evaluationState?: { evaluationRevision?: number; isStale?: boolean; status?: string };
+      onProductionDrawCompleted?: (draw: {
+        drawablePrimitiveCount: number;
+        isCurrentDraw: boolean;
+        isProjectedDraw: boolean;
+      }) => void;
+    }) => {
+      drawingSurface.props = props;
+      if (!canvas.renderProductionCanvas || !drawingSurface.productionRenderer) {
+        return <div data-testid="drawing-surface" />;
+      }
+      const onProductionDrawCompleted = (draw: {
+        drawablePrimitiveCount: number;
+        isCurrentDraw: boolean;
+        isProjectedDraw: boolean;
+      }) => {
+        canvas.currentDrawingPresentation = {
+          elementNames: props.hostAdapter.elements.map(element => element.name),
+          geometry: [...props.evaluation.computedGeometry.values()].map(value => ({
+            name: value.name,
+            kind: value.kind,
+            ...(value.kind === "point" ? { x: value.x, y: value.y } : {}),
+            ...(value.kind === "line" ? {
+              start: { x: value.start.x, y: value.start.y },
+              end: { x: value.end.x, y: value.end.y },
+              length: value.length
+            } : {})
+          })),
+          evaluationStatus: props.evaluationState?.status,
+          evaluationIsStale: props.evaluationState?.isStale
+        };
+        props.onProductionDrawCompleted?.(draw);
+      };
+      return React.createElement(drawingSurface.productionRenderer, {
+        ...props,
+        hostAdapter: {
+          ...props.hostAdapter,
+          publishCanvasContextMenu: context => {
+            canvas.hitTestKinds.push(context.kind);
+            props.hostAdapter.publishCanvasContextMenu?.(context);
+          }
+        },
+        onProductionDrawCompleted
+      } as unknown as Record<string, unknown>);
+    }
+  };
+});
 
 const source = `nui 1
 
@@ -257,6 +368,70 @@ point Probe = coordinate(
   x: P.x,
   y: P.y + 10
 )`;
+
+const publishInitialHostSource = async (documentVersion = 1) => {
+  await act(async () => {
+    window.dispatchEvent(new MessageEvent("message", {
+      data: {
+        type: "replaceTextDocument",
+        sourceText: "nui 1\npoint Startup = coordinate(x: -13, y: 4)",
+        documentVersion
+      }
+    }));
+  });
+};
+
+const installActualCanvasPipeline = async (): Promise<() => void> => {
+  const vscodeCanvas = await vi.importActual<typeof import("../src/vscode/VSCodeDrawingCanvas")>(
+    "../src/vscode/VSCodeDrawingCanvas"
+  );
+  const drawingCanvas = await vi.importActual<typeof import("../src/components/DrawingCanvas")>(
+    "../src/components/DrawingCanvas"
+  );
+  canvas.productionCanvas = vscodeCanvas.VSCodeDrawingCanvas as unknown as ComponentType<Record<string, unknown>>;
+  drawingSurface.productionRenderer = drawingCanvas.DrawingCanvas as unknown as ComponentType<Record<string, unknown>>;
+  canvas.renderProductionCanvas = true;
+  const calls = new Map<PropertyKey, ReturnType<typeof vi.fn>>();
+  const drawingContext = new Proxy({}, {
+    get: (_target, key) => {
+      let call = calls.get(key);
+      if (!call) {
+        call = key === "measureText"
+          ? vi.fn((value: string) => ({ width: value.length * 6 }))
+          : vi.fn();
+        calls.set(key, call);
+      }
+      return call;
+    },
+    set: () => true
+  }) as CanvasRenderingContext2D;
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+  } as DOMRect);
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(drawingContext);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  return () => {
+    width.mockRestore();
+    height.mockRestore();
+    bounds.mockRestore();
+    getContext.mockRestore();
+    vi.unstubAllGlobals();
+    canvas.renderProductionCanvas = false;
+    canvas.productionCanvas = null;
+    drawingSurface.productionRenderer = null;
+  };
+};
+
+const contextMenuAtWorldPoint = (view: ReturnType<typeof render>, world: { x: number; y: number }): void => {
+  const surface = drawingSurface.props;
+  if (!surface) throw new Error("Production VSCodeDrawingCanvas did not provide DrawingCanvas props");
+  const viewport = view.container.querySelector<HTMLElement>("[data-canvas-viewport='true']");
+  if (!viewport) throw new Error("Production DrawingCanvas did not render its viewport");
+  const screen = worldToScreen(world, { width: 500, height: 400 }, surface.hostAdapter.canvasViewport);
+  fireEvent.contextMenu(viewport, { button: 2, clientX: screen.x, clientY: screen.y });
+};
 
 // The same graph-backed compiler products used by the VS Code root, even
 // without imports. This deliberately does not substitute a model-only fixture.
@@ -411,6 +586,12 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
     vscodeHost.watcherDeleteListeners = [];
     drawingSurface.props = null;
     canvas.props = null;
+    canvas.renderProductionCanvas = false;
+    canvas.productionCanvas = null;
+    canvas.hitTestKinds = [];
+    canvas.currentDrawingPresentation = null;
+    canvas.productionFrames = [];
+    drawingSurface.productionRenderer = null;
   });
 
   it.each([
@@ -2800,6 +2981,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }) };
     const view = render(<VSCodeApp api={api} />);
     try {
+      await publishInitialHostSource();
       await waitFor(() => expect(requests).toHaveLength(1));
       await waitFor(() => expect(completedRequests).toContain(requests[0].id));
       await new Promise(resolve => setTimeout(resolve, 210));
@@ -3787,6 +3969,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       };
       const view = render(<VSCodeApp api={api} />);
       try {
+        await publishInitialHostSource();
         await waitFor(() => expect(requests).toHaveLength(1));
         await respondWithRust(requests[0]);
         await waitFor(() => expect(completedRequests.has(requests[0].id)).toBe(true));
@@ -3949,6 +4132,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
         );
       }) };
       const view = render(<VSCodeApp api={api} />);
+      await publishInitialHostSource();
       await waitFor(() => expect(requests).toHaveLength(1));
       await waitFor(() => expect(completedRequests).toContain(requests[0].id));
       await new Promise(resolve => setTimeout(resolve, 210));
@@ -3956,7 +4140,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       const startedAt = performance.now();
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "replaceTextDocument", sourceText: fixture.sourceText, documentVersion: index + 1 }
+          data: { type: "replaceTextDocument", sourceText: fixture.sourceText, documentVersion: index + 2 }
         }));
       });
       expect(requests).toHaveLength(1);
@@ -3997,6 +4181,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }) };
     const view = render(<VSCodeApp api={api} />);
     try {
+      await publishInitialHostSource();
       await waitFor(() => expect(requests).toHaveLength(1));
       await waitFor(() => expect(completedRequests).toContain(requests[0].id));
       await new Promise(resolve => setTimeout(resolve, 210));
@@ -4056,6 +4241,308 @@ line Joined = join(paths: ${paths}, closed: false)`;
     expect(normalizeParityPayload(await rust.evaluateInput(input)))
       .toEqual(normalizeParityPayload(evaluateElementsReferencePayload(elements, options)));
   });
+
+  it.each(["rust", "reference"] as const)(
+    "#1829 A0 leaves a fresh production Canvas empty before Host Source in %s mode",
+    async mode => {
+      vi.stubEnv("VITE_EVALUATION_ENGINE", mode);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      canvas.evaluation = null;
+      canvas.productionFrames = [];
+      canvas.hitTestKinds = [];
+      const restoreCanvas = await installActualCanvasPipeline();
+      const initialDocumentElements = useCadDocumentStore.getState().elements;
+      const requests: Array<{ id: number; input: EvaluateDocumentInput }> = [];
+      const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
+        if (message.type === "rustEvaluationRequest") requests.push({ id: message.id, input: message.input });
+      }) };
+      const referenceSpy = vi.spyOn(evaluationEngine, "evaluateElementsReference");
+      setVscodeWebviewApi(api);
+      let view: ReturnType<typeof render> | null = null;
+      const respond = async (request: (typeof requests)[number]) => {
+        const payload = await rust.evaluateInput(request.input);
+        await act(async () => window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "rustEvaluationResponse", id: request.id, payload }
+        })));
+      };
+
+      try {
+        view = render(<VSCodeApp api={api} />);
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+        const preSourceRequests = [...requests];
+        for (const request of preSourceRequests) await respond(request);
+        await waitFor(() => expect(canvas.productionFrames.length).toBeGreaterThan(0));
+        contextMenuAtWorldPoint(view, { x: 100, y: -50 });
+        const frames = [...canvas.productionFrames];
+        const hitTestKinds = [...canvas.hitTestKinds];
+        const referenceCallCount = referenceSpy.mock.calls.length;
+        const currentDocumentReferenceCallCount = referenceSpy.mock.calls.filter(
+          ([elements]) => elements === initialDocumentElements
+        ).length;
+        process.stdout.write(
+          `[nuinuicad] Issue #1829 A0 ${mode}: pre-Source Rust requests=${preSourceRequests.length}, ` +
+          `reference calls=${referenceCallCount}, current-document reference calls=${currentDocumentReferenceCallCount}, ` +
+          `initial elements=${initialDocumentElements.map(element => element.name).join(",") || "none"}, ` +
+          `drawable frames=${frames.length}, ` +
+          `nonempty frames=${frames.filter(frame => frame.drawablePrimitiveCount > 0).length}, ` +
+          `hit-test=${hitTestKinds.join(",") || "none"}\n`
+        );
+
+        expect(preSourceRequests).toHaveLength(0);
+        expect(currentDocumentReferenceCallCount).toBe(0);
+        expect(frames.every(frame => frame.drawablePrimitiveCount === 0 && frame.elementNames.length === 0 &&
+          frame.geometry.length === 0)).toBe(true);
+        expect(drawingSurface.props?.hostAdapter.elements).toEqual([]);
+        expect(hitTestKinds).toEqual(["blank"]);
+      } finally {
+        view?.unmount();
+        referenceSpy.mockRestore();
+        restoreCanvas();
+      }
+    }
+  );
+
+  it("#1829 A1 draws only the held Rust evaluation of the newly delivered Host Source", async () => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    canvas.evaluation = null;
+    canvas.productionFrames = [];
+    canvas.hitTestKinds = [];
+    const restoreCanvas = await installActualCanvasPipeline();
+    const requests: Array<{ id: number; input: EvaluateDocumentInput }> = [];
+    const source = [
+      "nui 1",
+      "line Authored = segment(start: (37.25, -19.5), end: (67.25, -19.5))"
+    ].join("\n");
+    const rootUri = "file:///tmp/issue-1829-a1/root.nui";
+    const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
+      if (message.type === "rustEvaluationRequest") requests.push({ id: message.id, input: message.input });
+    }) };
+    setVscodeWebviewApi(api);
+    let view: ReturnType<typeof render> | null = null;
+    const send = async (message: unknown) => {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data: message })));
+    };
+    const respond = async (request: (typeof requests)[number]) => {
+      const payload = await rust.evaluateInput(request.input);
+      await send({ type: "rustEvaluationResponse", id: request.id, payload });
+    };
+
+    try {
+      view = render(<VSCodeApp api={api} />);
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+      for (const request of [...requests]) await respond(request);
+      requests.length = 0;
+      const preSourceFrameCount = canvas.productionFrames.length;
+      await send({
+        type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri: rootUri
+      });
+      await waitFor(() => expect(requests.some(request => request.input.elements.map(element => element.name)
+        .includes("Authored"))).toBe(true));
+      const currentRequest = requests.find(request => request.input.elements.map(element => element.name)
+        .includes("Authored"));
+      if (!currentRequest) throw new Error("Authored Host Source did not reach the actual Rust transport");
+      await waitFor(() => expect(canvas.productionFrames.length).toBeGreaterThan(preSourceFrameCount));
+      const framesBeforeRelease = [...canvas.productionFrames.slice(preSourceFrameCount)];
+      contextMenuAtWorldPoint(view, { x: 52.25, y: -19.5 });
+      const preReleaseHitTest = canvas.hitTestKinds.at(-1);
+
+      await respond(currentRequest);
+      await waitFor(() => expect(canvas.productionFrames.slice(preSourceFrameCount).some(frame =>
+        frame.drawablePrimitiveCount > 0)).toBe(true));
+      contextMenuAtWorldPoint(view, { x: 52.25, y: -19.5 });
+      const sourceFrames = canvas.productionFrames.slice(preSourceFrameCount);
+      const drawableFrames = sourceFrames.filter(frame => frame.drawablePrimitiveCount > 0);
+      const expectedGeometry = [{
+        name: "Authored",
+        kind: "line",
+        start: { x: 37.25, y: -19.5 },
+        end: { x: 67.25, y: -19.5 },
+        length: 30
+      }];
+      process.stdout.write(
+        `[nuinuicad] Issue #1829 A1: pre-Source Rust requests=0, held request names=` +
+        `${currentRequest.input.elements.map(element => element.name).join(",")}, ` +
+        `pre-release drawable frames=${framesBeforeRelease.filter(frame => frame.drawablePrimitiveCount > 0).length}, ` +
+        `first nonempty=${JSON.stringify(drawableFrames[0] ?? null)}, ` +
+        `hit-test=${canvas.hitTestKinds.join(",")}\n`
+      );
+
+      expect(framesBeforeRelease.length).toBeGreaterThan(0);
+      expect(framesBeforeRelease.every(frame => frame.drawablePrimitiveCount === 0 && frame.elementNames.length === 0 &&
+        frame.geometry.length === 0)).toBe(true);
+      expect(preReleaseHitTest).toBe("blank");
+      expect(currentRequest.input.elements.map(element => element.name)).toEqual(["Authored"]);
+      expect(drawableFrames[0]).toMatchObject({
+        drawablePrimitiveCount: 1,
+        isCurrentDraw: true,
+        isProjectedDraw: false,
+        elementNames: ["Authored"],
+        geometry: expectedGeometry,
+        documentVersion: 1,
+        hostRootDocumentId: rootUri
+      });
+      expect(drawableFrames.every(frame => frame.elementNames.length === 1 && frame.elementNames[0] === "Authored" &&
+        JSON.stringify(frame.geometry) === JSON.stringify(expectedGeometry))).toBe(true);
+      expect(canvas.hitTestKinds.at(-1)).toBe("element");
+      const authored = drawingSurface.props?.hostAdapter.elements.find(element => element.name === "Authored");
+      expect(authored).toBeDefined();
+      act(() => { drawingSurface.props?.hostAdapter.selectElement(authored!.id, "replace", false); });
+      expect(useCadUiStore.getState().selectedElementIds).toContain(authored!.id);
+    } finally {
+      view?.unmount();
+      restoreCanvas();
+    }
+  }, 30000);
+
+  it("#1829 A3 rejects obsolete geometry across document replacement and reopening, and clears on empty replacement", async () => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    canvas.evaluation = null;
+    canvas.productionFrames = [];
+    canvas.hitTestKinds = [];
+    const restoreCanvas = await installActualCanvasPipeline();
+    const requests: Array<{ id: number; input: EvaluateDocumentInput }> = [];
+    const uriA = "file:///tmp/issue-1829-document-a/root.nui";
+    const uriB = "file:///tmp/issue-1829-document-b/root.nui";
+    const sourceFor = (name: string, x: number, y: number) => [
+      "nui 1",
+      `line ${name} = segment(start: (${x}, ${y}), end: (${x + 24}, ${y}))`
+    ].join("\n");
+    const sourceA = sourceFor("DocumentA", 101, -31);
+    const sourceB = sourceFor("DocumentB", 211, -41);
+    const sourceReopened = sourceFor("Reopened", 321, -51);
+    const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
+      if (message.type === "rustEvaluationRequest") requests.push({ id: message.id, input: message.input });
+    }) };
+    setVscodeWebviewApi(api);
+    let view: ReturnType<typeof render> | null = null;
+    const send = async (message: unknown) => {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data: message })));
+    };
+    const requestFor = async (name: string, fromIndex = 0) => {
+      await waitFor(() => expect(requests.slice(fromIndex).some(request =>
+        request.input.elements.some(element => element.name === name))).toBe(true));
+      return requests.slice(fromIndex).find(request => request.input.elements.some(element => element.name === name))!;
+    };
+    const respond = async (request: (typeof requests)[number]) => {
+      const payload = await rust.evaluateInput(request.input);
+      await send({ type: "rustEvaluationResponse", id: request.id, payload });
+    };
+    const waitForCanvasVersion = async (documentVersion: number) => {
+      await waitFor(() => expect(canvas.productionFrames.some(frame => frame.documentVersion === documentVersion))
+        .toBe(true));
+    };
+
+    try {
+      view = render(<VSCodeApp api={api} />);
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+      for (const request of [...requests]) await respond(request);
+      requests.length = 0;
+      canvas.productionFrames = [];
+
+      await send({ type: "replaceTextDocument", sourceText: sourceA, documentVersion: 1, hostDocumentUri: uriA });
+      const requestA = await requestFor("DocumentA");
+      const replacementFrameStart = canvas.productionFrames.length;
+      await send({ type: "replaceTextDocument", sourceText: sourceB, documentVersion: 2, hostDocumentUri: uriB });
+      await waitForCanvasVersion(2);
+      await respond(requestA);
+      const requestB = await requestFor("DocumentB");
+      const afterReplacementFrames = [...canvas.productionFrames.slice(replacementFrameStart)];
+      contextMenuAtWorldPoint(view, { x: 113, y: -31 });
+      contextMenuAtWorldPoint(view, { x: 223, y: -41 });
+      const replacementHitTests = canvas.hitTestKinds.slice(-2);
+
+      const reopeningFrameStart = canvas.productionFrames.length;
+      await send({
+        type: "replaceTextDocument", sourceText: sourceReopened, documentVersion: 3, hostDocumentUri: uriB
+      });
+      await waitForCanvasVersion(3);
+      await respond(requestB);
+      const requestReopened = await requestFor("Reopened");
+      const afterReopeningFrames = [...canvas.productionFrames.slice(reopeningFrameStart)];
+      contextMenuAtWorldPoint(view, { x: 223, y: -41 });
+      const obsoleteReopenedHitTest = canvas.hitTestKinds.at(-1);
+      await respond(requestReopened);
+      await waitFor(() => expect(canvas.productionFrames.some(frame => frame.documentVersion === 3 &&
+        frame.drawablePrimitiveCount > 0)).toBe(true));
+      const reopenedDrawableFrames = canvas.productionFrames.filter(frame => frame.documentVersion === 3 &&
+        frame.drawablePrimitiveCount > 0);
+      const expectedReopenedGeometry = [{
+        name: "Reopened", kind: "line",
+        start: { x: 321, y: -51 }, end: { x: 345, y: -51 }, length: 24
+      }];
+
+      const emptyRequestStart = requests.length;
+      await send({
+        type: "replaceTextDocument", sourceText: "nui 1\n", documentVersion: 4,
+        hostDocumentUri: "file:///tmp/issue-1829-empty/root.nui"
+      });
+      await waitFor(() => expect(requests.slice(emptyRequestStart).some(request => request.input.elements.length === 0))
+        .toBe(true));
+      const emptyRequest = requests.slice(emptyRequestStart).find(request => request.input.elements.length === 0)!;
+      await waitForCanvasVersion(4);
+      const emptyFramesBeforeRelease = canvas.productionFrames.filter(frame => frame.documentVersion === 4);
+      contextMenuAtWorldPoint(view, { x: 333, y: -51 });
+      const emptySourceHitTest = canvas.hitTestKinds.at(-1);
+      await respond(emptyRequest);
+      await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({ status: "ready", source: "rust" }));
+      await waitFor(() => expect(canvas.productionFrames.some(frame => frame.documentVersion === 4 &&
+        frame.isCurrentDraw)).toBe(true));
+      const settledEmptyFrames = canvas.productionFrames.filter(frame => frame.documentVersion === 4);
+
+      process.stdout.write(
+        `[nuinuicad] Issue #1829 A3: obsolete responses after replacement/reopen=${requestA.id},${requestB.id}; ` +
+        `frames after replacement=${JSON.stringify(afterReplacementFrames.map(frame => ({
+          version: frame.documentVersion, names: frame.elementNames, drawable: frame.drawablePrimitiveCount
+        })))}, after reopening=${JSON.stringify(afterReopeningFrames.map(frame => ({
+          version: frame.documentVersion, names: frame.elementNames, drawable: frame.drawablePrimitiveCount
+        })))}, reopened=${JSON.stringify(reopenedDrawableFrames[0] ?? null)}, ` +
+        `hit-tests=${replacementHitTests.join(",")},${obsoleteReopenedHitTest},${emptySourceHitTest}; ` +
+        `empty-before-response=${JSON.stringify(emptyFramesBeforeRelease.map(frame => ({
+          names: frame.elementNames, geometry: frame.geometry, drawable: frame.drawablePrimitiveCount,
+          current: frame.isCurrentDraw, status: frame.evaluationStatus, stale: frame.evaluationIsStale,
+          epoch: frame.hostDocumentEpoch, version: frame.documentVersion
+        })))}\n`
+      );
+
+      expect(afterReplacementFrames.some(frame => frame.geometry.some(geometry => geometry.name === "DocumentA")))
+        .toBe(false);
+      expect(afterReplacementFrames.filter(frame => frame.drawablePrimitiveCount > 0).every(frame =>
+        frame.elementNames.every(name => name === "DocumentB"))).toBe(true);
+      expect(replacementHitTests).toEqual(["blank", "blank"]);
+      expect(afterReopeningFrames.some(frame => frame.geometry.some(geometry =>
+        geometry.name === "DocumentA" || geometry.name === "DocumentB"))).toBe(false);
+      expect(afterReopeningFrames.filter(frame => frame.drawablePrimitiveCount > 0)).toEqual([]);
+      expect(obsoleteReopenedHitTest).toBe("blank");
+      expect(reopenedDrawableFrames[0]).toMatchObject({
+        drawablePrimitiveCount: 1,
+        isCurrentDraw: true,
+        isProjectedDraw: false,
+        elementNames: ["Reopened"],
+        geometry: expectedReopenedGeometry,
+        documentVersion: 3,
+        hostRootDocumentId: uriB
+      });
+      expect(reopenedDrawableFrames.every(frame => frame.elementNames.length === 1 &&
+        frame.elementNames[0] === "Reopened" && JSON.stringify(frame.geometry) === JSON.stringify(expectedReopenedGeometry)))
+        .toBe(true);
+      expect(emptyRequest.input.elements).toEqual([]);
+      expect(emptyFramesBeforeRelease.length).toBeGreaterThan(0);
+      expect(emptyFramesBeforeRelease.every(frame => frame.drawablePrimitiveCount === 0 && frame.elementNames.length === 0 &&
+        frame.geometry.length === 0)).toBe(true);
+      expect(emptySourceHitTest).toBe("blank");
+      expect(settledEmptyFrames.at(-1)).toMatchObject({
+        drawablePrimitiveCount: 0, elementNames: [], geometry: [], documentVersion: 4
+      });
+    } finally {
+      view?.unmount();
+      restoreCanvas();
+    }
+  }, 30000);
 
   it("preserves example instance dependency facts through the Canvas evaluation hook", async () => {
     const text = `${source}\nmodule Marker(width: number = 12) {\n  point PreviewPoint = coordinate(x: width, y: 0)\n}\nexample {\n  instance Trial = Marker()\n}`;

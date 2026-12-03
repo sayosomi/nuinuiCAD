@@ -5,6 +5,7 @@ export * from "./document/multiDocumentModuleSemantics";
 export * from "./document/multiDocumentModuleLanguage";
 export {
   buildMultiDocumentSemanticOccurrenceIndex,
+  isMultiDocumentPublicIdentity,
   planMultiDocumentRename,
   projectDslSemanticDocumentView,
   queryMultiDocumentDefinition,

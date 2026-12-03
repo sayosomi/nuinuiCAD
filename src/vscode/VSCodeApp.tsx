@@ -136,6 +136,7 @@ type CanvasHistoryInFlight = {
 
 type AuthoritativeHostSourceSnapshot = {
   documentVersion: number;
+  documentEpoch: number;
   normalizedSource: string;
   hostDocumentUri?: string;
 };
@@ -310,11 +311,19 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const [canvasRibbonPositions, setCanvasRibbonPositions] = useState<VscodeCanvasRibbonPositions>({});
   const [multiDocumentGraphPublication, setMultiDocumentGraphPublication] = useState<VscodeMultiDocumentGraphPublication | null>(null);
   const [latestHostDocumentVersion, setLatestHostDocumentVersion] = useState<number | null>(null);
+  const [latestHostDocumentUri, setLatestHostDocumentUri] = useState<string | undefined>(undefined);
   const [surfaceCompilerFailure, setSurfaceCompilerFailure] = useState<VscodeSurfaceCompilerFailure | null>(null);
   const [coordinatePointCreationActive, setCoordinatePointCreationActive] = useState(false);
   const coordinatePointCreationModeRunRef = useRef<CoordinatePointCreationModeRun | null>(null);
   const [authoritativeHostSourceSnapshot, setAuthoritativeHostSourceSnapshot] = useState<AuthoritativeHostSourceSnapshot | null>(null);
   const [canvasDocumentEpoch, setCanvasDocumentEpoch] = useState(0);
+  const canvasDocumentEpochRef = useRef(0);
+  const advanceCanvasDocumentEpoch = () => {
+    const nextEpoch = canvasDocumentEpochRef.current + 1;
+    canvasDocumentEpochRef.current = nextEpoch;
+    setCanvasDocumentEpoch(nextEpoch);
+    return nextEpoch;
+  };
   const canvasThemeRef = useRef<CanvasTheme>(LEGACY_CANVAS_THEME);
   const canvasThemeGenerationRef = useRef<number | null>(null);
   const latestHostDocumentVersionRef = useRef<number | null>(null);
@@ -443,6 +452,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       !graph.valid ||
       publication.documentVersion !== latestHostDocumentVersion ||
       authoritative?.documentVersion !== publication.documentVersion ||
+      authoritative?.hostDocumentUri !== latestHostDocumentUri ||
       authoritative?.normalizedSource !== normalizedSourceFor(sourceText) ||
       !authoritative.hostDocumentUri ||
       publication.hostDocumentUri !== authoritative.hostDocumentUri ||
@@ -451,7 +461,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       graph.rootSource.normalizedSource !== authoritative.normalizedSource
     ) return null;
     return publication;
-  }, [authoritativeHostSourceSnapshot, latestHostDocumentVersion, multiDocumentGraphPublication, sourceText]);
+  }, [authoritativeHostSourceSnapshot, latestHostDocumentUri, latestHostDocumentVersion, multiDocumentGraphPublication, sourceText]);
   const multiDocumentRuntimeSnapshot = useMemo<VscodeMultiDocumentCanvasRuntimeSnapshot | null>(() => {
     if (!currentHostGraph?.canvasRuntime) return null;
     const { canvasRuntime: runtime, graph } = currentHostGraph;
@@ -472,6 +482,13 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     currentCompiledDocument.spans.sourceMap.source === normalizedSourceFor(sourceText) &&
     currentCompiledDocument.spans.sourceMap.sourceRevision === currentSourceRevision &&
     normalizedSourceFor(lastGoodDocumentText) === normalizedSourceFor(sourceText);
+  const authoritativeHostSourceIsApplied = Boolean(
+    authoritativeHostSourceSnapshot &&
+    latestHostDocumentVersion !== null &&
+    authoritativeHostSourceSnapshot.documentVersion === latestHostDocumentVersion &&
+    authoritativeHostSourceSnapshot.documentEpoch === canvasDocumentEpoch &&
+    authoritativeHostSourceSnapshot.hostDocumentUri === latestHostDocumentUri
+  );
   // Keep the empty Rust placeholder used by incomplete target-pick flows. It
   // cannot expose stale geometry, and this branch excludes imported sources.
   const invalidLocalEmptyPlaceholder =
@@ -481,7 +498,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     normalizedSourceFor(lastGoodDocumentText) !== normalizedSourceFor(sourceText) &&
     elements.length === 0 &&
     !currentCompiledDocument.statements.some(statement => statement.kind === "import");
-  const localEvaluationIsActive = !activeMultiDocumentRuntimeSnapshot &&
+  const localEvaluationIsActive = authoritativeHostSourceIsApplied && !activeMultiDocumentRuntimeSnapshot &&
     (previewActive || localSourceIsCurrentAndValid || invalidLocalEmptyPlaceholder);
   const staleMultiDocumentRuntimeSnapshot = useMemo<VscodeMultiDocumentCanvasRuntimeSnapshot | null>(() => {
     const publication = currentHostGraph;
@@ -2293,7 +2310,16 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         setSurfaceCompilerFailure(message);
         latestHostDocumentVersionRef.current = message.documentVersion;
         setLatestHostDocumentVersion(message.documentVersion);
-        setCanvasDocumentEpoch((epoch) => epoch + 1);
+        const failureDocumentEpoch = advanceCanvasDocumentEpoch();
+        if (currentSource && currentSource.documentVersion === message.documentVersion &&
+            currentSource.hostDocumentUri === message.documentUri &&
+            currentSource.normalizedSource === normalizedSourceFor(useCadDocumentStore.getState().sourceText)) {
+          lastAuthoritativeHostSourceSnapshotRef.current = {
+            ...currentSource,
+            documentEpoch: failureDocumentEpoch
+          };
+          setAuthoritativeHostSourceSnapshot(lastAuthoritativeHostSourceSnapshotRef.current);
+        }
         multiDocumentGraphPublicationRef.current = null;
         multiDocumentRuntimePresentationRef.current = null;
         setMultiDocumentGraphPublication(null);
@@ -2805,17 +2831,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } else if (message.type === "replaceTextDocument") {
         if (isStaleHostDocumentVersion(latestHostDocumentVersionRef.current, message.documentVersion)) return;
         const hostDocumentUri = message.hostDocumentUri ?? lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri;
+        setLatestHostDocumentUri(hostDocumentUri);
         const currentFailure = surfaceCompilerFailureRef.current;
         if (currentFailure && currentFailure.documentVersion === message.documentVersion &&
             currentFailure.documentUri === hostDocumentUri) {
           latestHostDocumentVersionRef.current = message.documentVersion;
           setLatestHostDocumentVersion(message.documentVersion);
-          lastAuthoritativeHostSourceSnapshotRef.current = {
-            documentVersion: message.documentVersion,
-            normalizedSource: normalizedSourceFor(message.sourceText),
-            hostDocumentUri
-          };
-          setAuthoritativeHostSourceSnapshot(lastAuthoritativeHostSourceSnapshotRef.current);
           setImageResources(message.imageResources ?? {});
           multiDocumentGraphPublicationRef.current = null;
           multiDocumentRuntimePresentationRef.current = null;
@@ -2847,7 +2868,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           return;
         }
         useCadUiStore.getState().resetCanvasLayerVisibility();
-        setCanvasDocumentEpoch((epoch) => epoch + 1);
+        const appliedDocumentEpoch = advanceCanvasDocumentEpoch();
+        lastAuthoritativeHostSourceSnapshotRef.current = null;
+        setAuthoritativeHostSourceSnapshot(null);
         lastGraphPublicationRef.current = null;
         observeHostSourceMessage(message);
         pendingCanvasFocusRequestRef.current = null;
@@ -2859,12 +2882,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         multiDocumentGraphPublicationRef.current = null;
         multiDocumentRuntimePresentationRef.current = null;
         setMultiDocumentGraphPublication(null);
-        lastAuthoritativeHostSourceSnapshotRef.current = {
-          documentVersion: message.documentVersion,
-          normalizedSource: normalizedSourceFor(message.sourceText),
-          hostDocumentUri: message.hostDocumentUri
-        };
-        setAuthoritativeHostSourceSnapshot(lastAuthoritativeHostSourceSnapshotRef.current);
         try {
           useCadDocumentStore.getState().replaceTextDocument(message.sourceText, {
             currentFilePath: null,
@@ -2875,6 +2892,17 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           return;
         }
         const replacedSourceRevision = useCadDocumentStore.getState().sourceRevision;
+        if (normalizedSourceFor(useCadDocumentStore.getState().sourceText) !== normalizedSourceFor(message.sourceText)) {
+          recordLocalCompilerFailure(hostDocumentUri, message.documentVersion, new Error("Host Source replacement did not apply the requested Source."));
+          return;
+        }
+        lastAuthoritativeHostSourceSnapshotRef.current = {
+          documentVersion: message.documentVersion,
+          documentEpoch: appliedDocumentEpoch,
+          normalizedSource: normalizedSourceFor(message.sourceText),
+          hostDocumentUri
+        };
+        setAuthoritativeHostSourceSnapshot(lastAuthoritativeHostSourceSnapshotRef.current);
         recordCanvasOpenWebviewPhase("sourceReplacementCompleted", {
           documentVersion: message.documentVersion,
           sourceRevision: replacedSourceRevision
@@ -2900,17 +2928,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } else if (message.type === "commitText") {
         if (isStaleHostDocumentVersion(latestHostDocumentVersionRef.current, message.documentVersion)) return;
         const hostDocumentUri = message.hostDocumentUri ?? lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri;
+        setLatestHostDocumentUri(hostDocumentUri);
         const currentFailure = surfaceCompilerFailureRef.current;
         if (currentFailure && currentFailure.documentVersion === message.documentVersion &&
             currentFailure.documentUri === hostDocumentUri) {
           latestHostDocumentVersionRef.current = message.documentVersion;
           setLatestHostDocumentVersion(message.documentVersion);
-          lastAuthoritativeHostSourceSnapshotRef.current = {
-            documentVersion: message.documentVersion,
-            normalizedSource: normalizedSourceFor(message.sourceText),
-            hostDocumentUri
-          };
-          setAuthoritativeHostSourceSnapshot(lastAuthoritativeHostSourceSnapshotRef.current);
           setImageResources(message.imageResources ?? {});
           multiDocumentGraphPublicationRef.current = null;
           multiDocumentRuntimePresentationRef.current = null;
@@ -2931,22 +2954,18 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           });
           return;
         }
+        latestHostDocumentVersionRef.current = message.documentVersion;
+        setLatestHostDocumentVersion(message.documentVersion);
+        lastAuthoritativeHostSourceSnapshotRef.current = null;
+        setAuthoritativeHostSourceSnapshot(null);
         observeHostSourceMessage(message);
         pendingCanvasFocusRequestRef.current = null;
         latestCanvasNavigationRequestRef.current = null;
         deferredCanvasNavigationRequestRef.current = null;
         deferredInlineModuleSelectionRequestRef.current = null;
-        latestHostDocumentVersionRef.current = message.documentVersion;
-        setLatestHostDocumentVersion(message.documentVersion);
         multiDocumentGraphPublicationRef.current = null;
         multiDocumentRuntimePresentationRef.current = null;
         setMultiDocumentGraphPublication(null);
-        lastAuthoritativeHostSourceSnapshotRef.current = {
-          documentVersion: message.documentVersion,
-          normalizedSource: normalizedSourceFor(message.sourceText),
-          hostDocumentUri: message.hostDocumentUri
-        };
-        setAuthoritativeHostSourceSnapshot(lastAuthoritativeHostSourceSnapshotRef.current);
         if (message.reason === "undo" || message.reason === "redo") {
           const sourceBeforeHistory = useCadDocumentStore.getState().sourceText;
           const inFlightBeforeHistory = canvasHistoryInFlightRef.current;
@@ -3028,6 +3047,18 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           }
           if (!pendingCanvasSourceObserved) invalidateCanvasHistory();
         }
+        const committedSourceText = useCadDocumentStore.getState().sourceText;
+        if (normalizedSourceFor(committedSourceText) !== normalizedSourceFor(message.sourceText)) {
+          recordLocalCompilerFailure(hostDocumentUri, message.documentVersion, new Error("Host Source update did not apply the requested Source."));
+          return;
+        }
+        lastAuthoritativeHostSourceSnapshotRef.current = {
+          documentVersion: message.documentVersion,
+          documentEpoch: canvasDocumentEpochRef.current,
+          normalizedSource: normalizedSourceFor(message.sourceText),
+          hostDocumentUri
+        };
+        setAuthoritativeHostSourceSnapshot(lastAuthoritativeHostSourceSnapshotRef.current);
         const committedDocument = useCadDocumentStore.getState();
         const committedSelection = useCadUiStore.getState();
         const committedElementIds = new Set(committedDocument.elements.map((element) => element.id));
@@ -3146,7 +3177,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         surfaceFeedbackIncarnationId={surfaceFeedbackIncarnationId}
         canvasUpdateTerminal={currentCompilerFailure || canvasUpdateGraphIsTerminal ? "unavailable" : null}
         compilerFailureMessage={currentCompilerFailure?.message ?? null}
-        suppressUnverifiedGeometry={Boolean(currentCompilerFailure && !staleCanvasPresentation)}
+        suppressUnverifiedGeometry={!authoritativeHostSourceIsApplied || Boolean(currentCompilerFailure && !staleCanvasPresentation)}
         documentVersion={latestHostDocumentVersion}
         feedbackGraphIdentity={multiDocumentGraphPublication?.status === "current" &&
           multiDocumentGraphPublication.hostDocumentUri

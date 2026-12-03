@@ -4,8 +4,6 @@ import {
   createNuiLanguageSession, queryDslCompletion, queryDslTypoSuggestions,
   serializeDocumentToDsl
 } from "@nuinuicad/nui-language";
-import { sourceCreationTemplatePlanForLegacyCommand } from "../commands/sourceCreationTemplatePlan";
-import { materializeSourceCreationTemplate } from "../commands/sourceCreationTemplateMaterializer";
 import { referencePickReplacementText } from "../vscode/referencePickProtocol";
 import { evaluateElements } from "../geometry/evaluate";
 
@@ -19,13 +17,20 @@ const compileCurrent = (source: string) => {
   });
 };
 const operations = [
-  ["edge", "[A.end, B.start]", "index: 0", "addEdge", "endpoint", "multiple"],
-  ["extend", "A.end", "to: (15, 0)", "addExtendTrim", "endpoint", "single"],
-  ["move", "[A, B]", "from: (0, 0), to: (1, 0)", "addMove", "geometry", "multiple"],
-  ["mirrorMove", "[A, B]", "axis1: (0, 0), axis2: (0, 1)", "addSymmetricMove", "geometry", "multiple"],
-  ["reverse", "A", "", "reverseSelectedPath", "geometry", "single"]
+  ["edge", "[A.end, B.start]", "index: 0", "endpoint", "multiple"],
+  ["extend", "A.end", "to: (15, 0)", "endpoint", "single"],
+  ["move", "[A, B]", "from: (0, 0), to: (1, 0)", "geometry", "multiple"],
+  ["mirrorMove", "[A, B]", "axis1: (0, 0), axis2: (0, 1)", "geometry", "multiple"],
+  ["reverse", "A", "", "geometry", "single"]
 ] as const;
 const twoLines = base + "line B = segment(start: (10, -10), end: (10, 10))\n";
+const bareTargetFixtures = [
+  `${twoLines}edge [A.end, B.start](index: 0)`,
+  `${twoLines}extend A.end(to: (15, 0))`,
+  `${twoLines}move [A, B](from: (0, 0), to: (1, 0))`,
+  `${twoLines}mirrorMove [A, B](axis1: (0, 0), axis2: (0, 1))`,
+  `${twoLines}reverse A()`
+] as const;
 
 describe("canonical bare transformation targets", () => {
   it("accepts bare targets and rejects legacy sigils", () => {
@@ -52,7 +57,7 @@ describe("canonical bare transformation targets", () => {
       .toEqual(expect.arrayContaining([expect.objectContaining({ code: "malformed-transformation-target" })]));
   });
 
-  it.each(operations)("picks completed and unfinished %s headers with the operation's type/count", (operation, targets, args, _command, role, multiplicity) => {
+  it.each(operations)("picks completed and unfinished %s headers with the operation's type/count", (operation, targets, args, role, multiplicity) => {
     for (const header of [targets, "", " ", "[A, ]", "[A,] ", "[A, ", "[ A ,  "]) {
       const source = `${twoLines}${operation} ${header}(${args}) // comment`;
       const start = twoLines.length + operation.length + 1;
@@ -77,17 +82,11 @@ describe("canonical bare transformation targets", () => {
     }
   });
 
-  it.each(operations)("fills the %s production template into compilable current source", (operation, targets, _args, command) => {
-    const materialization = materializeSourceCreationTemplate(sourceCreationTemplatePlanForLegacyCommand(command)!, 0)!;
-    const source = materialization.parts.map((part) => {
-      if (part.kind === "text") return part.text;
-      if (part.hole.role === "target") return targets;
-      if (part.hole.role === "name") throw new Error("transformation has no name hole");
-      return part.hole.kind === "number" ? "1" : "(0, 0)";
-    }).join("");
-    expect(source).toMatch(new RegExp(`^${operation} `));
-    expect(source).not.toMatch(/\b(?:targets|target|end1|end2|end):/);
-    expect(errors(twoLines + source)).toEqual([]);
+  it.each(bareTargetFixtures)("compiles the explicit nui 1 transformation fixture: %s", (source) => {
+    expect(source).toContain("nui 1\n");
+    const header = source.slice(source.lastIndexOf("\n") + 1);
+    expect(header).not.toMatch(/\b(?:targets|target|end1|end2|end):/);
+    expect(errors(source)).toEqual([]);
   });
 
   it("rejects mixed lists and reports an unresolved owner at its exact source range", () => {
@@ -182,13 +181,6 @@ describe("canonical bare transformation targets", () => {
 
   it("writes bare Canvas target replacements", () => {
     expect(referencePickReplacementText("single", [{ base: "A" }])).toBe("A");
-  });
-
-  it("materializes a declarative target hole", () => {
-    const plan = sourceCreationTemplatePlanForLegacyCommand("addExtendTrim")!;
-    const parts = materializeSourceCreationTemplate(plan, 0)!.parts;
-    expect(parts[0]).toEqual({ kind: "text", text: "extend " });
-    expect(parts[1]).toMatchObject({ kind: "hole", hole: { role: "target" } });
   });
 
   it.each(["reverse |()", "reverse  |()", "move [A, |](from: (0, 0), to: (1, 0))"])(

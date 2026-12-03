@@ -877,7 +877,15 @@ const messageHandlerFor = (panel: TestPanel) => async (message: unknown): Promis
   if (syntheticProposal) {
     const proposalId = (syntheticExportProposalIds.get(panel) ?? 0) + 1;
     syntheticExportProposalIds.set(panel, proposalId);
+    // Host-only protocol fixtures use deterministic reference evaluation;
+    // mounted Webviews pass their real Rust evaluation through unchanged.
+    mocks.evaluateRust ??= async input => evaluationResultToPayload(evaluateElementsReference(input.elements));
     await raw({ ...(withOutputPreviewRevision as object), proposalId });
+    await waitFor(() => {
+      const state = panel.webview.postMessage.mock.calls.map(([posted]) => posted as ExtensionToVscodeMessage)
+        .filter(posted => posted.type === "outputPreviewExportState").at(-1);
+      expect(state?.sourceValidity).not.toBe("pending");
+    });
   } else if (syntheticRequest) {
     const state = panel.webview.postMessage.mock.calls.map(([posted]) => posted as ExtensionToVscodeMessage)
       .filter(posted => posted.type === "outputPreviewExportState").at(-1);
@@ -5222,7 +5230,7 @@ describe("VS Code production document lifecycle", () => {
 
   it.each([
     "unchanged", "dirty editor", "saved write", "saved delete", "pending plan",
-    "retained publication", "before save dialog", "Source Reveal", "navigation", "placement commit", "broken example"
+    "retained publication", "before save dialog", "Source Reveal", "navigation", "placement commit", "broken example", "changed while checking export"
   ] as const)(
     "guards Output Preview against a saved dependency race (%s)",
     async (scenario) => {
@@ -5238,7 +5246,9 @@ describe("VS Code production document lifecycle", () => {
         ...group,
         "layout L {", "  place G(at: (0, 0))", "}",
         "svg Probe(layout: L, layers: [default], margin: 1)",
-        ...(scenario === "broken example" ? ["example {", '  unknown "}" // {', "}"] : [])
+        ...(scenario === "broken example" ? ["example {", '  unknown "}" // {', "}"] : []),
+        ...(scenario === "changed while checking export"
+          ? ["example {", "  line ValidityProbe = segment(start: (20, 1), end: (30, 1))", "}"] : [])
       ].join("\n");
       await Promise.all([
         writeFile(rootPath, source),
@@ -5265,7 +5275,8 @@ describe("VS Code production document lifecycle", () => {
       let heldEvaluation = false;
       let evaluationReady = false;
       mocks.evaluateRust = async input => {
-        const shouldHold = scenario === "pending plan" && !heldEvaluation;
+        const shouldHold = !heldEvaluation && (scenario === "pending plan" ||
+          (scenario === "changed while checking export" && input.elements.some(element => element.name === "ValidityProbe")));
         if (shouldHold) heldEvaluation = true;
         const evaluated = await rust.evaluateInput(input);
         if (shouldHold) {
@@ -5332,6 +5343,26 @@ describe("VS Code production document lifecycle", () => {
           await drainAction(releaseEvaluation);
           expect(planAt(7), "stale Rust plan from the cached graph").toBeUndefined();
           await waitFor(() => expect(planAt(9)).toBeDefined());
+        } else if (scenario === "changed while checking export") {
+          await waitFor(() => expect(evaluationReady).toBe(true));
+          expect(await screen.findByLabelText(/^output preview$/i)).toBeInTheDocument();
+          const button = screen.getByRole("button", { name: "Export SVG" });
+          const grants = () => messages().filter(message => message.type === "outputPreviewExportState");
+          expect(grants().at(-1)).toMatchObject({ sourceValidity: "pending", acceptedProposalId: null });
+          expect(button).toBeDisabled();
+          await changeSavedDependency(); // File changed; the watcher has not run.
+          await drainAction(releaseEvaluation);
+          await waitFor(() => expect(grants().at(-1)?.sourceValidity).not.toBe("pending"));
+          // A stale saved graph may revoke the proposal entirely, rather than
+          // publishing an unavailable verdict against that old proposal.
+          const settledGrant = grants().at(-1);
+          expect(settledGrant?.acceptedProposalId).toBeNull();
+          expect([undefined, "unavailable"]).toContain(settledGrant?.sourceValidity);
+          expect(grants().every(grant => grant.acceptedProposalId === null)).toBe(true);
+          expect(button).toBeDisabled();
+          expect(latestContextValueFor("nuinuiCAD.outputPreviewExportAvailable")).toBe(false);
+          expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+          expect(bridgeErrors).toEqual([]);
         } else if (scenario === "retained publication") {
           await waitFor(() => expect(planAt(9)).toBeDefined());
           expect(planAt(7)).toBeUndefined();
@@ -5363,6 +5394,9 @@ describe("VS Code production document lifecycle", () => {
             }));
             await waitFor(() => expect(planAt(9)).toBeDefined());
           } else if (scenario === "Source Reveal") {
+            // The formal plan can render while authored export validation is still running.
+            // Let that background check settle so Reveal, not export, detects the disk change.
+            await waitFor(() => expect(screen.getByRole("button", { name: "Export SVG" })).toBeEnabled());
             const position = document.positionAt(source.indexOf("group G") + "group ".length);
             editor.selection = { anchor: position, active: position, start: position, end: position };
             mocks.activeTabInput = new mocks.TabInputText(document.uri);
@@ -5398,6 +5432,7 @@ describe("VS Code production document lifecycle", () => {
           } else {
             mocks.showSaveDialog.mockImplementation(() => new Promise(resolve => { finishNativeWait = resolve; }));
             await waitFor(() => expect(exportAvailable).toBe(true));
+            await waitFor(() => expect(screen.getByRole("button", { name: "Export SVG" })).toBeEnabled());
             if (scenario === "before save dialog") await changeSavedDependency();
             await commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
             if (scenario === "before save dialog") {
@@ -5809,6 +5844,92 @@ describe("VS Code production document lifecycle", () => {
     );
   });
 
+
+  it.each(["pdf", "svg"] as const)("#1828 exports the visible panel on the first %s toolbar click from Source focus", async format => {
+    const source = [
+      "nui 1",
+      "group Piece {",
+      "  line Seam = segment(start: (0, 0), end: (10, 0))",
+      "}",
+      "layout L {",
+      "  place Piece(at: (0, 0))",
+      "}",
+      format === "pdf"
+        ? "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
+        : "svg Vector(layout: L, layers: [default], margin: 1)"
+    ].join("\n");
+    const document = documentFor("/tmp/export-direct.nui", "file:///tmp/export-direct.nui", source);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    mocks.evaluateRust = rust.evaluateInput;
+    setup(false, editor, [document]);
+    const panel = openOutputPreviewPanelFor(editor);
+    const { mounted, rendererMessages, bridgeErrors, pending } = mountOutputPreviewProducerFor(panel, rawMessageHandlerFor(panel));
+    try {
+      const button = await screen.findByRole("button", { name: format === "pdf" ? "Export PDF" : "Export SVG" });
+      await waitFor(() => expect(button).toBeEnabled());
+      panel.active = false;
+      mocks.activeTabInput = new mocks.TabInputText(document.uri);
+      expect(panel.visible).toBe(true);
+      expect(panel.active).toBe(false);
+      expect(mocks.activeTabInput).toBeInstanceOf(mocks.TabInputText);
+      act(() => { for (const listener of mocks.tabListeners) listener(); });
+      expect(button).toBeEnabled();
+      expect(latestContextValueFor("nuinuiCAD.outputPreviewExportAvailable")).toBe(false);
+      mocks.showSaveDialog.mockImplementationOnce(async () => {
+        mocks.activeTabInput = new mocks.TabInputWebview("unrelated.webview");
+        for (const listener of mocks.tabListeners) listener();
+        return { scheme: "file", fsPath: "/tmp/first-direct-export" };
+      });
+
+      fireEvent.click(button);
+      await waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "outputPreviewExportResult"
+      })));
+      const requests = rendererMessages.filter(message => message.type === "outputPreviewExportRequest");
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        format, documentVersion: document.version,
+        payload: { kind: format === "pdf" ? "print" : "svg", drawables: [expect.objectContaining({
+          kind: "line", start: { x: 0, y: 0 }, end: { x: 10, y: 0 }
+        })] }
+      });
+      expect(mocks.showSaveDialog).toHaveBeenCalledOnce();
+      expect(mocks.rustProcesses.flatMap(process => process.exportOutput.mock.calls)).toEqual([[
+        { path: `/tmp/first-direct-export.${format}`, payload: requests[0]!.payload }
+      ]]);
+      expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "outputPreviewExportResult", status: "saved"
+      }));
+      await Promise.all([...pending]);
+      expect(bridgeErrors).toEqual([]);
+
+      const original = requests[0]!;
+      const exportWrites = () => mocks.rustProcesses.flatMap(process => process.exportOutput.mock.calls);
+      mocks.showSaveDialog.mockResolvedValueOnce({ scheme: "file", fsPath: "/tmp/second-direct-export" });
+      await act(async () => rawMessageHandlerFor(panel)(original));
+      expect(mocks.showSaveDialog).toHaveBeenCalledTimes(1);
+      expect(exportWrites()).toHaveLength(1);
+      expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "outputPreviewExportResult", requestId: original.requestId, status: "failed"
+      }));
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      await waitFor(() => expect(exportWrites()).toHaveLength(2));
+      const fresh = rendererMessages.filter(message => message.type === "outputPreviewExportRequest").at(-1)!;
+      expect(fresh.requestId).toBeGreaterThan(original.requestId);
+      expect(mocks.showSaveDialog).toHaveBeenCalledTimes(2);
+      expect(exportWrites()[1]).toEqual([
+        { path: `/tmp/second-direct-export.${format}`, payload: fresh.payload }
+      ]);
+    } finally {
+      mounted.unmount();
+      rust.dispose();
+    }
+  }, 30_000);
+
   it.each(["same-version resync", "formal edit", "example-only error"] as const)(
     "allows the first standalone SVG only after current Host acceptance following %s",
     async scenario => {
@@ -5922,6 +6043,20 @@ describe("VS Code production document lifecycle", () => {
           act(() => { for (const listener of mocks.documentSaveListeners) listener(document); });
         }
         expect(document.version).toBe(version);
+        if (scenario === "example-only error") {
+          await waitFor(() => expect(states().at(-1)).toMatchObject({
+            documentVersion: version, dirty: false, acceptedProposalId: null
+          }));
+          expect(screen.getByLabelText(/^output preview$/i)).toBeInTheDocument();
+          expect(button()).toBeDisabled();
+          expect(paletteAvailability()).toBe(false);
+          await act(async () => deliver({ ...oldRequest, documentVersion: version, requestId: 92 }));
+          expect(mocks.showSaveDialog).toHaveBeenCalledTimes(dialogCount);
+          expect(writes()).toEqual([]);
+          await Promise.all([...pending]);
+          expect(bridgeErrors).toEqual([]);
+          return;
+        }
         await waitFor(() => expect(button()).toBeEnabled());
         expect(paletteAvailability()).toBe(true);
         expect(states().at(-1)!.sequence).toBeGreaterThan(oldRequest.exportStateSequence);
@@ -5953,10 +6088,10 @@ describe("VS Code production document lifecycle", () => {
     async scenario => {
       const source = [
         "nui 1",
-        "group Piece { line Seam = segment(start: (0, 0), end: (10, 0)) }",
-        "layout L { place Piece(at: (0, 0)) }",
+        "group Piece {", "  line Seam = segment(start: (0, 0), end: (10, 0))", "}",
+        "layout L {", "  place Piece(at: (0, 0))", "}",
         "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
-        "example { line Trial = segment(start: (0, 1), end: (10, 1)) }"
+        "example {", "  line Trial = segment(start: (0, 1), end: (10, 1))", "}"
       ].join("\n");
       const document = documentFor("/tmp/saved-output.nui", "file:///tmp/saved-output.nui", source);
       const editor = editorFor(document);
@@ -5994,9 +6129,22 @@ describe("VS Code production document lifecycle", () => {
       expect(mocks.rustProcesses.flatMap(process => process.exportOutput.mock.calls)).toEqual([]);
       expect(state()).toMatchObject({ dirty: true, acceptedProposalId: null });
 
+      mocks.evaluateRust ??= async input => evaluationResultToPayload(evaluateElementsReference(input.elements));
       document.isDirty = false;
       for (const listener of mocks.documentSaveListeners) listener(document);
       expect(document.version).toBe(documentVersion);
+      if (scenario === "example-only error") {
+        await waitFor(() => expect(state()).toMatchObject({
+          dirty: false, sourceValidity: "error", acceptedProposalId: null
+        }));
+        commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
+        expect(mocks.showErrorMessage).toHaveBeenCalledWith("Fix Source errors before exporting.");
+        await handle({ ...request, requestId: 2, exportStateSequence: state()!.sequence });
+        expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+        expect(mocks.rustProcesses.flatMap(process => process.exportOutput.mock.calls)).toEqual([]);
+        return;
+      }
+      await waitFor(() => expect(state()).toMatchObject({ sourceValidity: "valid", acceptedProposalId: 1 }));
       const accepted = state()!;
       expect(accepted).toMatchObject({ dirty: false, acceptedProposalId: 1 });
       expect(mocks.executeCommand.mock.calls.filter(([, key]) => key === "nuinuiCAD.outputPreviewExportAvailable").at(-1))
@@ -6032,8 +6180,8 @@ describe("VS Code production document lifecycle", () => {
   it.each([true, false])("saves the current PDF on the first request with panel.active=%s", async (panelActive) => {
     const source = [
       "nui 1",
-      "group Piece { line Seam = segment(start: (0, 0), end: (10, 0)) }",
-      "layout L { place Piece(at: (0, 0)) }",
+      "group Piece {", "  line Seam = segment(start: (0, 0), end: (10, 0))", "}",
+      "layout L {", "  place Piece(at: (0, 0))", "}",
       "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
     ].join("\n");
     const document = documentFor("/tmp/export-focus.nui", "file:///tmp/export-focus.nui", source);
@@ -6082,7 +6230,7 @@ describe("VS Code production document lifecycle", () => {
   });
 
   it.each(["Source tab", "Canvas tab", "unrelated tab", "hidden panel", "disposed panel", "other active Preview", "ambiguous Previews"] as const)(
-    "rejects an export before saving from a %s",
+    "rejects a retired/hidden toolbar request or unrelated/ambiguous Palette target: %s",
     async (scenario) => {
       setup();
       const editor = mocks.activeTextEditor!;
@@ -6112,21 +6260,31 @@ describe("VS Code production document lifecycle", () => {
       if (scenario === "hidden panel") panel.visible = false;
       if (scenario === "disposed panel") (panel.dispose as unknown as () => void)();
 
-      await handle({
-        type: "outputPreviewExportRequest",
-        requestId: 1,
-        documentVersion: document.version,
-        outputKey: "svg:output",
-        outputName: "Output",
-        format: "svg",
-        payload: { version: 1, kind: "svg" }
-      });
+      panel.webview.postMessage.mockClear();
+      if (scenario === "hidden panel" || scenario === "disposed panel") {
+        await handle({
+          type: "outputPreviewExportRequest",
+          requestId: 1,
+          documentVersion: document.version,
+          outputKey: "svg:output",
+          outputName: "Output",
+          format: "svg",
+          payload: { version: 1, kind: "svg" }
+        });
+        expect(mocks.showErrorMessage).toHaveBeenCalledWith(
+          "nuinuiCAD: Output Preview changed. Review the current output and export again."
+        );
+      } else {
+        commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
+        for (const rejected of mocks.panels) {
+          expect(rejected.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+            type: "outputPreviewExport"
+          }));
+        }
+      }
 
       expect(mocks.showSaveDialog).not.toHaveBeenCalled();
-      expect(mocks.rustProcesses).toHaveLength(0);
-      expect(mocks.showErrorMessage).toHaveBeenCalledWith(
-        "nuinuiCAD: Output Preview changed. Review the current output and export again."
-      );
+      expect(mocks.rustProcesses.flatMap(process => process.exportOutput.mock.calls)).toEqual([]);
     }
   );
 
@@ -6154,7 +6312,7 @@ describe("VS Code production document lifecycle", () => {
       payload: { version: 1, kind: "svg" }
     });
 
-    expect(mocks.rustProcesses).toHaveLength(0);
+    expect(mocks.rustProcesses.flatMap(process => process.exportOutput.mock.calls)).toEqual([]);
     expect(mocks.showInformationMessage).not.toHaveBeenCalled();
     expect(mocks.showErrorMessage).not.toHaveBeenCalled();
     expect(panel.webview.postMessage).toHaveBeenCalledWith({
@@ -6188,13 +6346,14 @@ describe("VS Code production document lifecycle", () => {
       payload: { version: 1, kind: "print" }
     });
 
+    await waitFor(() => expect(mocks.showSaveDialog).toHaveBeenCalledOnce());
     document.version += 1;
     document.setSourceText("nui 1\n// changed\n");
     emitDocumentChange(document);
     resolveDialog({ scheme: "file", fsPath: "/tmp/stale.pdf", toString: () => "file:///tmp/stale.pdf" });
     await exportRequest;
 
-    expect(mocks.rustProcesses).toHaveLength(0);
+    expect(mocks.rustProcesses.flatMap(process => process.exportOutput.mock.calls)).toEqual([]);
     expect(mocks.showErrorMessage).toHaveBeenCalledWith(
       "nuinuiCAD: Output Preview changed while the save dialog was open. Export again."
     );
@@ -9267,6 +9426,17 @@ describe("VS Code production document lifecycle", () => {
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
       type: "coordinatePointConversionSelection"
     }));
+  });
+});
+
+describe("VS Code activation command ownership", () => {
+  it("does not register Create Geometry and retains Canvas coordinate-point creation", () => {
+    setup(false, null, []);
+
+    expect(mocks.registerCommand).not.toHaveBeenCalledWith("nuinuiCAD.createGeometry", expect.any(Function));
+    expect(commandHandlerFor("nuinuiCAD.createGeometry")).toBeUndefined();
+    expect(mocks.registerCommand).toHaveBeenCalledWith("nuinuiCAD.createFreePointAtPointer", expect.any(Function));
+    expect(commandHandlerFor("nuinuiCAD.createFreePointAtPointer")).toEqual(expect.any(Function));
   });
 });
 
