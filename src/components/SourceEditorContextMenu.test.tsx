@@ -14,7 +14,7 @@ describe("SourceEditorContextMenu", () => {
   beforeEach(() => {
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
-    useCadDocumentStore.getState().commitText("nui 1\npoint A = (0, 0)", "test");
+    useCadDocumentStore.getState().commitText("nui 1\npoint A = coordinate(x: 0, y: 0)", "test");
     vi.mocked(dispatchCommand).mockClear();
   });
 

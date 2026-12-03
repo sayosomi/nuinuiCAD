@@ -19,6 +19,7 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
 import type { CanvasHostAdapter } from "../components/canvasHostAdapter";
 import { pickModeSessionForTarget } from "../model/pickModeSession";
+import { sampleDocumentData } from "../test/fixtures/sampleData";
 import { effectiveCompiledDocument, effectiveElements, initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { DEFAULT_CANVAS_VIEWPORT, initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import {
@@ -673,6 +674,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
   });
 
   it("hides sample geometry and blocks edits for a cold compiler failure", async () => {
+    act(() => useCadDocumentStore.getState().replaceDocument(sampleDocumentData(), null));
     const initial = useCadDocumentStore.getState();
     expect(initial.elements.length).toBeGreaterThan(0);
     const sourceText = initial.sourceText;
@@ -1704,6 +1706,7 @@ instance N = probe::Probe(x: 10)
   });
 
   it("keeps preview mutations in the Webview and sends one canonical source after each commit", () => {
+    act(() => useCadDocumentStore.getState().replaceDocument(sampleDocumentData(), null));
     mocks.dispatchCommand.mockReturnValue({ status: "applied" });
     const postCanonicalSourceText = vi.fn();
     const baseElements = useCadDocumentStore.getState().elements;
@@ -2015,6 +2018,7 @@ instance N = probe::Probe(x: 10)
   });
 
   it("coalesces preview actions until the current evaluation settles", async () => {
+    act(() => useCadDocumentStore.getState().replaceDocument(sampleDocumentData(), null));
     mocks.dispatchCommand.mockReturnValue({ status: "applied" });
     const baseElements = useCadDocumentStore.getState().elements;
     const evaluation = emptyEvaluationResult(baseElements);
@@ -2056,6 +2060,7 @@ instance N = probe::Probe(x: 10)
   });
 
   it("does not flush for stale evaluation and flushes the latest action after current settlement", async () => {
+    act(() => useCadDocumentStore.getState().replaceDocument(sampleDocumentData(), null));
     mocks.dispatchCommand.mockReturnValue({ status: "applied" });
     const baseElements = useCadDocumentStore.getState().elements;
     const evaluation = emptyEvaluationResult(baseElements);
@@ -2104,6 +2109,7 @@ instance N = probe::Probe(x: 10)
   });
 
   it("bypasses the scheduler for canonical commits and drops pending preview", async () => {
+    act(() => useCadDocumentStore.getState().replaceDocument(sampleDocumentData(), null));
     mocks.dispatchCommand.mockReturnValue({ status: "applied" });
     const baseElements = useCadDocumentStore.getState().elements;
     const evaluation = emptyEvaluationResult(baseElements);
@@ -2148,6 +2154,7 @@ instance N = probe::Probe(x: 10)
   });
 
   it("does not hand off source text for a rejected canonical commit", () => {
+    act(() => useCadDocumentStore.getState().replaceDocument(sampleDocumentData(), null));
     mocks.dispatchCommand
       .mockReturnValueOnce({ status: "applied" })
       .mockReturnValueOnce({ status: "rejected" });

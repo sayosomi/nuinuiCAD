@@ -7,6 +7,7 @@ import {
   useCadDocumentStore
 } from "./cadDocumentStore";
 import { renameElementWithPropagation } from "../commands/renameElementWithPropagation";
+import { sampleDocumentData } from "../test/fixtures/sampleData";
 
 const twoPointSource = () => dslTextForElements([
   { id: "a", name: "A", type: "freePoint", activity: "visible", x: 0, y: 0 },
@@ -21,6 +22,7 @@ let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   useCadDocumentStore.setState(initialCadDocumentState());
+  useCadDocumentStore.getState().replaceDocument(sampleDocumentData(), null);
   consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
@@ -34,7 +36,7 @@ const expectNoShadowWarnings = () => {
 
 // アプリ本体(assertShadowEquivalent)と同じ「意味的等価」の定義(正準
 // シリアライズ比較)を使う。オブジェクトレベルの構造比較
-// (expectSemanticallyEqualDocuments)は、手書きモデル(例: sampleData.ts の
+// (expectSemanticallyEqualDocuments)は、手書きモデル(例: src/test/fixtures/sampleData.ts の
 // fromPointId 由来フィールド省略)と再パース後の完全形の差を拾って過検出に
 // なるため、ここでは使わない。
 const expectShadowConsistent = () => {

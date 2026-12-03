@@ -22,7 +22,6 @@ import { assertReconcileSane,
 import { initialGroupFoldForLoadedDocument } from "@nuinuicad/nui-language";
 import { defaultVisibilityProfile,
   visibilityIdFromName } from "@nuinuicad/nui-language";
-import { sampleElements } from "../sampleData";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import type { SourceUpdate } from "../editor/sourceEditorTypes";
 import { normalizeSourceTextForEditor } from "../editor/sourceTextFormat";
@@ -481,7 +480,7 @@ const modelCommit = (
 };
 
 const initialSnapshot = (): DslDocumentData => ({
-  elements: sampleElements,
+  elements: [],
   modifiers: [],
   visibilityRoles: [],
   visibilityProfiles: [defaultVisibilityProfile()],
