@@ -6,6 +6,7 @@ import {
   createGraphExternalNamespaceResolver,
   MultiDocumentGraphCoordinator,
   SavedDocumentArtifactCache,
+  type MultiDocumentImportGraph,
   type MultiDocumentDeclarationContributor,
   type MultiDocumentSavedSourceLoader,
   type SavedDependencyLoadResult
@@ -15,6 +16,7 @@ import type { ModuleDocumentationMetadata } from "@nuinuicad/nui-language";
 import {
   documentIdFromHost,
   savedSourceFingerprintFromHost,
+  type DocumentId,
   type DependencySavedSourceSnapshot,
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
@@ -50,6 +52,375 @@ const loaderFrom = (
 });
 
 describe("multi-document import graph", () => {
+  it("keeps one first identity authority per exact document source and releases it with its owners", () => {
+    const cache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+    const source = rootSource("identity-owner", "nui 1\npoint A = coordinate(x: 0, y: 0)");
+    const otherDocument = rootSource("identity-other", source.normalizedSource);
+    const changedSource = rootSource("identity-owner", `${source.normalizedSource}\npoint B = coordinate(x: 1, y: 0)`);
+    const firstMap = new Map([[0, "first-version"]]);
+    const laterMap = new Map([[0, "later-version"]]);
+    const otherMap = new Map([[0, "other-document"]]);
+    const changedMap = new Map([[0, "changed-source"]]);
+
+    const first = cache.retainRootIdentityAuthority(source, firstMap);
+    const sameSource = cache.retainRootIdentityAuthority(source, laterMap);
+    const other = cache.retainRootIdentityAuthority(otherDocument, otherMap);
+    const changed = cache.retainRootIdentityAuthority(changedSource, changedMap);
+    expect(first.statementIds).toBe(firstMap);
+    expect(sameSource.statementIds).toBe(firstMap);
+    expect(cache.authoredStatementIdsForExactSource(source.documentId, source.normalizedSource)).toBe(firstMap);
+    expect(cache.authoredStatementIdsForExactSource(otherDocument.documentId, otherDocument.normalizedSource)).toBe(otherMap);
+    expect(cache.authoredStatementIdsForExactSource(changedSource.documentId, changedSource.normalizedSource)).toBe(changedMap);
+
+    first.release();
+    expect(cache.authoredStatementIdsForExactSource(source.documentId, source.normalizedSource)).toBe(firstMap);
+    sameSource.release();
+    expect(cache.authoredStatementIdsForExactSource(source.documentId, source.normalizedSource)).toBeUndefined();
+    expect(cache.authoredStatementIdsForExactSource(otherDocument.documentId, otherDocument.normalizedSource)).toBe(otherMap);
+    other.release();
+    changed.release();
+    expect(cache.authoredStatementIdsForExactSource(otherDocument.documentId, otherDocument.normalizedSource)).toBeUndefined();
+    expect(cache.authoredStatementIdsForExactSource(changedSource.documentId, changedSource.normalizedSource)).toBeUndefined();
+  });
+
+  it("shares normalized-source identity without substituting exact saved-fingerprint freshness", async () => {
+    const mainText = 'nui 1\nimport "./library.nui" as lib';
+    const libraryText = "nui 1\nexport module Pocket() {\n}";
+    const changedLibraryText = `${libraryText}\n// changed saved bytes`;
+    const main = rootSource("freshness-main", mainText, 1);
+    const firstSaved = savedSource("freshness-library", "sha256:first", libraryText);
+    const secondSavedSameSource = savedSource("freshness-library", "sha256:second", libraryText);
+    const changedSaved = savedSource("freshness-library", "sha256:third", changedLibraryText);
+    const cache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+    const build = (snapshot: DependencySavedSourceSnapshot, revision: number) => buildMultiDocumentImportGraph({
+      root: rootSource("freshness-main", mainText, revision),
+      cache,
+      loader: loaderFrom(new Map([[`${main.documentId}|./library.nui`, snapshot]])),
+      declarationContributors: [moduleDeclarationContributor]
+    });
+
+    const first = await build(firstSaved, 1);
+    const sameSourceNewFingerprint = await build(secondSavedSameSource, 2);
+    const changedSource = await build(changedSaved, 3);
+    const firstArtifact = first.nodes.get(firstSaved.documentId)!.artifact;
+    const secondArtifact = sameSourceNewFingerprint.nodes.get(secondSavedSameSource.documentId)!.artifact;
+    const changedArtifact = changedSource.nodes.get(changedSaved.documentId)!.artifact;
+
+    expect(firstArtifact).not.toBe(secondArtifact);
+    expect(firstArtifact.source).toMatchObject({ savedSourceFingerprint: firstSaved.savedSourceFingerprint });
+    expect(secondArtifact.source).toMatchObject({ savedSourceFingerprint: secondSavedSameSource.savedSourceFingerprint });
+    expect(changedArtifact.source).toMatchObject({ savedSourceFingerprint: changedSaved.savedSourceFingerprint });
+    expect([...(
+      firstArtifact.authoredStatementIds ?? firstArtifact.statementIdByStatementIndex
+    )]).toEqual([...(secondArtifact.authoredStatementIds ?? secondArtifact.statementIdByStatementIndex)]);
+    expect([...(
+      secondArtifact.authoredStatementIds ?? secondArtifact.statementIdByStatementIndex
+    )]).not.toEqual([...(changedArtifact.authoredStatementIds ?? changedArtifact.statementIdByStatementIndex)]);
+    expect(cache.get(firstSaved.documentId, firstSaved.savedSourceFingerprint)).toBe(firstArtifact);
+    expect(cache.get(secondSavedSameSource.documentId, secondSavedSameSource.savedSourceFingerprint)).toBe(secondArtifact);
+    expect(cache.get(changedSaved.documentId, changedSaved.savedSourceFingerprint)).toBe(changedArtifact);
+  });
+
+  it("releases an unowned root authority after a dependency build fails", async () => {
+    const root = rootSource("failed-root-authority", 'nui 1\nimport "./missing.nui" as missing');
+    const cache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+    const graph = await buildMultiDocumentImportGraph({
+      root,
+      cache,
+      loader: loaderFrom(new Map()),
+      declarationContributors: [moduleDeclarationContributor]
+    });
+
+    expect(graph.valid).toBe(false);
+    expect(cache.authoredStatementIdsForExactSource(root.documentId, root.normalizedSource)).toBeUndefined();
+  });
+
+  it("preserves authored example IDs through saved and formal-output projections", async () => {
+    const libraryText = [
+      "nui 1",
+      "export module Marker() {",
+      "}",
+      "example {",
+      "  instance Sample = Marker()",
+      "}",
+      "point Hem = coordinate(x: 10, y: 0)"
+    ].join("\n");
+    const mainText = ["nui 1", 'import "./library.nui" as lib', "export lib::Marker"].join("\n");
+    const librarySaved = savedSource("projection-library", "sha256:projection-library", libraryText);
+    const main = rootSource("projection-main", mainText, 1);
+    const cache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+    const importer = await buildMultiDocumentImportGraph({
+      root: main,
+      cache,
+      loader: loaderFrom(new Map([[`${main.documentId}|./library.nui`, librarySaved]])),
+      declarationContributors: [moduleDeclarationContributor]
+    });
+    const savedNode = importer.nodes.get(librarySaved.documentId)!;
+    const savedAuthoredIds = savedNode.artifact.authoredStatementIds!;
+    const authoredRoot = await buildMultiDocumentImportGraph({
+      root: rootSource("projection-library", libraryText, 2),
+      cache,
+      loader: loaderFrom(new Map()),
+      declarationContributors: [moduleDeclarationContributor]
+    });
+    const authoredNode = authoredRoot.nodes.get(librarySaved.documentId)!;
+    const authoredIds = authoredNode.artifact.statementIdByStatementIndex;
+    const formalRoot = await buildMultiDocumentImportGraph({
+      root: rootSource("projection-library", libraryText, 3),
+      rootPurpose: "formal-output",
+      cache,
+      loader: loaderFrom(new Map()),
+      declarationContributors: [moduleDeclarationContributor],
+      rootStatementIdByStatementIndex: authoredIds
+    });
+    const formalArtifact = formalRoot.nodes.get(librarySaved.documentId)!.artifact;
+    const markerIndex = authoredNode.artifact.parsed.statements.findIndex((statement) => statement.name === "Marker");
+    const hemIndex = authoredNode.artifact.parsed.statements.findIndex((statement) => statement.name === "Hem");
+    const sampleIndex = authoredNode.artifact.parsed.statements.findIndex((statement) => statement.name === "Sample");
+    const formalMarkerIndex = formalArtifact.parsed.statements.findIndex((statement) => statement.name === "Marker");
+    const formalHemIndex = formalArtifact.parsed.statements.findIndex((statement) => statement.name === "Hem");
+
+    expect(importer.valid).toBe(true);
+    expect(authoredRoot.valid).toBe(true);
+    expect(formalRoot.valid).toBe(true);
+    expect(sampleIndex).toBeGreaterThanOrEqual(0);
+    expect(savedAuthoredIds.has(sampleIndex)).toBe(true);
+    expect(formalArtifact.parsed.statements.some((statement) => statement.kind === "example")).toBe(false);
+    expect([...savedAuthoredIds]).toEqual([...authoredIds]);
+    expect([...formalArtifact.authoredStatementIds!]).toEqual([...authoredIds]);
+    expect(formalMarkerIndex).toBeGreaterThanOrEqual(0);
+    expect(formalHemIndex).toBeGreaterThanOrEqual(0);
+    expect(formalArtifact.statementIdByStatementIndex.get(formalMarkerIndex)).toBe(authoredIds.get(markerIndex));
+    expect(formalArtifact.statementIdByStatementIndex.get(formalHemIndex)).toBe(authoredIds.get(hemIndex));
+  });
+
+  it("keeps retained saved identities aligned with a reopened root while preserving exact-cache reuse", async () => {
+    const libraryText = [
+      "nui 1",
+      "",
+      "export module Marker(base: point) {",
+      "  export point Tip = offset(from: base, dx: 10, dy: 0)",
+      "}"
+    ].join("\n");
+    const mainText = [
+      "nui 1",
+      'import "./library.nui" as lib',
+      "",
+      "point A = coordinate(x: 0, y: 0)",
+      "instance B = lib::Marker(base: A)",
+      "point C = offset(from: B::Tip, dx: 0, dy: 10)"
+    ].join("\n");
+    const librarySaved = savedSource("identity-library", "sha256:identity-library", libraryText);
+    const libraryRoot = rootSource("identity-library", libraryText, 7);
+    const mainRoot = rootSource("identity-main", mainText, 1);
+    const cache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+    const liveGraphs = new Map<string, MultiDocumentImportGraph<ModuleDocumentationMetadata>>();
+    const idsForExactSource = (source: DependencySavedSourceSnapshot) => {
+      for (const graph of liveGraphs.values()) {
+        const node = graph.nodes.get(source.documentId);
+        if (node?.artifact.source.normalizedSource === source.normalizedSource) {
+          return node.artifact.authoredStatementIds ?? node.artifact.statementIdByStatementIndex;
+        }
+      }
+      return undefined;
+    };
+    const build = (
+      root: RootCurrentSourceSnapshot,
+      selectedCache: SavedDocumentArtifactCache<ModuleDocumentationMetadata>,
+      rootIds?: ReadonlyMap<number, string>
+    ) => buildMultiDocumentImportGraph({
+      root,
+      cache: selectedCache,
+      loader: loaderFrom(new Map([
+        [`${root.documentId}|./library.nui`, librarySaved]
+      ])),
+      declarationContributors: [moduleDeclarationContributor],
+      savedDependencyStatementIdsForDocument: idsForExactSource,
+      ...(rootIds ? { rootStatementIdByStatementIndex: rootIds } : {})
+    });
+    const authoredIds = (graph: MultiDocumentImportGraph<ModuleDocumentationMetadata>, documentId: DocumentId) => {
+      const artifact = graph.nodes.get(documentId)!.artifact;
+      return artifact.authoredStatementIds ?? artifact.statementIdByStatementIndex;
+    };
+    const statementId = (
+      graph: MultiDocumentImportGraph<ModuleDocumentationMetadata>,
+      documentId: DocumentId,
+      name: string
+    ) => {
+      const artifact = graph.nodes.get(documentId)!.artifact;
+      const index = artifact.parsed.statements.findIndex((statement) => statement.name === name);
+      expect(index).toBeGreaterThanOrEqual(0);
+      return (artifact.authoredStatementIds ?? artifact.statementIdByStatementIndex).get(index);
+    };
+
+    const firstMain = await build(mainRoot, cache);
+    liveGraphs.set("main", firstMain);
+    const firstSavedArtifact = firstMain.nodes.get(librarySaved.documentId)!.artifact;
+    expect(firstMain.valid).toBe(true);
+    expect(firstMain.nodes.get(librarySaved.documentId)!.valid).toBe(true);
+
+    // Closing the only importer retires its live root graph but leaves the exact saved cache entry.
+    liveGraphs.delete("main");
+    const openedLibrary = await build(libraryRoot, cache);
+    liveGraphs.set("library", openedLibrary);
+    expect(openedLibrary.valid).toBe(true);
+
+    const reopenedMain = await build(rootSource("identity-main", mainText, 2), cache);
+    const reopenedSavedArtifact = reopenedMain.nodes.get(librarySaved.documentId)!.artifact;
+    expect(reopenedMain.valid).toBe(true);
+    expect(reopenedMain.nodes.get(librarySaved.documentId)!.valid).toBe(true);
+    expect(reopenedSavedArtifact).toBe(firstSavedArtifact);
+    expect(cache.get(librarySaved.documentId, librarySaved.savedSourceFingerprint)).toBe(firstSavedArtifact);
+
+    // The fresh-cache control proves the supplied exact-source authority produces matching maps.
+    const freshCache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+    const freshControl = await build(
+      rootSource("identity-main", mainText, 3),
+      freshCache,
+      authoredIds(openedLibrary, libraryRoot.documentId)
+    );
+    expect(freshControl.valid).toBe(true);
+    expect([...authoredIds(freshControl, librarySaved.documentId)]).toEqual(
+      [...authoredIds(openedLibrary, libraryRoot.documentId)]
+    );
+
+    const idsFrom = (
+      graphs: ReadonlyMap<string, MultiDocumentImportGraph<ModuleDocumentationMetadata>>,
+      source: DependencySavedSourceSnapshot
+    ) => {
+      for (const graph of graphs.values()) {
+        const node = graph.nodes.get(source.documentId);
+        if (node?.artifact.source.normalizedSource === source.normalizedSource) {
+          return node.artifact.authoredStatementIds ?? node.artifact.statementIdByStatementIndex;
+        }
+      }
+      return undefined;
+    };
+    const buildControl = (
+      root: RootCurrentSourceSnapshot,
+      controlCache: SavedDocumentArtifactCache<ModuleDocumentationMetadata>,
+      graphs: ReadonlyMap<string, MultiDocumentImportGraph<ModuleDocumentationMetadata>>,
+      rootIds?: ReadonlyMap<number, string>
+    ) => buildMultiDocumentImportGraph({
+      root,
+      cache: controlCache,
+      loader: loaderFrom(new Map([[`${root.documentId}|./library.nui`, librarySaved]])),
+      declarationContributors: [moduleDeclarationContributor],
+      savedDependencyStatementIdsForDocument: (source) => idsFrom(graphs, source),
+      ...(rootIds ? { rootStatementIdByStatementIndex: rootIds } : {})
+    });
+    const libraryFirstCache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+    const libraryFirstGraphs = new Map<string, MultiDocumentImportGraph<ModuleDocumentationMetadata>>();
+    const libraryFirstRoot = await buildControl(libraryRoot, libraryFirstCache, libraryFirstGraphs);
+    libraryFirstGraphs.set("library", libraryFirstRoot);
+    const libraryFirstMain = await buildControl(mainRoot, libraryFirstCache, libraryFirstGraphs);
+    expect(libraryFirstRoot.valid).toBe(true);
+    expect(libraryFirstMain.valid).toBe(true);
+    expect([...authoredIds(libraryFirstRoot, libraryRoot.documentId)]).toEqual(
+      [...authoredIds(libraryFirstMain, librarySaved.documentId)]
+    );
+
+    const mainFirstCache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+    const mainFirstGraphs = new Map<string, MultiDocumentImportGraph<ModuleDocumentationMetadata>>();
+    const mainFirstMain = await buildControl(mainRoot, mainFirstCache, mainFirstGraphs);
+    mainFirstGraphs.set("main", mainFirstMain);
+    const mainFirstLibraryIds = idsFrom(mainFirstGraphs, librarySaved)!;
+    const mainFirstRoot = await buildControl(libraryRoot, mainFirstCache, mainFirstGraphs, mainFirstLibraryIds);
+    expect(mainFirstMain.valid).toBe(true);
+    expect(mainFirstRoot.valid).toBe(true);
+    expect([...authoredIds(mainFirstMain, librarySaved.documentId)]).toEqual(
+      [...authoredIds(mainFirstRoot, libraryRoot.documentId)]
+    );
+
+    expect.soft(statementId(reopenedMain, librarySaved.documentId, "Marker")).toBe(
+      statementId(openedLibrary, libraryRoot.documentId, "Marker")
+    );
+    expect.soft(statementId(reopenedMain, librarySaved.documentId, "Tip")).toBe(
+      statementId(openedLibrary, libraryRoot.documentId, "Tip")
+    );
+    // This is the regression oracle: the complete authored map belongs to one exact source authority.
+    expect.soft([...authoredIds(reopenedMain, librarySaved.documentId)]).toEqual(
+      [...authoredIds(openedLibrary, libraryRoot.documentId)]
+    );
+  });
+
+  it("shares the first root identity authority with a dependency built before root publication", async () => {
+    const baseText = "nui 1\n";
+    const libraryText = [
+      "nui 1",
+      'import "./base.nui" as base',
+      "export module Marker() {",
+      "}"
+    ].join("\n");
+    const mainText = [
+      "nui 1",
+      'import "./library.nui" as lib',
+      "instance B = lib::Marker()"
+    ].join("\n");
+    const baseSaved = savedSource("overlap-base", "sha256:overlap-base", baseText);
+    const librarySaved = savedSource("overlap-library", "sha256:overlap-library", libraryText);
+    const libraryRoot = rootSource("overlap-library", libraryText, 1);
+    const mainRoot = rootSource("overlap-main", mainText, 1);
+    const cache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+    const liveGraphs = new Map<string, MultiDocumentImportGraph<ModuleDocumentationMetadata>>();
+    let signalLoaderEntered!: () => void;
+    const loaderEntered = new Promise<void>((resolve) => { signalLoaderEntered = resolve; });
+    let releaseLoader!: () => void;
+    const loaderGate = new Promise<void>((resolve) => { releaseLoader = resolve; });
+    let gateFirstLibraryRead = true;
+    const loader: MultiDocumentSavedSourceLoader = {
+      async loadSavedDependency(importerDocumentId, relativePath) {
+        if (importerDocumentId === libraryRoot.documentId && relativePath === "./base.nui") {
+          if (gateFirstLibraryRead) {
+            gateFirstLibraryRead = false;
+            signalLoaderEntered();
+            await loaderGate;
+          }
+          return { status: "loaded", snapshot: baseSaved };
+        }
+        if (importerDocumentId === mainRoot.documentId && relativePath === "./library.nui") {
+          return { status: "loaded", snapshot: librarySaved };
+        }
+        return { status: "failed", reason: "missing" };
+      }
+    };
+    const idsForExactSource = (source: DependencySavedSourceSnapshot) => {
+      for (const graph of liveGraphs.values()) {
+        const node = graph.nodes.get(source.documentId);
+        if (node?.artifact.source.normalizedSource === source.normalizedSource) {
+          return node.artifact.authoredStatementIds ?? node.artifact.statementIdByStatementIndex;
+        }
+      }
+      return undefined;
+    };
+    const libraryBuild = buildMultiDocumentImportGraph({
+      root: libraryRoot,
+      cache,
+      loader,
+      declarationContributors: [moduleDeclarationContributor],
+      savedDependencyStatementIdsForDocument: idsForExactSource
+    });
+    await loaderEntered;
+    const mainGraph = await buildMultiDocumentImportGraph({
+      root: mainRoot,
+      cache,
+      loader,
+      declarationContributors: [moduleDeclarationContributor],
+      savedDependencyStatementIdsForDocument: idsForExactSource
+    });
+    liveGraphs.set("main", mainGraph);
+    releaseLoader();
+    const libraryGraph = await libraryBuild;
+    liveGraphs.set("library", libraryGraph);
+
+    const libraryIds = libraryGraph.nodes.get(libraryRoot.documentId)!.artifact.statementIdByStatementIndex;
+    const dependencyIds = mainGraph.nodes.get(librarySaved.documentId)!.artifact.authoredStatementIds ??
+      mainGraph.nodes.get(librarySaved.documentId)!.artifact.statementIdByStatementIndex;
+    expect(libraryGraph.valid).toBe(true);
+    expect(mainGraph.valid).toBe(true);
+    expect([...dependencyIds]).toEqual([...libraryIds]);
+  });
+
   it("requires nui 1 independently for the current root and every saved dependency", async () => {
     const invalidRoot = rootSource("invalid-root", "nui 4\n");
     const invalidRootGraph = await buildMultiDocumentImportGraph({

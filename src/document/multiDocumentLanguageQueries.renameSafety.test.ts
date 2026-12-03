@@ -27,6 +27,10 @@ const index: MultiDocumentSemanticOccurrenceIndex = {
     rootDocumentId: source.documentId,
     nodes: new Map([
       [source.documentId, {
+        artifact: {
+          source,
+          statementIdByStatementIndex: new Map([[0, "rename-safety:statement"]])
+        },
         publicApi: { publicEntriesByName: new Map() }
       }]
     ])
