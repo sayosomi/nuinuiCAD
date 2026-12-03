@@ -45,6 +45,8 @@ export type VscodeOutputPreviewExportAvailability = GraphBoundOutputPreviewActio
   format: VscodeOutputPreviewExportFormat | null;
 };
 
+export type VscodeOutputPreviewSourceValidity = "pending" | "error" | "unavailable" | "valid";
+
 export type VscodeOutputPreviewExportState = {
   type: "outputPreviewExportState";
   incarnationId: string;
@@ -52,6 +54,7 @@ export type VscodeOutputPreviewExportState = {
   sequence: number;
   dirty: boolean;
   acceptedProposalId: number | null;
+  sourceValidity?: VscodeOutputPreviewSourceValidity;
 };
 
 type VscodeOutputPreviewExportRequestBase = GraphBoundOutputPreviewAction & {
