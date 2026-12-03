@@ -32,6 +32,8 @@ import {
   isNumericComputedGeometryProperty
 } from "../geometry/numericExpressions";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
+import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 
 export type DslReferencePickRange = { from: number; to: number };
 
@@ -48,6 +50,46 @@ export type DslReferencePickSourceAnchor = {
   sourceOrderIndex: number;
   scopeId: ScopeId;
   statementRange: { from: number; to: number; startLine: number; endLine: number };
+};
+
+export const moduleParameterIndexAtPickAnchor = (
+  compiled: CompiledDslDocument,
+  anchor: DslReferencePickSourceAnchor,
+  definitionStatementId: string,
+  name: string
+): number | null => {
+  const sourceNamespace = compiled.sourceLexicalNamespace;
+  const stableStatementIdByIndex = compiled.statementMap?.statementIdByStatementIndex;
+  const definition = compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(definitionStatementId);
+  if (!sourceNamespace || !stableStatementIdByIndex || !definition ||
+      compiled.spans.sourceMap.sourceRevision !== anchor.sourceRevision) return null;
+  const lookup = resolveModuleLexicalDeclaration({
+    sourceNamespace,
+    stableStatementIdByIndex,
+    parameterOverlays: [{
+      bodyScopeId: `module:${definitionStatementId}`,
+      value: definition,
+      parameters: definition.parameters.map((parameter) => ({
+        index: parameter.parameterIndex, name: parameter.name, value: parameter
+      }))
+    }]
+  }, anchor.statementIndex, name, { scopeId: anchor.scopeId, sourceOrderIndex: anchor.sourceOrderIndex });
+  return lookup.kind === "parameter" && lookup.definition.value === definition ? lookup.parameter.index : null;
+};
+
+export const transformationOwnerAllowedAtPickAnchor = (
+  compiled: CompiledDslDocument,
+  anchor: DslReferencePickSourceAnchor,
+  drawableStatementIndex: number,
+  instanceStatementId: string | undefined
+): boolean => {
+  const example = enclosingExampleIndex(compiled.statements, anchor.statementIndex);
+  if (example === undefined) return true;
+  const ownerStatementIndex = instanceStatementId === undefined ? drawableStatementIndex :
+    compiled.sourceLexicalNamespace?.allDeclarations.find(declaration =>
+      declaration.kind === "moduleInstance" && declaration.statementId === instanceStatementId
+    )?.statementIndex;
+  return exampleAllowsTransformationOwner(compiled.statements, example, ownerStatementIndex);
 };
 
 export type DslReferencePickTarget = {

@@ -296,6 +296,7 @@ export type EvaluationPayload = {
   conditionInactiveElementIds?: ElementId[];
   conditionEvaluationTraces?: Array<{ elementId: ElementId; trace: ConditionEvaluationTrace }>;
   forGroupGeneratedRows?: ForGroupGeneratedRow[];
+  moduleParameterOccurrences?: Array<{ bindingKey: string; elementId: ElementId }>;
   /** Task 25: `forGroup` ids whose generated-result presentation is enabled. */
   forGroupEffectiveShowGeneratedIds?: ElementId[];
   /** Task 21: Rust && TypeScript share this JSON-friendly binding output. */
@@ -349,6 +350,9 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
     forGroupGeneratedRows: result.forGroupGeneratedRows?.length
       ? result.forGroupGeneratedRows
       : undefined,
+    ...(result.moduleParameterOccurrences?.size ? {
+      moduleParameterOccurrences: Array.from(result.moduleParameterOccurrences, ([bindingKey, elementId]) => ({ bindingKey, elementId }))
+    } : {}),
     forGroupEffectiveShowGeneratedIds: Array.from(result.forGroupEffectiveShowGeneratedIds ?? []),
     computedScalarBindings: result.computedScalarBindings
       ? Array.from(result.computedScalarBindings, ([bindingId, evaluation]) => ({ bindingId, evaluation }))
@@ -395,6 +399,9 @@ export const evaluationPayloadToResult = (
     ? parseConditionEvaluationTraces(payload.conditionEvaluationTraces)
     : new Map(),
   forGroupGeneratedRows: payload.forGroupGeneratedRows ?? [],
+  ...(payload.moduleParameterOccurrences?.length ? {
+    moduleParameterOccurrences: new Map(payload.moduleParameterOccurrences.map(({ bindingKey, elementId }) => [bindingKey, elementId]))
+  } : {}),
   forGroupEffectiveShowGeneratedIds: new Set(payload.forGroupEffectiveShowGeneratedIds ?? []),
   ...(payload.computedScalarBindings !== undefined
     ? {

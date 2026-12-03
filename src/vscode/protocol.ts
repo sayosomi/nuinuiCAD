@@ -18,12 +18,6 @@ import type { VscodeCanvasObservationToExtensionMessage } from "./canvasObservat
 import type { VscodeCanvasThemeToExtensionMessage } from "./vscodeCanvasThemeProtocol";
 import type { VscodeMultiDocumentGraphPublication } from "./multiDocumentGraphTransport";
 import type {
-  VscodeExtensionToModulePreviewMessage,
-  VscodeModulePreviewValueSnapshot,
-  VscodeModulePreviewValueUnavailable,
-  VscodeModulePreviewToExtensionMessage
-} from "./modulePreviewProtocol";
-import type {
   VscodeExtensionToOutputPreviewMessage,
   VscodeOutputPreviewToExtensionMessage
 } from "./outputPreviewProtocol";
@@ -57,33 +51,6 @@ export type {
   VscodeCanvasObservationToExtensionMessage
 } from "./canvasObservationProtocol";
 export type { VscodeCanvasThemePublication } from "./vscodeCanvasThemeProtocol";
-export type {
-  VscodeExtensionToModulePreviewMessage,
-  VscodeModulePreviewValueDiagnostic,
-  VscodeModulePreviewValueParameter,
-  VscodeModulePreviewValueGroup,
-  VscodeModulePreviewValueSnapshot,
-  VscodeModulePreviewValueUnavailable,
-  VscodeModulePreviewValueSiteProof,
-  VscodeModulePreviewValueSiteEditRequest,
-  VscodeModulePreviewValueReferencePickStart,
-  VscodeModulePreviewValueEdit,
-  VscodeModulePreviewModelPatchRequest,
-  VscodeModulePreviewModelPatchResult,
-  VscodeModulePreviewReferencePickCancelRequest,
-  VscodeModulePreviewReferencePickConfirmedResult,
-  VscodeModulePreviewReferencePickProof,
-  VscodeModulePreviewReferencePickResult,
-  VscodeModulePreviewReferencePickStartedResult,
-  VscodeModulePreviewReferencePickStartRequest,
-  VscodeModulePreviewReferencePickTerminalResult,
-  VscodeModulePreviewInsertInstanceRequest,
-  VscodeModulePreviewToExtensionMessage,
-  VscodeModulePreviewBootstrap,
-  VscodeModulePreviewBootstrapAcknowledged,
-  VscodeModulePreviewTarget,
-  VscodeModulePreviewTargetUnavailable
-} from "./modulePreviewProtocol";
 export type {
   VscodeExtensionToOutputPreviewMessage,
   VscodeOutputPreviewExportAvailability,
@@ -147,8 +114,7 @@ export type { VscodeWebviewLocale, VscodeWebviewPresentation } from "./webviewPr
 
 export const vscodeWebviewSurfaceKinds = [
   "canvas",
-  "outputPreview",
-  "modulePreview"
+  "outputPreview"
 ] as const;
 export type VscodeWebviewSurfaceKind = (typeof vscodeWebviewSurfaceKinds)[number];
 
@@ -314,10 +280,6 @@ export type VscodeToExtensionMessage =
   | VscodeInlineModuleSelectionResult
   | VscodeCanvasThemeToExtensionMessage
   | VscodeReferencePickToExtensionMessage
-  | VscodeModulePreviewToExtensionMessage
-  | VscodeModulePreviewValueSnapshot
-  | VscodeModulePreviewValueUnavailable
-  | { type: "modulePreviewEditValues" }
   | {
       type: "canvasSourceDefinitionResult";
       requestId: number;
@@ -504,8 +466,7 @@ export type ExtensionToVscodeMessage =
   | { type: "rustEvaluationError"; id: number; error: string }
   | { type: "benchmarkConfig"; config: VscodeBenchmarkConfig }
   | { type: "canvasOpenCaptureConfig"; config: CanvasOpenPanelConfig }
-  | VscodeExtensionToOutputPreviewMessage
-  | VscodeExtensionToModulePreviewMessage;
+  | VscodeExtensionToOutputPreviewMessage;
 
 export type VscodeWebviewApi = {
   postMessage: (message: VscodeToExtensionMessage) => void;

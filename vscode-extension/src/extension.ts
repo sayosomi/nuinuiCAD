@@ -155,7 +155,6 @@ import {
   registerCanvasGridCommandFeature,
   type CanvasGridSettingKey
 } from "./canvasGridCommandFeature";
-import { registerSourceContextCommandAliases } from "./sourceContextCommandAliases";
 import {
   latestVscodeMultiDocumentGraphPublicationFor,
   VscodeWebviewSessionRegistry,
@@ -579,23 +578,6 @@ const disposeSessionListeners = (session: WebviewSession): void => {
 let activeCanvasThemeGeneration = 0;
 
 export const currentCanvasThemeGeneration = (): number => activeCanvasThemeGeneration;
-
-type ModulePreviewHistoryDirection = "undo" | "redo";
-type ModulePreviewHistoryFallback = (direction: ModulePreviewHistoryDirection) => boolean;
-
-let modulePreviewHistoryFallback: ModulePreviewHistoryFallback | null = null;
-
-export const registerModulePreviewHistoryFallback = (
-  fallback: ModulePreviewHistoryFallback
-): vscode.Disposable => {
-  const previous = modulePreviewHistoryFallback;
-  modulePreviewHistoryFallback = fallback;
-  return {
-    dispose: () => {
-      if (modulePreviewHistoryFallback === fallback) modulePreviewHistoryFallback = previous;
-    }
-  };
-};
 
 export const activate = (
   context: vscode.ExtensionContext,
@@ -3893,10 +3875,6 @@ export const activate = (
         : null
     );
     if (!session) {
-      if (
-        (commandId === "undo" || commandId === "redo") &&
-        modulePreviewHistoryFallback?.(commandId)
-      ) return;
       void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noActiveCanvas", extensionDisplayLanguage()));
       return;
     }
@@ -4076,7 +4054,6 @@ export const activate = (
     executeCanvasCommand(commandId as VscodeCanvasCommandId);
   }));
   const webviewContextCommandAliases = registerWebviewContextCommandAliases();
-  const sourceContextCommandAliases = registerSourceContextCommandAliases();
 
   const closeDocumentListener = vscode.workspace.onDidCloseTextDocument((document) => {
     canvasImageRuntime.closeDocument(documentKey(document));
@@ -4116,7 +4093,6 @@ export const activate = (
     canvasGridCommandFeature,
     ...canvasCommandDisposables,
     webviewContextCommandAliases,
-    sourceContextCommandAliases,
     closeDocumentListener,
     disposeAllSessions,
     disposeRustProcess

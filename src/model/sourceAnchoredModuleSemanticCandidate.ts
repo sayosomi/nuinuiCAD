@@ -1,4 +1,5 @@
-import type { DslReferencePickSourceAnchor } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
+import type { DslReferencePickSourceAnchor, SourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
 import type { ModuleOrigin, ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ElementId } from "../types/geometry";
 import {
@@ -18,6 +19,32 @@ const moduleDefinitionForScope = (
   while (current) {
     if (current.startsWith("module:")) return current.slice("module:".length);
     current = scopes.get(current)?.parentId ?? null;
+  }
+  return null;
+};
+
+const lexicalDeclarationPath = (
+  namespace: SourceLexicalNamespaceIndex,
+  useIndex: number,
+  statementId: string
+) => {
+  const declaration = namespace.allDeclarations.find((item) => item.statementId === statementId);
+  if (!declaration) return null;
+  const segments = [declaration.name];
+  const resolves = (absolute: boolean) => {
+    const lookup = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments });
+    return lookup.kind === "resolved" && lookup.declaration.statementId === statementId;
+  };
+  let scopeId: string | null = declaration.scopeId;
+  while (scopeId !== null) {
+    if (resolves(false)) return { absolute: false, segments };
+    if (scopeId === namespace.scopeIndex.rootScopeId && resolves(true)) return { absolute: true, segments };
+    const scope = namespace.scopeIndex.scopes.get(scopeId);
+    if (!scope || (scope.kind !== "group" && scope.kind !== "extract")) break;
+    const owner = namespace.allDeclarations.find((item) => sourceNamespaceScopeIdForDeclaration(item) === scopeId);
+    if (!owner) break;
+    segments.unshift(owner.name);
+    scopeId = scope.parentId;
   }
   return null;
 };
@@ -113,7 +140,21 @@ export const sourceReferenceForRuntimeElementAtSourceAnchor = ({
   pointKey?: string;
   occurrenceIndex?: number;
 }): CanonicalGeometrySourceReference | null => {
-  if (!context.moduleMaterialization?.originByRuntimeElementId.has(runtimeElementId)) return null;
+  const origin = context.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+  const namespace = context.sourceLexicalNamespace;
+  if (origin?.kind !== "moduleBody" || !namespace) return null;
+  const localDefinition = moduleDefinitionForScope(context, target.scopeId);
+  const originDocumentId = origin.moduleDefinitionIdentity?.documentId ?? origin.moduleDefinitionDocumentId;
+  if (localDefinition === origin.moduleDefinitionStatementId &&
+      (originDocumentId === undefined || originDocumentId === context.moduleRuntimeContext?.rootDocumentId)) {
+    if (origin.sourceStatementId === target.statementId) return null;
+    const path = lexicalDeclarationPath(namespace, target.statementIndex, origin.sourceStatementId);
+    return path ? {
+      base: formatDslReferencePath(path),
+      ...(pointKey ? { pointKey } : {}),
+      ...(occurrenceIndex !== undefined ? { occurrenceIndex } : {})
+    } : null;
+  }
   const proxyElementId = `__reference-pick-source-target__:${target.statementId}`;
   const proxyContext = contextForSourceTarget({
     candidateElementId: runtimeElementId,
@@ -126,11 +167,22 @@ export const sourceReferenceForRuntimeElementAtSourceAnchor = ({
     targetElementId: proxyElementId,
     context: proxyContext
   })) return null;
-  return sourceReferenceForRuntimeElement({
+  const reference = sourceReferenceForRuntimeElement({
     runtimeElementId,
     targetElementId: proxyElementId,
     context: proxyContext,
     pointKey,
     occurrenceIndex
   });
+  if (!reference) return null;
+  const instanceId = origin.instancePath.at(-1);
+  const definition = origin.moduleDefinitionIdentity && context.moduleRuntimeContext
+    ? context.moduleRuntimeContext.definitionFor(origin.moduleDefinitionIdentity)
+    : context.moduleSemanticAnalysis?.definitionsByStatementId.get(origin.moduleDefinitionStatementId);
+  const exported = definition?.exports.find((item) => item.exportedStatementId === origin.sourceStatementId);
+  const path = instanceId && lexicalDeclarationPath(namespace, target.statementIndex, instanceId);
+  return path && exported ? {
+    ...reference,
+    base: formatDslReferencePath({ absolute: path.absolute, segments: [...path.segments, exported.name] })
+  } : null;
 };

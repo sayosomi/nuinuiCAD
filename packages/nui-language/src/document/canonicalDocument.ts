@@ -439,3 +439,23 @@ export const compileFreshCanonicalText = (
   const baseline = regenerateCanonicalFromModel(emptyFileSnapshot(), NEW_DOCUMENT_DSL_MAJOR_VERSION);
   return compileCanonicalText(baseline, sourceText);
 };
+
+const formalOutputCompilations = new WeakMap<CompiledDslDocument, CompiledDslDocument>();
+
+/** Formal output derives from the exact current authored compilation. */
+export const compileFormalOutputFor = (current: CompiledDslDocument): CompiledDslDocument => {
+  if (!current.statements.some((statement) => statement.kind === "example")) return current;
+  const cached = formalOutputCompilations.get(current);
+  if (cached) return cached;
+  const { source, sourceRevision } = current.spans.sourceMap;
+  const result = compileDslDocument(source, {
+    sourceRevision,
+    sourcePurpose: "formal-output",
+    assignedStatementIds: current.statementMap?.statementIdByStatementIndex,
+    assignedIntermediateIds: new Map([...current.sourceElementsByStatementIndex].flatMap(([index, element]) =>
+      element.type === "bezierCurve" ? [[index, element.intermediatePoints.map((point) => point.id)] as const] : []
+    ))
+  });
+  formalOutputCompilations.set(current, result);
+  return result;
+};

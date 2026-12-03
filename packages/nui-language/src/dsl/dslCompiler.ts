@@ -1,3 +1,4 @@
+import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
 import { tokenize } from "../geometry/numericExpressionParser";
 import { createCadElement } from "../model/elementFactory";
@@ -439,16 +440,19 @@ const resolveTransformationOwner = ({
   return null;
 };
 
+type ResolvedModuleTransformationOwner = { id: ElementId; instanceStatementIndex: number };
+
 const parseTransformationTargetSelector = (
   source: string,
   span: { start: number; end: number },
   statement: TransformationStatement,
   statementIndex: number,
+  statements: readonly DslStatement[],
   operation: TransformationStatement["construction"],
   index: NameIndex,
   sourceNamespace: SourceLexicalNamespaceIndex | undefined,
   sourceElementIds: ReadonlyMap<number, ElementId> | undefined,
-  resolveModuleOwner: ((target: DslSourceReference, statementIndex: number) => ElementId | undefined) | undefined,
+  resolveModuleOwner: ((target: DslSourceReference, statementIndex: number) => ResolvedModuleTransformationOwner | undefined) | undefined,
   stageDeclarations: ReadonlySet<string>,
   diagnostics: DslDiagnostic[]
 ): TransformationTargetSelector | null => {
@@ -488,7 +492,8 @@ const parseTransformationTargetSelector = (
   if ((operation === "edge" || operation === "extend") && !endpointKey) {
     diagnostics.push(transformationDiagnostic(statement, `${operation} の target には `.concat("`.start` または `.end` が必要です。"), "transformation-target-kind-incompatible", span, statementIndex, { operation, target: source }));
   }
-  const ownerId = resolveModuleOwner?.(reference, statementIndex) ?? resolveTransformationOwner({
+  const moduleOwner = resolveModuleOwner?.(reference, statementIndex);
+  const ownerId = moduleOwner?.id ?? resolveTransformationOwner({
       target: {
         ...reference,
         pathRange: { start: span.start + reference.pathRange.start, end: span.start + reference.pathRange.end }
@@ -504,6 +509,15 @@ const parseTransformationTargetSelector = (
       diagnostics
     });
   if (!ownerId) return null;
+  const example = enclosingExampleIndex(statements, statementIndex);
+  if (example !== undefined) {
+    const ownerStatementIndex = moduleOwner?.instanceStatementIndex ??
+      [...(sourceElementIds ?? [])].find(([, id]) => id === ownerId)?.[0];
+    if (!exampleAllowsTransformationOwner(statements, example, ownerStatementIndex)) {
+      diagnostics.push(transformationDiagnostic(statement, "example から外側の図形を変形できません。", "example-external-transformation-target", span, statementIndex, { target: source }));
+      return null;
+    }
+  }
   const owner = index.elementsById.get(ownerId);
   if (!owner || !isLineLikeElement(owner)) {
     diagnostics.push(transformationDiagnostic(statement, `transformation target「${source}」は線 / path geometry ではありません。`, "transformation-target-kind-incompatible", span, statementIndex, { operation, target: source }));
@@ -609,7 +623,7 @@ const collectTransformationStageDeclarations = ({
   index: NameIndex;
   sourceNamespace?: SourceLexicalNamespaceIndex;
   sourceElementIds?: ReadonlyMap<number, ElementId>;
-  resolveModuleOwner?: (target: DslSourceReference, statementIndex: number) => ElementId | undefined;
+  resolveModuleOwner?: (target: DslSourceReference, statementIndex: number) => ResolvedModuleTransformationOwner | undefined;
   includeStatement: DslStatementInclusion;
 }): Set<string> => {
   const stageDeclarations = new Set<string>();
@@ -618,22 +632,24 @@ const collectTransformationStageDeclarations = ({
     const candidate = statements[statementIndex];
     if (!candidate) continue;
     if (!includeStatement(candidate, statementIndex) || candidate.kind !== "transformation") continue;
-    for (const target of candidate.targets) {
-      const parsed = parseTransformationTargetSelector(
-        target.source,
-        target.span,
-        candidate,
-        statementIndex,
-        candidate.construction,
-        index,
-        sourceNamespace,
-        sourceElementIds,
-        resolveModuleOwner,
-        new Set(),
-        []
-      );
-      if (!parsed) continue;
-      stageDeclarations.add(`${parsed.ownerId}\u0000${targetOccurrenceKey(parsed)}\u0000${[transformationPrefixName(statementIndex)].join(".")}`);
+    const targets = candidate.targets.map((target) => parseTransformationTargetSelector(
+      target.source,
+      target.span,
+      candidate,
+      statementIndex,
+      statements,
+      candidate.construction,
+      index,
+      sourceNamespace,
+      sourceElementIds,
+      resolveModuleOwner,
+      new Set(),
+      []
+    ));
+    if (enclosingExampleIndex(statements, statementIndex) !== undefined && targets.some((target) => !target)) continue;
+    for (const target of targets) {
+      if (!target) continue;
+      stageDeclarations.add(`${target.ownerId}\u0000${targetOccurrenceKey(target)}\u0000${transformationPrefixName(statementIndex)}`);
     }
   }
   return stageDeclarations;
@@ -711,7 +727,7 @@ const compileTransformationRecipes = ({
   index: NameIndex;
   sourceNamespace?: SourceLexicalNamespaceIndex;
   sourceElementIds?: ReadonlyMap<number, ElementId>;
-  resolveModuleOwner?: (target: DslSourceReference, statementIndex: number) => ElementId | undefined;
+  resolveModuleOwner?: (target: DslSourceReference, statementIndex: number) => ResolvedModuleTransformationOwner | undefined;
   stableStatementIdByIndex?: ReadonlyMap<number, string>;
   resolveArgumentAnchor?: (token: string, statementIndex: number) => PointAnchor | undefined;
   includeStatement: DslStatementInclusion;
@@ -742,6 +758,7 @@ const compileTransformationRecipes = ({
         target.span,
         statement,
         statementIndex,
+        statements,
         statement.construction,
         index,
         sourceNamespace,
@@ -752,6 +769,7 @@ const compileTransformationRecipes = ({
       );
       return parsed ? [parsed] : [];
     });
+    if (enclosingExampleIndex(statements, statementIndex) !== undefined && targets.length !== statement.targets.length) continue;
     const expectedCount = statement.construction === "edge" ? 2 : 1;
     if ((statement.construction === "edge" && targets.length !== expectedCount) ||
         (statement.construction === "extend" && targets.length !== expectedCount) ||
@@ -1015,7 +1033,7 @@ const moduleQualifiedOwnerFor = ({
   materialization: ModuleMaterialization;
   moduleRuntimeContext?: CompileDslContext["moduleRuntimeContext"];
   runtime: boolean;
-}): ElementId | undefined => {
+}): ResolvedModuleTransformationOwner | undefined => {
   const segments = target.path.segments;
   if (!sourceNamespace || segments.length < 2) return undefined;
   const instanceLookup = resolveSourceLexicalPath(
@@ -1038,8 +1056,8 @@ const moduleQualifiedOwnerFor = ({
     candidate.sourceStatementIndex === exported.exportedStatementIndex
   );
   if (!entry) return undefined;
-  if (runtime) return entry.runtimeElementId;
-  return entry.sourceStatementId;
+  const id = runtime ? entry.runtimeElementId : entry.sourceStatementId;
+  return id ? { id, instanceStatementIndex: instance.statementIndex } : undefined;
 };
 
 const sourceElementsForTransformationRecipes = ({

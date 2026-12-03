@@ -934,6 +934,7 @@ pub fn evaluate_document(
     )?;
     let geometry_input_targets =
         decode_geometry_input_targets(input.geometry_input_targets.as_ref())?;
+    let module_parameter_occurrence_targets = decode_module_parameter_occurrence_targets(&input)?;
     let geometry_collection_nodes =
         decode_geometry_collection_nodes(input.geometry_collection_nodes.as_ref())?;
     let conditional_dependency_graph = decode_conditional_dependency_graph(
@@ -959,11 +960,15 @@ pub fn evaluate_document(
             text_property_bindings,
             geometry_value_program,
             geometry_input_targets,
+            module_parameter_occurrence_targets,
             geometry_collection_nodes,
             conditional_dependency_graph,
         },
     ))
 }
+
+type ModuleParameterOccurrenceTargets =
+    HashMap<ElementId, Vec<(String, types::GeometryInputTarget)>>;
 
 struct DecodedScalarPayloads {
     scalar_program: Option<ValidatedScalarProgram>,
@@ -976,8 +981,52 @@ struct DecodedScalarPayloads {
     text_property_bindings: Option<Vec<ValidatedPropertyBinding>>,
     geometry_value_program: Vec<geometry_value_runtime::GeometryValueProgramEntry>,
     geometry_input_targets: GeometryInputTargets,
+    module_parameter_occurrence_targets: ModuleParameterOccurrenceTargets,
     geometry_collection_nodes: HashMap<String, types::GeometryInputCollectionNode>,
     conditional_dependency_graph: Option<ConditionalDependencyGraph>,
+}
+
+fn decode_module_parameter_occurrence_targets(
+    input: &EvaluationInput,
+) -> Result<ModuleParameterOccurrenceTargets, EvaluationCommandError> {
+    let mut by_instance = HashMap::<_, Vec<_>>::new();
+    let Some(materialization) = input.module_materialization.as_ref() else {
+        return Ok(by_instance);
+    };
+    if materialization.parameter_occurrence_requests.is_empty() {
+        return Ok(by_instance);
+    }
+    let instance_ids: HashSet<_> = materialization
+        .instances
+        .iter()
+        .map(|instance| &instance.instance_id)
+        .collect();
+    let mut seen = HashSet::new();
+    for request in &materialization.parameter_occurrence_requests {
+        let target = line_geometry_input::decode_target(
+            &request.target,
+            "module parameter occurrence target",
+        )?;
+        if !matches!(
+            target,
+            types::GeometryInputTarget::ForGroupOccurrence { .. }
+        ) || !instance_ids.contains(&request.instance_id)
+            || request.binding_key.is_empty()
+            || !seen.insert(&request.binding_key)
+        {
+            return Err(EvaluationCommandError {
+                code: "module-parameter-occurrence-invalid".to_owned(),
+                message:
+                    "Expected a unique Module parameter binding and a generated occurrence target"
+                        .to_owned(),
+            });
+        }
+        by_instance
+            .entry(request.instance_id.clone())
+            .or_default()
+            .push((request.binding_key.clone(), target));
+    }
+    Ok(by_instance)
 }
 
 fn inactive_conditional_group_id(
@@ -2609,6 +2658,8 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
             .and_then(|payload| payload.get("conditionalDependencyGraph")),
     )
     .expect("evaluation test input conditional_dependency_graph must be valid");
+    let module_parameter_occurrence_targets = decode_module_parameter_occurrence_targets(&input)
+        .expect("evaluation test input module parameter occurrences must be valid");
     evaluate_document_input_with_scalar_program(
         input,
         DecodedScalarPayloads {
@@ -2622,6 +2673,7 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
             text_property_bindings,
             geometry_value_program,
             geometry_input_targets,
+            module_parameter_occurrence_targets,
             geometry_collection_nodes,
             conditional_dependency_graph,
         },
@@ -2740,6 +2792,7 @@ fn evaluate_document_input_with_scalar_program(
         text_property_bindings,
         geometry_value_program,
         geometry_input_targets,
+        module_parameter_occurrence_targets,
         geometry_collection_nodes,
         conditional_dependency_graph,
     } = decoded;
@@ -2817,6 +2870,7 @@ fn evaluate_document_input_with_scalar_program(
         .as_ref()
         .map(|materialization| materialization.instances.clone())
         .unwrap_or_default();
+    let mut module_parameter_occurrences = Vec::new();
     let extract_failure_isolation = input
         .module_materialization
         .as_ref()
@@ -4412,6 +4466,26 @@ fn evaluate_document_input_with_scalar_program(
             complete_attempt_and_continue!();
         }
 
+        for (binding_key, target) in module_parameter_occurrence_targets
+            .get(&id)
+            .into_iter()
+            .flatten()
+        {
+            if let Ok(types::GeometryInputTarget::Drawable { element_id, .. }) =
+                line_geometry_input::materialize_geometry_input_target_for_geometry_value(
+                    target,
+                    geometry_input_scalar_binding_resolver,
+                    &mut state,
+                    current_execution_position,
+                )
+            {
+                module_parameter_occurrences.push(types::ModuleParameterOccurrence {
+                    binding_key: binding_key.clone(),
+                    element_id,
+                });
+            }
+        }
+
         let numeric_geometry_prerequisites_have_failed = match conditional_dependency_graph.as_ref()
         {
             Some(graph) => !graph.geometry_prerequisites_have_failed(
@@ -5262,6 +5336,7 @@ fn evaluate_document_input_with_scalar_program(
             .collect(),
         condition_evaluation_traces: state.condition_evaluation_traces,
         for_group_generated_rows: state.for_group_generated_rows,
+        module_parameter_occurrences,
         for_group_effective_show_generated_ids,
         computed_scalar_bindings,
         computed_scalar_binding_versions,
