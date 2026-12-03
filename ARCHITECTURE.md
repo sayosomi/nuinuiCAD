@@ -173,6 +173,13 @@ sourceText
 The statement reconciler preserves stable statement identity across edits where
 the authored structure permits it.
 
+Direct Canvas and MCP compilation include the authored `example` scope.
+Saved dependency graphs and formal output compile a projection that excludes
+the example only when the parser can prove its boundaries. The projection
+preserves authored identities and physical Source ranges. Output Preview
+uses its current formal compilation and the graph host revalidates the exact
+saved dependency fingerprints before planning or exporting.
+
 Model- or command-originated mutations use the canonical source-edit boundary and
 source-preserving line/statement patches. Whole-file reserialization is not the
 normal mutation path because comments, blank lines, formatting, and authored

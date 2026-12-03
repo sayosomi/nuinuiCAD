@@ -438,12 +438,37 @@ The following constructs create scopes:
 - module definition bodies
 - module instance/member containers
 - `layout` bodies
+- the body of an `example` block
 
 A module body is a closed scope. It cannot implicitly capture an outer scalar,
 geometry, layer, group member, or control binding. Values needed by a module
 must be declared as parameters and passed by the instance. Layer declarations
 inside the module body remain owned by that source declaration and are shared
 by its runtime occurrences; an instance does not create a new layer identity.
+
+### Example blocks
+
+A document may contain one anonymous top-level `example { ... }` block.
+Its body may contain ordinary values, drawables, groups, layers, instances,
+control flow, and transformation recipes. Keep the version, imports, Module
+definitions, exports, record type and style definitions, output declarations,
+and document-wide settings at their usual locations outside the example.
+
+The example body has an independent lexical scope whose parent is the document
+root. It may refer to outer declarations under ordinary lexical rules. Root
+declarations and other documents cannot refer to example declarations. Module
+bodies continue to receive their inputs through declared parameters.
+
+A transformation recipe inside the example must resolve every target to a
+drawable owned by the example. This includes qualified Module members and
+generated occurrences. If any target is outside, the entire recipe is invalid.
+An independent drawable materialized from an outer value can be transformed.
+
+Direct authoring and direct file evaluation include the example. Saved import
+dependencies and formal SVG and print output exclude it. Errors confined to
+a structurally proven example do not invalidate those consumers. An ambiguous
+block boundary blocks formal output and saved import. Both consumers require
+valid current source and dependencies for their own compilation.
 
 ## Typed values and expressions
 

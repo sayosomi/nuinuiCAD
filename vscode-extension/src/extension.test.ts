@@ -5170,7 +5170,7 @@ describe("VS Code production document lifecycle", () => {
 
   it.each([
     "unchanged", "dirty editor", "saved write", "saved delete", "pending plan",
-    "retained publication", "before save dialog", "Source Reveal", "navigation", "placement commit"
+    "retained publication", "before save dialog", "Source Reveal", "navigation", "placement commit", "broken example"
   ] as const)(
     "guards Output Preview against a saved dependency race (%s)",
     async (scenario) => {
@@ -5185,7 +5185,8 @@ describe("VS Code production document lifecycle", () => {
       const source = [
         ...group,
         "layout L {", "  place G(at: (0, 0))", "}",
-        "svg Probe(layout: L, layers: [default], margin: 1)"
+        "svg Probe(layout: L, layers: [default], margin: 1)",
+        ...(scenario === "broken example" ? ["example {", '  unknown "}" // {', "}"] : [])
       ].join("\n");
       await Promise.all([
         writeFile(rootPath, source),
@@ -5288,7 +5289,28 @@ describe("VS Code production document lifecycle", () => {
         } else {
           expect(await screen.findByLabelText(/^output preview$/i)).toBeInTheDocument();
           expect(planAt(7), "initial plan uses saved bytes").toBeDefined();
-          if (scenario === "Source Reveal") {
+          if (scenario === "broken example") {
+            expect(currentGraph().snapshot.graph.valid).toBe(false);
+            expect(currentGraph().snapshot.formalOutput?.graph.valid).toBe(true);
+            expect(messages()).toContainEqual(expect.objectContaining({
+              type: "multiDocumentGraphPublication",
+              graph: expect.objectContaining({ valid: true }),
+              outputPreview: expect.objectContaining({
+                formalEvaluation: expect.objectContaining({ graphRevision: expect.any(Number) }),
+                sourceEditing: expect.objectContaining({ sourceText: source })
+              })
+            }));
+            await changeSavedDependency();
+            const plan = planAt(7);
+            if (!plan || plan.type !== "outputPreviewPlanResult" || !("plan" in plan)) throw new Error("missing original plan");
+            await messageHandlerFor(panel)({
+              type: "outputPreviewPlanRequest", requestId: 1760, graphAuthority: plan.graphAuthority, outputKey: `svg:${plan.plan.outputId}`
+            });
+            expect(messages()).toContainEqual(expect.objectContaining({
+              type: "outputPreviewPlanResult", requestId: 1760, error: expect.any(String)
+            }));
+            await waitFor(() => expect(planAt(9)).toBeDefined());
+          } else if (scenario === "Source Reveal") {
             const position = document.positionAt(source.indexOf("group G") + "group ".length);
             editor.selection = { anchor: position, active: position, start: position, end: position };
             mocks.activeTabInput = new mocks.TabInputText(document.uri);

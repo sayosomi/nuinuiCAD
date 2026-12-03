@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent } from "react";
 import { CommandRibbonView } from "../components/CommandRibbonView";
 import { canvasThemeCssVariables, LEGACY_CANVAS_THEME } from "../components/canvasTheme";
-import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { compileFormalOutputFor, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsWithRust } from "../geometry/evaluationEngine";
 import { evaluateOutputPlan, type OutputDrawable, type OutputPlan, type OutputText } from "../output/outputCore";
 import { projectOutputPlanForPlaceTranslation } from "../output/outputPlaceDisplayProjection";
@@ -19,6 +19,7 @@ import {
 } from "../output/outputPreviewReveal";
 import {
   effectiveCompiledDocument,
+  type CadDocumentState,
   useCadDocumentStore
 } from "../state/cadDocumentStore";
 import { OutputPreviewPlaceOverlay } from "./OutputPreviewPlaceOverlay";
@@ -228,6 +229,18 @@ const outputKindLabel = (
 
 const normalizedSourceForDrag = (text: string): string => text.replace(/\r\n/g, "\n");
 
+const localOutputCompilation = (state: Pick<CadDocumentState,
+  "sourceText" | "docText" | "currentCompiled" | "doc" | "previewCompiledDocument"
+>) => {
+  const authored = state.currentCompiled;
+  if (authored.spans.sourceMap.source !== normalizedSourceForDrag(state.sourceText)) return null;
+  if (authored.statements.some((statement) => statement.kind === "example")) {
+    const formal = compileFormalOutputFor(authored);
+    return isLastGoodDslDocument(formal) ? formal : null;
+  }
+  return state.sourceText === state.docText ? effectiveCompiledDocument(state) : null;
+};
+
 const graphDependencyIdentityFor = (graph: VscodeMultiDocumentGraphPublication["graph"]): string | null => {
   if (!graph) return null;
   return JSON.stringify({
@@ -382,7 +395,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const graphSequenceRef = useRef(0);
   const graphRevisionsRef = useRef(new Map<string, number>());
   const localSourceText = useCadDocumentStore((state) => state.sourceText);
-  const docText = useCadDocumentStore((state) => state.docText);
+  const localOutput = useCadDocumentStore(localOutputCompilation);
   const localSourceRevision = useCadDocumentStore((state) => state.currentSourceRevision);
   const localCompiled = useCadDocumentStore(effectiveCompiledDocument);
   const diagnostics = useCadDocumentStore((state) => state.diagnostics);
@@ -395,11 +408,11 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     graphDiagnosticLocation.graphAuthority.rootSourceRevision === graphDiagnosticLocation.sourceRevision;
   const currentSourceRevision = graphContext?.authority.rootSourceRevision ??
     (graphDiagnosticRevisionIsCurrent ? graphDiagnosticLocation?.sourceRevision ?? localSourceRevision : localSourceRevision);
-  const canonicalCompiledDocument = graphContext?.compiled ?? localCompiled;
+  const canonicalCompiledDocument = graphContext?.compiled ?? localOutput ?? localCompiled;
   const compilerFailureIsCurrent = surfaceCompilerFailure !== null &&
     hostSource?.uri === surfaceCompilerFailure.documentUri &&
     hostSource.version === surfaceCompilerFailure.documentVersion;
-  const sourceIsCurrent = !compilerFailureIsCurrent && !awaitingSource && (graphBound ? graphContext !== null : sourceText === docText);
+  const sourceIsCurrent = !compilerFailureIsCurrent && !awaitingSource && (graphBound ? graphContext !== null : localOutput !== null);
   const graphAuthority = graphContext?.authority;
   const [placeDragPreview, setPlaceDragPreview] = useState<OutputPreviewPlaceDragPreviewState | null>(null);
   const placeDragPreviewRef = useRef<OutputPreviewPlaceDragPreviewState | null>(null);
@@ -888,13 +901,14 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     const source = hostSourceRef.current;
     const context = graphContextRef.current;
     if (source && graphAwaitsSource(source, pendingGraphRef.current)) return;
-    if (source?.requiresGraph ? !context : state.sourceText !== state.docText) {
+    const compiled = context?.compiled ?? (!source?.requiresGraph ? localOutputCompilation(state) : null);
+    if (!compiled) {
       pendingOpenRef.current = { normalizedSourceOffset };
       return;
     }
     const currentCandidates = context && source
       ? outputPreviewCandidatesFor(source.text, context.compiled)
-      : outputPreviewCandidatesFor(state.sourceText, effectiveCompiledDocument(state));
+      : outputPreviewCandidatesFor(state.sourceText, compiled);
     const selected = selectOutputPreviewCandidate({
       candidates: currentCandidates,
       cursorOffset: normalizedSourceOffset,
@@ -1123,12 +1137,12 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       fail("stale");
       return;
     }
-    if (hostSource?.requiresGraph ? !context : state.sourceText !== state.docText) {
+    const compiled = context?.compiled ?? (!hostSource?.requiresGraph ? localOutputCompilation(state) : null);
+    if (!compiled) {
       fail("current-target-unavailable");
       return;
     }
 
-    const compiled = context?.compiled ?? effectiveCompiledDocument(state);
     const normalizedSource = normalizedSourceForDrag(context && hostSource ? hostSource.text : state.sourceText);
     if (!Number.isInteger(message.normalizedSourceOffset) || message.normalizedSourceOffset < 0 || message.normalizedSourceOffset > normalizedSource.length) {
       fail("current-target-unavailable");
@@ -1188,8 +1202,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         latestHostDocumentVersionRef.current === message.documentVersion &&
         (context ? graphContextRef.current === context : (
           current.currentSourceRevision === sourceRevision &&
-          current.sourceText === current.docText &&
-          effectiveCompiledDocument(current) === compiled
+          localOutputCompilation(current) === compiled
         ));
     };
     void evaluateCandidates().then((plans) => {
@@ -1682,9 +1695,10 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     const source = hostSourceRef.current;
     if (source?.requiresGraph && (!context || graphDragProofRef.current !== proof)) return false;
     const sourceText = source?.requiresGraph ? source.text : state.sourceText;
+    const compiled = localOutputCompilation(state);
     const currentCandidates = source?.requiresGraph
       ? context ? outputPreviewCandidatesFor(sourceText, context.compiled) : []
-      : state.sourceText === state.docText ? outputPreviewCandidatesFor(sourceText, effectiveCompiledDocument(state)) : [];
+      : compiled ? outputPreviewCandidatesFor(sourceText, compiled) : [];
     const currentCandidate = outputPreviewCandidateForKey(currentCandidates, selectedOutputKeyRef.current);
     return outputPreviewPlaceDragProofIsCurrent({
       proof,

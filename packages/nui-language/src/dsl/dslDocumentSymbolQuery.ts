@@ -34,10 +34,10 @@ export type DslDocumentSymbolQueryInput = {
   sourceMap: LogicalStatementSourceMap;
 };
 
-type StructuralSymbolKind = "moduleDefinition" | "modifierDefinition" | "group" | "conditionalGroup" | "forGroup" | "transformCopy";
+type StructuralSymbolKind = "moduleDefinition" | "modifierDefinition" | "group" | "conditionalGroup" | "forGroup" | "transformCopy" | "example";
 
 const structuralSymbolKindOf = (statement: DslStatement): StructuralSymbolKind | null => {
-  if (statement.kind === "moduleDefinition" || statement.kind === "modifierDefinition" || statement.kind === "group") return statement.kind;
+  if (statement.kind === "moduleDefinition" || statement.kind === "modifierDefinition" || statement.kind === "group" || statement.kind === "example") return statement.kind;
   if (statement.kind === "extract" && statement.declaration === "transformCopy") return "transformCopy";
   if (statement.kind !== "element") return null;
   return statement.type === "conditionalGroup" || statement.type === "forGroup"
@@ -292,6 +292,12 @@ const structuralSymbolFor = (
   if (structuralKind === "transformCopy") return leafSymbolFor(statement, source);
   const range = structuralRangeFor(statement, statementIndex, blocks, source);
   if (!range) return null;
+  if (structuralKind === "example") {
+    const selectionRange = keywordSelectionRange(statement, source);
+    return selectionRange
+      ? { name: "example", detail: "", kind: "namespace", range, selectionRange, children: [] }
+      : null;
+  }
   if (structuralKind === "conditionalGroup") {
     const keywordRange = keywordSelectionRange(statement, source);
     const branches = conditionalBranchesFor(statement, statementIndex, blocks, source);

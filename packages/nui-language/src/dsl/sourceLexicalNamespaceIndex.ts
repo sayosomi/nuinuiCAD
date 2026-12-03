@@ -87,7 +87,7 @@ export const sourceLayerDeclarationsInScope = (
       if (declarations.length !== 1 || name === "default") continue;
       const declaration = declarations[0]!;
       const kind = index.scopeIndex.scopes.get(id)?.kind;
-      if (declaration.kind === "layer" && (kind === "root" || kind === "group" || kind === "module")) layers.push(declaration);
+      if (declaration.kind === "layer" && (kind === "root" || kind === "group" || kind === "module" || kind === "example")) layers.push(declaration);
     }
   }
   return layers;
@@ -435,7 +435,7 @@ export const buildSourceLexicalNamespaceIndex = (
         declaration.statement.namePhysicalSpan ?? null
       );
     }
-    if (scopeKind !== "root" && scopeKind !== "module" && scopeKind !== "group") {
+    if (scopeKind !== "root" && scopeKind !== "module" && scopeKind !== "group" && scopeKind !== "example") {
       addLayerDiagnostic(
         declaration.statement,
         declaration.statementIndex,

@@ -92,6 +92,7 @@ import {
 } from "../scalars/recordScalarLowering";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
+import { projectSourceWithoutExample, projectStatementIndexMap } from "./exampleSourceProjection";
 import type { SourceRevision } from "./logicalStatementSourceMap";
 import { createStatementIdentity, type StatementIdentity } from "../document/statementIdentity";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
@@ -357,6 +358,7 @@ export type CompileDslDocumentOptions = {
   assignedStatementIds?: ReadonlyMap<number, string>;
   /** 同じsourceを事前parseした結果。指定時はdocument compile内の再parseを省く。 */
   preparsed?: ParseDslResult;
+  sourcePurpose?: "authoring" | "formal-output";
   sourceRevision?: SourceRevision;
   /** Optional exact multi-document graph/semantic context for this root. */
   moduleRuntimeContext?: ModuleRuntimeContext;
@@ -1121,7 +1123,29 @@ export const compileDslDocument = (
 ): CompiledDslDocument => {
   const normalized = source.replace(/\r\n/g, "\n");
   const sourceLines = normalized.split("\n");
-  const parsed = options.preparsed ?? parseDslSnapshot({ normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 });
+  const authored = options.preparsed ?? parseDslSnapshot({ normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 });
+  const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext
+    ? projectSourceWithoutExample(authored)
+    : null;
+  if (projection) {
+    return compileDslDocument(normalized, {
+      ...options,
+      sourcePurpose: "authoring",
+      preparsed: projection.parsed,
+      assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, projection.indexes),
+      assignedElementIds: projectStatementIndexMap(options.assignedElementIds, projection.indexes),
+      assignedStatementIds: projectStatementIndexMap(options.assignedStatementIds, projection.indexes)
+    });
+  }
+  const unprovenExample = options.sourcePurpose === "formal-output"
+    ? authored.statements.find((statement) => statement.kind === "example")
+    : undefined;
+  const parsed = unprovenExample ? {
+    ...authored,
+    diagnostics: [...authored.diagnostics, versionDiagnostic(
+      unprovenExample.line, "example の境界を確定できません。", "example-unproven-boundary"
+    )]
+  } : authored;
   const includeStatement: DslStatementInclusion = (_statement, statementIndex) =>
     isCompilableDslStatement(parsed.statements, statementIndex);
   const versionValidation = validateVersionStatements(parsed.statements, includeStatement);
@@ -1230,7 +1254,7 @@ export const compileDslDocument = (
     (statement, statementIndex) =>
       (statement.kind === "typedDeclaration" && isCanonicalValueBindingDeclaration(parsed.statements, statementIndex)) ||
       (includeStatement(statement, statementIndex) &&
-        (statement.kind === "recordDefinition" ||
+        (statement.kind === "recordDefinition" || statement.kind === "example" ||
           statement.kind === "import" ||
           statement.kind === "extract" || statement.kind === "layerDeclaration" ||
           statement.kind === "group" ||
@@ -1269,7 +1293,7 @@ export const compileDslDocument = (
       if ((statement.kind === "layout" || statement.kind === "print" || statement.kind === "svg" || statement.kind === "place") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
-      if ((statement.kind === "extract" || statement.kind === "layerDeclaration") && !stableStatementIdByIndex.has(statementIndex)) {
+      if ((statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "example") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
       if (statement.kind === "transformation" && !stableStatementIdByIndex.has(statementIndex)) {
@@ -1311,7 +1335,7 @@ export const compileDslDocument = (
     includeStatement
   );
   const sourceNamespaceRequiresIdentity = (statement: DslStatement) =>
-    statement.kind === "extract" || statement.kind === "layerDeclaration" ||
+    statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "example" ||
     statement.kind === "recordDefinition" ||
     statement.kind === "moduleDefinition" ||
     statement.kind === "moduleInstance" ||
@@ -1980,7 +2004,7 @@ export const compileDslDocument = (
       document: null,
       majorVersion: versionValidation.majorVersion,
       statements: parsed.statements,
-      statementMap: versionValidation.majorVersion === 1 && parsed.statements.some((statement) => statement.kind === "transformation" || statement.kind === "extract")
+      statementMap: versionValidation.majorVersion === 1 && parsed.statements.some((statement) => statement.kind === "transformation" || statement.kind === "extract" || statement.kind === "example")
         ? currentSourceStatementMap() : null,
       sourceLines,
       diagnostics: baseDiagnostics,

@@ -1,5 +1,6 @@
 import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot, type DslDiagnosticPresentation } from "@nuinuicad/nui-language";
+import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import {
   deserializeSourceEditingDocument,
   type SerializedSourceEditingDocument,
@@ -100,6 +101,12 @@ export type VscodeMultiDocumentGraphPublication = (
   outputPreview?: {
     sequence: number;
     sourceEditing?: SerializedSourceEditingDocument;
+    formalEvaluation?: {
+      graphRevision: number;
+      rootDocumentId: string;
+      rootSourceRevision: number;
+      preparedRustEvaluation: PreparedRustEvaluation;
+    };
     error?: string;
     errorSourceProvenance?: {
       documentUri: string;
@@ -126,7 +133,7 @@ export type VscodeOutputPreviewGraphAuthority = {
 
 export const outputPreviewRequiresGraph = (source: string): boolean =>
   parseDslSnapshot({ normalizedSource: source.replace(/\r\n/g, "\n"), sourceRevision: 0 })
-    .statements.some(statement => statement.kind === "import");
+    .statements.some(statement => statement.kind === "import" && !statement.enclosing);
 
 export const outputPreviewGraphAuthorityFor = (
   publication: Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>,
@@ -191,8 +198,11 @@ export const outputPreviewSourceEditingFor = (
     sourceEditing.spans.sourceMap.source !== sourceEditing.sourceText ||
     sourceEditing.spans.sourceMap.sourceRevision !== sourceEditing.sourceRevision
   ) return null;
-  if (canvasRuntime && !canvasRuntime.identityOnly) {
-    const { preparedRustEvaluation, graphRevision, rootDocumentId, rootSourceRevision } = canvasRuntime;
+  const formalEvaluation = outputPreview?.formalEvaluation;
+  if (formalEvaluation && canvasRuntime) return null;
+  const evaluation = formalEvaluation ?? (canvasRuntime && !canvasRuntime.identityOnly ? canvasRuntime : null);
+  if (evaluation) {
+    const { preparedRustEvaluation, graphRevision, rootDocumentId, rootSourceRevision } = evaluation;
     const elements = sourceEditing.document.elements;
     const input = preparedRustEvaluation.input;
     if (

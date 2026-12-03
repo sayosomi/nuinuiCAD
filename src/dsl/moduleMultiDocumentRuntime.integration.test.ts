@@ -1,6 +1,9 @@
 import { createRustStdioParityClient, evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import { loadFreshNuiDocumentSnapshot } from "../../mcp-server/src/documentSnapshot";
+import { evaluateNuiDocument } from "../../mcp-server/src/documentEvaluation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { analyzeDslLintDiagnostics, compileDslDocument } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
@@ -40,6 +43,10 @@ import {
   canvasRuntimePresentationFor,
   projectVscodeMultiDocumentCanvasRuntime
 } from "../vscode/multiDocumentRuntimeTransport";
+
+import exampleLibrary from "../../test/fixtures/issue-1760/library.nui?raw";
+import exampleImporter from "../../test/fixtures/issue-1760/importer.nui?raw";
+import exampleFacade from "../../test/fixtures/issue-1760/facade.nui?raw";
 
 const rootSource = (id: string, normalizedSource: string): RootCurrentSourceSnapshot => ({
   kind: "root-current",
@@ -2342,4 +2349,81 @@ line Outline = polyline(points: vertices, closed: false)`, "local", true);
     }
   });
 
+});
+
+describe("#1760 example authoring and dependency evaluation", () => {
+  const boundsFor = (compiled: ReturnType<typeof compileDslDocument>, result: ReturnType<typeof evaluateCompiled>, name: string) => {
+    expect(result.errors).toEqual([]);
+    return compiled.document!.elements.filter(element => element.name === name).map(element => {
+      const geometry = result.computedGeometry.get(element.id);
+      if (!geometry || !("start" in geometry) || !geometry.start || !("end" in geometry) || !geometry.end) {
+        throw new Error(`Missing endpoints for ${name}`);
+      }
+      return [geometry.start.x, geometry.start.y, geometry.end.x, geometry.end.y];
+    });
+  };
+
+  it("evaluates current example instances through the resolved Rust payload", () => {
+    const compiled = compileFreshCanonicalText(exampleLibrary).currentCompiled;
+    expect(compiled.diagnostics).toEqual([]);
+    for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+      expect(boundsFor(compiled, evaluation, "BC")).toEqual([[60, 0, 30, 30], [90, 0, 45, 30]]);
+    }
+  }, 20_000);
+
+  it("loads and evaluates the direct example through MCP", async () => {
+    const path = resolve("test/fixtures/issue-1760/library.nui");
+    const snapshot = await loadFreshNuiDocumentSnapshot(path);
+    expect(snapshot.compileStatus).toBe("valid");
+    const ids = snapshot.currentCompiled.document!.elements.filter(element => element.name === "BC").map(element => element.id);
+    const rust = createRustStdioParityClient(process.cwd());
+    try {
+      const result = await evaluateNuiDocument(path, { requestedElementIds: ids }, { transport: rust.evaluateInput });
+      expect(result.status).toBe("evaluated");
+      expect(result.evaluation?.errors).toEqual([]);
+      expect(result.evaluation?.computedGeometry?.map(geometry => {
+        if (geometry.kind !== "line" || !geometry.start || !geometry.end) throw new Error("MCP geometry must be a line");
+        return [geometry.start.x, geometry.start.y, geometry.end.x, geometry.end.y];
+      })).toEqual([[60, 0, 30, 30], [90, 0, 45, 30]]);
+    } finally {
+      rust.dispose();
+    }
+  }, 20_000);
+
+  it.each([
+    ["valid example", exampleLibrary],
+    ["example-only semantic error", exampleLibrary.replace("base: Origin, width: 60", "base: Missing")],
+    ["example-only syntax error", exampleLibrary.replace("  layer Trial", "  unknownStatement")],
+  ])("isolates a %s through direct and transitive imports", async (_label, library) => {
+    const sourceLibrary = savedSource("library", "library-content", library);
+    const sourceFacade = savedSource("facade", "facade-content", exampleFacade);
+    const dependencies = new Map([
+      ["direct|./library.nui", sourceLibrary], ["transitive|./facade.nui", sourceFacade], ["facade|./library.nui", sourceLibrary]
+    ]);
+    for (const root of [
+      rootSource("direct", exampleImporter),
+      rootSource("transitive", exampleImporter.replace("./library.nui", "./facade.nui"))
+    ]) {
+      const { graph, compiled } = await compileImported(root, dependencies);
+      expect(graph.valid).toBe(true);
+      expect(graph.nodes.get(sourceLibrary.documentId)?.artifact.parsed.statements.map(statement => statement.name))
+        .not.toEqual(expect.arrayContaining(["Origin", "Sample", "Other", "Trial"]));
+      expect(compiled.diagnostics).toEqual([]);
+      expect(compiled.document?.elements.map(element => element.name)).not.toContain("Origin");
+      expect(boundsFor(compiled, evaluateCompiledWithRust(compiled), "BC")).toEqual([[180, 0, 140, 30]]);
+    }
+  }, 20_000);
+
+  it("rejects a dependency with unknown example boundaries or broken public Source", async () => {
+    const root = rootSource("direct", exampleImporter);
+    for (const library of [
+      exampleLibrary.trimEnd().slice(0, -1),
+      exampleLibrary.replace("line BC = segment(start: B", "line BC = segment(start: Missing")
+    ]) {
+      const dependency = savedSource("library", "invalid-library", library);
+      const { context, compiled } = await compileImported(root, new Map([["direct|./library.nui", dependency]]));
+      expect(context.valid).toBe(false);
+      expect(compiled.document).toBeNull();
+    }
+  });
 });

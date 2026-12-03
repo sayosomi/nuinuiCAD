@@ -500,7 +500,7 @@ const outputPreviewRevealSourceTargetFromSnapshot = ({
 export const outputPreviewGraphSnapshotFor = (document: vscode.TextDocument): VscodeMultiDocumentDiagnosticSnapshot | null => {
   const state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor?.(document);
   if (state?.status !== "current" || state.owner !== "multi-document" || state.documentVersion !== document.version) return null;
-  const snapshot = state.snapshot;
+  const snapshot = state.snapshot.formalOutput ?? state.snapshot;
   const root = snapshot.graph.rootSource;
   return snapshot.documentVersion === document.version &&
     snapshot.rootGeneration === state.rootGeneration &&
@@ -572,7 +572,11 @@ export const outputPreviewRevealSourceTargetForEditor = (
     sourceRevision: languageAnalysisSession.getSourceRevision()
   };
   const semantic = currentCompiledSemanticSnapshotFor(languageAnalysisSession, source);
-  return outputPreviewRevealSourceTargetFromSnapshot({ source, semantic, normalizedSourceOffset });
+  return outputPreviewRevealSourceTargetFromSnapshot({
+    source,
+    semantic: semantic ? { ...semantic, compiled: compileFormalOutputFor(semantic.compiled) } : semantic,
+    normalizedSourceOffset
+  });
 };
 
 const sourceTargetAvailabilityFromState = (
@@ -1299,3 +1303,4 @@ export const registerVscodeReferencePickFeature = ({
     }
   );
 };
+import { compileFormalOutputFor } from "@nuinuicad/nui-language/document";
