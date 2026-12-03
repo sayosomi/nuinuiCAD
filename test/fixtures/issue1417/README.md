@@ -1,5 +1,51 @@
 # Issue #1417 — finite control-flow metamorphic Stage 2
 
+## Active regression (#1866 Slice 2)
+
+These named cases retain different lexical, guarded-dependency, diagnostic,
+and snapshot mechanisms without requiring their Cartesian product.
+`replaySeed(slot)` in the unchanged model supplies the fixed native seed for
+each ID; failure output still provides the native shrink path.
+
+| Active IDs | Distinct exercised mechanisms |
+| --- | --- |
+| C1-a-02, C1-c-02, C2-b-03, C2-c-04 | Boolean and exact-choice dispatch with declaration reorder, unused insertion, and active prerequisite rename. |
+| C1-d-00/01, C2-d-00/01 | Both selector directions for each syntax; a compiler-accepted unselected divide-by-zero is lazy; the corresponding selected error must identify its binding and diagnostic navigation. |
+| V1-a-00, V1-b-01, V1-d-02 | Empty, singleton and asymmetric two-element direct maps; lexical binder identity, length, order, padding, and every existing index. |
+| V2-c-00/02, V2-b-03 | Empty and nonempty forwarded collections; chained maps and two distinct renamed analysis-only binders; every intermediate and final element is observed. |
+| S1-a-01/03, S1-b-02, S1-d-00/02 | Singleton and stepped multi-iteration ranges; collection-backed rename; aliased initializer on zero and nonzero paths. |
+| S2-a-00, S2-c-01, S2-d-02/03, S2-b-03 | Two asymmetric escaped carries, including zero and singleton; reverse both cross-dependent next declarations for collection and range, without turning simultaneous updates into sequential ones; rename both owners. |
+| X1-a-03, X2-b-03, X1-c-02, X2-c-01 | Loop conditions selecting both arms, exact-choice ownership, rename, and forwarding a selected prerequisite. |
+| X1-d-00/02/03, X2-d-00/02/03 | Empty if/choice carries execute no body; nearby singletons select the poison. Nonempty controls cover lazy and selected errors in both selector directions. |
+
+Retain the independent BigInt model, canonical compiler/graph/wire and runtime
+diagnostic checks, the TS reference and persistent production Rust comparators,
+and the last public binder/incoming/branch-history plus escaped-state checks.
+The separate hand calculation still requires `(3,11) -> (13,1) -> (6,8)`.
+The signed and parenthesized historical forms retain compiler acceptance
+checks both in isolation and in chained maps. They may lower to a map rather
+than a literal descriptor; these are not runtime laziness checks. The ordinary
+literal, numeric-binding and empty controls and generated chained maps still
+exercise both evaluators. Module-specific and geometry-carry tests retain
+their own distinct contracts outside this suite.
+
+Run the active suite with
+`npm test -- test/issue1417ControlFlowMetamorphicRust.integration.test.ts`.
+`ISSUE1417_IDS=V2-b-03` selects an active pair and `ISSUE1417_PATH` replays
+a native shrink path when exactly one ID is selected. A retired ID fails with
+an explicit error. The existing selection-aware Vitest setup builds an
+isolated executable; the suite still owns one child and its process/error
+handling, bounded requests and teardown.
+
+For all 512 exploratory IDs and original SHA/seed/coverage/disposition/rejection
+evidence, use the pinned pre-change
+[runner](https://github.com/sayosomi/nuinuiCAD/blob/d18b3816fb5056585ef8e29b7396103fe611fb17/test/issue1417ControlFlowMetamorphicRust.integration.test.ts)
+and [fixture directory](https://github.com/sayosomi/nuinuiCAD/tree/d18b3816fb5056585ef8e29b7396103fe611fb17/test/fixtures/issue1417).
+The old replay commands below are for that revision. No historical fixture was
+removed or altered by this curation.
+
+## Historical exploration record
+
 Base: `ebb00adfb84cf6a38cba6401a23ad2a0be9daa0e`.
 Branch: `sayosomi/issue-1417-metamorphic-stage2`.
 Pre-exploration manifest/coverage checkpoint:
@@ -9,8 +55,8 @@ Executable candidate: `f4fd7adbc18e94678b0341d8c63db00f116b28cd`.
 All **512 valid pairs PASS**: C=128, V=128, S=128, X=128. There are zero
 unresolved, blocked, contract-invalid or ambiguous cells, and no skipped matrix
 tests. **Zero confirmed product defect families; no production repairs.**
-Independent exact pushed-HEAD blocking review, protected CI, PR/merge and merged
-main readback remain subsequent acceptance gates. Human Manual E2E: Not Required.
+At the time of this run, independent review, protected CI and merge were
+subsequent acceptance gates (now completed in #1417 / #1418). Human Manual E2E: Not Required.
 This finite model does not establish arbitrary DSL-wide correctness.
 
 ## Retained evidence
@@ -87,9 +133,9 @@ enforce the 1,400-text ceiling across reruns without a cumulative request quota.
 
 The first renderer put general numeric-expression wrappers inside a collection
 literal, for example `[(1)]`. Removing the wrapper then exposed unary-minus
-members such as `[-1]`. Current collection grammar accepts literal tokens and
+members such as `[-1]`. The then-current collection grammar accepted literal tokens and
 scalar references; the shared literal scanner treats unary minus as an operator,
-not part of a number token. Both renderings rejected with `array-invalid-member`.
+not part of a number token. Both renderings rejected with `array-invalid-member` at that revision. Current scalar-array support accepts the numeric spellings without obsolete reference syntax.
 All eight original rejected texts and both minimal reductions are preserved.
 The generator now authors a signed expression in a scalar initializer and uses
 its `@reference` as the member, matching the normative collection literal/reference
@@ -112,7 +158,7 @@ Open #1260 and #1194 ownership was not taken over; geometry historical fixtures
 were smoke controls only. Stage 1 remains intact. No architecture, normative
 specification, dependency or documentation outside this fixture owner changed.
 
-## Replay
+### Historical replay at the pinned pre-change revision
 
 ```sh
 npx vitest run test/issue1417ControlFlowMetamorphicRust.integration.test.ts --maxWorkers=1 --no-file-parallelism
@@ -128,7 +174,7 @@ Set `ISSUE1417_EVIDENCE` to an external directory to retain accepted hashes,
 source attempts and per-run counters. Large logs remain outside the repository.
 The campaign evidence directory is `/tmp/nuinuicad-issue1417-20261019`.
 
-## Verification
+### Historical verification
 
 The complete required block PASSed: five files / 546 tests; parity 203;
 build; lint; serial full suite **662 files passed / 2 skipped, 10,229 tests
