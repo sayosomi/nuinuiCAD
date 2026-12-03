@@ -121,6 +121,7 @@ export type VscodeMultiDocumentDiagnosticSnapshot = {
   graph: MultiDocumentImportGraph<unknown>;
   compiled: CompiledDslDocument | null;
   diagnostics: readonly VscodeMultiDocumentDiagnostic[];
+  formalOutput?: VscodeMultiDocumentDiagnosticSnapshot;
 };
 
 export type VscodeMultiDocumentDiagnosticsState =
@@ -744,7 +745,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         document.version !== snapshot.documentVersion ||
         normalizedSourceFor(document.getText()) !== source.normalizedSource) return false;
       const state = this.diagnosticsStateFor(document);
-      return state.status === "current" && state.owner === "multi-document" && state.snapshot === snapshot;
+      return state.status === "current" && state.owner === "multi-document" &&
+        (state.snapshot === snapshot || state.snapshot.formalOutput === snapshot);
     };
     if (!graph.valid || source.documentId !== graph.rootDocumentId ||
       compiled?.moduleRuntimeContext?.graph !== graph || !compiled.moduleRuntimeContext.valid ||
@@ -2057,15 +2059,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       ? this.statementIdsForCurrentSource(state.documentId, normalizedSource, semanticCompiled)
       : this.statementIdsForExactSource(state.documentId, normalizedSource) ??
         semanticCompiled?.statementMap?.statementIdByStatementIndex;
-    const result = await this.coordinator.rebuild({
+    const graphInput = {
       root,
       loader: this.savedLoaderForBuild(buildRequest),
       cache: this.discoveryCache,
       declarationContributors: this.options.declarationContributors,
-      savedDependencyStatementIdsForDocument: (source) =>
+      savedDependencyStatementIdsForDocument: (source: DependencySavedSourceSnapshot) =>
         this.statementIdsForExactSource(source.documentId, source.normalizedSource),
       ...(rootStatementIds ? { rootStatementIdByStatementIndex: rootStatementIds } : {})
-    });
+    };
+    const result = await this.coordinator.rebuild(graphInput);
     if (
       result.status !== "current" ||
       !this.rootBuildIsCurrent(document, state, buildRequest) ||
@@ -2092,7 +2095,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const compiled = this.options.semanticRootCompiler
       ? this.options.semanticRootCompiler(result.graph, { previous: state.compiled ?? semanticCompiled, restoreKnotHistory: state.historyDocumentVersion === document.version })
       : semanticCompiled ?? null;
+    const rootArtifact = result.graph.nodes.get(root.documentId)?.artifact;
+    const formalGraph = rootArtifact?.imports.length && rootArtifact.parsed.statements.some((statement) => statement.kind === "example")
+      ? await buildMultiDocumentImportGraph({
+          ...graphInput,
+          rootPurpose: "formal-output",
+          rootStatementIdByStatementIndex: rootArtifact.statementIdByStatementIndex
+        })
+      : null;
     if (!this.rootBuildIsCurrent(document, state, buildRequest)) return;
+    const formalCompiled = formalGraph ? this.options.semanticRootCompiler?.(formalGraph) ?? null : null;
     const publicationFreshness = await this.staleDependenciesForBuild(buildRequest);
     if (!this.rootBuildIsCurrent(document, state, buildRequest)) {
       return;
@@ -2118,7 +2130,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           graphRevision,
           graph,
           compiled,
-          diagnostics: this.options.diagnosticsProjector({ graph, compiled })
+          diagnostics: this.options.diagnosticsProjector({ graph, compiled }),
+          ...(formalGraph ? { formalOutput: {
+            documentVersion, rootGeneration: buildRequest.rootGeneration, graphRevision,
+            graph: formalGraph, compiled: formalCompiled,
+            diagnostics: this.options.diagnosticsProjector({ graph: formalGraph, compiled: formalCompiled })
+          } } : {})
         }
       : null;
     const canvasRuntime = compiled && this.options.canvasRuntimeProjector
@@ -2741,7 +2758,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     for (const state of this.rootByDocumentId.values()) {
       const node = state.graph?.nodes.get(documentId);
       if (node?.artifact.source.normalizedSource === normalizedSource) {
-        return node.artifact.statementIdByStatementIndex;
+        return node.artifact.authoredStatementIds ?? node.artifact.statementIdByStatementIndex;
       }
     }
     return undefined;

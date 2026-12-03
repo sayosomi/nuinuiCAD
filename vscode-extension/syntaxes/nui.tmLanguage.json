@@ -141,6 +141,10 @@
           ]
         },
         {
+          "name": "keyword.declaration.example.nui",
+          "match": "(?<![\\p{L}\\p{N}_-])example(?=\\s*(?:\\{|$))"
+        },
+        {
           "begin": "(?<![\\p{L}\\p{N}_-])(group)(?=\\s+[\\p{L}\\p{N}_](?:[\\p{L}\\p{N}_-]*[\\p{L}\\p{N}_])?)",
           "beginCaptures": {
             "1": {

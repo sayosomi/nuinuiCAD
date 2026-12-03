@@ -16,8 +16,6 @@ import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngi
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { evaluateOutputPlan } from "../src/output/outputCore";
-import { compileModulePreviewRoot } from "../src/dsl/modulePreviewRoot";
-import { buildModulePreviewEvaluationOptions } from "../src/vscode/modulePreviewEvaluation";
 import { projectVscodeMultiDocumentCanvasRuntime, canvasRuntimePresentationFor } from "../src/vscode/multiDocumentRuntimeTransport";
 import matrix from "./fixtures/issue-1490/matrix.json";
 import { canonicalRegressionFiles, canonicalRegressionRanges, canonicalRegressionSource } from "./canonicalRegressionSource";
@@ -225,11 +223,22 @@ for(let root=1;root<=4;root++)it(`R${root}: genuine public Module Rename → sav
     if(root===3){const wrongInstance=structuredClone(cell.expected);wrongInstance.geometry["Left::piece::Edge"]=structuredClone(wrongInstance.geometry["Right::piece::Edge"]);expect(()=>geometry(doc,result,wrongInstance)).toThrow();
       // Preview the original defining document, preserving its imported type;
       // the existing Preview owner targets local definitions only.
-      const module=await get("module.nui",files["module.nui"],cell.state+1),definition=module.compiled.moduleSemanticAnalysis!.definitions.find(d=>d.name===(cell.state===0?"Pocket":"PocketRenamed"))!;
-      const preview=compileModulePreviewRoot({source:module.graph.rootSource,semantic:{sourceRevision:cell.state+1,sourceText:files["module.nui"],compiled:module.compiled},target:{definitionStatementId:definition.statementId,definitionStatementIndex:definition.statementIndex,name:definition.name},arguments:[{name:"measure",expression:`types::Measure(x: ${cell.state===2?36:17}, y: ${cell.state===2?-37:-23})`},{name:"shift",expression:"3"}]});
-      expect(preview).not.toBeNull();expect(preview!.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
-      const pp=prepareRustEvaluation(preview!.compileResult.elements,buildModulePreviewEvaluationOptions(preview!));expect(pp.rustEligible).toBe(true);
-      const pr=await evaluatePreparedRust(pp,transport);expect(pr.errors).toEqual([]);const visible=[...pr.computedGeometry.values()].filter(g=>preview!.targetRuntimeElementIds.includes(g.elementId)&&g.kind!=="group");expect(visible).toHaveLength(2);compare(visible.find(g=>g.name==="Edge"),cell.expected.geometry["Left::piece::Edge"]);record.preview="PASS";
+      const definition = cell.state === 0 ? "Pocket" : "PocketRenamed";
+      const args = `measure: types::Measure(x: ${cell.state === 2 ? 36 : 17}, y: ${cell.state === 2 ? -37 : -23}), shift: 3`;
+      const example = `${files["module.nui"]}\nexample {\n  instance Trial = ${definition}(${args})\n}`;
+      const module = await get("module.nui", example, cell.state + 1);
+      legal(module);
+      const draft = module.compiled as LastGoodDslDocument;
+      const instance = draft.moduleSemanticAnalysis!.instances.find(item => item.name === "Trial")!;
+      const prepared = prepareRustEvaluation(draft.document.elements, buildEvaluationOptions({ compiledDocument: draft }));
+      expect(prepared.rustEligible).toBe(true);
+      const evaluation = await evaluatePreparedRust(prepared, transport);
+      expect(evaluation.errors).toEqual([]);
+      const visible = [...evaluation.computedGeometry.values()].filter(geometry =>
+        draft.moduleMaterialization!.originByRuntimeElementId.get(geometry.elementId)?.instancePath[0] === instance.statementId && geometry.kind !== "group");
+      expect(visible).toHaveLength(2);
+      compare(visible.find(geometry => geometry.name === "Edge"), cell.expected.geometry["Left::piece::Edge"]);
+      record.example = "PASS";
     }
     if(root===4){const second=await get("second.nui",files["second.nui"],cell.state+1);origin(second);record.secondArtifacts=await physical(second,cell.secondExpected!,`${cell.id}-second`);}
     expect(coordinator.graphForRoot(id("independent.nui"))).toBe(independent.graph);expect(await controlFiles(independent,`${cell.id}-independent`)).toEqual(control);

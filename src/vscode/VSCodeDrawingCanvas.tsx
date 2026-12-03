@@ -321,7 +321,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         ) return new Set(multiDocumentRuntimePresentation.elements.map((element) => element.id));
         return new Set(multiDocumentRuntimePresentation.elements.flatMap((element) => {
           const owner = sourceOwnerForRuntimeElementId(sourceEditing.compiled, element.id);
-          return owner?.kind === "ordinary" ? [] : [element.id];
+          const editable = owner?.kind === "ordinary" ||
+            (owner?.kind === "moduleBody" && owner.sourceDocumentId === multiDocumentRuntimePresentation.rootDocumentId);
+          return editable ? [] : [element.id];
         }));
       }
       const canonicalIds = new Set(canonicalElements.map((element) => element.id));

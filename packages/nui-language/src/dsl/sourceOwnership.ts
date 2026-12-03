@@ -7,7 +7,6 @@ import type {
   DocumentQualifiedSemanticIdentity,
   DocumentSourceIdentity
 } from "../document/multiDocumentPrimitives";
-import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 
 export type SourceOwnerKind = "ordinary" | "moduleInstance" | "moduleBody";
 
@@ -36,6 +35,7 @@ export type SourceOwnershipDocument = Pick<
   "statementMap" | "moduleMaterialization" | "moduleRuntimeContext"
 > & {
   statementMap: StatementMap;
+  statements?: CompiledDslDocument["statements"];
 };
 
 const sameSourceIdentity = (left: DocumentSourceIdentity, right: DocumentSourceIdentity) =>
@@ -52,22 +52,31 @@ const ordinarySourceStatementId = (
   statementMap.statementIdByStatementIndex?.get(statement.statementIndex) ?? elementId;
 
 const ownerFromOrigin = (
-  statementMap: StatementMap,
+  document: SourceOwnershipDocument,
   runtimeElementId: ElementId,
-  origin: ModuleOrigin,
-  moduleRuntimeContext?: ModuleRuntimeContext
+  origin: ModuleOrigin
 ): SourceOwner | null => {
+  const { statementMap, moduleRuntimeContext } = document;
   const exactDocument = origin.sourceDocumentId && moduleRuntimeContext?.documentFor(origin.sourceDocumentId);
   if (origin.sourceDocumentId || origin.sourceIdentity || origin.source) {
-    if (!exactDocument || !origin.sourceIdentity || !origin.source ||
-        origin.sourceIdentity.documentId !== exactDocument.documentId ||
+    // The graph-backed Webview has the reconciled root Source and materialized
+    // origins. A non-root owner requires the Host's document catalog.
+    const rootId = document.moduleMaterialization?.rootDocumentId;
+    const rootSource = !moduleRuntimeContext && origin.kind === "moduleBody" && rootId && origin.sourceDocumentId === rootId
+      ? { kind: "root-current" as const, documentId: rootId, sourceRevision: statementMap.sourceRevision }
+      : undefined;
+    const source = exactDocument?.sourceIdentity ?? rootSource;
+    const statements = exactDocument?.statements ?? (rootSource ? document.statements : undefined);
+    const sourceStatementMap = exactDocument?.statementMap ?? (rootSource ? statementMap : undefined);
+    if (!source || !origin.sourceIdentity || !origin.source ||
+        origin.sourceIdentity.documentId !== source.documentId ||
         origin.sourceIdentity.localIdentity !== origin.sourceStatementId ||
-        !sameSourceIdentity(exactDocument.sourceIdentity, origin.source) ||
+        !sameSourceIdentity(source, origin.source) ||
         !origin.sourceLocation ||
-        !sameSourceIdentity(exactDocument.sourceIdentity, origin.sourceLocation.source) ||
-        origin.sourceLocation.range.from !== exactDocument.statements[origin.sourceStatementIndex]?.documentRange.from ||
-        origin.sourceLocation.range.to !== exactDocument.statements[origin.sourceStatementIndex]?.documentRange.to) return null;
-    const statement = exactDocument.statementMap.statementRangeById.get(origin.sourceIdentity.localIdentity);
+        !sameSourceIdentity(source, origin.sourceLocation.source) ||
+        origin.sourceLocation.range.from !== statements?.[origin.sourceStatementIndex]?.documentRange.from ||
+        origin.sourceLocation.range.to !== statements?.[origin.sourceStatementIndex]?.documentRange.to) return null;
+    const statement = sourceStatementMap?.statementRangeById.get(origin.sourceIdentity.localIdentity);
     if (!statement || statement.statementIndex !== origin.sourceStatementIndex) return null;
     return {
       runtimeElementId,
@@ -76,7 +85,7 @@ const ownerFromOrigin = (
       sourceStatementIndex: origin.sourceStatementIndex,
       statement,
       origin,
-      sourceDocumentId: exactDocument.documentId,
+      sourceDocumentId: source.documentId,
       sourceIdentity: origin.sourceIdentity,
       source: origin.source,
       sourceLocation: origin.sourceLocation
@@ -104,7 +113,7 @@ export const sourceOwnerForRuntimeElementId = (
   if (origin) {
     // A stale origin must fail closed. Falling through to byElementId here
     // would make a materialized child appear to own a runtime statement.
-    return ownerFromOrigin(document.statementMap, runtimeElementId, origin, document.moduleRuntimeContext);
+    return ownerFromOrigin(document, runtimeElementId, origin);
   }
 
   const statement = document.statementMap.byElementId.get(runtimeElementId);

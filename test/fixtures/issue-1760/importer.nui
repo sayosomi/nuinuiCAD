@@ -1,0 +1,5 @@
+nui 1
+import "./library.nui" as lib
+
+point ActualOrigin = coordinate(x: 100, y: 0)
+instance Actual = lib::Triangle(base: ActualOrigin, width: 80)

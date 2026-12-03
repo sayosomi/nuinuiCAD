@@ -16,7 +16,7 @@
 import type { DslSpan, DslStatement } from "../dsl/dslTypes";
 import { dslRequiredValueTypeOf, nominalRecordTypeOfDslValueType, type DslNonArrayValueType, type DslValueType } from "../dsl/dslValueTypes";
 
-export type ScopeKind = "root" | "group" | "then" | "else" | "forGroup" | "module" | "layout" | "extract";
+export type ScopeKind = "root" | "group" | "then" | "else" | "forGroup" | "module" | "layout" | "extract" | "example";
 export type ScopeId = string;
 
 export type LexicalScope = {
@@ -122,6 +122,8 @@ export const buildLexicalScopeIndex = (
       const parent = statements[enclosing.statementIndex];
       if (parent.kind === "group") {
         scopeId = `group:${resolveStatementId(enclosing.statementIndex, parent)}`;
+      } else if (parent.kind === "example") {
+        scopeId = `example:${resolveStatementId(enclosing.statementIndex, parent)}`;
       } else if (isForGroup(parent)) {
         scopeId = `for:${resolveStatementId(enclosing.statementIndex, parent)}`;
       } else if (isConditionalGroup(parent)) {
@@ -173,6 +175,8 @@ export const buildLexicalScopeIndex = (
       registerScope(`extract:${resolveStatementId(index, statement)}`, "extract", parentId, index);
     } else if (statement.kind === "group") {
       registerScope(`group:${resolveStatementId(index, statement)}`, "group", parentId, index);
+    } else if (statement.kind === "example") {
+      registerScope(`example:${resolveStatementId(index, statement)}`, "example", parentId, index);
     } else if (isForGroup(statement)) {
       registerScope(`for:${resolveStatementId(index, statement)}`, "forGroup", parentId, index);
     } else if (isConditionalGroup(statement)) {

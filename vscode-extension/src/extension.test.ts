@@ -587,7 +587,9 @@ vi.mock("./extractModuleCommandFeature", async (importOriginal) => {
   };
 });
 
-import { activate, registerModulePreviewHistoryFallback } from "./extension";
+import { activate } from "./extension";
+import { activate as activateProductionEntry } from "./extensionEntry";
+import exampleLibrary from "../../test/fixtures/issue-1760/library.nui?raw";
 
 const disposable = () => ({ dispose: vi.fn() });
 
@@ -963,7 +965,8 @@ const setup = (
   activeEditor: TestEditor | null = editorFor(),
   openDocuments?: TestDocument[],
   webviewEditableFocusContext?: WebviewEditableFocusContext,
-  startHost?: () => void
+  startHost?: () => void,
+  activateEntry = activate
 ) => {
   if (benchmark) process.env.NUINUICAD_VSCODE_BENCHMARK_CONFIG = JSON.stringify({ runId: "run-1", resultPath: "/tmp/result.json" });
   else delete process.env.NUINUICAD_VSCODE_BENCHMARK_CONFIG;
@@ -1146,7 +1149,7 @@ const setup = (
     return disposable();
   });
   startHost?.();
-  activate(context as unknown as Parameters<typeof activate>[0], webviewEditableFocusContext);
+  activateEntry(context as unknown as Parameters<typeof activate>[0], webviewEditableFocusContext);
   return context;
 };
 
@@ -5170,7 +5173,7 @@ describe("VS Code production document lifecycle", () => {
 
   it.each([
     "unchanged", "dirty editor", "saved write", "saved delete", "pending plan",
-    "retained publication", "before save dialog", "Source Reveal", "navigation", "placement commit"
+    "retained publication", "before save dialog", "Source Reveal", "navigation", "placement commit", "broken example"
   ] as const)(
     "guards Output Preview against a saved dependency race (%s)",
     async (scenario) => {
@@ -5185,7 +5188,8 @@ describe("VS Code production document lifecycle", () => {
       const source = [
         ...group,
         "layout L {", "  place G(at: (0, 0))", "}",
-        "svg Probe(layout: L, layers: [default], margin: 1)"
+        "svg Probe(layout: L, layers: [default], margin: 1)",
+        ...(scenario === "broken example" ? ["example {", '  unknown "}" // {', "}"] : [])
       ].join("\n");
       await Promise.all([
         writeFile(rootPath, source),
@@ -5288,7 +5292,28 @@ describe("VS Code production document lifecycle", () => {
         } else {
           expect(await screen.findByLabelText(/^output preview$/i)).toBeInTheDocument();
           expect(planAt(7), "initial plan uses saved bytes").toBeDefined();
-          if (scenario === "Source Reveal") {
+          if (scenario === "broken example") {
+            expect(currentGraph().snapshot.graph.valid).toBe(false);
+            expect(currentGraph().snapshot.formalOutput?.graph.valid).toBe(true);
+            expect(messages()).toContainEqual(expect.objectContaining({
+              type: "multiDocumentGraphPublication",
+              graph: expect.objectContaining({ valid: true }),
+              outputPreview: expect.objectContaining({
+                formalEvaluation: expect.objectContaining({ graphRevision: expect.any(Number) }),
+                sourceEditing: expect.objectContaining({ sourceText: source })
+              })
+            }));
+            await changeSavedDependency();
+            const plan = planAt(7);
+            if (!plan || plan.type !== "outputPreviewPlanResult" || !("plan" in plan)) throw new Error("missing original plan");
+            await messageHandlerFor(panel)({
+              type: "outputPreviewPlanRequest", requestId: 1760, graphAuthority: plan.graphAuthority, outputKey: `svg:${plan.plan.outputId}`
+            });
+            expect(messages()).toContainEqual(expect.objectContaining({
+              type: "outputPreviewPlanResult", requestId: 1760, error: expect.any(String)
+            }));
+            await waitFor(() => expect(planAt(9)).toBeDefined());
+          } else if (scenario === "Source Reveal") {
             const position = document.positionAt(source.indexOf("group G") + "group ".length);
             editor.selection = { anchor: position, active: position, start: position, end: position };
             mocks.activeTabInput = new mocks.TabInputText(document.uri);
@@ -6277,38 +6302,6 @@ describe("VS Code production document lifecycle", () => {
     expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommand", commandId: "redo" });
   });
 
-  it.each(["undo", "redo"] as const)(
-    "falls back to the active Module Preview for Canvas %s when no Canvas history session owns it",
-    (direction) => {
-      setup();
-      const panel = openPanelFor();
-      panel.active = false;
-      mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.modulePreview");
-      const fallback = vi.fn(() => true);
-      const registration = registerModulePreviewHistoryFallback(fallback);
-
-      commandHandlerFor(direction === "undo" ? "nuinuiCAD.canvasUndo" : "nuinuiCAD.canvasRedo")?.();
-
-      expect(fallback).toHaveBeenCalledWith(direction);
-      expect(mocks.showErrorMessage).not.toHaveBeenCalled();
-      expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasCommand" }));
-      registration.dispose();
-    }
-  );
-
-  it("keeps active Canvas history routing ahead of the Module Preview fallback", () => {
-    setup();
-    const panel = openPanelFor();
-    const fallback = vi.fn(() => true);
-    const registration = registerModulePreviewHistoryFallback(fallback);
-
-    commandHandlerFor("nuinuiCAD.canvasUndo")?.();
-
-    expect(fallback).not.toHaveBeenCalled();
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommand", commandId: "undo" });
-    registration.dispose();
-  });
-
   it.each(["undo", "redo"] as const)("uses the requested Canvas history direction when the native change has no explicit reason (%s)", async (direction) => {
     const document = documentFor("/tmp/history.nui", "file:///tmp/history.nui");
     const editor = editorFor(document);
@@ -7288,7 +7281,6 @@ describe("VS Code production document lifecycle", () => {
 
     for (const viewType of [
       "nuinuiCAD.outputPreview",
-      "nuinuiCAD.modulePreview",
       "unrelated.webview"
     ]) {
       mocks.activeTabInput = new mocks.TabInputWebview(viewType);
@@ -11111,4 +11103,40 @@ describe("SAY-81 Module instance Reveal feedback", () => {
       requestId: request!.requestId
     });
   });
+});
+
+it("#1760 production activation and Source events reuse the ordinary analysis sessions", async () => {
+  const document = documentFor("/tmp/1760-authoring.nui", "file:///tmp/1760-authoring.nui", exampleLibrary);
+  const editor = editorFor(document);
+  setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+  const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
+  await waitFor(() => expect(diagnostics.entries.get(document.uri.toString())).toEqual([]));
+  // One native language session and one multi-document root session serve the
+  // document across initial activation, caret movement, and edits.
+  const sessions = [...observationInstrumentation.languageSessions];
+  expect(sessions).toHaveLength(2);
+  expect([...mocks.commandHandlers.keys()].filter(name => /modulepreview/i.test(name))).toEqual([]);
+  expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+
+  const position = document.positionAt(exampleLibrary.indexOf("export module") + 14);
+  editor.selection = { active: position, anchor: position, start: position, end: position };
+  for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+  document.version += 1;
+  document.setSourceText(exampleLibrary.replace("width: 60", "width: Missing"));
+  emitDocumentChange(document);
+  await waitFor(() => expect(diagnostics.entries.get(document.uri.toString())).toEqual(expect.arrayContaining([
+    expect.objectContaining({ severity: 0 })
+  ])));
+  expect(observationInstrumentation.languageSessions).toEqual(sessions);
+  expect(observationInstrumentation.diagnosticCallSites.some(site => /registerModulePreview|modulePreviewFeature/.test(site))).toBe(false);
+  expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+
+  document.version += 1;
+  document.setSourceText(exampleLibrary);
+  emitDocumentChange(document);
+  await waitFor(() => expect(diagnostics.entries.get(document.uri.toString())).toEqual([]));
+  mocks.textDocuments = [];
+  mocks.activeTextEditor = null;
+  emitDocumentClose(document);
+  expect(observationInstrumentation.languageSessions).toEqual(sessions);
 });

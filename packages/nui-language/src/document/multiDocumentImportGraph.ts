@@ -75,6 +75,8 @@ export type MultiDocumentSourceArtifact<Metadata = unknown> = {
   source: MultiDocumentSourceSnapshot;
   parsed: ParseDslResult;
   statementIdByStatementIndex: ReadonlyMap<number, string>;
+  /** Exact authored identities when this artifact uses projected indexes. */
+  authoredStatementIds?: ReadonlyMap<number, string>;
   sourceLexicalNamespace: SourceLexicalNamespaceIndex;
   imports: readonly MultiDocumentImportDirective[];
   reExports: readonly FileReExportDescriptor[];
@@ -140,6 +142,7 @@ export type MultiDocumentImportGraph<Metadata = unknown> = {
 
 export type BuildMultiDocumentImportGraphInput<Metadata = unknown> = {
   root: RootCurrentSourceSnapshot;
+  rootPurpose?: "authoring" | "formal-output";
   loader: MultiDocumentSavedSourceLoader;
   cache?: SavedDocumentArtifactCache<Metadata>;
   declarationContributors?: readonly MultiDocumentDeclarationContributor<Metadata>[];
@@ -239,23 +242,31 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
   options: {
     declarationContributors?: readonly MultiDocumentDeclarationContributor<Metadata>[];
     statementIdByStatementIndex?: ReadonlyMap<number, string>;
+    rootPurpose?: "authoring" | "formal-output";
   } = {}
 ): MultiDocumentSourceArtifact<Metadata> => {
-  const parsed = parseDslSnapshot({
+  const authored = parseDslSnapshot({
     normalizedSource: source.normalizedSource,
     sourceRevision: source.kind === "root-current" ? source.sourceRevision : 0
   });
-  const statementIdByStatementIndex = statementIdsFor(
-    parsed,
+  const authoredIds = statementIdsFor(
+    authored,
     source.normalizedSource,
     options.statementIdByStatementIndex
   );
+  const projection = source.kind === "dependency-saved" || options.rootPurpose === "formal-output"
+    ? projectSourceWithoutExample(authored)
+    : null;
+  const parsed = projection?.parsed ?? authored;
+  const statementIdByStatementIndex = projection
+    ? projectStatementIndexMap(authoredIds, projection.indexes)!
+    : authoredIds;
   const imports: MultiDocumentImportDirective[] = [];
   const reExports: FileReExportDescriptor[] = [];
 
   parsed.statements.forEach((statement, statementIndex) => {
     const localIdentity = statementIdByStatementIndex.get(statementIndex)!;
-    if (statement.kind === "import") {
+    if (statement.kind === "import" && !statement.enclosing) {
       imports.push({
         statementIndex,
         identity: qualifySemanticIdentity(source.documentId, localIdentity),
@@ -264,7 +275,7 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
         alias: statement.alias,
         aliasLocation: payloadLocation(source, statement, "alias")
       });
-    } else if (statement.kind === "fileReExport") {
+    } else if (statement.kind === "fileReExport" && !statement.enclosing) {
       reExports.push({
         identity: qualifySemanticIdentity(source.documentId, localIdentity),
         location: payloadLocation(source, statement, "target"),
@@ -292,6 +303,8 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
   );
   const syntaxValid =
     hasCurrentSupportedVersion(parsed) &&
+    (!(source.kind === "dependency-saved" || options.rootPurpose === "formal-output") ||
+      projection !== null || !authored.statements.some((statement) => statement.kind === "example")) &&
     !parsed.diagnostics.some((diagnostic) => diagnostic.severity === "error") &&
     // Import-dependent value/type diagnostics are authoritative only after
     // the saved dependency catalogs have been resolved below. Lexical
@@ -303,6 +316,7 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
     source,
     parsed,
     statementIdByStatementIndex,
+    ...(projection ? { authoredStatementIds: authoredIds } : {}),
     sourceLexicalNamespace,
     imports,
     reExports,
@@ -536,6 +550,7 @@ export const buildMultiDocumentImportGraph = async <Metadata = unknown>(
   };
 
   const rootArtifact = analyzeMultiDocumentSource(input.root, {
+    rootPurpose: input.rootPurpose,
     declarationContributors: input.declarationContributors,
     statementIdByStatementIndex: input.rootStatementIdByStatementIndex
   });
@@ -681,3 +696,4 @@ export class MultiDocumentGraphCoordinator<Metadata = unknown> {
     }
   }
 }
+import { projectSourceWithoutExample, projectStatementIndexMap } from "../dsl/exampleSourceProjection";

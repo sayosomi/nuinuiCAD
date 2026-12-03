@@ -47,10 +47,8 @@ export const buildCadContainerIndex = ({
   const effectiveScopeIdByContainerId = new Map<ElementId, ScopeId>();
   for (const [scopeId, scope] of scopeIndex.scopes) {
     if (scope.openingStatementIndex === null) continue;
-    // printLayout is a lexical scalar scope, not a CAD geometry container.
-    // Its declarations still participate in the shared binding catalog, but
-    // they must not be forced through the element/container identity lane.
-    if (scope.kind === "layout" || scope.kind === "extract") continue;
+    // These scopes contribute Source bindings without owning CAD containers.
+    if (scope.kind === "layout" || scope.kind === "extract" || scope.kind === "example") continue;
     const containerId = reconciled.elementIdByStatementIndex.get(scope.openingStatementIndex);
     if (!containerId) {
       throw new Error(`containerIndex: no reconciled container id for scope ${scopeId}`);

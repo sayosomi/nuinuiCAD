@@ -1,26 +1,13 @@
-import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
-import { vscodeWebviewSurfaceDataAttribute, type VscodeCanvasCommandId } from "../../src/vscode/protocol";
 import {
   activate as activateExtension,
-  currentCanvasThemeGeneration,
-  extensionDisplayLanguage,
-  normalizedCanvasGridConfiguration,
-  registerModulePreviewHistoryFallback,
   deactivate as deactivateExtension
 } from "./extension";
-import { webviewPresentationFor } from "./webviewPresentationLocalization";
-import { createLanguageAnalysisSession, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
-import {
-  registerModulePreviewFeature,
-  type ModulePreviewFeature
-} from "./modulePreviewFeature";
 import {
   createMcpObservationBridge,
   NUI_MCP_OBSERVATION_SETTING
 } from "./mcpObservationBridge";
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
-import { activeRustEvaluationProcessOwner } from "./rustEvaluationProcessOwner";
 import { vscodeObservationState } from "./vscodeObservationState";
 import { createWebviewEditableFocusContext } from "./webviewEditableFocusContext";
 
@@ -44,87 +31,6 @@ const observationSnapshot = (includeSourceText: boolean): unknown => {
   };
 };
 
-const modulePreviewNonce = (): string => randomBytes(16).toString("hex");
-
-export const modulePreviewWebviewHtml = (
-  panel: vscode.WebviewPanel,
-  context: vscode.ExtensionContext
-): string => {
-  const presentation = webviewPresentationFor(extensionDisplayLanguage());
-  const script = panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, "dist", "webview.js"));
-  const style = panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, "dist", "webview.css"));
-  const nonce = modulePreviewNonce();
-  return `<!doctype html>
-<html lang="${presentation.locale}" ${vscodeWebviewSurfaceDataAttribute}="modulePreview">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="stylesheet" href="${style}" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; script-src 'nonce-${nonce}';" />
-  </head>
-  <body class="vscode-canvas-webview">
-    <div id="root"></div>
-    <script nonce="${nonce}" src="${script}"></script>
-  </body>
-</html>`;
-};
-
-const registerModulePreviewCommands = (
-  feature: ModulePreviewFeature
-): vscode.Disposable[] => {
-  const definitions: readonly [string, VscodeCanvasCommandId][] = [
-    ["nuinuiCAD.modulePreview.clearSelection", "clearCanvasSelection"],
-    ["nuinuiCAD.modulePreview.resetView", "resetCanvasView"],
-    ["nuinuiCAD.modulePreview.fitDrawing", "fitDrawing"],
-    ["nuinuiCAD.modulePreview.togglePointNames", "toggleCanvasPointNames"],
-    ["nuinuiCAD.modulePreview.toggleGeometryNames", "toggleCanvasGeometryNames"],
-    ["nuinuiCAD.modulePreview.togglePoints", "toggleCanvasPoints"]
-  ];
-  return definitions.map(([command, commandId]) =>
-    vscode.commands.registerCommand(command, () => feature.postCanvasCommandIfActive(commandId))
-  );
-};
-
-const registerModulePreview = (
-  context: vscode.ExtensionContext
-): void => {
-  const rustProcessOwner = activeRustEvaluationProcessOwner();
-  if (!rustProcessOwner) {
-    throw new Error("nuinuiCAD Module Preview requires the active VS Code Rust evaluation process owner.");
-  }
-
-  const analysisSessions = new Map<string, NuiLanguageAnalysisSession>();
-  const sessionFor = (document: vscode.TextDocument): NuiLanguageAnalysisSession => {
-    const key = document.uri.toString();
-    const existing = analysisSessions.get(key);
-    if (existing) return existing;
-    const session = createLanguageAnalysisSession(document.getText());
-    analysisSessions.set(key, session);
-    return session;
-  };
-
-  const feature = registerModulePreviewFeature({
-    languageAnalysisSessionFor: sessionFor,
-    canvasThemeGeneration: currentCanvasThemeGeneration,
-    webviewHtml: (panel) => modulePreviewWebviewHtml(panel, context),
-    canvasGridSettings: normalizedCanvasGridConfiguration,
-    evaluateWithRust: (input) => rustProcessOwner.get().request(input)
-  });
-  const closeListener = vscode.workspace.onDidCloseTextDocument((document) => {
-    analysisSessions.delete(document.uri.toString());
-  });
-  const disposeAnalysisSessions = {
-    dispose: () => analysisSessions.clear()
-  };
-  context.subscriptions.push(
-    feature,
-    registerModulePreviewHistoryFallback((direction) => feature.handoffNativeHistoryIfActive(direction)),
-    ...registerModulePreviewCommands(feature),
-    closeListener,
-    disposeAnalysisSessions
-  );
-};
-
 export const activate = (context: vscode.ExtensionContext): void => {
   const webviewEditableFocusContext = createWebviewEditableFocusContext(
     (key, value) => vscode.commands.executeCommand("setContext", key, value)
@@ -134,7 +40,6 @@ export const activate = (context: vscode.ExtensionContext): void => {
   context.subscriptions.push(multiDocumentHost);
 
   activateExtension(context, webviewEditableFocusContext);
-  registerModulePreview(context);
 
   const bridge = createMcpObservationBridge({
     configured: vscode.workspace.getConfiguration("nuinuiCAD").get<boolean>(NUI_MCP_OBSERVATION_SETTING, false),
