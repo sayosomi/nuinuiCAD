@@ -336,6 +336,24 @@ const isPublicIdentity = (
   [...node.publicApi.publicEntriesByName.values()].some((entry) => sameIdentity(entry.identity, identity))
 ));
 
+const authoredIdentityAuthoritiesAreCompatible = (
+  indexes: readonly MultiDocumentSemanticOccurrenceIndex[]
+): boolean => {
+  const authoredIdentityOwners = new Map<string, string>();
+  for (const index of indexes) {
+    for (const node of index.graph.nodes.values()) {
+      const source = node.artifact.source;
+      const authoredIds = node.artifact.authoredStatementIds ?? node.artifact.statementIdByStatementIndex;
+      const sourceKey = JSON.stringify([source.documentId, source.normalizedSource]);
+      const identityKey = JSON.stringify([...authoredIds].sort(([left], [right]) => left - right));
+      const previous = authoredIdentityOwners.get(sourceKey);
+      if (previous !== undefined && previous !== identityKey) return false;
+      authoredIdentityOwners.set(sourceKey, identityKey);
+    }
+  }
+  return true;
+};
+
 const preferredUniverse = (
   indexes: readonly MultiDocumentSemanticOccurrenceIndex[]
 ): {
@@ -343,6 +361,7 @@ const preferredUniverse = (
   occurrences: readonly MultiDocumentSemanticOccurrence[];
 } | null => {
   if (indexes.some((index) => !index.valid)) return null;
+  if (!authoredIdentityAuthoritiesAreCompatible(indexes)) return null;
   // A current view may replace saved ranges, but cannot make graphs built
   // against incompatible saved dependencies into one coherent universe.
   // Inspect the graph owners even when a view already replaced their ranges.
@@ -519,6 +538,9 @@ export const planMultiDocumentRename = (input: {
   const indexes = publicTarget
     ? [input.index, ...(input.reverseImporters as Extract<MultiDocumentReverseImporterDiscovery, { status: "complete" }>).indexes]
     : [input.index];
+  if (!authoredIdentityAuthoritiesAreCompatible(indexes)) {
+    return { status: "rejected", reason: "unsafe-edit-proof" };
+  }
   const universe = preferredUniverse(indexes);
   if (!universe) return { status: "rejected", reason: "stale-or-invalid" };
 

@@ -111,6 +111,102 @@ const exactOccurrenceProof: MultiDocumentRenameDocumentProof = ({ source, occurr
   }))
 });
 
+const buildMarkerIdentityFixture = async () => {
+  const sharedSourceText = [
+    "nui 1",
+    "point Anchor = coordinate(x: 0, y: 0)",
+    "point Guide = coordinate(x: 10, y: 0)"
+  ].join("\n");
+  const librarySourceText = [
+    "nui 1",
+    'import "./shared.nui" as shared',
+    "export module Marker() {",
+    "}"
+  ].join("\n");
+  const mainSourceText = [
+    "nui 1",
+    'import "./library.nui" as lib',
+    "export lib::Marker"
+  ].join("\n");
+  const librarySaved = savedSource("marker-library", "sha256:marker-library", librarySourceText);
+  const sharedSaved = savedSource("marker-shared", "sha256:marker-shared", sharedSourceText);
+  const mainRoot = rootSource("marker-main", mainSourceText, 1);
+  const mainGraph = await buildMultiDocumentImportGraph({
+    root: mainRoot,
+    loader: loaderFrom(new Map([
+      [`${mainRoot.documentId}|./library.nui`, librarySaved],
+      [`${librarySaved.documentId}|./shared.nui`, sharedSaved]
+    ])),
+    declarationContributors: [moduleDeclarationContributor]
+  });
+  const savedNode = mainGraph.nodes.get(librarySaved.documentId)!;
+  const savedIds = savedNode.artifact.authoredStatementIds ?? savedNode.artifact.statementIdByStatementIndex;
+  const conflictingIds = new Map([...savedIds].map(([index, id]) => [index, `conflict:${id}`]));
+  const sharedSavedNode = mainGraph.nodes.get(sharedSaved.documentId)!;
+  const sharedIds = sharedSavedNode.artifact.authoredStatementIds ?? sharedSavedNode.artifact.statementIdByStatementIndex;
+  const conflictingSharedIds = new Map([...sharedIds].map(([index, id]) => [index, `conflict:${id}`]));
+  const prefixedIds = (ids: ReadonlyMap<number, string>, prefix: string) =>
+    new Map([...ids].map(([index, id]) => [index, `${prefix}:${id}`]));
+  const libraryRoot = rootSource("marker-library", librarySourceText, 4);
+  const buildLibraryRoot = (
+    ids: ReadonlyMap<number, string>,
+    sharedStatementIds: ReadonlyMap<number, string> = sharedIds
+  ) => buildMultiDocumentImportGraph({
+    root: libraryRoot,
+    loader: loaderFrom(new Map([[`${libraryRoot.documentId}|./shared.nui`, sharedSaved]])),
+    declarationContributors: [moduleDeclarationContributor],
+    rootStatementIdByStatementIndex: ids,
+    savedDependencyStatementIdsForDocument: (source) =>
+      source.documentId === sharedSaved.documentId ? sharedStatementIds : undefined
+  });
+  const conflictingLibraryGraph = await buildLibraryRoot(conflictingIds);
+  const matchingLibraryGraph = await buildLibraryRoot(savedIds);
+  const conflictingSharedSavedLibraryGraph = await buildLibraryRoot(savedIds, conflictingSharedIds);
+  const sharedRoot = rootSource("marker-shared", sharedSourceText, 5);
+  const buildSharedRoot = (source: RootCurrentSourceSnapshot, ids: ReadonlyMap<number, string>) =>
+    buildMultiDocumentImportGraph({
+      root: source,
+      loader: loaderFrom(new Map()),
+      declarationContributors: [moduleDeclarationContributor],
+      rootStatementIdByStatementIndex: ids
+    });
+  const conflictingSharedRootGraph = await buildSharedRoot(sharedRoot, conflictingSharedIds);
+  const matchingSharedRootGraph = await buildSharedRoot(sharedRoot, sharedIds);
+  const differentDocumentSharedGraph = await buildSharedRoot(
+    rootSource("marker-shared-other", sharedSourceText, 6),
+    prefixedIds(sharedIds, "other-document")
+  );
+  const changedSharedSourceText = `${sharedSourceText}\n// changed authored source`;
+  const changedSharedSourceGraph = await buildSharedRoot(
+    rootSource("marker-shared", changedSharedSourceText, 7),
+    prefixedIds(sharedIds, "changed-source")
+  );
+  return {
+    librarySourceText,
+    mainSourceText,
+    sharedSourceText,
+    librarySaved,
+    sharedSaved,
+    mainRoot,
+    mainGraph,
+    conflictingLibraryGraph,
+    matchingLibraryGraph,
+    conflictingSharedSavedLibraryGraph,
+    conflictingSharedRootGraph,
+    matchingSharedRootGraph,
+    differentDocumentSharedGraph,
+    changedSharedSourceGraph,
+    mainIndex: buildMultiDocumentSemanticOccurrenceIndex({ graph: mainGraph }),
+    conflictingLibraryIndex: buildMultiDocumentSemanticOccurrenceIndex({ graph: conflictingLibraryGraph }),
+    matchingLibraryIndex: buildMultiDocumentSemanticOccurrenceIndex({ graph: matchingLibraryGraph }),
+    conflictingSharedSavedLibraryIndex: buildMultiDocumentSemanticOccurrenceIndex({ graph: conflictingSharedSavedLibraryGraph }),
+    conflictingSharedRootIndex: buildMultiDocumentSemanticOccurrenceIndex({ graph: conflictingSharedRootGraph }),
+    matchingSharedRootIndex: buildMultiDocumentSemanticOccurrenceIndex({ graph: matchingSharedRootGraph }),
+    differentDocumentSharedIndex: buildMultiDocumentSemanticOccurrenceIndex({ graph: differentDocumentSharedGraph }),
+    changedSharedSourceIndex: buildMultiDocumentSemanticOccurrenceIndex({ graph: changedSharedSourceGraph })
+  };
+};
+
 describe("multi-document language queries", () => {
   it("returns a document-qualified Definition target for a flattened re-export member", async () => {
     const fixture = await buildFixture();
@@ -277,4 +373,311 @@ describe("multi-document language queries", () => {
 
     expect(result).toEqual({ status: "rejected", reason: "unsafe-edit-proof" });
   });
+
+  it.each([
+    ["declaration", "forward"],
+    ["declaration", "reverse"],
+    ["usage", "forward"],
+    ["usage", "reverse"]
+  ] as const)(
+    "rejects References with conflicting same-source identities from the %s origin (%s candidate order)",
+    async (origin, candidateOrder) => {
+      const fixture = await buildMarkerIdentityFixture();
+      expect(fixture.mainGraph.valid).toBe(true);
+      expect(fixture.conflictingLibraryGraph.valid).toBe(true);
+      expect([...(
+        fixture.conflictingLibraryGraph.nodes.get(fixture.librarySaved.documentId)!.artifact.statementIdByStatementIndex
+      )]).not.toEqual([...(fixture.mainGraph.nodes.get(fixture.librarySaved.documentId)!.artifact.authoredStatementIds ??
+        fixture.mainGraph.nodes.get(fixture.librarySaved.documentId)!.artifact.statementIdByStatementIndex)]);
+      const declarationOffset = fixture.librarySourceText.indexOf("Marker") + 1;
+      const usageOffset = fixture.mainSourceText.lastIndexOf("Marker") + 1;
+      const index = origin === "declaration" ? fixture.conflictingLibraryIndex : fixture.mainIndex;
+      const documentId = origin === "declaration" ? fixture.librarySaved.documentId : fixture.mainRoot.documentId;
+      const position = origin === "declaration" ? declarationOffset : usageOffset;
+      const candidates = origin === "declaration"
+        ? [fixture.mainIndex, fixture.conflictingLibraryIndex]
+        : [fixture.conflictingLibraryIndex, fixture.mainIndex];
+      if (candidateOrder === "reverse") candidates.reverse();
+      const result = queryMultiDocumentReferences({
+        index,
+        documentId,
+        position,
+        reverseImporters: { status: "complete", indexes: candidates }
+      });
+
+      expect(result).toBeNull();
+    }
+  );
+
+  it.each([
+    ["declaration", "forward"],
+    ["declaration", "reverse"],
+    ["usage", "forward"],
+    ["usage", "reverse"]
+  ] as const)(
+    "rejects Rename before proof when authorities conflict from the %s origin (%s candidate order)",
+    async (origin, candidateOrder) => {
+      const fixture = await buildMarkerIdentityFixture();
+      const proofCalls: string[] = [];
+      const candidates = [fixture.mainIndex, fixture.conflictingLibraryIndex];
+      if (candidateOrder === "reverse") candidates.reverse();
+      const result = planMultiDocumentRename({
+        index: origin === "declaration" ? fixture.conflictingLibraryIndex : fixture.mainIndex,
+        documentId: origin === "declaration" ? fixture.librarySaved.documentId : fixture.mainRoot.documentId,
+        position: origin === "declaration"
+          ? fixture.librarySourceText.indexOf("Marker") + 1
+          : fixture.mainSourceText.lastIndexOf("Marker") + 1,
+        newName: "MarkerNew",
+        reverseImporters: { status: "complete", indexes: candidates },
+        proveDocument: (input) => {
+          proofCalls.push(String(input.source.documentId));
+          return exactOccurrenceProof(input);
+        }
+      });
+
+      expect(result.status).toBe("rejected");
+      expect(proofCalls).toEqual([]);
+    }
+  );
+
+  it("keeps References and exact two-token Rename complete with matching identity authorities from both origins", async () => {
+    const fixture = await buildMarkerIdentityFixture();
+    const declarationOffset = fixture.librarySourceText.indexOf("Marker") + 1;
+    const usageOffset = fixture.mainSourceText.lastIndexOf("Marker") + 1;
+    const declarationReferences = queryMultiDocumentReferences({
+      index: fixture.matchingLibraryIndex,
+      documentId: fixture.librarySaved.documentId,
+      position: declarationOffset,
+      reverseImporters: { status: "complete", indexes: [fixture.mainIndex] }
+    });
+    const usageReferences = queryMultiDocumentReferences({
+      index: fixture.mainIndex,
+      documentId: fixture.mainRoot.documentId,
+      position: usageOffset,
+      reverseImporters: { status: "complete", indexes: [fixture.matchingLibraryIndex] }
+    });
+    expect(declarationReferences).not.toBeNull();
+    expect(declarationReferences?.references).toHaveLength(1);
+    expect(usageReferences).not.toBeNull();
+    expect(usageReferences?.references).toHaveLength(1);
+
+    const renamePlans = [] as Extract<ReturnType<typeof planMultiDocumentRename>, { status: "ok" }>["plan"][];
+    for (const [index, documentId, position, reverse] of [
+      [fixture.matchingLibraryIndex, fixture.librarySaved.documentId, declarationOffset, fixture.mainIndex],
+      [fixture.mainIndex, fixture.mainRoot.documentId, usageOffset, fixture.matchingLibraryIndex]
+    ] as const) {
+      const result = planMultiDocumentRename({
+        index,
+        documentId,
+        position,
+        newName: "MarkerNew",
+        reverseImporters: { status: "complete", indexes: [reverse] },
+        proveDocument: exactOccurrenceProof
+      });
+      expect(result.status).toBe("ok");
+      if (result.status !== "ok") continue;
+      expect(result.plan.documents).toHaveLength(2);
+      expect(result.plan.documents.flatMap((document) => document.edits.map((edit) => edit.expectedText)))
+        .toEqual(["Marker", "Marker"]);
+      renamePlans.push(result.plan);
+    }
+
+    const acceptedPlan = renamePlans[0]!;
+    expect(acceptedPlan.documents.map((document) => [
+      String(document.source.documentId),
+      document.edits.map((edit) => [edit.expectedText, edit.newText])
+    ])).toEqual([
+      [String(fixture.librarySaved.documentId), [["Marker", "MarkerNew"]]],
+      [String(fixture.mainRoot.documentId), [["Marker", "MarkerNew"]]]
+    ]);
+    const updatedLibraryText = applyPlannedEdits(fixture.librarySourceText, acceptedPlan.documents
+      .find((document) => document.source.documentId === fixture.librarySaved.documentId)!.edits);
+    const updatedMainText = applyPlannedEdits(fixture.mainSourceText, acceptedPlan.documents
+      .find((document) => document.source.documentId === fixture.mainRoot.documentId)!.edits);
+    expect(updatedLibraryText).toBe(fixture.librarySourceText.replace("Marker", "MarkerNew"));
+    expect(updatedMainText).toBe(fixture.mainSourceText.replace("Marker", "MarkerNew"));
+
+    const updatedLibrary = savedSource("marker-library", "sha256:marker-library-renamed", updatedLibraryText);
+    const updatedMain = rootSource("marker-main", updatedMainText, 2);
+    const updatedGraph = await buildMultiDocumentImportGraph({
+      root: updatedMain,
+      loader: loaderFrom(new Map([
+        [`${updatedMain.documentId}|./library.nui`, updatedLibrary],
+        [`${updatedLibrary.documentId}|./shared.nui`, fixture.sharedSaved]
+      ])),
+      declarationContributors: [moduleDeclarationContributor]
+    });
+    expect(updatedGraph.valid).toBe(true);
+    expect(updatedGraph.diagnostics).toEqual([]);
+    expect(updatedGraph.nodes.get(updatedLibrary.documentId)?.publicApi.publicEntriesByName.has("MarkerNew")).toBe(true);
+  });
+
+  it("preserves References and exact Rename for matching root-current and dependency-saved shared identities", async () => {
+    const fixture = await buildMarkerIdentityFixture();
+    const savedSharedIds = fixture.mainGraph.nodes.get(fixture.sharedSaved.documentId)!.artifact.authoredStatementIds ??
+      fixture.mainGraph.nodes.get(fixture.sharedSaved.documentId)!.artifact.statementIdByStatementIndex;
+    const currentSharedIds = fixture.matchingSharedRootGraph.nodes.get(fixture.sharedSaved.documentId)!.artifact.authoredStatementIds ??
+      fixture.matchingSharedRootGraph.nodes.get(fixture.sharedSaved.documentId)!.artifact.statementIdByStatementIndex;
+    expect([...savedSharedIds]).toEqual([...currentSharedIds]);
+
+    const usageOffset = fixture.mainSourceText.lastIndexOf("Marker") + 1;
+    const references = queryMultiDocumentReferences({
+      index: fixture.mainIndex,
+      documentId: fixture.mainRoot.documentId,
+      position: usageOffset,
+      reverseImporters: { status: "complete", indexes: [fixture.matchingSharedRootIndex] }
+    });
+    const rename = planMultiDocumentRename({
+      index: fixture.mainIndex,
+      documentId: fixture.mainRoot.documentId,
+      position: usageOffset,
+      newName: "MarkerNew",
+      reverseImporters: { status: "complete", indexes: [fixture.matchingSharedRootIndex] },
+      proveDocument: exactOccurrenceProof
+    });
+
+    expect(references).not.toBeNull();
+    expect(references?.references).toHaveLength(1);
+    expect(rename.status).toBe("ok");
+    if (rename.status !== "ok") return;
+    expect(rename.plan.documents).toHaveLength(2);
+    expect(rename.plan.documents.flatMap((document) => document.edits.map((edit) => [edit.expectedText, edit.newText])))
+      .toEqual([["Marker", "MarkerNew"], ["Marker", "MarkerNew"]]);
+  });
+
+  it.each([
+    ["saved owners with the same fingerprint", "saved-saved", "declaration", "forward"],
+    ["saved owners with the same fingerprint", "saved-saved", "declaration", "reverse"],
+    ["saved owners with the same fingerprint", "saved-saved", "usage", "forward"],
+    ["saved owners with the same fingerprint", "saved-saved", "usage", "reverse"],
+    ["root-current and dependency-saved owners", "root-saved", "declaration", "forward"],
+    ["root-current and dependency-saved owners", "root-saved", "declaration", "reverse"],
+    ["root-current and dependency-saved owners", "root-saved", "usage", "forward"],
+    ["root-current and dependency-saved owners", "root-saved", "usage", "reverse"]
+  ] as const)(
+    "rejects References and Rename before proof when an unrelated shared dependency conflicts between %s (%s order, %s origin)",
+    async (ownerRelation, ownerKind, origin, candidateOrder) => {
+      const fixture = await buildMarkerIdentityFixture();
+      const sharedArtifact = (graph: typeof fixture.mainGraph) => graph.nodes.get(fixture.sharedSaved.documentId)!.artifact;
+      const mainSharedArtifact = sharedArtifact(fixture.mainGraph);
+      const conflictingIndex = ownerKind === "saved-saved"
+        ? fixture.conflictingSharedSavedLibraryIndex
+        : fixture.conflictingSharedRootIndex;
+      const conflictingGraph = ownerKind === "saved-saved"
+        ? fixture.conflictingSharedSavedLibraryGraph
+        : fixture.conflictingSharedRootGraph;
+      const conflictingSharedArtifact = conflictingGraph.nodes.get(fixture.sharedSaved.documentId)!.artifact;
+      const selectedLibraryArtifact = fixture.matchingLibraryGraph.nodes.get(fixture.librarySaved.documentId)!.artifact;
+      const mainLibraryArtifact = fixture.mainGraph.nodes.get(fixture.librarySaved.documentId)!.artifact;
+
+      expect(fixture.mainGraph.valid).toBe(true);
+      expect(conflictingGraph.valid).toBe(true);
+      expect([...(
+        selectedLibraryArtifact.authoredStatementIds ?? selectedLibraryArtifact.statementIdByStatementIndex
+      )]).toEqual([...(mainLibraryArtifact.authoredStatementIds ?? mainLibraryArtifact.statementIdByStatementIndex)]);
+      expect(mainSharedArtifact.source.documentId).toBe(fixture.sharedSaved.documentId);
+      expect(mainSharedArtifact.source.normalizedSource).toBe(fixture.sharedSourceText);
+      expect(conflictingSharedArtifact.source.documentId).toBe(fixture.sharedSaved.documentId);
+      expect(conflictingSharedArtifact.source.normalizedSource).toBe(fixture.sharedSourceText);
+      expect([...(
+        mainSharedArtifact.authoredStatementIds ?? mainSharedArtifact.statementIdByStatementIndex
+      )]).not.toEqual([...(conflictingSharedArtifact.authoredStatementIds ??
+        conflictingSharedArtifact.statementIdByStatementIndex)]);
+      if (ownerKind === "saved-saved") {
+        expect(mainSharedArtifact.source.kind).toBe("dependency-saved");
+        expect(conflictingSharedArtifact.source.kind).toBe("dependency-saved");
+        if (mainSharedArtifact.source.kind === "dependency-saved" &&
+          conflictingSharedArtifact.source.kind === "dependency-saved") {
+          expect(mainSharedArtifact.source.savedSourceFingerprint)
+            .toBe(conflictingSharedArtifact.source.savedSourceFingerprint);
+        }
+      } else {
+        expect(mainSharedArtifact.source.kind).toBe("dependency-saved");
+        expect(conflictingSharedArtifact.source.kind).toBe("root-current");
+      }
+
+      const selectedIndex = origin === "declaration" ? fixture.matchingLibraryIndex : fixture.mainIndex;
+      const selectedDocumentId = origin === "declaration" ? fixture.librarySaved.documentId : fixture.mainRoot.documentId;
+      const selectedPosition = origin === "declaration"
+        ? fixture.librarySourceText.indexOf("Marker") + 1
+        : fixture.mainSourceText.lastIndexOf("Marker") + 1;
+      const candidates = origin === "declaration"
+        ? [fixture.mainIndex, conflictingIndex]
+        : [fixture.matchingLibraryIndex, conflictingIndex];
+      if (candidateOrder === "reverse") candidates.reverse();
+
+      const references = queryMultiDocumentReferences({
+        index: selectedIndex,
+        documentId: selectedDocumentId,
+        position: selectedPosition,
+        reverseImporters: { status: "complete", indexes: candidates }
+      });
+      const proofCalls: string[] = [];
+      const rename = planMultiDocumentRename({
+        index: selectedIndex,
+        documentId: selectedDocumentId,
+        position: selectedPosition,
+        newName: "MarkerNew",
+        reverseImporters: { status: "complete", indexes: candidates },
+        proveDocument: (input) => {
+          proofCalls.push(String(input.source.documentId));
+          return exactOccurrenceProof(input);
+        }
+      });
+
+      expect.soft(references, ownerRelation).toBeNull();
+      expect.soft(rename.status, ownerRelation).toBe("rejected");
+      expect.soft(proofCalls, ownerRelation).toEqual([]);
+    }
+  );
+
+  it.each([
+    ["a different canonical document", "different-document"],
+    ["a different normalized source", "different-source"]
+  ] as const)("preserves complete References and exact Rename across %s", async (_control, controlKind) => {
+    const fixture = await buildMarkerIdentityFixture();
+    const controlIndex = controlKind === "different-document"
+      ? fixture.differentDocumentSharedIndex
+      : fixture.changedSharedSourceIndex;
+    const usageOffset = fixture.mainSourceText.lastIndexOf("Marker") + 1;
+    const references = queryMultiDocumentReferences({
+      index: fixture.mainIndex,
+      documentId: fixture.mainRoot.documentId,
+      position: usageOffset,
+      reverseImporters: { status: "complete", indexes: [controlIndex] }
+    });
+    const proofCalls: string[] = [];
+    const rename = planMultiDocumentRename({
+      index: fixture.mainIndex,
+      documentId: fixture.mainRoot.documentId,
+      position: usageOffset,
+      newName: "MarkerNew",
+      reverseImporters: { status: "complete", indexes: [controlIndex] },
+      proveDocument: (input) => {
+        proofCalls.push(String(input.source.documentId));
+        return exactOccurrenceProof(input);
+      }
+    });
+
+    expect(fixture.mainGraph.valid).toBe(true);
+    expect(controlIndex.valid).toBe(true);
+    expect(references).not.toBeNull();
+    expect(references?.references).toHaveLength(1);
+    expect(rename.status).toBe("ok");
+    if (rename.status !== "ok") return;
+    expect(rename.plan.documents).toHaveLength(2);
+    expect(rename.plan.documents.flatMap((document) => document.edits.map((edit) => [edit.expectedText, edit.newText])))
+      .toEqual([["Marker", "MarkerNew"], ["Marker", "MarkerNew"]]);
+    expect(proofCalls).toHaveLength(2);
+  });
 });
+
+const applyPlannedEdits = (
+  source: string,
+  edits: readonly { from: number; to: number; expectedText: string; newText: string }[]
+) => [...edits]
+  .sort((left, right) => right.from - left.from || right.to - left.to)
+  .reduce((current, edit) => {
+    if (current.slice(edit.from, edit.to) !== edit.expectedText) throw new Error("rename plan did not match the fixture token");
+    return current.slice(0, edit.from) + edit.newText + current.slice(edit.to);
+  }, source);

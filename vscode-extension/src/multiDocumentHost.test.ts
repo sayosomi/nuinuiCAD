@@ -154,6 +154,7 @@ import {
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
   buildMultiDocumentSemanticOccurrenceIndex,
+  type MultiDocumentImportGraph,
   moduleDeclarationContributor
 } from "@nuinuicad/nui-language/workspace";
 import { queryDslSignatureHelp } from "@nuinuicad/nui-language";
@@ -287,6 +288,368 @@ afterEach(() => {
 });
 
 describe("VS Code completion with the active Module host", () => {
+  it("keeps Statement identity and provider results through importer close, library open, and importer reopen", async () => {
+    const mainPath = "/workspace/issue-1900/main.nui";
+    const libraryPath = "/workspace/issue-1900/library.nui";
+    const librarySource = [
+      "nui 1",
+      "",
+      "export module Marker(base: point) {",
+      "  export point Tip = offset(from: base, dx: 10, dy: 0)",
+      "}"
+    ].join("\n");
+    const mainSource = [
+      "nui 1",
+      'import "./library.nui" as lib',
+      "",
+      "point A = coordinate(x: 0, y: 0)",
+      "instance B = lib::Marker(base: A)",
+      "point C = offset(from: B::Tip, dx: 0, dy: 10)"
+    ].join("\n");
+    const library = documentFor(libraryPath, librarySource);
+    const main = documentFor(mainPath, mainSource);
+    mocks.files.set(libraryPath, encoder.encode(librarySource));
+    mocks.files.set(mainPath, encoder.encode(mainSource));
+    mocks.findFiles.mockResolvedValue([
+      vscode.Uri.file(libraryPath) as unknown as TestUri,
+      vscode.Uri.file(mainPath) as unknown as TestUri
+    ]);
+    mocks.textDocuments = [main];
+    const host = createVscodeModuleMultiDocumentHost();
+    const currentGraphFor = (document: TestDocument) => (
+      host as unknown as {
+        rootByDocumentId: Map<string, { graph: MultiDocumentImportGraph<unknown> | null }>;
+      }
+    ).rootByDocumentId.get(String(canonicalVscodeDocumentId(document.uri)))?.graph ?? null;
+    const authoredIdsFor = (graph: MultiDocumentImportGraph<unknown>, documentPath: string) => {
+      const artifact = graph.nodes.get(String(canonicalVscodeDocumentId(vscode.Uri.file(documentPath))))!.artifact;
+      return artifact.authoredStatementIds ?? artifact.statementIdByStatementIndex;
+    };
+    const identityForName = (graph: MultiDocumentImportGraph<unknown>, documentPath: string, name: string) => {
+      const artifact = graph.nodes.get(String(canonicalVscodeDocumentId(vscode.Uri.file(documentPath))))!.artifact;
+      const index = artifact.parsed.statements.findIndex((statement) => statement.name === name);
+      return (artifact.authoredStatementIds ?? artifact.statementIdByStatementIndex).get(index);
+    };
+
+    host.start();
+    try {
+      await vi.waitFor(() => expect(currentGraphFor(main)?.valid).toBe(true));
+      const originalMainGraph = currentGraphFor(main)!;
+      const originalSavedArtifact = originalMainGraph.nodes.get(String(canonicalVscodeDocumentId(library.uri)))!.artifact;
+
+      mocks.textDocuments = [];
+      for (const listener of mocks.closeListeners) listener(main);
+      expect(mocks.publications.at(-1)?.publication).toMatchObject({ status: "unavailable", graph: null });
+      expect(currentGraphFor(main)).toBeNull();
+
+      mocks.textDocuments = [library];
+      for (const listener of mocks.openListeners) listener(library);
+      await vi.waitFor(() => expect(currentGraphFor(library)?.valid).toBe(true));
+      const libraryGraph = currentGraphFor(library)!;
+      expect(libraryGraph.nodes.get(String(canonicalVscodeDocumentId(library.uri)))!.artifact).not.toBe(originalSavedArtifact);
+
+      const reopenedMain = documentFor(mainPath, mainSource, { version: 2 });
+      mocks.textDocuments = [library, reopenedMain];
+      for (const listener of mocks.openListeners) listener(reopenedMain);
+      await vi.waitFor(() => expect(currentGraphFor(reopenedMain)?.valid).toBe(true));
+      const reopenedGraph = currentGraphFor(reopenedMain)!;
+      const reopenedLibraryNode = reopenedGraph.nodes.get(String(canonicalVscodeDocumentId(library.uri)))!;
+
+      expect.soft(reopenedGraph.valid).toBe(true);
+      expect.soft(reopenedLibraryNode.valid).toBe(true);
+      expect.soft(reopenedLibraryNode.artifact).toBe(originalSavedArtifact);
+      expect.soft([...authoredIdsFor(reopenedGraph, libraryPath)]).toEqual([...authoredIdsFor(libraryGraph, libraryPath)]);
+      expect.soft(identityForName(reopenedGraph, libraryPath, "Marker")).toBe(identityForName(libraryGraph, libraryPath, "Marker"));
+      expect.soft(identityForName(reopenedGraph, libraryPath, "Tip")).toBe(identityForName(libraryGraph, libraryPath, "Tip"));
+
+      const callOffset = mainSource.lastIndexOf("Marker") + 2;
+      const callPosition = normalizedPositionAt(mainSource, callOffset);
+      const definition = handledValue(await host.provideDefinition(asTextDocument(reopenedMain), callPosition));
+      expect.soft(definition?.[0]?.targetUri.fsPath).toBe(libraryPath);
+
+      const declarationPosition = new vscode.Position(2, librarySource.split("\n")[2]!.indexOf("Marker") + 2);
+      const referencesWithDeclaration = handledValue(await host.provideReferences(
+        asTextDocument(library), declarationPosition, true
+      ));
+      const referencesWithoutDeclaration = handledValue(await host.provideReferences(
+        asTextDocument(library), declarationPosition, false
+      ));
+      const callReferencesWithDeclaration = handledValue(await host.provideReferences(
+        asTextDocument(reopenedMain), callPosition, true
+      ));
+      const callReferencesWithoutDeclaration = handledValue(await host.provideReferences(
+        asTextDocument(reopenedMain), callPosition, false
+      ));
+      expect.soft(referencesWithDeclaration.map(({ uri }) => uri.fsPath).sort()).toEqual([libraryPath, mainPath]);
+      expect.soft(referencesWithoutDeclaration.map(({ uri }) => uri.fsPath)).toEqual([mainPath]);
+      expect.soft(callReferencesWithDeclaration.map(({ uri }) => uri.fsPath).sort()).toEqual([libraryPath, mainPath]);
+      expect.soft(callReferencesWithoutDeclaration.map(({ uri }) => uri.fsPath)).toEqual([mainPath]);
+
+      const rename = handledValue(await host.provideRenameEdits(
+        asTextDocument(library), declarationPosition, "MarkerNew"
+      )) as unknown as { replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }> };
+      const callRename = handledValue(await host.provideRenameEdits(
+        asTextDocument(reopenedMain), callPosition, "MarkerNew"
+      )) as unknown as { replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }> };
+      const sourceByPath = new Map([[libraryPath, librarySource], [mainPath, mainSource]]);
+      const footprint = (plan: typeof rename) => plan.replacements.map(({ uri, range, newText }) => {
+          const source = sourceByPath.get(uri.fsPath)!;
+          const start = uri.fsPath === libraryPath ? library.offsetAt(range.start) : reopenedMain.offsetAt(range.start);
+          const end = uri.fsPath === libraryPath ? library.offsetAt(range.end) : reopenedMain.offsetAt(range.end);
+          return { path: uri.fsPath, oldText: source.slice(start, end), newText };
+        });
+      const renameFootprint = footprint(rename);
+      expect.soft(renameFootprint).toEqual([
+        { path: libraryPath, oldText: "Marker", newText: "MarkerNew" },
+        { path: mainPath, oldText: "Marker", newText: "MarkerNew" }
+      ]);
+      expect.soft(footprint(callRename)).toEqual(renameFootprint);
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("shares Host identity authority when a dependency resolves before its overlapping root publishes", async () => {
+    const libraryPath = "/workspace/issue-1900-overlap/library.nui";
+    const basePath = "/workspace/issue-1900-overlap/base.nui";
+    const mainPath = "/workspace/issue-1900-overlap/main.nui";
+    const baseSource = "nui 1\n";
+    const librarySource = [
+      "nui 1",
+      'import "./base.nui" as base',
+      "export module Marker() {",
+      "}"
+    ].join("\n");
+    const mainSource = [
+      "nui 1",
+      'import "./library.nui" as lib',
+      "instance B = lib::Marker()"
+    ].join("\n");
+    const library = documentFor(libraryPath, librarySource);
+    const main = documentFor(mainPath, mainSource);
+    mocks.files.set(basePath, encoder.encode(baseSource));
+    mocks.files.set(libraryPath, encoder.encode(librarySource));
+    mocks.files.set(mainPath, encoder.encode(mainSource));
+    mocks.textDocuments = [library];
+
+    let signalBaseRead!: () => void;
+    const baseReadStarted = new Promise<void>((resolve) => { signalBaseRead = resolve; });
+    let releaseBaseRead!: () => void;
+    const baseReadGate = new Promise<void>((resolve) => { releaseBaseRead = resolve; });
+    let gateFirstRead = true;
+    const originalReadFile = vi.mocked(vscode.workspace.fs.readFile).getMockImplementation();
+    vi.mocked(vscode.workspace.fs.readFile).mockImplementation(async (uri) => {
+      const testUri = uri as unknown as TestUri;
+      if (testUri.fsPath === basePath && gateFirstRead) {
+        gateFirstRead = false;
+        signalBaseRead();
+        await baseReadGate;
+      }
+      if (!originalReadFile) throw new Error("expected the VS Code file mock implementation");
+      return originalReadFile(uri);
+    });
+
+    const host = createVscodeModuleMultiDocumentHost();
+    const currentGraphFor = (document: TestDocument) => (
+      host as unknown as {
+        rootByDocumentId: Map<string, { graph: MultiDocumentImportGraph<unknown> | null }>;
+      }
+    ).rootByDocumentId.get(String(canonicalVscodeDocumentId(document.uri)))?.graph ?? null;
+    const authoredIdsFor = (graph: MultiDocumentImportGraph<unknown>, documentPath: string) => {
+      const documentId = String(canonicalVscodeDocumentId(vscode.Uri.file(documentPath)));
+      const artifact = graph.nodes.get(documentId)!.artifact;
+      return artifact.authoredStatementIds ?? artifact.statementIdByStatementIndex;
+    };
+
+    host.start();
+    try {
+      await baseReadStarted;
+      expect(currentGraphFor(library)).toBeNull();
+
+      mocks.textDocuments = [library, main];
+      for (const listener of mocks.openListeners) listener(main);
+      await vi.waitFor(() => expect(currentGraphFor(main)?.valid).toBe(true));
+      expect(currentGraphFor(library)).toBeNull();
+
+      releaseBaseRead();
+      await vi.waitFor(() => expect(currentGraphFor(library)?.valid).toBe(true));
+      const libraryGraph = currentGraphFor(library)!;
+      const mainGraph = currentGraphFor(main)!;
+      expect.soft(libraryGraph.valid).toBe(true);
+      expect.soft(mainGraph.valid).toBe(true);
+      expect.soft([...authoredIdsFor(mainGraph, libraryPath)]).toEqual([...authoredIdsFor(libraryGraph, libraryPath)]);
+    } finally {
+      releaseBaseRead();
+      host.dispose();
+      if (originalReadFile) vi.mocked(vscode.workspace.fs.readFile).mockImplementation(originalReadFile);
+    }
+  });
+
+  it("releases stale root authority and bounds retained identity to the active source", async () => {
+    const mainPath = "/workspace/issue-1900-retention/main.nui";
+    const libraryPath = "/workspace/issue-1900-retention/library.nui";
+    const oldSource = ["nui 1", 'import "./library.nui" as lib'].join("\n");
+    const activeSource = ["nui 1", "point A = coordinate(x: 0, y: 0)"].join("\n");
+    const librarySource = "nui 1\nexport module Marker() {\n}";
+    mocks.files.set(libraryPath, encoder.encode(librarySource));
+
+    let signalDependencyRead!: () => void;
+    const dependencyReadStarted = new Promise<void>((resolve) => { signalDependencyRead = resolve; });
+    let releaseDependencyRead!: () => void;
+    const dependencyReadGate = new Promise<void>((resolve) => { releaseDependencyRead = resolve; });
+    let gateFirstRead = true;
+    const originalReadFile = vi.mocked(vscode.workspace.fs.readFile).getMockImplementation();
+    vi.mocked(vscode.workspace.fs.readFile).mockImplementation(async (uri) => {
+      const testUri = uri as unknown as TestUri;
+      if (testUri.fsPath === libraryPath && gateFirstRead) {
+        gateFirstRead = false;
+        signalDependencyRead();
+        await dependencyReadGate;
+      }
+      if (!originalReadFile) throw new Error("expected the VS Code file mock implementation");
+      return originalReadFile(uri);
+    });
+
+    const oldDocument = documentFor(mainPath, oldSource);
+    mocks.textDocuments = [oldDocument];
+    const host = createVscodeModuleMultiDocumentHost();
+    const internals = host as unknown as {
+      rootByDocumentId: Map<string, { graph: MultiDocumentImportGraph<unknown> | null }>;
+      discoveryCache: {
+        authoredStatementIdsForExactSource(documentId: string, source: string): ReadonlyMap<number, string> | undefined;
+      };
+    };
+    const documentId = String(canonicalVscodeDocumentId(oldDocument.uri));
+
+    host.start();
+    try {
+      await dependencyReadStarted;
+      expect(internals.discoveryCache.authoredStatementIdsForExactSource(documentId, oldSource)).toBeDefined();
+
+      const activeDocument = documentFor(mainPath, activeSource, { version: 2 });
+      mocks.textDocuments = [activeDocument];
+      for (const listener of mocks.changeListeners) listener({ document: activeDocument });
+      await vi.waitFor(() => expect(internals.rootByDocumentId.get(documentId)?.graph?.rootSource.normalizedSource).toBe(activeSource));
+      expect(internals.discoveryCache.authoredStatementIdsForExactSource(documentId, oldSource)).toBeDefined();
+      expect(internals.discoveryCache.authoredStatementIdsForExactSource(documentId, activeSource)).toBeDefined();
+
+      releaseDependencyRead();
+      await vi.waitFor(() => expect(
+        internals.discoveryCache.authoredStatementIdsForExactSource(documentId, oldSource)
+      ).toBeUndefined());
+      expect(internals.discoveryCache.authoredStatementIdsForExactSource(documentId, activeSource)).toBeDefined();
+    } finally {
+      releaseDependencyRead();
+      host.dispose();
+      if (originalReadFile) vi.mocked(vscode.workspace.fs.readFile).mockImplementation(originalReadFile);
+    }
+  });
+
+  it("releases root-only identity when its root retires and replaces dirty-source history", async () => {
+    const rootPath = "/workspace/issue-1900-root-retention.nui";
+    const firstSource = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+    const secondSource = `${firstSource}\npoint B = coordinate(x: 10, y: 0)`;
+    let root = documentFor(rootPath, firstSource);
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    const internals = host as unknown as {
+      discoveryCache: {
+        authoredStatementIdsForExactSource(documentId: string, source: string): ReadonlyMap<number, string> | undefined;
+      };
+    };
+    const documentId = String(canonicalVscodeDocumentId(root.uri));
+
+    host.start();
+    try {
+      await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.valid).toBe(true));
+      expect(internals.discoveryCache.authoredStatementIdsForExactSource(documentId, firstSource)).toBeDefined();
+
+      root = documentFor(rootPath, secondSource, { version: 2 });
+      mocks.textDocuments = [root];
+      for (const listener of mocks.changeListeners) listener({ document: root });
+      await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.rootSource.normalizedSource).toBe(secondSource));
+      expect(internals.discoveryCache.authoredStatementIdsForExactSource(documentId, firstSource)).toBeUndefined();
+      expect(internals.discoveryCache.authoredStatementIdsForExactSource(documentId, secondSource)).toBeDefined();
+
+      mocks.textDocuments = [];
+      for (const listener of mocks.closeListeners) listener(root);
+      expect(internals.discoveryCache.authoredStatementIdsForExactSource(documentId, secondSource)).toBeUndefined();
+
+      const reopened = documentFor(rootPath, secondSource, { version: 3 });
+      mocks.textDocuments = [reopened];
+      for (const listener of mocks.openListeners) listener(reopened);
+      await vi.waitFor(() => expect((host as unknown as {
+        rootByDocumentId: Map<string, { buildRequest: unknown }>;
+      }).rootByDocumentId.get(documentId)?.buildRequest).toBeNull());
+      expect(internals.discoveryCache.authoredStatementIdsForExactSource(documentId, secondSource)).toBeDefined();
+      host.dispose();
+      expect(internals.discoveryCache.authoredStatementIdsForExactSource(documentId, secondSource)).toBeUndefined();
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("retains an unopened discovery identity through References and releases it after the query", async () => {
+    const libraryPath = "/workspace/issue-1900-discovery/library.nui";
+    const mainPath = "/workspace/issue-1900-discovery/main.nui";
+    const librarySource = "nui 1\nexport module Marker() {\n}";
+    const mainSource = [
+      "nui 1",
+      'import "./library.nui" as lib',
+      "export lib::Marker"
+    ].join("\n");
+    const library = documentFor(libraryPath, librarySource);
+    mocks.files.set(libraryPath, encoder.encode(librarySource));
+    mocks.files.set(mainPath, encoder.encode(mainSource));
+    mocks.findFiles.mockResolvedValue([vscode.Uri.file(mainPath) as unknown as TestUri]);
+    mocks.textDocuments = [library];
+
+    let mainReadCount = 0;
+    let signalAuthorityCheck!: () => void;
+    const authorityCheckStarted = new Promise<void>((resolve) => { signalAuthorityCheck = resolve; });
+    let releaseAuthorityCheck!: () => void;
+    const authorityCheckGate = new Promise<void>((resolve) => { releaseAuthorityCheck = resolve; });
+    const originalReadFile = vi.mocked(vscode.workspace.fs.readFile).getMockImplementation();
+    vi.mocked(vscode.workspace.fs.readFile).mockImplementation(async (uri) => {
+      const testUri = uri as unknown as TestUri;
+      if (testUri.fsPath === mainPath) {
+        mainReadCount += 1;
+        if (mainReadCount === 2) {
+          signalAuthorityCheck();
+          await authorityCheckGate;
+        }
+      }
+      if (!originalReadFile) throw new Error("expected the VS Code file mock implementation");
+      return originalReadFile(uri);
+    });
+
+    const host = createVscodeModuleMultiDocumentHost();
+    const mainId = String(canonicalVscodeDocumentId(vscode.Uri.file(mainPath)));
+    const cache = (host as unknown as { discoveryCache: {
+      authoredStatementIdsForExactSource(documentId: string, source: string): ReadonlyMap<number, string> | undefined;
+    } }).discoveryCache;
+
+    host.start();
+    try {
+      await vi.waitFor(() => expect(latestCurrentGraphFor(library.uri.toString())?.valid).toBe(true));
+      const declarationPosition = new vscode.Position(1, librarySource.split("\n")[1]!.indexOf("Marker") + 1);
+      const referencesPromise = host.provideReferences(asTextDocument(library), declarationPosition, true);
+      await authorityCheckStarted;
+
+      expect(mainReadCount).toBe(2);
+      expect(cache.authoredStatementIdsForExactSource(mainId, mainSource)).toBeDefined();
+      releaseAuthorityCheck();
+
+      const references = handledValue(await referencesPromise);
+      expect(references.map(({ uri }) => uri.fsPath).sort()).toEqual([libraryPath, mainPath]);
+      expect(cache.authoredStatementIdsForExactSource(mainId, mainSource)).toBeUndefined();
+    } finally {
+      releaseAuthorityCheck();
+      host.dispose();
+      if (originalReadFile) vi.mocked(vscode.workspace.fs.readFile).mockImplementation(originalReadFile);
+    }
+  });
+
   it("#1841 publishes editing and lifecycle updates without constructing search indexes", async () => {
     const directory = "/workspace/issue-1841";
     const libraryPath = `${directory}/library.nui`;

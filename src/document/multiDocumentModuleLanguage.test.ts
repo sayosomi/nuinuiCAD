@@ -8,6 +8,7 @@ import {
 import {
   buildMultiDocumentImportGraph,
   SavedDocumentArtifactCache,
+  type MultiDocumentImportGraph,
   type MultiDocumentSavedSourceLoader,
   type SavedDependencyLoadResult
 } from "@nuinuicad/nui-language/workspace";
@@ -25,6 +26,7 @@ import {
 import {
   documentIdFromHost,
   savedSourceFingerprintFromHost,
+  type DocumentId,
   type DependencySavedSourceSnapshot,
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
@@ -82,6 +84,18 @@ const buildRoot = async (
   return { graph, analysis, context, compiled };
 };
 
+const authoredIdsFor = (graph: MultiDocumentImportGraph<unknown>, documentId: DocumentId) => {
+  const artifact = graph.nodes.get(documentId)!.artifact;
+  return artifact.authoredStatementIds ?? artifact.statementIdByStatementIndex;
+};
+
+const expectAuthoredIdsEqual = (
+  leftGraph: MultiDocumentImportGraph<unknown>,
+  leftDocumentId: DocumentId,
+  rightGraph: MultiDocumentImportGraph<unknown>,
+  rightDocumentId: DocumentId
+) => expect([...authoredIdsFor(leftGraph, leftDocumentId)]).toEqual([...authoredIdsFor(rightGraph, rightDocumentId)]);
+
 const libraryText = [
   "nui 1",
   "export module Pocket() {",
@@ -123,6 +137,7 @@ const directFixture = async () => {
 };
 
 const importedDefiningFixture = async () => {
+  const cache = new SavedDocumentArtifactCache();
   const dependency = savedSource("language-defining-dependency", "sha256:language-defining-dependency", [
     "nui 1",
     "export module Helper() {",
@@ -144,14 +159,17 @@ const importedDefiningFixture = async () => {
   const rootBundle = await buildRoot(root, new Map([
     [`${root.documentId}|./library.nui`, defining],
     [`${defining.documentId}|./dependency.nui`, dependency]
-  ]));
+  ]), undefined, cache);
   const savedDefiningNode = rootBundle.graph.nodes.get(defining.documentId)!;
   const definingRoot = rootSource("language-defining-library", definingText, 8);
   const definingBundle = await buildRoot(
     definingRoot,
     new Map([[`${definingRoot.documentId}|./dependency.nui`, dependency]]),
-    savedDefiningNode.artifact.statementIdByStatementIndex
+    savedDefiningNode.artifact.statementIdByStatementIndex,
+    cache
   );
+  expectAuthoredIdsEqual(rootBundle.graph, defining.documentId, definingBundle.graph, definingRoot.documentId);
+  expectAuthoredIdsEqual(rootBundle.graph, dependency.documentId, definingBundle.graph, dependency.documentId);
   const rootView = projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled: rootBundle.compiled });
   const definingView = projectMultiDocumentModuleSemanticDocumentView({ source: definingRoot, compiled: definingBundle.compiled });
   const rootIndex = buildMultiDocumentSemanticOccurrenceIndex({ graph: rootBundle.graph, documentViews: [rootView] });
@@ -168,6 +186,7 @@ const importedDefiningFixture = async () => {
 };
 
 const definingPublicCollisionFixture = async () => {
+  const cache = new SavedDocumentArtifactCache();
   const other = savedSource("language-defining-collision-other", "sha256:language-defining-collision-other", [
     "nui 1",
     "export module Bag() {",
@@ -189,14 +208,17 @@ const definingPublicCollisionFixture = async () => {
   const rootBundle = await buildRoot(root, new Map([
     [`${root.documentId}|./library.nui`, defining],
     [`${defining.documentId}|./other.nui`, other]
-  ]));
+  ]), undefined, cache);
   const savedDefiningNode = rootBundle.graph.nodes.get(defining.documentId)!;
   const definingRoot = rootSource("language-defining-collision-library", definingText, 10);
   const definingBundle = await buildRoot(
     definingRoot,
     new Map([[`${definingRoot.documentId}|./other.nui`, other]]),
-    savedDefiningNode.artifact.statementIdByStatementIndex
+    savedDefiningNode.artifact.statementIdByStatementIndex,
+    cache
   );
+  expectAuthoredIdsEqual(rootBundle.graph, defining.documentId, definingBundle.graph, definingRoot.documentId);
+  expectAuthoredIdsEqual(rootBundle.graph, other.documentId, definingBundle.graph, other.documentId);
   const rootView = projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled: rootBundle.compiled });
   const definingView = projectMultiDocumentModuleSemanticDocumentView({ source: definingRoot, compiled: definingBundle.compiled });
   const rootIndex = buildMultiDocumentSemanticOccurrenceIndex({ graph: rootBundle.graph, documentViews: [rootView] });
@@ -450,6 +472,7 @@ describe("host-neutral multi-document Module language adapter", () => {
   });
 
   it("rejects a re-export candidate that collides with another public API name", async () => {
+    const cache = new SavedDocumentArtifactCache();
     const library = savedSource("language-collision-library", "sha256:language-collision-library", libraryText);
     const facade = savedSource("language-collision-facade", "sha256:language-collision-facade", [
       "nui 1",
@@ -466,7 +489,7 @@ describe("host-neutral multi-document Module language adapter", () => {
     const rootBundle = await buildRoot(root, new Map([
       [`${root.documentId}|./facade.nui`, facade],
       [`${facade.documentId}|./library.nui`, library]
-    ]));
+    ]), undefined, cache);
     const savedLibraryNode = rootBundle.graph.nodes.get(library.documentId)!;
     const savedFacadeNode = rootBundle.graph.nodes.get(facade.documentId)!;
     const libraryStatementIndex = savedLibraryNode.artifact.parsed.statements.findIndex((statement) => statement.kind === "moduleDefinition");
@@ -476,13 +499,18 @@ describe("host-neutral multi-document Module language adapter", () => {
     const libraryBundle = await buildRoot(
       libraryRoot,
       new Map(),
-      new Map([[libraryStatementIndex, savedLibraryNode.artifact.statementIdByStatementIndex.get(libraryStatementIndex)!]])
+      new Map([[libraryStatementIndex, savedLibraryNode.artifact.statementIdByStatementIndex.get(libraryStatementIndex)!]]),
+      cache
     );
     const facadeBundle = await buildRoot(
       facadeRoot,
       new Map([[`${facadeRoot.documentId}|./library.nui`, library]]),
-      new Map([[facadeStatementIndex, savedFacadeNode.artifact.statementIdByStatementIndex.get(facadeStatementIndex)!]])
+      new Map([[facadeStatementIndex, savedFacadeNode.artifact.statementIdByStatementIndex.get(facadeStatementIndex)!]]),
+      cache
     );
+    expectAuthoredIdsEqual(rootBundle.graph, library.documentId, libraryBundle.graph, libraryRoot.documentId);
+    expectAuthoredIdsEqual(rootBundle.graph, library.documentId, facadeBundle.graph, library.documentId);
+    expectAuthoredIdsEqual(rootBundle.graph, facade.documentId, facadeBundle.graph, facadeRoot.documentId);
     const rootView = projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled: rootBundle.compiled });
     const libraryView = projectMultiDocumentModuleSemanticDocumentView({ source: libraryRoot, compiled: libraryBundle.compiled });
     const rootIndex = buildMultiDocumentSemanticOccurrenceIndex({ graph: rootBundle.graph, documentViews: [rootView] });
@@ -498,30 +526,40 @@ describe("host-neutral multi-document Module language adapter", () => {
         [facadeRoot.documentId, facadeBundle.compiled]
       ])
     });
+    const proofCalls: DocumentId[] = [];
     const result = planMultiDocumentRename({
       index: libraryIndex,
       documentId: libraryRoot.documentId,
       position: libraryText.indexOf("Pocket") + 1,
       newName: "Bag",
       reverseImporters: { status: "complete", indexes: [facadeIndex, rootIndex] },
-      proveDocument: proof
+      proveDocument: (input) => {
+        proofCalls.push(input.source.documentId);
+        return proof(input);
+      }
     });
 
     expect(result).toEqual({ status: "rejected", reason: "unsafe-edit-proof" });
+    expect(proofCalls.length).toBeGreaterThan(0);
   });
 
   it("rejects a defining public Module rename that collides with a public re-export", async () => {
     const fixture = await definingPublicCollisionFixture();
+    const proofCalls: DocumentId[] = [];
     const result = planMultiDocumentRename({
       index: fixture.definingIndex,
       documentId: fixture.definingRoot.documentId,
       position: fixture.definingRoot.normalizedSource.indexOf("Pocket") + 1,
       newName: "Bag",
       reverseImporters: { status: "complete", indexes: [fixture.rootIndex] },
-      proveDocument: fixture.proof
+      proveDocument: (input) => {
+        proofCalls.push(input.source.documentId);
+        return fixture.proof(input);
+      }
     });
 
     expect(result).toEqual({ status: "rejected", reason: "unsafe-edit-proof" });
+    expect(proofCalls.length).toBeGreaterThan(0);
   });
 
   it("reuses defining Module safety and rejects stale, mismatched, and unproved importer occurrences", async () => {
