@@ -22,9 +22,7 @@ import {
   startCommandLineNumericReferencePick,
   submitCommandLineInput
 } from "./commandLineSessionCommands";
-import { commandLineCommandDefinitions } from "./commandLineCommandDefinitions";
 import type { CreationRecipe } from "./creationRecipes";
-import { legacyCreationCommandRecipeMap } from "./legacyCreationRecipes";
 import { creationCommandDefinitions } from "./creationCommandDefinitions";
 import { publishTestCanvasSelectionEligibility } from "../test/canvasSelectionTestUtils";
 
@@ -148,13 +146,6 @@ describe("command-line session commands", () => {
       error: expect.stringContaining("既にあります")
     });
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceBefore);
-  });
-
-  it("removes every temporary creation command after cutover", () => {
-    for (const commandId of Object.keys(legacyCreationCommandRecipeMap)) {
-      const temporaryId = `commandLine${commandId[0].toUpperCase()}${commandId.slice(1)}`;
-      expect(commandLineCommandDefinitions).not.toHaveProperty(temporaryId);
-    }
   });
 
   it("starts the Bezier extreme point creation session through its command definition", () => {

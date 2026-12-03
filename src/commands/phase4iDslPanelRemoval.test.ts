@@ -4,7 +4,25 @@ import { configurableShortcutBindings, shortcutBindings } from "../keyboard/shor
 import { retiredCommandIds } from "../keyboard/shortcutSettingsStorage";
 import { useCadUiStore } from "../state/cadUiStore";
 
-type RetiredCommandId = (typeof retiredCommandIds)[number];
+// Keep this input independent of settings migration: removing an old ID from
+// the migration catalog must not also remove its registry regression check.
+const retiredInspectorCommandIds = [
+  "enterParameterEditMode",
+  "enterDependencyJumpMode",
+  "selectParameterByKey",
+  "incrementSelectedParameter",
+  "toggleExpressionInsertTray",
+  "focusInspectorParameterRows",
+  "focusInspectorDependencyRows",
+  "selectNextInspectorRow",
+  "selectPreviousInspectorRow",
+  "activateInspectorRow",
+  "exitInspector",
+  "startInspectorParameterPick"
+] as const;
+
+const retiredRegistryCommandIds = new Set([...retiredCommandIds, ...retiredInspectorCommandIds]);
+type RetiredCommandId = (typeof retiredCommandIds)[number] | (typeof retiredInspectorCommandIds)[number];
 const retiredIdsAreNotCommandIds: Extract<CommandId, RetiredCommandId> extends never ? true : false = true;
 const migratedElementListCommandIds = ["focusElementList", "enterElementListMode"] as const;
 type MigratedElementListCommandId = (typeof migratedElementListCommandIds)[number];
@@ -17,7 +35,7 @@ const retiredColorAccentCommandIsNotInCommandId: Extract<CommandId, typeof retir
 describe("retired command enforcement", () => {
   it("removes retired commands from the registry, palette, and shortcut bindings", () => {
     expect(retiredIdsAreNotCommandIds).toBe(true);
-    for (const commandId of retiredCommandIds) {
+    for (const commandId of retiredRegistryCommandIds) {
       expect(commands).not.toHaveProperty(commandId);
       expect(paletteCommandIds).not.toContain(commandId);
       expect(shortcutBindings.map((binding) => binding.commandId)).not.toContain(commandId);

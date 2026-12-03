@@ -36,15 +36,25 @@ describe("queryDslDefinition", () => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
-      "point B = offset(from: A, dx: 1, dy: 0)"
+      "point B = offset(from: A, dx: 1, dy: 0)",
+      "line AB = segment(start: A, end: B)"
     ].join("\n");
-    const result = exactQuery(source, "from: A");
+    const sourceRevision = 7;
+    const compiled = compileWithIds(source, sourceRevision);
+    const declarationStart = source.indexOf("point A") + "point ".length;
 
-    expect(result).not.toBeNull();
-    expect(sourceSlice(source, result!.referenceRange)).toBe("A");
-    expect(sourceSlice(source, result!.declarationRange)).toBe("A");
-    expect(result!.referenceRange.from).toBe(source.indexOf("from: A") + "from: ".length);
-    expect(result!.declarationRange.from).toBe(source.indexOf("point A") + "point ".length);
+    for (const argument of ["from: A", "start: A"]) {
+      const end = source.indexOf(argument) + argument.length;
+      // Include the trailing boundary of the one-character bare reference.
+      expect(queryDslDefinition({
+        source: { normalizedSource: source, sourceRevision },
+        position: end,
+        semantic: { sourceRevision, compiled }
+      }), argument).toEqual({
+        referenceRange: { from: end - 1, to: end },
+        declarationRange: { from: declarationStart, to: declarationStart + 1 }
+      });
+    }
   });
 
   it("resolves a value-for body reference to its immutable binder declaration", () => {

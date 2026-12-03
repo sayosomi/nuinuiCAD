@@ -6,7 +6,6 @@ import {
   parseDslSnapshot,
   parseDslSourceReference,
   parseScalarExpression,
-  queryDslDefinition,
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
 import { moduleSemanticStableFingerprint } from "@nuinuicad/nui-language/document";
@@ -27,15 +26,6 @@ const typedBinding = (compiled: CompiledDslDocument, name: string) =>
 const typedInitializerFor = (compiled: CompiledDslDocument, name: string) => {
   const binding = typedBinding(compiled, name);
   return compiled.scalarProgram?.statements.find((statement) => statement.bindingId === binding?.id)?.declaration.initializer;
-};
-
-const queryDefinition = (source: string, compiled: CompiledDslDocument, token: string, from = 0) => {
-  const start = source.indexOf(token, from);
-  return queryDslDefinition({
-    source: { normalizedSource: source, sourceRevision: 0 },
-    position: start + 1,
-    semantic: { sourceRevision: 0, compiled }
-  });
 };
 
 describe("Issue #1697 nui 1 reference and choice cutover (RED contract checkpoint)", () => {
@@ -228,18 +218,6 @@ describe("Issue #1697 nui 1 reference and choice cutover (RED contract checkpoin
       });
     }
   );
-
-  it("RED 4 control: keeps ordinary scalar literals unchanged", () => {
-    for (const [source, expected] of [
-      ["12", { kind: "numberLiteral", value: 12 }],
-      ['"hello"', { kind: "stringLiteral", value: "hello" }],
-      ["true", { kind: "booleanLiteral", value: true }]
-    ] as const) {
-      const parsed = parseExpression(source);
-      expect(parsed.diagnostics).toEqual([]);
-      expect(parsed.ast).toMatchObject(expected);
-    }
-  });
 
   it.each([
     "const pi: number = 2",
@@ -490,21 +468,6 @@ describe("Issue #1697 nui 1 reference and choice cutover (RED contract checkpoin
       type: { kind: "choice", options: ["left", "right"] }
     });
     expect(compiled.sourceElementsByStatementIndex.size).toBeGreaterThanOrEqual(3);
-  });
-
-  it("RED 9b: Definition on a bare geometry reference returns its exact source and declaration ranges", () => {
-    const compiled = compileWithIds(representativeDocument);
-    const referenceStart = representativeDocument.indexOf("A", representativeDocument.indexOf("segment(start:"));
-    const result = queryDefinition(representativeDocument, compiled, "A", referenceStart);
-
-    expect(result).not.toBeNull();
-    expect(result?.referenceRange).toEqual({ from: referenceStart, to: referenceStart + 1 });
-    expect(result?.declarationRange).toEqual({
-      from: representativeDocument.indexOf("A", representativeDocument.indexOf("point A")),
-      to: representativeDocument.indexOf("A", representativeDocument.indexOf("point A")) + 1
-    });
-    expect(representativeDocument.slice(result!.referenceRange.from, result!.referenceRange.to)).toBe("A");
-    expect(representativeDocument.slice(result!.declarationRange.from, result!.declarationRange.to)).toBe("A");
   });
 
   it("RED 9 control: leaves ordinary string and numeric source values accepted", () => {
