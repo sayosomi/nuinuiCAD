@@ -1682,6 +1682,75 @@ path Rendered = from(source: Use::Curve)`);
     expect(point && result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 8, y: 0 });
   });
 
+  it("#1890 carries the defining document of public geometry through deferred member references", async () => {
+    const libraryText = (x: number) => [
+      "nui 1",
+      "export module Marker() {",
+      `  export point Tip = coordinate(x: ${x}, y: 4)`,
+      `  export line Edge = segment(start: (${x}, 0), end: (${x + 3}, 0))`,
+      "  export const Value: line = Edge",
+      "}"
+    ].join("\n");
+    const first = savedSource("issue-1890-first", "sha256:1890-first", libraryText(1));
+    const second = savedSource("issue-1890-second", "sha256:1890-second", libraryText(10));
+    const collidingIds = new Map([
+      [0, "1890:version"], [1, "1890:module"], [2, "1890:tip"], [3, "1890:edge"], [4, "1890:value"]
+    ]);
+    const cache = new SavedDocumentArtifactCache();
+    for (const dependency of [first, second]) {
+      cache.set(analyzeMultiDocumentSource(dependency, {
+        declarationContributors: [moduleDeclarationContributor],
+        statementIdByStatementIndex: collidingIds
+      }));
+    }
+    const root = rootSource("issue-1890-root", [
+      "nui 1",
+      'import "./first.nui" as left',
+      'import "./second.nui" as right',
+      "instance A = left::Marker()",
+      "instance B = right::Marker()",
+      "point FromTip = offset(from: A::Tip, dx: 1, dy: 0)",
+      "point FromEdge = offset(from: B::Edge.start, dx: 1, dy: 0)",
+      "const size: number = A::Edge.length + B::Edge.length",
+      "const Plain: line = B::Edge",
+      "const Captured: line = A::Value"
+    ].join("\n"));
+    const { graph, semantics, compiled } = await compileImported(root, new Map([
+      [`${root.documentId}|./first.nui`, first], [`${root.documentId}|./second.nui`, second]
+    ]), cache);
+    expect(graph.valid).toBe(true);
+    expect(semantics.valid).toBe(true);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isLastGoodDslDocument(compiled)).toBe(true);
+    const analysis = compiled.moduleSemanticAnalysis!;
+    const rootIds = graph.nodes.get(root.documentId)!.artifact.statementIdByStatementIndex;
+    const referenceAt = (statementIndex: number) =>
+      analysis.rootGeometryReferencesByStatementId.get(rootIds.get(statementIndex)!)?.[0]?.reference.target;
+    const expected = (documentId: typeof first.documentId, localIdentity: string) => ({ documentId, localIdentity });
+    const instance = (name: string) => analysis.instances.find(candidate => candidate.name === name);
+    expect(instance("A")?.callee?.definitionIdentity).toEqual(expected(first.documentId, "1890:module"));
+    expect(instance("B")?.callee?.definitionIdentity).toEqual(expected(second.documentId, "1890:module"));
+    expect.soft(referenceAt(5)).toMatchObject({
+      kind: "deferredModuleExport", exportName: "Tip", exportedIdentity: expected(first.documentId, "1890:tip")
+    });
+    expect.soft(referenceAt(6)).toMatchObject({
+      kind: "deferredModuleExport", exportName: "Edge", pointKey: "start", exportedIdentity: expected(second.documentId, "1890:edge")
+    });
+    const properties = analysis.rootScalarExpressionsByStatementId.get(rootIds.get(7)!)?.expression.geometryProperties;
+    expect.soft(properties?.map(property => property.target)).toMatchObject([
+      { kind: "deferredModuleExportProperty", property: "length", exportedIdentity: expected(first.documentId, "1890:edge") },
+      { kind: "deferredModuleExportProperty", property: "length", exportedIdentity: expected(second.documentId, "1890:edge") }
+    ]);
+    for (const [name, exportName, documentId, localIdentity] of [
+      ["Plain", "Edge", second.documentId, "1890:edge"],
+      ["Captured", "Value", first.documentId, "1890:value"]
+    ] as const) {
+      expect.soft(analysis.geometryValues.find(value => value.name === name)?.initializer?.target).toMatchObject({
+        kind: "deferredModuleExport", exportName, exportedIdentity: expected(documentId, localIdentity)
+      });
+    }
+  });
+
   it("resolves imported geometry exports and geometry-property reads", async () => {
     const library = savedSource("geometry-export-library", "sha256:geometry-export-library", [
       "nui 1",

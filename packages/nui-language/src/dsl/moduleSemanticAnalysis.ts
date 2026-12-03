@@ -128,6 +128,7 @@ import type {
   ModuleSemanticAnalysisInput,
   ResolvedModuleCallee,
   ResolvedModuleExport,
+  ResolvedModuleGeometryExport,
   ResolvedModuleParameter,
   ResolvedModuleParameterBinding
 } from "./moduleSemanticTypes";
@@ -1776,6 +1777,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     expectedInterfaceType: ModuleGeometryInterfaceType,
     span: DslSpan,
     pointKey: string | null,
+    exportedIdentity: ResolvedModuleGeometryExport["exportedIdentity"],
     stagePath?: readonly string[]
   ): Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" }> => ({
     kind: "deferredModuleExport",
@@ -1787,6 +1789,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     expectedInterfaceType,
     ...(pointKey ? { pointKey } : {}),
     ...(stagePath ? { stagePath } : {}),
+    ...(exportedIdentity ? { exportedIdentity } : {}),
     referenceSpan: span,
     instanceSpan: qualified.instanceSpan,
     memberSpan: qualified.memberSpan
@@ -1795,7 +1798,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const qualifiedScalarExportFor = (
     qualified: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
   ): { kind: "scalar"; exportedStatementId: StatementIdentity; exportedStatementIndex: number; declaredType: ScalarType }
-    | { kind: "geometry"; exportedStatementId: StatementIdentity; exportedStatementIndex: number; category: DslGeometryDeclarationCategory | null; interfaceType: ModuleGeometryInterfaceType }
+    | Pick<ResolvedModuleGeometryExport, "kind" | "exportedStatementId" | "exportedStatementIndex" | "category" | "interfaceType" | "exportedIdentity">
     | { kind: "private"; exportedStatementIndex: number }
     | null => {
     const instance = instances.find((candidate) => candidate.statementId === qualified.instance.statementId);
@@ -1811,7 +1814,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         };
       }
       return exported?.kind === "geometry"
-        ? { kind: "geometry", exportedStatementId: exported.exportedStatementId, exportedStatementIndex: exported.exportedStatementIndex, category: exported.category, interfaceType: exported.interfaceType }
+        ? {
+            kind: "geometry",
+            exportedStatementId: exported.exportedStatementId,
+            exportedStatementIndex: exported.exportedStatementIndex,
+            category: exported.category,
+            interfaceType: exported.interfaceType,
+            // This identity belongs to the resolved export, not the caller's statement map.
+            ...(exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {})
+          }
         : null;
     }
     const definition = instance?.callee && stateByIndex.get(instance.callee.definitionStatementIndex);
@@ -2658,6 +2669,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               options.expectedInterfaceType ?? (expected === "point" ? "point" : "path"),
               semanticSpan,
               selectedProperty,
+              exported.exportedIdentity,
               callerStagePath
             ),
             "deferred",
@@ -2684,6 +2696,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             expectedInterfaceType,
             semanticSpan,
             null,
+            exported.exportedIdentity,
             stageSelection.stagePath
           ),
           "deferred",
@@ -2697,7 +2710,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           expected === "point" ? "point" : "line",
           options.expectedInterfaceType ?? (expected === "point" ? "point" : "path"),
           semanticSpan,
-          pointKey
+          pointKey,
+          exported?.kind === "geometry" ? exported.exportedIdentity : undefined
         ),
         "deferred",
         null,
@@ -4824,6 +4838,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           instanceName: qualified.instanceName,
           exportName: qualified.exportName,
           property: reference.property,
+          ...(exported?.kind === "geometry" && exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {}),
           referenceSpan: reference.span,
           instanceSpan: qualified.instanceSpan,
           memberSpan: qualified.memberSpan
