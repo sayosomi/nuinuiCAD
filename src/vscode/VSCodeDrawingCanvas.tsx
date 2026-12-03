@@ -737,7 +737,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       } else {
         const expectedRevision = presentationCompiledDocumentRevision;
         const displayedState = canvasPresentation.renderEvaluationState;
-        const displayedStateIsCurrent = displayedState?.status === "ready" &&
+        const displayedReferenceErrorIsCurrent = displayedState?.status === "idle" &&
+          displayedState.source === "reference" &&
+          !displayedState.rustEligible &&
+          !awaitingHostGraph &&
+          canvasPresentation.renderEvaluation.errors.length > 0;
+        const displayedStateIsCurrent = displayedState !== undefined &&
+          (displayedState?.status === "ready" || displayedReferenceErrorIsCurrent) &&
+          !canvasPresentation.isPinned &&
           !displayedState.isStale &&
           displayedState.evaluationRevision === expectedRevision &&
           evaluationStateIsCurrentFor(displayedState, expectedRevision);
@@ -812,6 +819,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasPresentation.renderEvaluationState,
       canvasPresentation.hasCoherentSnapshot,
       canvasPresentation.isPinned,
+      awaitingHostGraph,
       documentVersion,
       canvasUpdateProgress,
       canvasUpdateTerminal,

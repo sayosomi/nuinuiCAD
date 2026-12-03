@@ -454,6 +454,128 @@ describe("VSCodeDrawingCanvas adapter", () => {
     });
   });
 
+  it.each([
+    ["ready evaluation", { status: "ready" as const, source: "rust" as const, rustEligible: true }],
+    ["synchronous reference evaluation", { status: "idle" as const, source: "reference" as const, rustEligible: false }]
+  ])("publishes current %s errors as terminal without claiming draw completion", async (_name, state) => {
+    const elements = useCadDocumentStore.getState().elements;
+    const evaluation = {
+      ...emptyEvaluationResult(elements),
+      errors: [{
+        elementId: "failed-element",
+        elementName: "Failed",
+        missingDependencyId: "missing-element",
+        message: "Missing geometry reference"
+      }],
+      warnings: [{ elementId: "warning-element", elementName: "Warning", message: "Independent warning" }]
+    };
+    const revision = useCadDocumentStore.getState().compiledDocumentRevision;
+    const api = { postMessage: vi.fn() };
+    vi.spyOn(await import("./vscodeWebviewApiContext"), "vscodeWebviewApi").mockReturnValue(api);
+    render(<VSCodeDrawingCanvas
+      evaluation={evaluation}
+      evaluationState={makeEvaluationState(evaluation, revision, { ...state, error: null, isStale: false })}
+      canvasFocusRef={createRef<HTMLDivElement>()}
+      postCanonicalSourceText={vi.fn()}
+      currentReferencePickAuthorityFor={() => null}
+      documentVersion={12}
+      canvasUpdateProgress={{ documentVersion: 12, generation: 6 }}
+      feedbackGraphIdentity={{ hostDocumentUri: "file:///pattern.nui", graphRevision: 5, sourceRevision: 8 }}
+    />);
+
+    const messages = api.postMessage.mock.calls.map(([message]) => message as CanvasFrameTestMessage & {
+      diagnostics?: Array<{ id: string; severity: string; message: string }>;
+      canvasUpdate?: { generation: number; outcome?: string; frameIdentity?: unknown };
+    });
+    const publication = messages.find(message => message.type === "surfaceDiagnosticsPublication");
+    expect(publication).toMatchObject({
+      type: "surfaceDiagnosticsPublication",
+      documentVersion: 12,
+      graphIdentity: { hostDocumentUri: "file:///pattern.nui", graphRevision: 5, sourceRevision: 8 },
+      canvasUpdate: { generation: 6, outcome: "terminal" },
+      diagnostics: [
+        expect.objectContaining({ id: "canvas-evaluation-error:failed-element:missing-element:0", severity: "error" }),
+        expect.objectContaining({ id: "canvas-evaluation-warning:warning-element:0", severity: "warning" })
+      ]
+    });
+    expect(publication?.canvasUpdate).not.toHaveProperty("frameIdentity");
+    expect(messages.some(message => message.type === "canvasFrameDrawn")).toBe(false);
+    expect(mocks.onCanvasFrameDrawn).toBeNull();
+  });
+
+  it("does not treat an error-free idle reference result as terminal update completion", async () => {
+    const evaluation = emptyEvaluationResult(useCadDocumentStore.getState().elements);
+    const revision = useCadDocumentStore.getState().compiledDocumentRevision;
+    const api = { postMessage: vi.fn() };
+    vi.spyOn(await import("./vscodeWebviewApiContext"), "vscodeWebviewApi").mockReturnValue(api);
+    render(<VSCodeDrawingCanvas
+      evaluation={evaluation}
+      evaluationState={makeEvaluationState(evaluation, revision, {
+        status: "idle", source: "reference", rustEligible: false, isStale: false
+      })}
+      canvasFocusRef={createRef<HTMLDivElement>()}
+      postCanonicalSourceText={vi.fn()}
+      currentReferencePickAuthorityFor={() => null}
+      documentVersion={12}
+      canvasUpdateProgress={{ documentVersion: 12, generation: 6 }}
+    />);
+
+    const publication = api.postMessage.mock.calls.map(([message]) => message as CanvasFrameTestMessage & {
+      canvasUpdate?: { generation: number; outcome?: string; frameIdentity?: unknown };
+    }).find(message => message.type === "surfaceDiagnosticsPublication");
+    expect(publication?.canvasUpdate).toMatchObject({ generation: 6 });
+    expect(publication?.canvasUpdate).not.toHaveProperty("outcome", "terminal");
+    expect(mocks.onCanvasFrameDrawn).toBeNull();
+  });
+
+  it.each([
+    ["stale and pinned", { status: "idle" as const, source: "reference" as const, rustEligible: false, isStale: true }],
+    ["noncurrent and pinned", { status: "idle" as const, source: "reference" as const, rustEligible: false, isStale: false, revisionOffset: -1 }]
+  ])("rejects %s reference errors as current diagnostics", async (_name, state) => {
+    const elements = useCadDocumentStore.getState().elements;
+    const evaluation = {
+      ...emptyEvaluationResult(elements),
+      errors: [{
+        elementId: "failed-element",
+        elementName: "Failed",
+        missingDependencyId: "missing-element",
+        message: "Retained missing geometry reference"
+      }]
+    };
+    const revision = useCadDocumentStore.getState().compiledDocumentRevision;
+    const api = { postMessage: vi.fn() };
+    vi.spyOn(await import("./vscodeWebviewApiContext"), "vscodeWebviewApi").mockReturnValue(api);
+    const revisionOffset = "revisionOffset" in state ? state.revisionOffset : 0;
+    const overrides = {
+      status: state.status,
+      source: state.source,
+      rustEligible: state.rustEligible,
+      isStale: state.isStale
+    };
+    render(<VSCodeDrawingCanvas
+      evaluation={evaluation}
+      evaluationState={makeEvaluationState(evaluation, revision + revisionOffset, {
+        ...overrides, error: null
+      })}
+      canvasFocusRef={createRef<HTMLDivElement>()}
+      postCanonicalSourceText={vi.fn()}
+      currentReferencePickAuthorityFor={() => null}
+      documentVersion={12}
+      canvasUpdateProgress={{ documentVersion: 12, generation: 6 }}
+    />);
+
+    const publication = api.postMessage.mock.calls.map(([message]) => message as CanvasFrameTestMessage & {
+      diagnostics?: Array<{ id: string }>;
+      canvasUpdate?: { generation: number; outcome?: string };
+    }).find(message => message.type === "surfaceDiagnosticsPublication");
+    expect(publication?.diagnostics).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: expect.stringMatching(/^canvas-evaluation-error:/) })
+    ]));
+    expect(publication?.canvasUpdate).toMatchObject({ generation: 6 });
+    expect(publication?.canvasUpdate).not.toHaveProperty("outcome", "terminal");
+    expect(mocks.onCanvasFrameDrawn).toBeNull();
+  });
+
   it("ends update progress on invalid current Source while retaining an explicit stale-frame diagnostic", async () => {
     const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
     useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
