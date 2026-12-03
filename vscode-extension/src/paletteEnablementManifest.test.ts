@@ -29,17 +29,12 @@ const sourceWhen = "editorLangId == nui && resourceScheme == file && resourceExt
 const canvasWhen = "activeWebviewPanelId == 'nuinuiCAD.canvas'";
 const activeCanvasTabWhen = "nuinuiCAD.activeCanvasTab";
 const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
-const modulePreviewWhen = "activeWebviewPanelId == 'nuinuiCAD.modulePreview'";
 const sourceOrCanvasWhen = `(${sourceWhen}) || ${canvasWhen}`;
-const sourceOrModulePreviewWhen = `(${sourceWhen}) || ${modulePreviewWhen}`;
 const canvasSelectionEnablement = `${canvasWhen} && nuinuiCAD.canvasHasSelection`;
 const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasHasSelection`;
 const coordinatePointConversionExplorerWhen = "view == nuinuiCAD.elements && viewItem == 'nuinuiCAD.coordinatePointConversionTarget'";
 
 const expectedCommandEnablement = new Map<string, string>([
-  ["nuinuiCAD.openModulePreview", `${sourceWhen} && nuinuiCAD.modulePreviewSourceTarget`],
-  ["nuinuiCAD.editModulePreviewValues", `(${sourceWhen} && nuinuiCAD.modulePreviewSourceTarget) || ${modulePreviewWhen}`],
-  ["nuinuiCAD.insertModulePreviewInstance", "nuinuiCAD.modulePreviewInsertAvailable"],
   ["nuinuiCAD.inlineModuleInstance", `(${sourceWhen} && nuinuiCAD.inlineModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.inlineModuleCanvasTarget)`],
   ["nuinuiCAD.extractModule", `(${sourceWhen} && nuinuiCAD.extractModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.extractModuleCanvasTarget)`],
   ["nuinuiCAD.goToSourceDefinition", canvasSelectionEnablement],
@@ -58,9 +53,6 @@ const expectedCommandEnablement = new Map<string, string>([
 ]);
 
 const expectedPaletteScope = new Map<string, string>([
-  ["nuinuiCAD.openModulePreview", sourceWhen],
-  ["nuinuiCAD.editModulePreviewValues", sourceOrModulePreviewWhen],
-  ["nuinuiCAD.insertModulePreviewInstance", sourceWhen],
   ["nuinuiCAD.inlineModuleInstance", sourceOrCanvasWhen],
   ["nuinuiCAD.extractModule", sourceOrCanvasWhen],
   ["nuinuiCAD.goToSourceDefinition", canvasWhen],
@@ -228,12 +220,6 @@ describe("VS Code contextual Command Palette enablement", () => {
       {
         name: "Output Preview tab",
         context: { activeWebviewPanelId: "nuinuiCAD.outputPreview", nuinuiCAD: { activeCanvasTab: false, canvasHasSelection: true } },
-        visible: false,
-        enabled: false
-      },
-      {
-        name: "Module Preview tab",
-        context: { activeWebviewPanelId: "nuinuiCAD.modulePreview", nuinuiCAD: { activeCanvasTab: false, canvasHasSelection: true } },
         visible: false,
         enabled: false
       },

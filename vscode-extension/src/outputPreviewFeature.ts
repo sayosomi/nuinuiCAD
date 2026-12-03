@@ -21,6 +21,7 @@ import {
   outputPreviewRequiresGraph,
   outputPreviewSourceEditingFor,
   sameOutputPreviewGraphAuthority,
+  vscodeMultiDocumentGraphSnapshot,
   type VscodeMultiDocumentGraphPublication,
   type VscodeOutputPreviewGraphAuthority
 } from "../../src/vscode/multiDocumentGraphTransport";
@@ -400,6 +401,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       markUnavailable(session, document.version, new Error("The document compiler is unavailable for this Source revision."));
     }
     const outputPreview: NonNullable<VscodeMultiDocumentGraphPublication["outputPreview"]> = { sequence };
+    let outputPublication = publication;
     let context: OutputPreviewGraphContext | null = null;
     if (publication.status === "current" && session.graphRequired) {
       const source = normalizedSourceFor(document.getText());
@@ -409,6 +411,14 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       if (!authority) return;
       const snapshot = host.graphSnapshotFor(document);
       if (!snapshot || snapshot.graphRevision !== authority.graphRevision) return;
+      const usesFormalGraph = snapshot.graph.nodes.get(snapshot.graph.rootDocumentId)?.artifact.authoredStatementIds !== undefined;
+      if (usesFormalGraph) {
+        outputPublication = {
+          ...publication,
+          graph: vscodeMultiDocumentGraphSnapshot(snapshot.graph, snapshot.graphRevision),
+          canvasRuntime: null
+        };
+      }
       const compiled = snapshot.compiled;
       const dependencyFingerprints: ReadonlyMap<string, string> = snapshot.graph.dependencyFingerprints;
       if (
@@ -466,23 +476,31 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
           }
         }
         if (compiled && isLastGoodDslDocument(compiled)) {
-          const runtime = publication.canvasRuntime;
+          const runtime = outputPublication.status === "current" ? outputPublication.canvasRuntime : null;
           const graphRuntime = runtime && !runtime.identityOnly ? runtime : null;
           const sourceEditing = graphRuntime?.modulePresentation.sourceEditing ?? serializeSourceEditingDocument(compiled);
           const prepared = graphRuntime?.preparedRustEvaluation ?? prepareRustEvaluation(
             compiled.document.elements,
             buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex })
           );
-          const candidate = { ...outputPreview, sourceEditing };
+          const formalEvaluation = usesFormalGraph ? {
+            graphRevision: authority.graphRevision,
+            rootDocumentId: authority.hostDocumentUri,
+            rootSourceRevision: authority.rootSourceRevision,
+            preparedRustEvaluation: prepared
+          } : undefined;
+          const candidate = { ...outputPreview, sourceEditing, formalEvaluation };
           if (
             snapshot.graph.valid && compiled.moduleRuntimeContext?.graph === snapshot.graph &&
             compiled.moduleRuntimeContext.valid && prepared.rustEligible &&
             sourceEditing?.spans.sourceMap === compiled.spans.sourceMap &&
             sourceEditing.document.elements === compiled.document.elements &&
             prepared.input.elements === compiled.document.elements &&
-            outputPreviewSourceEditingFor({ ...publication, outputPreview: candidate })
+            outputPublication.status === "current" &&
+            outputPreviewSourceEditingFor({ ...outputPublication, outputPreview: candidate })
           ) {
             outputPreview.sourceEditing = sourceEditing;
+            if (formalEvaluation) outputPreview.formalEvaluation = formalEvaluation;
             context = { authority, snapshot, compiled, prepared };
           }
         }
@@ -498,7 +516,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       if (session.graphContext) invalidateReveal(session);
     }
     session.graphContext = context;
-    void session.panel.webview.postMessage({ ...publication, outputPreview } satisfies ExtensionToVscodeMessage);
+    void session.panel.webview.postMessage({ ...outputPublication, outputPreview } satisfies ExtensionToVscodeMessage);
     void deliverPendingReveal(session);
   };
 

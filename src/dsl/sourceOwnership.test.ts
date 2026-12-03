@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
-import { compileModulePreviewRoot } from "./modulePreviewRoot";
-import { queryModulePreviewTarget } from "./modulePreviewTarget";
 import {
   sourceOwnerByRuntimeElementId,
   sourceOwnerForRuntimeElementId
@@ -78,43 +76,26 @@ describe("source ownership", () => {
     expect(compiled.statementMap!.statementRangeById.get("stable:3")).toBe(firstOwner!.statement);
   });
 
-  it("resolves Module Preview descendants to authored body statements and rejects its synthetic root", () => {
+  it("resolves example instances and their descendants to distinct authored owners", () => {
     const source = [
       "nui 1",
-      "module Preview() {",
+      "module Draft() {",
       "  point P = coordinate(x: 1, y: 2)",
+      "}",
+      "example {",
+      "  instance Trial = Draft()",
       "}"
     ].join("\n");
     const compiled = compileWithStableIds(source);
-    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
-    const target = queryModulePreviewTarget({
-      source: { normalizedSource: source, sourceRevision },
-      position: source.indexOf("module Preview"),
-      semantic: { sourceRevision, compiled }
+    const ownershipDocument = { ...compiled, statementMap: compiled.statementMap! };
+    const descendant = compiled.document!.elements.find(element => element.name === "P")!;
+    const instance = compiled.document!.elements.find(element => element.name === "Trial")!;
+    expect(sourceOwnerForRuntimeElementId(ownershipDocument, descendant.id)).toMatchObject({
+      kind: "moduleBody", sourceStatementId: "stable:2", sourceStatementIndex: 2
     });
-    expect(target).not.toBeNull();
-    if (!target) throw new Error("expected Preview target");
-    const preview = compileModulePreviewRoot({
-      source: { normalizedSource: source, sourceRevision },
-      semantic: { sourceRevision, compiled },
-      target
+    expect(sourceOwnerForRuntimeElementId(ownershipDocument, instance.id)).toMatchObject({
+      kind: "moduleInstance", sourceStatementId: "stable:5", sourceStatementIndex: 5
     });
-    expect(preview).not.toBeNull();
-    if (!preview) throw new Error("expected Preview root");
-    const ownershipDocument = {
-      statementMap: compiled.statementMap!,
-      moduleMaterialization: preview.moduleMaterialization,
-      moduleRuntimeContext: compiled.moduleRuntimeContext
-    };
-    const descendant = preview.compileResult.elements.find((element) =>
-      element.name === "P" && preview.targetRuntimeElementIds.includes(element.id)
-    );
-    expect(descendant).toBeDefined();
-    expect(sourceOwnerForRuntimeElementId(ownershipDocument, descendant!.id)).toMatchObject({
-      kind: "moduleBody",
-      sourceStatementId: "stable:2",
-      sourceStatementIndex: 2
-    });
-    expect(sourceOwnerForRuntimeElementId(ownershipDocument, preview.targetRuntimeElementId)).toBeNull();
+    expect(sourceOwnerForRuntimeElementId(ownershipDocument, "unknown")).toBeNull();
   });
 });

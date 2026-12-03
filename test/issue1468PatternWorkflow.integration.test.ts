@@ -6,10 +6,8 @@ import { join, resolve } from "node:path";
 import { renderHook, waitFor, act } from "@testing-library/react";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDslSemanticOccurrenceIndex, planDslRenameEditsResult, queryDslSourceValueStep } from "@nuinuicad/nui-language";
-import { applyLineSplices, buildSourceSemanticRenameSplices, type LastGoodDslDocument, type LineSplice } from "@nuinuicad/nui-language/document";
+import { applyLineSplices, buildSourceSemanticRenameSplices, compileFreshCanonicalText, type LastGoodDslDocument, type LineSplice } from "@nuinuicad/nui-language/document";
 import { applyCoordinatePointConversionPlan, coordinatePointConversionBaseCandidates, planCoordinatePointConversion } from "../src/commands/coordinatePointConversion";
-import { compileModulePreviewRoot } from "../src/dsl/modulePreviewRoot";
-import { buildModulePreviewEvaluationOptions } from "../src/vscode/modulePreviewEvaluation";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "../src/geometry/rustEvaluationRunner";
 import { useEvaluationEngine, evaluationStateIsCurrentFor } from "../src/geometry/useEvaluationEngine";
@@ -329,26 +327,32 @@ const output = async (id: string, cp: Checkpoint) => {
   }
   return records;
 };
-const modulePreview = async (cp: Checkpoint) => {
-  const doc = state().doc;
-  const definition = doc.moduleSemanticAnalysis!.definitions.find(d => d.name === "Sleeve")!;
-  const preview = compileModulePreviewRoot({ source: sourceSnapshot(), semantic: { sourceRevision: sourceSnapshot().sourceRevision, sourceText: state().sourceText, compiled: doc }, target: { definitionStatementId: definition.statementId, definitionStatementIndex: definition.statementIndex, name: definition.name }, arguments: [{ name: "span", expression: /Left = Sleeve\(span: (\d+)/.exec(cp.source)![1] }, { name: "lift", expression: /Left = Sleeve\(span: \d+, lift: (\d+)/.exec(cp.source)![1] }] });
-  expect(preview).not.toBeNull();
-  expect(preview!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
-  observations.at(-1)!.canonicalTargets = [...doc.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId].map(([id,values])=>[id,[...values]]);
-  observations.at(-1)!.rootTargets = [...preview!.moduleGeometryRuntime.geometryInputTargetsByRuntimeElementId].map(([id,values])=>[id,[...values]]);
-  const options = buildModulePreviewEvaluationOptions(preview!);
-  const prepared = prepareRustEvaluation(preview!.compileResult.elements, options);
-  observations.at(-1)!.previewInput = prepared.input;
-  observations.at(-1)!.previewGeometryTargets = [...options.geometryInputTargetsByElementId ?? []].map(([id, values]) => [id,[...values]]);
+const compileTrial = (source: string, call: string) => {
+  const current = compileFreshCanonicalText(`${source}\nexample {\n  instance Trial = ${call}\n}`);
+  expect(current.status).not.toBe("fatal");
+  expect(current.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  return current.doc;
+};
+const trialGeometry = (doc: LastGoodDslDocument, result: EvaluationResult) => {
+  const instance = doc.moduleSemanticAnalysis!.instances.find(item => item.name === "Trial")!;
+  const origins = doc.moduleMaterialization!.originByRuntimeElementId;
+  return [...result.computedGeometry.values()].filter(geometry => origins.get(geometry.elementId)?.instancePath[0] === instance.statementId);
+};
+const evaluateExample = async (doc: LastGoodDslDocument) => {
+  const prepared = prepareRustEvaluation(doc.document.elements, buildEvaluationOptions({ compiledDocument: doc }));
   expect(prepared.rustEligible).toBe(true);
   const result = await evaluatePreparedRust(prepared, transport);
   expect(result.errors).toEqual([]);
-  const targetGeometry = [...result.computedGeometry.values()].filter(g => preview!.targetRuntimeElementIds.includes(g.elementId));
+  return result;
+};
+const exampleCanvas = async (cp: Checkpoint) => {
+  const span = /Left = Sleeve\(span: (\d+)/.exec(cp.source)![1];
+  const lift = /Left = Sleeve\(span: \d+, lift: (\d+)/.exec(cp.source)![1];
+  const trial = compileTrial(state().sourceText, `Sleeve(span: ${span}, lift: ${lift})`);
+  const targetGeometry = trialGeometry(trial, await evaluateExample(trial));
   const cap = targetGeometry.filter(g => g.name === "Cap");
   expect(cap).toHaveLength(1);
   compare(cap[0], cp.geometry!["Sleeves::Left::Cap" as keyof typeof cp.geometry]);
-  // The ephemeral preview excludes Right's outer move and unrelated generated ticks.
   expect(targetGeometry.some(g => g.name === "Tick")).toBe(false);
 };
 const savedMcp = async (cp: Checkpoint, invalid = false) => {
@@ -469,7 +473,7 @@ describe("Issue #1468 sealed cumulative sewing-pattern production workflows", ()
             expect(ticks).toHaveLength(4);
             ticks.forEach((row, i) => compare(previousEvaluation!.computedGeometry.get(row.generatedElementId), { ...manifest.units.find(u=>u.id==="B2")!.checkpoints[index].output!.drawables[`Tick[${i}]` as keyof typeof cp.output.drawables], start: { x: i*10, y: -40 }, end: { x: i*10, y: -35 } }));
           }
-          if (unit.id.startsWith("B")) await modulePreview(cp);
+          if (unit.id.startsWith("B")) await exampleCanvas(cp);
           if (unit.id === "B4" && index === 1) await staleLifecycle(beforeInvalid!, state().doc);
           if (unit.id === "C4") record.mcp = await savedMcp(cp);
           record.artifacts = await output(unit.id, cp);
@@ -486,7 +490,7 @@ describe("Issue #1468 sealed cumulative sewing-pattern production workflows", ()
 });
 
 
-describe("Issue #1468 R1 source-scope Preview controls", () => {
+describe("Issue #1468 R1 source-scope example controls", () => {
   it.each([...reductions,...r1Neighbor])("$id/$variant", async row => {
     expect(sha(row.source)).toBe(row.sha256);
     useCadUiStore.setState(initialCadUiState());
@@ -497,21 +501,13 @@ describe("Issue #1468 R1 source-scope Preview controls", () => {
     const canonical = await evaluate();
     const q = [...canonical.computedGeometry.values()].find(g=>g.name==="Q");
     compare(q,row.expected.Q);
-    const doc=state().doc;
-    const definition=doc.moduleSemanticAnalysis!.definitions.find(d=>d.name==="Sleeve")!;
-    const preview=compileModulePreviewRoot({source:sourceSnapshot(),semantic:{sourceRevision:1,sourceText:source,compiled:doc},target:{definitionStatementId:definition.statementId,definitionStatementIndex:definition.statementIndex,name:definition.name},arguments:[]});
-    expect(preview).not.toBeNull();
-    const runtime=preview!.moduleScalarRuntime;
-    const record: Record<string, unknown>={id:row.id,variant:row.variant,sourceSha256:row.sha256,canonicalQ:q,scopeIds:[...runtime.bindingAnalysis.catalog.scopeIndex.scopes.keys()],controlScopeIds:[...runtime.controlByScopeId.keys()],disposition:"FAIL"};
+    const example = compileTrial(source, "Sleeve()");
+    const record: Record<string, unknown> = { id: row.id, variant: row.variant, sourceSha256: row.sha256, canonicalQ: q, disposition: "FAIL" };
     observations.push(record);
     try {
-      const options=buildModulePreviewEvaluationOptions(preview!);
-      const prepared=prepareRustEvaluation(preview!.compileResult.elements,options);
-      expect(prepared.rustEligible).toBe(true);
-      const result=await evaluatePreparedRust(prepared,transport);
-      expect(result.errors).toEqual([]);
-      compare([...result.computedGeometry.values()].find(g=>g.name==="P"),row.expected.P);
-      compare([...result.computedGeometry.values()].find(g=>g.name==="Q"),row.expected.Q);
+      const result = await evaluateExample(example);
+      compare(trialGeometry(example, result).find(g => g.name === "P"), row.expected.P);
+      compare([...result.computedGeometry.values()].find(g => g.name === "Q"), row.expected.Q);
       record.disposition="PASS";
     } catch(error) {record.error=String(error);throw error;}
   });
@@ -534,17 +530,10 @@ describe("Issue #1468 R2/R3 recipe ownership", () => {
       expect(canonical.errors).toEqual([]);
       compare([...canonical.computedGeometry.values()].find(g=>g.name==="Edge"),row.expected);
       if(row.mode==="preview") {
-        const definition=doc.moduleSemanticAnalysis!.definitions.find(d=>d.name==="Sleeve")!;
-        const preview=compileModulePreviewRoot({source:sourceSnapshot(),semantic:{sourceRevision:1,sourceText:source,compiled:doc},target:{definitionStatementId:definition.statementId,definitionStatementIndex:definition.statementIndex,name:definition.name},arguments:[]})!;
-        expect(preview).not.toBeNull();
-        record.previewRecipes=preview.compileResult.runtimeTransformationRecipes;
-        const options=buildModulePreviewEvaluationOptions(preview);
-        const prepared=prepareRustEvaluation(preview.compileResult.elements,options);
-        expect(prepared.rustEligible).toBe(true);
-        const result=await evaluatePreparedRust(prepared,transport);
-        expect(result.errors).toEqual([]);
-        const geometry=[...result.computedGeometry.values()].find(g=>g.name==="Edge" && preview.targetRuntimeElementIds.includes(g.elementId));
-        record.previewGeometry=geometry;
+        const example = compileTrial(source, "Sleeve()");
+        record.exampleRecipes = example.runtimeTransformationRecipes;
+        const geometry = trialGeometry(example, await evaluateExample(example)).find(item => item.name === "Edge");
+        record.exampleGeometry = geometry;
         compare(geometry,row.expected);
       }
       record.disposition="PASS";

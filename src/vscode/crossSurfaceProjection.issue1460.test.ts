@@ -6,11 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
-import { compileModulePreviewRoot } from "../dsl/modulePreviewRoot";
-import { queryModulePreviewTarget } from "../dsl/modulePreviewTarget";
-import { createModulePreviewSession } from "../dsl/modulePreviewState";
-import { buildModulePreviewEvaluationOptions } from "./modulePreviewEvaluation";
-import { modulePreviewValueSnapshotFor, modulePreviewValueSummaryFor } from "./modulePreviewValueProjection";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
@@ -180,7 +175,13 @@ afterAll(async () => {
 
 it("freeze: compiler-valid matrix sources and exact hashes", () => expect(compiled.size).toBe(17));
 
-describe("Issue 1460 Module Preview/live Canvas", () => {
+const exampleSource = (c: Frozen, doc: Compiled, argumentsForExample = c.ancestor?.arguments ?? c.arguments ?? []) => {
+  const callee = c.ancestor?.name ?? doc.moduleSemanticAnalysis!.definitions[0]!.name;
+  const inputs = argumentsForExample.map(({ name, expression }) => `${name}: ${canonicalRegressionSource(expression)}`).join(", ");
+  return `${c.source}\nexample {\n  instance Trial = ${callee}(${inputs})\n}`;
+};
+
+describe("Issue 1460 example instance and ordinary Canvas instances", () => {
   for (const c of cases.filter(c => c.id.startsWith("A"))) it(c.id, async () => {
     const doc = compiled.get(c.id)!;
     if (c.id === "A4") {
@@ -192,29 +193,13 @@ describe("Issue 1460 Module Preview/live Canvas", () => {
       observations.push({ id: c.id, disposition: "CONTRACT_INVALID", sourceHash: c.sha256, reason: "replacement's parenthesized declaration text is parsed as a name; no gate comparison accepted" });
       return;
     }
-    const source = { normalizedSource: c.source, sourceRevision: doc.spans.sourceMap.sourceRevision };
-    const semantic = { sourceRevision: source.sourceRevision, compiled: doc };
-    const target = queryModulePreviewTarget({ source, semantic, position: c.source.indexOf(c.target!) + 2 });
-    expect(target).not.toBeNull();
-    if (!target) throw new Error("missing exact target");
-    const ancestor = c.ancestor && doc.moduleSemanticAnalysis!.definitions.find(d => d.name === c.ancestor!.name);
-    const preview = compileModulePreviewRoot({ source, semantic, target, arguments: c.arguments, ancestorContexts: ancestor ? [{ definitionStatementId: ancestor.statementId, arguments: c.ancestor!.arguments }] : [] });
-    expect(preview).not.toBeNull();
-    if (!preview) throw new Error("missing legal preview");
-    if (c.id === "A3") {
-      const control = await canonical(doc);
-      checkPoints(subset(control, instanceIds(doc, "Left")), c.expected);
-      checkPoints(subset(control, instanceIds(doc, "Right")), c.control!);
-      const runtime = preview.moduleScalarRuntime;
-      observations.push({ id: "A3-boundary", canonicalIndependentOracle: "PASS", missingControlBindings: runtime.bindingAnalysis.catalog.bindings.filter(b => !runtime.controlByScopeId.has(b.effectiveScopeId)), rootSourceScopes: [...doc.bindingAnalysis!.catalog.scopeIndex.scopes.keys()], controls: [...runtime.controlByScopeId.keys()] });
-    }
-    const result = await evaluate(preview.compileResult.elements, buildModulePreviewEvaluationOptions(preview));
-    const targetResult = subset(result, new Set(preview.targetRuntimeElementIds));
+    const exampleDoc = compile(exampleSource(c, doc));
+    const targetResult = subset(await canonical(exampleDoc), instanceIds(exampleDoc, "Trial"));
     const liveDoc = compiled.get(`${c.id}:revised`) ?? doc;
     const live = await canonical(liveDoc);
     const left = subset(live, instanceIds(liveDoc, "Left"));
     const right = subset(live, instanceIds(liveDoc, "Right"));
-    observations.push({ id: c.id, sourceHash: c.sha256, target: target.name, preview: [...targetResult.computedGeometry.values()], liveLeft: [...left.computedGeometry.values()], liveRight: [...right.computedGeometry.values()] });
+    observations.push({ id: c.id, sourceHash: c.sha256, trial: [...targetResult.computedGeometry.values()], liveLeft: [...left.computedGeometry.values()], liveRight: [...right.computedGeometry.values()] });
     checkPoints(targetResult, c.expected);
     checkPoints(left, c.expected);
     checkPoints(right, c.control!);
@@ -238,37 +223,29 @@ describe("Issue 1460 Module Preview/live Canvas", () => {
     expect([...targetResult.computedGeometry.values()].some(g => g.name === "Outside")).toBe(false);
     expect(hash(doc.spans.sourceMap.source)).toBe(c.sha256);
     if (c.id === "A2") {
-      const session = createModulePreviewSession();
-      session.activate({ source, semantic, target });
-      const state = session.setParameterValue(target.definitionStatementId, 0, "19")!;
-      expect(state.preview.kind).toBe("current");
-      const value = modulePreviewValueSnapshotFor({ snapshot: state, sessionId: "1460", documentUri: "file:///1460.nui", documentVersion: 1, normalizedSource: c.source, sessionRevision: 2 });
-      expect(value.groups[0].parameters[0]).toMatchObject({ value: "19", valueState: "explicit" });
-      expect(modulePreviewValueSummaryFor(state)[0]).toMatchObject({ value: "19", valueState: "explicit" });
-      if (state.preview.kind === "current") checkPoints(subset(await evaluate(state.preview.result.compileResult.elements, buildModulePreviewEvaluationOptions(state.preview.result)), new Set(state.preview.result.targetRuntimeElementIds)), c.expected);
+      const defaultExample = exampleSource(c, doc, []);
+      const editedExample = defaultExample.replace("instance Trial = Dart()", "instance Trial = Dart(width: 19)");
+      expect(editedExample).toBe(exampleSource(c, doc));
+      const updatedDoc = compile(editedExample);
+      checkPoints(subset(await canonical(updatedDoc), instanceIds(updatedDoc, "Trial")), c.expected);
       const before = await canonical(doc);
       checkPoints(subset(before, instanceIds(doc, "Right")), c.control!);
       point(pointGeometry(one(before, "Outside")), [-41, 23]);
-      expect(hash(source.normalizedSource)).toBe(c.sha256);
+      expect(hash(doc.spans.sourceMap.source)).toBe(c.sha256);
     }
   }, 30000);
 });
 
 // B/C tests are added before their first product observations.
 
-it("F1: nested Preview retains no canonical materialization bindings", async () => {
+it("F1: evaluates a nested Module with its authored example caller", async () => {
   const c = reducers[0]; const doc = compiled.get(c.id)!;
   const control = await canonical(doc);
   checkPoints(subset(control, instanceIds(doc, "Left")), c.expected);
-  const source = { normalizedSource: c.source, sourceRevision: doc.spans.sourceMap.sourceRevision };
-  const semantic = { sourceRevision: source.sourceRevision, compiled: doc };
-  const target = queryModulePreviewTarget({ source, semantic, position: c.source.indexOf(c.target!) + 2 })!;
-  const outer = doc.moduleSemanticAnalysis!.definitions.find(d => d.name === "Outer")!;
-  const preview = compileModulePreviewRoot({ source, semantic, target, arguments: c.arguments, ancestorContexts: [{ definitionStatementId: outer.statementId, arguments: c.ancestor!.arguments }] })!;
-  expect(preview).not.toBeNull();
-  observations.push({ id: "F1", sourceHash: c.sha256, canonicalIndependentOracle: "PASS", missingControlBindings: preview.moduleScalarRuntime.bindingAnalysis.catalog.bindings.filter(b => !preview.moduleScalarRuntime.controlByScopeId.has(b.effectiveScopeId)) });
-  const result = await evaluate(preview.compileResult.elements, buildModulePreviewEvaluationOptions(preview));
-  checkPoints(subset(result, new Set(preview.targetRuntimeElementIds)), c.expected);
+  const exampleDoc = compile(exampleSource(c, doc));
+  const result = subset(await canonical(exampleDoc), instanceIds(exampleDoc, "Trial"));
+  checkPoints(result, c.expected);
+  observations.push({ id: "F1", sourceHash: c.sha256, canonicalIndependentOracle: "PASS" });
 }, 30000);
 
 describe("Issue 1460 fresh saved MCP/current Canvas", () => {

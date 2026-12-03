@@ -7,14 +7,13 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { MultiDocumentGraphCoordinator, SavedDocumentArtifactCache, buildMultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { graphInput, compileGraph, id, saved } from "./issue1486Support";
+import type { EvaluationResult } from "../src/types/geometry";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { prepareRustEvaluation, evaluatePreparedRust, type RustEvaluationTransport } from "../src/geometry/rustEvaluationRunner";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { evaluateOutputPlan } from "../src/output/outputCore";
-import { compileModulePreviewRoot } from "../src/dsl/modulePreviewRoot";
-import { buildModulePreviewEvaluationOptions } from "../src/vscode/modulePreviewEvaluation";
 import { projectVscodeMultiDocumentCanvasRuntime, canvasRuntimePresentationFor } from "../src/vscode/multiDocumentRuntimeTransport";
 import matrix from "./fixtures/issue-1488/matrix.json";
 import reducers from "./fixtures/issue-1488/reducers.json";
@@ -167,6 +166,15 @@ it("seals twelve independent source/state/oracle bundles before observation", ()
   }
 });
 
+const sourceWithPanelExample = (source: string, args: string) =>
+  `${source}\nexample {\n  instance Trial = Panel(${args})\n}`;
+
+const trialGeometry = (doc: LastGoodDslDocument, result: EvaluationResult) => {
+  const instance = doc.moduleSemanticAnalysis!.instances.find(item => item.name === "Trial")!;
+  return [...result.computedGeometry.values()].filter(geometry =>
+    doc.moduleMaterialization!.originByRuntimeElementId.get(geometry.elementId)?.instancePath[0] === instance.statementId);
+};
+
 for (let root = 1; root <= 4; root++) it(`R${root}: saved/current/cache → canonical geometry → Rust → selected physical artifacts`, async () => {
   const rootDir = join(directory, `R${root}`); mkdirSync(rootDir);
   const coordinator = new MultiDocumentGraphCoordinator();
@@ -272,19 +280,17 @@ for (let root = 1; root <= 4; root++) it(`R${root}: saved/current/cache → cano
         const wrongInstance = structuredClone(cell);
         wrongInstance.expected.geometry["Left::panel::Edge"] = structuredClone(cell.expected.geometry["Right::panel::Edge"]);
         expect(() => checkGeometry(doc, result, wrongInstance)).toThrow();
-        const definition = doc.moduleSemanticAnalysis!.definitions.find(d => d.name === "Panel")!;
-        const preview = compileModulePreviewRoot({ source: { normalizedSource: cell.source, sourceRevision: cell.sourceRevision },
-          semantic: { sourceRevision: cell.sourceRevision, sourceText: cell.source, compiled: doc },
-          target: { definitionStatementId: definition.statementId, definitionStatementIndex: definition.statementIndex, name: definition.name },
-          arguments: [{ name: "value", expression: "first" }, { name: "origin", expression: "data::out" }] });
-        record.preview = preview;
-        expect(preview).not.toBeNull();
-        expect(preview!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
-        const previewPrepared = prepareRustEvaluation(preview!.compileResult.elements, buildModulePreviewEvaluationOptions(preview!));
-        expect(previewPrepared.rustEligible).toBe(true);
-        const previewResult = await evaluatePreparedRust(previewPrepared, transport);
-        expect(previewResult.errors).toEqual([]);
-        const visible = [...previewResult.computedGeometry.values()].filter(g => preview!.targetRuntimeElementIds.includes(g.elementId) && g.kind !== "group");
+        const exampleSource = sourceWithPanelExample(cell.source, "value: first, origin: data::out");
+        const exampleGraph = await buildMultiDocumentImportGraph({
+          ...graphInput({ ...cell.saved, "root.nui": exampleSource }, "root.nui", cell.sourceRevision), cache
+        });
+        const example = documentFor(compileGraph(exampleGraph));
+        expect(example.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+        const prepared = prepareRustEvaluation(example.document.elements, buildEvaluationOptions({ compiledDocument: example }));
+        expect(prepared.rustEligible).toBe(true);
+        const exampleResult = await evaluatePreparedRust(prepared, transport);
+        expect(exampleResult.errors).toEqual([]);
+        const visible = trialGeometry(example, exampleResult).filter(geometry => geometry.kind !== "group");
         expect(visible).toHaveLength(2);
         compare(visible.find(g => g.name === "Edge"), cell.expected.geometry["Left::panel::Edge"]);
         expect(visible.some(g => g.name === "NotSelected")).toBe(false);
@@ -348,34 +354,24 @@ for (const archived of reducers) {
     const doc = b.compiled as LastGoodDslDocument;
     if (row.id === "M2" || row.id === "X2") {
       if (row.id === "X2") {
-        // The same local-record source through the ordinary, non-graph compiler
-        // is the nearest valid PASS control for graph identity loss in Preview.
-        const local = compileDslDocument(row.source, { sourceRevision: 1, assignedStatementIds: idsFor("root.nui", row.source) });
-        const definition = local.moduleSemanticAnalysis!.definitions.find(d => d.name === "Panel")!;
-        const ordinary = compileModulePreviewRoot({ source: { normalizedSource: row.source, sourceRevision: 1 },
-          semantic: { sourceRevision: 1, sourceText: row.source, compiled: local },
-          target: { definitionStatementId: definition.statementId, definitionStatementIndex: definition.statementIndex, name: definition.name },
-          arguments: [{ name: "v", expression: "r" }] })!;
-        expect(ordinary).not.toBeNull();
-        const prepared = prepareRustEvaluation(ordinary.compileResult.elements, buildModulePreviewEvaluationOptions(ordinary));
+        const source = sourceWithPanelExample(row.source, "v: r");
+        const local = compileDslDocument(source, { sourceRevision: 1, assignedStatementIds: idsFor("root.nui", source) }) as LastGoodDslDocument;
+        expect(local.diagnostics).toEqual([]);
+        const prepared = prepareRustEvaluation(local.document.elements, buildEvaluationOptions({ compiledDocument: local }));
         expect(prepared.rustEligible).toBe(true);
         const result = await evaluatePreparedRust(prepared, transport);
         expect(result.errors).toEqual([]);
-        compare([...result.computedGeometry.values()].find(g => g.name === "P" && ordinary.targetRuntimeElementIds.includes(g.elementId)), row.expected);
+        compare(trialGeometry(local, result).find(g => g.name === "P"), row.expected);
         record.ordinaryControl = "PASS";
       }
-      const definition = doc.moduleSemanticAnalysis!.definitions.find(d => d.name === "Panel")!;
-      const preview = compileModulePreviewRoot({ source: { normalizedSource: row.source, sourceRevision: 1 },
-        semantic: { sourceRevision: 1, sourceText: row.source, compiled: doc },
-        target: { definitionStatementId: definition.statementId, definitionStatementIndex: definition.statementIndex, name: definition.name },
-        arguments: [{ name: "v", expression: "r" }] });
-      record.previewAvailable = preview !== null;
-      expect(preview).not.toBeNull();
-      const prepared = prepareRustEvaluation(preview!.compileResult.elements, buildModulePreviewEvaluationOptions(preview!));
+      const example = await buildRecordImport(sourceWithPanelExample(row.source, "v: r"), row.saved);
+      expect(example.errors).toEqual([]);
+      const trial = example.compiled as LastGoodDslDocument;
+      const prepared = prepareRustEvaluation(trial.document.elements, buildEvaluationOptions({ compiledDocument: trial }));
       expect(prepared.rustEligible).toBe(true);
       const result = await evaluatePreparedRust(prepared, transport);
       expect(result.errors).toEqual([]);
-      compare([...result.computedGeometry.values()].find(g => g.name === "P" && preview!.targetRuntimeElementIds.includes(g.elementId)), row.expected);
+      compare(trialGeometry(trial, result).find(g => g.name === "P"), row.expected);
     }
     const prepared = prepareRustEvaluation(doc.document.elements, buildEvaluationOptions({ compiledDocument: doc }));
     expect(prepared.rustEligible).toBe(true);

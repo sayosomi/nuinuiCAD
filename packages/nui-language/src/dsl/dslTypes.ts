@@ -289,6 +289,7 @@ export type DslExtractPart = {
 });
 
 export type DslStatement =
+  | (DslStatementBase & { kind: "example" })
   | (DslStatementBase & { kind: "role" })
   | (DslStatementBase & { kind: "layerDeclaration" })
   | (DslStatementBase & { kind: "view" })

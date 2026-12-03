@@ -1,4 +1,5 @@
 import { parseDslExtract, extractMemberStatements } from "./dslExtractParser";
+import { enclosingExampleIndex } from "./exampleSourceProjection";
 import type {
   DslAttribute,
   DslDiagnostic,
@@ -105,6 +106,7 @@ const mutationKeywords = new Set<string>([
 ]);
 
 const nonElementKinds = new Set<DslStatement["kind"]>([
+  "example",
   "role",
   "extract",
   "layerDeclaration",
@@ -858,6 +860,18 @@ const parseLine = (
     return fromSettings(parseDslSettingsStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
   }
   const keyword = logicalText.match(leadingIdentifier)?.[0] ?? "";
+  if (keyword === dslStatementKeywords.example) {
+    if (!(opensOnNextLine ? /^example\s*$/ : /^example\s*\{\s*$/).test(logicalText)) {
+      return { diagnostics: [diagnostic(line, "example は名前を持たないブロックです。", "invalid-example-header")] };
+    }
+    return { statement: {
+      ...baseFrom({
+        name: "", nameSpan: null, keywordSpan: { start: 0, end: keyword.length },
+        opensBlock: true, payloadSpans: {}, attrs: []
+      }, line, endLine),
+      kind: "example"
+    }, diagnostics: [] };
+  }
   if (keyword === dslStatementKeywords.import) {
     return fromImport(logicalText, line, endLine, project);
   }
@@ -962,12 +976,13 @@ const parseLine = (
 
 type BlockFrame = {
   statementIndex: number;
-  kind: "group" | "conditionalGroup" | "forGroup" | "layout" | "moduleDefinition" | "modifier" | "modifierProfile";
+  kind: "group" | "conditionalGroup" | "forGroup" | "layout" | "moduleDefinition" | "modifier" | "modifierProfile" | "example";
   branch: "then" | "else";
   line: number;
 };
 
 export const blockFrameKind = (statement: DslStatement): BlockFrame["kind"] | null => {
+  if (statement.kind === "example") return "example";
   if (statement.kind === "moduleDefinition") return "moduleDefinition";
   if (statement.kind === "modifierDefinition") return "modifier";
   if (statement.kind === "modifierProfileBlock") return "modifierProfile";
@@ -983,6 +998,7 @@ export const blockFrameKind = (statement: DslStatement): BlockFrame["kind"] | nu
 
 const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnostic[]) => {
   const stack: BlockFrame[] = [];
+  let hasExample = false;
   const enclosingOf = () => {
     const top = stack.at(-1);
     return top ? { statementIndex: top.statementIndex, branch: top.branch } : null;
@@ -1011,6 +1027,23 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
       return;
     }
     const top = stack.at(-1);
+    if (statement.kind === "example") {
+      if (top) {
+        diagnostics.push(diagnostic(statement.line, "example はトップレベルにのみ書けます。", "example-top-level-only"));
+      } else if (hasExample) {
+        diagnostics.push(diagnostic(statement.line, "example は文書に1つだけ書けます。", "duplicate-example"));
+      } else {
+        hasExample = true;
+      }
+    } else if (stack.some((frame) => frame.kind === "example")) {
+      const allowed = statement.kind === "group" || statement.kind === "moduleInstance" ||
+        statement.kind === "transformation" || statement.kind === "extract" || statement.kind === "next" ||
+        statement.kind === "layerDeclaration" ||
+        ((statement.kind === "typedDeclaration" || statement.kind === "element") && !statement.exported);
+      if (!allowed) {
+        diagnostics.push(diagnostic(statement.line, "example 内ではこの文を使用できません。", "example-invalid-statement"));
+      }
+    }
     const modifierAncestor = stack.some((frame) => frame.kind === "modifier");
     if ((statement.kind === "layout" || statement.kind === "print" || statement.kind === "svg") && statement.enclosing) {
       diagnostics.push(diagnostic(
@@ -1073,7 +1106,7 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
     if (definition.enclosing) {
       diagnostics.push(diagnostic(definition.line, "style 定義は文書のトップレベルにのみ書けます。", "style-top-level-only"));
     }
-    if (definition.name) {
+    if (definition.name && enclosingExampleIndex(statements, statements.indexOf(definition)) === undefined) {
       const previousLine = seen.get(definition.name);
       if (previousLine !== undefined) {
         diagnostics.push(diagnostic(

@@ -1,5 +1,30 @@
 # Modules
 
+## Example instances
+
+Open a Module definition file in the normal Canvas to work on trial instances.
+Declare them in one top-level `example` block and edit their inputs in Source.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+export module Seam(width: number) {
+  export line Edge = segment(start: (0, 0), end: (width, 0))
+}
+example {
+  instance Sample = Seam(width: 60)
+}
+```
+
+The Canvas draws `Sample` at 60 mm. Importers instantiate `Seam` with their
+own arguments. The trial instance is excluded from Output Preview, SVG, and PDF.
+
+Reference Pick uses the Source location where the reference will be written.
+Inside `Seam`, pick the displayed edge as `Edge`. Inside the example, pick
+the same exported edge as `Sample::Edge`. Inside a Module, a picked input
+can refer to the parameter that receives it. If more than one parameter
+receives the same geometry, choose the intended parameter.
+
 ## Definition and instance
 
 `module` defines a reusable, closed lexical body. `instance` creates a module

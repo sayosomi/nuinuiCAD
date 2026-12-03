@@ -25,6 +25,10 @@ part of a qualified path; bare `Mark` is not allowed to silently choose
 occurrence zero when multiple loop occurrences are available. Choice values use
 `@option`; their names remain unprefixed in `choice(...)` declarations.
 
+Use a top-level `example { ... }` block to keep trial geometry and Module
+instances in the same Source file. Open the file in the usual Canvas. Imports,
+Output Preview, SVG, and PDF use the declarations outside the example.
+
 ## Print Layout
 
 `place.mirror` accepts bare `false` (the default, ordinary side only), `true`
@@ -35,14 +39,14 @@ placement and output behavior.
 
 Label anchors identify the top-left of the logical text block in Y-up
 coordinates. Layout uses deterministic physical advances and baselines, so
-Canvas selection and fitting agree with Module Preview, Output Preview, SVG,
+Canvas selection and fitting agree with Output Preview, SVG,
 and PDF. Placement transforms the first baseline and each line's advances once.
 See the normative [nui1 text label layout contract](nui1/spec.md#text-label-layout).
 
 ## Layer declarations
 
-`layer NAME` declares a source layer at the document root or inside a `group`
-or Module body. It has no block. Drawable declarations may select one layer
+`layer NAME` declares a source layer at the document root or inside a
+`group`, Module, or `example` body. It has no block. Drawables may select one layer
 with `in NAME` after an optional `[Style]` selector and before `=`. A group may
 select an inherited layer in its header after an optional `[Style]` selector.
 A Module instance may select a caller-side Layer after its optional gates and

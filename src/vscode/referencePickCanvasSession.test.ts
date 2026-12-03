@@ -1,3 +1,4 @@
+import pickExample from "../../test/fixtures/issue-1760/pick.nui?raw";
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, createModuleRuntimeContext, parseDslReferenceToken, resolveSourceLexicalPath, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
@@ -1819,4 +1820,38 @@ it.each([['x', false], ['y', false], ['y', true]] as const)("picks actual point.
   if (confirmed.resultKind !== 'numericProperty' || started.result.status !== 'started') throw new Error('numeric result missing');
   const plan = planVscodeReferencePickSourceEdit({ source: { normalizedSource: source, sourceRevision: HOST_REVISION }, compiled: input.compiled, normalizedSourceOffset: input.request.normalizedSourceOffset, targetProof: input.request.targetProof, references: [], allowedCandidateReferences: started.result.candidateReferences, allowedNumericCandidates: started.result.numericCandidates, numericProperty: { reference: confirmed.reference, property: confirmed.property } })!;
   expect(source.slice(0, plan.range.from) + plan.replacement + source.slice(plan.range.to)).toBe(source.replace(`tip.${property}`, `other.${property}`));
+});
+
+it("#1760 confirms a bound endpoint with the normal Canvas Pick session and guarded Source edit", () => {
+  const source = pickExample;
+  const fixture = setup(source, "from: first.start");
+  const started = startSession({ ...fixture, source });
+  if (started.result.status !== "started" || !started.session) throw new Error("reference pick did not start");
+  const trial = fixture.compiled.document!.elements.find(element => element.name === "Trial")!;
+  const candidate = started.session.candidates.find(item => item.elementId === trial.id);
+  const option = candidate?.options.find(item => item.kind === "point" && item.reference.base === "second" && item.reference.pointKey === "end");
+  if (!candidate || !option) throw new Error("missing second.end");
+  const selected = selectVscodeReferencePickCanvasDraft(started.session, referencePickHoverForCanvasOption(candidate, option));
+  const result = confirmVscodeReferencePickCanvasSession(selected).result;
+  if (result?.resultKind !== "geometry") throw new Error("missing confirmed endpoint");
+  const edit = planVscodeReferencePickSourceEdit({
+    source: { normalizedSource: source, sourceRevision: HOST_REVISION },
+    compiled: fixture.compiled,
+    normalizedSourceOffset: fixture.request.normalizedSourceOffset,
+    targetProof: fixture.request.targetProof,
+    references: result.references,
+    allowedCandidateReferences: started.result.candidateReferences
+  });
+  expect(edit?.replacement).toBe("second.end");
+  expect(source.slice(edit!.range.from, edit!.range.to)).toBe("first.start");
+  const revised = source.slice(0, edit!.range.from) + edit!.replacement + source.slice(edit!.range.to);
+  const compiled = compile(revised);
+  expect(compiled.diagnostics).toEqual([]);
+  const evaluation = evaluate(compiled);
+  expect(evaluation.errors).toEqual([]);
+  const edges = compiled.document!.elements.filter(element => element.name === "Edge");
+  expect(edges.map(edge => evaluation.computedGeometry.get(edge.id))).toEqual([
+    expect.objectContaining({ x: 21, y: 2 }), expect.objectContaining({ x: 21, y: 2 })
+  ]);
+  expect(cancelVscodeReferencePickCanvasSession(started.session).result.status).toBe("canceled");
 });

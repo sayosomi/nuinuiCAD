@@ -181,6 +181,9 @@ export const buildEvaluationOptions = ({
     ...(sourceExecutionPositionByElementId ? { sourceExecutionPositionByElementId } : {}),
     ...(scalarExecutionPositionByElementId ? { scalarExecutionPositionByElementId } : {}),
     ...(geometryInputTargetsByElementId ? { geometryInputTargetsByElementId } : {}),
+    ...(compiledDocument.moduleGeometryRuntime?.parameterOccurrenceRequests?.length
+      ? { moduleParameterOccurrenceRequests: compiledDocument.moduleGeometryRuntime.parameterOccurrenceRequests }
+      : {}),
     ...(compiledDocument.moduleGeometryRuntime?.geometryCollectionNodesByValueId
       ? { geometryCollectionNodesByValueId: compiledDocument.moduleGeometryRuntime.geometryCollectionNodesByValueId }
       : {}),
