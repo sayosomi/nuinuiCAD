@@ -6926,7 +6926,8 @@ export const compileModuleScalarRuntime = ({
   };
 
   const lowerGeometryInputTarget = (
-    source: RuntimeGeometryInputTarget
+    source: RuntimeGeometryInputTarget,
+    consumedByModule = false
   ): GeometryInputTarget | null => {
     if (source.kind === "geometryValueMapPending") {
       const loweredSource = geometryInputTargetForAlias(source.source);
@@ -6968,6 +6969,8 @@ export const compileModuleScalarRuntime = ({
     if (source.kind === "forGroupOccurrenceSource") {
       const currentPath = source.currentPath ?? [];
       const context = contextsByKey.get(pathKey(currentPath));
+      const templateOwnerPath = source.templateOwnerPath ?? context?.path;
+      const usesModuleEventOrder = context !== undefined || consumedByModule || Boolean(templateOwnerPath?.length);
       const loweredIndex = source.index
         ? context
           ? lowerExpression(
@@ -6996,8 +6999,8 @@ export const compileModuleScalarRuntime = ({
         kind: "forGroupOccurrence",
         templateElementId: source.templateElementId,
         geometryType: source.geometryType,
-        targetSourceOrder: source.targetSourceOrder >= 0 && (source.templateOwnerPath || context)
-          ? executionPositionForValue(source.templateOwnerPath ?? context!.path, source.targetSourceOrder)
+        targetSourceOrder: source.targetSourceOrder >= 0 && templateOwnerPath && usesModuleEventOrder
+          ? executionPositionForValue(templateOwnerPath, source.targetSourceOrder)
           : source.targetSourceOrder,
         index: loweredIndex,
         ...(source.pointKey ? { pointKey: source.pointKey } : {}),
@@ -7070,7 +7073,7 @@ export const compileModuleScalarRuntime = ({
         ...(source.stagePath ? { stagePath: source.stagePath } : {})
       };
     }
-    const lowered = lowerGeometryInputTarget(source);
+    const lowered = lowerGeometryInputTarget(source, context !== undefined);
     if (!lowered) return undefined;
     if (lowered.kind === "collectionIndex") {
       return { kind: "geometryInputTarget", target: lowered, geometryType };
@@ -7492,15 +7495,16 @@ export const compileModuleScalarRuntime = ({
   const isTargetList = (source: RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]): source is readonly RuntimeGeometryInputTarget[] => Array.isArray(source);
   for (const [elementId, sources] of moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId ?? []) {
     const targets = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
+    const consumedByModule = moduleMaterialization.originByRuntimeElementId.get(elementId)?.kind === "moduleBody";
     for (const [parameterKey, source] of sources) {
       if (isTargetList(source)) {
         const lowered = source.flatMap((item) => {
-          const target = lowerGeometryInputTarget(item);
+          const target = lowerGeometryInputTarget(item, consumedByModule);
           return target ? [target] : [];
         });
         if (lowered.length === source.length) targets.set(parameterKey, lowered);
       } else {
-        const lowered = lowerGeometryInputTarget(source);
+        const lowered = lowerGeometryInputTarget(source, consumedByModule);
         if (lowered) targets.set(parameterKey, lowered);
       }
     }

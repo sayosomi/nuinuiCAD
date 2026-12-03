@@ -2372,6 +2372,22 @@ describe("#1760 example authoring and dependency evaluation", () => {
     }
   }, 20_000);
 
+  it("moves the independent example line while leaving its source line in place", () => {
+    const compiled = compileFreshCanonicalText([
+      "nui 1",
+      "line Base = segment(start: (0, 0), end: (100, 0))",
+      "example {",
+      "  line Copy = from(source: Base)",
+      "  move Copy(from: (0, 0), to: (0, 30))",
+      "}"
+    ].join("\n")).currentCompiled;
+    expect(compiled.diagnostics).toEqual([]);
+    for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+      expect(boundsFor(compiled, evaluation, "Base")).toEqual([[0, 0, 100, 0]]);
+      expect(boundsFor(compiled, evaluation, "Copy")).toEqual([[0, 30, 100, 30]]);
+    }
+  }, 20_000);
+
   it("loads and evaluates the direct example through MCP", async () => {
     const path = resolve("test/fixtures/issue-1760/library.nui");
     const snapshot = await loadFreshNuiDocumentSnapshot(path);
@@ -2393,7 +2409,10 @@ describe("#1760 example authoring and dependency evaluation", () => {
 
   it.each([
     ["valid example", exampleLibrary],
-    ["example-only semantic error", exampleLibrary.replace("base: Origin, width: 60", "base: Missing")],
+    ["example-only missing argument", exampleLibrary.replace("base: Origin, width: 60", "base: Origin")],
+    ["example-only undefined reference", exampleLibrary.replace("base: Origin, width: 60", "base: Missing, width: 60")],
+    ["example-only type error", exampleLibrary.replace("width: 60", 'width: "wide"')],
+    ["example-only evaluation error", exampleLibrary.replace("width: 60", "width: 60 / 0")],
     ["example-only syntax error", exampleLibrary.replace("  layer Trial", "  unknownStatement")],
   ])("isolates a %s through direct and transitive imports", async (_label, library) => {
     const sourceLibrary = savedSource("library", "library-content", library);
@@ -2407,8 +2426,8 @@ describe("#1760 example authoring and dependency evaluation", () => {
     ]) {
       const { graph, compiled } = await compileImported(root, dependencies);
       expect(graph.valid).toBe(true);
-      expect(graph.nodes.get(sourceLibrary.documentId)?.artifact.parsed.statements.map(statement => statement.name))
-        .not.toEqual(expect.arrayContaining(["Origin", "Sample", "Other", "Trial"]));
+      const savedNames = graph.nodes.get(sourceLibrary.documentId)!.artifact.parsed.statements.map(statement => statement.name);
+      for (const name of ["Origin", "Sample", "Other", "Trial"]) expect(savedNames).not.toContain(name);
       expect(compiled.diagnostics).toEqual([]);
       expect(compiled.document?.elements.map(element => element.name)).not.toContain("Origin");
       expect(boundsFor(compiled, evaluateCompiledWithRust(compiled), "BC")).toEqual([[180, 0, 140, 30]]);

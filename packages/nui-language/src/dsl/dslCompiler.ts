@@ -1,4 +1,4 @@
-import { enclosingExampleIndex } from "./exampleSourceProjection";
+import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
 import { tokenize } from "../geometry/numericExpressionParser";
 import { createCadElement } from "../model/elementFactory";
@@ -513,7 +513,7 @@ const parseTransformationTargetSelector = (
   if (example !== undefined) {
     const ownerStatementIndex = moduleOwner?.instanceStatementIndex ??
       [...(sourceElementIds ?? [])].find(([, id]) => id === ownerId)?.[0];
-    if (ownerStatementIndex === undefined || enclosingExampleIndex(statements, ownerStatementIndex) !== example) {
+    if (!exampleAllowsTransformationOwner(statements, example, ownerStatementIndex)) {
       diagnostics.push(transformationDiagnostic(statement, "example から外側の図形を変形できません。", "example-external-transformation-target", span, statementIndex, { target: source }));
       return null;
     }

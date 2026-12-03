@@ -39,7 +39,7 @@ placement and output behavior.
 
 Label anchors identify the top-left of the logical text block in Y-up
 coordinates. Layout uses deterministic physical advances and baselines, so
-Canvas selection and fitting agree with Module Preview, Output Preview, SVG,
+Canvas selection and fitting agree with Output Preview, SVG,
 and PDF. Placement transforms the first baseline and each line's advances once.
 See the normative [nui1 text label layout contract](nui1/spec.md#text-label-layout).
 

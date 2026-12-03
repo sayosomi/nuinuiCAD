@@ -33,6 +33,7 @@ import {
 } from "../geometry/numericExpressions";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
+import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 
 export type DslReferencePickRange = { from: number; to: number };
 
@@ -74,6 +75,21 @@ export const moduleParameterIndexAtPickAnchor = (
     }]
   }, anchor.statementIndex, name, { scopeId: anchor.scopeId, sourceOrderIndex: anchor.sourceOrderIndex });
   return lookup.kind === "parameter" && lookup.definition.value === definition ? lookup.parameter.index : null;
+};
+
+export const transformationOwnerAllowedAtPickAnchor = (
+  compiled: CompiledDslDocument,
+  anchor: DslReferencePickSourceAnchor,
+  drawableStatementIndex: number,
+  instanceStatementId: string | undefined
+): boolean => {
+  const example = enclosingExampleIndex(compiled.statements, anchor.statementIndex);
+  if (example === undefined) return true;
+  const ownerStatementIndex = instanceStatementId === undefined ? drawableStatementIndex :
+    compiled.sourceLexicalNamespace?.allDeclarations.find(declaration =>
+      declaration.kind === "moduleInstance" && declaration.statementId === instanceStatementId
+    )?.statementIndex;
+  return exampleAllowsTransformationOwner(compiled.statements, example, ownerStatementIndex);
 };
 
 export type DslReferencePickTarget = {

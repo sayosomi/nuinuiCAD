@@ -1110,8 +1110,8 @@ Saved `.nui` text remains canonical, including comments and authored layout.
 ### Source layers and drawable membership
 
 `layer NAME` declares one source layer without opening a block. It is allowed
-at document root and inside `group` and Module bodies. Layer declarations use
-the ordinary lexical namespace and have stable source declaration identities.
+at document root and inside `group`, Module, and `example` bodies. Layer
+declarations use the ordinary lexical namespace and have stable source identities.
 Same-name declarations in distinct legal scopes remain distinct. A Module body
 does not resolve an outer layer implicitly. Declarations may appear before or
 after their uses when ordinary lexical scope permits the reference. A layer

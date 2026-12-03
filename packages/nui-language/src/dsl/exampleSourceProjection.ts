@@ -12,6 +12,14 @@ export const enclosingExampleIndex = (statements: readonly DslStatement[], state
   return example;
 };
 
+export const exampleAllowsTransformationOwner = (
+  statements: readonly DslStatement[],
+  exampleIndex: number | undefined,
+  ownerStatementIndex: number | undefined
+): boolean => exampleIndex === undefined || (
+  ownerStatementIndex !== undefined && enclosingExampleIndex(statements, ownerStatementIndex) === exampleIndex
+);
+
 /** The parser's matching close alone is insufficient after recovery. Check
  * each logical statement for structural braces that the parser did not own. */
 const hasProvenBoundary = (parsed: ParseDslResult, opener: DslStatement, closer: DslStatement) => {

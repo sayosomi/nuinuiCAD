@@ -50,10 +50,6 @@
         "label": "%submenu.webview.grid%"
       },
       {
-        "id": "nuinuiCAD.webview.modulePreviewDisplay",
-        "label": "%submenu.webview.display%"
-      },
-      {
         "id": "nuinuiCAD.webview.convertPoint",
         "label": "%submenu.webview.convertPoint%"
       }
@@ -75,13 +71,13 @@
         "command": "nuinuiCAD.canvasUndo",
         "key": "ctrl+z",
         "mac": "cmd+z",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.modulePreview' || (editorTextFocus && nuinuiCAD.canvasHistoryHandoff)"
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' || (editorTextFocus && nuinuiCAD.canvasHistoryHandoff)"
       },
       {
         "command": "nuinuiCAD.canvasRedo",
         "key": "ctrl+y",
         "mac": "cmd+shift+z",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.modulePreview' || (editorTextFocus && nuinuiCAD.canvasHistoryHandoff)"
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' || (editorTextFocus && nuinuiCAD.canvasHistoryHandoff)"
       },
       {
         "command": "nuinuiCAD.outputPreviewUndo",
@@ -132,24 +128,6 @@
         "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !nuinuiCAD.revealInOutputPreviewSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
       },
       {
-        "command": "nuinuiCAD.openModulePreview",
-        "key": "ctrl+shift+alt+v",
-        "mac": "ctrl+shift+v",
-        "when": "editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.modulePreviewSourceTarget"
-      },
-      {
-        "command": "nuinuiCAD.editModulePreviewValues",
-        "key": "ctrl+shift+alt+m",
-        "mac": "ctrl+shift+m",
-        "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.modulePreviewSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.modulePreview' && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
-      },
-      {
-        "command": "nuinuiCAD.insertModulePreviewInstance",
-        "key": "ctrl+shift+alt+i",
-        "mac": "ctrl+shift+i",
-        "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.modulePreviewInsertAvailable) || (activeWebviewPanelId == 'nuinuiCAD.modulePreview' && !inputFocus && !nuinuiCAD.webviewEditableFocus && nuinuiCAD.modulePreviewInsertAvailable)"
-      },
-      {
         "command": "nuinuiCAD.inlineModuleInstance",
         "key": "ctrl+shift+alt+l",
         "mac": "ctrl+shift+l",
@@ -180,12 +158,6 @@
         "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasSelection && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
-        "command": "nuinuiCAD.modulePreview.clearSelection",
-        "key": "ctrl+shift+alt+d",
-        "mac": "ctrl+shift+d",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.modulePreview' && nuinuiCAD.canvasHasSelection && !inputFocus && !nuinuiCAD.webviewEditableFocus"
-      },
-      {
         "command": "nuinuiCAD.clearOutputPreviewFocus",
         "key": "ctrl+shift+alt+d",
         "mac": "ctrl+shift+d",
@@ -213,12 +185,6 @@
         "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
-        "command": "nuinuiCAD.modulePreview.fitDrawing",
-        "key": "ctrl+shift+alt+f",
-        "mac": "ctrl+shift+f",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.modulePreview' && !inputFocus && !nuinuiCAD.webviewEditableFocus"
-      },
-      {
         "command": "nuinuiCAD.fitOutputPreview",
         "key": "ctrl+shift+alt+f",
         "mac": "ctrl+shift+f",
@@ -231,18 +197,12 @@
         "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
-        "command": "nuinuiCAD.modulePreview.resetView",
-        "key": "ctrl+shift+alt+r",
-        "mac": "ctrl+shift+r",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.modulePreview' && !inputFocus && !nuinuiCAD.webviewEditableFocus"
-      },
-      {
         "command": "nuinuiCAD.resetOutputPreviewView",
         "key": "ctrl+shift+alt+r",
         "mac": "ctrl+shift+r",
         "when": "activeWebviewPanelId == 'nuinuiCAD.outputPreview' && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
-        {
+      {
         "command": "nuinuiCAD.exportCurrentOutput",
         "key": "ctrl+shift+alt+e",
         "mac": "ctrl+shift+e",
@@ -282,18 +242,6 @@
         {
           "command": "nuinuiCAD.openOutputPreview",
           "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.canvas'"
-        },
-        {
-          "command": "nuinuiCAD.openModulePreview",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
-        },
-        {
-          "command": "nuinuiCAD.editModulePreviewValues",
-          "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.modulePreview'"
-        },
-        {
-          "command": "nuinuiCAD.insertModulePreviewInstance",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
         },
         {
           "command": "nuinuiCAD.zoomInCanvas",
@@ -440,36 +388,8 @@
           "when": "false"
         },
         {
-          "command": "nuinuiCAD.modulePreview.clearSelection",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.modulePreview.resetView",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.modulePreview.fitDrawing",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.modulePreview.togglePointNames",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.modulePreview.toggleGeometryNames",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.modulePreview.togglePoints",
-          "when": "false"
-        },
-        {
           "command": "nuinuiCAD.createGeometry",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
-        },
-        {
-          "command": "nuinuiCAD.sourceContext.insertModulePreviewInstance",
-          "when": "false"
         },
         {
           "command": "nuinuiCAD.createFreePointAtPointer",
@@ -525,30 +445,6 @@
         },
         {
           "command": "nuinuiCAD.webview.disableCanvasGridSnap",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.webview.modulePreview.showPointNames",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.webview.modulePreview.hidePointNames",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.webview.modulePreview.showGeometryNames",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.webview.modulePreview.hideGeometryNames",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.webview.modulePreview.showPoints",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.webview.modulePreview.hidePoints",
           "when": "false"
         }
       ],
@@ -611,16 +507,6 @@
           "group": "2_view@3"
         },
         {
-          "command": "nuinuiCAD.editModulePreviewValues",
-          "when": "webviewId == 'nuinuiCAD.modulePreview'",
-          "group": "3_edit@2"
-        },
-        {
-          "command": "nuinuiCAD.insertModulePreviewInstance",
-          "when": "webviewId == 'nuinuiCAD.modulePreview' && nuinuiCAD.modulePreviewInsertAvailable && !inputFocus && !nuinuiCAD.webviewEditableFocus",
-          "group": "3_edit@3"
-        },
-        {
           "command": "nuinuiCAD.clearCanvasSelection",
           "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.canvasHasSelection",
           "group": "4_selection@1"
@@ -673,26 +559,6 @@
         {
           "command": "nuinuiCAD.clearOutputPreviewFocus",
           "when": "webviewId == 'nuinuiCAD.outputPreview' && (webviewSection == 'blank' || webviewSection == 'place')",
-          "group": "4_selection@1"
-        },
-        {
-          "command": "nuinuiCAD.modulePreview.fitDrawing",
-          "when": "webviewId == 'nuinuiCAD.modulePreview' && webviewSection == 'blank'",
-          "group": "2_view@1"
-        },
-        {
-          "command": "nuinuiCAD.modulePreview.resetView",
-          "when": "webviewId == 'nuinuiCAD.modulePreview' && webviewSection == 'blank'",
-          "group": "2_view@2"
-        },
-        {
-          "submenu": "nuinuiCAD.webview.modulePreviewDisplay",
-          "when": "webviewId == 'nuinuiCAD.modulePreview' && webviewSection == 'blank'",
-          "group": "2_view@3"
-        },
-        {
-          "command": "nuinuiCAD.modulePreview.clearSelection",
-          "when": "webviewId == 'nuinuiCAD.modulePreview' && webviewSection == 'blank' && nuinuiCAD.canvasHasSelection",
           "group": "4_selection@1"
         }
       ],
@@ -787,38 +653,6 @@
           "group": "1_grid@3"
         }
       ],
-      "nuinuiCAD.webview.modulePreviewDisplay": [
-        {
-          "command": "nuinuiCAD.webview.modulePreview.showPointNames",
-          "when": "webviewId == 'nuinuiCAD.modulePreview' && webviewSection == 'blank' && !nuinuiCAD.showCanvasPointNames",
-          "group": "1_display@1"
-        },
-        {
-          "command": "nuinuiCAD.webview.modulePreview.hidePointNames",
-          "when": "webviewId == 'nuinuiCAD.modulePreview' && webviewSection == 'blank' && nuinuiCAD.showCanvasPointNames",
-          "group": "1_display@1"
-        },
-        {
-          "command": "nuinuiCAD.webview.modulePreview.showGeometryNames",
-          "when": "webviewId == 'nuinuiCAD.modulePreview' && webviewSection == 'blank' && !nuinuiCAD.showCanvasGeometryNames",
-          "group": "1_display@2"
-        },
-        {
-          "command": "nuinuiCAD.webview.modulePreview.hideGeometryNames",
-          "when": "webviewId == 'nuinuiCAD.modulePreview' && webviewSection == 'blank' && nuinuiCAD.showCanvasGeometryNames",
-          "group": "1_display@2"
-        },
-        {
-          "command": "nuinuiCAD.webview.modulePreview.showPoints",
-          "when": "webviewId == 'nuinuiCAD.modulePreview' && webviewSection == 'blank' && !nuinuiCAD.showCanvasPoints",
-          "group": "1_display@3"
-        },
-        {
-          "command": "nuinuiCAD.webview.modulePreview.hidePoints",
-          "when": "webviewId == 'nuinuiCAD.modulePreview' && webviewSection == 'blank' && nuinuiCAD.showCanvasPoints",
-          "group": "1_display@3"
-        }
-      ],
       "nuinuiCAD.webview.convertPoint": [
         {
           "command": "nuinuiCAD.convertPointToXYOffset",
@@ -856,21 +690,6 @@
           "group": "2_nuinuiCAD@2"
         },
         {
-          "command": "nuinuiCAD.openModulePreview",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.modulePreviewSourceTarget",
-          "group": "2_nuinuiCAD@3"
-        },
-        {
-          "command": "nuinuiCAD.editModulePreviewValues",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.modulePreviewSourceTarget",
-          "group": "2_nuinuiCAD@3.1"
-        },
-        {
-          "command": "nuinuiCAD.sourceContext.insertModulePreviewInstance",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.modulePreviewInsertAvailable",
-          "group": "2_nuinuiCAD@3.2"
-        },
-        {
           "command": "nuinuiCAD.pickReferenceFromCanvas",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui",
           "group": "2_nuinuiCAD@6"
@@ -905,25 +724,6 @@
           "light": "media/printer.svg",
           "dark": "media/printer.svg"
         }
-      },
-      {
-        "command": "nuinuiCAD.openModulePreview",
-        "title": "%command.openModulePreview.title%",
-        "shortTitle": "%command.openModulePreview.shortTitle%",
-        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.modulePreviewSourceTarget"
-      },
-      {
-        "command": "nuinuiCAD.editModulePreviewValues",
-        "title": "%command.editModulePreviewValues.title%",
-        "shortTitle": "%command.editModulePreviewValues.shortTitle%",
-        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.modulePreviewSourceTarget) || activeWebviewPanelId == 'nuinuiCAD.modulePreview'"
-      },
-      {
-        "command": "nuinuiCAD.insertModulePreviewInstance",
-        "title": "%command.insertModulePreviewInstance.title%",
-        "shortTitle": "%command.insertModulePreviewInstance.shortTitle%",
-        "category": "nuinuiCAD",
-        "enablement": "nuinuiCAD.modulePreviewInsertAvailable"
       },
       {
         "command": "nuinuiCAD.inlineModuleInstance",
@@ -1116,42 +916,8 @@
         "enablement": "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection"
       },
       {
-        "command": "nuinuiCAD.modulePreview.clearSelection",
-        "title": "%command.modulePreview.clearSelection.title%",
-        "shortTitle": "%command.modulePreview.clearSelection.shortTitle%",
-        "category": "nuinuiCAD"
-      },
-      {
-        "command": "nuinuiCAD.modulePreview.resetView",
-        "title": "%command.modulePreview.resetView.title%",
-        "shortTitle": "%command.modulePreview.resetView.shortTitle%",
-        "category": "nuinuiCAD"
-      },
-      {
-        "command": "nuinuiCAD.modulePreview.fitDrawing",
-        "title": "%command.modulePreview.fitDrawing.title%",
-        "shortTitle": "%command.modulePreview.fitDrawing.shortTitle%",
-        "category": "nuinuiCAD"
-      },
-      {
-        "command": "nuinuiCAD.modulePreview.togglePointNames",
-        "title": "%command.modulePreview.togglePointNames.title%"
-      },
-      {
-        "command": "nuinuiCAD.modulePreview.toggleGeometryNames",
-        "title": "%command.modulePreview.toggleGeometryNames.title%"
-      },
-      {
-        "command": "nuinuiCAD.modulePreview.togglePoints",
-        "title": "%command.modulePreview.togglePoints.title%"
-      },
-      {
         "command": "nuinuiCAD.createGeometry",
         "title": "%command.createGeometry.title%"
-      },
-      {
-        "command": "nuinuiCAD.sourceContext.insertModulePreviewInstance",
-        "title": "%command.sourceContext.insertModulePreviewInstance.title%"
       },
       {
         "command": "nuinuiCAD.createFreePointAtPointer",
@@ -1210,30 +976,6 @@
       {
         "command": "nuinuiCAD.webview.disableCanvasGridSnap",
         "title": "%command.webview.disableCanvasGridSnap.title%"
-      },
-      {
-        "command": "nuinuiCAD.webview.modulePreview.showPointNames",
-        "title": "%command.webview.modulePreview.showPointNames.title%"
-      },
-      {
-        "command": "nuinuiCAD.webview.modulePreview.hidePointNames",
-        "title": "%command.webview.modulePreview.hidePointNames.title%"
-      },
-      {
-        "command": "nuinuiCAD.webview.modulePreview.showGeometryNames",
-        "title": "%command.webview.modulePreview.showGeometryNames.title%"
-      },
-      {
-        "command": "nuinuiCAD.webview.modulePreview.hideGeometryNames",
-        "title": "%command.webview.modulePreview.hideGeometryNames.title%"
-      },
-      {
-        "command": "nuinuiCAD.webview.modulePreview.showPoints",
-        "title": "%command.webview.modulePreview.showPoints.title%"
-      },
-      {
-        "command": "nuinuiCAD.webview.modulePreview.hidePoints",
-        "title": "%command.webview.modulePreview.hidePoints.title%"
       }
     ],
     "configuration": {

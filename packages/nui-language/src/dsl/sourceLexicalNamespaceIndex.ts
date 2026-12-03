@@ -439,7 +439,7 @@ export const buildSourceLexicalNamespaceIndex = (
       addLayerDiagnostic(
         declaration.statement,
         declaration.statementIndex,
-        "layer 宣言は文書ルート、module body、または group body にだけ置けます。",
+        "layer 宣言は文書ルート、module body、group body、または example body にだけ置けます。",
         "layer-declaration-invalid-scope",
         declaration.nameSpan,
         declaration.statement.namePhysicalSpan ?? null

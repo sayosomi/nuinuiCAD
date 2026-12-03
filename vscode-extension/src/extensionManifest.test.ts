@@ -49,7 +49,6 @@ type ExtensionManifest = {
       "nuinuiCAD.webview.canvasViewport"?: CommandPaletteMenu[];
       "nuinuiCAD.webview.canvasDisplay"?: CommandPaletteMenu[];
       "nuinuiCAD.webview.canvasGrid"?: CommandPaletteMenu[];
-      "nuinuiCAD.webview.modulePreviewDisplay"?: CommandPaletteMenu[];
       "nuinuiCAD.webview.convertPoint"?: CommandPaletteMenu[];
       "nuinuiCAD.webview.bake"?: CommandPaletteMenu[];
       "nuinuiCAD.sourceBake"?: CommandPaletteMenu[];
@@ -67,9 +66,6 @@ const agentsPath = resolve(process.cwd(), "AGENTS.md");
 const commandIds = [
   "nuinuiCAD.openCanvas",
   "nuinuiCAD.openOutputPreview",
-  "nuinuiCAD.openModulePreview",
-  "nuinuiCAD.editModulePreviewValues",
-  "nuinuiCAD.insertModulePreviewInstance",
   "nuinuiCAD.inlineModuleInstance",
   "nuinuiCAD.extractModule",
   "nuinuiCAD.goToSourceDefinition",
@@ -105,12 +101,6 @@ const commandIds = [
   "nuinuiCAD.toggleCanvasGrid",
   "nuinuiCAD.configureCanvasGrid",
   "nuinuiCAD.duplicateAsSnapshot",
-  "nuinuiCAD.modulePreview.clearSelection",
-  "nuinuiCAD.modulePreview.resetView",
-  "nuinuiCAD.modulePreview.fitDrawing",
-  "nuinuiCAD.modulePreview.togglePointNames",
-  "nuinuiCAD.modulePreview.toggleGeometryNames",
-  "nuinuiCAD.modulePreview.togglePoints",
   "nuinuiCAD.createGeometry",
   "nuinuiCAD.createFreePointAtPointer"
 ] as const;
@@ -128,15 +118,6 @@ const webviewContextAliasIds = [
   "nuinuiCAD.webview.canvasGridSettings",
   "nuinuiCAD.webview.enableCanvasGridSnap",
   "nuinuiCAD.webview.disableCanvasGridSnap",
-  "nuinuiCAD.webview.modulePreview.showPointNames",
-  "nuinuiCAD.webview.modulePreview.hidePointNames",
-  "nuinuiCAD.webview.modulePreview.showGeometryNames",
-  "nuinuiCAD.webview.modulePreview.hideGeometryNames",
-  "nuinuiCAD.webview.modulePreview.showPoints",
-  "nuinuiCAD.webview.modulePreview.hidePoints"
-] as const;
-const sourceContextAliasIds = [
-  "nuinuiCAD.sourceContext.insertModulePreviewInstance"
 ] as const;
 const removedStaticWebviewAliasIds = [
   "nuinuiCAD.webview.createFreePointAtPointer",
@@ -148,9 +129,6 @@ const removedStaticWebviewAliasIds = [
   "nuinuiCAD.webview.selectParentGroup",
   "nuinuiCAD.webview.bakeCurrentShape",
   "nuinuiCAD.webview.bakeBaseShape",
-  "nuinuiCAD.webview.modulePreview.fitDrawing",
-  "nuinuiCAD.webview.modulePreview.resetView",
-  "nuinuiCAD.webview.modulePreview.clearSelection",
   "nuinuiCAD.webview.resetOutputPreviewView",
   "nuinuiCAD.webview.fitOutputPreview",
   "nuinuiCAD.webview.clearOutputPreviewFocus"
@@ -170,9 +148,6 @@ const staticWebviewCanonicalCommandIds = [
   "nuinuiCAD.convertPointToAngleDistanceOffset",
   "nuinuiCAD.selectParentGroup",
   "nuinuiCAD.duplicateAsSnapshot",
-  "nuinuiCAD.modulePreview.fitDrawing",
-  "nuinuiCAD.modulePreview.resetView",
-  "nuinuiCAD.modulePreview.clearSelection",
   "nuinuiCAD.resetOutputPreviewView",
   "nuinuiCAD.fitOutputPreview",
   "nuinuiCAD.clearOutputPreviewFocus",
@@ -180,7 +155,6 @@ const staticWebviewCanonicalCommandIds = [
   "nuinuiCAD.goToSourceDefinition",
   "nuinuiCAD.inlineModuleInstance",
   "nuinuiCAD.extractModule",
-  "nuinuiCAD.insertModulePreviewInstance"
 ] as const;
 const canonicalCommandsWithCategory = new Set<string>([
   ...staticWebviewCanonicalCommandIds,
@@ -190,9 +164,6 @@ const canonicalCommandsWithCategory = new Set<string>([
 const canonicalCommandShortTitles: Partial<Record<(typeof commandIds)[number], string>> = {
   "nuinuiCAD.openCanvas": "Open Canvas",
   "nuinuiCAD.openOutputPreview": "Open Output Preview",
-  "nuinuiCAD.openModulePreview": "Open Module Preview",
-  "nuinuiCAD.editModulePreviewValues": "Edit Module Preview Values...",
-  "nuinuiCAD.insertModulePreviewInstance": "Insert Module Preview Instance",
   "nuinuiCAD.convertPointToXYOffset": "XY Offset…",
   "nuinuiCAD.convertPointToAngleDistanceOffset": "Angle-Distance Offset…",
   "nuinuiCAD.selectParentGroup": "Select Parent Group",
@@ -207,9 +178,6 @@ const canonicalCommandShortTitles: Partial<Record<(typeof commandIds)[number], s
   "nuinuiCAD.clearOutputPreviewFocus": "Clear Focus",
   "nuinuiCAD.duplicateAsSnapshot": "Duplicate as Snapshot",
   "nuinuiCAD.clearCanvasSelection": "Clear Selection",
-  "nuinuiCAD.modulePreview.clearSelection": "Clear Selection",
-  "nuinuiCAD.modulePreview.resetView": "Reset View",
-  "nuinuiCAD.modulePreview.fitDrawing": "Fit Drawing",
   "nuinuiCAD.createFreePointAtPointer": "Create Coordinate Points"
 };
 const sourcePaletteWhen = "editorLangId == nui && resourceScheme == file && resourceExtname == .nui";
@@ -226,14 +194,10 @@ const coordinatePointConversionEnablement = `(${coordinatePointConversionSourceC
 const outputPreviewRevealEnablement = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const sourceValueStepKeybindingWhen = `editorTextFocus && ${sourcePaletteWhen} && !editorReadonly`;
 const sourceValueStepContextWhen = `${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`;
-const modulePreviewContextWhen = `${sourcePaletteWhen} && nuinuiCAD.modulePreviewSourceTarget`;
 const inlineModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.inlineModuleCanvasTarget";
 const extractModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.extractModuleCanvasTarget";
 const sourceOrCanvasPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.canvas'";
 const sourceOrOutputPreviewPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
-const modulePreviewPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.modulePreview'";
-const modulePreviewValueEditEnablement = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.modulePreviewSourceTarget) || activeWebviewPanelId == 'nuinuiCAD.modulePreview'";
-const modulePreviewInsertEnablement = "nuinuiCAD.modulePreviewInsertAvailable";
 const canvasPaletteWhen = "activeWebviewPanelId == 'nuinuiCAD.canvas'";
 const activeCanvasTabPaletteWhen = "nuinuiCAD.activeCanvasTab";
 const duplicateSnapshotEnablement = "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection";
@@ -243,10 +207,6 @@ const sourceCreationKeybindingWhen = `${sourceKeybindingWhen} && !editorReadonly
 const canvasKeybindingWhen = `${canvasPaletteWhen}`;
 const webviewEditableFocusGuard = "!inputFocus && !nuinuiCAD.webviewEditableFocus";
 const canvasFocusKeybindingWhen = `${canvasKeybindingWhen} && ${webviewEditableFocusGuard}`;
-const modulePreviewKeybindingWhen = `activeWebviewPanelId == 'nuinuiCAD.modulePreview' && ${webviewEditableFocusGuard}`;
-const modulePreviewValueEditKeybindingWhen = `(${sourceKeybindingWhen} && nuinuiCAD.modulePreviewSourceTarget) || (${modulePreviewKeybindingWhen})`;
-const modulePreviewInsertKeybindingWhen = `(${sourceKeybindingWhen} && ${modulePreviewInsertEnablement}) || (${modulePreviewKeybindingWhen} && ${modulePreviewInsertEnablement})`;
-const modulePreviewSelectionKeybindingWhen = `activeWebviewPanelId == 'nuinuiCAD.modulePreview' && nuinuiCAD.canvasHasSelection && ${webviewEditableFocusGuard}`;
 const outputPreviewKeybindingWhen = `activeWebviewPanelId == 'nuinuiCAD.outputPreview' && ${webviewEditableFocusGuard}`;
 const canvasSelectionKeybindingWhen = `${canvasKeybindingWhen} && nuinuiCAD.canvasHasSelection && ${webviewEditableFocusGuard}`;
 const canvasSelectionWithoutEditableFocusKeybindingWhen = `${canvasKeybindingWhen} && nuinuiCAD.canvasHasSelection && !inputFocus`;
@@ -255,14 +215,12 @@ const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && nuinuiCAD.extra
 const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen})`;
 const openOutputPreviewKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget) || (${canvasFocusKeybindingWhen})`;
 const coordinatePointConversionKeybindingWhen = `(${sourceKeybindingWhen} && nuinuiCAD.coordinatePointConversionSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})`;
-const canvasHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.canvas' || activeWebviewPanelId == 'nuinuiCAD.modulePreview' || (editorTextFocus && nuinuiCAD.canvasHistoryHandoff)";
+const canvasHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.canvas' || (editorTextFocus && nuinuiCAD.canvasHistoryHandoff)";
 const outputPreviewHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const canvasBlankWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'";
 const coordinatePointCreationCanvasBlankWhen = `${canvasBlankWhen} && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive`;
 const coordinatePointCreationKeybindingWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive && !inputFocus && !nuinuiCAD.webviewEditableFocus";
 const canvasElementWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection";
-const modulePreviewContextMenuWhen = "webviewId == 'nuinuiCAD.modulePreview'";
-const modulePreviewBlankWhen = "webviewId == 'nuinuiCAD.modulePreview' && webviewSection == 'blank'";
 
 async function readManifest(): Promise<ExtensionManifest> {
   return JSON.parse(await readFile(manifestPath, "utf8")) as ExtensionManifest;
@@ -444,24 +402,7 @@ describe("VS Code extension manifest command contributions", () => {
     const english = JSON.parse(await readFile(packageNlsPath, "utf8")) as Record<string, unknown>;
     const japanese = JSON.parse(await readFile(packageNlsJaPath, "utf8")) as Record<string, unknown>;
     const commands = manifest.contributes?.commands ?? [];
-    const aliases = commands.filter(({ command }) => sourceContextAliasIds.some((id) => id === command));
     const commandPalette = manifest.contributes?.menus?.commandPalette ?? [];
-    const keybindings = manifest.contributes?.keybindings ?? [];
-
-    expect(aliases.map(({ command }) => command)).toEqual(sourceContextAliasIds);
-    expect(aliases.map(({ command, title }) => [command, title])).toEqual([
-      ["nuinuiCAD.sourceContext.insertModulePreviewInstance", "%command.sourceContext.insertModulePreviewInstance.title%"]
-    ]);
-    expect(aliases.map(({ title }) => resolveNlsToken(title, english))).toEqual([
-      "nuinuiCAD: Insert Module Preview Instance"
-    ]);
-    expect(aliases.map(({ title }) => resolveNlsToken(title, japanese))).toEqual([
-      "nuinuiCAD: Module Previewのインスタンスを挿入"
-    ]);
-    expect(commandPalette.filter(({ command }) => sourceContextAliasIds.some((id) => id === command)))
-      .toEqual(sourceContextAliasIds.map((command) => ({ command, when: "false" })));
-    expect(keybindings.some(({ command }) => sourceContextAliasIds.some((id) => id === command))).toBe(false);
-
     const sourceMenu = manifest.contributes?.menus?.["editor/context"] ?? [];
     for (const item of sourceMenu) {
       if (item.command) {
@@ -480,9 +421,6 @@ describe("VS Code extension manifest command contributions", () => {
     const sourcePaletteCommands = [
       "nuinuiCAD.openCanvas",
       "nuinuiCAD.openOutputPreview",
-      "nuinuiCAD.openModulePreview",
-      "nuinuiCAD.editModulePreviewValues",
-      "nuinuiCAD.insertModulePreviewInstance",
       "nuinuiCAD.inlineModuleInstance",
       "nuinuiCAD.extractModule",
       "nuinuiCAD.revealInCanvas",
@@ -530,9 +468,6 @@ describe("VS Code extension manifest command contributions", () => {
     expect(commands.map(({ title }) => resolveNlsToken(title, english))).toEqual([
       "nuinuiCAD: Open Canvas",
       "nuinuiCAD: Open Output Preview",
-      "nuinuiCAD: Open Module Preview",
-      "nuinuiCAD: Edit Module Preview Values...",
-      "Insert Module Preview Instance",
       "Inline Module Instance",
       "Extract Module",
       "Go to Source Definition",
@@ -568,12 +503,6 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD: Toggle Grid",
       "nuinuiCAD: Configure Canvas Grid…",
       "Duplicate as Snapshot",
-      "Clear Selection",
-      "Reset View",
-      "Fit Drawing",
-      "nuinuiCAD: Toggle Module Preview Point Names",
-      "nuinuiCAD: Toggle Module Preview Geometry Names",
-      "nuinuiCAD: Toggle Module Preview Points",
       "nuinuiCAD: Create Geometry…",
       "nuinuiCAD: Create Coordinate Points"
     ]);
@@ -620,13 +549,7 @@ describe("VS Code extension manifest command contributions", () => {
       "Hide Grid",
       "Grid Settings…",
       "Enable Grid Snap",
-      "Disable Grid Snap",
-      "Show Point Names",
-      "Hide Point Names",
-      "Show Geometry Names",
-      "Hide Geometry Names",
-      "Show Points",
-      "Hide Points"
+      "Disable Grid Snap"
     ]);
     expect(aliases.map(({ title }) => resolveNlsToken(title, japanese))).toEqual([
       "点名を表示",
@@ -641,13 +564,7 @@ describe("VS Code extension manifest command contributions", () => {
       "グリッドを非表示",
       "グリッド設定…",
       "グリッドスナップを有効にする",
-      "グリッドスナップを無効にする",
-      "点名を表示",
-      "点名を非表示",
-      "ジオメトリ名を表示",
-      "ジオメトリ名を非表示",
-      "点を表示",
-      "点を非表示"
+      "グリッドスナップを無効にする"
     ]);
     expect(commandPalette.filter(({ command }) => webviewContextAliasIds.some((id) => id === command))).toEqual(
       webviewContextAliasIds.map((command) => ({ command, when: "false" }))
@@ -757,9 +674,6 @@ describe("VS Code extension manifest command contributions", () => {
       ["nuinuiCAD.convertPointToAngleDistanceOffset", "Angle-Distance Offset…", "角度と距離のオフセット…"],
       ["nuinuiCAD.selectParentGroup", "Select Parent Group", "親グループを選択"],
       ["nuinuiCAD.duplicateAsSnapshot", "Duplicate as Snapshot", "スナップショットとして複製"],
-      ["nuinuiCAD.modulePreview.fitDrawing", "Fit Drawing", "図面をフィット"],
-      ["nuinuiCAD.modulePreview.resetView", "Reset View", "表示をリセット"],
-      ["nuinuiCAD.modulePreview.clearSelection", "Clear Selection", "選択を解除"],
       ["nuinuiCAD.resetOutputPreviewView", "Reset View", "表示をリセット"],
       ["nuinuiCAD.fitOutputPreview", "Fit Preview", "プレビューをフィット"],
       ["nuinuiCAD.clearOutputPreviewFocus", "Clear Focus", "フォーカスを解除"],
@@ -900,7 +814,7 @@ describe("VS Code extension manifest command contributions", () => {
     ]);
   });
 
-  it("scopes open commands without making Module Preview Palette visibility caret-dependent", async () => {
+  it("scopes the current open commands by surface", async () => {
     const manifest = await readManifest();
     const commandPalette = (manifest.contributes?.menus?.commandPalette ?? []).filter(({ command }) =>
       command !== undefined && commandIds.some((id) => id === command)
@@ -909,9 +823,6 @@ describe("VS Code extension manifest command contributions", () => {
     expect(commandPalette).toEqual([
       { command: "nuinuiCAD.openCanvas", when: sourceOrOutputPreviewPaletteWhen },
       { command: "nuinuiCAD.openOutputPreview", when: sourceOrCanvasPaletteWhen },
-      { command: "nuinuiCAD.openModulePreview", when: sourcePaletteWhen },
-      { command: "nuinuiCAD.editModulePreviewValues", when: modulePreviewPaletteWhen },
-      { command: "nuinuiCAD.insertModulePreviewInstance", when: sourcePaletteWhen },
       { command: "nuinuiCAD.zoomInCanvas", when: canvasPaletteWhen },
       { command: "nuinuiCAD.zoomOutCanvas", when: canvasPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasGridSnap", when: canvasPaletteWhen },
@@ -947,17 +858,9 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.canvasRedo", when: "false" },
       { command: "nuinuiCAD.outputPreviewUndo", when: "false" },
       { command: "nuinuiCAD.outputPreviewRedo", when: "false" },
-      { command: "nuinuiCAD.modulePreview.clearSelection", when: "false" },
-      { command: "nuinuiCAD.modulePreview.resetView", when: "false" },
-      { command: "nuinuiCAD.modulePreview.fitDrawing", when: "false" },
-      { command: "nuinuiCAD.modulePreview.togglePointNames", when: "false" },
-      { command: "nuinuiCAD.modulePreview.toggleGeometryNames", when: "false" },
-      { command: "nuinuiCAD.modulePreview.togglePoints", when: "false" },
       { command: "nuinuiCAD.createGeometry", when: sourcePaletteWhen },
       { command: "nuinuiCAD.createFreePointAtPointer", when: coordinatePointCreationPaletteWhen }
     ]);
-    expect(commandPalette.find(({ command }) => command === "nuinuiCAD.openModulePreview")?.when)
-      .not.toContain("modulePreviewSourceTarget");
   });
 
   it("keeps the consolidated Source hierarchy and places Snapshot directly in Canvas element context", async () => {
@@ -968,9 +871,6 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.openCanvas", when: canvasOpenFallbackContextWhen, group: "2_nuinuiCAD@1" },
       { command: "nuinuiCAD.revealInOutputPreview", when: outputPreviewRevealContextWhen, group: "2_nuinuiCAD@2" },
       { command: "nuinuiCAD.openOutputPreview", when: outputPreviewOpenFallbackContextWhen, group: "2_nuinuiCAD@2" },
-      { command: "nuinuiCAD.openModulePreview", when: modulePreviewContextWhen, group: "2_nuinuiCAD@3" },
-      { command: "nuinuiCAD.editModulePreviewValues", when: modulePreviewContextWhen, group: "2_nuinuiCAD@3.1" },
-      { command: "nuinuiCAD.sourceContext.insertModulePreviewInstance", when: "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.modulePreviewInsertAvailable", group: "2_nuinuiCAD@3.2" },
       { command: "nuinuiCAD.pickReferenceFromCanvas", when: referencePickContextWhen, group: "2_nuinuiCAD@6" },
       { command: "nuinuiCAD.stepSourceValueForward", when: sourceValueStepContextWhen, group: "2_nuinuiCAD@9" },
       { command: "nuinuiCAD.stepSourceValueBackward", when: sourceValueStepContextWhen, group: "2_nuinuiCAD@10" }
@@ -980,7 +880,6 @@ describe("VS Code extension manifest command contributions", () => {
       { id: "nuinuiCAD.webview.canvasViewport", label: "%submenu.webview.viewport%" },
       { id: "nuinuiCAD.webview.canvasDisplay", label: "%submenu.webview.display%" },
       { id: "nuinuiCAD.webview.canvasGrid", label: "%submenu.webview.grid%" },
-      { id: "nuinuiCAD.webview.modulePreviewDisplay", label: "%submenu.webview.display%" },
       { id: "nuinuiCAD.webview.convertPoint", label: "%submenu.webview.convertPoint%" }
     ]);
     expect(manifest.contributes?.menus?.["webview/context"]).toEqual([
@@ -988,8 +887,6 @@ describe("VS Code extension manifest command contributions", () => {
       { submenu: "nuinuiCAD.webview.canvasViewport", when: canvasBlankWhen, group: "2_view@1" },
       { submenu: "nuinuiCAD.webview.canvasDisplay", when: canvasBlankWhen, group: "2_view@2" },
       { submenu: "nuinuiCAD.webview.canvasGrid", when: canvasBlankWhen, group: "2_view@3" },
-      { command: "nuinuiCAD.editModulePreviewValues", when: modulePreviewContextMenuWhen, group: "3_edit@2" },
-      { command: "nuinuiCAD.insertModulePreviewInstance", when: "webviewId == 'nuinuiCAD.modulePreview' && nuinuiCAD.modulePreviewInsertAvailable && !inputFocus && !nuinuiCAD.webviewEditableFocus", group: "3_edit@3" },
       { command: "nuinuiCAD.clearCanvasSelection", when: `${canvasBlankWhen} && nuinuiCAD.canvasHasSelection`, group: "4_selection@1" },
       { submenu: "nuinuiCAD.webview.convertPoint", when: coordinatePointConversionCanvasContextWhen, group: "1_modification@1" },
       { command: "nuinuiCAD.selectParentGroup", when: canvasElementWhen, group: "1_modification@2" },
@@ -1001,10 +898,6 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.resetOutputPreviewView", when: "webviewId == 'nuinuiCAD.outputPreview' && webviewSection == 'blank'", group: "2_view@1" },
       { command: "nuinuiCAD.fitOutputPreview", when: "webviewId == 'nuinuiCAD.outputPreview' && webviewSection == 'blank'", group: "2_view@2" },
       { command: "nuinuiCAD.clearOutputPreviewFocus", when: "webviewId == 'nuinuiCAD.outputPreview' && (webviewSection == 'blank' || webviewSection == 'place')", group: "4_selection@1" },
-      { command: "nuinuiCAD.modulePreview.fitDrawing", when: modulePreviewBlankWhen, group: "2_view@1" },
-      { command: "nuinuiCAD.modulePreview.resetView", when: modulePreviewBlankWhen, group: "2_view@2" },
-      { submenu: "nuinuiCAD.webview.modulePreviewDisplay", when: modulePreviewBlankWhen, group: "2_view@3" },
-      { command: "nuinuiCAD.modulePreview.clearSelection", when: `${modulePreviewBlankWhen} && nuinuiCAD.canvasHasSelection`, group: "4_selection@1" }
     ]);
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.canvasViewport"]).toEqual([
       { command: "nuinuiCAD.zoomOutCanvas", when: canvasBlankWhen, group: "1_view@1" },
@@ -1029,14 +922,6 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.webview.enableCanvasGridSnap", when: `${canvasBlankWhen} && !nuinuiCAD.canvasGridSnapEnabled`, group: "1_grid@3" },
       { command: "nuinuiCAD.webview.disableCanvasGridSnap", when: `${canvasBlankWhen} && nuinuiCAD.canvasGridSnapEnabled`, group: "1_grid@3" }
     ]);
-    expect(manifest.contributes?.menus?.["nuinuiCAD.webview.modulePreviewDisplay"]).toEqual([
-      { command: "nuinuiCAD.webview.modulePreview.showPointNames", when: `${modulePreviewBlankWhen} && !nuinuiCAD.showCanvasPointNames`, group: "1_display@1" },
-      { command: "nuinuiCAD.webview.modulePreview.hidePointNames", when: `${modulePreviewBlankWhen} && nuinuiCAD.showCanvasPointNames`, group: "1_display@1" },
-      { command: "nuinuiCAD.webview.modulePreview.showGeometryNames", when: `${modulePreviewBlankWhen} && !nuinuiCAD.showCanvasGeometryNames`, group: "1_display@2" },
-      { command: "nuinuiCAD.webview.modulePreview.hideGeometryNames", when: `${modulePreviewBlankWhen} && nuinuiCAD.showCanvasGeometryNames`, group: "1_display@2" },
-      { command: "nuinuiCAD.webview.modulePreview.showPoints", when: `${modulePreviewBlankWhen} && !nuinuiCAD.showCanvasPoints`, group: "1_display@3" },
-      { command: "nuinuiCAD.webview.modulePreview.hidePoints", when: `${modulePreviewBlankWhen} && nuinuiCAD.showCanvasPoints`, group: "1_display@3" }
-    ]);
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.convertPoint"]).toEqual([
       { command: "nuinuiCAD.convertPointToXYOffset", when: coordinatePointConversionCanvasContextWhen },
       { command: "nuinuiCAD.convertPointToAngleDistanceOffset", when: coordinatePointConversionCanvasContextWhen }
@@ -1049,9 +934,6 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD.openCanvas",
       "nuinuiCAD.revealInOutputPreview",
       "nuinuiCAD.openOutputPreview",
-      "nuinuiCAD.openModulePreview",
-      "nuinuiCAD.editModulePreviewValues",
-      "nuinuiCAD.sourceContext.insertModulePreviewInstance",
       "nuinuiCAD.pickReferenceFromCanvas",
       "nuinuiCAD.stepSourceValueForward",
       "nuinuiCAD.stepSourceValueBackward"
@@ -1070,20 +952,9 @@ describe("VS Code extension manifest command contributions", () => {
     expect(commands.find(({ command }) => command === "nuinuiCAD.revealInOutputPreview")?.enablement)
       .toBe(outputPreviewRevealEnablement);
     expect(commands.find(({ command }) => command === "nuinuiCAD.openOutputPreview")?.enablement).toBeUndefined();
-    expect(commands.find(({ command }) => command === "nuinuiCAD.openModulePreview")?.enablement)
-      .toBe(`${sourcePaletteWhen} && nuinuiCAD.modulePreviewSourceTarget`);
-    expect(commands.find(({ command }) => command === "nuinuiCAD.editModulePreviewValues")?.enablement)
-      .toBe(modulePreviewValueEditEnablement);
-    expect(commands.find(({ command }) => command === "nuinuiCAD.insertModulePreviewInstance")?.enablement)
-      .toBe(modulePreviewInsertEnablement);
     expect(manifest.contributes?.menus?.["editor/context"]?.slice(0, 4).every(({ when }) => !when.includes("canReveal")))
       .toBe(true);
     expect(manifest.contributes?.keybindings?.some(({ command }) => command === "nuinuiCAD.revealInOutputPreview")).toBe(true);
-    const modulePreviewContextCommands = (manifest.contributes?.menus?.["webview/context"] ?? [])
-      .filter(({ when }) => when.includes("nuinuiCAD.modulePreview"))
-      .map(({ command }) => command);
-    expect(modulePreviewContextCommands).not.toContain("nuinuiCAD.duplicateAsSnapshot");
-    expect(modulePreviewContextCommands).not.toContain("nuinuiCAD.goToSourceDefinition");
     expect(manifest.contributes?.menus?.commandPalette ?? []).toContainEqual({
       command: "nuinuiCAD.toggleCanvasElementNames",
       when: "false"
@@ -1153,7 +1024,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(36);
+    expect(keybindings).toHaveLength(30);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",
@@ -1195,26 +1066,6 @@ describe("VS Code extension manifest keybindings", () => {
     expect(keybindings.some(({ command }) =>
       command === "nuinuiCAD.toggleCanvasPointNames" || command === "nuinuiCAD.toggleCanvasGeometryNames" ||
       command === "nuinuiCAD.toggleCanvasDirectionArrows")).toBe(false);
-    expect(keybindings.filter(({ command }) => command.includes("modulePreview"))).toEqual([
-      {
-        command: "nuinuiCAD.modulePreview.clearSelection",
-        key: "ctrl+shift+alt+d",
-        mac: "ctrl+shift+d",
-        when: modulePreviewSelectionKeybindingWhen
-      },
-      {
-        command: "nuinuiCAD.modulePreview.fitDrawing",
-        key: "ctrl+shift+alt+f",
-        mac: "ctrl+shift+f",
-        when: modulePreviewKeybindingWhen
-      },
-      {
-        command: "nuinuiCAD.modulePreview.resetView",
-        key: "ctrl+shift+alt+r",
-        mac: "ctrl+shift+r",
-        when: modulePreviewKeybindingWhen
-      }
-    ]);
     for (const command of ["nuinuiCAD.stepSourceValueForward.keybinding", "nuinuiCAD.stepSourceValueBackward.keybinding"]) {
       const binding = keybindings.find((candidate) => candidate.command === command);
       expect(binding?.when).not.toContain("sourceValueStepTarget");
@@ -1223,8 +1074,6 @@ describe("VS Code extension manifest keybindings", () => {
     }
     expect(keybindings.some(({ command }) =>
       command === "nuinuiCAD.stepSourceValueForward" || command === "nuinuiCAD.stepSourceValueBackward")).toBe(false);
-    expect(keybindings.some(({ command }) =>
-      command === "nuinuiCAD.modulePreviewUndo" || command === "nuinuiCAD.modulePreviewRedo")).toBe(false);
   });
 
   it("declares the finalized dense v3 command-wide defaults with platform-specific focus ownership", async () => {
@@ -1268,24 +1117,6 @@ describe("VS Code extension manifest keybindings", () => {
         when: openOutputPreviewKeybindingWhen
       },
       {
-        command: "nuinuiCAD.openModulePreview",
-        key: "ctrl+shift+alt+v",
-        mac: "ctrl+shift+v",
-        when: `${sourceKeybindingWhen} && nuinuiCAD.modulePreviewSourceTarget`
-      },
-      {
-        command: "nuinuiCAD.editModulePreviewValues",
-        key: "ctrl+shift+alt+m",
-        mac: "ctrl+shift+m",
-        when: modulePreviewValueEditKeybindingWhen
-      },
-      {
-        command: "nuinuiCAD.insertModulePreviewInstance",
-        key: "ctrl+shift+alt+i",
-        mac: "ctrl+shift+i",
-        when: modulePreviewInsertKeybindingWhen
-      },
-      {
         command: "nuinuiCAD.inlineModuleInstance",
         key: "ctrl+shift+alt+l",
         mac: "ctrl+shift+l",
@@ -1316,12 +1147,6 @@ describe("VS Code extension manifest keybindings", () => {
         when: canvasSelectionKeybindingWhen
       },
       {
-        command: "nuinuiCAD.modulePreview.clearSelection",
-        key: "ctrl+shift+alt+d",
-        mac: "ctrl+shift+d",
-        when: modulePreviewSelectionKeybindingWhen
-      },
-      {
         command: "nuinuiCAD.clearOutputPreviewFocus",
         key: "ctrl+shift+alt+d",
         mac: "ctrl+shift+d",
@@ -1349,12 +1174,6 @@ describe("VS Code extension manifest keybindings", () => {
         when: canvasFocusKeybindingWhen
       },
       {
-        command: "nuinuiCAD.modulePreview.fitDrawing",
-        key: "ctrl+shift+alt+f",
-        mac: "ctrl+shift+f",
-        when: modulePreviewKeybindingWhen
-      },
-      {
         command: "nuinuiCAD.fitOutputPreview",
         key: "ctrl+shift+alt+f",
         mac: "ctrl+shift+f",
@@ -1365,12 +1184,6 @@ describe("VS Code extension manifest keybindings", () => {
         key: "ctrl+shift+alt+r",
         mac: "ctrl+shift+r",
         when: canvasFocusKeybindingWhen
-      },
-      {
-        command: "nuinuiCAD.modulePreview.resetView",
-        key: "ctrl+shift+alt+r",
-        mac: "ctrl+shift+r",
-        when: modulePreviewKeybindingWhen
       },
       {
         command: "nuinuiCAD.resetOutputPreviewView",
@@ -1423,24 +1236,6 @@ describe("VS Code extension manifest keybindings", () => {
     expect(keybindings.filter(({ command }) => newBindingCommands.includes(command))).toEqual(expectedNewBindings);
     expect(keybindings.every(({ command }) =>
       existingBindingCommands.includes(command) || newBindingCommands.includes(command))).toBe(true);
-    const insertBinding = expectedNewBindings.find(({ command }) => command === "nuinuiCAD.insertModulePreviewInstance");
-    expect(insertBinding?.key).toBe("ctrl+shift+alt+i");
-    expect(insertBinding?.mac).toBe("ctrl+shift+i");
-    const insertWhenBranches = insertBinding?.when.split(" || ") ?? [];
-    expect(insertWhenBranches).toHaveLength(2);
-    const insertSourceWhen = insertWhenBranches[0] ?? "";
-    const insertModulePreviewWhen = insertWhenBranches[1] ?? "";
-    expect(insertSourceWhen).toContain("editorTextFocus");
-    expect(insertSourceWhen).toContain("editorLangId == nui");
-    expect(insertSourceWhen).toContain("resourceScheme == file");
-    expect(insertSourceWhen).toContain("resourceExtname == .nui");
-    expect(insertSourceWhen).toContain(modulePreviewInsertEnablement);
-    expect(insertSourceWhen).not.toContain("!inputFocus");
-    expect(insertSourceWhen).not.toContain("!nuinuiCAD.webviewEditableFocus");
-    expect(insertModulePreviewWhen).toContain("activeWebviewPanelId == 'nuinuiCAD.modulePreview'");
-    expect(insertModulePreviewWhen).toContain(modulePreviewInsertEnablement);
-    expect(insertModulePreviewWhen).toContain("!inputFocus");
-    expect(insertModulePreviewWhen).toContain("!nuinuiCAD.webviewEditableFocus");
     expect(expectedNewBindings.flatMap(({ key, mac }) => [key, mac].filter((shortcut): shortcut is string => typeof shortcut === "string"))
       .every((shortcut) => !shortcut.includes(" "))).toBe(true);
     expect(new Set(expectedNewBindings.map(({ command, key, when }) => `${command}::${key}::${when}`)).size)
@@ -1454,12 +1249,6 @@ describe("VS Code extension manifest keybindings", () => {
       key.split("+").length === 4 && mac.split("+").length === 3
     )).toBe(true);
     expect(denseLetterBindings.some(({ mac }) => /^shift\+alt\+[a-z]$/.test(mac))).toBe(false);
-    expect(keybindings.some(({ command, key, mac }) =>
-      command === "nuinuiCAD.openModulePreview" && (key === "ctrl+shift+alt+m" || mac === "shift+alt+m")
-    )).toBe(false);
-    expect(keybindings.some(({ command, key, mac }) =>
-      command === "nuinuiCAD.openModulePreview" && (key === "ctrl+shift+alt+v" || mac === "ctrl+shift+v")
-    )).toBe(true);
     expect(keybindings.some(({ command }) => command.includes("toggle"))).toBe(false);
     expect(denseLetterBindings.filter(({ when }) => when.includes("activeWebviewPanelId"))
       .every(({ when }) => when.includes("!inputFocus") && when.includes("!nuinuiCAD.webviewEditableFocus"))).toBe(true);
@@ -1595,4 +1384,15 @@ describe("VS Code Canvas grid configuration contribution", () => {
       expect(typeof japanese[key]).toBe("string");
     }
   });
+});
+
+it("#1760 removes dedicated Module Preview contributions and localization", async () => {
+  const manifest = await readManifest();
+  expect(JSON.stringify(manifest.contributes)).not.toMatch(/modulepreview/i);
+  for (const path of [packageNlsPath, packageNlsJaPath]) {
+    const catalog = JSON.parse(await readFile(path, "utf8")) as Record<string, string>;
+    expect(Object.keys(catalog).filter(key => /modulepreview/i.test(key))).toEqual([]);
+  }
+  const agents = await readFile(agentsPath, "utf8");
+  expect(agents).not.toMatch(/Module Preview/);
 });

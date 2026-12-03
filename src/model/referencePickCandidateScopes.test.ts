@@ -229,6 +229,33 @@ describe("#1760 example Canvas picks", () => {
     expect(bases(source, compiled, "sources: [Root]")).not.toContain("Sample::BC");
     expect(bases(source, compiled, "sources: [Root]")).not.toContain("Trial");
   });
+
+  it("offers only example-owned drawables for an example transformation", () => {
+    const source = [
+      "nui 1",
+      "module Draft() {",
+      "  export line Edge = segment(start: (0, 0), end: (20, 0))",
+      "}",
+      "line Base = segment(start: (0, 0), end: (100, 0))",
+      "instance Actual = Draft()",
+      "example {",
+      "  line Copy = from(source: Base)",
+      "  instance Trial = Draft()",
+      "  move Copy(from: (0, 0), to: (0, 30))",
+      "}"
+    ].join("\n");
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const target = queryDslReferencePickTarget({
+      source: { normalizedSource: source, sourceRevision: REVISION },
+      position: source.indexOf("move Copy") + "move ".length,
+      semantic: { sourceRevision: REVISION, compiled }
+    });
+    expect(target?.syntax).toBe("transformationTarget");
+    const candidates = referencePickCandidates({ compiled, evaluation: evaluate(compiled), target });
+    expect(candidates.flatMap(candidate => candidate.options.map(option => option.reference.base)).sort())
+      .toEqual(["Copy", "Trial::Edge"]);
+  });
 });
 
 it.each([true, false])("keeps generated example occurrences local with Module declarations %s", (includeModule) => {

@@ -14,6 +14,7 @@ import {
   indexedForGroupTemplateDeclarationsAt,
   moduleParameterIndexAtPickAnchor,
   moduleGeometryInterfaceTypeOfElement,
+  transformationOwnerAllowedAtPickAnchor,
   type ModuleGeometryInterfaceType
 } from "@nuinuicad/nui-language";
 import {
@@ -661,7 +662,10 @@ export const referencePickCandidates = ({
       // Header selectors are mutable drawable owners, available before this
       // recipe. Stage geometry and occurrence order come from canonical
       // compiler/evaluator metadata, never from reparsing names or IDs.
-      if (actualGeometryInterface === "point" || entry.sourceStatementIndex >= target.sourceAnchor.statementIndex) continue;
+      if (actualGeometryInterface === "point" || entry.sourceStatementIndex >= target.sourceAnchor.statementIndex ||
+          !transformationOwnerAllowedAtPickAnchor(
+            compiled, target.sourceAnchor, entry.sourceStatementIndex, entry.instancePath[0]
+          )) continue;
       const occurrenceIndex = candidateGeometry.generatedOccurrenceIndex;
       const references = occurrenceIndex === undefined ? [reference] : [reference, { ...reference, occurrenceIndex }];
       const options: ReferencePickCandidateOption[] = [];

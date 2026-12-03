@@ -47,12 +47,6 @@ describe("Webview context command aliases", () => {
       ["nuinuiCAD.webview.canvasGridSettings", "nuinuiCAD.configureCanvasGrid"],
       ["nuinuiCAD.webview.enableCanvasGridSnap", "nuinuiCAD.toggleCanvasGridSnap"],
       ["nuinuiCAD.webview.disableCanvasGridSnap", "nuinuiCAD.toggleCanvasGridSnap"],
-      ["nuinuiCAD.webview.modulePreview.showPointNames", "nuinuiCAD.modulePreview.togglePointNames"],
-      ["nuinuiCAD.webview.modulePreview.hidePointNames", "nuinuiCAD.modulePreview.togglePointNames"],
-      ["nuinuiCAD.webview.modulePreview.showGeometryNames", "nuinuiCAD.modulePreview.toggleGeometryNames"],
-      ["nuinuiCAD.webview.modulePreview.hideGeometryNames", "nuinuiCAD.modulePreview.toggleGeometryNames"],
-      ["nuinuiCAD.webview.modulePreview.showPoints", "nuinuiCAD.modulePreview.togglePoints"],
-      ["nuinuiCAD.webview.modulePreview.hidePoints", "nuinuiCAD.modulePreview.togglePoints"]
     ]);
     expect(new Set(WEBVIEW_CONTEXT_COMMAND_ALIASES.map(([alias]) => alias)).size)
       .toBe(WEBVIEW_CONTEXT_COMMAND_ALIASES.length);

@@ -1,9 +1,9 @@
 /**
- * One valid nui 1 document that exercises Module Preview in the same shape as
+ * One nui 1 document that exercises the Module runtime in the same shape as
  * the production aggregate composition: authored instances, nested modules,
  * scalar defaults, optional values, and root geometry references all coexist.
  */
-export const modulePreviewAggregateSource = [
+export const moduleRuntimeAggregateSource = [
   "nui 1",
   "module Alternate(size: number = 30) {",
   "  point AltStart = coordinate(x: 0, y: 0)",

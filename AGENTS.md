@@ -134,10 +134,8 @@ implementation. Allowed scopes are exactly:
 * `Source`
 * `Canvas`
 * `Output Preview`
-* `Module Preview`
 * `Source+Canvas`
 * `Source+Output Preview`
-* `Source+Module Preview`
 
 Palette scope is part of the implementation contract. For VS Code commands,
 `menus.commandPalette[].when` owns broad surface relevance and must not encode
