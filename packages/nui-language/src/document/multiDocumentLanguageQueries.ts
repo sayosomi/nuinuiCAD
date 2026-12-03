@@ -337,17 +337,12 @@ const isPublicIdentity = (
 ));
 
 const authoredIdentityAuthoritiesAreCompatible = (
-  indexes: readonly MultiDocumentSemanticOccurrenceIndex[],
-  identity: DocumentQualifiedSemanticIdentity<string>
+  indexes: readonly MultiDocumentSemanticOccurrenceIndex[]
 ): boolean => {
-  // Only the selected identity's document can change its document-qualified key.
-  // Compare that owner's complete authored map; independently built, unrelated
-  // dependency nodes do not make this query incomplete.
   const authoredIdentityOwners = new Map<string, string>();
   for (const index of indexes) {
     for (const node of index.graph.nodes.values()) {
       const source = node.artifact.source;
-      if (source.documentId !== identity.documentId) continue;
       const authoredIds = node.artifact.authoredStatementIds ?? node.artifact.statementIdByStatementIndex;
       const sourceKey = JSON.stringify([source.documentId, source.normalizedSource]);
       const identityKey = JSON.stringify([...authoredIds].sort(([left], [right]) => left - right));
@@ -360,14 +355,13 @@ const authoredIdentityAuthoritiesAreCompatible = (
 };
 
 const preferredUniverse = (
-  indexes: readonly MultiDocumentSemanticOccurrenceIndex[],
-  identity: DocumentQualifiedSemanticIdentity<string>
+  indexes: readonly MultiDocumentSemanticOccurrenceIndex[]
 ): {
   sourceByDocument: ReadonlyMap<DocumentId, MultiDocumentSourceSnapshot>;
   occurrences: readonly MultiDocumentSemanticOccurrence[];
 } | null => {
   if (indexes.some((index) => !index.valid)) return null;
-  if (!authoredIdentityAuthoritiesAreCompatible(indexes, identity)) return null;
+  if (!authoredIdentityAuthoritiesAreCompatible(indexes)) return null;
   // A current view may replace saved ranges, but cannot make graphs built
   // against incompatible saved dependencies into one coherent universe.
   // Inspect the graph owners even when a view already replaced their ranges.
@@ -445,7 +439,7 @@ export const queryMultiDocumentReferences = (input: {
   if (!selected) return null;
   const indexes = queryIndexesFor(input.index, selected.identity, input.reverseImporters);
   if (!indexes) return null;
-  const universe = preferredUniverse(indexes, selected.identity);
+  const universe = preferredUniverse(indexes);
   if (!universe) return null;
   const matches = universe.occurrences.filter((occurrence) => sameIdentity(occurrence.identity, selected.identity));
   const declarations = matches.filter((occurrence) => occurrence.kind === "declaration");
@@ -544,10 +538,10 @@ export const planMultiDocumentRename = (input: {
   const indexes = publicTarget
     ? [input.index, ...(input.reverseImporters as Extract<MultiDocumentReverseImporterDiscovery, { status: "complete" }>).indexes]
     : [input.index];
-  if (!authoredIdentityAuthoritiesAreCompatible(indexes, selected.identity)) {
+  if (!authoredIdentityAuthoritiesAreCompatible(indexes)) {
     return { status: "rejected", reason: "unsafe-edit-proof" };
   }
-  const universe = preferredUniverse(indexes, selected.identity);
+  const universe = preferredUniverse(indexes);
   if (!universe) return { status: "rejected", reason: "stale-or-invalid" };
 
   const matches = universe.occurrences.filter((occurrence) => sameIdentity(occurrence.identity, selected.identity));
