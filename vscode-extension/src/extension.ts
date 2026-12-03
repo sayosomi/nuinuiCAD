@@ -114,7 +114,6 @@ import {
   nuiRefactorCodeActionKinds,
   nuiRefactorCodeActionSelector
 } from "./refactorCodeActionProvider";
-import { registerVscodeSourceCreationCommandFeature } from "./sourceCreationCommandFeature";
 import {
   registerVscodeCanvasFreePointAtPointerFeature,
   isVscodeCanvasBlankContext,
@@ -3824,11 +3823,6 @@ export const activate = (
   const generateRandomNumberFeature = registerVscodeGenerateRandomNumberFeature({
     languageAnalysisSessionFor
   });
-  const sourceCreationFeature = registerVscodeSourceCreationCommandFeature({
-    activeSourceEditor: activeNuiTextEditorForCommand,
-    displayLanguageFor: extensionDisplayLanguage
-  });
-
   const canvasFreePointEndpointFor = (session: DocumentSession): VscodeCanvasFreePointAtPointerEndpoint => {
     const isCurrent = (): boolean =>
       sessions.get(session.documentUri, "canvas") === session &&
@@ -4099,7 +4093,6 @@ export const activate = (
     refactorCodeActionProvider,
     sourceValueStepFeature,
     generateRandomNumberFeature,
-    sourceCreationFeature,
     canvasFreePointAtPointerFeature,
     sourceAuthoringPositionFeature,
     choiceQuickFixApplyCommand,

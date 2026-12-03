@@ -9429,6 +9429,17 @@ describe("VS Code production document lifecycle", () => {
   });
 });
 
+describe("VS Code activation command ownership", () => {
+  it("does not register Create Geometry and retains Canvas coordinate-point creation", () => {
+    setup(false, null, []);
+
+    expect(mocks.registerCommand).not.toHaveBeenCalledWith("nuinuiCAD.createGeometry", expect.any(Function));
+    expect(commandHandlerFor("nuinuiCAD.createGeometry")).toBeUndefined();
+    expect(mocks.registerCommand).toHaveBeenCalledWith("nuinuiCAD.createFreePointAtPointer", expect.any(Function));
+    expect(commandHandlerFor("nuinuiCAD.createFreePointAtPointer")).toEqual(expect.any(Function));
+  });
+});
+
 describe("VS Code explicit Canvas navigation lifecycle", () => {
   const prepareExtractCanvasHost = async () => {
     const source = [
