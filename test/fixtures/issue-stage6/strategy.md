@@ -8,7 +8,36 @@ the TypeScript reference and normal eligible production persistent Rust runtime.
 This does not establish absence of bugs outside these sources or a globally
 optimal discovery strategy. Independent exact pushed-HEAD review is still required.
 
-## Replay and retained evidence
+## Permanent regression vs. historical campaign (#1866 Slice 6)
+
+The current runner keeps all 51 exact deterministic inputs and the 119
+evaluations on each runtime (including negative payloads and limit positions).
+The S and T cases are not just different seed labels: T forwards a typed array
+in S, a typed point in O, and a scalar in X (which also changes the asserted
+diagnostic bindings). Both source orders and conditional routes in S, both
+branch polarities and the real lazy-ownership output-loss contrasts in O, all
+four positions for each failure/disabled variant in X, and the three
+nonactivation controls stay active. X does not claim mutation sensitivity.
+The current runner uses the selection-aware shared production Rust prebuild and
+keeps its own persistent child, request and teardown bounds. It runs as a
+normal regression or a single exact ID, for example:
+
+```sh
+ISSUE1426_IDS=S-00-S,O-07-T npx vitest run test/issue1426MutationSensitiveRust.integration.test.ts
+```
+
+The exploration runner, freeze and evidence tooling are not part of the
+current regression path. Replay the historical commands below from a separate
+checkout at immutable revision
+[`e08ff62174bc461661693173a27108f71c14de35`](https://github.com/sayosomi/nuinuiCAD/tree/e08ff62174bc461661693173a27108f71c14de35),
+not from the current runner. For strict verification with current nui1 syntax
+but the old evidence machinery, use the
+[pre-Slice-6 checkpoint](https://github.com/sayosomi/nuinuiCAD/tree/dda89225ad3a51b5e73bf0ca6fec1398be174514)
+and historical `verify` mode; its product-owner fingerprint is not the
+historical baseline. The original fixture, oracles, evidence and campaign
+quota observations are unchanged.
+
+## Historical replay and retained evidence
 
 From the repository root, with installed dependencies and the Rust toolchain:
 

@@ -1,5 +1,41 @@
 # Stage 3 detector calibration and repair evidence
 
+## Active regression (#1866 Slice 3)
+
+The seven reduced F01–F06 reproducer/control pairs are still active, including
+both reductions of F01. F06 passes through the runtime payload decoder, which
+rejects duplicate history version IDs, and still checks the executed occurrence
+and diagnostic ownership. X02/X05/X07 remain separate active tests: independently
+expected 16° in both good payloads, targeted fault at the original boundary,
+and the expected semantic error on TS and real Rust. Their source in
+[`../issue1412/adjacent.json`](../issue1412/adjacent.json) is an active dependency.
+Selecting a focused regression no longer needs earlier calibration tests to
+run first; neither the regressions nor the fault controls have been removed.
+
+| Active family | Retained distinction |
+| --- | --- |
+| R1/R2 | Asymmetric numeric and point collection swaps; 0/1/2/4 iterations with observed incoming/final members and both transformations. R-2-a-00 remains exact. |
+| N1/N2 | Nested scalar/collection ownership; empty inner iteration, nonempty inner update and escaped final state; N-1-a-01, N-1-b-01 and N-2-a-01 remain exact. |
+| G1/G2 | Root versus deferred Module endpoints and staged paths, 25/65 analytic lengths and asymmetric instance ownership; both eligible and explicitly supported direct stdio paths remain distinguished. |
+| D1/D2 | Selected/unselected carry or gated Module errors, failure propagation, independent diagnostic survival and exact owner; D-2-a-00 and D-2-b-01 remain exact. |
+
+The named IDs in the runner retain the existing `replaySeed` and native
+shrinking. Each original and transformed source is independently checked by the
+existing compiler/wire and reference/production oracles. The current Vitest
+prebuild provisions the executable; the suite retains its own persistent
+child, stdin-envelope verification, timeouts, listeners and teardown.
+
+`npm test -- test/issue1419EvaluatorBoundaryCalibrationRust.integration.test.ts`
+runs the active suite. `ISSUE1419_IDS=N-1-b-01` selects an active pair;
+`ISSUE1419_PATH` needs exactly one active ID. An old ID outside the active set
+fails explicitly. For the full 64 cases, exploratory waves, raw evidence
+options and seed/disposition data, use the immutable pre-change
+[runner](https://github.com/sayosomi/nuinuiCAD/blob/d18b3816fb5056585ef8e29b7396103fe611fb17/test/issue1419EvaluatorBoundaryCalibrationRust.integration.test.ts)
+and [fixture tree](https://github.com/sayosomi/nuinuiCAD/tree/d18b3816fb5056585ef8e29b7396103fe611fb17/test/fixtures/issue1419).
+No research evidence or current fixture file is deleted by this slice.
+
+## Historical exploration record
+
 Contract: [#1419](https://github.com/sayosomi/nuinuiCAD/issues/1419).
 Base: `0e37653056be4389e806122b2f152c989d378622`.
 Branch: `sayosomi/issue-1419-detector-calibration-stage3`.
@@ -102,10 +138,10 @@ the same frozen shapes. The selected-error model initially assumed no later
 generated rows; it was corrected to model poisoned incoming values and exact
 failed occurrences. That oracle correction is not a product defect.
 
-## Replay, effort and verification
+### Historical replay, effort and verification at the pinned revision
 
 Run `npm test -- test/issue1419EvaluatorBoundaryCalibrationRust.integration.test.ts`.
-The default executes calibration, reduced contrasts and all 64 cells, with
+The historical runner executes calibration, reduced contrasts and all 64 cells, with
 00/01 ordered first. Optional `ISSUE1419_IDS`, `ISSUE1419_WAVE=first|later` and
 `ISSUE1419_PATH` select an existing cell/wave or fast-check replay path. Seeds
 and deterministic configurations are owned by `model.ts`; replay does not

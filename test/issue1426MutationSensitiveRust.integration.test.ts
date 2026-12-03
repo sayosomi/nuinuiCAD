@@ -1,59 +1,45 @@
-import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { afterAll, beforeAll, expect, inject, it } from "vitest";
 import { emptyDocument } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel, type TextCompileResult } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import type { EvaluateDocumentInput } from "../src/geometry/rustEvaluationInput";
-import { resolveRustEvaluationBinaryPath, RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
-import { optionsFor, runtimeDiagnosticsFor } from "./evaluationParitySupport";
+import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
+import { optionsFor } from "./evaluationParitySupport";
 import { checkCompiler, checkValues, recordsIn } from "./fixtures/issue1419/assertions";
 import { json } from "./fixtures/issue1419/model";
-import { campaign, renamed, type Candidate } from "./fixtures/issue-stage6/model";
+import { campaign, renamed } from "./fixtures/issue-stage6/model";
 import { independentOracle } from "./fixtures/issue-stage6/oracles";
 import { canonicalRegressionSource } from "./canonicalRegressionSource";
 
-const root = "test/fixtures/issue-stage6", mode = process.env.ISSUE1426_MODE ?? "verify";
-const evidence = process.env.ISSUE1426_EVIDENCE, all = campaign();
-const hash = (s: string) => createHash("sha256").update(s).digest("hex");
-const freezeFile = join(root, "freeze.json"), initial = regenerateCanonicalFromModel(emptyDocument(), 1);
-const owners = ["packages/nui-language/src/dsl/", "packages/nui-language/src/scalars/", "src/scalars/", "src/geometry/", "rust-evaluator/src/evaluation/"];
-const productHash = () => {
-  const paths = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...owners], { encoding: "utf8" })
-    .split("\0").filter(path => path && existsSync(path))
-    .sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
-  return hash(paths.map(path => `${path}\0${readFileSync(path, "utf8")}`).join("\0"));
-};
-const frozenCandidates = () => JSON.parse(json(all.map((c, order) => ({ ...c, order, sha256: hash(c.program.source), independentOracle: independentOracle(c) }))));
-const counts = { compiler: 0, reference: 0, production: 0 }, accepted = new Set<string>(), results: Record<string, unknown>[] = [];
+const initial = regenerateCanonicalFromModel(emptyDocument(), 1);
+// Retain both shapes: T forwards a typed array, point or scalar (S/O/X),
+// adds an unrelated declaration and reverses declaration order.
+const cases = campaign();
+const ids = process.env.ISSUE1426_IDS?.split(",");
+for (const id of ids ?? []) {
+  if (!cases.some(candidate => candidate.id === id)) {
+    throw new Error(`unknown active Stage-6 regression ID: ${id}`);
+  }
+}
+if (process.env.ISSUE1426_MODE !== undefined || process.env.ISSUE1426_EVIDENCE !== undefined) {
+  throw new Error("Stage-6 exploration modes require the historical runner; see test/fixtures/issue-stage6/strategy.md");
+}
+
+const counts = { compiler: 0, reference: 0, production: 0 };
+let programs = 0;
 let rust: RustEvaluationProcess, child: ChildProcessWithoutNullStreams | undefined, closed: Promise<void> | undefined;
 let disposing = false, resourceError: Error | undefined, watchdog: ReturnType<typeof setTimeout>;
-function compile(c: Candidate) {
-  counts.compiler++;
-  const result = compileCanonicalText(initial, canonicalRegressionSource(c.program.source));
-  if (result.status === "valid" && !result.diagnostics.length) accepted.add(hash(c.program.source));
-  expect(accepted.size, "distinct accepted exploratory source ceiling").toBeLessThanOrEqual(160);
-  return result;
-}
 beforeAll(() => {
-  expect(["freeze", "prevalidate", "baseline", "verify"], "explicit campaign phase").toContain(mode);
-  if (mode === "baseline" && evidence) expect(existsSync(join(evidence, "baseline.json")), "retain original baseline; choose a fresh evidence directory for replay").toBe(false);
-  if (evidence) {
-    mkdirSync(evidence, { recursive: true });
-    if (existsSync(join(evidence, "accepted.sha256"))) for (const h of readFileSync(join(evidence, "accepted.sha256"), "utf8").trim().split("\n")) if (h) accepted.add(h);
+  const binaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binaryPath !== "string" || !binaryPath) {
+    throw new Error("Vitest did not provide a prebuilt Rust evaluation binary path");
   }
-  if (["freeze", "prevalidate"].includes(mode)) return;
-  const frozen = JSON.parse(readFileSync(freezeFile, "utf8"));
-  expect(frozen.candidates).toEqual(frozenCandidates());
-  if (mode === "baseline") expect(productHash(), "unchanged initial product before all 51 executions").toBe(frozen.productHash);
-  execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], { timeout: 120_000, stdio: "inherit" });
   // Proven Stage 5 persistent production process. Install close/error listeners
   // before requests and teardown; consume only explicitly allowed teardown errors.
-  rust = new RustEvaluationProcess(resolveRustEvaluationBinaryPath(process.cwd()), {
+  rust = new RustEvaluationProcess(binaryPath, {
     spawnProcess: ((...args: Parameters<typeof spawn>) => {
       child = spawn(...args) as ChildProcessWithoutNullStreams;
       closed = new Promise(resolve => {
@@ -76,12 +62,7 @@ afterAll(async () => {
     rust?.dispose(); if (closed) await Promise.race([closed, timeout]);
   } finally {
     clearTimeout(timer);
-    const report = { mode, revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(), productHash: productHash(), counts, accepted: accepted.size, results };
-    if (evidence) {
-      writeFileSync(join(evidence, "accepted.sha256"), [...accepted].sort().join("\n") + "\n");
-      writeFileSync(join(evidence, `${mode}.json`), json(report) + "\n");
-    }
-    console.info(`Stage 6 ${json({ mode, counts, accepted: accepted.size, programs: results.length, unresolved: results.filter(r => r.status !== "PASS").map(r => r.id) })}`);
+    console.info(`Stage 6 metrics ${JSON.stringify({ counts, programs })}`);
   }
   if (resourceError) throw resourceError;
 }, 10_000);
@@ -89,24 +70,6 @@ async function request(wire: EvaluateDocumentInput) {
   counts.production++; let timer: ReturnType<typeof setTimeout> | undefined;
   return await Promise.race([rust.request(wire), new Promise<never>((_, reject) => { timer = setTimeout(() => { rust.dispose(); reject(new Error("Rust request exceeded 20 seconds")); }, 20_000); })]).finally(() => clearTimeout(timer)) as EvaluationPayload;
 }
-it("compiler-prevalidates and freezes 48 primary sources plus three controls before evaluation", () => {
-  expect(all).toHaveLength(51); expect(new Set(all.map(c => hash(c.program.source))).size).toBe(51);
-  for (const c of all.filter(c => c.stratum === "S")) {
-    const oracle = independentOracle(c);
-    if (!("states" in oracle) || !oracle.states) throw new Error("S oracle missing");
-    for (let i = 0; i < c.inputs.n; i++) expect(c.program.trace[i].incoming).toEqual({ Total: oracle.states[i].s, Values: [oracle.states[i].a, oracle.states[i].b], Tick: i + 1 });
-    expect(JSON.parse(json(c.program.scalars))).toEqual(oracle.scalars);
-    if (c.inputs.n) for (const model of Object.values(oracle.countermodels!)) expect({ scalar: model.scalar, values: model.values }).not.toEqual({ scalar: oracle.states.at(-1)!.s, values: [oracle.states.at(-1)!.a, oracle.states.at(-1)!.b] });
-  }
-  if (!["freeze", "prevalidate"].includes(mode)) return;
-  const attempts = all.map(c => { const r = compile(c); return { id: c.id, sha256: hash(c.program.source), source: c.program.source, status: r.status, diagnostics: r.diagnostics }; });
-  if (evidence) appendFileSync(join(evidence, "prevalidation.ndjson"), json(attempts) + "\n");
-  expect(attempts.filter(a => a.status !== "valid" || a.diagnostics.length), "compiler-only legality; no evaluator feedback").toEqual([]);
-  if (mode === "freeze") {
-    expect(existsSync(freezeFile), "never overwrite the initial freeze").toBe(false);
-    writeFileSync(freezeFile, json({ issue: 1426, base: "38a00dc7d3b8f6cf90633b87f3fc383561bb85b7", frozenAt: new Date().toISOString(), productHash: productHash(), candidates: frozenCandidates() }) + "\n");
-  }
-});
 function namesFor(compiled: TextCompileResult, payload: EvaluationPayload) {
   const elements = compiled.doc.document.elements, snapshots = compiled.doc.moduleMaterialization?.instanceBaseGeometrySnapshots ?? [];
   return (id: string) => {
@@ -115,19 +78,37 @@ function namesFor(compiled: TextCompileResult, payload: EvaluationPayload) {
     return `${owner ? `${elements.find(e => e.id === owner.instanceId)?.name}::` : ""}${element?.name ?? id}${row ? `[${row.occurrencePath.map(s => s.iterationIndex)}]` : ""}`;
   };
 }
-function proof(compiled: TextCompileResult, payload: EvaluationPayload) {
-  const name = namesFor(compiled, payload);
-  return { geometry: payload.computedGeometry.map(g => ({ owner: name(g.elementId), kind: g.kind, ...(g.kind === "point" ? { x: g.x, y: g.y } : {}) })).sort((a,b) => a.owner.localeCompare(b.owner)),
-    errors: payload.errors.map(e => ({ owner: name(e.elementId), dependency: name(e.missingDependencyId) })),
-    diagnostics: runtimeDiagnosticsFor({ compiled, elements: compiled.doc.document.elements }, payload).map(d => ({ code: d.code, bindingId: d.bindingId })),
-    privateValues: payload.computedGeometryValues ?? [], privateErrors: payload.geometryValueErrors ?? [], instances: (payload.instanceBaseGeometry ?? []).map(s => ({ owner: name(s.instanceId), geometry: s.geometry.map(g => name(g.elementId)) })),
-    rows: payload.forGroupGeneratedRows ?? [], scalars: payload.computedScalarBindings ?? [] };
-}
-const cases = ["freeze", "prevalidate"].includes(mode) ? [] : all.filter(c => !process.env.ISSUE1426_IDS || process.env.ISSUE1426_IDS.split(",").includes(c.id));
-for (const c of cases) it(c.id, async () => {
-  const failures: string[] = [], observations: Record<string, unknown>[] = [];
+for (const c of cases.filter(candidate => !ids || ids.includes(candidate.id))) it(c.id, async () => {
+  if (resourceError) throw resourceError;
+  programs++;
+  const failures: string[] = [];
   const capture = (boundary: string, f: () => void) => { try { f(); } catch (e) { failures.push(`${boundary}: ${String(e)}`); } };
-  const compiled = compile(c), p = c.program, oracle = independentOracle(c), rename = (n: string) => renamed(c, n);
+  const p = c.program, oracle = independentOracle(c), rename = (n: string) => renamed(c, n);
+  if (c.stratum === "S") {
+    if (!("states" in oracle) || !oracle.states) throw new Error("S oracle missing");
+    expect(p.trace).toHaveLength(c.inputs.n);
+    for (let i = 0; i < c.inputs.n; i++) {
+      const state = oracle.states[i];
+      expect(p.trace[i].incoming).toEqual({ Total: state.s, Values: [state.a, state.b], Tick: i + 1 });
+    }
+    expect(JSON.parse(json(p.scalars))).toEqual(oracle.scalars);
+    const final = oracle.states.at(-1)!;
+    if (c.inputs.n) for (const model of Object.values(oracle.countermodels!)) {
+      expect({ scalar: model.scalar, values: model.values }).not.toEqual({ scalar: final.s, values: [final.a, final.b] });
+    }
+  }
+  if (c.stratum === "O") {
+    if (!("rows" in oracle) || !oracle.rows) throw new Error("O oracle missing");
+    expect(p.geometry).toEqual([
+      ...oracle.rows.flatMap(({ at, x, y }) => [
+        { name: rename("Mark"), instance: rename("Live"), at: [at], value: { x, y } },
+        { name: rename("Consumer"), at: [at], value: { x, y } },
+      ]),
+      { name: rename("Survivor"), value: oracle.survivor },
+    ]);
+  }
+  counts.compiler++;
+  const compiled = compileCanonicalText(initial, canonicalRegressionSource(p.source));
   expect(compiled.status).toBe("valid"); expect(compiled.diagnostics).toEqual([]);
   const elements = compiled.doc.document.elements, fixture = { compiled, elements };
   const limits = "limits" in oracle && oracle.limits ? oracle.limits : [{ placement: "full", through: undefined }];
@@ -180,7 +161,7 @@ for (const c of cases) it(c.id, async () => {
       if (limit.failureActive) expect(expectedIds).toHaveLength(c.member === "T" ? 2 : 1);
       for (const error of payload.errors) expect(error.missingDependencyId).toBe(rename(c.member === "T" ? "Send" : "Risk"));
       // Cached private scalar evaluations can exist outside the drawable limit;
-      // they are preserved in proof(), not counted as emitted Module errors.
+      // they are not counted as emitted Module errors.
       expect(payload.geometryValueErrors ?? []).toEqual([]);
       const dormant = elements.find(e => e.type === "moduleInstance" && e.name === rename("Dormant"))!;
       const dormantSnapshot = compiled.doc.moduleMaterialization!.instanceBaseGeometrySnapshots.find(s => s.instanceId === dormant.id)!;
@@ -188,9 +169,6 @@ for (const c of cases) it(c.id, async () => {
     };
     counts.reference++; const reference = evaluateElementsReferencePayload(elements, options), actual = await request(wire);
     capture(`TS/${limit.placement}`, () => check(reference)); capture(`Rust/${limit.placement}`, () => check(actual));
-    const observation: Record<string, unknown> = { placement: limit.placement, rustEligible: true, inputHash: hash(json(wire)), referenceProof: proof(compiled, reference), productionProof: proof(compiled, actual) };
-    observations.push(observation);
-    if (evidence) appendFileSync(join(evidence, "raw.ndjson"), json({ mode, id: c.id, placement: limit.placement, wire, reference, actual }) + "\n");
     if (c.stratum === "O") {
       const owned = (wire.geometryValueProgram ?? []).filter(v => v.occurrence.instancePath.length > 0 && ["if", "match"].includes(v.construction.kind));
       capture("O/ownership", () => {
@@ -219,24 +197,16 @@ for (const c of cases) it(c.id, async () => {
       const negativeActual = await request(negative);
       const lost = (clean: EvaluationPayload, mutated: EvaluationPayload) => clean.computedGeometry.filter(g => !mutated.computedGeometry.some(m => m.elementId === g.elementId)).map(g => namesFor(compiled, clean)(g.elementId));
       const referenceLoss = lost(reference, negativeReference), productionLoss = lost(actual, negativeActual);
-      observation.sensitivity = { boundary: c.inputs.n ? "BOUNDARY_DETECTED" : "NOT_COVERED", referenceLoss, productionLoss,
-        referenceOutput: referenceLoss.length ? "OUTPUT_DETECTED" : "OUTPUT_NOT_DETECTED", productionOutput: productionLoss.length ? "OUTPUT_DETECTED" : "OUTPUT_NOT_DETECTED",
-        referenceDiagnosticNoise: json(reference.geometryValueErrors ?? []) !== json(negativeReference.geometryValueErrors ?? []),
-        negativeReferenceProof: proof(compiled, negativeReference), negativeProductionProof: proof(compiled, negativeActual) };
       capture("O/mutation output", () => {
         for (const payload of [negativeReference, negativeActual]) {
+          evaluationPayloadToResult(payload);
           expect(payload.computedGeometry).toHaveLength(1); expect(payload.computedGeometry[0]).toMatchObject({ kind: "point", x: c.inputs.u + c.inputs.d, y: 0 });
           if (!c.inputs.n) { expect(payload.errors).toEqual([]); expect(payload.forGroupGeneratedRows ?? []).toEqual([]); }
         }
         expect(referenceLoss).toHaveLength(2 * c.inputs.n); expect(productionLoss).toHaveLength(2 * c.inputs.n);
       });
-      if (evidence) appendFileSync(join(evidence, "mutations.ndjson"), json({ mode, id: c.id, owned, negativeReference, negativeActual }) + "\n");
     }
   }
-  const record = { id: c.id, sha256: hash(p.source), stratum: c.stratum, methods: c.methods, status: failures.length ? "UNRESOLVED" : "PASS", failures,
-    activation: c.member === "control" ? (c.stratum === "X" ? "disabled-and-unselected-NONACTIVATION" : "body-NOT_COVERED") : "ACTIVE",
-    oracle, compiler: { elements, bindingCatalog: compiled.doc.bindingAnalysis!.catalog.bindings, dependencies: compiled.doc.typedDependencyGraph!.edges }, observations };
-  results.push(record);
-  if (evidence) appendFileSync(join(evidence, "attempts.ndjson"), json({ mode, productHash: productHash(), ...record }) + "\n");
-  if (mode === "verify") expect(failures, c.id).toEqual([]);
+  if (resourceError) throw resourceError;
+  expect(failures, c.id).toEqual([]);
 }, 60_000);

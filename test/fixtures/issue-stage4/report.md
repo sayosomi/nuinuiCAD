@@ -1,8 +1,47 @@
-# Issue #1421 — harness repair checkpoint
+# Issue #1421 — active regressions and historical Stage 4 evidence
 
-This checkpoint repairs and validates the saved Stage 4 harness only. It does
-not complete Issue #1421, confirm new defect families, choose an adaptive method,
-or authorize a product repair.
+## Active regression (#1866 Slice 4)
+
+- Both repair fixture arrays run unchanged, including all six producer
+  families and their original reproducers and controls. The F6 indexed
+  consumer still requires the exact canonical dependency edge.
+- E keeps all three Module producer forms and both transforms. Each case
+  traverses all four limit boundaries and returns to the earlier limits in
+  the same Rust process. E-B-02/03 vary seed numbers but use the same limit
+  and rename/alias mechanisms as E-B-00/01, so those two historical pairs
+  are not part of the active run.
+- C keeps the distinct nested scalar/array and mapped-carry routes, including
+  the 2/4 iteration variants C-B-02/03. D keeps both selection outcomes, the
+  direct/ancestor gates, independently surviving diagnostics, and the
+  reordered diagnostic sources in D-C-02/03. Each generated member still
+  checks the separate closed-form oracle; active E sources also assert each
+  exact conditional Fault owner.
+- The F04 holdout still removes the frame-owned lazy flag from test-owned
+  data only and checks the detected boundary, with the passing literal
+  contrast and real Rust requests. Other runtime gates can still mask this
+  fault at the output; this is not an output-mutation detection claim. The
+  separate Rust F01 holdout is unchanged. The three invalid constructions
+  still assert fatal compilation diagnostics.
+
+Run `npm test -- test/issue1421EvaluatorStrategyRust.integration.test.ts test/issue1421SensitivityRust.integration.test.ts`.
+The existing selected-test prebuild supplies the executable. The first file
+retains one persistent Rust child, request and lifecycle bounds, and
+separate TS/production checks. The sensitivity file retains its parity client
+and real positive and fault-seeded requests. `ISSUE1421_IDS=C-B-02` can select a
+named pair (or use a repair ID) in the strategy file; unknown IDs fail explicitly.
+
+For the frozen pilot/adaptive matrices, selection and exposure audit, raw
+evidence, method comparison, and all 24 evaluated historical pairs, use the
+immutable [pre-change strategy runner](https://github.com/sayosomi/nuinuiCAD/blob/d18b3816fb5056585ef8e29b7396103fe611fb17/test/issue1421EvaluatorStrategyRust.integration.test.ts),
+[sensitivity runner](https://github.com/sayosomi/nuinuiCAD/blob/d18b3816fb5056585ef8e29b7396103fe611fb17/test/issue1421SensitivityRust.integration.test.ts)
+and [fixture tree](https://github.com/sayosomi/nuinuiCAD/tree/d18b3816fb5056585ef8e29b7396103fe611fb17/test/fixtures/issue-stage4).
+The original `ISSUE1421_MODE` and `ISSUE1421_EVIDENCE` modes belong to that
+revision. No research evidence or active fixture data is removed here.
+
+## Historical harness repair checkpoint
+
+The following is the original harness-only checkpoint, not the later Stage 4
+completion record or a current implementation instruction.
 
 ## Baseline and preserved history
 

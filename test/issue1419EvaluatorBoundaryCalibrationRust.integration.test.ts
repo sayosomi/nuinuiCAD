@@ -1,28 +1,47 @@
-import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fc from "fast-check";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { emptyDocument } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput, type EvaluateDocumentInput } from "../src/geometry/rustEvaluationInput";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { resolveRustEvaluationBinaryPath, RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
+import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { optionsFor } from "./evaluationParitySupport";
 import historical from "./fixtures/issue1412/adjacent.json";
-import manifest from "./fixtures/issue1419/manifest.json";
 import regressions from "./fixtures/issue1419/regressions.json";
 import { checkCompiler, checkValues } from "./fixtures/issue1419/assertions";
-import { blank, configuration, json, makePair, replaySeed, slotFor, type Program } from "./fixtures/issue1419/model";
+import { blank, configuration, makePair, replaySeed, slotFor, type Program } from "./fixtures/issue1419/model";
 import { canonicalRegressionSource } from "./canonicalRegressionSource";
 
-const evidence = process.env.ISSUE1419_EVIDENCE;
-const hashText = (s: string) => createHash("sha256").update(s).digest("hex");
+// Preserve exact historical replay seeds, including all six cells known to
+// have detected a defect. For other cells keep the distinct shape/count and
+// the exercised transformation paths without running their Cartesian product.
+const cases = [
+  { mechanism: "numeric collection swap", ids: ["R-1-a-00", "R-1-b-01", "R-1-a-02", "R-1-b-03"] },
+  { mechanism: "point collection swap", ids: ["R-2-a-00", "R-2-b-01", "R-2-a-02", "R-2-b-03"] },
+  { mechanism: "nested scalar carry", ids: ["N-1-b-00", "N-1-a-01", "N-1-b-01", "N-1-b-02", "N-1-a-03"] },
+  { mechanism: "nested collection carry", ids: ["N-2-b-00", "N-2-a-01", "N-2-b-02", "N-2-a-03"] },
+  { mechanism: "root staged path endpoints", ids: ["G-1-b-00", "G-1-a-01", "G-1-b-02", "G-1-a-03"] },
+  { mechanism: "deferred Module staged path endpoints", ids: ["G-2-b-00", "G-2-a-01", "G-2-b-02", "G-2-a-03"] },
+  { mechanism: "selected and unselected carry diagnostics", ids: ["D-1-a-00", "D-1-b-01", "D-1-a-02", "D-1-b-03"] },
+  { mechanism: "disabled Module, dependent and independent diagnostics", ids: ["D-2-a-00", "D-2-b-00", "D-2-a-01", "D-2-b-01", "D-2-b-02", "D-2-a-03"] }
+] as const;
 
-describe("Issue #1419 evaluator boundary detector calibration and Stage 3", () => {
+const selected = process.env.ISSUE1419_IDS?.split(",");
+const replayPath = process.env.ISSUE1419_PATH;
+for (const id of selected ?? []) {
+  if (!cases.some(({ ids }) => ids.some(caseId => caseId === id))) {
+    throw new Error(`unknown active Stage-3 replay ID: ${id}; see test/fixtures/issue1419/README.md for historical replay`);
+  }
+}
+if (replayPath && selected?.length !== 1) throw new Error("native shrink replay requires exactly one ISSUE1419_IDS ID");
+if (process.env.ISSUE1419_WAVE || process.env.ISSUE1419_EVIDENCE) {
+  throw new Error("Stage-3 wave/evidence options require the historical runner; see test/fixtures/issue1419/README.md");
+}
+
+describe("Issue #1419 evaluator boundary and detector regressions", () => {
   let rust: RustEvaluationProcess;
   let child: ChildProcessWithoutNullStreams | undefined;
   let closed: Promise<void> | undefined;
@@ -31,19 +50,16 @@ describe("Issue #1419 evaluator boundary detector calibration and Stage 3", () =
   let disposing = false;
   let resourceError: Error | undefined;
   const counts = { compiler: 0, reference: 0, production: 0 };
-  const accepted = new Set<string>(), calibrated = new Set<string>();
-  const dispositions: Record<string, unknown>[] = [];
+  let cells = 0;
+  let passed = 0;
   const started = Date.now();
   const initial = regenerateCanonicalFromModel(emptyDocument(), 1);
   beforeAll(() => {
-    if (evidence) {
-      mkdirSync(evidence, { recursive: true });
-      try { for (const hash of readFileSync(join(evidence, "accepted.sha256"), "utf8").trim().split("\n")) if (hash) accepted.add(hash); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    const binaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binaryPath !== "string" || !binaryPath) {
+      throw new Error("Vitest did not provide a prebuilt Rust evaluation binary path");
     }
-    execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], { timeout: 120_000, stdio: "inherit" });
-    // Reuse the Stage 1/2 persistent production client and lifecycle pattern.
-    rust = new RustEvaluationProcess(resolveRustEvaluationBinaryPath(process.cwd()), {
+    rust = new RustEvaluationProcess(binaryPath, {
       spawnProcess: ((...args: Parameters<typeof spawn>) => {
         child = spawn(...args) as ChildProcessWithoutNullStreams;
         closed = new Promise(resolve => {
@@ -72,9 +88,7 @@ describe("Issue #1419 evaluator boundary detector calibration and Stage 3", () =
     try { rust?.dispose(); if (closed) await Promise.race([closed, stopped]); }
     finally {
       clearTimeout(timer); writes?.mockRestore();
-      const metrics = { counts, uniqueAccepted: accepted.size, elapsedMs: Date.now() - started, dispositions };
-      if (evidence) appendFileSync(join(evidence, "runs.ndjson"), JSON.stringify(metrics) + "\n");
-      console.info(`Stage 3 metrics ${JSON.stringify({ counts, uniqueAccepted: accepted.size, elapsedMs: metrics.elapsedMs, cells: dispositions.length, passed: dispositions.filter(d => d.status === "PASS").length })}`);
+      console.info(`Stage 3 metrics ${JSON.stringify({ counts, elapsedMs: Date.now() - started, cells, passed })}`);
     }
     if (resourceError) throw resourceError;
   }, 10_000);
@@ -118,7 +132,6 @@ describe("Issue #1419 evaluator boundary detector calibration and Stage 3", () =
     const reference = evaluateElementsReferencePayload(fixture.elements, options);
     check(reference);
     const actual = await production(prepared.input); check(actual);
-    if (evidence) writeFileSync(join(evidence, `${id}-control.json`), JSON.stringify({ source, sourceHash: hashText(source), input: prepared.input, reference, actual }, null, 2));
     const corrupt = structuredClone(prepared.input);
     let negativeOptions: typeof options;
     let boundary: string;
@@ -185,55 +198,32 @@ describe("Issue #1419 evaluator boundary detector calibration and Stage 3", () =
       expect(evaluationPayloadToResult(payload).computedScalarBindings!.get(resultId)).toMatchObject({ status: "error", issueCode: "evaluation-geometry-builtin-unavailable" });
       expect(payload.geometryValueErrors).toContainEqual(expect.objectContaining({ message: "Geometry value reference is unavailable at runtime." }));
     }
-    if (evidence) writeFileSync(join(evidence, `${id}-negative.json`), JSON.stringify({ input: corrupt, negativeReference, negative, boundary }, null, 2));
-    calibrated.add(id);
   }, 20_000);
-
-  it("retains the immutable 64-ID pre-exploration manifest", () => {
-    expect(manifest).toEqual([..."RNGD"].flatMap(suite => [1, 2].flatMap(shape => [..."ab"].flatMap(op => [0, 1, 2, 3].map(i => `${suite}-${shape}-${op}-${String(i).padStart(2, "0")}`)))));
-    expect(new Set(manifest).size).toBe(64);
-    const sources = manifest.flatMap(id => { const slot = slotFor(id); return makePair(slot, fc.sample(configuration, { seed: replaySeed(slot), numRuns: 1 })[0]).map(p => p.source); });
-    expect(new Set(sources).size, "no duplicated pair sources").toBe(128);
-  });
 
   const evaluate = async (program: Program, label: string) => {
     if (resourceError) throw resourceError;
-    expect(calibrated.size, "Phase A must pass before any novel compilation").toBe(3);
-    const hash = hashText(program.source);
-    if (!accepted.has(hash) && accepted.size >= 400) throw new Error("400 accepted distinct exploratory source ceiling reached");
     counts.compiler++;
     const compiled = compileCanonicalText(initial, canonicalRegressionSource(program.source));
-    if (compiled.status === "valid" && !compiled.diagnostics.some(d => d.severity === "error") && !accepted.has(hash)) {
-      accepted.add(hash); if (evidence) appendFileSync(join(evidence, "accepted.sha256"), hash + "\n");
+    expect(compiled.status, label).toBe("valid");
+    expect(compiled.diagnostics, program.source).toEqual([]);
+    const fixture = { compiled, elements: compiled.doc.document.elements };
+    const options = optionsFor(fixture), prepared = prepareRustEvaluation(fixture.elements, options);
+    if (!prepared.rustEligible) {
+      expect(program.paths.some(path => path.includes("staged-path") || path.includes("deferred-Module")), "unexpected Rust ineligibility").toBe(true);
     }
-    const record: Record<string, unknown> = { label, hash, source: program.source, expected: JSON.parse(json({ scalars: program.scalars, geometry: program.geometry, failedGeometry: program.failedGeometry, templates: program.templates, trace: program.trace, diagnostics: program.diagnosticBindings, errors: program.errors, valueErrors: program.valueErrors, errorInstances: program.errorInstances, paths: program.paths })), compilerStatus: compiled.status, diagnostics: compiled.diagnostics };
-    try {
-      expect(compiled.status, program.source).toBe("valid"); expect(compiled.diagnostics, program.source).toEqual([]);
-      const fixture = { compiled, elements: compiled.doc.document.elements };
-      const options = optionsFor(fixture), prepared = prepareRustEvaluation(fixture.elements, options);
-      record.semanticGeometryValues = compiled.currentCompiled.moduleSemanticAnalysis?.geometryValues;
-      record.rustEligible = prepared.rustEligible;
-      if (!prepared.rustEligible) expect(program.paths.some(path => path.includes("staged-path") || path.includes("deferred-Module")), "unexpected Rust ineligibility").toBe(true);
-      // The existing eligibility predicate rejects path-valued endpoint targets
-      // used as point inputs. Retain that fact; exercise the canonical supported
-      // direct stdio input with carry plans rather than calling it eligible.
-      const input = prepared.rustEligible ? prepared.input : buildRustEvaluationInput(fixture.elements, options);
-      record.productionMode = prepared.rustEligible ? "eligible" : "supported-direct-input; path endpoint eligibility exclusion";
-      record.input = input;
-      const failures: unknown[] = [];
-      try { checkCompiler(program, compiled, input); } catch (error) { record.compilerFailure = String(error); failures.push(error); }
-      counts.reference++;
-      const reference = evaluateElementsReferencePayload(fixture.elements, options); record.reference = reference;
-      try { checkValues(program, compiled, reference); } catch (error) { record.referenceFailure = String(error); failures.push(error); }
-      const actual = await production(input); record.actual = actual;
-      try { checkValues(program, compiled, actual); } catch (error) { record.productionFailure = String(error); failures.push(error); }
-      if (failures.length) throw failures[0];
-      record.status = "PASS";
-    } catch (error) { record.status = "UNRESOLVED"; record.failure = String(error); throw error; }
-    finally { if (evidence) appendFileSync(join(evidence, "attempts.ndjson"), JSON.stringify(record) + "\n"); }
-    return hash;
+    // Retain the eligibility distinction. Path-valued endpoint inputs use the
+    // supported direct stdio input builder, still with real carry plans.
+    const input = prepared.rustEligible ? prepared.input : buildRustEvaluationInput(fixture.elements, options);
+    const failures: unknown[] = [];
+    try { checkCompiler(program, compiled, input); } catch (error) { failures.push(error); }
+    counts.reference++;
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    try { checkValues(program, compiled, reference); } catch (error) { failures.push(error); }
+    const actual = await production(input);
+    try { checkValues(program, compiled, actual); } catch (error) { failures.push(error); }
+    if (failures.length) throw failures[0];
   };
-  const ids = process.env.ISSUE1419_IDS?.split(",");
+
   for (const regression of regressions) it(`reduced ${regression.id}`, async () => {
     for (const [kind, source] of [["control", regression.control], ["reproducer", regression.source]]) {
       const program = { ...blank(), source, ...(regression.expected === null ? { geometry: regression.geometry ? [{ name: "Observed", at: [0], value: regression.geometry }] : [], carries: regression.carries ?? ["Points"] } : { scalars: { Result: BigInt(regression.expected) }, carries: regression.carries ?? ["Outer", "Inner"] }), errors: regression.errors ?? [], paths: regression.paths ?? ["reduced-boundary"] };
@@ -244,22 +234,21 @@ describe("Issue #1419 evaluator boundary detector calibration and Stage 3", () =
       await evaluate(program, `${regression.id}-${kind}`);
     }
   });
-  const wave = process.env.ISSUE1419_WAVE;
-  const ordered = [...manifest.filter(id => slotFor(id).configuration < 2), ...manifest.filter(id => slotFor(id).configuration >= 2)];
-  for (const id of ordered.filter(id => (!ids || ids.includes(id)) && (!wave || (slotFor(id).configuration < 2 ? "first" : "later") === wave))) it(id, async () => {
-    const slot = slotFor(id), seed = replaySeed(slot);
-    let hashes: string[] = [], expected: unknown;
-    const run = await fc.check(fc.asyncProperty(configuration, async config => {
-      const pair = makePair(slot, config);
-      expect(pair[0].source).not.toBe(pair[1].source);
-      expected = JSON.parse(json(pair[0]));
-      hashes = [];
-      for (const [index, program] of pair.entries()) {
-        hashes.push(await evaluate(program, `${id}-${index === 0 ? "A" : "B"}`));
-        if (program.selectedControl) await evaluate(program.selectedControl, `${id}-${index === 0 ? "A" : "B"}-selected-control`);
-      }
-    }), { seed, numRuns: 1, ...(process.env.ISSUE1419_PATH ? { path: process.env.ISSUE1419_PATH } : {}), interruptAfterTimeLimit: 25_000, markInterruptAsFailure: true });
-    dispositions.push({ id, status: run.failed ? "UNRESOLVED" : "PASS", hashes, expected, seed, path: run.counterexamplePath, shrinks: run.numShrinks });
-    if (run.failed) throw new Error(`${id}: fast-check seed=${seed} path=${run.counterexamplePath} shrinks=${run.numShrinks}\n${String(run.errorInstance)}`, { cause: run.errorInstance });
-  }, 30_000);
+  for (const { mechanism, ids } of cases) for (const id of ids) {
+    if (selected && !selected.includes(id)) continue;
+    it(`${id}: ${mechanism}`, async () => {
+      cells++;
+      const slot = slotFor(id), seed = replaySeed(slot);
+      const run = await fc.check(fc.asyncProperty(configuration, async config => {
+        const pair = makePair(slot, config);
+        expect(pair[0].source).not.toBe(pair[1].source);
+        for (const [index, program] of pair.entries()) {
+          await evaluate(program, `${id}-${index === 0 ? "A" : "B"}`);
+          if (program.selectedControl) await evaluate(program.selectedControl, `${id}-${index === 0 ? "A" : "B"}-selected-control`);
+        }
+      }), { seed, numRuns: 1, ...(replayPath ? { path: replayPath } : {}), interruptAfterTimeLimit: 25_000, markInterruptAsFailure: true });
+      if (run.failed) throw new Error(`${id}: fast-check seed=${seed} path=${run.counterexamplePath} shrinks=${run.numShrinks}\n${String(run.errorInstance)}`, { cause: run.errorInstance });
+      passed++;
+    }, 30_000);
+  }
 });
