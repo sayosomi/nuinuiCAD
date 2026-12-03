@@ -95,6 +95,7 @@ export type OutputPreviewSession = VscodeWebviewSessionBase & {
   latestRevealRequestId: number | null;
   exportAvailability: Omit<VscodeOutputPreviewExportAvailability, "type"> | null;
   inFlightExportRequestId: number | null;
+  lastConsumedExportRequest?: { incarnationId: string; requestId: number };
   exportState?: VscodeOutputPreviewExportState;
   lastExportProposalId?: number;
   graphRequired: boolean;
@@ -717,7 +718,10 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     message: VscodeOutputPreviewExportRequest
   ): Promise<void> => {
     const translator = outputPreviewTranslatorFor(displayLanguage());
-    if (session.inFlightExportRequestId !== null || !exportRequestIsCurrent(session, message)) {
+    const consumed = session.lastConsumedExportRequest;
+    const alreadyConsumed = consumed?.incarnationId === message.incarnationId && message.requestId <= consumed.requestId;
+    if (!Number.isSafeInteger(message.requestId) || message.requestId <= 0 || alreadyConsumed ||
+        session.inFlightExportRequestId !== null || !exportRequestIsCurrent(session, message)) {
       postExportResult(session, message.requestId, "failed");
       const reason = host.registry.get(session.documentUri) === session && session.panel.visible
         ? exportEligibilityMessage(session) : "outputPreview.noExportableOutput";
@@ -726,6 +730,9 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       ));
       return;
     }
+    // Request IDs increase within one incarnation. Consume the ID before
+    // awaiting anything; finishing or cancelling must not make it reusable.
+    session.lastConsumedExportRequest = { incarnationId: message.incarnationId, requestId: message.requestId };
     session.inFlightExportRequestId = message.requestId;
     refreshExportContext();
     const defaultPath = defaultOutputExportPath({

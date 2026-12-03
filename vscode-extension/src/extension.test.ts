@@ -5230,7 +5230,7 @@ describe("VS Code production document lifecycle", () => {
 
   it.each([
     "unchanged", "dirty editor", "saved write", "saved delete", "pending plan",
-    "retained publication", "before save dialog", "Source Reveal", "navigation", "placement commit", "broken example"
+    "retained publication", "before save dialog", "Source Reveal", "navigation", "placement commit", "broken example", "changed while checking export"
   ] as const)(
     "guards Output Preview against a saved dependency race (%s)",
     async (scenario) => {
@@ -5246,7 +5246,9 @@ describe("VS Code production document lifecycle", () => {
         ...group,
         "layout L {", "  place G(at: (0, 0))", "}",
         "svg Probe(layout: L, layers: [default], margin: 1)",
-        ...(scenario === "broken example" ? ["example {", '  unknown "}" // {', "}"] : [])
+        ...(scenario === "broken example" ? ["example {", '  unknown "}" // {', "}"] : []),
+        ...(scenario === "changed while checking export"
+          ? ["example {", "  line ValidityProbe = segment(start: (20, 1), end: (30, 1))", "}"] : [])
       ].join("\n");
       await Promise.all([
         writeFile(rootPath, source),
@@ -5273,7 +5275,8 @@ describe("VS Code production document lifecycle", () => {
       let heldEvaluation = false;
       let evaluationReady = false;
       mocks.evaluateRust = async input => {
-        const shouldHold = scenario === "pending plan" && !heldEvaluation;
+        const shouldHold = !heldEvaluation && (scenario === "pending plan" ||
+          (scenario === "changed while checking export" && input.elements.some(element => element.name === "ValidityProbe")));
         if (shouldHold) heldEvaluation = true;
         const evaluated = await rust.evaluateInput(input);
         if (shouldHold) {
@@ -5340,6 +5343,26 @@ describe("VS Code production document lifecycle", () => {
           await drainAction(releaseEvaluation);
           expect(planAt(7), "stale Rust plan from the cached graph").toBeUndefined();
           await waitFor(() => expect(planAt(9)).toBeDefined());
+        } else if (scenario === "changed while checking export") {
+          await waitFor(() => expect(evaluationReady).toBe(true));
+          expect(await screen.findByLabelText(/^output preview$/i)).toBeInTheDocument();
+          const button = screen.getByRole("button", { name: "Export SVG" });
+          const grants = () => messages().filter(message => message.type === "outputPreviewExportState");
+          expect(grants().at(-1)).toMatchObject({ sourceValidity: "pending", acceptedProposalId: null });
+          expect(button).toBeDisabled();
+          await changeSavedDependency(); // File changed; the watcher has not run.
+          await drainAction(releaseEvaluation);
+          await waitFor(() => expect(grants().at(-1)?.sourceValidity).not.toBe("pending"));
+          // A stale saved graph may revoke the proposal entirely, rather than
+          // publishing an unavailable verdict against that old proposal.
+          const settledGrant = grants().at(-1);
+          expect(settledGrant?.acceptedProposalId).toBeNull();
+          expect([undefined, "unavailable"]).toContain(settledGrant?.sourceValidity);
+          expect(grants().every(grant => grant.acceptedProposalId === null)).toBe(true);
+          expect(button).toBeDisabled();
+          expect(latestContextValueFor("nuinuiCAD.outputPreviewExportAvailable")).toBe(false);
+          expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+          expect(bridgeErrors).toEqual([]);
         } else if (scenario === "retained publication") {
           await waitFor(() => expect(planAt(9)).toBeDefined());
           expect(planAt(7)).toBeUndefined();
@@ -5879,6 +5902,25 @@ describe("VS Code production document lifecycle", () => {
       }));
       await Promise.all([...pending]);
       expect(bridgeErrors).toEqual([]);
+
+      const original = requests[0]!;
+      const exportWrites = () => mocks.rustProcesses.flatMap(process => process.exportOutput.mock.calls);
+      mocks.showSaveDialog.mockResolvedValueOnce({ scheme: "file", fsPath: "/tmp/second-direct-export" });
+      await act(async () => rawMessageHandlerFor(panel)(original));
+      expect(mocks.showSaveDialog).toHaveBeenCalledTimes(1);
+      expect(exportWrites()).toHaveLength(1);
+      expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "outputPreviewExportResult", requestId: original.requestId, status: "failed"
+      }));
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      await waitFor(() => expect(exportWrites()).toHaveLength(2));
+      const fresh = rendererMessages.filter(message => message.type === "outputPreviewExportRequest").at(-1)!;
+      expect(fresh.requestId).toBeGreaterThan(original.requestId);
+      expect(mocks.showSaveDialog).toHaveBeenCalledTimes(2);
+      expect(exportWrites()[1]).toEqual([
+        { path: `/tmp/second-direct-export.${format}`, payload: fresh.payload }
+      ]);
     } finally {
       mounted.unmount();
       rust.dispose();

@@ -178,7 +178,7 @@ describe("full authored Source validity for Output Preview export", () => {
     fixture.rustTransport.mockImplementation(async () => evaluationResultToPayload(authoringResult));
     expect(await fixture.check()).toBe(exampleError ? "error" : "valid");
     expect(fixture.evaluateCurrent).not.toHaveBeenCalled();
-    expect(savedIsCurrent).toHaveBeenCalledOnce();
+    expect(savedIsCurrent).toHaveBeenCalledTimes(exampleError ? 1 : 2);
     expect(savedIsCurrent).toHaveBeenCalledWith(fixture.editor, state.snapshot);
     if (!exampleError) {
       savedIsCurrent.mockResolvedValueOnce(false);

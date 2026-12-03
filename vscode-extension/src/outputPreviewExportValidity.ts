@@ -141,7 +141,13 @@ export const createOutputPreviewExportValidity = (deps: Dependencies) => {
       if (!onChange) return "pending";
       const entry: Entry = { capture: captured, status: "pending" };
       entries.set(document, entry);
-      void captured.evaluate().catch(() => undefined).then(result => {
+      void captured.evaluate().catch(() => undefined).then(async result => {
+        if (entries.get(document) !== entry) return;
+        let status = validityOf(result);
+        // An authored evaluation can outlive the saved bytes it was based on.
+        // Check again before publishing a grant, even without a watcher event.
+        if (status === "valid" && captured.revalidate &&
+            !(await captured.revalidate().catch(() => false))) status = "unavailable";
         if (entries.get(document) !== entry) return;
         const latest = capture(document);
         if (typeof latest === "string" || !sameCapture(latest, captured)) {
@@ -149,7 +155,7 @@ export const createOutputPreviewExportValidity = (deps: Dependencies) => {
           onChange();
           return;
         }
-        entry.status = validityOf(result);
+        entry.status = status;
         onChange();
       });
       return "pending";
