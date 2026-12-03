@@ -137,6 +137,20 @@ describe("Rust stdio global prebuild selection", () => {
     cleanup?.();
   });
 
+  it("prebuilds and provides stdio when changed tests select only the Extension Host suite", async () => {
+    const dependencies = createDependencies();
+    const { project, provided } = createProject([targetFile("vscode-extension/src/extension.test.ts")]);
+
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
+
+    try {
+      expect(dependencies.runCargoBuild).toHaveBeenCalledExactlyOnceWith("stdio");
+      expect(provided).toEqual([[binaryKey, ""], [binaryKey, stdioSnapshot(1).binary]]);
+    } finally {
+      cleanup?.();
+    }
+  });
+
   it.each(existingTargetFiles)("keeps existing Rust stdio suite selection for %s", async file => {
     const dependencies = createDependencies();
     const { project } = createProject([file]);

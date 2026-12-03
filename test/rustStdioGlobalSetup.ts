@@ -28,6 +28,7 @@ type RustArtifact = "stdio" | "fixture";
 const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/rootConstPointRust.integration.test.ts"),
   resolve(repositoryRoot, "test/vscodeGraphForwarding.integration.test.tsx"),
+  resolve(repositoryRoot, "vscode-extension/src/extension.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/multiDocumentHost.test.ts"),
   resolve(repositoryRoot, "src/vscode/OutputPreviewApp.test.tsx"),
   resolve(repositoryRoot, "test/moduleQualifiedGeometryPropertyRust.integration.test.ts"),
