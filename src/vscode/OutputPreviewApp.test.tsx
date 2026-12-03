@@ -81,7 +81,27 @@ vi.mock("../output/outputCore", async () => {
   return { ...actual, evaluateOutputPlan: mocks.evaluateOutputPlan };
 });
 
-const api: VscodeWebviewApi = { postMessage: vi.fn() };
+// Renderer-only tests mock the external Host grant. Production bridge tests
+// exercise the real Host with acceptance deliberately held back.
+let autoAcceptExportProposal = true;
+let mockPaletteGrant: { incarnationId: string; exportStateSequence: number } | undefined;
+const acceptExportProposal = (message: VscodeToExtensionMessage) => {
+  if (message.type !== "outputPreviewExportAvailability" || message.documentVersion === null) return;
+  mockPaletteGrant = { incarnationId: message.incarnationId, exportStateSequence: message.proposalId };
+  window.dispatchEvent(new MessageEvent("message", {
+    data: {
+      type: "outputPreviewExportState",
+      incarnationId: message.incarnationId,
+      documentVersion: message.documentVersion,
+      sequence: message.proposalId,
+      dirty: false,
+      acceptedProposalId: message.format === null ? null : message.proposalId
+    }
+  }));
+};
+const api: VscodeWebviewApi = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
+  if (autoAcceptExportProposal) acceptExportProposal(message);
+}) };
 
 const source = [
   "nui 1",
@@ -359,6 +379,8 @@ const postWindowMessage = (data: unknown) => {
     window.dispatchEvent(new MessageEvent("message", { data }));
   });
 };
+
+const dispatchPaletteExport = () => postWindowMessage({ type: "outputPreviewExport", ...mockPaletteGrant });
 
 const importedRootUri = "file:///workspace/probe.nui";
 const importedDependency = [
@@ -640,6 +662,7 @@ const lineScreenPoints = (path: string | null) => {
 const createControlledRustApi = () => {
   const requests: Array<{ id: number; input: unknown; responded: boolean }> = [];
   const postMessage = vi.fn((message: VscodeToExtensionMessage) => {
+    acceptExportProposal(message);
     if (message.type === "rustEvaluationRequest") {
       requests.push({ id: message.id, input: message.input, responded: false });
     }
@@ -914,7 +937,7 @@ describe("Output Preview application", () => {
     expect(plan).toEqual(planSnapshot);
     expect(plan.rustPayload).toEqual(payloadSnapshot);
     expect(outputExportRequestMessages()).toHaveLength(printExportCount);
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     await waitFor(() => expect(outputExportRequestMessages()).toHaveLength(printExportCount + 1));
     expect(outputExportRequestMessages().at(-1)?.payload).toEqual(payloadSnapshot);
     postWindowMessage({
@@ -973,7 +996,7 @@ describe("Output Preview application", () => {
     expect(svgAcceptedPlan).toEqual(svgPlanSnapshot);
     expect(svgAcceptedPlan.rustPayload).toEqual(svgPayloadSnapshot);
     expect(outputExportRequestMessages()).toHaveLength(svgExportCount);
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     await waitFor(() => expect(outputExportRequestMessages()).toHaveLength(svgExportCount + 1));
     expect(outputExportRequestMessages().at(-1)?.payload).toEqual(svgPayloadSnapshot);
 
@@ -1368,7 +1391,7 @@ describe("Output Preview application", () => {
     await waitFor(() => expect(completeDelayedEvaluation).not.toBeNull());
     expect(visibleGeometryPathData()).toEqual(projectedPaths);
     expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
     const promotedPlan = delayedAcceptedPlan;
     const delayedCompiledForOracle = delayedCompiledDocument as LastGoodDslDocument | null;
@@ -1385,7 +1408,7 @@ describe("Output Preview application", () => {
     await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(outputKeyFor("svg", "Preview")));
     expect(visibleGeometryPathData()).toEqual(projectedPaths);
     expect(geometryPathData().map(lineScreenPoints)[1]).toEqual(acceptedPoints[1]);
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages().at(-1)).toEqual(expect.objectContaining({
       outputKey: outputKeyFor("svg", "Preview"),
       payload: canonicalPlan.rustPayload
@@ -1507,7 +1530,7 @@ describe("Output Preview application", () => {
     });
     expect(geometryPathData()).toEqual(projectedPaths);
     expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
 
     expect(screen.getByText("Evaluating…")).toBeInTheDocument();
@@ -1526,7 +1549,7 @@ describe("Output Preview application", () => {
     expect(screen.getByLabelText("Output preview")).toBeInTheDocument();
     expect(geometryPathData()).toEqual(projectedPaths);
     expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
 
     const { compiled: acceptedCompiled, publication: acceptedPublication } = await importedGraphPublication(
@@ -1562,7 +1585,7 @@ describe("Output Preview application", () => {
     expect(geometryPathData()).toEqual(projectedPaths);
     expect(outputPreviewPlanRequests()).toHaveLength(2);
     expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
     const acceptedRequest = outputPreviewPlanRequests().at(-1)!;
     postWindowMessage({
@@ -1573,7 +1596,7 @@ describe("Output Preview application", () => {
     });
     await waitFor(() => expect(geometryPathData()).toEqual(projectedPaths));
     await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(acceptedRequest.outputKey));
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages().at(-1)).toEqual(expect.objectContaining({ payload: acceptedPlan.rustPayload }));
   });
 
@@ -1618,7 +1641,7 @@ describe("Output Preview application", () => {
       expect(placeCommitMessages()).toHaveLength(0);
       expect(outputPreviewPlanRequests()).toHaveLength(1);
       expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe("svg:" + plan.outputId);
-      postWindowMessage({ type: "outputPreviewExport" });
+      dispatchPaletteExport();
       expect(outputExportRequestMessages()).toHaveLength(1);
       expect(outputExportRequestMessages()[0]?.payload).toEqual(plan.rustPayload);
     }
@@ -1709,7 +1732,7 @@ describe("Output Preview application", () => {
       });
       expect(visibleGeometryPathData()).not.toEqual(projectedPaths);
       expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
-      postWindowMessage({ type: "outputPreviewExport" });
+      dispatchPaletteExport();
       expect(outputExportRequestMessages()).toEqual([]);
     }
   );
@@ -1736,7 +1759,7 @@ describe("Output Preview application", () => {
     expect(placeCommitMessages()).toHaveLength(0);
     expect(outputPreviewPlanRequests()).toHaveLength(2);
     expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
 
     const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
@@ -1753,7 +1776,7 @@ describe("Output Preview application", () => {
     });
     await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(secondOutputKey));
     expect(visibleGeometryPathData()).toHaveLength(2);
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages().at(-1)).toEqual(expect.objectContaining({
       outputKey: secondOutputKey,
       payload: acceptedPlan.rustPayload
@@ -1793,7 +1816,7 @@ describe("Output Preview application", () => {
     expect(visibleGeometryPathData()).toEqual(projectedPaths);
     expect(outputPreviewPlanRequests()).toHaveLength(1);
     expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
 
     postWindowMessage({
@@ -1892,7 +1915,7 @@ describe("Output Preview application", () => {
     expect(mocks.evaluateOutputPlan).toHaveBeenCalledTimes(evaluationCount);
     expect(outputPreviewPlanRequests()).toHaveLength(1);
     expect(vi.mocked(api.postMessage).mock.calls.filter(([message]) => message.type === "rustEvaluationRequest")).toHaveLength(rustRequestCount);
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
 
     await act(async () => {
@@ -1970,7 +1993,7 @@ describe("Output Preview application", () => {
     await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(outputKey));
     expect(visibleGeometryPathData()).toEqual(projectedPaths);
     expect(document.querySelectorAll('[data-output-preview-layer="page-fill"]')).toHaveLength(2);
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages().at(-1)).toEqual(expect.objectContaining({
       outputKey,
       payload: acceptedPlan.rustPayload
@@ -2040,7 +2063,7 @@ describe("Output Preview application", () => {
       .toEqual([0, 277]);
     await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey)
       .toBe(`print:${exactCompiled.document.printOutputs[0]!.id}`));
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages().at(-1)).toEqual(expect.objectContaining({ payload: exactPlan.rustPayload }));
   });
 
@@ -2115,7 +2138,7 @@ describe("Output Preview application", () => {
     expect(svg.querySelectorAll('[data-output-preview-layer="overlap-guide"]')).toHaveLength(8);
     expect(origins()).toEqual([{ x: -10, y: -10 }, { x: 180, y: -10 }]);
     expect(guideXs().filter((x) => Math.abs(x - 190) < 1e-6)).toHaveLength(2);
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
 
     await act(async () => {
@@ -2132,7 +2155,7 @@ describe("Output Preview application", () => {
     const committedSource = sourceAfterPlaceCommit(justOverSource, commit);
     expect(committedSource).not.toBe(justOverSource);
     expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
 
     postWindowMessage({
@@ -2190,7 +2213,7 @@ describe("Output Preview application", () => {
     expect(svg.querySelectorAll('[data-output-preview-layer="page-boundary"]')).toHaveLength(2);
     expect(svg.querySelectorAll('[data-output-preview-layer="overlap-guide"]')).toHaveLength(8);
     expect(origins()).toEqual([{ x: -10, y: -10 }, { x: 180, y: -10 }]);
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages().at(-1)).toEqual(expect.objectContaining({
       outputKey: acceptedRequest.outputKey,
       payload: acceptedPlan.rustPayload
@@ -2236,7 +2259,7 @@ describe("Output Preview application", () => {
       expect(visibleGeometryPathData()).toEqual([]);
       expect(outputPreviewPlanRequests()).toHaveLength(1);
       expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
-      postWindowMessage({ type: "outputPreviewExport" });
+      dispatchPaletteExport();
       expect(outputExportRequestMessages()).toEqual([]);
 
       postWindowMessage({
@@ -2258,7 +2281,7 @@ describe("Output Preview application", () => {
       });
       expect(visibleGeometryPathData()).not.toEqual(projectedPaths);
       expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
-      postWindowMessage({ type: "outputPreviewExport" });
+      dispatchPaletteExport();
       expect(outputExportRequestMessages()).toEqual([]);
     }
   );
@@ -2295,7 +2318,7 @@ describe("Output Preview application", () => {
     await waitFor(() => expect(geometryPathData()).toEqual(acceptedPaths));
     await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(request.outputKey));
     expect(screen.queryByText("Evaluating…")).toBeNull();
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages().at(-1)?.outputKey).toBe(request.outputKey);
   });
 
@@ -2383,7 +2406,7 @@ describe("Output Preview application", () => {
       });
     });
     expect(vi.mocked(api.postMessage).mock.calls.some(([message]) => message.type === "outputPreviewPlaceCommit")).toBe(true);
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
 
     sendImportedSource(warningSource, 1, importedRootUri);
@@ -2392,7 +2415,7 @@ describe("Output Preview application", () => {
     }));
     expect(screen.queryByText(warningText)).toBeNull();
     await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(request.outputKey));
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     const settledExport = outputExportRequestMessages().at(-1);
     expect(settledExport).toEqual(expect.objectContaining({
       outputKey: request.outputKey,
@@ -2419,7 +2442,7 @@ describe("Output Preview application", () => {
     const committedSource = sourceAfterPlaceCommit(warningSource, acceptedCommit);
     expect(committedSource).not.toBe(warningSource);
     expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toHaveLength(exportsBeforeAcceptedCorrection);
     await waitFor(() => expect(currentSurfaceDiagnostics()).toMatchObject({ diagnostics: [] }));
 
@@ -2466,7 +2489,7 @@ describe("Output Preview application", () => {
     });
     await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(request.outputKey));
     await waitFor(() => expect(currentSurfaceDiagnostics()).toMatchObject({ diagnostics: [] }));
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages().at(-1)).toEqual(expect.objectContaining({
       outputKey: request.outputKey,
       format: "pdf",
@@ -2516,7 +2539,7 @@ describe("Output Preview application", () => {
       expect(await screen.findByLabelText("Output preview")).toBeInTheDocument();
       const initialRenderedPaths = [...document.querySelectorAll('path[data-output-preview-layer="geometry"]')].map(path => path.getAttribute("d"));
       expect(initialRenderedPaths).toHaveLength(3);
-      postWindowMessage({ type: "outputPreviewExport" });
+      dispatchPaletteExport();
       expect(outputExportRequestMessages()).toEqual([expect.objectContaining({
         graphAuthority: request.graphAuthority, payload: plan.rustPayload
       })]);
@@ -2558,7 +2581,7 @@ describe("Output Preview application", () => {
       });
       await waitFor(() => expect([...document.querySelectorAll('path[data-output-preview-layer="geometry"]')].map(path => path.getAttribute("d")))
         .not.toEqual(initialRenderedPaths));
-      postWindowMessage({ type: "outputPreviewExport" });
+      dispatchPaletteExport();
       expect(outputExportRequestMessages().at(-1)).toEqual(expect.objectContaining({
         graphAuthority: updatedRequest.graphAuthority,
         payload: updatedPlan.rustPayload
@@ -2678,7 +2701,7 @@ describe("Output Preview application", () => {
     });
     expect(screen.queryByLabelText("Output preview")).toBeNull();
     expect(screen.getByRole("combobox")).toBeDisabled();
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
     sendImportedSource(importedRoot, 2);
     const { publication } = await importedGraphPublication(importedRoot, 2, 2);
@@ -3426,7 +3449,7 @@ describe("Output Preview application", () => {
       }));
     });
 
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
   });
 
@@ -3444,7 +3467,7 @@ describe("Output Preview application", () => {
     await waitFor(() => {
       expect(outputExportAvailabilityMessages().at(-1)).toEqual(expect.objectContaining({ outputKey: null, format: null }));
     });
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
 
     act(() => useCadDocumentStore.getState().commitText(source, "test"));
@@ -3479,7 +3502,7 @@ describe("Output Preview application", () => {
     await waitFor(() => {
       expect(outputExportAvailabilityMessages().at(-1)).toEqual(expect.objectContaining({ outputKey: null, format: null }));
     });
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
   });
 
@@ -3491,7 +3514,7 @@ describe("Output Preview application", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("output evaluation failed");
     expect(screen.queryByText("There are no output targets.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Export PDF" })).toBeNull();
-    postWindowMessage({ type: "outputPreviewExport" });
+    dispatchPaletteExport();
     expect(outputExportRequestMessages()).toEqual([]);
   });
 
@@ -3581,6 +3604,39 @@ describe("Output Preview application", () => {
     expect(api.postMessage).toHaveBeenCalledWith({ type: "outputPreviewFit" });
   });
 
+  it("requires current Host permission and ignores out-of-order saved state", async () => {
+    autoAcceptExportProposal = false;
+    try {
+      mocks.evaluateOutputPlan.mockImplementation(async ({ output }: { output: TestOutput }) => planFor(output));
+      renderFixture();
+      postWindowMessage({ type: "replaceTextDocument", sourceText: source.replace("10, 0", "20, 0"), documentVersion: 7 });
+      const button = await screen.findByRole("button", { name: "Export PDF" });
+      const proposal = outputExportAvailabilityMessages().filter(message => message.format === "pdf").at(-1)!;
+      expect(button).toBeDisabled();
+      const state = {
+        type: "outputPreviewExportState",
+        incarnationId: proposal.incarnationId,
+        documentVersion: 7
+      };
+      postWindowMessage({ ...state, sequence: 2, dirty: true, acceptedProposalId: null });
+      expect(screen.getByText("Save the Source before exporting.")).toBeVisible();
+      postWindowMessage({ ...state, sequence: 1, dirty: false, acceptedProposalId: proposal.proposalId });
+      dispatchPaletteExport();
+      expect(button).toBeDisabled();
+      expect(vi.mocked(api.postMessage).mock.calls.some(([m]) => m.type === "outputPreviewExportRequest")).toBe(false);
+      postWindowMessage({ ...state, sequence: 3, dirty: false, acceptedProposalId: proposal.proposalId });
+      expect(button).toBeEnabled();
+      postWindowMessage({ type: "outputPreviewExport", incarnationId: proposal.incarnationId, exportStateSequence: 1 });
+      expect(vi.mocked(api.postMessage).mock.calls.some(([m]) => m.type === "outputPreviewExportRequest")).toBe(false);
+      fireEvent.click(button);
+      expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "outputPreviewExportRequest", documentVersion: 7, exportStateSequence: 3, format: "pdf"
+      }));
+    } finally {
+      autoAcceptExportProposal = true;
+    }
+  });
+
   it("exports the exact current print plan once and re-enables after the host result", async () => {
     mocks.evaluateOutputPlan.mockImplementation(async ({ output }: { output: TestOutput }) => planFor(output));
     renderFixture();
@@ -3635,15 +3691,13 @@ describe("Output Preview application", () => {
     const exportButtonObservedPromise = new Promise<void>((resolve) => {
       const observer = new MutationObserver(() => {
         const button = screen.queryByRole("button", { name: "Export SVG" });
-        if (!(button instanceof HTMLButtonElement)) return;
+        if (!(button instanceof HTMLButtonElement) || button.disabled) return;
         exportButtonObserved = button;
         observer.disconnect();
-        act(() => {
-          window.dispatchEvent(new MessageEvent("message", { data: { type: "outputPreviewExport" } }));
-        });
+        dispatchPaletteExport();
         resolve();
       });
-      observer.observe(document.body, { childList: true, subtree: true });
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
     });
 
     fireEvent.change(selector, { target: { value: svgKey } });

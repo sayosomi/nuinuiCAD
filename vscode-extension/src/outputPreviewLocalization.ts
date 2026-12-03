@@ -69,6 +69,10 @@ export const outputPreviewTranslationCatalog = {
     en: "nuinuiCAD: The active Output Preview has no current exportable output.",
     ja: "nuinuiCAD: アクティブな Output Preview に現在エクスポートできる出力がありません。"
   },
+  "outputPreview.saveSource": {
+    en: "Save the Source before exporting.",
+    ja: "Sourceを保存してからエクスポートしてください"
+  },
   "outputPreview.exportPdf": {
     en: "Export PDF",
     ja: "PDF をエクスポート"

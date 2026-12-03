@@ -874,7 +874,8 @@
       },
       {
         "command": "nuinuiCAD.exportCurrentOutput",
-        "title": "%command.exportCurrentOutput.title%"
+        "title": "%command.exportCurrentOutput.title%",
+        "enablement": "nuinuiCAD.outputPreviewExportAvailable"
       },
       {
         "command": "nuinuiCAD.toggleCanvasPointNames",

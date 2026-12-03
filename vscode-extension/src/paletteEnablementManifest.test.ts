@@ -27,6 +27,7 @@ const manifestPath = resolve(process.cwd(), "vscode-extension/package.json");
 const agentsPath = resolve(process.cwd(), "AGENTS.md");
 const sourceWhen = "editorLangId == nui && resourceScheme == file && resourceExtname == .nui";
 const canvasWhen = "activeWebviewPanelId == 'nuinuiCAD.canvas'";
+const outputPreviewWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const activeCanvasTabWhen = "nuinuiCAD.activeCanvasTab";
 const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
 const sourceOrCanvasWhen = `(${sourceWhen}) || ${canvasWhen}`;
@@ -49,6 +50,7 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.clearCanvasSelection", canvasSelectionEnablement],
   ["nuinuiCAD.selectParentGroup", canvasSelectionEnablement],
   ["nuinuiCAD.selectInstance", `${canvasWhen} && nuinuiCAD.canvasCanSelectInstance`],
+  ["nuinuiCAD.exportCurrentOutput", "nuinuiCAD.outputPreviewExportAvailable"],
   ["nuinuiCAD.duplicateAsSnapshot", duplicateSnapshotEnablement]
 ]);
 
@@ -67,6 +69,7 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.clearCanvasSelection", canvasWhen],
   ["nuinuiCAD.selectParentGroup", canvasWhen],
   ["nuinuiCAD.selectInstance", canvasWhen],
+  ["nuinuiCAD.exportCurrentOutput", outputPreviewWhen],
   ["nuinuiCAD.duplicateAsSnapshot", activeCanvasTabWhen],
   ["nuinuiCAD.createFreePointAtPointer", coordinatePointCreationPaletteWhen]
 ]);
@@ -95,6 +98,27 @@ describe("VS Code contextual Command Palette enablement", () => {
     expect(commands.find(({ command }) => command === "nuinuiCAD.pickReferenceFromCanvas")?.enablement).not.toContain("referencePickSourceTarget");
     expect(commands.filter(({ enablement }) => enablement !== undefined).map(({ command }) => command))
       .toEqual([...expectedCommandEnablement.keys()]);
+  });
+
+  it("keeps Export visible in Output Preview even when the Host disallows it", async () => {
+    const manifest = await readManifest();
+    const command = manifest.contributes?.commands?.find(({ command }) => command === "nuinuiCAD.exportCurrentOutput");
+    const palette = manifest.contributes?.menus?.commandPalette?.find(({ command }) => command === "nuinuiCAD.exportCurrentOutput");
+    expect(command?.enablement).toBeDefined();
+    expect(palette?.when).toBeDefined();
+
+    for (const available of [false, true]) {
+      const context = {
+        activeWebviewPanelId: "nuinuiCAD.outputPreview",
+        nuinuiCAD: { outputPreviewExportAvailable: available }
+      };
+      expect(runInNewContext(palette!.when, context)).toBe(true);
+      expect(runInNewContext(command!.enablement!, context)).toBe(available);
+    }
+    expect(runInNewContext(palette!.when, {
+      activeWebviewPanelId: "nuinuiCAD.canvas",
+      nuinuiCAD: { outputPreviewExportAvailable: false }
+    })).toBe(false);
   });
 
   it("keeps coordinate-point creation available throughout the Canvas Palette scope", async () => {

@@ -225,6 +225,7 @@ export const webviewPresentationTranslationCatalog = {
   "output.ribbon.title": { en: "Output Preview", ja: "出力プレビュー" },
   "output.ribbon.goToSource": { en: "Go to Source", ja: "Sourceへ移動" },
   "output.ribbon.exportTitle": { en: "Output Export", ja: "出力エクスポート" },
+  "output.ribbon.saveSource": { en: "Save the Source before exporting.", ja: "Sourceを保存してからエクスポートしてください" },
   "output.ribbon.exportPdf": { en: "Export PDF", ja: "PDFをエクスポート" },
   "output.ribbon.exportSvg": { en: "Export SVG", ja: "SVGをエクスポート" },
   "output.ribbon.reset": { en: "Reset Output Preview Pan and Zoom", ja: "出力プレビューの移動とズームをリセット" },
