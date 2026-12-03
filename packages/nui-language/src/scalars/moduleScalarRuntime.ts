@@ -29,7 +29,7 @@ import {
   type ModuleGeometryInterfaceType
 } from "../dsl/moduleGeometryInterfaces";
 import { moduleOwnerIdFor, type ModuleMaterialization } from "../dsl/moduleMaterialization";
-import type { ModuleGeometryPropertyRuntimeTarget, ModuleGeometryRuntimeCompilation } from "../dsl/moduleGeometryRuntime";
+import type { ModuleGeometryPropertyRuntimeTarget, ModuleGeometryRuntimeCompilation, ModuleParameterOccurrenceRequest } from "../dsl/moduleGeometryRuntime";
 import { geometryInputTargetForAlias, geometryValueOccurrenceForRecordField, moduleCarryBindingIdFor, type GeometryAlias, type RuntimeGeometryCollectionNode, type RuntimeGeometryInputTarget } from "../dsl/moduleGeometryRuntimeLowering";
 import type {
   GeometryValueProgram,
@@ -185,6 +185,7 @@ export type ModuleScalarRuntimeCompilation = {
   geometryValueProgram: GeometryValueProgram;
   geometryCarryNextPrograms: ReadonlyMap<string, GeometryValueProgramNode>;
   geometryInputTargetsByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
+  parameterOccurrenceRequests: readonly ModuleParameterOccurrenceRequest[];
   geometryCollectionNodesByValueId: ReadonlyMap<string, GeometryInputCollectionNode>;
   immutableForGroups: ReadonlyMap<string, ImmutableForGroupPlan>;
 };
@@ -7492,6 +7493,10 @@ export const compileModuleScalarRuntime = ({
   };
 
   const geometryInputTargetsByRuntimeElementId = new Map<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
+  const parameterOccurrenceRequests = (moduleGeometryRuntime?.parameterOccurrenceSources ?? []).flatMap(request => {
+    const target = lowerGeometryInputTarget(request.target, true);
+    return target?.kind === "forGroupOccurrence" ? [{ ...request, target }] : [];
+  });
   const isTargetList = (source: RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]): source is readonly RuntimeGeometryInputTarget[] => Array.isArray(source);
   for (const [elementId, sources] of moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId ?? []) {
     const targets = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
@@ -8890,6 +8895,7 @@ export const compileModuleScalarRuntime = ({
     }),
     geometryCarryNextPrograms,
     geometryInputTargetsByRuntimeElementId,
+    parameterOccurrenceRequests,
     geometryCollectionNodesByValueId,
     immutableForGroups
   };

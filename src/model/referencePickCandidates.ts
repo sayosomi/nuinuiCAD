@@ -522,7 +522,9 @@ const parameterOptionsFor = ({
     const parameter = binding.parameter;
     if (parameter.definitionStatementId !== definitionId ||
         (parameter.definitionIdentity && parameter.definitionIdentity.documentId !== rootId) ||
-        binding.generatedOccurrenceIndex !== candidate.generatedOccurrenceIndex ||
+        (binding.occurrenceBindingKey === undefined
+          ? candidate.generatedOccurrenceIndex !== undefined
+          : evaluation.moduleParameterOccurrences?.get(binding.occurrenceBindingKey) !== ownerId) ||
         moduleParameterIndexAtPickAnchor(compiled, target.sourceAnchor, definitionId, parameter.name) !== parameter.parameterIndex) continue;
     const { stagePath } = binding;
     const geometry = !stagePath?.length || stagePath[0] === "final" ? candidate.geometry

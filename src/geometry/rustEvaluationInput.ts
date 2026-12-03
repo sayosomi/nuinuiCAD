@@ -69,6 +69,7 @@ export type EvaluateDocumentInput = {
   moduleMaterialization?: {
     instances: readonly ModuleMaterialization["instanceBaseGeometrySnapshots"][number][];
     extractFailureIsolation?: EvaluateElementsOptions["extractFailureIsolation"];
+    parameterOccurrenceRequests?: EvaluateElementsOptions["moduleParameterOccurrenceRequests"];
   };
 };
 
@@ -154,8 +155,13 @@ export const buildRustEvaluationInput = (
       ? { textTemplates: Array.from(options.textTemplateEntriesByElementId, ([elementId, ast]) => ({ elementId, segments: toRustTextTemplateSegments(ast) })) }
       : {}),
     ...(options.textPropertyBindingEntries?.length ? { textPropertyBindings: options.textPropertyBindingEntries } : {}),
-    ...(options.moduleMaterialization?.instanceBaseGeometrySnapshots.length
-      ? { moduleMaterialization: { instances: options.moduleMaterialization.instanceBaseGeometrySnapshots,
+    ...(options.moduleMaterialization?.instanceBaseGeometrySnapshots.length || options.moduleParameterOccurrenceRequests?.length
+      ? { moduleMaterialization: { instances: options.moduleMaterialization?.instanceBaseGeometrySnapshots ?? [],
+          ...(options.moduleParameterOccurrenceRequests?.length ? {
+            parameterOccurrenceRequests: options.moduleParameterOccurrenceRequests.map(({ target, ...request }) => ({
+              ...request, target: rustGeometryInputTarget(target) as typeof target
+            }))
+          } : {}),
           ...(options.extractFailureIsolation ? { extractFailureIsolation: options.extractFailureIsolation } : {}) } }
       : {})
   };

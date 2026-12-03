@@ -5009,6 +5009,7 @@ export const compileDslDocument = (
             moduleGeometryRuntime: {
               ...compiled.moduleGeometryRuntime,
               geometryInputTargetsByRuntimeElementId: moduleScalarCompilation.geometryInputTargetsByRuntimeElementId,
+              parameterOccurrenceRequests: moduleScalarCompilation.parameterOccurrenceRequests,
               geometryCollectionNodesByValueId: moduleScalarCompilation.geometryCollectionNodesByValueId
             }
           }

@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileDslDocument, resolveSourceLexicalPath, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
+import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { referencePickCandidates } from "./referencePickCandidates";
 import pickExample from "../../test/fixtures/issue-1760/pick.nui?raw";
@@ -29,12 +31,18 @@ const targetAt = (source: string, compiled: CompiledDslDocument, fragment: strin
   return target;
 };
 
-const evaluate = (compiled: CompiledDslDocument) => {
+const evaluationInput = (compiled: CompiledDslDocument) => {
   if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error("fixture did not compile");
-  return evaluateElements(compiled.document.elements, buildEvaluationOptions({
+  const options = buildEvaluationOptions({
     evaluationLimitIndex: compiled.document.evaluationLimitIndex,
     compiledDocument: { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion }
-  }));
+  });
+  return { elements: compiled.document.elements, options };
+};
+
+const evaluate = (compiled: CompiledDslDocument) => {
+  const { elements, options } = evaluationInput(compiled);
+  return evaluateElements(elements, options);
 };
 
 const bases = (
@@ -295,26 +303,104 @@ it("uses the exact member of a geometry collection input", () => {
     .toEqual([["inputs", 1], ["inputs", 0]]);
 });
 
-it("uses the actual generated occurrence bound to a Module parameter", () => {
-  const source = [
+describe("generated Module parameter Pick in both evaluators", () => {
+  let rust: ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(() => { rust = createRustStdioParityClient(process.cwd()); }, 120_000);
+  afterAll(() => rust?.dispose());
+
+  const draft = [
     "nui 1",
     "module Draft(input: line) {",
     "  line Use = offset(sources: [input], distance: 1, side: @left)",
-    "}",
-    "example {",
+    "}"
+  ];
+  const marks = [
     "  for i in range(min: 0, max: 2, step: 1) {",
     "    line Mark = segment(start: (0, i), end: (20, i))",
-    "  }",
-    "  instance Sample = Draft(input: Mark[2])",
-    "}"
-  ].join("\n");
-  const compiled = compileSource(source);
-  expect(compiled.diagnostics).toEqual([]);
-  const evaluation = evaluate(compiled);
-  expect(evaluation.errors).toEqual([]);
-  const candidates = referencePickCandidates({ compiled, evaluation, target: targetAt(source, compiled, "sources: [input]") });
-  const rows = evaluation.forGroupGeneratedRows ?? [];
-  expect(rows).toHaveLength(3);
-  expect(rows.map(row => candidates.find(candidate => candidate.elementId === row.generatedElementId)?.options
-    .map(option => option.reference) ?? [])).toEqual([[], [], [{ base: "input" }]]);
+    "  }"
+  ];
+
+  const assertPicks = async (
+    source: string,
+    expected: { base: string; occurrenceIndex?: number }[][],
+    runtimeError?: RegExp
+  ) => {
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const { elements, options } = evaluationInput(compiled);
+    const target = targetAt(source, compiled, "sources: [input]");
+    for (const [engine, evaluation] of [
+      ["TypeScript", evaluateElements(elements, options)],
+      ["Rust", evaluationPayloadToResult(await rust.evaluate(elements, options))]
+    ] as const) {
+      if (runtimeError) expect(evaluation.errors, engine).toContainEqual(expect.objectContaining({ message: expect.stringMatching(runtimeError) }));
+      else expect(evaluation.errors, engine).toEqual([]);
+      const candidates = referencePickCandidates({ compiled, evaluation, target });
+      const rows = evaluation.forGroupGeneratedRows ?? [];
+      expect(rows, engine).toHaveLength(expected.length);
+      expect(rows.map(row => candidates.find(candidate => candidate.elementId === row.generatedElementId)?.options
+        .map(option => option.reference) ?? []), engine).toEqual(expected);
+    }
+  };
+
+  it.each(["2", "1 + 1", "index"])("uses only the third occurrence with Mark[%s]", async (selector) => {
+    await assertPicks([...draft,
+      "example {", "  const index: number = 2", ...marks,
+      `  instance Sample = Draft(input: Mark[${selector}])`, "}"
+    ].join("\n"), [[], [], [{ base: "input" }]]);
+  });
+
+  it("distinguishes nested instances with different parameter bindings", async () => {
+    await assertPicks([...draft,
+      "module Bridge(input: line) {", "  instance Forwarded = Draft(input: input)", "}",
+      "module Wrapper(index: number) {", ...marks,
+      "  instance Child = Bridge(input: Mark[index])", "}",
+      "example {", "  instance First = Wrapper(index: 2)", "  instance Second = Wrapper(index: 0)", "}"
+    ].join("\n"), [[], [], [{ base: "input" }], [{ base: "input" }], [], []]);
+  });
+
+  it.each(["3", "1 / 2"])("withholds a parameter choice for an invalid index %s", async (index) => {
+    await assertPicks([...draft,
+      "example {", ...marks, `  const index: number = ${index}`,
+      "  instance Sample = Draft(input: Mark[index])", "}"
+    ].join("\n"), [[], [], []], /evaluation-collection-index-invalid/);
+  });
+
+  it("uses a typed collection read as the occurrence selector", async () => {
+    await assertPicks([...draft,
+      "example {", ...marks, "  const indices: number[] = [0, 2]",
+      "  instance Sample = Draft(input: Mark[indices[1]])", "}"
+    ].join("\n"), [[], [], [{ base: "input" }]]);
+  });
+
+  it("withholds a parameter choice when the selector value is unavailable", async () => {
+    await assertPicks([...draft,
+      "example {", ...marks, "  const index: number = 1 / 0",
+      "  instance Sample = Draft(input: Mark[index])", "}"
+    ].join("\n"), [[], [], []], /evaluation-divide-by-zero/);
+  });
+
+  it("retains the bound transformation stage on the chosen generated row", async () => {
+    const source = [...draft,
+      "example {", ...marks.slice(0, -1),
+      "    move Mark(from: (0, 0), to: (0, 10))", "  }",
+      "  const index: number = 2", "  instance Sample = Draft(input: Mark[index])", "}"
+    ].join("\n");
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const { elements, options } = evaluationInput(compiled);
+    const target = targetAt(source, compiled, "sources: [input]");
+    for (const evaluation of [evaluateElements(elements, options), evaluationPayloadToResult(await rust.evaluate(elements, options))]) {
+      expect(evaluation.errors).toEqual([]);
+      const rows = evaluation.forGroupGeneratedRows ?? [];
+      expect(rows).toHaveLength(3);
+      const selected = rows[2]!.generatedElementId;
+      expect(evaluation.computedGeometry.get(selected)).toMatchObject({ start: { x: 0, y: 12 } });
+      const candidates = referencePickCandidates({ compiled, evaluation, target });
+      expect(candidates.filter(candidate => candidate.options.some(option => option.reference.base === "input"))
+        .map(candidate => candidate.elementId)).toEqual([selected]);
+      const use = elements.find(element => element.name === "Use")!;
+      expect(evaluation.computedGeometry.get(use.id)).toMatchObject({ start: { x: 0, y: 13 } });
+    }
+  });
 });

@@ -665,7 +665,10 @@ The same command enters target-bound Pick for a uniquely proven operand or
 Browse when no operand is proven. Browse uses compiler lexical references and
 materialized export/occurrence metadata from a coherent Canvas snapshot;
 compatibility with current Source is classified separately from canonical
-reference identity.
+reference identity. For generated geometry passed to a Module, the compiler
+supplies a binding key and typed occurrence target. Each evaluator resolves
+the target at the binding's call position and publishes the selected runtime
+drawable identity. Pick joins that proof to the rendered occurrence.
 
 For graph-backed importing roots, the Extension Host builds the Pick session
 with the existing exact-current root compile and shared Rust evaluation path.
