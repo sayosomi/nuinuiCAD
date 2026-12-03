@@ -6,6 +6,7 @@ import {
   moduleDeclarationContributor
 } from "@nuinuicad/nui-language/workspace";
 import {
+  analyzeMultiDocumentSource,
   buildMultiDocumentImportGraph,
   SavedDocumentArtifactCache,
   type MultiDocumentImportGraph,
@@ -135,6 +136,73 @@ const directFixture = async () => {
   });
   return { library, root, rootBundle, libraryRoot, libraryBundle, rootView, libraryView, rootIndex, libraryIndex, proof };
 };
+
+describe("#1890 coordinated public member proof", () => {
+  it("preserves document ownership and rejects truncated or forged occurrence universes", async () => {
+    const memberText = [
+      "nui 1", "export module Marker() {",
+      "  export point Tip = coordinate(x: 2, y: 3)", "}"
+    ].join("\n");
+    const ids = new Map([[0, "shared:version"], [1, "shared:module"], [2, "shared:tip"]]);
+    const left = savedSource("member-left", "left-fingerprint", memberText);
+    const right = savedSource("member-right", "right-fingerprint", memberText.replace("x: 2", "x: 20"));
+    const cache = new SavedDocumentArtifactCache();
+    for (const source of [left, right]) cache.set(analyzeMultiDocumentSource(source, {
+      declarationContributors: [moduleDeclarationContributor], statementIdByStatementIndex: ids
+    }));
+    const root = rootSource("member-caller", [
+      "nui 1", 'import "./left.nui" as left', 'import "./right.nui" as right',
+      "instance A = left::Marker()", "instance B = right::Marker()",
+      "const First: point = A::Tip",
+      "const Second: point = B::Tip",
+      "point Untouched = coordinate(x: 9, y: 9)"
+    ].join("\n"));
+    const caller = await buildRoot(root, new Map([
+      [`${root.documentId}|./left.nui`, left], [`${root.documentId}|./right.nui`, right]
+    ]), undefined, cache);
+    const definingRoot = rootSource(left.documentId, left.normalizedSource);
+    const owner = await buildRoot(definingRoot, new Map(), ids);
+    const callerIndex = buildMultiDocumentSemanticOccurrenceIndex({
+      graph: caller.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled: caller.compiled })]
+    });
+    const ownerIndex = buildMultiDocumentSemanticOccurrenceIndex({
+      graph: owner.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: definingRoot, compiled: owner.compiled })]
+    });
+    const makeProof = () => createMultiDocumentModuleRenameDocumentProof({
+      graph: caller.graph, analysis: caller.analysis, graphs: [owner.graph],
+      compiledByDocument: new Map([[root.documentId, caller.compiled], [left.documentId, owner.compiled]])
+    });
+    const use = root.normalizedSource.indexOf("A::Tip") + 3;
+    const declaration = left.normalizedSource.indexOf("Tip");
+    const doPlan = (index = callerIndex, reverseOwner = ownerIndex) => planMultiDocumentRename({
+      index, documentId: root.documentId, position: use, newName: "Renamed", proveDocument: makeProof(),
+      reverseImporters: { status: "complete", indexes: [reverseOwner] }
+    });
+    const result = doPlan();
+    expect(result).toMatchObject({ status: "ok" });
+    if (result.status !== "ok") throw new Error(result.reason);
+    expect(result.plan.documents.map(document => [document.source.documentId, document.edits])).toEqual([
+      [root.documentId, [{ from: use, to: use + 3, expectedText: "Tip", newText: "Renamed" }]],
+      [left.documentId, [{ from: declaration, to: declaration + 3, expectedText: "Tip", newText: "Renamed" }]]
+    ]);
+
+    const otherUse = root.normalizedSource.indexOf("B::Tip") + 3;
+    const selected = callerIndex.occurrences.find(occurrence =>
+      occurrence.location.range.from === use && occurrence.location.source.documentId === root.documentId)!;
+    const forged = { ...selected, location: { ...selected.location, range: { from: otherUse, to: otherUse + 3 } } };
+    // Identical token spelling and identical local statement IDs still cannot
+    // justify claiming the right document's occurrence as part of the left.
+    expect(doPlan({ ...callerIndex, occurrences: [...callerIndex.occurrences, forged] }))
+      .toEqual({ status: "rejected", reason: "unsafe-edit-proof" });
+    const widened = { ...selected, location: { ...selected.location, range: { from: use - 3, to: use + 3 } } };
+    expect(doPlan({ ...callerIndex, occurrences: callerIndex.occurrences.map(o => o === selected ? widened : o) }))
+      .toEqual({ status: "rejected", reason: "unsafe-edit-proof" });
+    const ownerDeclaration = ownerIndex.occurrences.find(o =>
+      o.kind === "declaration" && o.location.range.from === declaration && o.identity.localIdentity === selected.identity.localIdentity)!;
+    const omitted = { ...ownerIndex, occurrences: ownerIndex.occurrences.filter(o => o !== ownerDeclaration) };
+    expect(doPlan(callerIndex, omitted)).toMatchObject({ status: "rejected" });
+  });
+});
 
 const importedDefiningFixture = async () => {
   const cache = new SavedDocumentArtifactCache();

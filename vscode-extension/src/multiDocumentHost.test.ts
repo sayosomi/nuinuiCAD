@@ -4265,11 +4265,14 @@ describe("VS Code multi-document host lifecycle", () => {
     const rootPath = "/workspace/1890-root.nui";
     const libraryPath = "/workspace/1890-library.nui";
     const facadePath = "/workspace/1890-facade.nui";
+    const unopenedPath = "/workspace/1890-unopened.nui";
     const librarySource = [
       "nui 1", "export module Marker() {",
       "  export point Tip = coordinate(x: 0, y: 0)",
       "  export line Edge = segment(start: (0, 0), end: (20, 0))",
-      "  export const Value: line = Edge", "}"
+      "  export const Value: line = Edge", "}",
+      "export module Unrelated() {",
+      "  export line Edge = segment(start: (0, 10), end: (20, 10))", "}"
     ].join("\n");
     const rootSource = [
       "nui 1",
@@ -4285,14 +4288,25 @@ describe("VS Code multi-document host lifecycle", () => {
       "}",
       "instance C = Consumer(e: B::Edge)",
       "const Seeds: point[] = [(1, 2)]",
-      "const ByTip: point[] = for item in Seeds { offset(from: B::Tip, dx: item.x, dy: 0) }"
+      "const ByTip: point[] = for item in Seeds { offset(from: B::Tip, dx: item.x, dy: 0) }",
+      "instance Other = lib::Unrelated()",
+      "line OtherEdge = from(source: Other::Edge)"
+    ].join("\n");
+    const unopenedSource = [
+      "nui 1", 'import "./1890-library.nui" as lib',
+      "instance X = lib::Marker()",
+      "instance Y = lib::Marker()",
+      "line U = from(source: X::Edge)",
+      "point V = offset(from: Y::Edge.start, dx: 0, dy: 5)"
     ].join("\n");
     const root = documentFor(rootPath, rootSource);
+    const unopened = documentFor(unopenedPath, unopenedSource);
+    mocks.files.set(unopenedPath, encoder.encode(unopenedSource));
     const library = documentFor(libraryPath, librarySource);
     mocks.files.set(libraryPath, encoder.encode(librarySource));
-    if (reexport) mocks.files.set(facadePath, encoder.encode('nui 1\nimport "./1890-library.nui" as target\nexport target::Marker'));
+    if (reexport) mocks.files.set(facadePath, encoder.encode('nui 1\nimport "./1890-library.nui" as target\nexport target::Marker\nexport target::Unrelated'));
     mocks.textDocuments = [root];
-    mocks.findFiles.mockResolvedValue([root.uri, library.uri, ...(reexport ? [vscode.Uri.file(facadePath) as unknown as TestUri] : [])]);
+    mocks.findFiles.mockResolvedValue([root.uri, library.uri, unopened.uri, ...(reexport ? [vscode.Uri.file(facadePath) as unknown as TestUri] : [])]);
 
     const host = createVscodeModuleMultiDocumentHost();
     host.start();
@@ -4332,6 +4346,11 @@ describe("VS Code multi-document host lifecycle", () => {
         const position = origin(line, "B::Edge");
         return location(rootPath, line, position.character, position.character + 4);
       });
+      const unopenedUsages = [4, 5].map(line => {
+        const column = unopenedSource.split("\n")[line]!.indexOf("::Edge") + 2;
+        return location(unopenedPath, line, column, column + 4);
+      });
+      const allUses = [internalEdge, ...usages, ...unopenedUsages];
       const sort = (values: (typeof usages)[number][]) => [...values].sort((a, b) =>
         a.path.localeCompare(b.path) || a.line - b.line || a.from - b.from);
       const references = async (document: typeof root, position: vscode.Position, includeDeclaration: boolean) => {
@@ -4339,16 +4358,36 @@ describe("VS Code multi-document host lifecycle", () => {
         return sort(result.value?.map(value => location(value.uri.fsPath, value.range.start.line,
           value.range.start.character, value.range.end.character)) ?? []);
       };
-      expect.soft(await references(root, memberPos, true)).toEqual(sort([declEdge, internalEdge, ...usages]));
-      expect.soft(await references(root, memberPos, false)).toEqual(sort([internalEdge, ...usages]));
-      expect.soft(await host.provideRenameEdits(root, memberPos, "Renamed")).toMatchObject({ handled: true, value: undefined });
+      expect.soft(await references(root, memberPos, true)).toEqual(sort([declEdge, ...allUses]));
+      expect.soft(await references(root, memberPos, false)).toEqual(sort(allUses));
+      const renamed = async (document: typeof root, position: vscode.Position, name: string) => {
+        const result = await host.provideRenameEdits(document, position, name);
+        const edit = (result.handled ? result.value : undefined) as unknown as {
+          replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }>;
+        } | undefined;
+        return edit?.replacements;
+      };
+      const expectedEdits = sort([declEdge, ...allUses]);
+      const expectEdits = async (document: typeof root, position: vscode.Position) => {
+        const edits = await renamed(document, position, "Renamed");
+        expect.soft(edits?.every(edit => edit.newText === "Renamed")).toBe(true);
+        expect.soft(sort(edits?.map(edit => location(edit.uri.fsPath, edit.range.start.line,
+          edit.range.start.character, edit.range.end.character)) ?? [])).toEqual(expectedEdits);
+        return edits;
+      };
+      const fromUse = await expectEdits(root, memberPos);
+      expect(await renamed(root, memberPos, "Tip")).toBeUndefined();
+      expect(await renamed(root, memberPos, "not a DSL name")).toBeUndefined();
+      mocks.findFiles.mockRejectedValueOnce(new Error("incomplete importer discovery"));
+      expect(await renamed(root, memberPos, "Renamed")).toBeUndefined();
 
       mocks.textDocuments.push(library);
       mocks.openListeners[0]?.(library);
       await vi.waitFor(() => expect(latestCurrentGraphFor(library.uri.toString())?.valid).toBe(true));
       const declarationPosition = new vscode.Position(3, 14);
-      expect.soft(await references(library, declarationPosition, true)).toEqual(sort([declEdge, internalEdge, ...usages]));
-      expect.soft(await host.provideRenameEdits(library, declarationPosition, "Renamed")).toMatchObject({ handled: true, value: undefined });
+      expect.soft(await references(library, declarationPosition, true)).toEqual(sort([declEdge, ...allUses]));
+      await expectEdits(library, declarationPosition);
+      expect(await renamed(library, declarationPosition, "Value")).toBeUndefined();
 
       const shiftedSource = librarySource.replace("nui 1", "nui 1\n// moved declaration");
       const shifted = documentFor(libraryPath, shiftedSource, { version: 2, dirty: true });
@@ -4359,8 +4398,10 @@ describe("VS Code multi-document host lifecycle", () => {
         expect(await definition(memberPos)).toEqual([location(libraryPath, 4, 14, 18)]);
       });
       expect(await references(root, memberPos, true)).toEqual(sort([
-        location(libraryPath, 4, 14, 18), location(libraryPath, 5, 29, 33), ...usages
+        location(libraryPath, 4, 14, 18), location(libraryPath, 5, 29, 33), ...usages, ...unopenedUsages
       ]));
+
+      expect(await renamed(root, memberPos, "Renamed")).toBeUndefined();
 
       const privateSource = shiftedSource.replace("export line Edge", "line Edge");
       const privateLibrary = documentFor(libraryPath, privateSource, { version: 3, dirty: true });
@@ -4371,6 +4412,41 @@ describe("VS Code multi-document host lifecycle", () => {
         expect(await definition(memberPos)).toBeUndefined();
       });
       expect(await references(root, memberPos, true)).toEqual([]);
+
+      // Apply the returned source edits to a fresh graph and compare against
+      // authored expected source, not an oracle derived from the proof.
+      const expectedSources = new Map([
+        [rootPath, rootSource.replaceAll("B::Edge", "B::Renamed")],
+        [libraryPath, librarySource.replace("export line Edge", "export line Renamed").replace("Value: line = Edge", "Value: line = Renamed")],
+        [unopenedPath, unopenedSource.replace("X::Edge", "X::Renamed").replace("Y::Edge", "Y::Renamed")]
+      ]);
+      const apply = (document: typeof root) => (fromUse ?? []).filter(edit => edit.uri.fsPath === document.fileName)
+        .map(edit => ({ from: document.offsetAt(edit.range.start), to: document.offsetAt(edit.range.end), text: edit.newText }))
+        .sort((a, b) => b.from - a.from)
+        .reduce((text, edit) => text.slice(0, edit.from) + edit.text + text.slice(edit.to), document.getText());
+      const applied = [root, library, unopened].map(document => {
+        const edited = apply(document);
+        expect(edited).toBe(expectedSources.get(document.fileName));
+        mocks.files.set(document.fileName, encoder.encode(edited));
+        return documentFor(document.fileName, edited);
+      });
+      host.dispose();
+      mocks.textDocuments = applied;
+      const resultHost = createVscodeModuleMultiDocumentHost();
+      resultHost.start();
+      try {
+        for (const doc of applied) {
+          await vi.waitFor(() => expect(resultHost.diagnosticsStateFor(doc).status).toBe("current"));
+          const state = resultHost.diagnosticsStateFor(doc);
+          expect(await resultHost.languageSemanticSnapshotFor(doc)).not.toBeNull();
+          expect(latestCurrentGraphFor(doc.uri.toString())?.valid).toBe(true);
+          if (state.status === "current" && state.owner === "multi-document") {
+            expect(state.snapshot.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+          }
+        }
+      } finally {
+        resultHost.dispose();
+      }
     } finally {
       host.dispose();
     }

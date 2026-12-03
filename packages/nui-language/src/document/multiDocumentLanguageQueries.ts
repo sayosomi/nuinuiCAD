@@ -515,11 +515,18 @@ export type MultiDocumentRenameDocumentProofResult =
   | { status: "ok"; edits: readonly MultiDocumentRenameEdit[] }
   | { status: "rejected"; reason?: string };
 
+export type MultiDocumentRenameUniverse = {
+  sourceByDocument: ReadonlyMap<DocumentId, MultiDocumentSourceSnapshot>;
+  occurrences: readonly MultiDocumentSemanticOccurrence[];
+};
+
 export type MultiDocumentRenameDocumentProof = (input: {
   source: MultiDocumentSourceSnapshot;
   identity: DocumentQualifiedSemanticIdentity<string>;
   occurrences: readonly MultiDocumentSemanticOccurrence[];
   newName: string;
+  /** Exact preferred sources and all selected occurrences, for coordinated proof. */
+  universe?: MultiDocumentRenameUniverse;
 }) => MultiDocumentRenameDocumentProofResult;
 
 export type MultiDocumentRenameDocumentPlan = {
@@ -603,6 +610,7 @@ export const planMultiDocumentRename = (input: {
   }
 
   const documents: MultiDocumentRenameDocumentPlan[] = [];
+  const proofUniverse: MultiDocumentRenameUniverse = { sourceByDocument: universe.sourceByDocument, occurrences: matches };
   for (const [documentId, occurrences] of byDocument) {
     const source = universe.sourceByDocument.get(documentId);
     if (!source || source.normalizedSource.includes("\r")) {
@@ -612,7 +620,8 @@ export const planMultiDocumentRename = (input: {
       source,
       identity: selected.identity,
       occurrences,
-      newName: input.newName
+      newName: input.newName,
+      universe: proofUniverse
     });
     if (proof.status !== "ok" || !editsSafelyCoverOccurrences(source.normalizedSource, proof.edits, occurrences)) {
       return { status: "rejected", reason: "unsafe-edit-proof" };
