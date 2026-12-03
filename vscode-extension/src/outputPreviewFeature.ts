@@ -235,6 +235,8 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
   const resyncOutputPreview = (session: OutputPreviewSession): void => {
     if (host.registry.get(session.documentUri) !== session || !host.isOpenDocument(session.document)) return;
     session.authoritativeDocumentVersion = null;
+    // Revoke the current grant even when the source version will not change.
+    refreshExportState(session);
     session.standaloneSourceRevisionProof = null;
     session.pendingReveal = null;
     session.inFlightRevealRequestId = null;

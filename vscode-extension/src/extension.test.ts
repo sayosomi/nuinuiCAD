@@ -1317,7 +1317,10 @@ const surfaceFeedbackTextFor = (documentUri: string, surface?: "canvas" | "outpu
 const surfaceFeedbackCollectionFor = (): TestDiagnosticCollection =>
   mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD surface feedback")!;
 
-const mountOutputPreviewProducerFor = (panel: TestPanel) => {
+const mountOutputPreviewProducerFor = (
+  panel: TestPanel,
+  deliver: (message: VscodeToExtensionMessage) => Promise<void> = messageHandlerFor(panel)
+) => {
   const rendererMessages: VscodeToExtensionMessage[] = [];
   const bridgeErrors: unknown[] = [];
   const pending = new Set<Promise<void>>();
@@ -1335,7 +1338,7 @@ const mountOutputPreviewProducerFor = (panel: TestPanel) => {
     postMessage: (message) => {
       rendererMessages.push(message);
       events.push({ direction: "webview", message });
-      const request = messageHandlerFor(panel)(message).catch((error) => { bridgeErrors.push(error); });
+      const request = deliver(message).catch((error) => { bridgeErrors.push(error); });
       pending.add(request);
       void request.then(() => pending.delete(request));
     }
@@ -5805,6 +5808,145 @@ describe("VS Code production document lifecycle", () => {
       "nuinuiCAD: The active Output Preview has no current exportable output."
     );
   });
+
+  it.each(["same-version resync", "formal edit", "example-only error"] as const)(
+    "allows the first standalone SVG only after current Host acceptance following %s",
+    async scenario => {
+      const source = [
+        "nui 1",
+        "group Piece {",
+        "  line Seam = segment(start: (0, 0), end: (10, 0))",
+        "}",
+        "layout L {",
+        "  place Piece(at: (0, 0))",
+        "}",
+        "svg Vector(layout: L, layers: [default], margin: 1)",
+        "example {",
+        "  line Trial = segment(start: (60, 1), end: (70, 1))",
+        "}"
+      ].join("\n");
+      const document = documentFor("/tmp/export-standalone.nui", "file:///tmp/export-standalone.nui", source);
+      document.languageId = "nui";
+      const editor = editorFor(document);
+      const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+      const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [document]);
+      const panel = openOutputPreviewPanelFor(editor);
+      const deliver = rawMessageHandlerFor(panel);
+      let holdReady = false;
+      let heldReady: Extract<VscodeToExtensionMessage, { type: "webviewAuthoritativeDocumentReady" }> | undefined;
+      const { mounted, rendererMessages: messages, bridgeErrors, pending } = mountOutputPreviewProducerFor(panel, async message => {
+        if (holdReady && message.type === "webviewAuthoritativeDocumentReady") {
+          heldReady = message;
+          return;
+        }
+        await deliver(message);
+      });
+      const requests = () => messages.filter(message => message.type === "outputPreviewExportRequest");
+      const states = () => panel.webview.postMessage.mock.calls
+        .map(([message]) => message as ExtensionToVscodeMessage)
+        .filter(message => message.type === "outputPreviewExportState");
+      const paletteAvailability = () => latestContextValueFor("nuinuiCAD.outputPreviewExportAvailable");
+      const writes = () => mocks.rustProcesses.flatMap(process => process.exportOutput.mock.calls);
+      const button = () => screen.getByRole("button", { name: "Export SVG" });
+      try {
+        expect(await screen.findByLabelText(/^output preview$/i)).toBeInTheDocument();
+        await waitFor(() => expect(button()).toBeEnabled());
+        expect(paletteAvailability()).toBe(true);
+        mocks.showSaveDialog.mockResolvedValueOnce(undefined);
+        fireEvent.click(button());
+        await waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "outputPreviewExportResult", status: "cancelled" })
+        ));
+        const oldRequest = requests().at(-1)!;
+        expect(oldRequest.format).toBe("svg");
+        expect(writes()).toEqual([]);
+        await waitFor(() => expect(button()).toBeEnabled());
+        const dialogCount = mocks.showSaveDialog.mock.calls.length;
+        expect(dialogCount).toBe(1);
+
+        if (scenario === "same-version resync") {
+          holdReady = true;
+          await act(async () => deliver({
+            type: "outputPreviewPlaceCommit", documentVersion: document.version,
+            normalizedSourceSnapshot: "not the current Source", statementRange: { from: 0, to: 1 }, patches: []
+          }));
+          await waitFor(() => expect(heldReady?.documentVersion).toBe(document.version));
+          expect(mocks.applyEdit).not.toHaveBeenCalled();
+        } else {
+          document.version++;
+          document.isDirty = true;
+          document.setSourceText(scenario === "formal edit"
+            ? source.replace("(10, 0)", "(20, 0)")
+            : source.replace("start: (60, 1)", "start: Missing.start"));
+          act(() => emitDocumentChange(document));
+          await screen.findByText("Save the Source before exporting.");
+          if (scenario === "example-only error") {
+            const sourceDiagnostics = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
+            await waitFor(() => expect(sourceDiagnostics.entries.get(document.uri.toString())).toEqual(
+              expect.arrayContaining([expect.objectContaining({
+                code: "undefined-geometry-reference",
+                message: expect.stringContaining("Missing"),
+                range: expect.objectContaining({
+                  start: expect.objectContaining({ line: document.getText().split("\n").findIndex(line => line.includes("Missing.start")) })
+                })
+              })])
+            ));
+          }
+        }
+
+        const version = document.version;
+        // The actual formal SVG is rendered, but neither UI surface has permission.
+        expect(screen.getByLabelText(/^output preview$/i)).toBeInTheDocument();
+        expect(button()).toBeDisabled();
+        expect(paletteAvailability()).toBe(false);
+        expect(states().at(-1)).toMatchObject({ documentVersion: version, acceptedProposalId: null });
+        const paletteMessagesBefore = panel.webview.postMessage.mock.calls.filter(([message]) =>
+          (message as ExtensionToVscodeMessage).type === "outputPreviewExport").length;
+        act(() => { commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.(); });
+        expect(panel.webview.postMessage.mock.calls.filter(([message]) =>
+          (message as ExtensionToVscodeMessage).type === "outputPreviewExport")).toHaveLength(paletteMessagesBefore);
+        if (scenario !== "same-version resync") {
+          expect(mocks.showErrorMessage).toHaveBeenCalledWith("Save the Source before exporting.");
+        }
+        await act(async () => deliver({ ...oldRequest, documentVersion: version, requestId: 90 }));
+        expect(mocks.showSaveDialog).toHaveBeenCalledTimes(dialogCount);
+        expect(writes()).toEqual([]);
+
+        if (scenario === "same-version resync") {
+          holdReady = false;
+          await act(async () => deliver(heldReady!));
+        } else {
+          document.isDirty = false;
+          act(() => { for (const listener of mocks.documentSaveListeners) listener(document); });
+        }
+        expect(document.version).toBe(version);
+        await waitFor(() => expect(button()).toBeEnabled());
+        expect(paletteAvailability()).toBe(true);
+        expect(states().at(-1)!.sequence).toBeGreaterThan(oldRequest.exportStateSequence);
+        await act(async () => deliver({ ...oldRequest, documentVersion: version, requestId: 91 }));
+        expect(mocks.showSaveDialog).toHaveBeenCalledTimes(dialogCount);
+
+        mocks.showSaveDialog.mockResolvedValueOnce({ scheme: "file", fsPath: "/tmp/standalone-vector" });
+        fireEvent.click(button());
+        await waitFor(() => expect(writes()).toHaveLength(1));
+        expect(requests()).toHaveLength(2);
+        expect(mocks.showSaveDialog).toHaveBeenCalledTimes(dialogCount + 1);
+        const request = requests().at(-1)!;
+        expect(request).toMatchObject({ documentVersion: version, outputName: "Vector", format: "svg" });
+        expect(request.payload.drawables).toEqual([expect.objectContaining({
+          kind: "line", start: { x: 0, y: 0 }, end: { x: scenario === "formal edit" ? 20 : 10, y: 0 }
+        })]);
+        expect(writes()).toEqual([[{ path: "/tmp/standalone-vector.svg", payload: request.payload }]]);
+        await Promise.all([...pending]);
+        expect(bridgeErrors).toEqual([]);
+      } finally {
+        mounted.unmount();
+        rust.dispose();
+      }
+    }, 30_000
+  );
 
   it.each(["formal edit", "example-only error"] as const)(
     "requires saved Source for a valid PDF plan after %s",
