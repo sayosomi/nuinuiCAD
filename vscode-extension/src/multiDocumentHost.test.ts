@@ -4376,6 +4376,54 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
+  it.each([true, false])("#1890 navigates proven Group prefixes only (public member: %s)", async publicMember => {
+    const rootPath = "/workspace/1890-group-root.nui";
+    const libraryPath = "/workspace/1890-group-library.nui";
+    const librarySource = [
+      "nui 1", "export module Marker() {",
+      "  export point Tip = coordinate(x: 0, y: 0)", "}"
+    ].join("\n");
+    const useLine = `point C = offset(from: G::H::B::${publicMember ? "Tip" : "Missing"}, dx: 0, dy: 10)`;
+    const source = [
+      "nui 1", 'import "./1890-group-library.nui" as lib',
+      "group G {", "  group H {", "    instance B = lib::Marker()", "  }", "}", useLine
+    ].join("\n");
+    const root = documentFor(rootPath, source);
+    mocks.files.set(libraryPath, encoder.encode(librarySource));
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(root).status).toBe("current"));
+      const state = host.diagnosticsStateFor(root);
+      if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing graph-backed diagnostics");
+      if (publicMember) expect(state.snapshot.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const pathStart = useLine.indexOf("G::H::B::");
+      const expected = [
+        { start: 0, file: rootPath, line: 2, column: 6, width: 1 },
+        { start: 3, file: rootPath, line: 3, column: 8, width: 1 },
+        { start: 6, file: rootPath, line: 4, column: 13, width: 1 },
+        { start: 9, file: libraryPath, line: 2, column: 15, width: 3 }
+      ];
+      for (const { start, file, line, column, width } of expected) {
+        const definition = await host.provideDefinition(root, new vscode.Position(7, pathStart + start));
+        if (!publicMember) {
+          expect.soft(definition).toEqual({ handled: true, value: undefined });
+          continue;
+        }
+        expect.soft(definition.handled).toBe(true);
+        const links = definition.handled ? definition.value : undefined;
+        expect.soft(links?.map(link => ({
+          file: link.targetUri.fsPath,
+          from: [link.targetSelectionRange.start.line, link.targetSelectionRange.start.character],
+          to: [link.targetSelectionRange.end.line, link.targetSelectionRange.end.character]
+        }))).toEqual([{ file, from: [line, column], to: [line, column + width] }]);
+      }
+    } finally {
+      host.dispose();
+    }
+  });
+
   it("uses the exact graph-root Module compile for native Definition and Rename", async () => {
     const rootPath = "/workspace/root.nui";
     const libraryPath = "/workspace/library.nui";

@@ -449,14 +449,16 @@ const addQualifiedPathOccurrences = (
   const lookupIndex = extractOperandLookupIndex(compiled.statements, statementIndex);
   const resolved = resolveSourceLexicalPathSegments(namespace, lookupIndex, path);
   if (resolved.segments.length !== path.segments.length) return;
-  const ranges = readDslReferencePathSegments(source, physical.from, physical.to);
+  // A caller prefix can end immediately before another :: in the full
+  // source. Read the exact proved slice so that separator is not consumed.
+  const ranges = readDslReferencePathSegments(pathText);
   if (ranges.kind !== "valid" || ranges.segments.length !== resolved.segments.length) return;
   resolved.segments.forEach((declaration, index) => {
     const identity = index === resolved.segments.length - 1 && finalTarget?.kind === "typed"
       ? finalTarget
       : declarationIdentity(compiled, declaration) ?? (index === resolved.segments.length - 1 ? finalTarget : null);
     const range = ranges.segments[index];
-    if (range) add("reference", range.start, range.end, identity);
+    if (range) add("reference", physical.from + range.start, physical.from + range.end, identity);
   });
 };
 
@@ -1676,6 +1678,16 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const statementIndex = statementIndexForId(compiled, statementId);
     if (statementIndex === undefined) continue;
     for (const reference of references) if (!reference.runtimeOnly) addGeometry(statementIndex, reference.reference);
+  }
+  for (const [statementId, sites] of analysis.rootGeometryReferencesByStatementId) {
+    const statementIndex = statementIndexForId(compiled, statementId);
+    if (statementIndex === undefined) continue;
+    for (const site of sites) {
+      const target = site.reference.target;
+      if (!site.runtimeOnly && target?.kind === "deferredModuleExport" && target.exportedIdentity) {
+        addDeferredGeometryOccurrences(compiled, add, statementIndex, target, target.referenceSpan);
+      }
+    }
   }
   for (const [statementId, sites] of analysis.rootElementScalarExpressionsByStatementId) {
     const statementIndex = statementIndexForId(compiled, statementId);
