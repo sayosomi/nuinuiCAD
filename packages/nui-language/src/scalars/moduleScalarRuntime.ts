@@ -6996,8 +6996,8 @@ export const compileModuleScalarRuntime = ({
         kind: "forGroupOccurrence",
         templateElementId: source.templateElementId,
         geometryType: source.geometryType,
-        targetSourceOrder: context && source.targetSourceOrder >= 0
-          ? executionPositionForValue(context.path, source.targetSourceOrder)
+        targetSourceOrder: source.targetSourceOrder >= 0 && (source.templateOwnerPath || context)
+          ? executionPositionForValue(source.templateOwnerPath ?? context!.path, source.targetSourceOrder)
           : source.targetSourceOrder,
         index: loweredIndex,
         ...(source.pointKey ? { pointKey: source.pointKey } : {}),

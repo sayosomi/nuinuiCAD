@@ -6,7 +6,7 @@ import { loadFreshNuiDocumentSnapshot } from "../../mcp-server/src/documentSnaps
 import { evaluateNuiDocument } from "../../mcp-server/src/documentEvaluation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { analyzeDslLintDiagnostics, compileDslDocument } from "@nuinuicad/nui-language";
-import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
+import { applyLineSplices, buildModuleModelPatch, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -47,6 +47,7 @@ import {
 import exampleLibrary from "../../test/fixtures/issue-1760/library.nui?raw";
 import exampleImporter from "../../test/fixtures/issue-1760/importer.nui?raw";
 import exampleFacade from "../../test/fixtures/issue-1760/facade.nui?raw";
+import generatedInput from "../../test/fixtures/issue-1760/generated-input.nui?raw";
 
 const rootSource = (id: string, normalizedSource: string): RootCurrentSourceSnapshot => ({
   kind: "root-current",
@@ -2427,3 +2428,53 @@ describe("#1760 example authoring and dependency evaluation", () => {
     }
   });
 });
+
+it("#1760 preserves a same-root Module definition owner through Canvas transport and patches it once", async () => {
+  const source = [
+    "nui 1", 'import "./library.nui" as lib',
+    "module Local() {", "  point Handle = coordinate(x: 10, y: 5)", "}",
+    "example {",
+    "  point Origin = coordinate(x: 100, y: 100)",
+    "  instance Imported = lib::Triangle(base: Origin, width: 15)",
+    "  instance One = Local()", "  instance Two = Local()", "}"
+  ].join("\n");
+  const deps = new Map([["root|./library.nui", savedSource("library", "library-content", exampleLibrary)]]);
+  const { graph, compiled } = await compileImported(rootSource("root", source), deps);
+  const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 1760 });
+  expect(runtime).not.toBeNull();
+  const transported = canvasRuntimePresentationFor(JSON.parse(JSON.stringify(runtime))).sourceEditing?.compiled;
+  if (!transported || !isLastGoodDslDocument(transported)) throw new Error("missing exact Canvas source editing authority");
+  const point = transported.document.elements.find(item => item.type === "freePoint" && item.name === "Handle");
+  if (!point || point.type !== "freePoint") throw new Error("missing local materialized point");
+  expect(sourceOwnerForRuntimeElementId(transported, point.id)).toMatchObject({ kind: "moduleBody", sourceDocumentId: "root" });
+  const imported = transported.document.elements.find(item => item.name === "A")!;
+  expect(sourceOwnerForRuntimeElementId(transported, imported.id)).toBeNull();
+  const patch = buildModuleModelPatch({
+    doc: transported, docText: source, sourceText: source, diagnostics: [], bindingIssueDiagnostics: []
+  }, {
+    ...transported.document, elements: transported.document.elements.map(item => item.id === point.id ? { ...point, x: 19 } : item)
+  });
+  if (patch.status !== "ready") throw new Error(JSON.stringify(patch));
+  expect(patch.splices).toHaveLength(1);
+  const edited = applyLineSplices(source, patch.splices);
+  expect(edited).toBe(source.replace("x: 10, y: 5", "x: 19, y: 5"));
+  const revised = await compileImported(rootSource("root", edited), deps);
+  const evaluation = evaluateCompiledWithRust(revised.compiled);
+  expect(evaluation.errors).toEqual([]);
+  expect(revised.compiled.document!.elements.filter(item => item.name === "Handle").map(item => {
+    const geometry = evaluation.computedGeometry.get(item.id);
+    return geometry?.kind === "point" ? [geometry.x, geometry.y] : null;
+  })).toEqual([[19, 5], [19, 5]]);
+}, 20_000);
+
+it("#1760 lowers a generated parameter target at its caller's execution position in both evaluators", () => {
+  const compiled = compileFreshCanonicalText(generatedInput).currentCompiled;
+  expect(compiled.diagnostics).toEqual([]);
+  const element = compiled.document!.elements.find(item => item.name === "Use")!;
+  for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(element.id)).toMatchObject({
+      start: { x: 0, y: 3 }, end: { x: 20, y: 3 }
+    });
+  }
+}, 20_000);

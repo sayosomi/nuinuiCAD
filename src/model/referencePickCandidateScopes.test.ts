@@ -3,7 +3,9 @@ import { compileDslDocument, resolveSourceLexicalPath, type CompiledDslDocument 
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { referencePickCandidates } from "./referencePickCandidates";
+import pickExample from "../../test/fixtures/issue-1760/pick.nui?raw";
 
 const REVISION = 52;
 
@@ -28,13 +30,11 @@ const targetAt = (source: string, compiled: CompiledDslDocument, fragment: strin
 };
 
 const evaluate = (compiled: CompiledDslDocument) => {
-  if (!compiled.document || !compiled.statementMap) throw new Error("fixture did not compile");
-  return evaluateElements(compiled.document.elements, {
+  if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error("fixture did not compile");
+  return evaluateElements(compiled.document.elements, buildEvaluationOptions({
     evaluationLimitIndex: compiled.document.evaluationLimitIndex,
-    statementInfoByElementId: compiled.statementMap.byElementId,
-    statementIdByStatementIndex: compiled.statementMap.statementIdByStatementIndex,
-    sourceExecutionPositionByElementId: compiled.moduleMaterialization?.sourceExecutionPositionByRuntimeElementId
-  });
+    compiledDocument: { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion }
+  }));
 };
 
 const bases = (
@@ -174,4 +174,120 @@ it("Browse qualifies group-local Module exports and preserves target-bound relat
   expect(g1.options).toContainEqual(expect.objectContaining({ reference: { base: "G1::I::Out", pointKey: "end" } }));
 
   expect(bases(source, compiled, "sources: [I::Out]")).toContain("I::Out");
+});
+
+describe("#1760 example Canvas picks", () => {
+  const source = pickExample;
+
+  it("offers relative public and private members inside the definition", () => {
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const references = bases(source, compiled, "sources: [BC]");
+    expect(references.filter(reference => reference === "BC")).toHaveLength(2);
+    expect(references.filter(reference => reference === "Private")).toHaveLength(2);
+    expect(references).not.toContain("Sample::BC");
+  });
+
+  it("offers the actual parameter names for matching inputs", () => {
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const candidates = referencePickCandidates({ compiled, evaluation: evaluate(compiled), target: targetAt(source, compiled, "sources: [BC]") });
+    const trial = compiled.document!.elements.find(element => element.name === "Trial")!;
+    const unrelated = compiled.document!.elements.find(element => element.name === "Unrelated")!;
+    expect(candidates.find(candidate => candidate.elementId === trial.id)?.options.map(option => option.reference.base))
+      .toEqual(["first", "second"]);
+    expect(candidates.find(candidate => candidate.elementId === unrelated.id)).toBeUndefined();
+  });
+
+  it("proves parameter endpoints and length at their respective Source targets", () => {
+    const compiled = compileSource(source);
+    const evaluation = evaluate(compiled);
+    const trialId = compiled.document!.elements.find(element => element.name === "Trial")!.id;
+    const optionsAt = (fragment: string, prefix: string) => {
+      const target = queryDslReferencePickTarget({
+        source: { normalizedSource: source, sourceRevision: REVISION },
+        position: source.indexOf(fragment) + prefix.length,
+        semantic: { sourceRevision: REVISION, compiled }
+      });
+      if (!target) throw new Error(`missing target for ${fragment}`);
+      return referencePickCandidates({ compiled, evaluation, target }).find(candidate => candidate.elementId === trialId)?.options;
+    };
+    expect(optionsAt("from: first.start", "from: ")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "point", reference: { base: "first", pointKey: "start" }, point: expect.objectContaining({ x: 0, y: 0 }) }),
+      expect.objectContaining({ kind: "point", reference: { base: "first", pointKey: "end" }, point: expect.objectContaining({ x: 20, y: 0 }) })
+    ]));
+    expect(optionsAt("x: first.length", "x: ")).toContainEqual(expect.objectContaining({
+      kind: "numericProperty", reference: { base: "first" }, properties: expect.arrayContaining(["length"])
+    }));
+  });
+
+  it("qualifies an accessible export and keeps example references out of root", () => {
+    const compiled = compileSource(source);
+    const references = bases(source, compiled, "sources: [Sample::BC]");
+    expect(references).toContain("Sample::BC");
+    expect(references).not.toContain("Private");
+    expect(bases(source, compiled, "sources: [Root]")).not.toContain("Sample::BC");
+    expect(bases(source, compiled, "sources: [Root]")).not.toContain("Trial");
+  });
+});
+
+it.each([true, false])("keeps generated example occurrences local with Module declarations %s", (includeModule) => {
+  const declarations = [
+    "nui 1",
+    ...(includeModule ? ["module Empty() {", "}"] : []),
+    "example {",
+    "  for i in range(min: 0, max: 1, step: 1) {",
+    "    point Mark = coordinate(x: i, y: 0)",
+    "  }",
+    "  point Local = offset(from: Mark[0], dx: 1, dy: 0)",
+    "}",
+  ].join("\n");
+  expect(compileSource(declarations).diagnostics).toEqual([]);
+  const leak = compileSource(`${declarations}\npoint Outside = offset(from: Mark[0], dx: 1, dy: 0)`);
+  expect(leak.diagnostics).toContainEqual(expect.objectContaining({ code: "example-occurrence-inaccessible" }));
+});
+
+it("uses the exact member of a geometry collection input", () => {
+  const source = [
+    "nui 1",
+    "module Draft(inputs: line[]) {",
+    "  line Use = offset(sources: [inputs[0]], distance: 1, side: @left)",
+    "}",
+    "example {",
+    "  line First = segment(start: (0, 0), end: (20, 0))",
+    "  line Last = segment(start: (0, 2), end: (20, 2))",
+    "  instance Sample = Draft(inputs: [Last, First])",
+    "}"
+  ].join("\n");
+  const compiled = compileSource(source);
+  expect(compiled.diagnostics).toEqual([]);
+  const evaluation = evaluate(compiled);
+  expect(evaluation.errors).toEqual([]);
+  const candidates = referencePickCandidates({ compiled, evaluation, target: targetAt(source, compiled, "sources: [inputs[0]]") });
+  expect(candidates.flatMap(candidate => candidate.options.map(option => [option.reference.base, option.reference.occurrenceIndex])))
+    .toEqual([["inputs", 1], ["inputs", 0]]);
+});
+
+it("uses the actual generated occurrence bound to a Module parameter", () => {
+  const source = [
+    "nui 1",
+    "module Draft(input: line) {",
+    "  line Use = offset(sources: [input], distance: 1, side: @left)",
+    "}",
+    "example {",
+    "  for i in range(min: 0, max: 2, step: 1) {",
+    "    line Mark = segment(start: (0, i), end: (20, i))",
+    "  }",
+    "  instance Sample = Draft(input: Mark[2])",
+    "}"
+  ].join("\n");
+  const compiled = compileSource(source);
+  expect(compiled.diagnostics).toEqual([]);
+  const evaluation = evaluate(compiled);
+  expect(evaluation.errors).toEqual([]);
+  const candidates = referencePickCandidates({ compiled, evaluation, target: targetAt(source, compiled, "sources: [input]") });
+  const rows = evaluation.forGroupGeneratedRows ?? [];
+  expect(rows).toHaveLength(3);
+  expect(rows.map(row => candidates.find(candidate => candidate.elementId === row.generatedElementId)?.options
+    .map(option => option.reference) ?? [])).toEqual([[], [], [{ base: "input" }]]);
 });

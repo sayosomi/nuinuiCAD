@@ -32,6 +32,7 @@ import {
   isNumericComputedGeometryProperty
 } from "../geometry/numericExpressions";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 
 export type DslReferencePickRange = { from: number; to: number };
 
@@ -48,6 +49,31 @@ export type DslReferencePickSourceAnchor = {
   sourceOrderIndex: number;
   scopeId: ScopeId;
   statementRange: { from: number; to: number; startLine: number; endLine: number };
+};
+
+export const moduleParameterIndexAtPickAnchor = (
+  compiled: CompiledDslDocument,
+  anchor: DslReferencePickSourceAnchor,
+  definitionStatementId: string,
+  name: string
+): number | null => {
+  const sourceNamespace = compiled.sourceLexicalNamespace;
+  const stableStatementIdByIndex = compiled.statementMap?.statementIdByStatementIndex;
+  const definition = compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(definitionStatementId);
+  if (!sourceNamespace || !stableStatementIdByIndex || !definition ||
+      compiled.spans.sourceMap.sourceRevision !== anchor.sourceRevision) return null;
+  const lookup = resolveModuleLexicalDeclaration({
+    sourceNamespace,
+    stableStatementIdByIndex,
+    parameterOverlays: [{
+      bodyScopeId: `module:${definitionStatementId}`,
+      value: definition,
+      parameters: definition.parameters.map((parameter) => ({
+        index: parameter.parameterIndex, name: parameter.name, value: parameter
+      }))
+    }]
+  }, anchor.statementIndex, name, { scopeId: anchor.scopeId, sourceOrderIndex: anchor.sourceOrderIndex });
+  return lookup.kind === "parameter" && lookup.definition.value === definition ? lookup.parameter.index : null;
 };
 
 export type DslReferencePickTarget = {

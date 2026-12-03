@@ -221,6 +221,8 @@ const issue = (code: string, span: DslSpan, message: string, extra: Partial<Loca
   ...extra
 });
 
+export const EXAMPLE_OCCURRENCE_INACCESSIBLE = "example-occurrence-inaccessible";
+
 export const moduleOwnerIndexOf = (statements: readonly DslStatement[], statementIndex: number): number | null => {
   const visited = new Set<number>();
   let enclosing = statements[statementIndex]?.enclosing ?? null;
@@ -245,6 +247,29 @@ export const isMaterializedForGroupTemplate = (
     enclosing = candidate?.enclosing ?? null;
   }
   return false;
+};
+
+export const indexedForGroupTemplateDeclarationsAt = (
+  sourceNamespace: SourceLexicalNamespaceIndex,
+  statements: readonly DslStatement[],
+  useIndex: number,
+  name: string,
+  moduleOwner = moduleOwnerIndexOf(statements, useIndex)
+) => {
+  const exampleOwner = enclosingExampleIndex(statements, useIndex);
+  const local = [];
+  const outer = [];
+  let hiddenExample = false;
+  for (const candidate of sourceNamespace.allDeclarations) {
+    if (candidate.kind !== "geometry" || candidate.name !== name ||
+        !isMaterializedForGroupTemplate(statements, candidate.statementIndex) ||
+        moduleOwnerIndexOf(statements, candidate.statementIndex) !== moduleOwner) continue;
+    const candidateExample = enclosingExampleIndex(statements, candidate.statementIndex);
+    if (candidateExample === exampleOwner) local.push(candidate);
+    else if (candidateExample === undefined) outer.push(candidate);
+    else hiddenExample = true;
+  }
+  return { declarations: local.length ? local : outer, hiddenExample };
 };
 
 const isDirectModuleChild = (statement: DslStatement, moduleIndex: number) =>
@@ -505,6 +530,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   let suppressScalarRecordFieldDiagnostics = false;
   const addLocal = (statementIndex: number, local: LocalDiagnostic) => {
     if (suppressLocalDiagnostics && local.code !== "module-collection-index-type" &&
+      local.code !== EXAMPLE_OCCURRENCE_INACCESSIBLE &&
       !local.code.startsWith("module-record-") && local.code !== "module-optional-value-required") return;
     const bucket = localDiagnosticsByStatement.get(statementIndex) ?? [];
     bucket.push(local);
@@ -2209,14 +2235,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   let activeGeometryValueBinder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> | null = null;
   let activeRecordValueBinder: Extract<ModuleRecordSourceTarget, { kind: "recordValueForBinder" }> | null = null;
   const constructionInputResolutionStack = new Set<string>();
-  const indexedForGroupTemplateCandidates = (name: string, ownerIndex: number | null) =>
-    sourceNamespace.allDeclarations.filter((candidate) =>
-      candidate.kind === "geometry" &&
-      candidate.name === name &&
-      isMaterializedForGroupTemplate(statements, candidate.statementIndex) &&
-      moduleOwnerIndexOf(statements, candidate.statementIndex) === ownerIndex
-    );
-
+  const indexedForGroupCandidates = (statementIndex: number, lookupIndex: number, ownerIndex: number | null, name: string, span: DslSpan) => {
+    const { declarations, hiddenExample } = indexedForGroupTemplateDeclarationsAt(sourceNamespace, statements, lookupIndex, name, ownerIndex);
+    if (!declarations.length && hiddenExample) {
+      addLocal(statementIndex, issue(EXAMPLE_OCCURRENCE_INACCESSIBLE, span, `example の generated geometry「${name}」は外側から参照できません。`, {
+        presentation: { key: `diagnostic.${EXAMPLE_OCCURRENCE_INACCESSIBLE}`, parameters: { name } }
+      }));
+    }
+    return declarations;
+  };
   const resolveGeometry = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -2389,7 +2416,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         return semantic(null, "invalid");
       }
       const occurrenceCandidates = !path.absolute && path.segments.length === 1 && generatedLookup.kind !== "resolved"
-        ? indexedForGroupTemplateCandidates(base, ownerIndex)
+        ? indexedForGroupCandidates(statementIndex, lookupIndex, ownerIndex, base, baseSpan)
         : [];
       if (occurrenceCandidates.length > 1) {
         addLocal(statementIndex, issue("module-ambiguous-geometry-reference", baseSpan, `generated geometry「${base}」を一意に解決できません。`, {
@@ -2690,7 +2717,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : overlayLookup;
     const occurrenceCandidates = reference.occurrenceIndex !== null && inputMembers[0] !== "input" &&
       !path.absolute && path.segments.length === 1 && lexicalLookup.kind === "undefined"
-      ? indexedForGroupTemplateCandidates(base, ownerIndex)
+      ? indexedForGroupCandidates(statementIndex, lookupIndex, ownerIndex, base, baseSpan)
       : [];
     if (occurrenceCandidates.length > 1) {
       addLocal(statementIndex, issue("module-ambiguous-geometry-reference", baseSpan, `generated geometry「${base}」を一意に解決できません。`, {
@@ -2713,7 +2740,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         return semantic(null, "invalid", null, derivedRole);
       }
       const occurrenceOwnerCandidates = reference.occurrenceIndex !== null && lookup.kind !== "resolved"
-        ? indexedForGroupTemplateCandidates(base, ownerIndex)
+        ? indexedForGroupCandidates(statementIndex, lookupIndex, ownerIndex, base, baseSpan)
         : [];
       const occurrenceOwner = occurrenceOwnerCandidates.length === 1 ? occurrenceOwnerCandidates[0] : null;
       if (occurrenceOwnerCandidates.length > 1) {
@@ -4818,7 +4845,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : overlayLookup;
     const occurrenceCandidates = reference.occurrenceIndex !== null && !path.absolute &&
       path.segments.length === 1 && lexicalLookup.kind === "undefined"
-      ? indexedForGroupTemplateCandidates(reference.elementName, ownerIndex)
+      ? indexedForGroupCandidates(statementIndex, lookupIndex, ownerIndex, reference.elementName, reference.span)
       : [];
     if (occurrenceCandidates.length > 1) {
       return {
@@ -8564,3 +8591,4 @@ export const decorateDocumentQualifiedModuleSemantics = (
     instancesByQualifiedIdentity
   };
 };
+import { enclosingExampleIndex } from "./exampleSourceProjection";

@@ -72,7 +72,7 @@ import {
 } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
-import { analyzeModuleSemantics } from "./moduleSemanticAnalysis";
+import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE } from "./moduleSemanticAnalysis";
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { ModuleMaterialization } from "./moduleMaterialization";
@@ -5033,7 +5033,9 @@ export const compileDslDocument = (
     ...scalarAnalysisCompilation.diagnostics,
     ...(moduleScalarCompilation?.diagnostics ?? []),
     ...(moduleSemanticCompilation?.diagnostics ?? (hasBezierKnots ? sourceSemanticCompilation?.diagnostics : undefined) ?? [])
-  ].map(withDiagnosticPresentation);
+  ].concat(!moduleSemanticCompilation && !hasBezierKnots
+    ? sourceSemanticCompilation?.diagnostics.filter(item => item.code === EXAMPLE_OCCURRENCE_INACCESSIBLE) ?? []
+    : []).map(withDiagnosticPresentation);
   // Task 48: see CompiledDslDocument.bindingIssueDiagnostics for why this is
   // never concatenated into allDiagnostics/finalDiagnostics below.
   const bindingIssueDiagnostics = scalarAnalysis

@@ -35,6 +35,7 @@ import {
   type ExportEntry,
   type GeometryAlias,
   geometryInputTargetSourceForAlias,
+  geometryInputTargetForAlias,
   type RuntimeGeometryInputTarget,
   type RuntimeGeometryCollectionNode,
   type InstanceContext,
@@ -84,6 +85,7 @@ export type ModuleGeometryRuntimeCompilation = {
   geometryInputTargetsByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
   geometryInputTargetSourcesByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]>>;
   geometryCollectionNodesByValueId?: ReadonlyMap<string, GeometryInputCollectionNode>;
+  parameterBindingsByDrawableId?: ReadonlyMap<ElementId, readonly ModuleDrawableParameterBinding[]>;
   resolvePropertyTarget: (
     target: ModuleGeometryPropertySourceTarget,
     instancePath: readonly string[],
@@ -114,6 +116,16 @@ export type ModuleGeometryRuntimeCompilation = {
   ) => ModulePointCoordinateSemantic | undefined;
   resolveGeometryArrayAliasesForValueId?: (valueId: string, currentPath: readonly string[]) => readonly GeometryAlias[] | null;
   resolveGeometryArrayCollectionForValueId?: (valueId: string, currentPath: readonly string[]) => RuntimeGeometryCollectionNode | null;
+};
+
+type ModuleDrawableParameterBinding = {
+  parameter: import("./moduleSemanticTypes").ResolvedModuleParameter;
+  instancePath: readonly string[];
+  geometryType: ModuleGeometryInterfaceType;
+  collectionIndex?: number;
+  generatedOccurrenceIndex?: number;
+  pointKey?: string;
+  stagePath?: readonly string[];
 };
 
 export const buildModuleGeometryRuntime = ({
@@ -684,11 +696,44 @@ export const buildModuleGeometryRuntime = ({
     currentPath: readonly string[]
   ) => geometryArrayRuntime.resolveGeometryCollectionIndexLineForValue(target, currentPath);
 
+  const parameterBindingsByDrawableId = new Map<ElementId, ModuleDrawableParameterBinding[]>();
+  for (const context of contextsByPath.values()) {
+    for (const parameter of context.definition.parameters) {
+      const alias = context.aliases.get(parameter.parameterIndex);
+      const collection = parameter.valueType?.kind === "array"
+        ? geometryArrayRuntime.resolveGeometryArrayAliasesForParameter(context.definitionStatementId, parameter.parameterIndex, context.path)
+        : null;
+      const aliases = collection ?? (alias ? [alias] : []);
+      for (const [index, candidate] of aliases.entries()) {
+        const lowered = geometryInputTargetForAlias(candidate);
+        const occurrence = candidate.kind === "forGroupOccurrence" && candidate.index?.ast.kind === "numberLiteral"
+          ? candidate
+          : null;
+        if (lowered?.kind !== "drawable" && !occurrence) continue;
+        const drawable = lowered?.kind === "drawable" ? lowered : null;
+        const ownerId = drawable?.elementId ?? occurrence!.templateElementId;
+        const bindings = parameterBindingsByDrawableId.get(ownerId) ?? [];
+        const generatedOccurrenceIndex = occurrence?.index?.ast.kind === "numberLiteral"
+          ? occurrence.index.ast.value : undefined;
+        const target = drawable ?? occurrence!;
+        bindings.push({
+          parameter, instancePath: context.path, geometryType: target.geometryType,
+          ...(collection ? { collectionIndex: index } : {}),
+          ...(generatedOccurrenceIndex === undefined ? {} : { generatedOccurrenceIndex }),
+          ...(target.pointKey ? { pointKey: target.pointKey } : {}),
+          ...(target.stagePath ? { stagePath: target.stagePath } : {})
+        });
+        parameterBindingsByDrawableId.set(ownerId, bindings);
+      }
+    }
+  }
+
   return {
     diagnostics,
     resolversByRuntimeElementId,
     geometryInputTargetsByRuntimeElementId,
     geometryInputTargetSourcesByRuntimeElementId,
+    parameterBindingsByDrawableId,
     resolvePropertyTarget,
     resolveBuiltinTarget,
     resolveInputTarget: (target, instancePath) => {

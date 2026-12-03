@@ -11,6 +11,8 @@ import {
 } from "../geometry/numericGeometryProperties";
 import {
   isModuleGeometryInterfaceAssignable,
+  indexedForGroupTemplateDeclarationsAt,
+  moduleParameterIndexAtPickAnchor,
   moduleGeometryInterfaceTypeOfElement,
   type ModuleGeometryInterfaceType
 } from "@nuinuicad/nui-language";
@@ -44,7 +46,7 @@ import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
-import { sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement } from "./moduleSemanticCandidateBoundary";
+import { sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
@@ -171,6 +173,7 @@ type ReferencePickExecutionEntry = Pick<
 
 type CandidateContext = {
   target: DslReferencePickTarget | null;
+  compiled: CompiledDslDocument;
   namespace: SourceLexicalNamespaceIndex;
   moduleSemanticContext: ModuleSemanticCandidateContext | null;
   elements: readonly CadElement[];
@@ -357,6 +360,26 @@ const canonicalReferenceForEntry = (
     : null
   : ordinarySourceReference(entry, element, context);
 
+const generatedModuleReferenceFor = (
+  candidate: PickCandidateGeometry,
+  entry: ReferencePickExecutionEntry,
+  context: CandidateContext
+): CanonicalGeometrySourceReference | null => {
+  const anchor = context.target?.sourceAnchor;
+  const origin = entry.origin;
+  if (candidate.generatedOccurrenceIndex === undefined || !anchor || origin?.kind !== "moduleBody" ||
+      context.target?.syntax === "transformationTarget" ||
+      moduleDefinitionForScope(context.namespace, anchor.scopeId) !== origin.moduleDefinitionStatementId ||
+      (origin.sourceDocumentId && origin.sourceDocumentId !== context.compiled.moduleRuntimeContext?.rootDocumentId)) return null;
+  const lookup = resolveSourceLexicalPath(context.namespace, anchor.statementIndex, { absolute: false, segments: [entry.statement.name] });
+  if (lookup.kind !== "undefined") return null;
+  const { declarations } = indexedForGroupTemplateDeclarationsAt(
+    context.namespace, context.compiled.statements, anchor.statementIndex, entry.statement.name
+  );
+  if (declarations.length !== 1 || declarations[0]?.statementId !== entry.sourceStatementId) return null;
+  return { base: entry.statement.name, occurrenceIndex: candidate.generatedOccurrenceIndex };
+};
+
 const sourceReferenceForGeneratedRootCandidate = (
   candidate: PickCandidateGeometry,
   entry: ReferencePickExecutionEntry,
@@ -375,6 +398,9 @@ const sourceReferenceForGeneratedRootCandidate = (
   ) return null;
   const declaration = declarationByStatementId(context.namespace, entry.sourceStatementId);
   if (!declaration || declaration.kind !== "geometry") return null;
+  const useIndex = context.target?.sourceAnchor.statementIndex ?? 0;
+  const generated = indexedForGroupTemplateDeclarationsAt(context.namespace, context.compiled.statements, useIndex, declaration.name);
+  if (generated.hiddenExample && !generated.declarations.some(item => item.statementId === declaration.statementId)) return null;
   const templatePath = elementQualifiedNameParts(element, [...context.elements]);
   if (
     resolveSourceLexicalPath(context.namespace, (context.target?.sourceAnchor.statementIndex ?? 0), {
@@ -470,6 +496,82 @@ const geometryForValueUse = (
   return evaluation.transformationStageGeometry?.get(transformationStageKey(runtimeOwnerId, undefined, stagePath));
 };
 
+const parameterOptionsFor = ({
+  candidate,
+  compiled,
+  evaluation,
+  target,
+  definitionId,
+  elementsById
+}: {
+  candidate: PickCandidateGeometry;
+  compiled: CompiledDslDocument;
+  evaluation: EvaluationResult;
+  target: DslReferencePickTarget;
+  definitionId: string;
+  elementsById: Map<ElementId, CadElement>;
+}): ReferencePickCandidateOption[] => {
+  if (target.syntax === "transformationTarget") return [];
+  const bindings = compiled.moduleGeometryRuntime?.parameterBindingsByDrawableId?.get(candidate.templateElement.id) ?? [];
+  const ownerId = candidate.geometry.elementId;
+  const rootId = compiled.moduleRuntimeContext?.rootDocumentId;
+  const options = new Map<string, ReferencePickCandidateOption>();
+  const add = (option: ReferencePickCandidateOption) => options.set(referencePickCandidateOptionKey(option), option);
+  for (const binding of bindings) {
+    const parameter = binding.parameter;
+    if (parameter.definitionStatementId !== definitionId ||
+        (parameter.definitionIdentity && parameter.definitionIdentity.documentId !== rootId) ||
+        binding.generatedOccurrenceIndex !== candidate.generatedOccurrenceIndex ||
+        moduleParameterIndexAtPickAnchor(compiled, target.sourceAnchor, definitionId, parameter.name) !== parameter.parameterIndex) continue;
+    const { stagePath } = binding;
+    const geometry = !stagePath?.length || stagePath[0] === "final" ? candidate.geometry
+      : stagePath[0] === "base" ? evaluation.preMutationGeometry?.get(ownerId)
+        : evaluation.transformationStageGeometry?.get(transformationStageKey(ownerId, undefined, stagePath));
+    if (!geometry) continue;
+    const reference: CanonicalGeometrySourceReference = {
+      base: parameter.name,
+      ...(binding.collectionIndex === undefined ? {} : { occurrenceIndex: binding.collectionIndex })
+    };
+    const label = sourceReferenceText(reference)!;
+    const points = selectablePointsForGeometry(geometry, elementsById);
+    if (target.role === "numericPropertyBase") {
+      const staticTarget = numericGeometryStaticTargetForModuleInterface(binding.geometryType);
+      if (binding.pointKey) {
+        const point = points.find((item) => item.anchor.mode === "derived" && item.anchor.pointKey === binding.pointKey);
+        if (point) {
+          const subgeometry = numericSubgeometryForAnchor(point.anchor);
+          const properties = numericPropertiesForHit(point.point, { kind: "body" }, staticTarget);
+          if (subgeometry && properties.length) add({ kind: "numericProperty", label, reference, subgeometry, properties, point: point.point });
+        }
+        continue;
+      }
+      const numeric = numericReferenceGeometryFor(geometry);
+      if (!numeric) continue;
+      const properties = numericPropertiesForHit(numeric, { kind: "body" }, staticTarget);
+      if (properties.length) add({ kind: "numericProperty", label, reference, subgeometry: { kind: "body" },
+        ...(numeric.kind === "point" ? { point: numeric } : {}), properties });
+      for (const point of points) {
+        const subgeometry = numericSubgeometryForAnchor(point.anchor);
+        if (!subgeometry) continue;
+        const properties = numericPropertiesForHit(numeric, subgeometry, staticTarget);
+        if (properties.length) add({ kind: "numericProperty", label: point.label, reference, subgeometry, properties, point: point.point });
+      }
+    } else if (target.expectedGeometryInterface === "point") {
+      for (const point of points) {
+        const pointKey = point.anchor.mode === "derived" ? point.anchor.pointKey : undefined;
+        if (binding.pointKey && binding.pointKey !== pointKey) continue;
+        if (target.role === "endpoint" && (!pointKey || !isLineEndpointPointKey(pointKey))) continue;
+        if (pointKey && !binding.pointKey && !isLineEndpointPointKey(pointKey)) continue;
+        const pointReference = binding.pointKey || !pointKey ? reference : { ...reference, pointKey };
+        add({ kind: "point", label: sourceReferenceText(pointReference)!, reference: pointReference, anchor: point.anchor, point: point.point });
+      }
+    } else if (!binding.pointKey && isModuleGeometryInterfaceAssignable(binding.geometryType, target.expectedGeometryInterface)) {
+      add({ kind: "geometry", label, reference });
+    }
+  }
+  return [...options.values()];
+};
+
 export const referencePickCandidates = ({
   compiled,
   evaluation,
@@ -514,11 +616,13 @@ export const referencePickCandidates = ({
     : null;
   const context: CandidateContext = {
     target,
+    compiled,
     namespace,
     moduleSemanticContext,
     elements
   };
   const candidates: ReferencePickCandidate[] = [];
+  const targetDefinition = target ? moduleDefinitionForScope(namespace, target.sourceAnchor.scopeId) : null;
 
   for (const candidateGeometry of geometries) {
     const { templateElement: element } = candidateGeometry;
@@ -531,7 +635,7 @@ export const referencePickCandidates = ({
     }
     const actualGeometryInterface = moduleGeometryInterfaceTypeOfElement(entry.statement);
     if (!actualGeometryInterface) continue;
-    let reference = canonicalReferenceForEntry(entry, element, context);
+    let reference = canonicalReferenceForEntry(entry, element, context) ?? generatedModuleReferenceFor(candidateGeometry, entry, context);
     const generatedRootReference = reference === null
       ? sourceReferenceForGeneratedRootCandidate(candidateGeometry, entry, element, context)
       : null;
@@ -540,9 +644,15 @@ export const referencePickCandidates = ({
       geometry.elementId,
       generatedRootReference !== null
     )) continue;
+    const parameterOptions = target && targetDefinition
+      ? parameterOptionsFor({ candidate: candidateGeometry, compiled, evaluation, target, definitionId: targetDefinition, elementsById })
+      : [];
     reference ??= generatedRootReference;
     if (!reference) {
-      if (!target) candidates.push({ elementId: geometry.elementId, actualGeometryInterface, options: [], geometry,
+      if (parameterOptions.length) candidates.push({
+        elementId: geometry.elementId, actualGeometryInterface, options: parameterOptions, geometry
+      });
+      else if (!target) candidates.push({ elementId: geometry.elementId, actualGeometryInterface, options: [], geometry,
         authority: { status: "unidentifiable", reason: "No unique canonical Source reference is proven for this rendered geometry" } });
       continue;
     }
@@ -604,7 +714,7 @@ export const referencePickCandidates = ({
             : [];
         });
       if (pointOptions.length > 0) {
-        candidates.push({ elementId: geometry.elementId, actualGeometryInterface, options: pointOptions, geometry });
+        candidates.push({ elementId: geometry.elementId, actualGeometryInterface, options: [...pointOptions, ...parameterOptions], geometry });
       }
       continue;
     }
@@ -653,11 +763,11 @@ export const referencePickCandidates = ({
         });
       }
 
-      if (numericOptions.length === 0) continue;
+      if (numericOptions.length === 0 && parameterOptions.length === 0) continue;
       candidates.push({
         elementId: geometry.elementId,
         actualGeometryInterface,
-        options: numericOptions,
+        options: [...numericOptions, ...parameterOptions],
         geometry
       });
       continue;
@@ -665,7 +775,7 @@ export const referencePickCandidates = ({
     candidates.push({
       elementId: geometry.elementId,
       actualGeometryInterface,
-      options: [{ kind: "geometry", label: geometry.name, reference }],
+      options: [{ kind: "geometry", label: geometry.name, reference }, ...parameterOptions],
       geometry
     });
   }

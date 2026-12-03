@@ -19,6 +19,12 @@ example {
 The Canvas draws `Sample` at 60 mm. Importers instantiate `Seam` with their
 own arguments. The trial instance is excluded from Output Preview, SVG, and PDF.
 
+Reference Pick uses the Source location where the reference will be written.
+Inside `Seam`, pick the displayed edge as `Edge`. Inside the example, pick
+the same exported edge as `Sample::Edge`. Inside a Module, a picked input
+can refer to the parameter that receives it. If more than one parameter
+receives the same geometry, choose the intended parameter.
+
 ## Definition and instance
 
 `module` defines a reusable, closed lexical body. `instance` creates a module

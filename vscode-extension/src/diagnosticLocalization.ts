@@ -308,6 +308,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.example-invalid-statement": { en: "This statement is unavailable inside example.", ja: "example 内ではこの文を使用できません。" },
   "diagnostic.example-unproven-boundary": { en: "The example block boundary could not be determined.", ja: "example の境界を確定できません。" },
   "diagnostic.example-external-transformation-target": { en: "An example can transform only its own drawables.", ja: "example から外側の図形を変形できません。" },
+  "diagnostic.example-occurrence-inaccessible": { en: "Generated geometry {name} is local to its example.", ja: "example の generated geometry「{name}」は外側から参照できません。" },
   "diagnostic.style-property-outside-style": { en: "Style properties are allowed only inside a style block.", ja: "style プロパティは style ブロック内にのみ書けます。" },
   "diagnostic.style-nested-definition": { en: "A style definition cannot be nested inside another block.", ja: "style 定義を別のブロック内にネストできません。" },
   "diagnostic.style-block-invalid-statement": { en: "A style block may contain only visible, width, lineType, color, fill, and fillOpacity.", ja: "style ブロック内には visible / width / lineType / color / fill / fillOpacity だけを書けます。" },
