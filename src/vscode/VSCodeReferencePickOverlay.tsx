@@ -1020,17 +1020,36 @@ export const VSCodeReferencePickOverlay = ({
     owners.add(hit.candidateElementId);
     candidateOwnersByOptionKey.set(key, owners);
   }
+  const candidateOwnerNamesById = new Map<string, string>();
+  for (const geometry of evaluation.computedGeometry.values()) {
+    const name = geometry.name.trim();
+    if (name) candidateOwnerNamesById.set(geometry.elementId, name);
+  }
+  for (const element of elements) {
+    const name = element.name.trim();
+    if (name && !candidateOwnerNamesById.has(element.id)) candidateOwnerNamesById.set(element.id, name);
+  }
+  const candidateOwnerDetailFor = (hit: ReferencePickCandidateMenuHit) => {
+    const owners = candidateOwnersByOptionKey.get(referencePickCandidateOptionKey(hit.option));
+    if (!owners || owners.size <= 1) return "";
+    const referenceName = referencePickSourceForReference(hit.option.reference);
+    const ownerNames = [...owners].map(ownerId => candidateOwnerNamesById.get(ownerId) ?? "");
+    const hasDistinctReadableOwnerNames = ownerNames.every(name => name && name !== referenceName) &&
+      new Set(ownerNames).size === ownerNames.length;
+    return hasDistinctReadableOwnerNames
+      ? candidateOwnerNamesById.get(hit.candidateElementId) ?? hit.candidateElementId
+      : hit.candidateElementId;
+  };
   const pointMenuCandidates = visibleCandidateMenuHits.map((hit, index) => ({
     id: `${index}-${hit.candidateElementId}-${referencePickCandidateOptionKey(hit.option)}`,
     name: referencePickSourceForReference(hit.option.reference),
-    detail: hit.explanation
-      ? [
-          referencePickCandidateExplanationText(hit.explanation, presentation),
-          (candidateOwnersByOptionKey.get(referencePickCandidateOptionKey(hit.option))?.size ?? 0) > 1
-            ? hit.candidateElementId
-            : ""
-        ].filter(Boolean).join(" · ")
-      : `${hit.option.label} · ${hit.candidateElementId}`
+    detail: [
+      hit.explanation ? referencePickCandidateExplanationText(hit.explanation, presentation) : "",
+      hit.option.label.trim() !== referencePickSourceForReference(hit.option.reference)
+        ? hit.option.label.trim()
+        : "",
+      candidateOwnerDetailFor(hit)
+    ].filter(Boolean).join(" · ")
   }));
   const numericMenuProperties = numericPropertyMenu && session.draft.status === "active" &&
     numericPropertyMenu.requestId === session.request.requestId
@@ -1140,6 +1159,7 @@ export const VSCodeReferencePickOverlay = ({
             activeIndex={currentCandidateMenu.activeIndex}
             viewportSize={viewportSize}
             idPrefix="reference-pick-point-candidate"
+            className="reference-pick-candidate-menu"
             ariaLabel={session.target?.expectedGeometryInterface === "point" || session.target?.role === "numericPropertyBase"
               ? presentation?.text("canvas.referencePick.menu.pointCandidates", "Reference Pick point candidates") ?? "Reference Pick point candidates"
               : geometryMenuLabel}

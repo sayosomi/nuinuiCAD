@@ -425,6 +425,76 @@ describe("VSCodeReferencePickOverlay", () => {
     viewport.remove();
   });
 
+  it("keeps qualified overlapping geometry choices readable and activates their exact owners", () => {
+    const sampleId = `runtime-${"a".repeat(120)}`;
+    const anotherId = `runtime-${"b".repeat(120)}`;
+    const elements: CadElement[] = [sampleId, anotherId].map(id => ({
+      ...numericLineElement,
+      id,
+      name: "BC"
+    }));
+    const geometryFor = (id: string): ComputedLine => ({
+      ...numericLineGeometry,
+      elementId: id,
+      name: "BC",
+      start: { ...numericLineGeometry.start, elementId: `${id}:start` },
+      end: { ...numericLineGeometry.end, elementId: `${id}:end` }
+    });
+    const evaluation: EvaluationResult = {
+      ...emptyEvaluationResult(elements),
+      computedGeometry: new Map(elements.map(({ id }) => [id, geometryFor(id)])),
+      evaluatedElementIds: new Set([sampleId, anotherId]),
+      effectiveVisibleElementIds: new Set([sampleId, anotherId]),
+      effectiveEnabledElementIds: new Set([sampleId, anotherId])
+    };
+    const candidates: ReferencePickCandidate[] = [
+      {
+        elementId: sampleId,
+        actualGeometryInterface: "line",
+        options: [{ kind: "geometry", label: "Sample::BC", reference: { base: "Sample::BC" } }]
+      },
+      {
+        elementId: anotherId,
+        actualGeometryInterface: "line",
+        options: [{ kind: "geometry", label: "Another::BC", reference: { base: "Another::BC" } }]
+      }
+    ];
+    const expectedByLabel = new Map([
+      ["Sample::BC", { candidateElementId: sampleId, reference: { base: "Sample::BC" } }],
+      ["Another::BC", { candidateElementId: anotherId, reference: { base: "Another::BC" } }]
+    ]);
+    const onSelect = vi.fn<(selection: ReferencePickHover | null) => void>();
+    const { viewport, view } = renderOverlay(sessionFor({ candidates }), { onSelect }, { elements, evaluation });
+    const openMenu = () => fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+    const options = () => screen.getAllByRole("option");
+    const optionLabel = (option: HTMLElement) => option.querySelector("strong")?.textContent ?? "";
+
+    openMenu();
+    expect(options()).toHaveLength(2);
+    expect(options().map(optionLabel)).toEqual(["Another::BC", "Sample::BC"]);
+    expect(options().map(option => option.querySelector("small")?.textContent ?? "")).toEqual(["", ""]);
+    expect(document.querySelector(".canvas-overlap-candidate-menu"))
+      .toHaveClass("reference-pick-candidate-menu");
+
+    const anotherOption = options().find(option => optionLabel(option) === "Another::BC");
+    expect(anotherOption).toBeDefined();
+    fireEvent.pointerDown(anotherOption!, { button: 0 });
+    fireEvent.click(anotherOption!);
+    expect(onSelect).toHaveBeenNthCalledWith(1, expectedByLabel.get("Another::BC"));
+
+    openMenu();
+    const keyboardTargetLabel = optionLabel(options()[1]!);
+    const keyboardTarget = expectedByLabel.get(keyboardTargetLabel);
+    expect(keyboardTargetLabel).toBe("Sample::BC");
+    expect(keyboardTarget).toBeDefined();
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onSelect).toHaveBeenNthCalledWith(2, keyboardTarget);
+
+    view.unmount();
+    viewport.remove();
+  });
+
   it("uses canonical geometry alternatives, deduplicates options, and dismisses the menu without selecting", () => {
     const candidate: ReferencePickCandidate = { elementId: "Base", actualGeometryInterface: "line",
       options: [
@@ -586,16 +656,28 @@ describe("VSCodeReferencePickOverlay", () => {
   });
 
   it("keeps overlapping real owners in hit priority even when their canonical options are equal", () => {
-    const other = { ...numericLineElement, id: "Other", name: "Other" };
-    const evaluation: EvaluationResult = { ...numericLineEvaluation,
+    const baseId = `runtime-${"a".repeat(120)}`;
+    const otherId = `runtime-${"b".repeat(120)}`;
+    const base = { ...numericLineElement, id: baseId, name: "Base" };
+    const other = { ...numericLineElement, id: otherId, name: "Other" };
+    const geometryFor = (elementId: string, name: string): ComputedLine => ({
+      ...numericLineGeometry,
+      elementId,
+      name,
+      start: { ...numericLineGeometry.start, elementId: `${elementId}:start` },
+      end: { ...numericLineGeometry.end, elementId: `${elementId}:end` }
+    });
+    const evaluation: EvaluationResult = {
+      ...emptyEvaluationResult([base, other]),
       computedGeometry: new Map([
-        ["Base", numericLineGeometry],
-        ["Other", { ...numericLineGeometry, elementId: "Other", name: "Other" }]
+        [baseId, geometryFor(baseId, "Base")],
+        [otherId, geometryFor(otherId, "Other")]
       ]),
-      effectiveVisibleElementIds: new Set(["Base", "Other"]),
-      effectiveEnabledElementIds: new Set(["Base", "Other"]),
-      evaluatedElementIds: new Set(["Base", "Other"]) };
-    const candidates: ReferencePickCandidate[] = ["Base", "Other"].map(elementId => ({
+      effectiveVisibleElementIds: new Set([baseId, otherId]),
+      effectiveEnabledElementIds: new Set([baseId, otherId]),
+      evaluatedElementIds: new Set([baseId, otherId])
+    };
+    const candidates: ReferencePickCandidate[] = [baseId, otherId].map(elementId => ({
       elementId,
       actualGeometryInterface: "line",
       options: [{ kind: "geometry", label: "Mark[1]", reference: { base: "Mark", occurrenceIndex: 1 } }]
@@ -603,7 +685,7 @@ describe("VSCodeReferencePickOverlay", () => {
     const { viewport, callbacks, view } = renderOverlay(
       sessionFor({ syntax: "transformationTarget", candidates }),
       {},
-      { elements: [numericLineElement, other], evaluation }
+      { elements: [base, other], evaluation }
     );
 
     fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
@@ -611,11 +693,60 @@ describe("VSCodeReferencePickOverlay", () => {
       "This generated occurrence · Other",
       "This generated occurrence · Base"
     ]);
-    fireEvent.click(screen.getAllByRole("option")[1]!);
+    const baseOption = screen.getAllByRole("option").find(option =>
+      option.querySelector("small")?.textContent === "This generated occurrence · Base"
+    );
+    expect(baseOption).toBeDefined();
+    fireEvent.click(baseOption!);
     expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith({
-      candidateElementId: "Base",
+      candidateElementId: baseId,
       reference: { base: "Mark", occurrenceIndex: 1 }
     });
+    view.unmount();
+    viewport.remove();
+  });
+
+  it("keeps runtime IDs as owner detail when equal references have no distinct readable owner names", () => {
+    const firstId = `runtime-${"c".repeat(120)}`;
+    const secondId = `runtime-${"d".repeat(120)}`;
+    const elements: CadElement[] = [firstId, secondId].map(id => ({
+      ...numericLineElement,
+      id,
+      name: "BC"
+    }));
+    const geometryFor = (id: string): ComputedLine => ({
+      ...numericLineGeometry,
+      elementId: id,
+      name: "BC",
+      start: { ...numericLineGeometry.start, elementId: `${id}:start` },
+      end: { ...numericLineGeometry.end, elementId: `${id}:end` }
+    });
+    const evaluation: EvaluationResult = {
+      ...emptyEvaluationResult(elements),
+      computedGeometry: new Map(elements.map(({ id }) => [id, geometryFor(id)])),
+      evaluatedElementIds: new Set([firstId, secondId]),
+      effectiveVisibleElementIds: new Set([firstId, secondId]),
+      effectiveEnabledElementIds: new Set([firstId, secondId])
+    };
+    const candidates: ReferencePickCandidate[] = [firstId, secondId].map(elementId => ({
+      elementId,
+      actualGeometryInterface: "line",
+      options: [{ kind: "geometry", label: "Mark[1]", reference: { base: "Mark", occurrenceIndex: 1 } }]
+    }));
+    const { viewport, view } = renderOverlay(
+      sessionFor({ syntax: "transformationTarget", candidates }),
+      {},
+      { elements, evaluation }
+    );
+
+    fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+
+    expect(screen.getAllByRole("option").map(option => option.querySelector("small")?.textContent).sort())
+      .toEqual([
+        `This generated occurrence · ${firstId}`,
+        `This generated occurrence · ${secondId}`
+      ].sort());
+
     view.unmount();
     viewport.remove();
   });

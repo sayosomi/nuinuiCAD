@@ -153,4 +153,30 @@ describe("shared stylesheet host layout ownership", () => {
     );
     expect(sideHandleEnds).not.toBeNull();
   });
+
+  it("bounds and wraps only ordinary Reference Pick candidate menus", () => {
+    const referencePickMenu = ruleBody(".canvas-overlap-candidate-menu.reference-pick-candidate-menu");
+    expect(referencePickMenu).toMatch(/box-sizing:\s*border-box/);
+    expect(referencePickMenu).toMatch(/width:\s*max-content/);
+    expect(referencePickMenu).toMatch(/min-width:\s*0/);
+    expect(referencePickMenu).toMatch(/max-width:\s*calc\(100% - 16px\)/);
+
+    const referencePickRow = ruleBody(".reference-pick-candidate-menu button");
+    expect(referencePickRow).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+    expect(referencePickRow).toMatch(/min-width:\s*0/);
+    expect(referencePickRow).toMatch(/overflow-wrap:\s*anywhere/);
+
+    const referencePickText = ruleBody(
+      ".reference-pick-candidate-menu button > strong,\n.reference-pick-candidate-menu button > small"
+    );
+    expect(referencePickText).toMatch(/min-width:\s*0/);
+    expect(referencePickText).toMatch(/max-width:\s*100%/);
+    expect(referencePickText).toMatch(/white-space:\s*normal/);
+    expect(referencePickText).toMatch(/overflow-wrap:\s*anywhere/);
+
+    expect(ruleBody(".canvas-overlap-candidate-menu"))
+      .toMatch(/overflow-y:\s*auto/);
+    expect(ruleBody(".canvas-overlap-candidate-menu"))
+      .toMatch(/max-height:\s*min\(420px, calc\(100vh - 16px\)\)/);
+  });
 });

@@ -125,6 +125,20 @@ describe("queryDslCompletion", () => {
     expect(argument?.candidates.every((candidate) => candidate.kind === "argumentName")).toBe(true);
   });
 
+  it("offers Module parameter references inside exported construction arguments", () => {
+    const source = [
+      "nui 1",
+      "module Draft(input: line) {",
+      "  export line Use = offset(sources: [in], distance: 1, side: @left)",
+      "}"
+    ].join("\n");
+    const result = exactQuery(source, "in], distance", 2);
+    const inputStart = source.indexOf("[in]") + 1;
+
+    expect(labels(result)).toContain("input");
+    expect(result?.replacementRange).toEqual({ from: inputStart, to: inputStart + 2 });
+  });
+
   it("exposes the value-for binder only inside its scalar body", () => {
     const source = [
       "nui 1",

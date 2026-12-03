@@ -4,9 +4,11 @@ import {
   bareConstructionFor,
   constructionCandidatesFor,
   constructionFor,
+  isGeometryDeclarationCategory,
   type DslConstructionCategory,
   type DslConstructionSpec
 } from "./dslConstructions";
+import { dslStatementKeywords } from "./dslStatementKeywords";
 
 export type DslCallCompletionContext =
   | { kind: "construction"; from: number; to: number; category: DslConstructionCategory }
@@ -109,6 +111,8 @@ const trimStart = (source: string, from: number, to = source.length) => {
   return from;
 };
 
+const leadingIdentifierAt = (source: string): string | null => source.match(/^[A-Za-z_][A-Za-z0-9_]*/)?.[0] ?? null;
+
 const tokenStartAt = (source: string, pos: number, floor: number) => {
   let start = pos;
   while (start > floor && identifierPart.test(source[start - 1])) start -= 1;
@@ -116,8 +120,14 @@ const tokenStartAt = (source: string, pos: number, floor: number) => {
 };
 
 const categoryAt = (source: string): DslConstructionCategory | null => {
-  const match = source.match(/^[A-Za-z_][A-Za-z0-9_]*/);
-  return match && categories.has(match[0] as DslConstructionCategory) ? match[0] as DslConstructionCategory : null;
+  const leading = leadingIdentifierAt(source);
+  if (leading && categories.has(leading as DslConstructionCategory)) return leading as DslConstructionCategory;
+  if (leading !== dslStatementKeywords.export || !/\s/.test(source[leading.length] ?? "")) return null;
+  const categoryStart = trimStart(source, leading.length);
+  const exportedCategory = leadingIdentifierAt(source.slice(categoryStart));
+  return exportedCategory && isGeometryDeclarationCategory(exportedCategory)
+    ? exportedCategory
+    : null;
 };
 
 const argumentContextAt = (
@@ -201,8 +211,6 @@ const constructionContextAt = (
  * argument-key slot. This intentionally runs before a complete parse exists,
  * so partial vertical statements keep completing without a parallel grammar.
  */
-const leadingIdentifierAt = (source: string): string | null => source.match(/^[A-Za-z_][A-Za-z0-9_]*/)?.[0] ?? null;
-
 const transformationHeaderContextAt = (
   source: string,
   pos: number,

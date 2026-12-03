@@ -4,6 +4,63 @@ import { dslCallAuthoringContextAt } from "./dslCallAuthoringContext";
 import { compileDslDocument } from "./dslDocument";
 import { queryDslReferencePickTargetResolution } from "./dslReferencePickQuery";
 
+describe("exported Module construction call authoring", () => {
+
+  it("preserves physical spans and Module statement identity in multiline exported calls", () => {
+    const source = [
+      "nui 1",
+      "module Draft(input: line) {",
+      "  export line Use = offset(",
+      "    sources: [input],",
+      "    distance: 1,",
+      "    side: @left",
+      "  )",
+      "}"
+    ].join("\n");
+    const sourceRevision = 31;
+    const position = source.indexOf("input", source.indexOf("sources:")) + 2;
+    const context = dslCallAuthoringContextAt({ normalizedSource: source, sourceRevision }, position);
+
+    expect(context).toMatchObject({
+      kind: "construction",
+      callee: { name: "offset", openParen: source.indexOf("offset(") + "offset".length },
+      argument: { index: 0 },
+      sourceOrderAnchor: { statementIndex: 2 },
+      sourceRevision,
+      sourcePosition: position
+    });
+    expect(source.slice(context!.callee.span.from, context!.callee.span.to)).toBe("offset");
+    expect(source.slice(context!.argument.label!.from, context!.argument.label!.to)).toBe("sources");
+    expect(source.slice(context!.argument.value!.from, context!.argument.value!.to)).toBe("[in");
+    expect(source.slice(context!.sourceOrderAnchor.statementRange.from, context!.sourceOrderAnchor.statementRange.to).trimStart())
+      .toContain("export line Use = offset(");
+    expect(context!.logicalSourceSegments.some((segment) =>
+      segment.physicalFrom <= position && position <= segment.physicalTo
+    )).toBe(true);
+  });
+
+  it("keeps an incomplete exported construction call in the tolerant authoring lane", () => {
+    const source = [
+      "nui 1",
+      "module Draft(input: line) {",
+      "  export line Use = offset(",
+      "    sources: [input],",
+      "    distance: "
+    ].join("\n");
+    const sourceRevision = 32;
+    const context = dslCallAuthoringContextAt({ normalizedSource: source, sourceRevision }, source.length);
+
+    expect(context).toMatchObject({
+      kind: "construction",
+      callee: { name: "offset" },
+      argument: { index: 1 },
+      sourceOrderAnchor: { statementIndex: 2 },
+      sourceRevision,
+      sourcePosition: source.length
+    });
+  });
+});
+
 describe("call authoring physical label spans", () => {
   it("keeps the exact D1 reduced label before whitespace and a colon", () => {
     // Same frozen D1 source as the public query matrix; no additional exploration unit.

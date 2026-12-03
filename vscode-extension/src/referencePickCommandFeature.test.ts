@@ -10,11 +10,12 @@ import {
   type DependencySavedSourceSnapshot,
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
-import { createLanguageAnalysisSession } from "./languageAnalysisSession";
+import { createLanguageAnalysisSession, currentCompiledSemanticSnapshotFor } from "./languageAnalysisSession";
 import { referencePickTargetProofFor } from "../../src/vscode/referencePickProtocol";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
+import generatedInputFixture from "../../test/fixtures/issue-1760/generated-input.nui?raw";
 
 const mocks = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => unknown>(),
@@ -926,6 +927,60 @@ group Outer {
     expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({ browse: true, normalizedSourceOffset: 0 }));
     expect(bridge.start).toHaveBeenCalledTimes(1);
     expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+
+    feature.dispose();
+  });
+
+  it("starts target-bound Pick for the exported generated-input fixture with exact Source proof", async () => {
+    const source = generatedInputFixture;
+    const targetStart = source.indexOf("[input]");
+    const inputStart = targetStart + 1;
+    const caret = inputStart + 2;
+    const editor = createEditorForSource(source, caret);
+    mocks.activeTextEditor = editor;
+    mocks.showTextDocument.mockResolvedValue(editor);
+    const languageSession = createLanguageAnalysisSession(source);
+    const sourceSnapshot = { normalizedSource: source, sourceRevision: languageSession.getSourceRevision() };
+    const semantic = currentCompiledSemanticSnapshotFor(languageSession, sourceSnapshot);
+    if (!semantic) throw new Error("genuine language analysis snapshot was unavailable");
+    const target = queryDslReferencePickTarget({
+      source: sourceSnapshot,
+      position: caret,
+      semantic: { sourceRevision: semantic.sourceRevision, sourceText: source, compiled: semantic.compiled }
+    });
+    if (!target) throw new Error("exported construction target did not resolve from the session analysis");
+    const expectedProof = referencePickTargetProofFor(source, target);
+    const { panel } = createPanel();
+    const bridge = createBridge();
+    mocks.bridgeFactory.mockReturnValue(bridge);
+    const feature = registerVscodeReferencePickFeature({
+      languageAnalysisSessionFor: () => languageSession,
+      ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true })
+    });
+
+    const command = mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID);
+    if (!command) throw new Error("reference pick command was not registered");
+    await command();
+
+    const options = mocks.bridgeFactory.mock.calls[0]?.[0];
+    expect(options).toMatchObject({
+      editor,
+      languageAnalysisSession: languageSession,
+      normalizedSourceOffset: targetStart,
+      expectedTargetProof: expectedProof
+    });
+    expect(options?.browse).toBeUndefined();
+    expect(expectedProof).toMatchObject({
+      expectedGeometryInterface: "path",
+      role: "geometry",
+      multiplicity: "multiple",
+      range: { from: targetStart, to: targetStart + "[input]".length },
+      oldText: "[input]"
+    });
+    expect(source.slice(expectedProof?.sourceAnchor.statementRange.from, expectedProof?.sourceAnchor.statementRange.to).trimStart())
+      .toContain("export line Use = offset(");
+    expect(editor.selection.active.offset).toBe(caret);
+    expect(bridge.start).toHaveBeenCalledTimes(1);
 
     feature.dispose();
   });
