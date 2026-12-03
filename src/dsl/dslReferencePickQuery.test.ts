@@ -5,6 +5,7 @@ import {
   queryDslReferencePickTarget,
   queryDslReferencePickTargetResolution
 } from "@nuinuicad/nui-language";
+import generatedInputFixture from "../../test/fixtures/issue-1760/generated-input.nui?raw";
 
 const compileWithIds = (source: string, sourceRevision = 17): CompiledDslDocument => {
   const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
@@ -32,6 +33,78 @@ const sliceRange = (source: string, result: ReturnType<typeof queryDslReferenceP
 const expectNoCompilerErrors = (compiled: CompiledDslDocument) => {
   expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 };
+
+describe("exported geometry construction target contrast", () => {
+  const ordinarySource = generatedInputFixture.replace("  export line Use =", "  line Use =");
+
+  const resolutionAtInput = (source: string, sourceRevision = 17) => {
+    const compiled = compileWithIds(source, sourceRevision);
+    const position = source.indexOf("input", source.indexOf("sources: ["));
+    const resolution = queryDslReferencePickTargetResolution({
+      source: { normalizedSource: source, sourceRevision },
+      position,
+      semantic: { sourceRevision, compiled }
+    });
+    return { compiled, position, resolution, sourceRevision };
+  };
+
+  const expectExactModuleInputTarget = (source: string) => {
+    const { compiled, resolution } = resolutionAtInput(source);
+    expectNoCompilerErrors(compiled);
+    expect(resolution).toMatchObject({
+      kind: "target",
+      target: {
+        expectedGeometryInterface: "path",
+        role: "geometry",
+        multiplicity: "multiple",
+        range: {
+          from: source.indexOf("[input]"),
+          to: source.indexOf("[input]") + "[input]".length
+        }
+      }
+    });
+    if (resolution.kind !== "target") return;
+    expect(source.slice(resolution.target.range.from, resolution.target.range.to)).toBe("[input]");
+    expect(resolution.target.sourceAnchor).toMatchObject({
+      sourceRevision: 17,
+      statementIndex: expect.any(Number),
+      sourceOrderIndex: expect.any(Number),
+      scopeId: expect.any(String)
+    });
+    expect(resolution.target.sourceAnchor.statementId).toBeTruthy();
+    expect(resolution.target.sourceAnchor.sourceOrderIndex).toBe(resolution.target.sourceAnchor.statementIndex);
+    expect(source.slice(
+      resolution.target.sourceAnchor.statementRange.from,
+      resolution.target.sourceAnchor.statementRange.to
+    )).toContain("Use = offset(");
+    const namespace = compiled.sourceLexicalNamespace;
+    const ownerScope = namespace?.scopeIndex.scopes.get(resolution.target.sourceAnchor.scopeId);
+    expect(ownerScope).toMatchObject({ kind: "module", openingStatementIndex: expect.any(Number) });
+    expect(namespace?.scopeIndex.scopeOfStatement.get(resolution.target.sourceAnchor.statementIndex))
+      .toBe(resolution.target.sourceAnchor.scopeId);
+  };
+
+  it("resolves the non-exported declaration as a positive control", () => {
+    expect(generatedInputFixture).toContain("showGenerated: true");
+    expect(ordinarySource.replace("  line Use =", "  export line Use =")).toBe(generatedInputFixture);
+    expectExactModuleInputTarget(ordinarySource);
+  });
+
+  it("resolves the exported declaration at the same exact target", () => {
+    expectExactModuleInputTarget(generatedInputFixture);
+  });
+
+  it("keeps the exported target behind the exact Source revision guard", () => {
+    const { compiled, position, sourceRevision } = resolutionAtInput(generatedInputFixture);
+    const stale = queryDslReferencePickTargetResolution({
+      source: { normalizedSource: generatedInputFixture, sourceRevision: sourceRevision + 1 },
+      position,
+      semantic: { sourceRevision, compiled }
+    });
+
+    expect(stale).toEqual({ kind: "none" });
+  });
+});
 
 describe("queryDslReferencePickTarget", () => {
   it("classifies canonical construction point, endpoint, broad path, and reference-list targets", () => {

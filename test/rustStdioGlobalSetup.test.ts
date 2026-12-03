@@ -10,7 +10,8 @@ const outputPreviewFile = targetFile("src/vscode/OutputPreviewApp.test.tsx");
 const existingTargetFiles = [
   targetFile("test/rootConstPointRust.integration.test.ts"),
   targetFile("test/vscodeGraphForwarding.integration.test.tsx"),
-  targetFile("vscode-extension/src/multiDocumentHost.test.ts")
+  targetFile("vscode-extension/src/multiDocumentHost.test.ts"),
+  targetFile("src/model/referencePickCandidateScopes.test.ts")
 ];
 const migratedTargetFiles = [
   targetFile("test/moduleQualifiedGeometryPropertyRust.integration.test.ts"),

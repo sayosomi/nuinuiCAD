@@ -23,6 +23,35 @@ describe("dslCallCompletionContextAt", () => {
     ]);
   });
 
+  it("recognizes exported geometry calls without shifting the authored argument span", () => {
+    const source = [
+      "export line Use = offset(",
+      "  sources: [input],",
+      "  distance: 1,",
+      "  side: @left",
+      ")"
+    ].join("\n");
+    const position = source.indexOf("sources") + 3;
+    const context = dslCallCompletionContextAt(source, position);
+
+    expect(context).toMatchObject({
+      kind: "argument",
+      spec: { category: "line", construction: "offset" },
+      usedArgumentNames: new Set(["sources", "distance", "side"])
+    });
+    expect(context?.kind === "argument" && source.slice(context.from, context.to)).toBe("sou");
+  });
+
+  it("keeps exported classification tolerant but rejects illegal, unknown, and commented controls", () => {
+    expect(atEnd("export line Use = off")).toMatchObject({ kind: "construction", category: "line" });
+    expect(atEnd("export line Use = offset(")).toMatchObject({ kind: "argument", spec: { construction: "offset" } });
+    expect(atEnd("export group G = group(")).toBeNull();
+    expect(atEnd("export unknown G = offset(")).toBeNull();
+    const commented = "// export line Use = offset(sources: [input], distance: 1, side: @left)";
+    expect(dslCallCompletionContextAt(commented, commented.indexOf("input") + 2)).toBeNull();
+    expect(atEnd("export line Use = unknown(")).toBeNull();
+  });
+
   it("keeps the retired drawable out of ordinary call completion", () => {
     const context = atEnd("line L = transformCopy(");
     expect(context).toBeNull();

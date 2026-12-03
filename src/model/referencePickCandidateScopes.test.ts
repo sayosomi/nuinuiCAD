@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileDslDocument, resolveSourceLexicalPath, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
@@ -8,6 +8,7 @@ import { createRustStdioParityClient } from "../../test/evaluationParitySupport"
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { referencePickCandidates } from "./referencePickCandidates";
 import pickExample from "../../test/fixtures/issue-1760/pick.nui?raw";
+import generatedInputFixture from "../../test/fixtures/issue-1760/generated-input.nui?raw";
 
 const REVISION = 52;
 
@@ -305,7 +306,13 @@ it("uses the exact member of a geometry collection input", () => {
 
 describe("generated Module parameter Pick in both evaluators", () => {
   let rust: ReturnType<typeof createRustStdioParityClient>;
-  beforeAll(() => { rust = createRustStdioParityClient(process.cwd()); }, 120_000);
+  beforeAll(() => {
+    const prebuiltBinaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof prebuiltBinaryPath !== "string" || !prebuiltBinaryPath) {
+      throw new Error("Vitest did not provide a prebuilt Rust evaluation binary path");
+    }
+    rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
+  }, 120_000);
   afterAll(() => rust?.dispose());
 
   const draft = [
@@ -323,12 +330,25 @@ describe("generated Module parameter Pick in both evaluators", () => {
   const assertPicks = async (
     source: string,
     expected: { base: string; occurrenceIndex?: number }[][],
-    runtimeError?: RegExp
+    runtimeError?: RegExp,
+    presentation?: "visible-generated" | "hidden-generated"
   ) => {
     const compiled = compileSource(source);
     expect(compiled.diagnostics).toEqual([]);
     const { elements, options } = evaluationInput(compiled);
     const target = targetAt(source, compiled, "sources: [input]");
+    if (presentation) {
+      const inputRange = { from: source.indexOf("[input]"), to: source.indexOf("[input]") + "[input]".length };
+      expect(target).toMatchObject({
+        expectedGeometryInterface: "path",
+        role: "geometry",
+        multiplicity: "multiple",
+        range: inputRange
+      });
+      expect(source.slice(target.range.from, target.range.to)).toBe("[input]");
+      const targetScope = compiled.sourceLexicalNamespace?.scopeIndex.scopes.get(target.sourceAnchor.scopeId);
+      expect(targetScope?.kind).toBe("module");
+    }
     for (const [engine, evaluation] of [
       ["TypeScript", evaluateElements(elements, options)],
       ["Rust", evaluationPayloadToResult(await rust.evaluate(elements, options))]
@@ -340,14 +360,44 @@ describe("generated Module parameter Pick in both evaluators", () => {
       expect(rows, engine).toHaveLength(expected.length);
       expect(rows.map(row => candidates.find(candidate => candidate.elementId === row.generatedElementId)?.options
         .map(option => option.reference) ?? []), engine).toEqual(expected);
+      if (presentation) {
+        const generatedIds = rows.map(row => row.generatedElementId);
+        expect(rows.map(row => {
+          const geometry = evaluation.computedGeometry.get(row.generatedElementId);
+          return geometry?.kind === "line" ? geometry.start.y : null;
+        }), engine)
+          .toEqual([0, 1, 2]);
+        expect(generatedIds.map(id => evaluation.effectiveVisibleElementIds?.has(id) ?? false), engine)
+          .toEqual(presentation === "visible-generated" ? [true, true, true] : [false, false, false]);
+        const forGroupId = rows[0]?.forGroupId;
+        expect(forGroupId && evaluation.forGroupEffectiveShowGeneratedIds?.has(forGroupId) === true, engine)
+          .toBe(presentation === "visible-generated");
+        if (presentation === "visible-generated") {
+          const use = elements.find(element => element.name === "Use");
+          expect(use, engine).toBeDefined();
+          expect(use && evaluation.computedGeometry.get(use.id), engine).toMatchObject({ start: { y: 3 } });
+        }
+      }
     }
   };
 
-  it.each(["2", "1 + 1", "index"])("uses only the third occurrence with Mark[%s]", async (selector) => {
-    await assertPicks([...draft,
-      "example {", "  const index: number = 2", ...marks,
-      `  instance Sample = Draft(input: Mark[${selector}])`, "}"
-    ].join("\n"), [[], [], [{ base: "input" }]]);
+  it.each([
+    { selector: "2", source: generatedInputFixture },
+    { selector: "1 + 1", source: generatedInputFixture.replace("Mark[2]", "Mark[1 + 1]") },
+    {
+      selector: "index",
+      source: generatedInputFixture.replace(
+        "  instance Sample = Draft(input: Mark[2])",
+        "  const index: number = 2\n  instance Sample = Draft(input: Mark[index])"
+      )
+    }
+  ])("uses only the third visible occurrence with exported Mark[$selector]", async ({ source }) => {
+    await assertPicks(source, [[], [], [{ base: "input" }]], undefined, "visible-generated");
+  });
+
+  it("retains the hidden generated-row control when showGenerated is false", async () => {
+    const source = generatedInputFixture.replace("showGenerated: true", "showGenerated: false");
+    await assertPicks(source, [[], [], [{ base: "input" }]], undefined, "hidden-generated");
   });
 
   it("distinguishes nested instances with different parameter bindings", async () => {
