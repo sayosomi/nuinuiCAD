@@ -74,6 +74,26 @@ describe("DSL Signature Help query", () => {
     });
   });
 
+  it("projects active construction metadata for an exported Module declaration", () => {
+    const source = [
+      "nui 1",
+      "module Draft(input: line) {",
+      "  export line Use = offset(sources: [input], distance: 1, side: @left)",
+      "}"
+    ].join("\n");
+    const result = queryAt(source, source.indexOf("distance: ") + "distance: ".length);
+    const parameters = result?.signatures[0]?.parameters ?? [];
+
+    expect(result).toMatchObject({
+      signatures: [expect.objectContaining({ name: "offset" })],
+      activeParameter: 1
+    });
+    expect(parameters.find((parameter) => parameter.name === "sources")).toMatchObject({
+      documentation: { key: "signatureHelp.parameter.lineReferenceList" }
+    });
+    expect(parameters.find((parameter) => parameter.name === "distance")).toMatchObject({ type: "number" });
+  });
+
   it("projects canonical construction defaults and boolean choices", () => {
     const result = queryAt("nui 1\nline L = offset(sources: ");
     const parameters = result?.signatures[0]?.parameters ?? [];
