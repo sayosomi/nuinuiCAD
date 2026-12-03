@@ -107,7 +107,7 @@ the frozen-contract refinement: later G cases distinguish analytic lengths
 25 and 65, while retaining asymmetric coordinates, stages and owners.
 
 [dispositions.tsv](dispositions.tsv) lists all 64 final outcomes and both source
-hashes. [case-evidence.json](case-evidence.json) retains, per A/B and selected
+hashes. [`case-evidence.json`](https://github.com/sayosomi/nuinuiCAD/blob/1edb895220869a52208015bce7dacbb82dbf7c4c/test/fixtures/issue1419/case-evidence.json) retains historical evidence per A/B and selected
 contrast, the independent scalar/collection/geometry expectations, immutable
 incoming/next/final traces, activated paths, exact diagnostic owners, production
 mode and serialized input hash. `repaired-then-PASS` identifies cells actually
