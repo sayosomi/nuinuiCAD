@@ -12,10 +12,18 @@ program entries. Positive cases also require zero stray geometry-value errors.
 
 ## Coverage union
 
-`coverage-union.json` retains all 768 original slots, their initial classifications,
-exact historical evidence/control references, original source attempts, normative
-legality proofs, current source hashes, duplicate representatives, final dispositions,
-endpoint targets, measured results and serialized production-input hashes.
+The historical ledger retains all 768 original slots and 154 adjacent cells,
+including source attempts, classifications, legality proofs, measured results
+and serialized input hashes. It is not an input to the current regression tests.
+The two relevant revisions are intentionally distinct:
+
+- [Ledger as last carried in the tree, after the #1697 source-syntax cutover](https://github.com/sayosomi/nuinuiCAD/blob/ffbc74f78f71c543cae62e20df13ffa51604fd5d/test/fixtures/issue1412/coverage-union.json)
+  (Git blob `cfed9b8361081cf5c4bfd45316c3971e9c28733b`). Use this revision to recover the exact bytes removed in #1868.
+- [Original #1412 closure evidence](https://github.com/sayosomi/nuinuiCAD/blob/3b1db517c85ac65b858d075d69412e9763232e33/test/fixtures/issue1412/coverage-union.json)
+  (Git blob `9cafd02a88144ecf32b3790df03338fa4271718c`). Use this revision to inspect the original run provenance and source syntax.
+
+Retrieve either version with `git show <revision>:test/fixtures/issue1412/coverage-union.json`.
+
 `cases.ts` generates the eight closed Cartesian products without probing a compiler.
 `adjacent.json` retains reductions, passing contrasts, original direct-branch
 counterparts and selected-invalid-branch counterparts.
@@ -119,7 +127,7 @@ gates; implementation verification does not claim those outcomes.
 
 ## Changed files
 
-The complete implementation and retained evidence touch these 21 files:
+The original implementation and retained evidence touched these 21 files:
 
 ```text
 docs/dsl/en/builtins.md
