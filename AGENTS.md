@@ -147,6 +147,33 @@ authoritative and must revalidate exact current state. Surface-only commands
 should remain available throughout their broad Palette scope and should not gain
 target-based enablement.
 
+For features needed only when a user invokes an operation, do not start extra
+semantic searches, index or snapshot construction, session acquisition or
+synchronization that triggers analysis, compilation, runtime evaluation, trace
+collection, or plan generation merely to decide availability, populate UI, or
+prefetch. This applies to normal editing, open/save, caret or selection changes,
+editor switches, Hover, diagnostics, ordinary Canvas evaluation, Palette and
+menu display, and Code Action listing even when the user opens the list
+explicitly. Selecting the action, not requesting the list, is the invocation.
+
+Keep existing surface and menu contracts. Use inexpensive existing surface,
+context and selection checks, and writability only when the operation writes.
+Reuse available canonical exact-current results without triggering new work; a
+missing result does not justify starting feature-specific analysis early. Once
+invoked, resolve and validate the exact target, availability, value or edit
+plan through the canonical owner. Preserve identity, revision, cancellation,
+stale-result and source-write proof, and safely refuse unproved actions. Do not
+introduce another resolver, evaluator or cache owner, or treat stale or last-good
+results as current.
+
+Keep necessary automatic diagnostics, normal drawing and Canvas evaluation,
+and standard completion, including legitimate reuse of their canonical results.
+Changing an existing automatic feature requires its own approved contract. An
+exception for early work specific to an invocation-only feature must be
+approved in its Issue and identify the concrete user benefit, why a cheaper
+alternative is insufficient, the canonical owner and execution path, and
+supporting evidence and independent acceptance criteria.
+
 Global shortcuts must not interfere with normal text and number entry. When an
 `input`, `textarea`, `select`, or `contenteditable` element is focused,
 ordinary typing and editing shortcuts continue to work normally.
@@ -233,6 +260,17 @@ filterable with three-digit element counts.
 
 Treat large reference images as assets, not ordinary lightweight elements. Undo
 history should reference large assets by ID and must not duplicate image data.
+
+For performance changes, use the same fixture and real production path to
+demonstrate the unwanted work on the baseline and its absence on the candidate.
+Use separate independent oracles for that absence and for the continued
+correctness and safety of normal behavior and any affected explicit operation.
+Retain justified work bounds, tolerances, exact call-count assertions, and
+required repetitions. Report timings and ratios with their conditions as
+supporting evidence, not as a substitute for those oracles. Do not shift the
+same work to another owner, event, debounce, or background task, or count stale
+results as correct. Do not omit inconvenient cases or failures, weaken tests,
+or remove needed behavior to make the measurements look better.
 
 ## Testing and quality
 
