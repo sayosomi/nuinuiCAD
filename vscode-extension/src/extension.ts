@@ -11,6 +11,7 @@ import {
 import { analyzeCanvasOpenPhaseEvidence, createCanvasOpenPhaseRecorder, type CanvasOpenPhaseRecorder } from "../../src/performance/canvasOpenPhaseTracker";
 import type { CanvasOpenFrameAcknowledgement } from "../../src/performance/canvasOpenFrameObserver";
 import { createNuiRuntimeEvaluationService } from "./runtimeEvaluationService";
+import { createOutputPreviewExportValidity } from "./outputPreviewExportValidity";
 import { CanvasImageResources } from "./canvasImageResources";
 import type { VscodeCanvasImageResources } from "../../src/vscode/protocol";
 import { createHash, randomBytes } from "node:crypto";
@@ -910,6 +911,23 @@ export const activate = (
       range.to <= normalizedSource.length;
   };
 
+  const canvasImageRuntime = createNuiRuntimeEvaluationService({
+    rustProcessOwner,
+    isDocumentCurrent: (uri, version) => vscode.workspace.textDocuments.some((document) =>
+      documentKey(document) === uri && document.version === version
+    )
+  });
+  context.subscriptions.push({ dispose: () => canvasImageRuntime.dispose() });
+  const outputPreviewExportValidity = createOutputPreviewExportValidity({
+    documentKey,
+    canonicalDocumentUri: document => String(canonicalVscodeDocumentId(document.uri)),
+    isOpenDocument: document => vscode.workspace.textDocuments.includes(document),
+    analysisFor: document => languageAnalysisSessionFor(document),
+    graphHost: activeVscodeMultiDocumentHost,
+    runtime: canvasImageRuntime,
+    rustTransport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>
+  });
+
   const outputPreviewFeature = registerOutputPreviewFeature({
     registry: {
       get: (documentUri) => sessions.get(documentUri, "outputPreview"),
@@ -987,6 +1005,7 @@ export const activate = (
     canonicalDocumentUri: (document) => String(canonicalVscodeDocumentId(document.uri)),
     graphSnapshotFor: outputPreviewGraphSnapshotFor,
     revalidateGraphAuthority: revalidateOutputPreviewGraphAuthority,
+    exportValidity: outputPreviewExportValidity,
     sameDocument,
     isOpenDocument,
     visibleEditorFor,
@@ -1674,13 +1693,6 @@ export const activate = (
     return session;
   };
 
-  const canvasImageRuntime = createNuiRuntimeEvaluationService({
-    rustProcessOwner,
-    isDocumentCurrent: (uri, version) => vscode.workspace.textDocuments.some((document) =>
-      documentKey(document) === uri && document.version === version
-    )
-  });
-  context.subscriptions.push({ dispose: () => canvasImageRuntime.dispose() });
   const canvasImageResources = new WeakMap<vscode.WebviewPanel, CanvasImageResources>();
   const imageResourcesFor = (panel: vscode.WebviewPanel, document: vscode.TextDocument): VscodeCanvasImageResources => {
     let resources = canvasImageResources.get(panel);

@@ -73,6 +73,18 @@ export const outputPreviewTranslationCatalog = {
     en: "Save the Source before exporting.",
     ja: "Sourceを保存してからエクスポートしてください"
   },
+  "outputPreview.fixSourceErrors": {
+    en: "Fix Source errors before exporting.",
+    ja: "Sourceのエラーを修正してからエクスポートしてください。"
+  },
+  "outputPreview.checkingSource": {
+    en: "Checking the Source for export…",
+    ja: "エクスポート前にSourceを確認しています…"
+  },
+  "outputPreview.sourceValidityUnavailable": {
+    en: "The current Source could not be verified for export.",
+    ja: "現在のSourceをエクスポートできるか確認できませんでした。"
+  },
   "outputPreview.exportPdf": {
     en: "Export PDF",
     ja: "PDF をエクスポート"
