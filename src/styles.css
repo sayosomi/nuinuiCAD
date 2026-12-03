@@ -4396,6 +4396,12 @@ textarea {
   pointer-events: none;
 }
 
+.canvas-viewport:has([data-reference-pick-ui="true"] > .canvas-overlap-candidate-menu) :is(.command-ribbon-layer, .canvas-layer-panel),
+.canvas-viewport:has([data-reference-pick-ui="true"] > .canvas-overlap-candidate-menu) :is(.command-ribbon-layer, .canvas-layer-panel) * {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .canvas-viewport-controls {
   position: absolute;
   z-index: 1;

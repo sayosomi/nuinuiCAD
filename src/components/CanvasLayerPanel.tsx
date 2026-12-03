@@ -23,6 +23,14 @@ const RIBBON_CLEARANCE = 8;
 
 const rectFor = (element: HTMLElement): DOMRect => element.getBoundingClientRect();
 
+const ribbonSuppressedForReferencePickPopup = (element: HTMLElement): boolean => {
+  const viewport = element.closest<HTMLElement>(".canvas-viewport");
+  return Boolean(
+    element.closest(".command-ribbon-layer") &&
+    viewport?.querySelector('[data-reference-pick-ui="true"] > .canvas-overlap-candidate-menu')
+  );
+};
+
 const layoutFor = (panel: HTMLFieldSetElement, viewport: HTMLElement): CanvasLayerPanelLayout => {
   const viewportRect = rectFor(viewport);
   const panelRect = rectFor(panel);
@@ -61,9 +69,10 @@ const visibleElement = (element: HTMLElement): boolean => {
   let current: HTMLElement | null = element;
   while (current) {
     const style = window.getComputedStyle(current);
+    const referencePickRibbonSuppression = ribbonSuppressedForReferencePickPopup(current);
     if (
       style.display === "none" ||
-      style.visibility === "hidden" ||
+      (style.visibility === "hidden" && !referencePickRibbonSuppression) ||
       style.visibility === "collapse" ||
       Number.parseFloat(style.opacity) === 0 ||
       current.hidden ||
