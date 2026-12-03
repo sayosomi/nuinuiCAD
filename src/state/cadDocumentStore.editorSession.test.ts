@@ -24,6 +24,10 @@ describe("cadDocumentStore editor mutation boundary", () => {
   afterEach(() => unregister());
 
   it("flushes then rejects an old-model commit and clears preview", () => {
+    useCadDocumentStore.getState().replaceTextDocument(onePointSource(), {
+      currentFilePath: null,
+      dirtySinceSave: false
+    });
     const flush = vi.fn(() => "flushed" as const);
     unregister = registerSourceEditSession({
       hasPendingText: () => true,

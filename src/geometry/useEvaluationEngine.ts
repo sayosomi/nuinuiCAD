@@ -88,6 +88,7 @@ export const useEvaluationEngine = (
   const moduleConditionalOwnerStatementIdByElementId = options.moduleConditionalOwnerStatementIdByElementId;
   const moduleForGroupExecutionOwnerByElementId = options.moduleForGroupExecutionOwnerByElementId;
   const moduleMaterialization = options.moduleMaterialization;
+  const moduleParameterOccurrenceRequests = options.moduleParameterOccurrenceRequests;
   const geometryValueProgram = options.geometryValueProgram;
   const geometryInputTargetsByElementId = options.geometryInputTargetsByElementId;
   const geometryCollectionNodesByValueId = options.geometryCollectionNodesByValueId;
@@ -114,6 +115,7 @@ export const useEvaluationEngine = (
         moduleConditionalOwnerStatementIdByElementId, moduleForGroupExecutionOwnerByElementId
       } : {}),
       ...(moduleMaterialization ? { moduleMaterialization } : {}),
+      ...(moduleParameterOccurrenceRequests?.length ? { moduleParameterOccurrenceRequests } : {}),
       ...(sourceExecutionPositionByElementId ? { sourceExecutionPositionByElementId } : {}),
       ...(scalarExecutionPositionByElementId ? { scalarExecutionPositionByElementId } : {}),
       ...(geometryValueProgram?.length ? { geometryValueProgram } : {}),
@@ -145,6 +147,7 @@ export const useEvaluationEngine = (
       moduleConditionalOwnerStatementIdByElementId,
       moduleForGroupExecutionOwnerByElementId,
       moduleMaterialization,
+      moduleParameterOccurrenceRequests,
       geometryValueProgram,
       geometryInputTargetsByElementId,
       geometryCollectionNodesByValueId,
@@ -177,6 +180,7 @@ export const useEvaluationEngine = (
       scalarExecutionPositionByElementId: scalarExecutionPositionByElementId
         ? Array.from(scalarExecutionPositionByElementId)
         : undefined,
+      moduleParameterOccurrenceRequests,
       geometryValueProgram,
       geometryInputTargetsByElementId: geometryInputTargetsByElementId
         ? Array.from(geometryInputTargetsByElementId)
@@ -220,6 +224,7 @@ export const useEvaluationEngine = (
       geometryValueProgram,
       geometryInputTargetsByElementId,
       geometryCollectionNodesByValueId,
+      moduleParameterOccurrenceRequests,
       statementIdByStatementIndex,
       conditionalOwnerStatementIdByElementId,
       forGroupMutationOwnerByElementId,

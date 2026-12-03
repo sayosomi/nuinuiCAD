@@ -195,6 +195,7 @@ const register = (displayLanguage = "en") => {
     visibleEditorFor: () => editor,
     isNormalizedRangeSafe: () => true,
     requestRustEvaluation: vi.fn(),
+    exportValidity: { statusFor: () => "unavailable", revalidate: async () => false, forget: () => undefined },
     exportOutput: async () => undefined,
     activeNuiTextEditorForCommand: () => editor,
     outputPreviewRevealSourceTargetForEditor: () => resolvedTarget,
