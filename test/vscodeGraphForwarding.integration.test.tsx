@@ -851,6 +851,390 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }
   }, 30000);
 
+  it("#1700 publishes a settled current reference error as terminal Canvas progress", async () => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    canvas.evaluation = null;
+
+    const fixture = readFileSync(join(process.cwd(), "test/fixtures/issue-1760/output.nui"), "utf8");
+    const validSource = fixture;
+    const invalidSource = fixture.replace(
+      "line Far = segment(start: (600, 0), end: (700, 0))",
+      "line Far = segment(start: Missing.start, end: (700, 0))"
+    );
+    expect(invalidSource).not.toBe(validSource);
+    const path = "/tmp/issue-1700-reference-terminal/output.nui";
+    const uri = vscode.Uri.file(path) as unknown as HostTestUri;
+    let sourceText = validSource;
+    const document: HostTestDocument = {
+      uri, fileName: path, version: 1, isDirty: false, getText: () => sourceText,
+      offsetAt: ({ line, character }) => sourceText.split("\n").slice(0, line)
+        .reduce((total, value) => total + value.length + 1, 0) + character,
+      positionAt: offset => {
+        const prefix = sourceText.slice(0, offset).split("\n");
+        return { line: prefix.length - 1, character: prefix.at(-1)!.length };
+      }
+    };
+    vscodeHost.documents = [document];
+
+    const registry = new VscodeWebviewSessionRegistry();
+    const feedback = new SurfaceFeedbackDiagnostics();
+    const session = feedback.createSession("canvas", uri.toString());
+    const statusItem = vscodeHost.statusBarItems.at(-1)!;
+    const host = createVscodeModuleMultiDocumentHost();
+    const publications: VscodeMultiDocumentGraphPublication[] = [];
+    const acceptedPublications: boolean[] = [];
+    const completions: Array<{ message: Record<string, unknown>; accepted: boolean }> = [];
+    const heldRustResponses: Array<() => void> = [];
+    let holdRustResponses = false;
+    const send = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data }));
+    const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
+      if (message.type === "webviewReady" && "incarnationId" in message && typeof message.incarnationId === "string") {
+        const challengeId = feedback.beginIncarnationChallenge(session);
+        if (challengeId) queueMicrotask(() => act(() => send({ type: "surfaceFeedbackIncarnationChallenge", challengeId })));
+      } else if (message.type === "surfaceFeedbackIncarnationAcknowledgement") {
+        feedback.confirmIncarnation(session, message);
+      } else if (message.type === "rustEvaluationRequest") {
+        void rust.evaluateInput(message.input).then(
+          payload => {
+            const deliver = () => act(() => send({ type: "rustEvaluationResponse", id: message.id, payload }));
+            if (holdRustResponses) heldRustResponses.push(deliver);
+            else deliver();
+          },
+          error => act(() => send({ type: "rustEvaluationError", id: message.id, error: String(error) }))
+        );
+      } else if (message.type === "surfaceDiagnosticsPublication") {
+        acceptedPublications.push(feedback.accept(session, message));
+      } else if (message.type === "canvasFrameDrawn") {
+        completions.push({
+          message: message as unknown as Record<string, unknown>,
+          accepted: feedback.completeCanvasUpdate(session, message)
+        });
+      }
+    }) };
+    setVscodeWebviewApi(api);
+    const app = render(<VSCodeApp api={api} />);
+    const realWebview = await vi.importActual<typeof import("../src/vscode/VSCodeDrawingCanvas")>(
+      "../src/vscode/VSCodeDrawingCanvas"
+    );
+    const realRenderer = await vi.importActual<typeof import("../src/components/DrawingCanvas")>(
+      "../src/components/DrawingCanvas"
+    );
+    const drawCalls = { clearRect: vi.fn(), stroke: vi.fn(), lineTo: vi.fn() };
+    const drawContext = new Proxy({
+      ...drawCalls,
+      measureText: (value: string) => ({ width: value.length * 6 })
+    }, {
+      get: (target, key) => Reflect.get(target, key) ?? (() => undefined),
+      set: () => true
+    }) as unknown as CanvasRenderingContext2D;
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(drawContext);
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    let webview: ReturnType<typeof render> | undefined;
+    let drawing: ReturnType<typeof render> | undefined;
+
+    const updateFor = (documentVersion: number) => {
+      const update = feedback.beginCanvasUpdate(session, { documentVersion, message: "Updating Canvas…" });
+      if (!update) throw new Error(`Expected Canvas update generation for document ${documentVersion}`);
+      act(() => send({ type: "canvasUpdateProgress", documentVersion, generation: update.generation }));
+      return update;
+    };
+    const currentGraphFor = async (
+      documentVersion: number,
+      nextSource: string,
+      update: { generation: number; documentVersion: number },
+      reason: "edit" | "undo" = "edit"
+    ) => {
+      sourceText = nextSource;
+      document.version = documentVersion;
+      await act(async () => {
+        for (const listener of vscodeHost.changeListeners) listener({ document, contentChanges: [{ text: sourceText }] });
+        send({ type: "commitText", sourceText, documentVersion, reason, hostDocumentUri: uri.toString() });
+      });
+      await waitFor(() => expect(publications.at(-1)).toMatchObject({
+        status: "current", documentVersion, graph: { rootSource: { normalizedSource: sourceText } }
+      }));
+      const publication = publications.at(-1);
+      if (publication?.status !== "current") throw new Error("Expected current Host graph");
+      const graphIdentity = {
+        hostDocumentUri: publication.hostDocumentUri,
+        graphRevision: publication.graph.revision,
+        sourceRevision: publication.graph.rootSource.sourceRevision
+      };
+      expect(feedback.setCanvasUpdateGraphIdentity(session, update, graphIdentity)).toBe(true);
+      return { publication, graphIdentity };
+    };
+    const renderCurrentSurface = () => {
+      if (!canvas.props) throw new Error("VSCodeApp did not provide current production Canvas props");
+      if (!webview) webview = render(<realWebview.VSCodeDrawingCanvas {...canvas.props as never} />);
+      else webview.rerender(<realWebview.VSCodeDrawingCanvas {...canvas.props as never} />);
+      if (!drawingSurface.props) throw new Error("VSCodeDrawingCanvas did not provide production DrawingCanvas props");
+      if (!drawing) drawing = render(<realRenderer.DrawingCanvas {...drawingSurface.props as never} />);
+      else drawing.rerender(<realRenderer.DrawingCanvas {...drawingSurface.props as never} />);
+    };
+    const progressDiagnosticExists = () => {
+      const target = `nuinui-surface-feedback:/canvas/document/${encodeURIComponent(uri.toString())}`;
+      const collection = vscodeHost.surfaceDiagnosticCollections.find(item => item.name === "nuinuiCAD surface feedback");
+      return [...(collection?.entries.get(target) ?? [])].some((item) =>
+        typeof item === "object" && item !== null && "code" in item && item.code === "canvas-update-progress"
+      );
+    };
+    const evaluationDiagnosticExists = () => {
+      const target = `nuinui-surface-feedback:/canvas/document/${encodeURIComponent(uri.toString())}`;
+      const collection = vscodeHost.surfaceDiagnosticCollections.find(item => item.name === "nuinuiCAD surface feedback");
+      return [...(collection?.entries.get(target) ?? [])].some((item) =>
+        typeof item === "object" && item !== null && "code" in item &&
+        typeof item.code === "string" && item.code.startsWith("canvas-evaluation-error:")
+      );
+    };
+
+    try {
+      registry.set({ documentUri: uri.toString(), surfaceKind: "canvas", receiveMultiDocumentGraphPublication: publication => {
+        publications.push(publication);
+        act(() => send(publication));
+      } });
+      await act(async () => send({
+        type: "replaceTextDocument", sourceText, documentVersion: 1, hostDocumentUri: uri.toString()
+      }));
+      host.start();
+      await waitFor(() => expect(publications.at(-1)).toMatchObject({
+        status: "current", documentVersion: 1, graph: { rootSource: { normalizedSource: validSource } }
+      }));
+      await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({
+        status: "ready", source: "rust", rustEligible: true, isStale: false
+      }));
+      await waitFor(() => expect(canvas.evaluation?.errors).toEqual([]));
+      webview = render(<realWebview.VSCodeDrawingCanvas {...canvas.props as never} />);
+      await waitFor(() => expect(feedback.confirmedIncarnationId(session)).toBeTruthy());
+
+      const initialUpdate = updateFor(1);
+      const initialGraph = publications.at(-1);
+      if (initialGraph?.status !== "current") throw new Error("Expected initial current Host graph");
+      const initialIdentity = {
+        hostDocumentUri: initialGraph.hostDocumentUri,
+        graphRevision: initialGraph.graph.revision,
+        sourceRevision: initialGraph.graph.rootSource.sourceRevision
+      };
+      expect(feedback.setCanvasUpdateGraphIdentity(session, initialUpdate, initialIdentity)).toBe(true);
+      renderCurrentSurface();
+      await waitFor(() => expect(completions).toHaveLength(1));
+      expect(completions[0]).toMatchObject({
+        accepted: true,
+        message: {
+          documentVersion: 1, updateGeneration: initialUpdate.generation, graphIdentity: initialIdentity
+        }
+      });
+      expect(drawCalls.clearRect).toHaveBeenCalled();
+      expect(feedback.currentCanvasUpdate(session)).toBeNull();
+      expect(statusItem.visible).toBe(false);
+      expect(progressDiagnosticExists()).toBe(false);
+
+      const invalidUpdate = updateFor(2);
+      const invalidGraph = await currentGraphFor(2, invalidSource, invalidUpdate);
+      await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({
+        status: "idle", source: "reference", rustEligible: false, isStale: false
+      }));
+      await waitFor(() => expect(canvas.evaluation?.errors).toHaveLength(1));
+      expect(canvas.evaluation?.computedGeometry.size).toBeGreaterThan(0);
+      const computedByName = (name: string) => [...canvas.evaluation!.computedGeometry.values()].find(value => value.name === name);
+      expect(computedByName("Base")).toBeDefined();
+      expect(computedByName("Far")).toBeUndefined();
+      expect(useCadDocumentStore.getState().diagnostics).toContainEqual(expect.objectContaining({
+        code: "undefined-geometry-reference", severity: "warning"
+      }));
+      renderCurrentSurface();
+      await waitFor(() => expect(api.postMessage.mock.calls.map(([message]) => message).at(-1)).toBeTruthy());
+      const invalidPublication = api.postMessage.mock.calls.map(([message]) => message)
+        .filter(message => message.type === "surfaceDiagnosticsPublication" && message.documentVersion === 2 &&
+          message.canvasUpdate?.generation === invalidUpdate.generation)
+        .at(-1);
+      expect(invalidPublication?.graphIdentity).toEqual(invalidGraph.graphIdentity);
+
+      // These are the four intentional independent Base RED assertions. Keep
+      // executing the pending and recovery controls after them.
+      expect.soft(invalidPublication).toMatchObject({
+        graphIdentity: invalidGraph.graphIdentity,
+        canvasUpdate: { generation: invalidUpdate.generation, outcome: "terminal" },
+        diagnostics: expect.arrayContaining([expect.objectContaining({
+          id: expect.stringMatching(/^canvas-evaluation-error:/), severity: "error"
+        })])
+      });
+      expect.soft(feedback.currentCanvasUpdate(session)).toBeNull();
+      expect.soft(statusItem.visible).toBe(false);
+      expect.soft(progressDiagnosticExists()).toBe(false);
+
+      const recoveryUpdate = updateFor(3);
+      holdRustResponses = true;
+      const recoveryGraph = await currentGraphFor(3, validSource, recoveryUpdate);
+      await waitFor(() => expect(heldRustResponses).toHaveLength(1));
+      await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({
+        status: "evaluating", source: "rust", rustEligible: true, isStale: true
+      }));
+      renderCurrentSurface();
+      const pendingPublication = api.postMessage.mock.calls.map(([message]) => message)
+        .filter(message => message.type === "surfaceDiagnosticsPublication" && message.documentVersion === 3 &&
+          message.canvasUpdate?.generation === recoveryUpdate.generation)
+        .at(-1);
+      expect(pendingPublication).toBeTruthy();
+      expect(pendingPublication?.canvasUpdate).not.toMatchObject({ outcome: "terminal" });
+      expect(feedback.currentCanvasUpdate(session)).toMatchObject({
+        generation: recoveryUpdate.generation, documentVersion: 3
+      });
+      expect(statusItem.visible).toBe(true);
+      expect(progressDiagnosticExists()).toBe(true);
+
+      if (!invalidPublication || !pendingPublication || !webview || !canvas.props) {
+        throw new Error("Expected current and prior Canvas publications before testing old-generation rejection");
+      }
+      const delayedOldTerminal = {
+        ...invalidPublication,
+        presentationId: pendingPublication.presentationId + 1,
+        canvasUpdate: { generation: invalidUpdate.generation, outcome: "terminal" as const }
+      };
+      expect(feedback.accept(session, delayedOldTerminal)).toBe(true);
+      expect(feedback.currentCanvasUpdate(session)).toMatchObject({
+        generation: recoveryUpdate.generation, documentVersion: 3
+      });
+      expect(statusItem.visible).toBe(true);
+      expect(progressDiagnosticExists()).toBe(true);
+
+      const latestProps = canvas.props;
+      const latestProgress = latestProps.canvasUpdateProgress as { documentVersion: number; generation: number };
+      webview.rerender(<realWebview.VSCodeDrawingCanvas
+        {...latestProps as never}
+        canvasUpdateProgress={{ ...latestProgress }}
+      />);
+      webview.rerender(<realWebview.VSCodeDrawingCanvas
+        {...latestProps as never}
+        canvasUpdateProgress={{ ...latestProgress }}
+      />);
+      await waitFor(() => {
+        const current = api.postMessage.mock.calls.map(([message]) => message)
+          .filter(message => message.type === "surfaceDiagnosticsPublication" && message.documentVersion === 3 &&
+            message.canvasUpdate?.generation === recoveryUpdate.generation)
+          .at(-1);
+        expect(current?.presentationId).toBeGreaterThan(delayedOldTerminal.presentationId);
+      });
+      expect(feedback.currentCanvasUpdate(session)).toMatchObject({
+        generation: recoveryUpdate.generation, documentVersion: 3
+      });
+      expect(statusItem.visible).toBe(true);
+      expect(progressDiagnosticExists()).toBe(true);
+
+      holdRustResponses = false;
+      heldRustResponses.shift()!();
+      await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({
+        status: "ready", source: "rust", rustEligible: true, isStale: false
+      }));
+      await waitFor(() => expect(canvas.evaluation?.errors).toEqual([]));
+      expect(recoveryGraph.graphIdentity).toEqual(expect.objectContaining({
+        hostDocumentUri: uri.toString(), graphRevision: expect.any(Number), sourceRevision: expect.any(Number)
+      }));
+      expect(useCadDocumentStore.getState().diagnostics.filter(item => item.code === "undefined-geometry-reference")).toEqual([]);
+      renderCurrentSurface();
+      await waitFor(() => expect(completions).toHaveLength(2));
+      expect(completions[1]).toMatchObject({
+        accepted: true,
+        message: {
+          documentVersion: 3, updateGeneration: recoveryUpdate.generation, graphIdentity: recoveryGraph.graphIdentity
+        }
+      });
+      expect(drawCalls.clearRect.mock.calls.length).toBeGreaterThan(1);
+      await waitFor(() => expect(feedback.currentCanvasUpdate(session)).toBeNull());
+      expect(statusItem.visible).toBe(false);
+      expect(progressDiagnosticExists()).toBe(false);
+      expect(evaluationDiagnosticExists()).toBe(false);
+      expect(acceptedPublications).toContain(true);
+
+      const nonExampleSource = `${validSource}\nline Outside = segment(start: Missing.start, end: (800, 0))`;
+      const nonExampleUpdate = updateFor(4);
+      const nonExampleGraph = await currentGraphFor(4, nonExampleSource, nonExampleUpdate);
+      await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({
+        status: "idle", source: "reference", rustEligible: false, isStale: false
+      }));
+      await waitFor(() => expect(canvas.evaluation?.errors.some(error => error.elementName === "Outside")).toBe(true));
+      expect(useCadDocumentStore.getState().diagnostics).toContainEqual(expect.objectContaining({
+        code: "undefined-geometry-reference", severity: "warning"
+      }));
+      renderCurrentSurface();
+      const nonExamplePublication = api.postMessage.mock.calls.map(([message]) => message)
+        .filter(message => message.type === "surfaceDiagnosticsPublication" && message.documentVersion === 4 &&
+          message.canvasUpdate?.generation === nonExampleUpdate.generation)
+        .at(-1);
+      expect(nonExamplePublication).toMatchObject({
+        graphIdentity: nonExampleGraph.graphIdentity,
+        canvasUpdate: { generation: nonExampleUpdate.generation, outcome: "terminal" },
+        diagnostics: expect.arrayContaining([expect.objectContaining({
+          id: expect.stringMatching(/^canvas-evaluation-error:/), severity: "error"
+        })])
+      });
+      expect(evaluationDiagnosticExists()).toBe(true);
+
+      const formalBaseErrorSource = validSource.replace(
+        "line Base = segment(start: (0, 0), end: (100, 0))",
+        "line Base = segment(start: Missing.start, end: (100, 0))"
+      );
+      expect(formalBaseErrorSource).not.toBe(validSource);
+      const formalBaseUpdate = updateFor(5);
+      const formalBaseGraph = await currentGraphFor(5, formalBaseErrorSource, formalBaseUpdate);
+      await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({
+        status: "idle", source: "reference", rustEligible: false, isStale: false
+      }));
+      await waitFor(() => expect(canvas.evaluation?.errors.some(error => error.elementName === "Base")).toBe(true));
+      expect(useCadDocumentStore.getState().diagnostics).toContainEqual(expect.objectContaining({
+        code: "undefined-geometry-reference", severity: "warning"
+      }));
+      renderCurrentSurface();
+      const formalBasePublication = api.postMessage.mock.calls.map(([message]) => message)
+        .filter(message => message.type === "surfaceDiagnosticsPublication" && message.documentVersion === 5 &&
+          message.canvasUpdate?.generation === formalBaseUpdate.generation)
+        .at(-1);
+      expect(formalBasePublication).toMatchObject({
+        graphIdentity: formalBaseGraph.graphIdentity,
+        canvasUpdate: { generation: formalBaseUpdate.generation, outcome: "terminal" },
+        diagnostics: expect.arrayContaining([expect.objectContaining({
+          id: expect.stringMatching(/^canvas-evaluation-error:/), severity: "error"
+        })])
+      });
+
+      const undoUpdate = updateFor(6);
+      const undoGraph = await currentGraphFor(6, validSource, undoUpdate, "undo");
+      await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({
+        status: "ready", source: "rust", rustEligible: true, isStale: false
+      }));
+      await waitFor(() => expect(canvas.evaluation?.errors).toEqual([]));
+      expect(useCadDocumentStore.getState().sourceText).toBe(validSource);
+      expect(useCadDocumentStore.getState().diagnostics.filter(item => item.code === "undefined-geometry-reference")).toEqual([]);
+      renderCurrentSurface();
+      await waitFor(() => expect(completions).toHaveLength(3));
+      expect(completions[2]).toMatchObject({
+        accepted: true,
+        message: {
+          documentVersion: 6, updateGeneration: undoUpdate.generation, graphIdentity: undoGraph.graphIdentity
+        }
+      });
+      await waitFor(() => expect(feedback.currentCanvasUpdate(session)).toBeNull());
+      expect(statusItem.visible).toBe(false);
+      expect(progressDiagnosticExists()).toBe(false);
+      expect(evaluationDiagnosticExists()).toBe(false);
+      expect(drawCalls.clearRect.mock.calls.length).toBeGreaterThan(2);
+    } finally {
+      drawing?.unmount();
+      webview?.unmount();
+      app.unmount();
+      registry.clear();
+      host.dispose();
+      feedback.dispose();
+      getContext.mockRestore();
+      width.mockRestore();
+      height.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  }, 30000);
+
   const withIssue1742Canvas = async (
     sourceText: string,
     verify: (context: {
