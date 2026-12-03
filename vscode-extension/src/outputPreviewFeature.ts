@@ -598,6 +598,17 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     void session.panel.webview.postMessage({ type: action } satisfies ExtensionToVscodeMessage);
   };
 
+  const isExportSessionActive = (session: OutputPreviewSession): boolean => {
+    if (!session.panel.visible || !host.isOutputPreviewTabActive()) return false;
+    if (session.panel.active) return true;
+    // The native tab can be current before the panel's view-state event arrives.
+    // The tab input identifies the surface type, not which Preview owns it:
+    // remembered focus is safe only when no other live Preview could own the tab.
+    return lastActiveSession === session && host.registry.values().every((candidate) =>
+      candidate === session || (!candidate.panel.active && !candidate.panel.visible)
+    );
+  };
+
   const exportRequestIsCurrent = (
     session: OutputPreviewSession,
     message: VscodeOutputPreviewExportRequest
@@ -608,7 +619,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       : message.payload.kind === "svg";
     return host.registry.get(session.documentUri) === session
       && payloadMatchesFormat
-      && session.panel.active
+      && isExportSessionActive(session)
       && host.isOpenDocument(session.document)
       && session.webviewReady
       && session.authoritativeDocumentVersion === session.document.version
