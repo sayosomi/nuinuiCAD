@@ -168,7 +168,7 @@ it("preserves selected stages through immutable geometry aliases", async () => {
       expectScalarNumberClose(scalarBindingFor(fixture, rustPayload, name), say433Expected[name]);
     }
   }
-}, 30000);
+}, runRustParity ? 30000 : undefined);
 
 describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", () => {
   it("evaluates mirrorCopy as disconnected display-only preview groups", async () => {

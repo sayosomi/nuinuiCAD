@@ -250,9 +250,16 @@ jobs:
         if: ${{ needs.classification.outputs.rust == 'true' && needs.classification.outputs.parity == 'true' && needs.classification.outputs.node != 'true' }}
         run: npm run docs:dsl:check
 
-      - name: Build Rust evaluation fixture
-        if: ${{ needs.classification.outputs.full_node == 'true' }}
-        run: cargo build --quiet --manifest-path rust-evaluator/Cargo.toml --example evaluate_fixture
+      - name: Prebuild Rust evaluation test binaries
+        if: ${{ needs.classification.outputs.full_node == 'true' || needs.classification.outputs.parity == 'true' }}
+        env:
+          BUILD_PARITY: ${{ needs.classification.outputs.parity }}
+        run: |
+          targets=(--example evaluate_fixture)
+          if [[ "$BUILD_PARITY" == "true" ]]; then
+            targets+=(--bin evaluation_stdio)
+          fi
+          cargo build --locked --quiet --manifest-path rust-evaluator/Cargo.toml "${targets[@]}"
 
       - name: Full Node tests
         if: ${{ needs.classification.outputs.full_node == 'true' }}
