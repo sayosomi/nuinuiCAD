@@ -1,4 +1,35 @@
-# Stage 7 — local acceptance passed, independent review pending
+# Stage 7 — permanent regressions and historical campaign
+
+## Permanent regression (#1866 Slice 7)
+
+[Stage 7's completed campaign](https://github.com/sayosomi/nuinuiCAD/issues/1428#issuecomment-6275105440)
+remains historical evidence. The current suite retains all 20 established
+primary/control inputs and 19 exact minima/controls for the seven confirmed
+repairs. H1 keeps nested root and Module line/path carries, zero-iteration
+controls and the first-loss contrast on all four active sources. H2 keeps all
+ten selected-path cases with a real output swap contrast. All 39 sources retain
+source-derived expectations checked independently in TS and real Rust: 39
+compilations and 53 requests per engine. The two separate inline coordinate
+parameter/span tests remain active and unchanged. Shared assertions and
+reductions remain available to their other consumers.
+
+The current runner uses the selection-aware shared Cargo prebuild and the same
+suite-owned persistent stdio process. Its request, watchdog and teardown
+bounds remain 20s/10m/5s. Use the normal Vitest selection or an exact ID:
+
+```sh
+ISSUE1428_IDS=H1-07,R-polyline-value-anchor npx vitest run test/issue1428TargetedStage7Rust.integration.test.ts
+```
+
+Exploration modes, raw recording, fingerprints and quota accounting are not
+part of the current runner. The original campaign description follows. Its
+commands apply to the fixed
+[historical merge](https://github.com/sayosomi/nuinuiCAD/tree/21a270d8dafd1fd1c3b012f4f206fb62ee67d367).
+For strict verification with current nui1 syntax and the legacy runner use the
+[pre-Slice-7 checkpoint](https://github.com/sayosomi/nuinuiCAD/tree/c22a7d46d4802ab721bb7b4929238c3cf2f3201f)
+and historical `verify` mode (not the original baseline fingerprint).
+
+## Historical local acceptance checkpoint
 
 [Issue #1428](https://github.com/sayosomi/nuinuiCAD/issues/1428) has **20/20 frozen
 sources PASS**, **seven independently confirmed and fixed novel families**, and
