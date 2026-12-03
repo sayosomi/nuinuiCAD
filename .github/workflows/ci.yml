@@ -259,7 +259,7 @@ jobs:
           if [[ "$BUILD_PARITY" == "true" ]]; then
             targets+=(--bin evaluation_stdio)
           fi
-          cargo build --locked --quiet --manifest-path rust-evaluator/Cargo.toml "${targets[@]}"
+          cargo build --quiet --manifest-path rust-evaluator/Cargo.toml "${targets[@]}"
 
       - name: Full Node tests
         if: ${{ needs.classification.outputs.full_node == 'true' }}
