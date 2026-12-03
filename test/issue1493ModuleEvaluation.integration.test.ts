@@ -8,7 +8,7 @@ import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geomet
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
-import { compileModule, moduleCases, moduleFixture } from "./issue1493ModuleSupport";
+import { compileModule, moduleFixture, type ModuleShape } from "./issue1493ModuleSupport";
 
 let rust: RustEvaluationProcess;
 let closed: Promise<void> | undefined;
@@ -53,8 +53,17 @@ beforeAll(() => {
 }, 120_000);
 afterAll(async () => { rust?.dispose(); await closed; });
 
+// Keep the semantic shapes at the real TS/Rust boundary. The independent
+// materialization/work suite still runs the full 64/128/256/512 matrix.
+const evaluationCases = [
+  { shape: "M1", count: 2 }, // Separate flat instances with the same local name.
+  { shape: "M2", count: 2 }, // Container exclusion and line endpoints within each group.
+  { shape: "M3", count: 4 }, // Two outer calls, each with its own nested snapshot.
+  { shape: "M-control", count: 2 } // Drawables without Module materialization.
+] as const satisfies readonly { shape: ModuleShape; count: number }[];
+
 describe("#1493 authored module geometry in TS and persistent production Rust", () => {
-  for (const c of moduleCases) it(`${c.shape}-${c.count}`, async () => {
+  for (const c of evaluationCases) it(`${c.shape}-${c.count}`, async () => {
     const f = moduleFixture(c.shape, c.count);
     const doc = compileModule(f);
     const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: undefined });

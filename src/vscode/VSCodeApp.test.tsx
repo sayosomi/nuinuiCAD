@@ -26,10 +26,10 @@ import type { CanvasGridSettings } from "../components/canvasGrid";
 import { effectiveCompiledDocument, initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import {
-  coordinatePointCreationOffDocumentVersionFor,
   useCanvasOpenPhaseAwareRustTransport,
   VSCodeApp as VSCodeAppForTest
 } from "./VSCodeApp";
+import { coordinatePointCreationOffDocumentVersionFor } from "./coordinatePointCreationModeVersion";
 import type { VscodeMultiDocumentGraphPublication } from "./multiDocumentGraphTransport";
 import { vscodeMultiDocumentGraphSnapshot } from "./multiDocumentGraphTransport";
 import type {
