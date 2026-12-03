@@ -1091,9 +1091,16 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const dirtyExportSource = matchingExportState?.dirty === true;
   const exportGrant = matchingExportState && !matchingExportState.dirty &&
     matchingExportState.candidate === exportProposal ? matchingExportState : null;
-  const saveSourceReason = dirtyExportSource
+  const exportSourceValidity = matchingExportState?.sourceValidity;
+  const exportDisabledReason = dirtyExportSource
     ? webviewPresentationTextFor(webviewPresentation, "output.ribbon.saveSource", "Save the Source before exporting.")
-    : "";
+    : exportSourceValidity === "error"
+      ? webviewPresentationTextFor(webviewPresentation, "output.ribbon.fixSourceErrors", "Fix Source errors before exporting.")
+      : exportSourceValidity === "pending"
+        ? webviewPresentationTextFor(webviewPresentation, "output.ribbon.checkingSource", "Checking the Source for export…")
+        : exportSourceValidity === "unavailable"
+          ? webviewPresentationTextFor(webviewPresentation, "output.ribbon.sourceValidityUnavailable", "The current Source could not be verified for export.")
+          : "";
 
   const requestCurrentExport = useCallback((expectedGrant?: Extract<ExtensionToVscodeMessage, { type: "outputPreviewExport" }>): boolean => {
     const documentVersion = latestHostDocumentVersionRef.current;
@@ -2146,7 +2153,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
                     exportablePlan.kind === "print" ? "output.ribbon.exportPdf" : "output.ribbon.exportSvg",
                     exportablePlan.kind === "print" ? "Export PDF" : "Export SVG"
                   ),
-                  description: saveSourceReason,
+                  description: exportDisabledReason,
                   showLabel: true,
                   available: exportGrant !== null && pendingExportRequestId === null,
                   nativeDisabled: exportGrant === null || pendingExportRequestId !== null
@@ -2157,7 +2164,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
                 if (item.commandId === "outputPreviewExport") requestCurrentExport();
               }}
             />
-            {saveSourceReason ? <span className="output-preview-status" role="status">{saveSourceReason}</span> : null}
+            {exportDisabledReason ? <span className="output-preview-status" role="status">{exportDisabledReason}</span> : null}
           </>
         ) : null}
         <CommandRibbonView

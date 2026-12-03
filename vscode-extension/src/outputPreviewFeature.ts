@@ -59,6 +59,7 @@ import {
   type OutputPreviewHistoryDirection
 } from "./outputPreviewHistory";
 import { outputPreviewTranslatorFor } from "./outputPreviewLocalization";
+import type { OutputPreviewExportValidity } from "./outputPreviewExportValidity";
 import { webviewPresentationFor } from "./webviewPresentationLocalization";
 import type { WebviewEditableFocusAttachment, WebviewEditableFocusWebview } from "./webviewEditableFocusContext";
 
@@ -134,6 +135,7 @@ export type OutputPreviewFeatureHost = {
   requestRustEvaluation: (
     input: Extract<VscodeToExtensionMessage, { type: "rustEvaluationRequest" }> ["input"]
   ) => Promise<EvaluationPayload>;
+  exportValidity: OutputPreviewExportValidity;
   exportOutput: (request: {
     path: string;
     payload: VscodeOutputPreviewExportRequest["payload"];
@@ -633,11 +635,21 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       actionAuthorityIsCurrent(session, proposal.graphAuthority);
   };
 
+  const exportEligibilityMessage = (session: OutputPreviewSession) => {
+    if (session.document.isDirty) return "outputPreview.saveSource";
+    const validity = session.exportState?.sourceValidity;
+    return validity === "error" ? "outputPreview.fixSourceErrors"
+      : validity === "pending" ? "outputPreview.checkingSource"
+      : validity === "unavailable" ? "outputPreview.sourceValidityUnavailable"
+      : "outputPreview.noExportableOutput";
+  };
+
   let lastExportCommandEnabled: boolean | undefined;
   const refreshExportContext = (): void => {
     const session = activeSessionForOpenCommand();
     const enabled = !!session && isExportSessionActive(session) &&
-      session.inFlightExportRequestId === null && exportProposalIsCurrent(session);
+      session.inFlightExportRequestId === null && exportProposalIsCurrent(session) &&
+      host.exportValidity.statusFor(session.document) === "valid";
     if (enabled === lastExportCommandEnabled) return;
     lastExportCommandEnabled = enabled;
     void vscode.commands.executeCommand("setContext", "nuinuiCAD.outputPreviewExportAvailable", enabled);
@@ -651,12 +663,18 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     if (incarnationId && host.registry.get(session.documentUri) === session && host.isOpenDocument(session.document)) {
       const documentVersion = session.document.version;
       const dirty = session.document.isDirty !== false;
-      const acceptedProposalId = exportProposalIsCurrent(session) ? session.exportAvailability!.proposalId : null;
+      const hasCurrentProposal = exportProposalIsCurrent(session);
+      const sourceValidity = hasCurrentProposal ? host.exportValidity.statusFor(session.document, () => {
+        if (host.registry.get(session.documentUri) === session && session.panel.visible) refreshExportState(session);
+      }) : undefined;
+      const acceptedProposalId = sourceValidity === "valid" ? session.exportAvailability!.proposalId : null;
       const previous = session.exportState;
       if (!previous || previous.incarnationId !== incarnationId || previous.documentVersion !== documentVersion ||
-          previous.dirty !== dirty || previous.acceptedProposalId !== acceptedProposalId) {
+          previous.dirty !== dirty || previous.acceptedProposalId !== acceptedProposalId ||
+          previous.sourceValidity !== sourceValidity) {
         const state: VscodeOutputPreviewExportState = {
           type: "outputPreviewExportState", incarnationId, documentVersion, dirty, acceptedProposalId,
+          ...(sourceValidity !== undefined ? { sourceValidity } : {}),
           sequence: (previous?.sequence ?? 0) + 1
         };
         session.exportState = state;
@@ -677,10 +695,12 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     return host.registry.get(session.documentUri) === session
       && payloadMatchesFormat
       && exportProposalIsCurrent(session)
+      && host.exportValidity.statusFor(session.document) === "valid"
       && session.exportState?.incarnationId === message.incarnationId
       && session.exportState.sequence === message.exportStateSequence
       && session.exportState.acceptedProposalId === availability?.proposalId
-      && isExportSessionActive(session)
+      // The panel's channel and current grant identify this Toolbar request.
+      // Native focus is only used when selecting a target for the Palette.
       && host.isOpenDocument(session.document)
       && session.webviewReady
       && session.authoritativeDocumentVersion === session.document.version
@@ -699,7 +719,11 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     const translator = outputPreviewTranslatorFor(displayLanguage());
     if (session.inFlightExportRequestId !== null || !exportRequestIsCurrent(session, message)) {
       postExportResult(session, message.requestId, "failed");
-      void vscode.window.showErrorMessage(translator(session.document.isDirty ? "outputPreview.saveSource" : "outputPreview.changed"));
+      const reason = host.registry.get(session.documentUri) === session && session.panel.visible
+        ? exportEligibilityMessage(session) : "outputPreview.noExportableOutput";
+      void vscode.window.showErrorMessage(translator(
+        reason === "outputPreview.noExportableOutput" ? "outputPreview.changed" : reason
+      ));
       return;
     }
     session.inFlightExportRequestId = message.requestId;
@@ -710,9 +734,8 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       extension: message.format
     });
     try {
-      if (message.graphAuthority && (
-        !await revalidateActionAuthority(session, message.graphAuthority) || !exportRequestIsCurrent(session, message)
-      )) {
+      if ((message.graphAuthority && !await revalidateActionAuthority(session, message.graphAuthority)) ||
+        !await host.exportValidity.revalidate(session.document) || !exportRequestIsCurrent(session, message)) {
         postExportResult(session, message.requestId, "failed");
         void vscode.window.showErrorMessage(translator("outputPreview.changed"));
         return;
@@ -726,8 +749,8 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
           ? translator("outputPreview.exportPdf")
           : translator("outputPreview.exportSvg")
       });
-      if ((message.graphAuthority && !await revalidateActionAuthority(session, message.graphAuthority)) ||
-        (selected && !exportRequestIsCurrent(session, message))) {
+      if (selected && ((message.graphAuthority && !await revalidateActionAuthority(session, message.graphAuthority)) ||
+        !await host.exportValidity.revalidate(session.document) || !exportRequestIsCurrent(session, message))) {
         postExportResult(session, message.requestId, "failed");
         void vscode.window.showErrorMessage(translator("outputPreview.changedWhileSaving"));
         return;
@@ -750,7 +773,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       );
     } finally {
       if (session.inFlightExportRequestId === message.requestId) session.inFlightExportRequestId = null;
-      refreshExportContext();
+      refreshExportState(session);
     }
   };
 
@@ -777,6 +800,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     session.pendingOpen = null;
     invalidateReveal(session);
     host.registry.delete(session.documentUri);
+    host.exportValidity.forget(session.document);
     for (const disposable of session.disposables.splice(0)) disposable.dispose();
     refreshExportContext();
   };
@@ -1145,8 +1169,9 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     }
     const grant = session.exportState;
     if (!isExportSessionActive(session) || session.inFlightExportRequestId !== null || !exportProposalIsCurrent(session) ||
-        !grant || grant.acceptedProposalId !== session.exportAvailability?.proposalId) {
-      const reason = session.document.isDirty ? "outputPreview.saveSource" : "outputPreview.noExportableOutput";
+        !grant || grant.acceptedProposalId !== session.exportAvailability?.proposalId ||
+        host.exportValidity.statusFor(session.document) !== "valid") {
+      const reason = exportEligibilityMessage(session);
       void vscode.window.showErrorMessage(outputPreviewTranslatorFor(displayLanguage())(reason));
       return;
     }

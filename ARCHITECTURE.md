@@ -483,7 +483,13 @@ also owns session lifecycle, save dialogs, target file writing, source
 interaction, and stale-session checks.
 
 Output Preview reuses the shared Rust process and canonical document/evaluation
-boundaries rather than introducing a separate export evaluator.
+boundaries rather than introducing a separate export evaluator. The formal plan
+does not grant export permission: the Host also requires a clean native document
+and a current full authored Source result (including the root's examples) with
+no compiler or evaluation errors. The Host coalesces that validity check by
+document and authoring authority, and revalidates it and the formal graph before
+opening the dialog and before writing. The toolbar request belongs to the
+visible panel that sent it; native focus chooses a target for the Palette only.
 
 ## VS Code production host
 
