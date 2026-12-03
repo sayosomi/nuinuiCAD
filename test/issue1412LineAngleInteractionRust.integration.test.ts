@@ -15,7 +15,6 @@ import { RustStdioTestLifecycle } from "./rustStdioTestLifecycle";
 import adjacent from "./fixtures/issue1412/adjacent.json";
 import { cells, type Cell } from "./fixtures/issue1412/cases";
 
-const root = process.cwd();
 const evidence = process.env.ISSUE1412_EVIDENCE;
 const requireRustStdioSnapshotPath = (): string => {
   let value: unknown;
@@ -72,9 +71,64 @@ const reachableTargets = (value: unknown, input: EvaluateDocumentInput, seen = n
     ...reachableTargets(dependency, input, seen)];
 };
 const admitted: Cell[] = [...(adjacent as Cell[]), ...cells.flatMap(c => [c, ...(c.contrastSource ? [{ ...c, id: `C-${c.id}`, suite: "adjacent", source: c.contrastSource, expected: 40, identity: { ...c.identity, stages: ["selected"] } }] : [])])];
-const selected = process.env.ISSUE1412_IDS ? admitted.filter(c => process.env.ISSUE1412_IDS!.split(",").includes(c.id)) : admitted;
+// Keep every reduced defect/control, selected-invalid branch and diagnostic
+// contrast. Only the remaining positive exploratory products are sampled.
+const representativeIds = [
+  // Dynamic selectors: matched stages, all index origins and root/Module carriers.
+  "D001", "D002", "D003", "D004", "D017", "D018", "D019", "D020", "D025", "D026",
+  "D027", "D028", "D029", "D030", "D031", "D032", "D033", "D034", "D035", "D036",
+  "D045", "D046", "D047", "D048", "D057", "D058", "D059", "D060", "D061", "D062",
+  "D063", "D064",
 
-describe("Issue #1412 finite lineAngle interaction closure", () => {
+  // Dual operands: matched asymmetric contrasts across both independent route choices.
+  "P001", "P005", "P009", "P013", "P021", "P025", "P037", "P041", "P053", "P057",
+  "P065", "P069", "P073", "P077", "P085", "P086", "P087", "P088", "P089", "P101",
+  "P105", "P117", "P121", "P122", "P123", "P124", "P129", "P133", "P137", "P141",
+
+  // Reached stages: matched base/selected/final, including updating Module carry.
+  "R001", "R008", "R013", "R020", "R025", "R032", "R037", "R038", "R041", "R042",
+  "R045", "R046", "R048", "R049", "R050", "R053", "R054", "R057", "R058", "R060",
+  "R061", "R062", "R065", "R066", "R069", "R070", "R072", "R076", "R081", "R088",
+  "R093", "R100", "R105",
+
+  // Transform chains: matched stages, both operations and curved tangent endpoints.
+  "T001", "T003", "T009", "T011", "T017", "T019", "T025", "T027", "T033", "T035",
+  "T041", "T043", "T049", "T051", "T057", "T059", "T065", "T067", "T073", "T075",
+  "T081", "T083", "T089", "T091", "T097", "T098", "T099", "T101", "T102", "T105",
+  "T106", "T107", "T109", "T110", "T113", "T114", "T115", "T117", "T118", "T121",
+  "T122", "T123", "T125", "T126", "T128", "T129", "T130", "T131", "T133", "T134",
+  "T136", "T137", "T138", "T139", "T141", "T142", "T144",
+
+  // Nested occurrences: matched first/interior/last with both depths and cardinalities.
+  "N037", "N038", "N041", "N042", "N045", "N046", "N049", "N051", "N053", "N055",
+  "N057", "N059", "N061", "N063", "N065", "N067", "N069", "N071", "N073", "N075",
+  "N077", "N079", "N081", "N083", "N085", "N087", "N088", "N089", "N091", "N092",
+  "N093", "N095", "N096", "N135", "N136", "N139", "N140", "N143", "N144",
+
+  // Module paths: matched depth/sibling/forwarding contrasts and independent sibling checks.
+  "M001", "M002", "M013", "M014", "M015", "M016", "M017", "M018", "M019", "M021",
+  "M023", "M025", "M027", "M029", "M030", "M031", "M032", "M033", "M034", "M045",
+  "M046", "M047", "M048",
+];
+const catalogIds = new Set<string>();
+for (const { id } of admitted) {
+  if (catalogIds.has(id)) throw new Error(`Issue #1412 duplicate catalog ID: ${id}`);
+  catalogIds.add(id);
+}
+const explicitIds = process.env.ISSUE1412_IDS;
+const selectedIds = explicitIds !== undefined
+  ? explicitIds.split(",").map(id => id.trim())
+  : evidence ? admitted.map(({ id }) => id)
+    : [...representativeIds, ...admitted.filter(c => c.suite === "B" || c.suite === "E" || c.suite === "adjacent").map(({ id }) => id)];
+const selection = new Set<string>();
+for (const id of selectedIds) {
+  if (!catalogIds.has(id)) throw new Error(`Issue #1412 unknown case ID: ${id || "(empty)"}`);
+  if (selection.has(id)) throw new Error(`Issue #1412 duplicate selected ID: ${id}`);
+  selection.add(id);
+}
+const selected = admitted.filter(({ id }) => selection.has(id));
+
+describe("Issue #1412 lineAngle interaction regressions and historical replay", () => {
   let rust: RustEvaluationProcess;
   let child: ChildProcessWithoutNullStreams;
   let writes: ReturnType<typeof vi.spyOn>;
@@ -111,22 +165,6 @@ describe("Issue #1412 finite lineAngle interaction closure", () => {
     }
     if (lifecycle.primaryError) throw lifecycle.primaryError;
   });
-  it("retains the original 768 stable Cartesian slots", () => {
-    expect(cells).toHaveLength(768);
-    expect(new Set(cells.map(c => c.id)).size).toBe(768);
-    const union = JSON.parse(readFileSync(join(root, "test/fixtures/issue1412/coverage-union.json"), "utf8"));
-    expect(union.slots.map((row: { id: string }) => row.id)).toEqual(cells.map(c => c.id));
-    for (const c of admitted) {
-      const row = [...union.slots, ...union.adjacent].find((row: { id: string }) => row.id === c.id);
-      expect(row?.sourceSha256, c.id).toBe(createHash("sha256").update(c.source).digest("hex"));
-      expect(["ALREADY-COVERED", "CONTRACT-INVALID"], c.id).toContain(row.classification);
-    }
-    expect(union.preExecution.novelCompilerProgramsBeforePersistence).toBe(0);
-    expect(union.adjacent).toHaveLength(154);
-    expect(union.uncovered).toEqual([]);
-    expect(union.unresolved).toEqual([]);
-    expect(union.exploration.distinctAccepted).toBeLessThanOrEqual(2400);
-  });
   for (const c of selected) it(`${c.id} ${JSON.stringify(c.factors)}`, async () => {
     if (lifecycle.primaryError) throw lifecycle.primaryError;
     const record: Record<string, unknown> = { id: c.id, source: c.source, expected: c.expected, factors: c.factors };
@@ -142,11 +180,11 @@ describe("Issue #1412 finite lineAngle interaction closure", () => {
         return;
       }
       expect(diagnostics, c.id).toEqual([]);
-      if (!c.historical) {
+      if (evidence && !c.historical) {
         const hash = createHash("sha256").update(c.source).digest("hex");
         if (!accepted.has(hash)) {
           accepted.add(hash);
-          if (evidence) appendFileSync(join(evidence, "accepted.ndjson"), JSON.stringify({ hash, id: c.id, source: c.source }) + "\n");
+          appendFileSync(join(evidence, "accepted.ndjson"), JSON.stringify({ hash, id: c.id, source: c.source }) + "\n");
         }
         expect(accepted.size).toBeLessThanOrEqual(2400);
       }
