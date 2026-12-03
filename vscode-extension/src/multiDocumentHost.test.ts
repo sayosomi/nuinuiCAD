@@ -287,6 +287,207 @@ afterEach(() => {
   vi.mocked(buildMultiDocumentSemanticOccurrenceIndex).mockReset();
 });
 
+describe("#1891 local References in a document using an external Module", () => {
+  const rootPath = "/workspace/issue-1891/main.nui";
+  const libraryPath = "/workspace/issue-1891/library.nui";
+  const librarySource = [
+    "nui 1",
+    "",
+    "export module Marker(base: point) {",
+    "  export point Tip = offset(from: base, dx: 10, dy: 0)",
+    "}"
+  ].join("\n");
+  const header = ["nui 1", 'import "./library.nui" as lib', ""];
+  const a = "point A = coordinate(x: 0, y: 0)";
+  const d = "point D = coordinate(x: 20, y: 0)";
+  const instance = (argument: "A" | "D") => `instance B = lib::Marker(base: ${argument})`;
+  const c = "point C = offset(from: A, dx: 0, dy: 10)";
+  const r1 = [...header, a, instance("A"), c].join("\n");
+  const r2 = [...header, a, d, instance("D"), c].join("\n");
+  const nested = [
+    ...header,
+    "group face {",
+    "  group seam {",
+    "    point ear_notch = coordinate(x: 0, y: 0)",
+    "    group notch {",
+    "      instance B = lib::Marker(base: ear_notch)",
+    "    }",
+    "  }",
+    "}",
+    "point C = offset(from: face::seam::ear_notch, dx: 0, dy: 10)",
+    "group other {",
+    "  point ear_notch = coordinate(x: 20, y: 0)",
+    "  point D = offset(from: ear_notch, dx: 0, dy: 10)",
+    "}"
+  ].join("\n");
+
+  // Hand-written zero-based VS Code ranges, not derived from compiler occurrences.
+  type Leaf = readonly [line: number, start: number, end: number];
+  const aDeclaration = [3, 6, 7] as const;
+  const aUsages = [[4, 31, 32], [5, 23, 24]] as const;
+
+  async function withRoot(source: string, run: (fixture: {
+    root: TestDocument;
+    currentGraph: (valid?: boolean, afterRevision?: number) => Promise<NonNullable<ReturnType<typeof latestCurrentGraphFor>>>;
+    expectReferences: (origins: readonly Leaf[], declaration: Leaf | undefined, usages: readonly Leaf[]) => Promise<void>;
+    changeRoot: (source: string) => void;
+  }) => Promise<void>) {
+    let root = documentFor(rootPath, source);
+    const libraryUri = `file://${libraryPath}`;
+    mocks.files.set(libraryPath, encoder.encode(librarySource));
+    mocks.files.set(rootPath, encoder.encode(source));
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    const singleDocument = vi.fn(() => createLanguageAnalysisSession(root.getText()));
+    const provider = createNuiReferenceProvider(singleDocument);
+    const currentGraph = async (valid = true, afterRevision = -1) => {
+      return await vi.waitFor(() => {
+        const state = host.diagnosticsStateFor(asTextDocument(root));
+        if (state.status !== "current" || state.owner !== "multi-document") {
+          throw new Error("Expected current graph diagnostics from the active Module host");
+        }
+        expect(state.documentVersion).toBe(root.version);
+        const { diagnostics, compiled } = state.snapshot;
+        const publication = latestCurrentPublicationFor(root.uri.toString());
+        if (!publication) throw new Error("Expected a published current graph");
+        expect(publication.documentVersion).toBe(root.version);
+        const { graph } = publication;
+        expect(state.snapshot.graph.rootSource.sourceRevision).toBe(graph.rootSource.sourceRevision);
+        expect(state.snapshot.graph.valid).toBe(valid);
+        expect(graph.revision).toBeGreaterThan(afterRevision);
+        expect(graph.rootSource).toMatchObject({
+          kind: "root-current", documentId: root.uri.toString(), normalizedSource: root.getText()
+        });
+        expect(graph.valid).toBe(valid);
+        if (valid) {
+          expect(compiled).toBeDefined();
+          expect(diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+          expect(graph.dependencyFingerprints.map(dependency => dependency.documentId)).toContain(libraryUri);
+        } else {
+          expect(diagnostics.map(diagnostic => diagnostic.code)).toContain("import-missing");
+        }
+        return graph;
+      });
+    };
+    const expectReferences = async (
+      origins: readonly Leaf[],
+      declaration: Leaf | undefined,
+      usages: readonly Leaf[]
+    ) => {
+      for (const [line, start] of origins) {
+        for (const includeDeclaration of [true, false]) {
+          const positions = includeDeclaration && declaration ? [declaration, ...usages] : usages;
+          const locations = await provider.provideReferences(
+            asTextDocument(root), new vscode.Position(line, start), { includeDeclaration }, undefined as never
+          );
+          expect(locations?.map(location => [
+            location.uri.toString(), location.range.start.line, location.range.start.character,
+            location.range.end.line, location.range.end.character
+          ]), `origin ${line}:${start}, includeDeclaration=${includeDeclaration}`).toEqual(
+            positions.map(([row, from, to]) => [root.uri.toString(), row, from, row, to])
+          );
+        }
+      }
+      expect(singleDocument).not.toHaveBeenCalled();
+    };
+    host.start();
+    try {
+      await run({
+        get root() { return root; },
+        currentGraph,
+        expectReferences,
+        changeRoot(next) {
+          root = documentFor(rootPath, next, { version: root.version + 1, dirty: true });
+          mocks.textDocuments = [root];
+          expect(mocks.changeListeners).toHaveLength(1);
+          mocks.changeListeners[0]!({ document: root });
+        }
+      });
+    } finally {
+      host.dispose();
+    }
+  }
+
+  it("finds local A at both ordinary and imported-instance usages, including on the settled graph", async () => {
+    await withRoot(r1, async ({ currentGraph, expectReferences }) => {
+      const before = await currentGraph();
+      const origins = [aDeclaration, ...aUsages];
+      await expectReferences(origins, aDeclaration, aUsages);
+      const settled = await currentGraph();
+      expect(settled.revision).toBe(before.revision);
+      expect(settled.rootSource.sourceRevision).toBe(before.rootSource.sourceRevision);
+      await expectReferences(origins, aDeclaration, aUsages);
+    });
+  });
+
+  it("distinguishes the ordinary A usage from the imported instance's D argument", async () => {
+    await withRoot(r2, async ({ currentGraph, expectReferences }) => {
+      await currentGraph();
+      const useA = [6, 23, 24] as const;
+      const declarationD = [4, 6, 7] as const;
+      const useD = [5, 31, 32] as const;
+      await expectReferences([aDeclaration, useA], aDeclaration, [useA]);
+      await expectReferences([declarationD, useD], declarationD, [useD]);
+    });
+  });
+
+  it("matches nested and qualified leaf ranges without conflating same-name points", async () => {
+    await withRoot(nested, async ({ currentGraph, expectReferences }) => {
+      await currentGraph();
+      const local = [5, 10, 19] as const;
+      const usages = [[7, 37, 46], [11, 35, 44]] as const;
+      const other = [13, 8, 17] as const;
+      const otherUse = [14, 25, 34] as const;
+      await expectReferences([local, ...usages], local, usages);
+      await expectReferences([other, otherUse], other, [otherUse]);
+    });
+  });
+
+  it("returns the additional exact location from the current dirty root", async () => {
+    await withRoot(r1, async fixture => {
+      const before = await fixture.currentGraph();
+      await fixture.expectReferences([aDeclaration], aDeclaration, aUsages);
+      fixture.changeRoot(`${r1}\npoint E = offset(from: A, dx: 5, dy: 5)`);
+      const edited = await fixture.currentGraph(true, before.revision);
+      expect(edited.rootSource.sourceRevision).not.toBe(before.rootSource.sourceRevision);
+      expect(edited.dependencyFingerprints).toEqual(before.dependencyFingerprints);
+      expect(fixture.root.version).toBe(2);
+      expect(fixture.root.isDirty).toBe(true);
+      const added = [6, 23, 24] as const;
+      await fixture.expectReferences([aDeclaration, added], aDeclaration, [...aUsages, added]);
+    });
+  });
+
+  it("keeps ordinary local references in an import-only root", async () => {
+    await withRoot([...header, a, c].join("\n"), async ({ currentGraph, expectReferences }) => {
+      await currentGraph();
+      const usage = [4, 23, 24] as const;
+      await expectReferences([aDeclaration, usage], aDeclaration, [usage]);
+    });
+  });
+
+  it("fails closed after deleting the saved library and recovers when the graph is restored", async () => {
+    await withRoot(r1, async ({ currentGraph, expectReferences }) => {
+      const before = await currentGraph();
+      const uri = vscode.Uri.file(libraryPath) as unknown as TestUri;
+      await expectReferences([aDeclaration], aDeclaration, aUsages);
+
+      mocks.files.delete(libraryPath);
+      expect(mocks.watcherDeleteListeners).toHaveLength(1);
+      mocks.watcherDeleteListeners[0]!(uri);
+      const missing = await currentGraph(false, before.revision);
+      await expectReferences([aDeclaration], undefined, []);
+
+      mocks.files.set(libraryPath, encoder.encode(librarySource));
+      expect(mocks.watcherCreateListeners).toHaveLength(1);
+      mocks.watcherCreateListeners[0]!(uri);
+      const restored = await currentGraph(true, missing.revision);
+      expect(restored.dependencyFingerprints).toEqual(before.dependencyFingerprints);
+      await expectReferences([aDeclaration], aDeclaration, aUsages);
+    });
+  });
+});
+
 describe("VS Code completion with the active Module host", () => {
   it("keeps Statement identity and provider results through importer close, library open, and importer reopen", async () => {
     const mainPath = "/workspace/issue-1900/main.nui";
