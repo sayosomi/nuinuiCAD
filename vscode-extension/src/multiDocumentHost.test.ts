@@ -4272,7 +4272,9 @@ describe("VS Code multi-document host lifecycle", () => {
       "  export line Edge = segment(start: (0, 0), end: (20, 0))",
       "  export const Value: line = Edge", "}",
       "export module Unrelated() {",
-      "  export line Edge = segment(start: (0, 10), end: (20, 10))", "}"
+      "  export line Edge = segment(start: (0, 10), end: (20, 10))", "}",
+      "module Internal() {", "  line Hidden = segment(start: (0, 20), end: (20, 20))",
+      "  const Copy: line = Hidden", "}"
     ].join("\n");
     const rootSource = [
       "nui 1",
@@ -4412,6 +4414,33 @@ describe("VS Code multi-document host lifecycle", () => {
         expect(await definition(memberPos)).toBeUndefined();
       });
       expect(await references(root, memberPos, true)).toEqual([]);
+      const privatePosition = new vscode.Position(4, 7);
+      expect.soft(await host.prepareRename(privateLibrary, privatePosition)).toEqual({ handled: true, value: undefined });
+      expect.soft(await host.provideRenameEdits(privateLibrary, privatePosition, "Renamed")).toEqual({ handled: true, value: undefined });
+      expect(await host.provideRenameEdits(root, memberPos, "Renamed")).toEqual({ handled: true, value: undefined });
+      const fallback = vi.fn(() => createLanguageAnalysisSession(privateSource));
+      const provider = createNuiRenameProvider(fallback);
+      await expect.soft(provider.provideRenameEdits!(
+        privateLibrary as unknown as vscode.TextDocument, privatePosition, "Renamed", undefined as never
+      )).rejects.toThrow();
+      expect.soft(fallback).not.toHaveBeenCalled();
+      await expect(provider.prepareRename!(
+        privateLibrary as unknown as vscode.TextDocument, privatePosition, undefined as never
+      )).rejects.toThrow();
+      expect(fallback).not.toHaveBeenCalled();
+
+      const internalPosition = normalizedPositionAt(privateSource, privateSource.indexOf("Hidden"));
+      await expect(provider.prepareRename!(
+        privateLibrary as unknown as vscode.TextDocument, internalPosition, undefined as never
+      )).resolves.toMatchObject({ placeholder: "Hidden" });
+      const internal = await provider.provideRenameEdits!(
+        privateLibrary as unknown as vscode.TextDocument, internalPosition, "StillHidden", undefined as never
+      ) as unknown as { replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }> };
+      expect(internal.replacements.map(edit => [
+        edit.uri.fsPath, edit.range.start.line, edit.range.start.character, edit.range.end.character, edit.newText
+      ])).toEqual([
+        [libraryPath, 11, 7, 13, "StillHidden"], [libraryPath, 12, 21, 27, "StillHidden"]
+      ]);
 
       // Apply the returned source edits to a fresh graph and compare against
       // authored expected source, not an oracle derived from the proof.

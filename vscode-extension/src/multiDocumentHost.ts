@@ -1174,7 +1174,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!query || !query.isCurrent()) return { handled: true, value: undefined };
     if (!query.selected?.publicIdentity && !query.selected?.importAliasIdentity) {
       const authorityResult = await this.importedModuleRenameAuthorityFor(document);
-      if (!query.isCurrent()) return { handled: true, value: undefined };
+      if (!query.isCurrent() || await this.blocksDirtyModuleMemberRename(document, query) || !query.isCurrent()) {
+        return { handled: true, value: undefined };
+      }
       if (authorityResult.status === "not-imported" || authorityResult.status === "import-only") {
         return { handled: false };
       }
@@ -1210,7 +1212,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!query || !query.isCurrent()) return { handled: true, value: undefined };
     if (!query.selected?.publicIdentity && !query.selected?.importAliasIdentity) {
       const authorityResult = await this.importedModuleRenameAuthorityFor(document);
-      if (!query.isCurrent()) return { handled: true, value: undefined };
+      if (!query.isCurrent() || await this.blocksDirtyModuleMemberRename(document, query) || !query.isCurrent()) {
+        return { handled: true, value: undefined };
+      }
       if (authorityResult.status === "not-imported" || authorityResult.status === "import-only") {
         return { handled: false };
       }
@@ -2677,7 +2681,60 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       index.occurrences.some((occurrence) => sameIdentity(occurrence.identity, identity));
   }
 
-  private async discoveryIndexForUri(uri: vscode.Uri): Promise<(SemanticIndexAuthority & {
+  private async blocksDirtyModuleMemberRename(document: vscode.TextDocument, query: SemanticQuery): Promise<boolean> {
+    const selected = query.selected?.occurrence.identity;
+    if (!document.isDirty || !this.options.semanticRootCompiler || selected?.documentId !== query.documentId) return false;
+    const current = query.index.graph.nodes.get(query.documentId)?.artifact;
+    if (!current) return true;
+    const identityFor = (statementId: string) => qualifySemanticIdentity(query.documentId,
+      dslSemanticIdentityKey({ kind: "module", target: { kind: "moduleSource", statementId } }));
+    const member = [...current.statementIdByStatementIndex].find(([index, statementId]) => {
+      const statement = current.parsed.statements[index];
+      return (statement?.kind === "element" || statement?.kind === "typedDeclaration") &&
+        statement.enclosing && sameIdentity(identityFor(statementId), selected);
+    });
+    if (!member) return false;
+
+    // The dirty root's own graph has no saved copy of itself. Check its
+    // saved public API before it can authorize a single-document rename.
+    const saved = await this.discoveryIndexForUri(document.uri, document);
+    try {
+      if (!saved?.index.valid || !saved.savedRoot ||
+          !(await this.savedGraphSourcesCurrent(saved.index.graph, saved.isCurrent)) ||
+          !(await this.savedSourceStillCurrent(saved.savedRoot)) ||
+          !saved.isCurrent() || !query.isCurrent() || !document.isDirty) return true;
+      const artifact = saved.index.graph.nodes.get(query.documentId)?.artifact;
+      if (!artifact) return true;
+      if (isMultiDocumentPublicIdentity(saved.index, selected)) return true;
+      if (artifact.source.normalizedSource === current.source.normalizedSource) return false;
+
+      const savedIds = artifact.statementIdByStatementIndex;
+      const hadPublicMember = [...savedIds.values()].some(id =>
+        isMultiDocumentPublicIdentity(saved.index, identityFor(id)));
+      if (!hadPublicMember) return false;
+
+      const reconciled = reconcileStatements({
+        oldStatements: artifact.parsed.statements,
+        oldLines: artifact.source.normalizedSource.split("\n"),
+        oldElementIds: new Map(),
+        oldStatementIds: savedIds,
+        newStatements: current.parsed.statements,
+        newLines: current.source.normalizedSource.split("\n")
+      });
+      const prior = reconciled.assignedIds.get(member[0]);
+      return !prior || reconciled.createdIds.has(member[0]) ||
+        isMultiDocumentPublicIdentity(saved.index, identityFor(prior));
+    } catch {
+      return true;
+    } finally {
+      saved?.releaseIdentityAuthority?.();
+    }
+  }
+
+  private async discoveryIndexForUri(
+    uri: vscode.Uri,
+    savedAuthorityForOpenDocument?: vscode.TextDocument
+  ): Promise<(SemanticIndexAuthority & {
     compiledByDocument: ReadonlyMap<DocumentId, CompiledDslDocument>;
   }) | null> {
     let rootIdentityAuthorityRelease: (() => void) | undefined;
@@ -2686,7 +2743,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const uriKey = uri.toString();
       const token = this.savedObservationTokenByUri.get(uriKey);
       const documentToken = this.savedObservationTokenByDocumentId.get(documentId);
-      const rootIsCurrent = () => !this.disposed && !this.openDocumentFor(documentId) &&
+      const rootIsCurrent = () => !this.disposed &&
+        this.openDocumentFor(documentId) === savedAuthorityForOpenDocument &&
         canonicalVscodeDocumentId(uri) === documentId &&
         this.savedObservationTokenByUri.get(uriKey) === token &&
         this.savedObservationTokenByDocumentId.get(documentId) === documentToken;
@@ -2702,7 +2760,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       };
       const semanticCompiled = currentCompiledFor(session, normalizedSource, root.sourceRevision);
       const rootStatementIds = semanticCompiled
-        ? this.options.semanticRootCompiler
+        ? this.options.semanticRootCompiler && !savedAuthorityForOpenDocument
           ? this.statementIdsForCurrentSource(documentId, normalizedSource, semanticCompiled)
           : this.statementIdsForExactSource(documentId, normalizedSource) ??
             semanticCompiled.statementMap?.statementIdByStatementIndex
@@ -2714,11 +2772,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         declarationContributors: this.options.declarationContributors,
         savedDependencyStatementIdsForDocument: (source) =>
           this.statementIdsForExactSource(source.documentId, source.normalizedSource),
-        onRootIdentityAuthority: (source, statementIds) => {
-          rootIdentityAuthorityRelease?.();
-          rootIdentityAuthorityRelease = this.discoveryCache
-            .retainRootIdentityAuthority(source, statementIds).release;
-        },
+        ...(!savedAuthorityForOpenDocument ? {
+          onRootIdentityAuthority: (source, statementIds) => {
+            rootIdentityAuthorityRelease?.();
+            rootIdentityAuthorityRelease = this.discoveryCache
+              .retainRootIdentityAuthority(source, statementIds).release;
+          }
+        } : {}),
         ...(rootStatementIds ? { rootStatementIdByStatementIndex: rootStatementIds } : {})
       });
       const compiled = this.options.semanticRootCompiler
