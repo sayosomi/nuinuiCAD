@@ -12,6 +12,7 @@ type Manifest = {
       command: string;
       title: string;
       shortTitle?: string;
+      category?: string;
       icon?: { light: string; dark: string };
     }>;
     menus?: {
@@ -68,22 +69,25 @@ describe("nuinuiCAD Explorer manifest", () => {
     expect(commands.find(({ command }) => command === "nuinuiCAD.openCanvas")).toMatchObject({
       title: "%command.openCanvas.title%",
       shortTitle: "%command.openCanvas.shortTitle%",
+      category: "nuinuiCAD",
       icon: { light: "media/spline.svg", dark: "media/spline.svg" }
     });
     expect(commands.find(({ command }) => command === "nuinuiCAD.openOutputPreview")).toMatchObject({
       title: "%command.openOutputPreview.title%",
       shortTitle: "%command.openOutputPreview.shortTitle%",
+      category: "nuinuiCAD",
       icon: { light: "media/printer.svg", dark: "media/printer.svg" }
     });
-    for (const command of [
-      commands.find(({ command }) => command === "nuinuiCAD.openCanvas"),
-      commands.find(({ command }) => command === "nuinuiCAD.openOutputPreview")
-    ]) {
+    for (const [id, englishTitle, japaneseTitle] of [
+      ["nuinuiCAD.openCanvas", "Open Canvas", "Canvasを開く"],
+      ["nuinuiCAD.openOutputPreview", "Open Output Preview", "Output Previewを開く"]
+    ] as const) {
+      const command = commands.find(({ command }) => command === id);
       expect(command).toBeDefined();
-      expect(english[command!.title.slice(1, -1)]).toMatch(/^nuinuiCAD: /);
-      expect(japanese[command!.title.slice(1, -1)]).toMatch(/^nuinuiCAD: /);
-      expect(english[command!.shortTitle!.slice(1, -1)]).toBeDefined();
-      expect(japanese[command!.shortTitle!.slice(1, -1)]).toBeDefined();
+      expect(`${command!.category}: ${english[command!.title.slice(1, -1)]}`).toBe(`nuinuiCAD: ${englishTitle}`);
+      expect(`${command!.category}: ${japanese[command!.title.slice(1, -1)]}`).toBe(`nuinuiCAD: ${japaneseTitle}`);
+      expect(english[command!.shortTitle!.slice(1, -1)]).toBe(englishTitle);
+      expect(japanese[command!.shortTitle!.slice(1, -1)]).toBe(japaneseTitle);
     }
   });
 

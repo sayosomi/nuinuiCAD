@@ -1,7 +1,6 @@
 import { projectReferencePickGraphSnapshot } from "../../src/vscode/referencePickGraphSnapshot";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import {
-  outputPreviewRequiresGraph,
   sameOutputPreviewGraphAuthority,
   type VscodeOutputPreviewGraphAuthority
 } from "../../src/vscode/multiDocumentGraphTransport";
@@ -509,6 +508,23 @@ export const outputPreviewGraphSnapshotFor = (document: vscode.TextDocument): Vs
     root.normalizedSource === normalizedSourceFor(document.getText()) ? snapshot : null;
 };
 
+type OutputPreviewGraphRequirement = "local" | "graph" | "unavailable";
+
+const outputPreviewGraphRequirementFor = (state: ReferencePickEditorState | null): OutputPreviewGraphRequirement => {
+  const compiled = state?.semantic?.compiled;
+  if (!compiled) return "unavailable";
+  return compiled.statements.some(statement => statement.kind === "import" && !statement.enclosing)
+    ? "graph"
+    : "local";
+};
+
+const outputPreviewGraphForRequirement = (
+  document: vscode.TextDocument,
+  requirement: OutputPreviewGraphRequirement
+): VscodeMultiDocumentDiagnosticSnapshot | null | undefined =>
+  requirement === "graph" ? outputPreviewGraphSnapshotFor(document)
+    : requirement === "unavailable" ? null : undefined;
+
 const outputPreviewGraphAuthorityFromSnapshot = (
   snapshot: VscodeMultiDocumentDiagnosticSnapshot
 ): VscodeOutputPreviewGraphAuthority => ({
@@ -561,22 +577,21 @@ export const outputPreviewRevealSourceTargetForEditor = (
   languageAnalysisSession: NuiLanguageAnalysisSession
 ): VscodeOutputPreviewRevealSourceTargetResult => {
   if (!isSupportedSourceEditor(editor)) return { status: "failed", reason: "no-target" };
-  const rawSource = editor.document.getText();
-  const normalizedSourceOffset = normalizedOffsetFromRaw(rawSource, editor.document.offsetAt(editor.selection.active));
-  if (outputPreviewRequiresGraph(rawSource)) {
-    return outputPreviewRevealSourceTargetForGraph(outputPreviewGraphSnapshotFor(editor.document), normalizedSourceOffset);
+  try {
+    const state = referencePickEditorStateFor(editor, languageAnalysisSession);
+    if (!state?.semantic) return { status: "failed", reason: "analysis-unavailable" };
+    const { source, semantic, normalizedSourceOffset } = state;
+    if (outputPreviewGraphRequirementFor(state) === "graph") {
+      return outputPreviewRevealSourceTargetForGraph(outputPreviewGraphSnapshotFor(editor.document), normalizedSourceOffset);
+    }
+    return outputPreviewRevealSourceTargetFromSnapshot({
+      source,
+      semantic: { ...semantic, compiled: compileFormalOutputFor(semantic.compiled) },
+      normalizedSourceOffset
+    });
+  } catch {
+    return { status: "failed", reason: "analysis-unavailable" };
   }
-  if (languageAnalysisSession.getSource() !== rawSource) languageAnalysisSession.replaceSource(rawSource);
-  const source = {
-    normalizedSource: normalizedSourceFor(rawSource),
-    sourceRevision: languageAnalysisSession.getSourceRevision()
-  };
-  const semantic = currentCompiledSemanticSnapshotFor(languageAnalysisSession, source);
-  return outputPreviewRevealSourceTargetFromSnapshot({
-    source,
-    semantic: semantic ? { ...semantic, compiled: compileFormalOutputFor(semantic.compiled) } : semantic,
-    normalizedSourceOffset
-  });
 };
 
 const sourceTargetAvailabilityFromState = (
@@ -610,7 +625,7 @@ type LocalSourceTargetContext = {
 const localSourceTargetContextFor = (
   editor: vscode.TextEditor,
   state: ReferencePickEditorState | null,
-  outputGraph = state && outputPreviewRequiresGraph(state.rawSource) ? outputPreviewGraphSnapshotFor(editor.document) : undefined
+  outputGraph: VscodeMultiDocumentDiagnosticSnapshot | null | undefined
 ): LocalSourceTargetContext => {
   const revealTarget = localRevealSourceTargetFromState(editor, state);
   const requiresGraph = localRevealRequiresMultiDocumentRuntime(editor, state, revealTarget) ||
@@ -627,10 +642,9 @@ export const sourceTargetAvailabilityForEditor = (
   languageAnalysisSession: NuiLanguageAnalysisSession
 ): VscodeSourceTargetAvailability => {
   if (!isSupportedSourceEditor(editor)) return unavailableSourceTargets();
-  return localSourceTargetContextFor(
-    editor,
-    referencePickEditorStateFor(editor, languageAnalysisSession)
-  ).availability;
+  const state = referencePickEditorStateFor(editor, languageAnalysisSession);
+  const outputGraph = outputPreviewGraphForRequirement(editor.document, outputPreviewGraphRequirementFor(state));
+  return localSourceTargetContextFor(editor, state, outputGraph).availability;
 };
 
 const sourceTargetAvailabilityWithGraphForState = async (
@@ -682,7 +696,8 @@ export const sourceTargetAvailabilityForEditorAsync = async (
 ): Promise<VscodeSourceTargetAvailability> => {
   if (!isSupportedSourceEditor(editor)) return unavailableSourceTargets();
   const state = referencePickEditorStateFor(editor, languageAnalysisSession);
-  const local = localSourceTargetContextFor(editor, state);
+  const outputGraph = outputPreviewGraphForRequirement(editor.document, outputPreviewGraphRequirementFor(state));
+  const local = localSourceTargetContextFor(editor, state, outputGraph);
   const version = editor.document.version;
   const rawSource = editor.document.getText();
   const selection = selectionSignatureFor(editor);
@@ -806,15 +821,28 @@ export const registerVscodeReferencePickFeature = ({
       );
       return;
     }
-    const languageAnalysisSession = languageAnalysisSessionFor(editor.document);
-    const state = referencePickEditorStateFor(editor, languageAnalysisSession);
+    let languageAnalysisSession: NuiLanguageAnalysisSession;
+    let state: ReferencePickEditorState | null;
+    try {
+      languageAnalysisSession = languageAnalysisSessionFor(editor.document);
+      state = referencePickEditorStateFor(editor, languageAnalysisSession);
+    } catch {
+      lastContextState = null;
+      lastUnsupportedContextSurface = false;
+      const refreshRevision = ++contextRefreshRevision;
+      setSourceTargetContexts(unavailableSourceTargets(), () =>
+        refreshRevision === contextRefreshRevision && vscode.window.activeTextEditor === editor
+      );
+      return;
+    }
     if (!state) return;
     const expectedDocument = editor.document;
     const expectedVersion = expectedDocument.version;
     const expectedSource = state.rawSource;
     const expectedSelection = selectionSignatureFor(editor);
     const compiled = state.semantic?.compiled ?? null;
-    const outputGraph = outputPreviewRequiresGraph(expectedSource) ? outputPreviewGraphSnapshotFor(expectedDocument) : undefined;
+    const outputRequirement = outputPreviewGraphRequirementFor(state);
+    const outputGraph = outputPreviewGraphForRequirement(expectedDocument, outputRequirement);
     const previous = lastContextState;
     if (previous &&
       previous.editor === editor &&
@@ -837,7 +865,7 @@ export const registerVscodeReferencePickFeature = ({
       editor.document.version === expectedVersion &&
       editor.document.getText() === expectedSource &&
       selectionSignatureFor(editor) === expectedSelection &&
-      (outputGraph === undefined || outputPreviewGraphSnapshotFor(expectedDocument) === outputGraph);
+      (outputRequirement !== "graph" || outputPreviewGraphSnapshotFor(expectedDocument) === outputGraph);
     lastContextState = {
       editor,
       document: expectedDocument,

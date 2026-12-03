@@ -156,13 +156,19 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) =
     if (value.kind === "documentBinding") return { kind: value.kind, bindingId: value.bindingId };
     if (value.kind === "deferredModuleScalarExport" || value.kind === "deferredModuleExport" || value.kind === "deferredModuleExportProperty") {
       const instance = analysis.instancesByStatementId.get(value.instanceStatementId as string);
-      const definition = instance?.callee && analysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
+      const callee = instance?.callee;
+      const definition = callee?.definition ?? (callee && (
+        !callee.definitionDocumentId || callee.definitionDocumentId === analysis.documentId
+      ) ? analysis.definitionsByStatementId.get(callee.definitionStatementId) : undefined);
       const exported = definition?.exports.find((entry) => entry.name === value.exportName);
       return {
         kind: value.kind,
         instanceStatementId: value.instanceStatementId,
         exportedStatementId: value.exportedStatementId ?? exported?.exportedStatementId ?? null,
-        property: value.property ?? null
+        exportedIdentity: value.exportedIdentity ?? exported?.exportedIdentity ?? null,
+        property: value.property ?? null,
+        pointKey: value.pointKey ?? null,
+        stagePath: value.stagePath ?? null
       };
     }
     if (value.kind === "deferredModuleRecordExport") {
@@ -189,7 +195,10 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) =
     const deferred = parseGeometryArrayDeferredModuleExportId(targetValueId);
     if (!deferred) return targetValueId;
     const instance = analysis.instancesByStatementId.get(deferred.instanceStatementId);
-    const definitionIndex = instance?.callee?.definitionStatementIndex;
+    const callee = instance?.callee;
+    const foreign = callee?.definitionDocumentId !== undefined && callee.definitionDocumentId !== analysis.documentId;
+    const foreignExport = foreign ? callee.definition?.exports.find(entry => entry.name === deferred.exportName) : undefined;
+    const definitionIndex = foreign ? undefined : callee?.definitionStatementIndex;
     const exported = definitionIndex === undefined
       ? null
       : geometryArrayAnalysis?.values.find((value) =>
@@ -200,7 +209,8 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) =
     return {
       kind: "deferredModuleArrayExport",
       instanceStatementId: deferred.instanceStatementId,
-      exportedStatementId: exported?.statementId ?? null
+      exportedStatementId: foreignExport?.exportedStatementId ?? exported?.statementId ?? null,
+      exportedIdentity: foreignExport?.exportedIdentity ?? null
     };
   };
   const geometryArrayTargetFingerprint = (target: unknown): unknown => {
