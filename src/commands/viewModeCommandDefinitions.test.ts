@@ -351,7 +351,7 @@ instance M = Mark()
     expect(useCadUiStore.getState().canvasViewport).toEqual({ zoom: 3.36, panX: -168, panY: 84 });
   });
 
-  it("retains Document Store fallback for hosts such as Module Preview", () => {
+  it("retains Document Store fallback without native history", () => {
     const elements = [pointElement("preview-left", 0, 0), pointElement("preview-right", 100, 50)];
     useCadDocumentStore.setState({ elements });
 

@@ -52,6 +52,7 @@ export type ReconcileOptions = {
       | "extract"
       | "typedDeclaration"
       | "moduleDefinition"
+      | "example"
       | "moduleInstance"
       | "recordDefinition"
       | "layout"
@@ -188,6 +189,7 @@ export const reconcileStatements = (
     statement.kind === "transformation" ||
     statement.kind === "typedDeclaration" ||
     statement.kind === "moduleDefinition" ||
+    statement.kind === "example" ||
     statement.kind === "moduleInstance" ||
     statement.kind === "recordDefinition" ||
     statement.kind === "layout" ||
@@ -202,6 +204,7 @@ export const reconcileStatements = (
     statement.kind === "transformation" ||
     statement.kind === "typedDeclaration" ||
     statement.kind === "moduleDefinition" ||
+    statement.kind === "example" ||
     statement.kind === "moduleInstance" ||
     statement.kind === "recordDefinition" ||
     statement.kind === "layout" ||
@@ -424,6 +427,7 @@ export const reconcileStatements = (
       statement.kind === "transformation" ||
       statement.kind === "typedDeclaration" ||
       statement.kind === "moduleDefinition" ||
+      statement.kind === "example" ||
       statement.kind === "moduleInstance" ||
       statement.kind === "recordDefinition" ||
       statement.kind === "layout" ||

@@ -193,6 +193,23 @@ pub struct EvaluationInput {
 pub(crate) struct ModuleMaterializationInput {
     pub(crate) instances: Vec<ModuleMaterializationSnapshotInput>,
     pub(crate) extract_failure_isolation: Option<ExtractFailureIsolation>,
+    #[serde(default)]
+    pub(crate) parameter_occurrence_requests: Vec<ModuleParameterOccurrenceRequest>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModuleParameterOccurrenceRequest {
+    pub(crate) binding_key: String,
+    pub(crate) instance_id: ElementId,
+    pub(crate) target: Value,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModuleParameterOccurrence {
+    pub(crate) binding_key: String,
+    pub(crate) element_id: ElementId,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -324,6 +341,8 @@ pub struct EvaluationPayload {
     pub(crate) condition_evaluation_traces: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) for_group_generated_rows: Vec<ForGroupGeneratedRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) module_parameter_occurrences: Vec<ModuleParameterOccurrence>,
     /// `forGroup` ids whose generated-result presentation is enabled. Never
     /// affects iteration count/rows - `for_group_generated_rows` above is
     /// always fully populated regardless of membership here.

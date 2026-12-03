@@ -1,5 +1,9 @@
 # Output
 
+Output Preview, SVG export, and PDF export use formal source. An `example`
+block contributes no drawables or layers. When its boundaries can be verified,
+diagnostics inside it do not block the output of valid current formal source.
+
 ## Layouts and placement
 
 `layout` is a named top-level declaration containing direct `place` entries.

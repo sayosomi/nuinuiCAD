@@ -4609,7 +4609,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
-  it("renames a definition-root Module across active and saved reverse importers through the native provider", async () => {
+  it.each([false, true])("renames a Module through open and saved Source including example references %s", async (includeExamples) => {
     const mainPath = "/workspace/main.nui";
     const facadePath = "/workspace/facade.nui";
     const libraryPath = "/workspace/library.nui";
@@ -4618,24 +4618,27 @@ describe("VS Code multi-document host lifecycle", () => {
       "import \"./library.nui\" as library",
       "import \"./facade.nui\" as facade",
       "instance direct = library::Panel()",
-      "instance reexport = facade::Panel()"
+      "instance reexport = facade::Panel()",
+      ...(includeExamples ? ["example {", "  instance Trial = facade::Panel()", "}"] : [])
     ].join("\n");
     const facadeSource = [
       "nui 1",
       "import \"./library.nui\" as library",
-      "export library::Panel"
+      "export library::Panel",
+      ...(includeExamples ? ["example {", "  instance Trial = library::Panel()", "}"] : [])
     ].join("\n");
     const librarySource = [
       "nui 1",
       "export module Panel() {",
-      "}"
+      "}",
+      ...(includeExamples ? ["example {", "  instance Trial = Panel()", "}"] : [])
     ].join("\n");
     mocks.files.set(facadePath, encoder.encode(facadeSource));
     mocks.files.set(libraryPath, encoder.encode(librarySource));
     const main = documentFor(mainPath, mainSource);
     const library = documentFor(libraryPath, librarySource);
     mocks.textDocuments = [main];
-    mocks.findFiles.mockResolvedValue([]);
+    mocks.findFiles.mockResolvedValue(includeExamples ? [vscode.Uri.file(facadePath) as unknown as TestUri] : []);
 
     const host = createVscodeModuleMultiDocumentHost();
     host.start();
@@ -4682,9 +4685,12 @@ describe("VS Code multi-document host lifecycle", () => {
       return [replacement.uri.toString(), source.slice(from, to), replacement.newText];
     })).toEqual([
       [`file://${facadePath}`, "Panel", "Renamed"],
+      ...(includeExamples ? [[`file://${facadePath}`, "Panel", "Renamed"]] : []),
       [`file://${libraryPath}`, "Panel", "Renamed"],
+      ...(includeExamples ? [[`file://${libraryPath}`, "Panel", "Renamed"]] : []),
       [`file://${mainPath}`, "Panel", "Renamed"],
-      [`file://${mainPath}`, "Panel", "Renamed"]
+      [`file://${mainPath}`, "Panel", "Renamed"],
+      ...(includeExamples ? [[`file://${mainPath}`, "Panel", "Renamed"]] : [])
     ]);
     expect(replacements.map((replacement) => [
       replacement.uri.toString(),
@@ -4694,9 +4700,12 @@ describe("VS Code multi-document host lifecycle", () => {
       replacement.range.end.character
     ])).toEqual([
       [`file://${facadePath}`, 2, facadeSource.split("\n")[2]!.indexOf("Panel"), 2, facadeSource.split("\n")[2]!.indexOf("Panel") + "Panel".length],
+      ...(includeExamples ? [[`file://${facadePath}`, 4, 28, 4, 33]] : []),
       [`file://${libraryPath}`, 1, declarationLine.indexOf("Panel"), 1, declarationLine.indexOf("Panel") + "Panel".length],
+      ...(includeExamples ? [[`file://${libraryPath}`, 4, 19, 4, 24]] : []),
       [`file://${mainPath}`, 3, mainSource.split("\n")[3]!.indexOf("Panel"), 3, mainSource.split("\n")[3]!.indexOf("Panel") + "Panel".length],
-      [`file://${mainPath}`, 4, mainSource.split("\n")[4]!.indexOf("Panel"), 4, mainSource.split("\n")[4]!.indexOf("Panel") + "Panel".length]
+      [`file://${mainPath}`, 4, mainSource.split("\n")[4]!.indexOf("Panel"), 4, mainSource.split("\n")[4]!.indexOf("Panel") + "Panel".length],
+      ...(includeExamples ? [[`file://${mainPath}`, 6, 27, 6, 32]] : [])
     ]);
 
     host.dispose();

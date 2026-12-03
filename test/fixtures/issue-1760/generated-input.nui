@@ -1,0 +1,11 @@
+nui 1
+
+module Draft(input: line) {
+  export line Use = offset(sources: [input], distance: 1, side: @left)
+}
+example {
+  for i in range(min: 0, max: 2, step: 1) {
+    line Mark = segment(start: (0, i), end: (20, i))
+  }
+  instance Sample = Draft(input: Mark[2])
+}

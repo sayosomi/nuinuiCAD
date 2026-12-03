@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { VSCodeApp } from "./VSCodeApp";
 import { OutputPreviewApp } from "./OutputPreviewApp";
-import { ModulePreviewApp } from "./ModulePreviewApp";
 import { routeVscodeWebviewSurface } from "./webviewSurfaceRouter";
 import type { VscodeWebviewApi } from "./protocol";
 
@@ -16,11 +15,8 @@ describe("VS Code Webview surface routing", () => {
     expect(routeVscodeWebviewSurface("outputPreview", api).type).toBe(OutputPreviewApp);
   });
 
-  it("routes Module Preview through its dedicated surface entry point", () => {
-    expect(routeVscodeWebviewSurface("modulePreview", api).type).toBe(ModulePreviewApp);
-  });
-
-  it("fails closed for the retired Module Preview Parameters surface", () => {
+  it("rejects retired surface identifiers", () => {
+    expect(() => routeVscodeWebviewSurface("modulePreview", api)).toThrow("surface kind is missing or invalid");
     expect(() => routeVscodeWebviewSurface("modulePreviewParameters", api)).toThrow(
       "The VS Code Webview surface kind is missing or invalid."
     );

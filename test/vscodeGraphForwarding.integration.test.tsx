@@ -30,9 +30,6 @@ import { VscodeWebviewSessionRegistry } from "../src/vscode/vscodeWebviewSession
 import { setVscodeWebviewApi } from "../src/vscode/vscodeWebviewApiContext";
 import type { CanvasHostAdapter } from "../src/components/canvasHostAdapter";
 import { SurfaceFeedbackDiagnostics } from "../vscode-extension/src/surfaceFeedbackDiagnostics";
-import { compileModulePreviewRoot } from "../src/dsl/modulePreviewRoot";
-import { queryModulePreviewTarget } from "../src/dsl/modulePreviewTarget";
-import { buildModulePreviewEvaluationOptions } from "../src/vscode/modulePreviewEvaluation";
 import {
   vscodeMultiDocumentGraphSnapshot,
   type VscodeMultiDocumentGraphPublication
@@ -3503,17 +3500,11 @@ line Joined = join(paths: ${paths}, closed: false)`;
       .toEqual(normalizeParityPayload(evaluateElementsReferencePayload(elements, options)));
   });
 
-  it("preserves dependency facts for Module Preview through the same hook", async () => {
-    const text = `${source}\nmodule Marker(width: number = 12) {\n  point PreviewPoint = coordinate(x: width, y: 0)\n}`;
+  it("preserves example instance dependency facts through the Canvas evaluation hook", async () => {
+    const text = `${source}\nmodule Marker(width: number = 12) {\n  point PreviewPoint = coordinate(x: width, y: 0)\n}\nexample {\n  instance Trial = Marker()\n}`;
     const compiled = await compileRoot(text);
-    const snapshot = { normalizedSource: text, sourceRevision: 1 };
-    const semantic = { sourceRevision: 1, compiled };
-    const target = queryModulePreviewTarget({ source: snapshot, position: text.indexOf("PreviewPoint"), semantic });
-    expect(target).not.toBeNull();
-    const preview = compileModulePreviewRoot({ source: snapshot, semantic, target: target!, arguments: [] });
-    expect(preview).not.toBeNull();
-    const elements = preview!.compileResult.elements;
-    const options = buildModulePreviewEvaluationOptions(preview!);
+    const elements = compiled.document.elements;
+    const options = buildEvaluationOptions({ compiledDocument: compiled });
     const requests: EvaluateDocumentInput[] = [];
     const transport = async (input: EvaluateDocumentInput) => {
       requests.push(input);
@@ -3522,7 +3513,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const { result } = renderHook(() => useEvaluationEngine(elements, options, 1, transport));
     await waitFor(() => expect(result.current.status).toBe("ready"));
     expectGeometry(result.current.evaluation);
-    const point = elements.find(e => e.name === "PreviewPoint" && preview!.targetRuntimeElementIds.includes(e.id))!;
+    const point = elements.find(e => e.name === "PreviewPoint")!;
     expect(result.current.evaluation.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 12, y: 0 });
     expect(requests.at(-1)!.scalarExpressionPayload?.conditionalDependencyGraph?.edges).toBe(options.typedDependencyGraph!.edges);
     expect(normalizeParityPayload(await rust.evaluateInput(requests.at(-1)!)))

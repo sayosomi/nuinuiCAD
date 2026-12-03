@@ -13,6 +13,7 @@ import {
 } from "./dslRecordParser";
 import { annotateGeometryArraySourceTypes } from "./geometryArraySourceAnnotations";
 import { dslRequiredValueTypeOf, nominalRecordTypeOfDslValueType } from "./dslValueTypes";
+import { enclosingExampleIndex } from "./exampleSourceProjection";
 import * as core from "./dslParserCore";
 
 export {
@@ -222,12 +223,22 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot): ParseDslResult => {
   const records = parseRecordEntries(base);
   const recordLines = new Set(records.map((entry) => entry.logical.range.startLine));
   const unknownTypes = unknownRecordTypeDiagnostics(base, records);
+  const statements = records.length > 0 ? mergeRecordStatements(base, records) : base.statements;
+  const invalidExampleRecords = statements.flatMap((statement, index): DslDiagnostic[] =>
+    statement.kind === "recordDefinition" && enclosingExampleIndex(statements, index) !== undefined
+      ? [{
+          severity: "error", code: "example-invalid-statement", line: statement.line, column: 1,
+          sourceRevision: statement.sourceRevision, physicalSpan: statement.physicalSpan,
+          message: "example 内ではこの文を使用できません。"
+        }]
+      : []);
   return {
     ...base,
-    statements: records.length > 0 ? mergeRecordStatements(base, records) : base.statements,
+    statements,
     diagnostics: [
       ...withoutCoreRecordUnknownDiagnostics(base.diagnostics, recordLines),
       ...records.flatMap((entry) => entry.diagnostics),
+      ...invalidExampleRecords,
       ...unknownTypes
     ]
   };

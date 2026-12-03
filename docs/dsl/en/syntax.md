@@ -83,6 +83,8 @@ reference rather than a second place to edit parser behavior.
 | `image` | `dsl-ref:statement:image` |
 <!-- dsl-ref:statement:group -->
 | `group` | `dsl-ref:statement:group` |
+<!-- dsl-ref:statement:example -->
+| `example` | `dsl-ref:statement:example` |
 <!-- dsl-ref:statement:module -->
 | `module` | `dsl-ref:statement:module` |
 <!-- dsl-ref:statement:record -->

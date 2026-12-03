@@ -5,6 +5,34 @@ import type { DslStatement } from "@nuinuicad/nui-language";
 const errors = (source: string) =>
   parseDsl(source).diagnostics.filter((item) => item.severity === "error");
 
+describe("example blocks", () => {
+  it("gives an anonymous example its own scope and preserves the following root statement", () => {
+    const parsed = parseDsl([
+      "nui 1",
+      "point Origin = coordinate(x: 100, y: 0)",
+      "example { // }",
+      '  const note: string = "}"',
+      "  point Origin = coordinate(x: 0, y: 0)",
+      "}",
+      "point Other = coordinate(x: 200, y: 0)",
+    ].join("\n"));
+    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.statements[2]).toMatchObject({ kind: "example", name: "", enclosing: null });
+    expect(parsed.statements[4]).toMatchObject({ enclosing: { statementIndex: 2, branch: "then" } });
+    expect(parsed.statements[6]).toMatchObject({ enclosing: null });
+  });
+
+  it.each([
+    ["example named {\n}", "invalid-example-header"],
+    ["example {\n}\nexample {\n}", "duplicate-example"],
+    ["example {\n  example {\n  }\n}", "example-top-level-only"],
+    ["example {\n  nui 1\n}", "example-invalid-statement"],
+    ["example {\n  export point A = coordinate(x: 0, y: 0)\n}", "example-invalid-statement"],
+  ])("rejects invalid example syntax %s", (source, code) => {
+    expect(errors(`nui 1\n${source}`)).toContainEqual(expect.objectContaining({ code }));
+  });
+});
+
 const single = (source: string): DslStatement => {
   const parsed = parseDsl(source);
   expect(parsed.diagnostics).toEqual([]);

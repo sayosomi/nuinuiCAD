@@ -1,9 +1,12 @@
 import { createRustStdioParityClient, evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import { loadFreshNuiDocumentSnapshot } from "../../mcp-server/src/documentSnapshot";
+import { evaluateNuiDocument } from "../../mcp-server/src/documentEvaluation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { analyzeDslLintDiagnostics, compileDslDocument } from "@nuinuicad/nui-language";
-import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
+import { applyLineSplices, buildModuleModelPatch, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -40,6 +43,11 @@ import {
   canvasRuntimePresentationFor,
   projectVscodeMultiDocumentCanvasRuntime
 } from "../vscode/multiDocumentRuntimeTransport";
+
+import exampleLibrary from "../../test/fixtures/issue-1760/library.nui?raw";
+import exampleImporter from "../../test/fixtures/issue-1760/importer.nui?raw";
+import exampleFacade from "../../test/fixtures/issue-1760/facade.nui?raw";
+import generatedInput from "../../test/fixtures/issue-1760/generated-input.nui?raw";
 
 const rootSource = (id: string, normalizedSource: string): RootCurrentSourceSnapshot => ({
   kind: "root-current",
@@ -2343,3 +2351,149 @@ line Outline = polyline(points: vertices, closed: false)`, "local", true);
   });
 
 });
+
+describe("#1760 example authoring and dependency evaluation", () => {
+  const boundsFor = (compiled: ReturnType<typeof compileDslDocument>, result: ReturnType<typeof evaluateCompiled>, name: string) => {
+    expect(result.errors).toEqual([]);
+    return compiled.document!.elements.filter(element => element.name === name).map(element => {
+      const geometry = result.computedGeometry.get(element.id);
+      if (!geometry || !("start" in geometry) || !geometry.start || !("end" in geometry) || !geometry.end) {
+        throw new Error(`Missing endpoints for ${name}`);
+      }
+      return [geometry.start.x, geometry.start.y, geometry.end.x, geometry.end.y];
+    });
+  };
+
+  it("evaluates current example instances through the resolved Rust payload", () => {
+    const compiled = compileFreshCanonicalText(exampleLibrary).currentCompiled;
+    expect(compiled.diagnostics).toEqual([]);
+    for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+      expect(boundsFor(compiled, evaluation, "BC")).toEqual([[60, 0, 30, 30], [90, 0, 45, 30]]);
+    }
+  }, 20_000);
+
+  it("moves the independent example line while leaving its source line in place", () => {
+    const compiled = compileFreshCanonicalText([
+      "nui 1",
+      "line Base = segment(start: (0, 0), end: (100, 0))",
+      "example {",
+      "  line Copy = from(source: Base)",
+      "  move Copy(from: (0, 0), to: (0, 30))",
+      "}"
+    ].join("\n")).currentCompiled;
+    expect(compiled.diagnostics).toEqual([]);
+    for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+      expect(boundsFor(compiled, evaluation, "Base")).toEqual([[0, 0, 100, 0]]);
+      expect(boundsFor(compiled, evaluation, "Copy")).toEqual([[0, 30, 100, 30]]);
+    }
+  }, 20_000);
+
+  it("loads and evaluates the direct example through MCP", async () => {
+    const path = resolve("test/fixtures/issue-1760/library.nui");
+    const snapshot = await loadFreshNuiDocumentSnapshot(path);
+    expect(snapshot.compileStatus).toBe("valid");
+    const ids = snapshot.currentCompiled.document!.elements.filter(element => element.name === "BC").map(element => element.id);
+    const rust = createRustStdioParityClient(process.cwd());
+    try {
+      const result = await evaluateNuiDocument(path, { requestedElementIds: ids }, { transport: rust.evaluateInput });
+      expect(result.status).toBe("evaluated");
+      expect(result.evaluation?.errors).toEqual([]);
+      expect(result.evaluation?.computedGeometry?.map(geometry => {
+        if (geometry.kind !== "line" || !geometry.start || !geometry.end) throw new Error("MCP geometry must be a line");
+        return [geometry.start.x, geometry.start.y, geometry.end.x, geometry.end.y];
+      })).toEqual([[60, 0, 30, 30], [90, 0, 45, 30]]);
+    } finally {
+      rust.dispose();
+    }
+  }, 20_000);
+
+  it.each([
+    ["valid example", exampleLibrary],
+    ["example-only missing argument", exampleLibrary.replace("base: Origin, width: 60", "base: Origin")],
+    ["example-only undefined reference", exampleLibrary.replace("base: Origin, width: 60", "base: Missing, width: 60")],
+    ["example-only type error", exampleLibrary.replace("width: 60", 'width: "wide"')],
+    ["example-only evaluation error", exampleLibrary.replace("width: 60", "width: 60 / 0")],
+    ["example-only syntax error", exampleLibrary.replace("  layer Trial", "  unknownStatement")],
+  ])("isolates a %s through direct and transitive imports", async (_label, library) => {
+    const sourceLibrary = savedSource("library", "library-content", library);
+    const sourceFacade = savedSource("facade", "facade-content", exampleFacade);
+    const dependencies = new Map([
+      ["direct|./library.nui", sourceLibrary], ["transitive|./facade.nui", sourceFacade], ["facade|./library.nui", sourceLibrary]
+    ]);
+    for (const root of [
+      rootSource("direct", exampleImporter),
+      rootSource("transitive", exampleImporter.replace("./library.nui", "./facade.nui"))
+    ]) {
+      const { graph, compiled } = await compileImported(root, dependencies);
+      expect(graph.valid).toBe(true);
+      const savedNames = graph.nodes.get(sourceLibrary.documentId)!.artifact.parsed.statements.map(statement => statement.name);
+      for (const name of ["Origin", "Sample", "Other", "Trial"]) expect(savedNames).not.toContain(name);
+      expect(compiled.diagnostics).toEqual([]);
+      expect(compiled.document?.elements.map(element => element.name)).not.toContain("Origin");
+      expect(boundsFor(compiled, evaluateCompiledWithRust(compiled), "BC")).toEqual([[180, 0, 140, 30]]);
+    }
+  }, 20_000);
+
+  it("rejects a dependency with unknown example boundaries or broken public Source", async () => {
+    const root = rootSource("direct", exampleImporter);
+    for (const library of [
+      exampleLibrary.trimEnd().slice(0, -1),
+      exampleLibrary.replace("line BC = segment(start: B", "line BC = segment(start: Missing")
+    ]) {
+      const dependency = savedSource("library", "invalid-library", library);
+      const { context, compiled } = await compileImported(root, new Map([["direct|./library.nui", dependency]]));
+      expect(context.valid).toBe(false);
+      expect(compiled.document).toBeNull();
+    }
+  });
+});
+
+it("#1760 preserves a same-root Module definition owner through Canvas transport and patches it once", async () => {
+  const source = [
+    "nui 1", 'import "./library.nui" as lib',
+    "module Local() {", "  point Handle = coordinate(x: 10, y: 5)", "}",
+    "example {",
+    "  point Origin = coordinate(x: 100, y: 100)",
+    "  instance Imported = lib::Triangle(base: Origin, width: 15)",
+    "  instance One = Local()", "  instance Two = Local()", "}"
+  ].join("\n");
+  const deps = new Map([["root|./library.nui", savedSource("library", "library-content", exampleLibrary)]]);
+  const { graph, compiled } = await compileImported(rootSource("root", source), deps);
+  const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 1760 });
+  expect(runtime).not.toBeNull();
+  const transported = canvasRuntimePresentationFor(JSON.parse(JSON.stringify(runtime))).sourceEditing?.compiled;
+  if (!transported || !isLastGoodDslDocument(transported)) throw new Error("missing exact Canvas source editing authority");
+  const point = transported.document.elements.find(item => item.type === "freePoint" && item.name === "Handle");
+  if (!point || point.type !== "freePoint") throw new Error("missing local materialized point");
+  expect(sourceOwnerForRuntimeElementId(transported, point.id)).toMatchObject({ kind: "moduleBody", sourceDocumentId: "root" });
+  const imported = transported.document.elements.find(item => item.name === "A")!;
+  expect(sourceOwnerForRuntimeElementId(transported, imported.id)).toBeNull();
+  const patch = buildModuleModelPatch({
+    doc: transported, docText: source, sourceText: source, diagnostics: [], bindingIssueDiagnostics: []
+  }, {
+    ...transported.document, elements: transported.document.elements.map(item => item.id === point.id ? { ...point, x: 19 } : item)
+  });
+  if (patch.status !== "ready") throw new Error(JSON.stringify(patch));
+  expect(patch.splices).toHaveLength(1);
+  const edited = applyLineSplices(source, patch.splices);
+  expect(edited).toBe(source.replace("x: 10, y: 5", "x: 19, y: 5"));
+  const revised = await compileImported(rootSource("root", edited), deps);
+  const evaluation = evaluateCompiledWithRust(revised.compiled);
+  expect(evaluation.errors).toEqual([]);
+  expect(revised.compiled.document!.elements.filter(item => item.name === "Handle").map(item => {
+    const geometry = evaluation.computedGeometry.get(item.id);
+    return geometry?.kind === "point" ? [geometry.x, geometry.y] : null;
+  })).toEqual([[19, 5], [19, 5]]);
+}, 20_000);
+
+it("#1760 lowers a generated parameter target at its caller's execution position in both evaluators", () => {
+  const compiled = compileFreshCanonicalText(generatedInput).currentCompiled;
+  expect(compiled.diagnostics).toEqual([]);
+  const element = compiled.document!.elements.find(item => item.name === "Use")!;
+  for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(element.id)).toMatchObject({
+      start: { x: 0, y: 3 }, end: { x: 20, y: 3 }
+    });
+  }
+}, 20_000);

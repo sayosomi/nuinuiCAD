@@ -1,0 +1,20 @@
+nui 1
+
+module TrialShape() {
+  export line Wide = segment(start: (600, 40), end: (750, 40))
+}
+group Placed {
+  line Base = segment(start: (0, 0), end: (100, 0))
+}
+layout L {
+  place Placed(at: (0, 0))
+}
+svg Vector(layout: L, layers: [default], margin: 1)
+print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)
+
+example {
+  layer Trial
+  line Far = segment(start: (600, 0), end: (700, 0))
+  line Separate in Trial = segment(start: (600, 20), end: (700, 20))
+  instance Sample = TrialShape()
+}

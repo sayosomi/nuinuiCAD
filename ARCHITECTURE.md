@@ -67,7 +67,6 @@ The major architectural boundaries are:
 | Webview routing | `src/vscode/main.tsx`, `webviewSurfaceRouter.tsx` |
 | Canvas rendering | `DrawingCanvas.tsx`, `canvasRenderer.ts`, `CanvasOverlay.tsx` |
 | Output Preview | `OutputPreviewApp.tsx`, `outputPreviewFeature.ts` |
-| Module Preview | `ModulePreviewApp.tsx`, `modulePreviewFeature.ts` |
 | Native language features | `vscode-extension/src/*Provider.ts`, `languageAnalysisSession.ts` |
 | Headless MCP | `mcp-server/src/` |
 | VS Code observation bridge | `vscodeObservationFeature.ts`, `mcpObservationBridge.ts` |
@@ -173,13 +172,20 @@ sourceText
 The statement reconciler preserves stable statement identity across edits where
 the authored structure permits it.
 
+Direct Canvas and MCP compilation include the authored `example` scope.
+Saved dependency graphs and formal output compile a projection that excludes
+the example only when the parser can prove its boundaries. The projection
+preserves authored identities and physical Source ranges. Output Preview
+uses its current formal compilation and the graph host revalidates the exact
+saved dependency fingerprints before planning or exporting.
+
 Model- or command-originated mutations use the canonical source-edit boundary and
 source-preserving line/statement patches. Whole-file reserialization is not the
 normal mutation path because comments, blank lines, formatting, and authored
 layout remain source-owned.
 
 Stable source identity is the bridge between language semantics, runtime source
-ownership, navigation, rename, Canvas commits, Module Preview commits, and other
+ownership, navigation, rename, Canvas commits, and other
 source-writing features.
 
 ## DSL, lexical resolution, and typed values
@@ -432,7 +438,7 @@ Node client/protocol implementation and Rust evaluator.
 Runtime-to-source operations use compiler/reconciler-owned source identity and
 structured runtime provenance.
 
-Commands such as Snapshot, Canvas edits, navigation, and Module Preview edits do
+Commands such as Snapshot, Canvas edits, and navigation do
 not recover source ownership by parsing runtime IDs or searching source text.
 
 ## Output architecture
@@ -505,16 +511,13 @@ rehydrates the Webview mirror.
 
 The production Webview surfaces are:
 
-- Canvas;
-- Output Preview;
-- Module Preview.
+- Canvas
+- Output Preview
 
 `webviewSurfaceRouter.tsx` routes the shared Webview bundle to the correct
 surface using explicit surface identity supplied by the Extension Host.
 
-Canvas and Output Preview use the shared URI/surface session registry. Module
-Preview has its own per-document target lifecycle because its semantic identity
-includes the selected Module definition.
+Canvas and Output Preview use the shared URI/surface session registry.
 
 Surfaces may coexist for the same source document while remaining independent
 presentation sessions.
@@ -571,28 +574,6 @@ Primary:
 Output Preview is independent from Canvas viewport and selection state. It
 renders a resolved physical output plan and delegates native save/source actions
 to the Extension Host.
-
-### Module Preview
-
-Primary:
-
-- `src/vscode/ModulePreviewApp.tsx`
-- `src/vscode/modulePreviewLifecycle.ts`
-- `src/vscode/modulePreviewEvaluation.ts`
-- `vscode-extension/src/modulePreviewFeature.ts`
-
-Module Preview owns an ephemeral preview session for one exact Module target.
-
-The Extension Host owns target identity and current TextDocument proof. The
-Webview owns preview-only parameter/context state, last-good preview state, and
-runtime presentation.
-
-Preview parameter/context changes do not mutate canonical source. Source-writing
-interactions such as committed geometry edits resolve real authored
-source ownership and return through the normal source-patch/TextDocument
-boundary.
-
-Module Preview reuses the shared DrawingCanvas and Rust evaluation pipeline.
 
 ### Native language features
 
@@ -684,7 +665,10 @@ The same command enters target-bound Pick for a uniquely proven operand or
 Browse when no operand is proven. Browse uses compiler lexical references and
 materialized export/occurrence metadata from a coherent Canvas snapshot;
 compatibility with current Source is classified separately from canonical
-reference identity.
+reference identity. For generated geometry passed to a Module, the compiler
+supplies a binding key and typed occurrence target. Each evaluator resolves
+the target at the binding's call position and publishes the selected runtime
+drawable identity. Pick joins that proof to the rendered occurrence.
 
 For graph-backed importing roots, the Extension Host builds the Pick session
 with the existing exact-current root compile and shared Rust evaluation path.
@@ -721,7 +705,7 @@ Primary:
 - `vscode-extension/src/rustEvaluationProcessOwner.ts`
 
 The Extension Host owns one lazy Rust process owner shared by Canvas, Output
-Preview, Module Preview, native runtime Hover, and export encoding.
+Preview, native runtime Hover, and export encoding.
 
 Panels do not own the Rust process lifecycle.
 
@@ -762,9 +746,6 @@ host surface
 `DrawingCanvas` owns host-neutral interaction/render coordination.
 `canvasRenderer` owns main geometry presentation.
 `CanvasOverlay` and related helpers own interactive overlay presentation.
-
-Canvas and Module Preview reuse the same rendering and interaction core. VS Code
-does not maintain a second renderer for Preview.
 
 Drag/gesture previews are ephemeral. Canonical source changes occur only at the
 explicit commit boundary.

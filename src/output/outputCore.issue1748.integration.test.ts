@@ -4,7 +4,7 @@ import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync } fr
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
+import { compileFormalOutputFor, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../geometry/evaluationPayload";
@@ -13,6 +13,8 @@ import { RustEvaluationProcess } from "../node/rustEvaluationProcess";
 import type { EvaluationResult } from "../types/geometry";
 import { PX_TO_MM, buildOutputPlan, type OutputPlan } from "./outputCore";
 import { parsePdf } from "../../test/pdfArtifactInspector";
+
+import exampleOutput from "../../test/fixtures/issue-1760/output.nui?raw";
 
 const source = [
   "nui 1",
@@ -223,5 +225,47 @@ describe("#1748 canonical live mirrorCopy output through Rust artifacts", () => 
       49 / 255, 50 / 255, 47 / 255,
       49 / 255, 50 / 255, 47 / 255
     ]);
+  }, 30_000);
+});
+
+describe("#1760 formal output through Rust artifacts", () => {
+  it.each([
+    ["base", exampleOutput.slice(0, exampleOutput.indexOf("example {"))],
+    ["valid", exampleOutput],
+    ["broken", exampleOutput.replace("line Far =", "unknown Far =")],
+  ])("exports the same physical line from %s Source", async (label, source) => {
+    const authored = compileFreshCanonicalText(source).currentCompiled;
+    const formal = compileFormalOutputFor(authored);
+    if (!isLastGoodDslDocument(formal)) throw new Error(JSON.stringify(formal.diagnostics));
+    expect(formal.document.elements.map(element => element.name)).toEqual(["Placed", "Base"]);
+    const prepared = prepareRustEvaluation(formal.document.elements, buildEvaluationOptions({
+      compiledDocument: formal, evaluationLimitIndex: formal.document.evaluationLimitIndex
+    }));
+    expect(prepared.rustEligible).toBe(true);
+    const evaluation = evaluationPayloadToResult(await bounded(
+      rust!.request(prepared.input) as Promise<EvaluationPayload>, "evaluate formal output"
+    ));
+    expect(evaluation.errors).toEqual([]);
+    const svg = buildOutputPlan({ compiledDocument: formal, output: formal.document.svgOutputs[0]!, evaluation });
+    const print = buildOutputPlan({ compiledDocument: formal, output: formal.document.printOutputs[0]!, evaluation });
+    for (const plan of [svg, print]) {
+      expect(plan.drawables.map(item => item.name)).toEqual(["Base"]);
+      expect(plan.renderedBounds.minX).toBeCloseTo(-PX_TO_MM / 2, 10);
+      expect(plan.renderedBounds.maxX).toBeCloseTo(100 + PX_TO_MM / 2, 10);
+    }
+
+    const svgPath = join(artifactDirectory, `example-${label}.svg`);
+    const pdfPath = join(artifactDirectory, `example-${label}.pdf`);
+    expect(await bounded(rust!.exportOutput({ path: svgPath, payload: svg.rustPayload }), "formal SVG")).toEqual({ exported: true });
+    expect(await bounded(rust!.exportOutput({ path: pdfPath, payload: print.rustPayload }), "formal PDF")).toEqual({ exported: true });
+    const paths = new DOMParser().parseFromString(readFileSync(svgPath, "utf8"), "image/svg+xml").querySelectorAll("path");
+    expect(paths).toHaveLength(1);
+    const offset = 1 + PX_TO_MM / 2;
+    compare(numericValues(paths[0]!.getAttribute("d")!), [offset, offset, offset + 100, offset]);
+    const pdf = parsePdf(readFileSync(pdfPath));
+    expect(pdf.pages).toHaveLength(1);
+    const ops = pdf.pages[0]!.ops.filter(entry => ["m", "l", "S"].includes(entry.op));
+    expect(ops.map(entry => entry.op)).toEqual(["m", "l", "S"]);
+    compare(ops.slice(0, 2).flatMap(entry => (entry.args as number[]).map(value => value * 25.4 / 72)), [0, 0, 100, 0]);
   }, 30_000);
 });

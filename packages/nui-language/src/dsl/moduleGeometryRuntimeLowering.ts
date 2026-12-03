@@ -34,7 +34,7 @@ export type GeometryAlias =
   | { kind: "point"; anchor: PointAnchor; coordinate?: ModulePointCoordinateSemantic; stagePath?: readonly string[] }
   | { kind: "value"; occurrence: GeometryValueOccurrence; geometryType: "point" | "line"; interfaceType: "point" | "line" | "path"; pointKey?: string; stagePath?: readonly string[] }
   | { kind: "mappedValue"; occurrence: GeometryValueOccurrence; geometryType: "point" | "line"; interfaceType: "point" | "line" | "path"; source: Exclude<GeometryAlias, { kind: "collectionIndex" }>; mapValueId: string; binderId: string; executionPosition: number; pointKey?: string; stagePath?: readonly string[] }
-  | { kind: "forGroupOccurrence"; templateElementId: ElementId; geometryType: "point" | "line" | "path"; targetSourceOrder: number; index: ModuleScalarExpressionSemantic | null; pointKey?: string; stagePath?: readonly string[] }
+  | { kind: "forGroupOccurrence"; templateElementId: ElementId; geometryType: "point" | "line" | "path"; targetSourceOrder: number; index: ModuleScalarExpressionSemantic | null; indexPath?: readonly string[]; templateOwnerPath?: readonly string[]; bindingInstancePath?: readonly string[]; pointKey?: string; stagePath?: readonly string[] }
   | { kind: "collectionIndex"; target: Extract<ModuleGeometrySourceTarget, { kind: "collectionIndex" }>; members: readonly GeometryAlias[]; value?: RuntimeGeometryCollectionNode };
 
 export type RuntimeGeometryCollectionNode =
@@ -91,6 +91,7 @@ export type ForGroupOccurrenceInputTargetSource = {
   pointKey?: string;
   stagePath?: readonly string[];
   currentPath?: readonly string[];
+  templateOwnerPath?: readonly string[];
 };
 
 export type GeometryCollectionInputTargetSource = {
@@ -367,6 +368,8 @@ export const geometryInputTargetSourceForAlias = (alias: GeometryAlias): Runtime
       geometryType: alias.geometryType,
       targetSourceOrder: alias.targetSourceOrder,
       index: alias.index,
+      ...(alias.indexPath ? { currentPath: alias.indexPath } : {}),
+      ...(alias.templateOwnerPath ? { templateOwnerPath: alias.templateOwnerPath } : {}),
       ...(alias.pointKey ? { pointKey: alias.pointKey } : {}),
       ...(alias.stagePath ? { stagePath: alias.stagePath } : {})
     };
@@ -726,6 +729,8 @@ export const sourceAliasForTarget = (
       geometryType: target.expectedInterfaceType ?? target.geometryKind,
       targetSourceOrder: target.statementIndex,
       index: target.index,
+      indexPath: currentPath,
+      templateOwnerPath: ownerPath,
       ...(target.pointKey ? { pointKey: target.pointKey } : {}),
       ...(target.stagePath ? { stagePath: target.stagePath } : {})
     };
@@ -1028,7 +1033,7 @@ export const resolverForBody = ({
       const lowered = site && lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
       const loweredTarget = lowered ? geometryInputTargetSourceForAlias(lowered) : null;
       if (loweredTarget?.kind === "collectionIndex") return { ...loweredTarget, currentPath };
-      if (loweredTarget?.kind === "forGroupOccurrenceSource") return { ...loweredTarget, currentPath };
+      if (loweredTarget?.kind === "forGroupOccurrenceSource") return { ...loweredTarget, currentPath: loweredTarget.currentPath ?? currentPath };
       if (loweredTarget?.kind === "geometryValueMapPending") return { ...loweredTarget, currentPath };
       if (loweredTarget?.kind === "drawable" || loweredTarget?.kind === "geometryValue") return loweredTarget;
       return null;
@@ -1050,7 +1055,7 @@ export const resolverForBody = ({
       const lowered = site && lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
       const loweredTarget = lowered ? geometryInputTargetSourceForAlias(lowered) : null;
       if (loweredTarget?.kind === "geometryValueMapPending") return { ...loweredTarget, currentPath };
-      if (loweredTarget?.kind === "forGroupOccurrenceSource") return { ...loweredTarget, currentPath };
+      if (loweredTarget?.kind === "forGroupOccurrenceSource") return { ...loweredTarget, currentPath: loweredTarget.currentPath ?? currentPath };
 
       if (currentElement?.type === "lineDivisionPoint" && parameterKey === "endpoint") {
         if (lowered?.kind === "point" && lowered.anchor.mode === "derived") {
@@ -1112,7 +1117,7 @@ export const resolverForBody = ({
       const lowered = site && lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
       const loweredTarget = lowered ? geometryInputTargetSourceForAlias(lowered) : null;
       if (loweredTarget?.kind === "collectionIndex") return { ...loweredTarget, currentPath };
-      if (loweredTarget?.kind === "forGroupOccurrenceSource") return { ...loweredTarget, currentPath };
+      if (loweredTarget?.kind === "forGroupOccurrenceSource") return { ...loweredTarget, currentPath: loweredTarget.currentPath ?? currentPath };
       if (lowered?.kind === "point") return lowered.anchor;
       if (lowered?.kind === "value" && lowered.geometryType === "point") {
         return { mode: "geometryValue", occurrence: lowered.occurrence, ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}) };

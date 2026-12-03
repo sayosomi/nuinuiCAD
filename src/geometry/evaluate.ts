@@ -147,6 +147,7 @@ export type EvaluateElementsOptions = {
   moduleConditionalOwnerStatementIdByElementId?: ReadonlyMap<ElementId, string>;
   moduleForGroupExecutionOwnerByElementId?: ReadonlyMap<ElementId, ForGroupExecutionOwner>;
   moduleMaterialization?: ModuleMaterialization;
+  moduleParameterOccurrenceRequests?: readonly import("@nuinuicad/nui-language").ModuleParameterOccurrenceRequest[];
   /** Compiler-resolved read-only line/path consumer targets. */
   geometryInputTargetsByElementId?: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
   geometryCollectionNodesByValueId?: ReadonlyMap<string, import("../types/geometry").GeometryInputCollectionNode>;
@@ -355,6 +356,13 @@ export const evaluateElements = (
   const forGroupEffectiveShowGeneratedIds = new Set<ElementId>();
   const templateDescendantIds = forGroupTemplateDescendantIds(elements);
   const forGroupGeneratedRows: EvaluationResult["forGroupGeneratedRows"] = [];
+  const moduleParameterOccurrences = new Map<string, ElementId>();
+  const parameterRequestsByInstance = new Map<ElementId, NonNullable<EvaluateElementsOptions["moduleParameterOccurrenceRequests"]>[number][]>();
+  for (const request of options.moduleParameterOccurrenceRequests ?? []) {
+    const requests = parameterRequestsByInstance.get(request.instanceId);
+    if (requests) requests.push(request);
+    else parameterRequestsByInstance.set(request.instanceId, [request]);
+  }
   const forGroupExpectedOccurrenceCountByTemplateId = new Map<ElementId, number>();
 
   // Built whenever a scalarProgram is present, independent of whether any
@@ -2375,6 +2383,14 @@ export const evaluateElements = (
       Number.POSITIVE_INFINITY;
     const localVariables = iterationLocalVariables(ancestorIterationVariables);
     const lookupBinding = scalarBindingLookupFor(ancestorIterationVariables);
+    // Module arguments are read in this call's scalar environment, before
+    // evaluation advances into the callee's body.
+    for (const request of parameterRequestsByInstance.get(element.id) ?? []) {
+      const selected = geometryInputMaterializer(null, sourceOrder, lookupBinding).materialize(request.target);
+      if (selected?.kind === "drawable" && computedGeometry.has(selected.elementId)) {
+        moduleParameterOccurrences.set(request.bindingKey, selected.elementId);
+      }
+    }
     const resolveScalarGeometryProperty = (
       reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>
     ): ScalarEvaluation => resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding);
@@ -4224,6 +4240,7 @@ export const evaluateElements = (
     conditionEvaluationTraces,
     forGroupGeneratedRows,
     forGroupEffectiveShowGeneratedIds,
+    ...(moduleParameterOccurrences.size ? { moduleParameterOccurrences } : {}),
     ...(publishedComputedScalarBindings ? { computedScalarBindings: publishedComputedScalarBindings } : {}),
     ...(publishedComputedScalarBindingVersions ? { computedScalarBindingVersions: publishedComputedScalarBindingVersions } : {})
   };

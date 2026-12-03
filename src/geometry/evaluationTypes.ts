@@ -408,6 +408,8 @@ export type EvaluationResult = {
   /** Exact reached-node trace for each typed conditionalGroup evaluated in this runtime revision. */
   conditionEvaluationTraces?: ReadonlyMap<ElementId, ConditionEvaluationTrace>;
   forGroupGeneratedRows?: ForGroupGeneratedRow[];
+  /** Compiler binding key to the generated drawable resolved at the Module call. */
+  moduleParameterOccurrences?: ReadonlyMap<string, ElementId>;
   /**
    * Task 25: `forGroup` element ids whose generated-result presentation is
    * currently enabled (the literal `showGenerated` value, || the resolved

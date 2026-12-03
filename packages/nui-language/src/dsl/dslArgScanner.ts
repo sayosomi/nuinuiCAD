@@ -39,6 +39,7 @@ export type DslMatchedDelimiter = {
 };
 
 export type DslNestingScan = {
+  unquotedBracePositions: readonly number[];
   matchedDelimiters: readonly DslMatchedDelimiter[];
   unmatchedOpeners: readonly DslNestingOpener[];
   unmatchedClosers: readonly DslNestingCloser[];
@@ -100,6 +101,7 @@ export const scanDslNesting = (
   const stack: DslNestingOpener[] = [];
   const topLevelPositions = new Set<number>();
   const topLevelCommas: number[] = [];
+  const unquotedBracePositions: number[] = [];
   let quote: string | null = null;
 
   for (let index = span.start; index < span.end; index += 1) {
@@ -119,6 +121,7 @@ export const scanDslNesting = (
     }
 
     if (stack.length === 0) topLevelPositions.add(index);
+    if (character === "{" || character === "}") unquotedBracePositions.push(index);
     if (character === "(" || character === "[") {
       stack.push({ delimiter: character, index });
     } else if (character === ")" || character === "]") {
@@ -135,6 +138,7 @@ export const scanDslNesting = (
   }
 
   return {
+    unquotedBracePositions,
     matchedDelimiters,
     unmatchedOpeners: stack,
     unmatchedClosers,

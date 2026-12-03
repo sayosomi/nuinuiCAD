@@ -9,7 +9,7 @@ import {
   type TypedDependencyGraphInput
 } from "@nuinuicad/nui-language";
 import { canonicalRegressionSource } from "../../test/canonicalRegressionSource";
-import { modulePreviewAggregateSource } from "../dsl/__fixtures__/modulePreviewAggregate";
+import { moduleRuntimeAggregateSource } from "../dsl/__fixtures__/moduleRuntimeAggregate";
 
 const SOURCE_REVISION_BASE = 31;
 
@@ -166,7 +166,7 @@ describe("Module snapshot dependency seed selection", () => {
   });
 
   it("matches the nested aggregate graph and covers geometry-value endpoints", () => {
-    const compiled = compileStable("aggregate", modulePreviewAggregateSource, SOURCE_REVISION_BASE);
+    const compiled = compileStable("aggregate", moduleRuntimeAggregateSource, SOURCE_REVISION_BASE);
     const graph = compiled.typedDependencyGraph!;
     expect(graphDigest(graph)).toBe(GRAPH_SHA256_BY_CASE.aggregate);
     expect(endpointKinds(graph).has("geometry-value")).toBe(true);

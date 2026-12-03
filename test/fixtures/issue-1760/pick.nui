@@ -1,0 +1,20 @@
+nui 1
+
+module Draft(first: line, second: line) {
+  export line BC = segment(start: (0, 30), end: (20, 30))
+  line Private = segment(start: (0, 40), end: (20, 40))
+  line Internal = offset(sources: [BC], distance: 1, side: @left)
+  point Edge = offset(from: first.start, dx: 1, dy: 2)
+  point Size = coordinate(x: first.length, y: 0)
+}
+
+line Root = segment(start: (0, 60), end: (20, 60))
+line RootUse = offset(sources: [Root], distance: 1, side: @left)
+
+example {
+  line Trial = segment(start: (0, 0), end: (20, 0))
+  line Unrelated = segment(start: (0, 0), end: (20, 0))
+  instance Sample = Draft(first: Trial, second: Trial)
+  instance Another = Draft(first: Trial, second: Trial)
+  line Outside = offset(sources: [Sample::BC], distance: 1, side: @left)
+}

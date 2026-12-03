@@ -95,6 +95,9 @@ export type ModuleGeometryArrayRuntimeCompilation = {
     valueId: string,
     currentPath: readonly string[]
   ) => readonly GeometryAlias[] | null;
+  resolveGeometryArrayAliasesForParameter: (
+    definitionStatementId: string, parameterIndex: number, currentPath: readonly string[]
+  ) => readonly GeometryAlias[] | null;
   resolveGeometryArrayCollectionForValueId: (
     valueId: string,
     currentPath: readonly string[]
@@ -301,6 +304,7 @@ export const buildModuleGeometryArrayRuntime = ({
       resolveGeometryCollectionIndexPointForValue: () => null,
       acceptsDeferredLineListExport: () => false,
       resolveGeometryArrayAliasesForValueId: () => null,
+      resolveGeometryArrayAliasesForParameter: () => null,
       resolveGeometryArrayCollectionForValueId: () => null
     };
   }
@@ -1308,6 +1312,10 @@ export const buildModuleGeometryArrayRuntime = ({
     const value = lowerValueById(valueId, currentPath, new Set());
     return value ? aliasesFor(value) : null;
   };
+  const resolveGeometryArrayAliasesForParameter = (definitionStatementId: string, parameterIndex: number, currentPath: readonly string[]) => {
+    const value = lowerParameter(currentPath, definitionStatementId, parameterIndex, new Set());
+    return value && (!value.collection || value.collection.kind === "leaf") ? aliasesFor(value) : null;
+  };
   const resolveGeometryArrayCollectionForValueId = (valueId: string, currentPath: readonly string[]) => {
     const value = lowerValueById(valueId, currentPath, new Set());
     return value ? collectionNodeForValue(value) : null;
@@ -1477,6 +1485,7 @@ export const buildModuleGeometryArrayRuntime = ({
     resolveGeometryCollectionIndexPointForValue,
     acceptsDeferredLineListExport,
     resolveGeometryArrayAliasesForValueId,
+    resolveGeometryArrayAliasesForParameter,
     resolveGeometryArrayCollectionForValueId
   };
 };
