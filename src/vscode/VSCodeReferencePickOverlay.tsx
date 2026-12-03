@@ -49,6 +49,7 @@ import {
 type VSCodeReferencePickOverlayProps = {
   canvasFocusRef: RefObject<HTMLDivElement | null>;
   viewportSize: ViewportSize;
+  visibleTopInset?: number;
   canvasViewport: CanvasViewport;
   canvasTheme: CanvasTheme;
   elements: CadElement[];
@@ -238,6 +239,7 @@ const referencePickPropertyHelp = (
 export const VSCodeReferencePickOverlay = ({
   canvasFocusRef,
   viewportSize,
+  visibleTopInset,
   canvasViewport,
   canvasTheme,
   elements,
@@ -1141,6 +1143,7 @@ export const VSCodeReferencePickOverlay = ({
           <VSCodeReferencePickCandidateTree
             anchor={currentBrowseMenu.anchor}
             viewportSize={viewportSize}
+            visibleTopInset={visibleTopInset}
             rows={browseRows}
             expanded={currentBrowseMenu.browse.expanded}
             activeId={browseActiveRow.node.id}
@@ -1158,6 +1161,7 @@ export const VSCodeReferencePickOverlay = ({
             candidates={pointMenuCandidates}
             activeIndex={currentCandidateMenu.activeIndex}
             viewportSize={viewportSize}
+            visibleTopInset={visibleTopInset}
             idPrefix="reference-pick-point-candidate"
             className="reference-pick-candidate-menu"
             ariaLabel={session.target?.expectedGeometryInterface === "point" || session.target?.role === "numericPropertyBase"
@@ -1184,6 +1188,7 @@ export const VSCodeReferencePickOverlay = ({
             candidates={numericPropertyMenuCandidates}
             activeIndex={currentNumericPropertyMenu.activeIndex}
             viewportSize={viewportSize}
+            visibleTopInset={visibleTopInset}
             idPrefix="reference-pick-numeric-property"
             ariaLabel={presentation?.text(
               "canvas.referencePick.menu.numericProperties",

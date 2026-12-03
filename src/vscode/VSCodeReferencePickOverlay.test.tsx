@@ -137,6 +137,7 @@ const renderOverlay = (
     canvasTheme?: typeof LEGACY_CANVAS_THEME;
     showCanvasGeometryNames?: boolean;
     viewportSize?: { width: number; height: number };
+    visibleTopInset?: number;
   } = {},
   presentation?: ReturnType<typeof webviewCanvasPresentationFor>
 ) => {
@@ -154,6 +155,7 @@ const renderOverlay = (
     createElement(VSCodeReferencePickOverlay, ({
       canvasFocusRef: { current: viewport },
       viewportSize: nextSurface.viewportSize ?? { width: 640, height: 480 },
+      visibleTopInset: nextSurface.visibleTopInset,
       canvasViewport: { panX: 0, panY: 0, zoom: 1 },
       canvasTheme: nextSurface.canvasTheme ?? LEGACY_CANVAS_THEME,
       elements: nextSurface.elements ?? [],
@@ -355,6 +357,54 @@ const joinedPathGeometry: ComputedJoinedPath = {
 };
 
 describe("VSCodeReferencePickOverlay", () => {
+  it("applies the visible top inset to Browse, target-bound and numeric candidate popups", () => {
+    const surface = {
+      viewportSize: { width: 640, height: 480 },
+      visibleTopInset: 56,
+      elements: [numericLineElement],
+      evaluation: numericLineEvaluation
+    };
+    const expectBoundedPopup = (selector: string) => {
+      const popup = document.querySelector(selector);
+      expect(popup).toHaveAttribute("data-canvas-popup-bounded", "true");
+    };
+
+    const browseCandidates = [
+      pointCandidate({ elementId: "browse-A", reference: { base: "BrowseA" } }),
+      pointCandidate({ elementId: "browse-B", reference: { base: "BrowseB" } })
+    ];
+    const browse = renderOverlay({
+      ...sessionFor({ expectedGeometryInterface: "point", candidates: browseCandidates }),
+      target: null
+    }, {}, surface);
+    fireEvent.pointerDown(browse.viewport, { button: 0, clientX: 320, clientY: 240 });
+    expectBoundedPopup(".reference-pick-candidate-tree");
+    browse.view.unmount();
+    browse.viewport.remove();
+
+    const targetBound = renderOverlay(sessionFor({
+      expectedGeometryInterface: "point",
+      candidates: [
+        pointCandidate({ elementId: "A", reference: { base: "A" } }),
+        pointCandidate({ elementId: "B", reference: { base: "B" } })
+      ]
+    }), {}, surface);
+    fireEvent.pointerDown(targetBound.viewport, { button: 0, clientX: 320, clientY: 240 });
+    expectBoundedPopup(".reference-pick-candidate-menu");
+    targetBound.view.unmount();
+    targetBound.viewport.remove();
+
+    const numeric = renderOverlay(sessionFor({
+      expectedGeometryInterface: "path",
+      role: "numericPropertyBase",
+      candidates: [numericLineCandidate]
+    }), {}, surface);
+    fireEvent.pointerDown(numeric.viewport, { button: 0, clientX: 320, clientY: 240 });
+    expectBoundedPopup(".canvas-overlap-candidate-menu");
+    numeric.view.unmount();
+    numeric.viewport.remove();
+  });
+
   it("removes newly hidden choices from an already open Pick candidate menu", () => {
     const defaultLayerId = "source-layer:builtin:default";
     const seamLayerId = "canvas-layer-name:\"seam_layer\"";

@@ -1,4 +1,4 @@
-import { createRef, type ComponentProps } from "react";
+import { createRef, type ComponentProps, type ReactElement } from "react";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
@@ -2255,14 +2255,21 @@ it("#1621 keeps graph Pick visuals aligned with live Layer toggles", async () =>
   expect(api.postMessage.mock.calls.map(([message]) => message).filter(message => message.type === "referencePickResult").at(-1))
     .toMatchObject({ status: "started" });
 
-  const hiddenOverlay = mocks.hostAdapter?.renderHostDrawingOverlay?.({ width: 640, height: 480 });
+  const hiddenOverlay = mocks.hostAdapter?.renderHostDrawingOverlay?.(
+    { width: 640, height: 480 },
+    { canvasModeChromeHeight: 56 }
+  );
   if (!hiddenOverlay) throw new Error("Pick overlay was not rendered");
+  expect((hiddenOverlay as ReactElement<{ visibleTopInset?: number }>).props.visibleTopInset).toBe(56);
   const hiddenView = render(<div>{hiddenOverlay}</div>);
   expect(hiddenView.container.querySelectorAll("[data-reference-pick-visuals] circle")).toHaveLength(0);
   hiddenView.unmount();
 
   act(() => useCadUiStore.getState().toggleCanvasLayerVisibility(DEFAULT_SOURCE_LAYER_ID));
-  const visibleOverlay = mocks.hostAdapter?.renderHostDrawingOverlay?.({ width: 640, height: 480 });
+  const visibleOverlay = mocks.hostAdapter?.renderHostDrawingOverlay?.(
+    { width: 640, height: 480 },
+    { canvasModeChromeHeight: 56 }
+  );
   if (!visibleOverlay) throw new Error("Pick overlay was not rendered after showing the Layer");
   const visibleView = render(<div>{visibleOverlay}</div>);
   expect(visibleView.container.querySelectorAll("[data-reference-pick-visuals] circle").length).toBeGreaterThan(0);

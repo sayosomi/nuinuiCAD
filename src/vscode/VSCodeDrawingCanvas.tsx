@@ -1578,10 +1578,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         numericReference: activeNumericReferencePickTarget,
         line: activeLinePickTarget
       }) ? <PickModeStatus /> : null,
-      renderHostDrawingOverlay: referencePickSession ? (viewportSize) => (
+      renderHostDrawingOverlay: referencePickSession ? (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <VSCodeReferencePickOverlay
           canvasFocusRef={canvasFocusRef}
           viewportSize={viewportSize}
+          visibleTopInset={layout.canvasModeChromeHeight}
           canvasViewport={canvasViewport}
           canvasTheme={canvasTheme}
           elements={referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements}

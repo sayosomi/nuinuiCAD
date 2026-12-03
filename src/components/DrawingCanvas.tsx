@@ -3015,7 +3015,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
               presentation={hostAdapter.presentation?.axisLock}
             />
           ) : null}
-          {hostAdapter.renderHostDrawingOverlay?.(viewportSize)}
+          {hostAdapter.renderHostDrawingOverlay?.(viewportSize, { canvasModeChromeHeight })}
           <CanvasCandidateMenus
             measurementCandidateMenu={measurementCandidateMenu}
             pointPickCandidateMenu={pointPickCandidateMenu}
