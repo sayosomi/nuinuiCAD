@@ -39,13 +39,25 @@ export type VscodeOutputPreviewExportFormat = "pdf" | "svg";
 export type VscodeOutputPreviewExportAvailability = GraphBoundOutputPreviewAction & {
   type: "outputPreviewExportAvailability";
   incarnationId: string;
+  proposalId: number;
   documentVersion: number | null;
   outputKey: string | null;
   format: VscodeOutputPreviewExportFormat | null;
 };
 
+export type VscodeOutputPreviewExportState = {
+  type: "outputPreviewExportState";
+  incarnationId: string;
+  documentVersion: number;
+  sequence: number;
+  dirty: boolean;
+  acceptedProposalId: number | null;
+};
+
 type VscodeOutputPreviewExportRequestBase = GraphBoundOutputPreviewAction & {
   type: "outputPreviewExportRequest";
+  incarnationId: string;
+  exportStateSequence: number;
   requestId: number;
   documentVersion: number;
   outputKey: string;
@@ -118,7 +130,8 @@ export type VscodeExtensionToOutputPreviewMessage =
   | { type: "outputPreviewFit" }
   | { type: "outputPreviewResetView" }
   | { type: "outputPreviewClearFocus" }
-  | { type: "outputPreviewExport" }
+  | { type: "outputPreviewExport"; incarnationId: string; exportStateSequence: number }
   | VscodeOutputPreviewRevealRequest
   | VscodeOutputPreviewPlanResult
-  | VscodeOutputPreviewExportResult;
+  | VscodeOutputPreviewExportResult
+  | VscodeOutputPreviewExportState;

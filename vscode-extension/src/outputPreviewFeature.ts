@@ -43,6 +43,7 @@ import { SurfaceFeedbackDiagnostics, type SurfaceFeedbackSession } from "./surfa
 import type {
   VscodeOutputPreviewExportAvailability,
   VscodeOutputPreviewExportRequest,
+  VscodeOutputPreviewExportState,
   VscodeOutputPreviewPlanRequest,
   VscodeOutputPreviewRevealResult
 } from "../../src/vscode/outputPreviewProtocol";
@@ -93,6 +94,8 @@ export type OutputPreviewSession = VscodeWebviewSessionBase & {
   latestRevealRequestId: number | null;
   exportAvailability: Omit<VscodeOutputPreviewExportAvailability, "type"> | null;
   inFlightExportRequestId: number | null;
+  exportState?: VscodeOutputPreviewExportState;
+  lastExportProposalId?: number;
   graphRequired: boolean;
   graphContext: OutputPreviewGraphContext | null;
   graphPublicationSequence: number;
@@ -154,6 +157,8 @@ export type OutputPreviewFeature = vscode.Disposable & {
   ) => OutputPreviewSession;
   activeSessionForOpenCommand: () => OutputPreviewSession | null;
   disposeSession: (session: OutputPreviewSession) => void;
+  refreshExportState: (session: OutputPreviewSession) => void;
+  refreshExportContext: () => void;
 };
 
 /**
@@ -179,6 +184,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     const feedbackSession = session.surfaceFeedbackSession;
     const challengeId = feedbackSession && host.surfaceFeedbackDiagnostics?.beginIncarnationChallenge(feedbackSession);
     if (!challengeId) return;
+    refreshExportState(session);
     void session.panel.webview.postMessage({
       type: "surfaceFeedbackIncarnationChallenge",
       challengeId
@@ -366,6 +372,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     session.graphContext = null;
     invalidateReveal(session);
     session.inFlightExportRequestId = null;
+    refreshExportState(session);
     if (session.surfaceFeedbackSession) host.surfaceFeedbackDiagnostics?.markUnavailable(
       session.surfaceFeedbackSession,
       documentVersion,
@@ -516,6 +523,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       if (session.graphContext) invalidateReveal(session);
     }
     session.graphContext = context;
+    refreshExportState(session);
     void session.panel.webview.postMessage({ ...outputPublication, outputPreview } satisfies ExtensionToVscodeMessage);
     void deliverPendingReveal(session);
   };
@@ -609,6 +617,53 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     );
   };
 
+  // Rendering is only a proposal. The Host publishes a grant for the confirmed
+  // renderer once its version and graph are current and the native Source is clean.
+  const exportProposalIsCurrent = (session: OutputPreviewSession): boolean => {
+    const proposal = session.exportAvailability;
+    return session.panel.visible && session.webviewReady && session.document.isDirty === false &&
+      session.authoritativeDocumentVersion === session.document.version &&
+      proposal?.documentVersion === session.document.version &&
+      typeof proposal.outputKey === "string" && proposal.outputKey.length > 0 &&
+      (proposal.format === "pdf" || proposal.format === "svg") &&
+      !!session.surfaceFeedbackSession &&
+      !!host.surfaceFeedbackDiagnostics?.isConfirmedIncarnation(session.surfaceFeedbackSession, proposal.incarnationId) &&
+      actionAuthorityIsCurrent(session, proposal.graphAuthority);
+  };
+
+  let lastExportCommandEnabled: boolean | undefined;
+  const refreshExportContext = (): void => {
+    const session = activeSessionForOpenCommand();
+    const enabled = !!session && isExportSessionActive(session) &&
+      session.inFlightExportRequestId === null && exportProposalIsCurrent(session);
+    if (enabled === lastExportCommandEnabled) return;
+    lastExportCommandEnabled = enabled;
+    void vscode.commands.executeCommand("setContext", "nuinuiCAD.outputPreviewExportAvailable", enabled);
+  };
+
+  const refreshExportState = (session: OutputPreviewSession): void => {
+    const incarnationId = session.surfaceFeedbackSession
+      ? host.surfaceFeedbackDiagnostics?.confirmedIncarnationId(session.surfaceFeedbackSession) ??
+        session.exportState?.incarnationId
+      : null;
+    if (incarnationId && host.registry.get(session.documentUri) === session && host.isOpenDocument(session.document)) {
+      const documentVersion = session.document.version;
+      const dirty = session.document.isDirty !== false;
+      const acceptedProposalId = exportProposalIsCurrent(session) ? session.exportAvailability!.proposalId : null;
+      const previous = session.exportState;
+      if (!previous || previous.incarnationId !== incarnationId || previous.documentVersion !== documentVersion ||
+          previous.dirty !== dirty || previous.acceptedProposalId !== acceptedProposalId) {
+        const state: VscodeOutputPreviewExportState = {
+          type: "outputPreviewExportState", incarnationId, documentVersion, dirty, acceptedProposalId,
+          sequence: (previous?.sequence ?? 0) + 1
+        };
+        session.exportState = state;
+        void session.panel.webview.postMessage(state satisfies ExtensionToVscodeMessage);
+      }
+    }
+    refreshExportContext();
+  };
+
   const exportRequestIsCurrent = (
     session: OutputPreviewSession,
     message: VscodeOutputPreviewExportRequest
@@ -619,6 +674,10 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       : message.payload.kind === "svg";
     return host.registry.get(session.documentUri) === session
       && payloadMatchesFormat
+      && exportProposalIsCurrent(session)
+      && session.exportState?.incarnationId === message.incarnationId
+      && session.exportState.sequence === message.exportStateSequence
+      && session.exportState.acceptedProposalId === availability?.proposalId
       && isExportSessionActive(session)
       && host.isOpenDocument(session.document)
       && session.webviewReady
@@ -638,10 +697,11 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     const translator = outputPreviewTranslatorFor(displayLanguage());
     if (session.inFlightExportRequestId !== null || !exportRequestIsCurrent(session, message)) {
       postExportResult(session, message.requestId, "failed");
-      void vscode.window.showErrorMessage(translator("outputPreview.changed"));
+      void vscode.window.showErrorMessage(translator(session.document.isDirty ? "outputPreview.saveSource" : "outputPreview.changed"));
       return;
     }
     session.inFlightExportRequestId = message.requestId;
+    refreshExportContext();
     const defaultPath = defaultOutputExportPath({
       outputName: message.outputName,
       documentPath: session.document.fileName,
@@ -688,6 +748,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       );
     } finally {
       if (session.inFlightExportRequestId === message.requestId) session.inFlightExportRequestId = null;
+      refreshExportContext();
     }
   };
 
@@ -715,6 +776,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     invalidateReveal(session);
     host.registry.delete(session.documentUri);
     for (const disposable of session.disposables.splice(0)) disposable.dispose();
+    refreshExportContext();
   };
 
   const getOrCreateSession = (
@@ -787,12 +849,17 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     if (panel.active) lastActiveSession = session;
 
     session.disposables.push(vscode.workspace.onDidChangeTextDocument((event) => {
-      if (!host.sameDocument(event.document, session.document) || event.contentChanges.length === 0) return;
+      if (!host.sameDocument(event.document, session.document)) return;
+      if (event.contentChanges.length === 0) {
+        refreshExportState(session);
+        return;
+      }
       session.authoritativeDocumentVersion = null;
       session.standaloneSourceRevisionProof = null;
       session.exportAvailability = null;
       session.graphContext = null;
       invalidateReveal(session);
+      refreshExportState(session);
       let sourceText: string | undefined;
       let nextGraphRequired: boolean;
       try {
@@ -813,6 +880,10 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       }
       host.postDocumentText(panel, sourceText, event.document.version, host.documentChangeReasonFor(event.reason));
     }));
+    session.disposables.push(vscode.workspace.onDidSaveTextDocument((document) => {
+      if (host.sameDocument(document, session.document)) refreshExportState(session);
+    }));
+    refreshExportContext();
     session.disposables.push(panel.webview.onDidReceiveMessage(async (message: VscodeToExtensionMessage) => {
       if (isVscodeSurfaceCompilerFailure(message)) {
         if (message.surface !== "outputPreview" ||
@@ -862,7 +933,11 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         session.webviewReady = true;
         session.authoritativeDocumentVersion = null;
         session.standaloneSourceRevisionProof = null;
-        if (confirmation === "new") session.exportAvailability = null;
+        if (confirmation === "new") {
+          session.exportAvailability = null;
+          session.lastExportProposalId = undefined;
+        }
+        refreshExportState(session);
         if (session.pendingReveal) session.inFlightRevealRequestId = null;
         else invalidateReveal(session);
         void panel.webview.postMessage({
@@ -909,6 +984,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
           session.compilerFailureMessage = undefined;
         }
         session.authoritativeDocumentVersion = message.documentVersion;
+        refreshExportState(session);
         deliverPendingOpen(session);
         void deliverPendingReveal(session);
         return;
@@ -918,22 +994,16 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         return;
       }
       if (message.type === "outputPreviewExportAvailability") {
-        if (!session.surfaceFeedbackSession ||
-            !host.surfaceFeedbackDiagnostics?.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
-        if (
-          message.documentVersion !== session.document.version ||
-          session.authoritativeDocumentVersion !== session.document.version ||
-          !actionAuthorityIsCurrent(session, message.graphAuthority)
-        ) {
+        if (!session.surfaceFeedbackSession || !panel.visible ||
+            !host.surfaceFeedbackDiagnostics?.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
+            !Number.isSafeInteger(message.proposalId) || message.proposalId <= (session.lastExportProposalId ?? 0)) return;
+        session.lastExportProposalId = message.proposalId;
+        if (message.documentVersion !== session.document.version || !actionAuthorityIsCurrent(session, message.graphAuthority)) {
           session.exportAvailability = null;
-          return;
+        } else {
+          session.exportAvailability = message;
         }
-        session.exportAvailability = {
-          documentVersion: message.documentVersion,
-          outputKey: message.outputKey,
-          format: message.format,
-          graphAuthority: message.graphAuthority
-        };
+        refreshExportState(session);
         return;
       }
       if (message.type === "outputPreviewExportRequest") {
@@ -964,6 +1034,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         : false;
       if (panel.visible && visibilityChanged) challengeIncarnation(session);
       if (panel.active) lastActiveSession = session;
+      refreshExportState(session);
     }));
     const editableFocusAttachment = host.attachWebviewEditableFocus?.(panel.webview);
     if (editableFocusAttachment) session.disposables.push(editableFocusAttachment);
@@ -1070,20 +1141,16 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       );
       return;
     }
-    if (
-      session.inFlightExportRequestId !== null ||
-      session.authoritativeDocumentVersion !== session.document.version ||
-      session.exportAvailability?.documentVersion !== session.document.version ||
-      session.exportAvailability.outputKey === null ||
-      session.exportAvailability.format === null ||
-      !actionAuthorityIsCurrent(session, session.exportAvailability.graphAuthority)
-    ) {
-      void vscode.window.showErrorMessage(
-        outputPreviewTranslatorFor(displayLanguage())("outputPreview.noExportableOutput")
-      );
+    const grant = session.exportState;
+    if (!isExportSessionActive(session) || session.inFlightExportRequestId !== null || !exportProposalIsCurrent(session) ||
+        !grant || grant.acceptedProposalId !== session.exportAvailability?.proposalId) {
+      const reason = session.document.isDirty ? "outputPreview.saveSource" : "outputPreview.noExportableOutput";
+      void vscode.window.showErrorMessage(outputPreviewTranslatorFor(displayLanguage())(reason));
       return;
     }
-    void session.panel.webview.postMessage({ type: "outputPreviewExport" } satisfies ExtensionToVscodeMessage);
+    void session.panel.webview.postMessage({
+      type: "outputPreviewExport", incarnationId: grant.incarnationId, exportStateSequence: grant.sequence
+    } satisfies ExtensionToVscodeMessage);
   };
 
   const executeHistory = async (direction: OutputPreviewHistoryDirection): Promise<void> => {
@@ -1130,6 +1197,8 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     activeSessionForOpenCommand,
     openForDocument,
     disposeSession,
+    refreshExportState,
+    refreshExportContext,
     dispose: () => {
       for (const disposable of commandDisposables) disposable.dispose();
     }

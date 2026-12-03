@@ -474,7 +474,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     reject: (error: Error) => void;
   }>());
   const contextGenerationRef = useRef(0);
-  const requestCurrentExportRef = useRef<() => boolean>(() => false);
+  const requestCurrentExportRef = useRef<(expectedGrant?: Extract<ExtensionToVscodeMessage, { type: "outputPreviewExport" }>) => boolean>(() => false);
   const revealGenerationRef = useRef(0);
   const pendingRevealResponseRef = useRef<VscodeOutputPreviewRevealResult | null>(null);
   const preserveViewportForSelectionRef = useRef<string | null>(null);
@@ -1042,15 +1042,77 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     ? activePlan
     : null;
 
-  const requestCurrentExport = useCallback((): boolean => {
+  const exportProposal = useMemo(() => ({
+    documentVersion: hostSource?.version ?? null,
+    graphAuthority,
+    outputKey: exportablePlan && canonicalSelectedCandidate ? canonicalSelectedCandidate.key : null,
+    format: exportablePlan?.kind === "print" ? "pdf" as const : exportablePlan?.kind === "svg" ? "svg" as const : null,
+    generation: authoritativeContextGeneration
+  }), [authoritativeContextGeneration, canonicalSelectedCandidate, exportablePlan, graphAuthority, hostSource?.version]);
+  const proposalRef = useRef<{ candidate: typeof exportProposal; id: number } | null>(null);
+  const nextProposalId = useRef(1);
+  type ObservedExportState = Extract<ExtensionToVscodeMessage, { type: "outputPreviewExportState" }> & {
+    candidate?: typeof exportProposal;
+  };
+  const hostExportStateRef = useRef<ObservedExportState | null>(null);
+  const [hostExportState, setHostExportState] = useState<ObservedExportState | null>(null);
+
+  useLayoutEffect(() => {
+    const onExportState = ({ data }: MessageEvent<ExtensionToVscodeMessage>) => {
+      if (data.type !== "outputPreviewExportState" || data.incarnationId !== surfaceFeedbackIncarnationId ||
+          !Number.isSafeInteger(data.sequence)) return;
+      const proposal = proposalRef.current;
+      const candidate = proposal && proposal.id === data.acceptedProposalId ? proposal.candidate : undefined;
+      if (hostExportStateRef.current && hostExportStateRef.current.sequence >= data.sequence) return;
+      const current = { ...data, candidate };
+      hostExportStateRef.current = current;
+      setHostExportState(current);
+    };
+    window.addEventListener("message", onExportState);
+    return () => window.removeEventListener("message", onExportState);
+  }, [surfaceFeedbackIncarnationId]);
+
+  useLayoutEffect(() => {
+    const id = nextProposalId.current++;
+    proposalRef.current = { candidate: exportProposal, id };
+    api.postMessage({
+      type: "outputPreviewExportAvailability",
+      documentVersion: exportProposal.documentVersion,
+      graphAuthority: exportProposal.graphAuthority,
+      outputKey: exportProposal.outputKey,
+      format: exportProposal.format,
+      incarnationId: surfaceFeedbackIncarnationId,
+      proposalId: id
+    });
+  }, [api, exportProposal, surfaceFeedbackIncarnationId]);
+
+  const matchingExportState = hostExportState?.documentVersion === exportProposal.documentVersion
+    ? hostExportState : null;
+  const dirtyExportSource = matchingExportState?.dirty === true;
+  const exportGrant = matchingExportState && !matchingExportState.dirty &&
+    matchingExportState.candidate === exportProposal ? matchingExportState : null;
+  const saveSourceReason = dirtyExportSource
+    ? webviewPresentationTextFor(webviewPresentation, "output.ribbon.saveSource", "Save the Source before exporting.")
+    : "";
+
+  const requestCurrentExport = useCallback((expectedGrant?: Extract<ExtensionToVscodeMessage, { type: "outputPreviewExport" }>): boolean => {
     const documentVersion = latestHostDocumentVersionRef.current;
-    if (placeDragPreviewRef.current || !exportablePlan || !canonicalSelectedCandidate || documentVersion === null || pendingExportRequestId !== null) return false;
+    // The command can follow the grant on the message channel before React
+    // paints it. Validate the received identity, not the timing of that paint.
+    const current = hostExportStateRef.current;
+    const grant = current && !current.dirty && current.documentVersion === documentVersion &&
+      current.candidate === exportProposal ? current : null;
+    if (expectedGrant && (expectedGrant.incarnationId !== surfaceFeedbackIncarnationId ||
+        expectedGrant.exportStateSequence !== grant?.sequence)) return false;
+    if (placeDragPreviewRef.current || !exportablePlan || !canonicalSelectedCandidate || documentVersion === null || pendingExportRequestId !== null || !grant) return false;
     const requestId = nextExportRequestIdRef.current;
     nextExportRequestIdRef.current += 1;
     setPendingExportRequestId(requestId);
     if (exportablePlan.kind === "print" && exportablePlan.rustPayload.kind === "print") {
       api.postMessage({
         type: "outputPreviewExportRequest",
+        incarnationId: surfaceFeedbackIncarnationId,
+        exportStateSequence: grant.sequence,
         requestId,
         documentVersion,
         outputKey: canonicalSelectedCandidate.key,
@@ -1064,6 +1126,8 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     if (exportablePlan.kind === "svg" && exportablePlan.rustPayload.kind === "svg") {
       api.postMessage({
         type: "outputPreviewExportRequest",
+        incarnationId: surfaceFeedbackIncarnationId,
+        exportStateSequence: grant.sequence,
         requestId,
         documentVersion,
         outputKey: canonicalSelectedCandidate.key,
@@ -1076,23 +1140,11 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     }
     setPendingExportRequestId(null);
     return false;
-  }, [api, canonicalSelectedCandidate, exportablePlan, graphAuthority, pendingExportRequestId]);
+  }, [api, canonicalSelectedCandidate, exportablePlan, exportProposal, graphAuthority, pendingExportRequestId, surfaceFeedbackIncarnationId]);
 
   useLayoutEffect(() => {
     requestCurrentExportRef.current = requestCurrentExport;
   }, [requestCurrentExport]);
-
-  useEffect(() => {
-    const documentVersion = latestHostDocumentVersionRef.current;
-    api.postMessage({
-      type: "outputPreviewExportAvailability",
-      incarnationId: surfaceFeedbackIncarnationId,
-      documentVersion,
-      ...(graphAuthority ? { graphAuthority } : {}),
-      outputKey: exportablePlan && canonicalSelectedCandidate ? canonicalSelectedCandidate.key : null,
-      format: exportablePlan?.kind === "print" ? "pdf" : exportablePlan?.kind === "svg" ? "svg" : null
-    });
-  }, [api, authoritativeContextGeneration, canonicalSelectedCandidate, exportablePlan, graphAuthority, surfaceFeedbackIncarnationId]);
 
   useEffect(() => {
     latestPlanRef.current = activePlan;
@@ -1343,7 +1395,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         return;
       }
       if (message.type === "outputPreviewExport") {
-        requestCurrentExportRef.current();
+        requestCurrentExportRef.current(message);
         return;
       }
       if (message.type === "outputPreviewExportResult") {
@@ -2071,39 +2123,42 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
           />
         </div>
         {exportablePlan ? (
-          <CommandRibbonView
-            className="output-preview-export-ribbon"
-            showHandle={false}
-            viewportAwareTooltips
-            tooltipBoundaryRef={workspaceRef}
-            ribbon={{
-              id: "output-preview-export-ribbon",
-              label: webviewPresentationTextFor(webviewPresentation, "output.ribbon.exportTitle", "Output Export"),
-              x: null,
-              y: 0,
-              orientation: "horizontal",
-              iconSize: VSCODE_CANVAS_RIBBON_ICON_SIZE,
-              items: [{
-                id: "output-preview-export",
-                type: "command",
-                commandId: "outputPreviewExport",
-                icon: vscodeLucideIconName("file-down"),
-                label: webviewPresentationTextFor(
-                  webviewPresentation,
-                  exportablePlan.kind === "print" ? "output.ribbon.exportPdf" : "output.ribbon.exportSvg",
-                  exportablePlan.kind === "print" ? "Export PDF" : "Export SVG"
-                ),
-                description: "",
-                showLabel: true,
-                available: pendingExportRequestId === null,
-                nativeDisabled: pendingExportRequestId !== null
-              }]
-            }}
-            iconResolver={resolveVscodeLucideIcon}
-            onCommand={(item) => {
-              if (item.commandId === "outputPreviewExport") requestCurrentExport();
-            }}
-          />
+          <>
+            <CommandRibbonView
+              className="output-preview-export-ribbon"
+              showHandle={false}
+              viewportAwareTooltips
+              tooltipBoundaryRef={workspaceRef}
+              ribbon={{
+                id: "output-preview-export-ribbon",
+                label: webviewPresentationTextFor(webviewPresentation, "output.ribbon.exportTitle", "Output Export"),
+                x: null,
+                y: 0,
+                orientation: "horizontal",
+                iconSize: VSCODE_CANVAS_RIBBON_ICON_SIZE,
+                items: [{
+                  id: "output-preview-export",
+                  type: "command",
+                  commandId: "outputPreviewExport",
+                  icon: vscodeLucideIconName("file-down"),
+                  label: webviewPresentationTextFor(
+                    webviewPresentation,
+                    exportablePlan.kind === "print" ? "output.ribbon.exportPdf" : "output.ribbon.exportSvg",
+                    exportablePlan.kind === "print" ? "Export PDF" : "Export SVG"
+                  ),
+                  description: saveSourceReason,
+                  showLabel: true,
+                  available: exportGrant !== null && pendingExportRequestId === null,
+                  nativeDisabled: exportGrant === null || pendingExportRequestId !== null
+                }]
+              }}
+              iconResolver={resolveVscodeLucideIcon}
+              onCommand={(item) => {
+                if (item.commandId === "outputPreviewExport") requestCurrentExport();
+              }}
+            />
+            {saveSourceReason ? <span className="output-preview-status" role="status">{saveSourceReason}</span> : null}
+          </>
         ) : null}
         <CommandRibbonView
           className="output-preview-reset-ribbon"

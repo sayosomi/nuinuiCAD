@@ -175,6 +175,7 @@ const mocks = vi.hoisted(() => ({
   selectionChangeListeners: [] as Array<(event: { textEditor: TestEditor; kind?: number }) => void>,
   activeColorThemeListeners: [] as Array<() => void>,
   documentOpenListeners: [] as Array<(document: TestDocument) => void>,
+  documentSaveListeners: [] as Array<(document: TestDocument) => void>,
   documentChangeListeners: [] as Array<(event: TestDocumentChangeEvent) => void>,
   documentCloseListeners: [] as Array<(document: TestDocument) => void>,
   panels: [] as TestPanel[],
@@ -431,7 +432,10 @@ vi.mock("vscode", () => {
       onDidOpenTextDocument: mocks.onDidOpenTextDocument,
       onDidChangeTextDocument: mocks.onDidChangeTextDocument,
       onDidCloseTextDocument: mocks.onDidCloseTextDocument,
-      onDidSaveTextDocument: () => disposable(),
+      onDidSaveTextDocument: (listener: (document: TestDocument) => void) => {
+        mocks.documentSaveListeners.push(listener);
+        return disposable();
+      },
       registerTextDocumentContentProvider: mocks.registerTextDocumentContentProvider,
       createFileSystemWatcher: () => {
         const listeners: (typeof mocks.savedFileWatchers)[number] = {};
@@ -827,6 +831,8 @@ const panelFor = (): TestPanel => {
 const rawMessageHandlerFor = (panel: TestPanel) =>
   (panel as TestPanel & { messageHandler: (message: unknown) => Promise<void> }).messageHandler;
 
+const syntheticExportProposalIds = new WeakMap<TestPanel, number>();
+
 const messageHandlerFor = (panel: TestPanel) => async (message: unknown): Promise<void> => {
   const raw = rawMessageHandlerFor(panel);
   const record = typeof message === "object" && message !== null ? message as Record<string, unknown> : {};
@@ -864,7 +870,21 @@ const messageHandlerFor = (panel: TestPanel) => async (message: unknown): Promis
       !Number.isSafeInteger(identifiedRecord.sourceRevision)
     ? { ...identifiedRecord, sourceRevision: 1 }
     : identified;
-  await raw(withOutputPreviewRevision);
+  // Synthetic Host-only cases don't mount a renderer. Real bridge messages
+  // already carry their native identities and are passed through unchanged.
+  const syntheticProposal = record.type === "outputPreviewExportAvailability" && record.proposalId === undefined;
+  const syntheticRequest = record.type === "outputPreviewExportRequest" && record.incarnationId === undefined;
+  if (syntheticProposal) {
+    const proposalId = (syntheticExportProposalIds.get(panel) ?? 0) + 1;
+    syntheticExportProposalIds.set(panel, proposalId);
+    await raw({ ...(withOutputPreviewRevision as object), proposalId });
+  } else if (syntheticRequest) {
+    const state = panel.webview.postMessage.mock.calls.map(([posted]) => posted as ExtensionToVscodeMessage)
+      .filter(posted => posted.type === "outputPreviewExportState").at(-1);
+    await raw({ ...record, incarnationId: panel.incarnationId, exportStateSequence: state?.sequence });
+  } else {
+    await raw(withOutputPreviewRevision);
+  }
 };
 
 const confirmRawCanvasIncarnation = async (
@@ -1358,6 +1378,7 @@ afterEach(() => {
   mocks.activeColorThemeListeners.length = 0;
   mocks.documentOpenListeners.length = 0;
   mocks.documentChangeListeners.length = 0;
+  mocks.documentSaveListeners.length = 0;
   mocks.documentCloseListeners.length = 0;
   mocks.savedFileWatchers.length = 0;
   mocks.globalStateValues = {};
@@ -4912,9 +4933,8 @@ describe("VS Code production document lifecycle", () => {
     };
     const bridgeErrors: unknown[] = [];
     const rendererMessages: VscodeToExtensionMessage[] = [];
-    const exportAvailabilityByPanel = new Map<TestPanel, Extract<
-      VscodeToExtensionMessage, { type: "outputPreviewExportAvailability" }
-    >>();
+    let holdExportProposal = false;
+    let heldExportProposal: (() => Promise<void>) | undefined;
     const mount = (panel: TestPanel) => {
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
@@ -4924,11 +4944,12 @@ describe("VS Code production document lifecycle", () => {
       const api: VscodeWebviewApi = {
         postMessage: (message) => {
           rendererMessages.push(message);
-          void messageHandlerFor(panel)(message).then(() => {
-            if (message.type === "outputPreviewExportAvailability") {
-              exportAvailabilityByPanel.set(panel, message);
-            }
-          }).catch(error => bridgeErrors.push(error));
+          const deliver = () => messageHandlerFor(panel)(message);
+          if (holdExportProposal && message.type === "outputPreviewExportAvailability" && message.format === "svg") {
+            heldExportProposal = deliver;
+          } else {
+            void deliver().catch(error => bridgeErrors.push(error));
+          }
         }
       };
       return render(createElement(OutputPreviewApp, { api }));
@@ -4998,7 +5019,7 @@ describe("VS Code production document lifecycle", () => {
       mocks.showSaveDialog.mockResolvedValue(undefined);
       commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
       await waitFor(() => expect(mocks.showSaveDialog).toHaveBeenCalledOnce());
-      expect(messagesFor(panel)).toContainEqual({ type: "outputPreviewExport" });
+      expect(messagesFor(panel)).toContainEqual(expect.objectContaining({ type: "outputPreviewExport" }));
       await waitFor(() => expect(messagesFor(panel)).toContainEqual(expect.objectContaining({
         type: "outputPreviewExportResult",
         status: "cancelled"
@@ -5162,23 +5183,28 @@ describe("VS Code production document lifecycle", () => {
       (panel.dispose as unknown as () => void)();
       const reopened = openOutputPreviewPanelFor(editor);
       expect(reopened).not.toBe(panel);
+      holdExportProposal = true;
       mount(reopened);
       expect(await screen.findByLabelText(/^output preview$/i)).toBeInTheDocument();
       const updatedPlan = planResultsFor(reopened).at(-1);
       expect(updatedPlan).toMatchObject({ graphAuthority: { documentVersion: 2, graphRevision: 4 } });
-      // A rendered plan is not proof that the reopened Host received its export state.
-      await waitFor(() => expect(exportAvailabilityByPanel.get(reopened)).toMatchObject({
-        incarnationId: reopened.incarnationId,
-        documentVersion: 2,
-        graphAuthority: { graphRevision: 4, documentVersion: 2 },
-        format: "svg",
-        outputKey: expect.any(String)
-      }));
-      const dialogCount = mocks.showSaveDialog.mock.calls.length;
       const exportButton = screen.getByRole("button", { name: /export svg/i });
-      expect(exportButton).toBeEnabled();
+      expect(exportButton).toBeDisabled();
+      await waitFor(() => expect(heldExportProposal).toBeDefined());
+      document.isDirty = true;
+      act(() => emitDocumentChange(document, undefined, []));
+      await waitFor(() => expect(exportButton).toBeDisabled());
+      expect(await screen.findByText("Save the Source before exporting.")).toBeVisible();
+      document.isDirty = false;
+      act(() => { for (const listener of mocks.documentSaveListeners) listener(document); });
+      expect(document.version).toBe(2);
+      expect(exportButton).toBeDisabled(); // Save does not substitute for Host acceptance.
+      const dialogCount = mocks.showSaveDialog.mock.calls.length;
       mocks.showSaveDialog.mockResolvedValue({ scheme: "file", fsPath: "/tmp/current-import" });
       reopened.active = false;
+      holdExportProposal = false;
+      await act(heldExportProposal!);
+      await waitFor(() => expect(exportButton).toBeEnabled());
       fireEvent.click(exportButton);
       await waitFor(() => expect(mocks.showSaveDialog).toHaveBeenCalledTimes(dialogCount + 1));
       await waitFor(() => expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledExactlyOnceWith({
@@ -5731,7 +5757,7 @@ describe("VS Code production document lifecycle", () => {
 
     commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
 
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "outputPreviewExport" });
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "outputPreviewExport" }));
   });
 
   it("ignores retired Output Preview availability without invalidating current PDF export", async () => {
@@ -5764,7 +5790,7 @@ describe("VS Code production document lifecycle", () => {
 
     commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
 
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "outputPreviewExport" });
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "outputPreviewExport" }));
     expect(mocks.showErrorMessage).not.toHaveBeenCalledWith(
       "nuinuiCAD: The active Output Preview has no current exportable output."
     );
@@ -5774,11 +5800,92 @@ describe("VS Code production document lifecycle", () => {
     mocks.showErrorMessage.mockClear();
     commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
 
-    expect(panel.webview.postMessage).not.toHaveBeenCalledWith({ type: "outputPreviewExport" });
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "outputPreviewExport" }));
     expect(mocks.showErrorMessage).toHaveBeenCalledWith(
       "nuinuiCAD: The active Output Preview has no current exportable output."
     );
   });
+
+  it.each(["formal edit", "example-only error"] as const)(
+    "requires saved Source for a valid PDF plan after %s",
+    async scenario => {
+      const source = [
+        "nui 1",
+        "group Piece { line Seam = segment(start: (0, 0), end: (10, 0)) }",
+        "layout L { place Piece(at: (0, 0)) }",
+        "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
+        "example { line Trial = segment(start: (0, 1), end: (10, 1)) }"
+      ].join("\n");
+      const document = documentFor("/tmp/saved-output.nui", "file:///tmp/saved-output.nui", source);
+      const editor = editorFor(document);
+      setup(false, editor, [document]);
+      const panel = openOutputPreviewPanelFor(editor);
+      const handle = messageHandlerFor(panel);
+      await handle({ type: "webviewReady" });
+      document.isDirty = true;
+      document.version++;
+      document.setSourceText(scenario === "formal edit"
+        ? source.replace("(10, 0)", "(20, 0)")
+        : source.replace("start: (0, 1)", "start: Missing.start"));
+      emitDocumentChange(document);
+      const documentVersion = document.version;
+      const incarnationId = panel.incarnationId!;
+      const proposal = {
+        type: "outputPreviewExportAvailability", documentVersion, incarnationId,
+        outputKey: "print:paper", format: "pdf", proposalId: 1
+      };
+      const state = () => panel.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage)
+        .filter(message => message.type === "outputPreviewExportState").at(-1);
+      if (scenario === "formal edit") await handle(proposal);
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion });
+      if (scenario !== "formal edit") await handle(proposal);
+      const saveRequired = "Save the Source before exporting.";
+      commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
+      expect(mocks.showErrorMessage).toHaveBeenCalledWith(saveRequired);
+      const request = {
+        type: "outputPreviewExportRequest", requestId: 1, documentVersion, incarnationId,
+        exportStateSequence: state()?.sequence ?? 0, outputKey: proposal.outputKey, format: "pdf",
+        outputName: "Paper", payload: { version: 1, kind: "print" }
+      };
+      await handle(request);
+      expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+      expect(mocks.rustProcesses.flatMap(process => process.exportOutput.mock.calls)).toEqual([]);
+      expect(state()).toMatchObject({ dirty: true, acceptedProposalId: null });
+
+      document.isDirty = false;
+      for (const listener of mocks.documentSaveListeners) listener(document);
+      expect(document.version).toBe(documentVersion);
+      const accepted = state()!;
+      expect(accepted).toMatchObject({ dirty: false, acceptedProposalId: 1 });
+      expect(mocks.executeCommand.mock.calls.filter(([, key]) => key === "nuinuiCAD.outputPreviewExportAvailable").at(-1))
+        .toEqual(["setContext", "nuinuiCAD.outputPreviewExportAvailable", true]);
+      await handle(request); // Old Webview dispatch is still invalid after saving.
+      expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+      commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
+      expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "outputPreviewExport" }));
+
+      mocks.showSaveDialog.mockImplementationOnce(async () => {
+        document.isDirty = true; // Dirty-only change while the native dialog is open.
+        emitDocumentChange(document, undefined, []);
+        return { scheme: "file", fsPath: "/tmp/must-not-write" };
+      });
+      await handle({ ...request, requestId: 2, exportStateSequence: accepted.sequence });
+      expect(mocks.showSaveDialog).toHaveBeenCalledTimes(1);
+      expect(mocks.rustProcesses.flatMap(process => process.exportOutput.mock.calls)).toEqual([]);
+      expect(mocks.executeCommand.mock.calls.filter(([, key]) => key === "nuinuiCAD.outputPreviewExportAvailable").at(-1))
+        .toEqual(["setContext", "nuinuiCAD.outputPreviewExportAvailable", false]);
+      document.isDirty = false;
+      emitDocumentChange(document, undefined, []); // Clean without another Save event.
+      const recovered = state()!;
+      expect(recovered).toMatchObject({ documentVersion, dirty: false, acceptedProposalId: 1 });
+      mocks.showSaveDialog.mockResolvedValueOnce({ scheme: "file", fsPath: "/tmp/recovered" });
+      await handle({ ...request, requestId: 3, exportStateSequence: recovered.sequence });
+      expect(mocks.showSaveDialog).toHaveBeenCalledTimes(2);
+      expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledExactlyOnceWith({
+        path: "/tmp/recovered.pdf", payload: request.payload
+      });
+    }
+  );
 
   it.each([true, false])("saves the current PDF on the first request with panel.active=%s", async (panelActive) => {
     const source = [

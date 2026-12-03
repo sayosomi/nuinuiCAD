@@ -3,6 +3,8 @@
 Output Preview, SVG export, and PDF export use formal source. An `example`
 block contributes no drawables or layers. When its boundaries can be verified,
 diagnostics inside it do not block the output of valid current formal source.
+In the VS Code Output Preview, save the Source before exporting to PDF or SVG.
+Unsaved changes can still appear in the preview.
 
 ## Layouts and placement
 

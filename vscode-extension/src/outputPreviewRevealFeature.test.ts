@@ -92,6 +92,7 @@ vi.mock("vscode", () => ({
       mocks.contentProviders.set(scheme, provider);
       return disposableFor(() => mocks.contentProviders.delete(scheme));
     }),
+    onDidSaveTextDocument: () => disposableFor(() => undefined),
     onDidChangeTextDocument: (listener: (event: { document: TestDocument; contentChanges: readonly unknown[]; reason?: number }) => void) => {
       mocks.documentChangeListeners.push(listener);
       return disposableFor(() => removeListener(mocks.documentChangeListeners, listener));

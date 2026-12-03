@@ -933,6 +933,7 @@ export const activate = (
           session.graphRequired = true;
           session.graphContext = null;
           session.exportAvailability = null;
+          outputPreviewFeature.refreshExportState(session);
           session.pendingReveal = null;
           session.inFlightRevealRequestId = null;
           session.latestRevealRequestId = null;
@@ -1990,6 +1991,7 @@ export const activate = (
         session.graphRequired = true;
         session.graphContext = null;
         session.exportAvailability = null;
+        outputPreviewFeature.refreshExportState(session);
         session.pendingReveal = null;
         session.inFlightRevealRequestId = null;
         session.latestRevealRequestId = null;
@@ -4128,7 +4130,12 @@ export const activate = (
     vscode.window.tabGroups.onDidChangeTabGroups(updateActiveCanvasTabContext)
   );
   updateActiveCanvasTabContext();
-  context.subscriptions.push(activeCanvasTabContextListeners);
+  context.subscriptions.push(
+    activeCanvasTabContextListeners,
+    vscode.window.tabGroups.onDidChangeTabs(outputPreviewFeature.refreshExportContext),
+    vscode.window.tabGroups.onDidChangeTabGroups(outputPreviewFeature.refreshExportContext)
+  );
+  outputPreviewFeature.refreshExportContext();
 };
 
 export const deactivate = (): void => {
