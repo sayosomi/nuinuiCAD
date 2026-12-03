@@ -24,6 +24,7 @@ const migratedTargetFiles = [
   targetFile("test/issue1419EvaluatorBoundaryCalibrationRust.integration.test.ts"),
   targetFile("test/issue1421EvaluatorStrategyRust.integration.test.ts"),
   targetFile("test/issue1421SensitivityRust.integration.test.ts"),
+  targetFile("test/issue1423EvaluatorStrategyRust.integration.test.ts"),
   targetFile("src/output/outputCore.issue1748.integration.test.ts"),
   targetFile("test/issue1493ModuleEvaluation.integration.test.ts")
 ];
