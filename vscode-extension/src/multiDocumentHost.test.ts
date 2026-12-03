@@ -1831,6 +1831,99 @@ instance One = Shape()`;
 });
 
 describe("VS Code multi-document host lifecycle", () => {
+  it.each(["point", "line"] as const)("#1890 original %s fixture through native providers", async kind => {
+    const point = kind === "point";
+    const mainPath = "/workspace/1890-provider/main.nui";
+    const libraryPath = "/workspace/1890-provider/library.nui";
+    const librarySource = [
+      "nui 1", "", point ? "export module Marker(base: point) {" : "export module Marker() {",
+      point ? "  export point Tip = offset(from: base, dx: 10, dy: 0)"
+        : "  export line Edge = segment(start: (0, 0), end: (20, 0))", "}"
+    ].join("\n");
+    const mainSource = [
+      "nui 1", 'import "./library.nui" as lib', "",
+      ...(point ? ["point A = coordinate(x: 0, y: 0)", "instance B = lib::Marker(base: A)",
+        "point C = offset(from: B::Tip, dx: 0, dy: 10)"]
+        : ["instance B = lib::Marker()", "line L = from(source: B::Edge)",
+          "point P = offset(from: B::Edge.start, dx: 0, dy: 10)"])
+    ].join("\n");
+    const main = documentFor(mainPath, mainSource);
+    const library = documentFor(libraryPath, librarySource);
+    mocks.files.set(libraryPath, encoder.encode(librarySource));
+    mocks.files.set(mainPath, encoder.encode(mainSource));
+    mocks.textDocuments = [main];
+    mocks.findFiles.mockResolvedValue([main.uri, library.uri]);
+
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      await vi.waitFor(() => {
+        expect(latestCurrentGraphFor(main.uri.toString())?.valid).toBe(true);
+        expect(host.diagnosticsStateFor(main)).toMatchObject({
+          status: "current", owner: "multi-document", snapshot: { diagnostics: [] }
+        });
+      });
+
+      const session = (doc: vscode.TextDocument) => createLanguageAnalysisSession(doc.getText());
+      const definition = createNuiDefinitionProvider(session);
+      const references = createNuiReferenceProvider(session);
+      const rename = createNuiRenameProvider(session);
+      const mainDoc = main as unknown as vscode.TextDocument;
+      const libraryDoc = library as unknown as vscode.TextDocument;
+      const position = (line: number, column: number) => new vscode.Position(line, column);
+      const range = (path: string, span: vscode.Range) =>
+        [path, span.start.line, span.start.character, span.end.line, span.end.character];
+      const memberDecl = point ? [libraryPath, 3, 15, 3, 18] : [libraryPath, 3, 14, 3, 18];
+      const memberUses = point ? [[mainPath, 5, 26, 5, 29]]
+        : [[mainPath, 4, 25, 4, 29], [mainPath, 5, 26, 5, 30]];
+      const usePositions = point ? [position(5, 26)] : [position(4, 25), position(5, 26)];
+      const declPos = point ? position(3, 15) : position(3, 14);
+      const instanceDecl = point ? [mainPath, 4, 9, 4, 10] : [mainPath, 3, 9, 3, 10];
+      const instanceUse = point ? position(5, 23) : position(4, 22);
+      const token = undefined as never;
+      const defsAt = async (pos: vscode.Position) => {
+        const links = await definition.provideDefinition(mainDoc, pos, token) as vscode.DefinitionLink[] | undefined;
+        return links?.map(link => range(link.targetUri.fsPath, link.targetSelectionRange)) ?? [];
+      };
+      const sorted = <T,>(values: readonly T[]) => [...values].sort((a, b) =>
+        JSON.stringify(a).localeCompare(JSON.stringify(b)));
+      const refsAt = async (doc: vscode.TextDocument, pos: vscode.Position, includeDeclaration: boolean) => {
+        const locations = await references.provideReferences(doc, pos, { includeDeclaration }, token);
+        return sorted(locations?.map(location => range(location.uri.fsPath, location.range)) ?? []);
+      };
+      const newName = point ? "TipNew" : "EdgeNew";
+      const expectedEdits = sorted([memberDecl, ...memberUses].map(span => [...span, newName]));
+      const editsAt = async (doc: vscode.TextDocument, pos: vscode.Position) => {
+        const request = Promise.resolve().then(() => rename.provideRenameEdits!(doc, pos, newName, token));
+        const edit = await request.catch(() => undefined) as unknown as {
+          replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }>;
+        } | undefined;
+        return sorted(edit?.replacements.map(change => [...range(change.uri.fsPath, change.range), change.newText]) ?? []);
+      };
+
+      // Cold F12 and all references from the saved, unopened library.
+      expect(await defsAt(position(point ? 4 : 3, 18))).toEqual([[libraryPath, 2, 14, 2, 20]]);
+      expect.soft(await defsAt(instanceUse), "instance prefix Definition").toEqual([instanceDecl]);
+      for (const pos of usePositions) {
+        expect.soft(await defsAt(pos), "member Definition").toEqual([memberDecl]);
+        expect.soft(await refsAt(mainDoc, pos, true), "member References from use")
+          .toEqual(sorted([memberDecl, ...memberUses]));
+      }
+      expect.soft(await refsAt(mainDoc, usePositions[0]!, false), "exclude declaration")
+        .toEqual(sorted(memberUses));
+      expect.soft(await editsAt(mainDoc, usePositions[0]!), "Rename from use").toEqual(expectedEdits);
+
+      mocks.textDocuments.push(library);
+      mocks.openListeners[0]?.(library);
+      await vi.waitFor(() => expect(latestCurrentGraphFor(library.uri.toString())?.valid).toBe(true));
+      expect.soft(await refsAt(libraryDoc, declPos, true), "member References from declaration")
+        .toEqual(sorted([memberDecl, ...memberUses]));
+      expect.soft(await editsAt(libraryDoc, declPos), "Rename from declaration").toEqual(expectedEdits);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it("#1841 retries explicit Definition after a one-shot graph compiler failure", async () => {
     const libraryPath = "/workspace/issue-1841-recovery-library.nui";
     const rootPath = "/workspace/issue-1841-recovery-root.nui";
