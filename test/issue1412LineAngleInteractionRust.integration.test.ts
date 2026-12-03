@@ -85,11 +85,10 @@ const representativeIds = [
   "P065", "P069", "P073", "P077", "P085", "P086", "P087", "P088", "P089", "P101",
   "P105", "P117", "P121", "P122", "P123", "P124", "P129", "P133", "P137", "P141",
 
-  // Reached stages: matched base/selected/final, including updating Module carry.
-  "R001", "R008", "R013", "R020", "R025", "R032", "R037", "R038", "R041", "R042",
-  "R045", "R046", "R048", "R049", "R050", "R053", "R054", "R057", "R058", "R060",
-  "R061", "R062", "R065", "R066", "R069", "R070", "R072", "R076", "R081", "R088",
-  "R093", "R100", "R105",
+  // Reached stages: matched base/selected/final for the non-historical R cases.
+  "R001", "R008", "R025", "R032", "R037", "R038", "R041", "R042", "R045", "R046",
+  "R048", "R057", "R058", "R060", "R061", "R062", "R065", "R066", "R069", "R070",
+  "R072", "R076", "R081", "R093", "R100", "R105",
 
   // Transform chains: matched stages, both operations and curved tangent endpoints.
   "T001", "T003", "T009", "T011", "T017", "T019", "T025", "T027", "T033", "T035",
@@ -119,7 +118,14 @@ const explicitIds = process.env.ISSUE1412_IDS;
 const selectedIds = explicitIds !== undefined
   ? explicitIds.split(",").map(id => id.trim())
   : evidence ? admitted.map(({ id }) => id)
-    : [...representativeIds, ...admitted.filter(c => c.suite === "B" || c.suite === "E" || c.suite === "adjacent").map(({ id }) => id)];
+    : [
+      ...representativeIds,
+      ...admitted.filter(c =>
+        c.suite === "B" || c.suite === "E" || c.suite === "adjacent" ||
+        // Reusing #1410 source bytes does not replace this suite's reached owner/stage checks.
+        (c.suite === "R" && c.historical !== undefined)
+      ).map(({ id }) => id),
+    ];
 const selection = new Set<string>();
 for (const id of selectedIds) {
   if (!catalogIds.has(id)) throw new Error(`Issue #1412 unknown case ID: ${id || "(empty)"}`);
