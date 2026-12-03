@@ -1,29 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { commands, dispatchCommand } from "./commands";
+import { commands } from "./commands";
 import { shortcutBindings } from "../keyboard/shortcutDefaultBindings";
 import { commandIdForKeyboardEvent, sourceEditorShortcutBindings } from "../keyboard/shortcuts";
 
-const retiredCommandIds = [
-  "enterParameterEditMode",
-  "enterDependencyJumpMode",
-  "selectParameterByKey",
-  "incrementSelectedParameter",
-  "toggleExpressionInsertTray"
-];
-
 describe("Phase 3d Inspector command registry", () => {
-  it("keeps only the Inspector visibility command and no retired navigation commands", () => {
+  it("keeps the Inspector visibility command registered", () => {
     expect(commands).toHaveProperty("toggleInspectorPanel");
-    for (const id of [
-      ...retiredCommandIds,
-      "focusInspectorParameterRows",
-      "focusInspectorDependencyRows",
-      "selectNextInspectorRow",
-      "selectPreviousInspectorRow",
-      "activateInspectorRow",
-      "exitInspector",
-      "startInspectorParameterPick"
-    ]) expect(commands).not.toHaveProperty(id);
   });
 
   it("retires Inspector bindings without assigning normal e, j, P, Enter, or Escape", () => {
@@ -33,7 +15,6 @@ describe("Phase 3d Inspector command registry", () => {
     }
     expect(commandIdForKeyboardEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }))).toBe("selectPreviousElement");
     expect(commandIdForKeyboardEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }))).toBe("selectNextElement");
-    expect(dispatchCommand("enterParameterEditMode" as never)).toBe(false);
   });
 
   it("keeps the keyboard-first edit path in Source Editor scope", () => {

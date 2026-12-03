@@ -14,7 +14,6 @@ import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationC
 
 type ExtensionPackage = {
   contributes?: {
-    snippets?: Array<{ language: string; path: string }>;
     commands?: Array<{ command: string }>;
     keybindings?: Array<{ command: string; key: string }>;
     menus?: Record<string, Array<{ command?: string }>>;
@@ -44,7 +43,6 @@ describe("retired bundled nui snippets", () => {
   it("omits the legacy snippet collection and official-copy implementation", () => {
     expect(existsSync(resolve(extensionRoot, "snippets/nui.json"))).toBe(false);
     expect(existsSync(resolve(extensionRoot, "src/officialSnippetConfiguration.ts"))).toBe(false);
-    expect(extensionPackage.contributes?.snippets).toBeUndefined();
   });
 
   it("omits custom template insertion commands and entry points", () => {

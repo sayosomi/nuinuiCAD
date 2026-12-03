@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { CanvasIdentityCandidate, CanvasOverlayText, CanvasOverlayLine } from "./DrawingCanvasTypes";
 import { CanvasOverlay } from "./CanvasOverlay";
 import { LEGACY_CANVAS_THEME } from "./canvasTheme";
-import type { ComputedBezierCurve, ComputedLine } from "../types/geometry";
+import type { ComputedBezierCurve, ComputedLine, DrawingModifierStroke } from "../types/geometry";
 
 const overlayLine = (elementId: string, x = 20): CanvasOverlayLine => {
   const line: ComputedLine = {
@@ -73,19 +73,43 @@ const renderOverlay = (
 );
 
 describe("CanvasOverlay text rendering", () => {
+  const textTheme = { ...LEGACY_CANVAS_THEME, foreground: "#112233", warning: "#aabbcc" };
+
   it("writes evaluated document size to the final SVG node and preserves line placement", () => {
     const { container } = renderOverlay([
       overlayText("size-3", "small", 3),
       overlayText("size-30", "large\nsecond line", 30)
-    ]);
+    ], { canvasTheme: textTheme });
     const textNodes = container.querySelectorAll("text.overlay-text");
 
     expect(textNodes).toHaveLength(2);
     expect(textNodes[0]).toHaveStyle({ fontSize: "3px" });
+    expect(textNodes[0]).toHaveAttribute("fill", "#112233");
     expect(textNodes[1]).toHaveStyle({ fontSize: "30px" });
     expect(textNodes[0]).toHaveAttribute("x", "20");
     expect(textNodes[0]).toHaveAttribute("y", "30");
     expect(textNodes[1].querySelectorAll('tspan[y="90"]')).toHaveLength(11);
+  });
+
+  it("resolves fixed and theme-role Drawing Modifier colors per text", () => {
+    const strokes = new Map<string, DrawingModifierStroke>([
+      ["fixed-label", { widthPx: 1, style: "solid", color: { kind: "fixed", hex: "#445566" } }],
+      ["warning-label", { widthPx: 1, style: "solid", color: { kind: "themeRole", role: "warning" } }]
+    ]);
+    const { container } = renderOverlay([
+      overlayText("plain-label", "plain", 12),
+      overlayText("fixed-label", "fixed", 12),
+      overlayText("warning-label", "warning", 12)
+    ], { canvasTheme: textTheme, effectiveDrawingModifierStrokes: strokes });
+
+    expect(Array.from(container.querySelectorAll("text.overlay-text"), (node) => ({
+      label: node.textContent,
+      fill: node.getAttribute("fill")
+    }))).toEqual([
+      { label: "plain", fill: "#112233" },
+      { label: "fixed", fill: "#445566" },
+      { label: "warning", fill: "#aabbcc" }
+    ]);
   });
 
   it("updates the final SVG font size when Canvas zoom changes", () => {
