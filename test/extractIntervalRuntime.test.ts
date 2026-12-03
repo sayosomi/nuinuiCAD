@@ -12,9 +12,9 @@ const targetFor = (entry: GeometryValueProgramEntry, geometryType: "point" | "pa
   kind: "geometryValue", occurrence: entry.occurrence, statementId: entry.sourceStatementId, statementIndex: entry.sourceStatementIndex, geometryType
 });
 
-/** Replace only compiler-produced value leaves to exercise the new internal
- * lowering before the extract declaration syntax is connected. All document,
- * dependency, materialization and Rust transport behavior remains production. */
+/** Replace compiler-produced leaves to exercise pure-value and internal
+ * runtime/transport cases that the authored extract suite does not replace.
+ * Document, dependency, materialization and Rust transport remain production. */
 const run = (sourceExpression: string, a: [number, number], b: [number, number], extra = "", preamble = "") => {
   const fixture = fixtureFromSource(`nui 1
 ${preamble}
@@ -97,12 +97,6 @@ point Concave = from(source: PureConcave)`);
     expect(named("Original")).toMatchObject({ length: 100 });
     expect(result.geometryValueErrors).toMatchObject([{ extract: { code: "off-source", boundary: "left" } }]);
   }, 30000);
-  it("keeps later transforms of the materialized part independent from the source", () => {
-    const { result, named } = run("segment(start: (0, 0), end: (100, 0))", [40, 0], [70, 0], "move Part(from: (0, 0), to: (0, 20))");
-    expect(result.errors).toEqual([]);
-    expect(named("Original")).toMatchObject({ start: { x: 0, y: 0 }, end: { x: 100, y: 0 } });
-    expect(named("Part")).toMatchObject({ start: { x: 40, y: 20 }, end: { x: 70, y: 20 } });
-  }, 30000);
   it("accepts explicit traversal endpoint sentinels and reports a missing station target", () => {
     const first = run("segment(start: (0, 0), end: (100, 0))", [40, 0], [70, 0]);
     const replace = (left: "start" | "end" | GeometryValueProgramPoint, right: "start" | "end" | GeometryValueProgramPoint) => {
@@ -119,14 +113,6 @@ point Concave = from(source: PureConcave)`);
     expect(whole.computedGeometryValues?.get(geometryValueOccurrenceKey(first.program[3]!.occurrence))?.value).toMatchObject({ length: 100, start: { x: 100, y: 0 } });
     const missing = replace({ kind: "target", target: { kind: "drawable", statementId: "missing", statementIndex: 20, geometryType: "point" } }, "end");
     expect(missing.geometryValueErrors).toMatchObject([{ extract: { code: "unavailable-boundary", boundary: "left" } }]);
-  }, 30000);
-  it("uses an authored drawable prefix captured before a later source move", () => {
-    const { result, named } = run("Live", [40, 10], [70, 10], "move Live(from: (0, 0), to: (0, 40))", `line Live = segment(start: (0, 0), end: (100, 0))
-move Live(from: (0, 0), to: (0, 10))`);
-    expect(result.errors).toEqual([]); expect(result.geometryValueErrors).toEqual([]);
-    expect(named("Live")).toMatchObject({ start: { x: 0, y: 50 } });
-    expect(named("Original")).toMatchObject({ start: { x: 0, y: 10 }, end: { x: 100, y: 10 } });
-    expect(named("Part")).toMatchObject({ start: { x: 40, y: 10 }, end: { x: 70, y: 10 }, length: 30 });
   }, 30000);
   it("matches the analytic signed arc interval and retains its circular representation", () => {
     const { result, named } = run("arc(center: (0, 0), radius: 100, start: 0, end: 180, direction: @counterclockwise)", [50 * Math.sqrt(3), 50], [-50, 50 * Math.sqrt(3)]);

@@ -11,7 +11,7 @@ Branch: `sayosomi/issue-1493-module-materialization-scaling`.
 Exact code/test source under the final gates: `a073ab37f88b129030d33f6988616ded30c757b1`.
 The last evidence commit adds only these reports/logs/manifests. All changed
 executable source bytes are checked against the tested commit in
-[`verification/source-hashes.json`](verification/source-hashes.json). The final
+[`verification/source-hashes.json`](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/source-hashes.json). The final
 pushed HEAD and PR are read back in the Issue checkpoint; no self-referential
 commit hash is fabricated inside this commit.
 
@@ -77,9 +77,9 @@ primary work failures. Restoring each returns its full family to PASS.
 | `npm run docs:dsl:check` | PASS |
 | `git diff --check` | PASS |
 
-[`verification/results.json`](verification/results.json) records commands,
+[`verification/results.json`](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/results.json) records commands,
 process timeouts, exit codes, exact tested code HEAD and log hashes. Compressed
-raw logs are adjacent. No Rust source changed, so Rust fmt/check/clippy/full-core
+raw logs are in the [reviewed verification archive](https://github.com/sayosomi/nuinuiCAD/tree/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification). No Rust source changed, so Rust fmt/check/clippy/full-core
 suites were not separately required; actual production Rust requests and the
 full parity gate ran. No native host configuration or interactive surface changed.
 
@@ -89,8 +89,21 @@ needed a bounded 120-second test allowance. The unchanged Base case passed after
 those harness corrections. The initial full run caught newly added internal
 imports and was intentionally stopped after that known failure. Existing public
 exports replaced the imports without weakening the boundary test; the complete
-final full-suite run passed. Initial evidence is under `verification/initial-boundary/`.
+final full-suite run passed. Initial evidence is under the archived [initial-boundary directory](https://github.com/sayosomi/nuinuiCAD/tree/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/initial-boundary).
 A trace-script lint spelling issue was corrected before the final passing run.
+
+## Archived execution evidence (#1868)
+
+The verification files below are historical run outputs, not inputs to the
+current tests or benchmarks. Their exact bytes remain in the
+[reviewed #1494 commit](https://github.com/sayosomi/nuinuiCAD/commit/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16).
+The Module and Reconciler inputs and benchmark records under [M/](M/README.md)
+and [R/](R/README.md) remain in the current tree. The changed-file inventory
+above reflects the original implementation, not the current directory.
+
+- Final run metadata: [results](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/results.json), [tested source hashes](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/source-hashes.json).
+- Final run logs: [build](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/build.log.gz), [dsl-reference](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/dsl-reference.log.gz), [full-test](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/full-test.log.gz), [lint](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/lint.log.gz), [parity](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/parity.log.gz), [public-api-focused](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/public-api-focused.log.gz).
+- Initial run and failure evidence: [build](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/initial-boundary/build.log.gz), [full-test](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/initial-boundary/full-test.log.gz), [lint](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/initial-boundary/lint.log.gz), [results](https://github.com/sayosomi/nuinuiCAD/blob/de8e0a3b6fbcf848f5eb4a347c2b529b5c28db16/test/fixtures/issue-1493/verification/initial-boundary/results.json).
 
 ## Remaining limits / next owner
 

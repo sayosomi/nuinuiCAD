@@ -13,7 +13,12 @@ Read the current GitHub Issue contract, `docs/nui1/spec.md`, and `docs/dsl.md`. 
 
 Create valid `.nui` fixtures in a temporary directory outside the source checkout. Keep each fixture's relative Module/import files beside it in the expected layout. Reuse examples and existing fixtures for valid syntax. Do not edit unrelated work in the checkout to prepare fixtures.
 
-Choose the full lowercase 40-character SHA of the intended remote PR HEAD or freshly fetched `origin/main`. For a deferred batch, prefer current main containing all intended changes. Keep a separate expected result and Issue attribution for every distinct case, even when suitable Issues share one snapshot and test window.
+Follow the [Manual E2E eligibility rules](https://github.com/sayosomi/dev-context/blob/main/projects/nuinuiCAD/MANUAL-E2E.md#execution-eligibility-and-modes) before choosing a revision. Always use a full lowercase 40-character SHA.
+
+- Before merge, use the exact remote pushed HEAD that passed independent review: the PR HEAD if a PR exists, or the remote topic-branch HEAD intended for the PR if it does not.
+- After merge, use the exact SHA of freshly fetched `origin/main` once it contains the intended changes. For a deferred batch, prefer a shared fresh main snapshot containing all intended changes.
+
+Keep a separate expected result and Issue attribution for every distinct case, even when suitable Issues share one snapshot and test window.
 
 ## 2. Try the exact immutable snapshot
 

@@ -84,12 +84,16 @@ extract E(source: L, parts: [bad: Missing..end, good: start..end])`, 1);
 line L = segment(start: (0,0), end: (100,0))
 point Cut = coordinate(x: 40, y: 0)
 extract E(source: L, parts: [lower: start..Cut, upper: Cut..end])
-move E::upper(from: (0,0), to: (0,20))`);
+move E::upper(from: (0,0), to: (0,20))
+path Copied = from(source: E::lower)
+move Copied(from: (0,0), to: (0,30))`);
     expect(result.errors).toEqual([]); expect(result.geometryValueErrors).toEqual([]);
     const geometry = (name: string) => result.computedGeometry.get(fixture.elements.find(e => e.name === name)!.id);
-    expect(geometry("L")).toMatchObject({ length: 100, start: { x: 0, y: 0 } });
-    expect(geometry("lower")).toMatchObject({ length: 40, end: { x: 40, y: 0 } });
+    expect(geometry("L")).toMatchObject({ length: 100, start: { x: 0, y: 0 }, end: { x: 100, y: 0 } });
+    expect(geometry("lower")).toMatchObject({ length: 40, start: { x: 0, y: 0 }, end: { x: 40, y: 0 } });
     expect(geometry("upper")).toMatchObject({ length: 60, start: { x: 40, y: 20 }, end: { x: 100, y: 20 } });
+    expect(geometry("Copied")).toMatchObject({ length: 40, start: { x: 0, y: 30 }, end: { x: 40, y: 30 } });
+    expect(geometry("Copied")?.elementId).not.toBe(geometry("lower")?.elementId);
     expect(fixture.elements.some(e => e.name === "E")).toBe(false);
   });
   it("keeps source and part prefixes captured before later source and part transforms", () => {
@@ -97,6 +101,7 @@ move E::upper(from: (0,0), to: (0,20))`);
 line L = segment(start: (0,0), end: (100,0))
 move L(from: (0,0), to: (0,10))
 const Frozen: path = L
+path FrozenView = from(source: Frozen)
 point Left = coordinate(x: 40, y: 10)
 point Right = coordinate(x: 70, y: 10)
 extract E(source: Frozen, parts: [middle: Left..Right])
@@ -108,7 +113,8 @@ path Captured = from(source: PartPrefix)`);
     const geometry = (name: string) => result.computedGeometry.get(fixture.elements.find(e => e.name === name)!.id);
     expect(geometry("middle")).toMatchObject({ length: 30, start: { x: 70, y: 10 }, end: { x: 40, y: 10 } });
     expect(geometry("Captured")).toMatchObject({ length: 30, start: { x: 40, y: 10 }, end: { x: 70, y: 10 } });
-    expect(geometry("L")).toMatchObject({ start: { x: 0, y: 40 } });
+    expect(geometry("FrozenView")).toMatchObject({ length: 100, start: { x: 0, y: 10 }, end: { x: 100, y: 10 } });
+    expect(geometry("L")).toMatchObject({ length: 100, start: { x: 0, y: 40 }, end: { x: 100, y: 40 } });
   });
   it("isolates two Module instances with the same extract and part names", () => {
     const { result } = run(`nui 1

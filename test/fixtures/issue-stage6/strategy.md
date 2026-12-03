@@ -78,7 +78,7 @@ records file hashes. `raw.ndjson` retains exact wire payloads and both runtime
 results; `mutations.ndjson` retains cloned-payload injection results;
 `attempts.ndjson` retains each observation and initial instrumentation failures.
 `baseline.json` retains original observer dispositions and corrected original-tree
-semantic observations. `outcomes.json` records final independently checked
+semantic observations. The historical [`outcomes.json`](https://github.com/sayosomi/nuinuiCAD/blob/16764a0afc6f5bc1e5eeddabebdc5df069796858/test/fixtures/issue-stage6/outcomes.json) records final independently checked
 results, canonical bindings/dependencies, diagnostic codes and owner identities,
 private geometry occurrences, survivors and limit effects. Proof hashes link
 compact records to the complete external data. Large raw traces are not copied
