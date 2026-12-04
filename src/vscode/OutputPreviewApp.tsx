@@ -22,7 +22,10 @@ import {
   type CadDocumentState,
   useCadDocumentStore
 } from "../state/cadDocumentStore";
-import { OutputPreviewPlaceOverlay } from "./OutputPreviewPlaceOverlay";
+import {
+  OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX,
+  OutputPreviewPlaceOverlay
+} from "./OutputPreviewPlaceOverlay";
 import { VscodeRustTransport } from "./vscodeRustTransport";
 import {
   outputPreviewGraphAuthorityFor,
@@ -196,6 +199,14 @@ type OutputPreviewRevealState =
 
 type OutputPreviewPanMode = "middle" | "space-primary";
 type PanState = { pointerId: number; lastX: number; lastY: number; mode: OutputPreviewPanMode };
+type OutputPreviewPrimaryGesture = {
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  startedOnBackground: boolean;
+  moved: boolean;
+  panOwned: boolean;
+};
 type OutputPreviewClientPoint = { clientX: number; clientY: number };
 type OutputPreviewViewportClientOrigin = { left: number; top: number };
 
@@ -258,6 +269,18 @@ const graphDependencyIdentityFor = (graph: VscodeMultiDocumentGraphPublication["
 const outputPreviewPointerBoundaryFallbackShouldRun = (event: PointerEvent): boolean => {
   const target = event.target;
   return !(target instanceof Element && target.closest(".output-preview-place-popover"));
+};
+const isOutputPreviewViewportBackgroundTarget = (viewport: HTMLDivElement, target: EventTarget | null): boolean => {
+  if (!(target instanceof Node) || !viewport.contains(target)) return false;
+  let element = target instanceof Element ? target : target.parentElement;
+  while (element && element !== viewport) {
+    if (element.matches(
+      "button, a[href], input, textarea, select, summary, [contenteditable], [tabindex], " +
+      "[role='button'], [role='listbox'], [role='option'], .output-preview-place-popover"
+    )) return false;
+    element = element.parentElement;
+  }
+  return element === viewport || element?.closest("svg.output-preview-plane")?.parentElement === viewport;
 };
 const dragPlanIdentityForCandidate = (
   candidate: OutputPreviewCandidate | null
@@ -447,11 +470,13 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const [highlightedPlaceId, setHighlightedPlaceId] = useState<string | null>(null);
   const [canvasTheme, setCanvasTheme] = useState(LEGACY_CANVAS_THEME);
   const [clearPlaceInteractionKey, setClearPlaceInteractionKey] = useState(0);
+  const [dismissPlaceInteractionKey, setDismissPlaceInteractionKey] = useState(0);
   const [pendingExportRequestId, setPendingExportRequestId] = useState<number | null>(null);
   const [revealState, setRevealState] = useState<OutputPreviewRevealState>({ status: "idle" });
   const workspaceRef = useRef<HTMLElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const panRef = useRef<PanState | null>(null);
+  const primaryGestureRef = useRef<OutputPreviewPrimaryGesture | null>(null);
   const spaceHeldRef = useRef(false);
   const [reactHandledPointerEvents] = useState(() => new WeakSet<Event>());
   const latestHostDocumentVersionRef = useRef<number | null>(null);
@@ -1602,7 +1627,19 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     markReactPointerEvent(event);
+    primaryGestureRef.current = null;
+    if (event.button === 0) {
+      primaryGestureRef.current = {
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        startedOnBackground: isOutputPreviewViewportBackgroundTarget(event.currentTarget, event.target),
+        moved: false,
+        panOwned: spaceHeldRef.current || panRef.current !== null
+      };
+    }
     if (event.button === 0 && spaceHeldRef.current) {
+      if (primaryGestureRef.current) primaryGestureRef.current.panOwned = true;
       event.preventDefault();
       setPointerClientPosition({ clientX: event.clientX, clientY: event.clientY });
       event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -1624,6 +1661,18 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     markReactPointerEvent(event);
     setPointerClientPosition({ clientX: event.clientX, clientY: event.clientY });
+    const primaryGesture = primaryGestureRef.current;
+    if (primaryGesture?.pointerId === event.pointerId) {
+      const moved = Math.hypot(
+        event.clientX - primaryGesture.startClientX,
+        event.clientY - primaryGesture.startClientY
+      ) >= OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX;
+      primaryGestureRef.current = {
+        ...primaryGesture,
+        moved: primaryGesture.moved || moved,
+        panOwned: primaryGesture.panOwned || panRef.current?.pointerId === event.pointerId
+      };
+    }
     const pan = panRef.current;
     if (!pan || pan.pointerId !== event.pointerId) return;
     if (pan.mode === "space-primary" && (event.buttons & 1) === 0) {
@@ -1641,7 +1690,28 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const stopPan = (event: React.PointerEvent<HTMLDivElement>) => {
     markReactPointerEvent(event);
     setPointerClientPosition({ clientX: event.clientX, clientY: event.clientY });
+    if (event.type === "pointercancel" || event.type === "lostpointercapture") {
+      if (primaryGestureRef.current?.pointerId === event.pointerId) primaryGestureRef.current = null;
+    }
     if (panRef.current?.pointerId === event.pointerId) panRef.current = null;
+  };
+
+  const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    const gesture = primaryGestureRef.current;
+    const panOwned = gesture?.pointerId === event.pointerId && (
+      gesture.panOwned || panRef.current?.pointerId === event.pointerId
+    );
+    stopPan(event);
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    primaryGestureRef.current = null;
+    if (
+      event.button !== 0 ||
+      !gesture.startedOnBackground ||
+      gesture.moved ||
+      panOwned ||
+      !isOutputPreviewViewportBackgroundTarget(event.currentTarget, event.target)
+    ) return;
+    setDismissPlaceInteractionKey((current) => current + 1);
   };
 
   const stopSpacePan = useCallback(() => {
@@ -1710,7 +1780,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     handlers: {
       pointerdown: handlePointerDown,
       pointermove: handlePointerMove,
-      pointerup: stopPan,
+      pointerup: handlePointerUp,
       pointercancel: stopPan,
       lostpointercapture: stopPan,
       pointerleave: handlePointerLeave
@@ -2314,7 +2384,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={stopPan}
+        onPointerUp={handlePointerUp}
         onPointerCancel={stopPan}
         onLostPointerCapture={stopPan}
         onPointerLeave={handlePointerLeave}
@@ -2369,6 +2439,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
               onHighlightPlaceIdChange={setHighlightedPlaceId}
               spacePrimaryPanActiveRef={spaceHeldRef}
               clearInteractionKey={clearPlaceInteractionKey}
+              dismissInteractionKey={dismissPlaceInteractionKey}
               focusViewport={() => viewportRef.current?.focus()}
               presentation={canvasPresentationAdapter}
               placeContextMenuData={vscodeWebviewContextDataFor("place")}

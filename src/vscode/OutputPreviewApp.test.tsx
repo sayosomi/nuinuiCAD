@@ -1077,6 +1077,33 @@ describe("Output Preview application", () => {
       .map((args) => args.map(String).join(" "))
       .filter((message) => /same key/i.test(message))).toEqual([]);
 
+    const revealDismissHandle = document.querySelector<HTMLButtonElement>("button[data-place-id]");
+    if (!revealDismissHandle) throw new Error("missing place handle during independent Reveal highlight check");
+    fireEvent.pointerEnter(revealDismissHandle);
+    await waitFor(() => expect(currentPreviewSvg().querySelectorAll('[data-output-preview-layer="place-highlight"]'))
+      .not.toHaveLength(0));
+    expect(document.querySelector(".output-preview-place-popover")).not.toBeNull();
+    fireEvent.pointerDown(revealViewport, {
+      button: 0,
+      buttons: 1,
+      pointerId: 17643,
+      clientX: 790,
+      clientY: 590
+    });
+    fireEvent.pointerUp(revealViewport, {
+      button: 0,
+      buttons: 0,
+      pointerId: 17643,
+      clientX: 790,
+      clientY: 590
+    });
+    await waitFor(() => expect(document.querySelector(".output-preview-place-popover")).toBeNull());
+    expect(currentPreviewSvg().querySelectorAll('[data-output-preview-layer="place-highlight"]')).toHaveLength(0);
+    expect([...currentPreviewSvg().querySelectorAll('path[data-output-preview-layer="reveal-highlight"]')])
+      .toEqual(revealHighlightPaths);
+    expect([...currentPreviewSvg().querySelectorAll('text[data-output-preview-layer="reveal-highlight"]')])
+      .toEqual(revealHighlightTexts);
+
     postWindowMessage({ type: "outputPreviewClearFocus" });
     await waitFor(() => expect(currentPreviewSvg().querySelectorAll('[data-output-preview-layer="reveal-highlight"]')).toHaveLength(0));
     const placeHandles = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")];
@@ -1112,6 +1139,244 @@ describe("Output Preview application", () => {
     expect(consoleError.mock.calls
       .map((args) => args.map(String).join(" "))
       .filter((message) => /same key/i.test(message))).toEqual([]);
+  });
+
+  it("dismisses a pinned place detail after an ordinary viewport background click", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const { compiled } = await renderImportedPlan(importedTwoPlaceOutputRoot);
+    const placeId = compiled.document.layouts[0]!.placements[0]!.id;
+    const handle = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")]
+      .find((candidate) => candidate.dataset.placeId === placeId);
+    if (!handle) throw new Error("missing first imported place handle");
+
+    fireEvent.click(handle);
+    expect(handle).toHaveClass("is-active");
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+    fireEvent.pointerLeave(handle);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 130));
+    });
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+
+    const sourceBefore = useCadDocumentStore.getState().sourceText;
+    const sourceRevisionBefore = useCadDocumentStore.getState().currentSourceRevision;
+    const outputBefore = (screen.getByRole("combobox") as HTMLSelectElement).value;
+    const zoomBefore = screen.getByRole("status", { name: /Output Preview zoom:/ }).textContent;
+    const geometryBefore = geometryPathData();
+    const outputFillBefore = [...screen.getByLabelText("Output preview").querySelectorAll<SVGRectElement>(
+      '[data-output-preview-layer="output-fill"]'
+    )].map((rect) => [rect.getAttribute("x"), rect.getAttribute("y"), rect.getAttribute("width"), rect.getAttribute("height")]);
+    const planRequestCountBefore = outputPreviewPlanRequests().length;
+    const hostMessageCountBefore = vi.mocked(api.postMessage).mock.calls.length;
+    const viewport = document.querySelector(".output-preview-viewport");
+    if (!(viewport instanceof HTMLElement)) throw new Error("missing Output Preview viewport");
+    fireEvent.pointerDown(viewport, {
+      button: 0,
+      buttons: 1,
+      pointerId: 17540,
+      clientX: 790,
+      clientY: 590
+    });
+    fireEvent.pointerUp(viewport, {
+      button: 0,
+      buttons: 0,
+      pointerId: 17540,
+      clientX: 790,
+      clientY: 590
+    });
+
+    await waitFor(() => expect(screen.queryByLabelText("Place details for G")).toBeNull());
+    expect(handle).not.toHaveClass("is-active");
+    expect(screen.getByLabelText("Output preview").querySelectorAll('[data-output-preview-layer="place-highlight"]'))
+      .toHaveLength(0);
+    expect(useCadDocumentStore.getState().sourceText).toBe(sourceBefore);
+    expect(useCadDocumentStore.getState().currentSourceRevision).toBe(sourceRevisionBefore);
+    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe(outputBefore);
+    expect(screen.getByRole("status", { name: /Output Preview zoom:/ }).textContent).toBe(zoomBefore);
+    expect(geometryPathData()).toEqual(geometryBefore);
+    expect([...screen.getByLabelText("Output preview").querySelectorAll<SVGRectElement>(
+      '[data-output-preview-layer="output-fill"]'
+    )].map((rect) => [rect.getAttribute("x"), rect.getAttribute("y"), rect.getAttribute("width"), rect.getAttribute("height")]))
+      .toEqual(outputFillBefore);
+    expect(outputPreviewPlanRequests()).toHaveLength(planRequestCountBefore);
+    expect(vi.mocked(api.postMessage).mock.calls).toHaveLength(hostMessageCountBefore);
+    expect(placeCommitMessages()).toHaveLength(0);
+  });
+
+  it.each([
+    ["paper", '[data-output-preview-layer="output-fill"]'],
+    ["geometry", 'path[data-output-preview-layer="geometry"]']
+  ] as const)("dismisses a pinned place detail after clicking %s", async (_targetName, selector) => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const { compiled } = await renderImportedPlan(importedTwoPlaceOutputRoot);
+    const placeId = compiled.document.layouts[0]!.placements[0]!.id;
+    const handle = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")]
+      .find((candidate) => candidate.dataset.placeId === placeId);
+    if (!handle) throw new Error("missing first imported place handle");
+    fireEvent.click(handle);
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+    const target = screen.getByLabelText("Output preview").querySelector(selector);
+    if (!(target instanceof Element)) throw new Error(`missing Output Preview ${_targetName} target`);
+    fireEvent.pointerDown(target, { button: 0, buttons: 1, pointerId: 17541, clientX: 700, clientY: 500 });
+    fireEvent.pointerUp(target, { button: 0, buttons: 0, pointerId: 17541, clientX: 700, clientY: 500 });
+
+    await waitFor(() => expect(screen.queryByLabelText("Place details for G")).toBeNull());
+    expect(handle).not.toHaveClass("is-active");
+    expect(screen.getByLabelText("Output preview").querySelectorAll('[data-output-preview-layer="place-highlight"]'))
+      .toHaveLength(0);
+  });
+
+  it("clears hover-only place detail, then restores hover and accepts the next background click", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const { compiled } = await renderImportedPlan(importedTwoPlaceOutputRoot);
+    const placeId = compiled.document.layouts[0]!.placements[0]!.id;
+    const handle = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")]
+      .find((candidate) => candidate.dataset.placeId === placeId);
+    if (!handle) throw new Error("missing first imported place handle");
+    fireEvent.pointerEnter(handle);
+    expect(handle).toHaveClass("is-active");
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+    const viewport = document.querySelector(".output-preview-viewport");
+    if (!(viewport instanceof HTMLElement)) throw new Error("missing Output Preview viewport");
+    const clickBackground = (pointerId: number) => {
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId, clientX: 790, clientY: 590 });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId, clientX: 790, clientY: 590 });
+    };
+
+    clickBackground(17542);
+    await waitFor(() => expect(screen.queryByLabelText("Place details for G")).toBeNull());
+    expect(handle).not.toHaveClass("is-active");
+    expect(screen.getByLabelText("Output preview").querySelectorAll('[data-output-preview-layer="place-highlight"]'))
+      .toHaveLength(0);
+
+    fireEvent.pointerLeave(handle);
+    fireEvent.pointerEnter(handle);
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+    expect(handle).toHaveClass("is-active");
+    clickBackground(17543);
+    await waitFor(() => expect(screen.queryByLabelText("Place details for G")).toBeNull());
+    expect(handle).not.toHaveClass("is-active");
+  });
+
+  it("switches directly to another place handle without treating its click as outside dismissal", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const { compiled } = await renderImportedPlan(importedTwoPlaceOutputRoot);
+    const [firstPlaceId, secondPlaceId] = compiled.document.layouts[0]!.placements.map(({ id }) => id);
+    const handleFor = (placeId: string | undefined) => [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")]
+      .find((candidate) => candidate.dataset.placeId === placeId);
+    const firstHandle = handleFor(firstPlaceId);
+    const secondHandle = handleFor(secondPlaceId);
+    if (!firstHandle || !secondHandle) throw new Error("missing imported place handles");
+    fireEvent.click(firstHandle);
+    expect(firstHandle).toHaveClass("is-active");
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+
+    fireEvent.pointerDown(secondHandle, { button: 0, buttons: 1, pointerId: 17553, clientX: 200, clientY: 100 });
+    fireEvent.pointerUp(secondHandle, { button: 0, buttons: 0, pointerId: 17553, clientX: 200, clientY: 100 });
+    fireEvent.click(secondHandle);
+
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+    expect(firstHandle).not.toHaveClass("is-active");
+    expect(secondHandle).toHaveClass("is-active");
+    expect(placeCommitMessages()).toHaveLength(0);
+  });
+
+  it("keeps a standalone overlap candidate menu open after a viewport background click", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const { publication, plan } = await planForOverlappingPlacements("print");
+    await renderPublishedOutputPlan(overlappingOutputRoot, publication, plan);
+    const handle = document.querySelector<HTMLButtonElement>("button[data-place-id]");
+    if (!handle) throw new Error("missing overlapping place handle");
+    fireEvent.click(handle);
+    expect(screen.getByRole("listbox", { name: "Overlapping place handles" })).toBeInTheDocument();
+    const viewport = document.querySelector(".output-preview-viewport");
+    if (!(viewport instanceof HTMLElement)) throw new Error("missing Output Preview viewport");
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17555, clientX: 790, clientY: 590 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17555, clientX: 790, clientY: 590 });
+
+    expect(screen.getByRole("listbox", { name: "Overlapping place handles" })).toBeInTheDocument();
+    expect(placeCommitMessages()).toHaveLength(0);
+  });
+
+  it("preserves detail panel pointer interaction and Source navigation", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const { compiled } = await renderImportedPlan(importedTwoPlaceOutputRoot);
+    const placeId = compiled.document.layouts[0]!.placements[0]!.id;
+    const handle = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")]
+      .find((candidate) => candidate.dataset.placeId === placeId);
+    if (!handle) throw new Error("missing first imported place handle");
+    fireEvent.click(handle);
+    const popover = document.querySelector<HTMLElement>(".output-preview-place-popover");
+    if (!popover) throw new Error("missing place detail popover");
+    fireEvent.pointerDown(popover, { button: 0, buttons: 1, pointerId: 17556, clientX: 200, clientY: 100 });
+    fireEvent.pointerUp(popover, { button: 0, buttons: 0, pointerId: 17556, clientX: 200, clientY: 100 });
+    fireEvent.wheel(popover, { deltaY: 24 });
+    fireEvent.click(screen.getByRole("button", { name: "placed in L" }));
+
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+    expect(vi.mocked(api.postMessage).mock.calls.map(([message]) => message)
+      .some((message) => message.type === "outputPreviewSourceNavigation")).toBe(true);
+  });
+
+  it("keeps pinned place detail through drag, pan, zoom, cancellation, and non-background gestures", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const { compiled } = await renderImportedPlan(importedTwoPlaceOutputRoot);
+    const placeId = compiled.document.layouts[0]!.placements[0]!.id;
+    const handle = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")]
+      .find((candidate) => candidate.dataset.placeId === placeId);
+    if (!handle) throw new Error("missing first imported place handle");
+    fireEvent.click(handle);
+    const viewport = document.querySelector(".output-preview-viewport");
+    if (!(viewport instanceof HTMLElement)) throw new Error("missing Output Preview viewport");
+    const expectDetailToRemain = () => expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17544, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(viewport, { buttons: 1, pointerId: 17544, clientX: 103, clientY: 100 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17544, clientX: 103, clientY: 100 });
+    expectDetailToRemain();
+
+    fireEvent.pointerDown(viewport, { button: 1, buttons: 4, pointerId: 17545, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(viewport, { buttons: 4, pointerId: 17545, clientX: 120, clientY: 100 });
+    fireEvent.pointerUp(viewport, { button: 1, buttons: 0, pointerId: 17545, clientX: 120, clientY: 100 });
+    expectDetailToRemain();
+
+    viewport.focus();
+    fireEvent.keyDown(viewport, { key: " ", code: "Space" });
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17546, clientX: 100, clientY: 100 });
+    fireEvent.keyUp(window, { key: " ", code: "Space" });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17546, clientX: 100, clientY: 100 });
+    expectDetailToRemain();
+
+    fireEvent.wheel(viewport, { deltaY: -100, clientX: 300, clientY: 250 });
+    expectDetailToRemain();
+
+    fireEvent.pointerDown(viewport, { button: 2, buttons: 2, pointerId: 17547, clientX: 100, clientY: 100 });
+    fireEvent.pointerUp(viewport, { button: 2, buttons: 0, pointerId: 17547, clientX: 100, clientY: 100 });
+    expectDetailToRemain();
+
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17548, clientX: 100, clientY: 100 });
+    fireEvent.pointerCancel(viewport, { pointerId: 17548, clientX: 100, clientY: 100 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17548, clientX: 100, clientY: 100 });
+    expectDetailToRemain();
+
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17549, clientX: 100, clientY: 100 });
+    fireEvent.lostPointerCapture(viewport, { pointerId: 17549, clientX: 100, clientY: 100 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17549, clientX: 100, clientY: 100 });
+    expectDetailToRemain();
+
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17550, clientX: 100, clientY: 100 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17551, clientX: 100, clientY: 100 });
+    expectDetailToRemain();
+
+    fireEvent.pointerDown(handle, { button: 0, buttons: 1, pointerId: 17552, clientX: 100, clientY: 100 });
+    fireEvent.pointerUp(handle, { button: 0, buttons: 0, pointerId: 17552, clientX: 100, clientY: 100 });
+    expectDetailToRemain();
+    expect(placeCommitMessages()).toHaveLength(0);
+
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17554, clientX: 790, clientY: 590 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17554, clientX: 790, clientY: 590 });
+    await waitFor(() => expect(screen.queryByLabelText("Place details for G")).toBeNull());
+    expect(handle).not.toHaveClass("is-active");
   });
 
   it("projects standalone placement while dragging without compiling or evaluating", async () => {
@@ -4080,7 +4345,7 @@ describe("Output Preview application", () => {
 
   it("keeps the viewport owner reachable when the React root pointer boundary is interrupted", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
-    mocks.evaluateOutputPlan.mockImplementation(async ({ output }: { output: TestOutput }) => planFor(output));
+    const { compiled, publication, plan } = await planForImportedTwoPlaceRoot(importedTwoPlacePrintOutputRoot, "print");
     const container = document.createElement("div");
     document.body.append(container);
     const blockReactPointerBoundary = (event: Event) => event.stopImmediatePropagation();
@@ -4088,9 +4353,19 @@ describe("Output Preview application", () => {
     pointerEvents.forEach((eventName) => container.addEventListener(eventName, blockReactPointerBoundary));
 
     try {
-      useCadDocumentStore.getState().commitText(source, "test");
       render(<OutputPreviewApp api={api} />, { container });
-      await waitFor(() => expect(Number(container.querySelector('[data-output-preview-layer="page-fill"]')?.getAttribute("width"))).toBeGreaterThan(400));
+      sendImportedSource(importedTwoPlacePrintOutputRoot);
+      sendGraphPublication(publication);
+      await waitFor(() => expect(outputPreviewPlanRequests()).toHaveLength(1));
+      const request = outputPreviewPlanRequests()[0]!;
+      postWindowMessage({
+        type: "outputPreviewPlanResult",
+        requestId: request.requestId,
+        graphAuthority: request.graphAuthority,
+        plan
+      });
+      expect(await screen.findByLabelText("Output preview")).toBeInTheDocument();
+      await waitFor(() => expect(Number(container.querySelector('[data-output-preview-layer="page-fill"]')?.getAttribute("width"))).toBeGreaterThan(300));
       const viewport = container.querySelector(".output-preview-viewport");
       if (!(viewport instanceof HTMLElement)) throw new Error("missing output preview viewport");
       const before = Number(container.querySelector('[data-output-preview-layer="page-fill"]')?.getAttribute("x"));
@@ -4105,6 +4380,30 @@ describe("Output Preview application", () => {
       });
 
       expect(Number(container.querySelector('[data-output-preview-layer="page-fill"]')?.getAttribute("x"))).toBeCloseTo(before + 20);
+      await act(async () => {
+        fireEvent.pointerUp(viewport, { button: 1, buttons: 0, pointerId: 1, clientX: 120, clientY: 100 });
+        await Promise.resolve();
+      });
+      const placeId = compiled.document.layouts[0]!.placements[0]!.id;
+      const placeHandle = [...container.querySelectorAll<HTMLButtonElement>("button[data-place-id]")]
+        .find((candidate) => candidate.dataset.placeId === placeId);
+      if (!placeHandle) throw new Error("missing Output Preview place handle");
+      fireEvent.click(placeHandle);
+      expect(container.querySelector(".output-preview-place-popover")).not.toBeNull();
+      const sourceBeforeDismiss = useCadDocumentStore.getState().sourceText;
+      const commitCountBeforeDismiss = placeCommitMessages().length;
+
+      await act(async () => {
+        fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 19001, clientX: 790, clientY: 590 });
+        await Promise.resolve();
+        fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 19001, clientX: 790, clientY: 590 });
+        await Promise.resolve();
+      });
+
+      await waitFor(() => expect(container.querySelector(".output-preview-place-popover")).toBeNull());
+      expect(container.querySelector('[data-output-preview-layer="place-highlight"]')).toBeNull();
+      expect(useCadDocumentStore.getState().sourceText).toBe(sourceBeforeDismiss);
+      expect(placeCommitMessages()).toHaveLength(commitCountBeforeDismiss);
     } finally {
       pointerEvents.forEach((eventName) => container.removeEventListener(eventName, blockReactPointerBoundary));
       cleanup();
