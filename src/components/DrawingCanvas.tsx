@@ -3046,6 +3046,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             pointPickCandidateMenu={pointPickCandidateMenu}
             linePickCandidateMenu={linePickCandidateMenu}
             overlapCandidateSession={overlapCandidateSession}
+            overlapElements={elements}
             hoverIdentityCandidatePopup={hoverIdentityCandidatePopup}
             viewportSize={viewportSize}
             onApplyMeasurementCandidate={applyMeasurementCandidate}
