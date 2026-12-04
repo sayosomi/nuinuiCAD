@@ -250,7 +250,10 @@ type DocumentSession = VscodeWebviewSessionBase & {
   authoritativeDocumentVersion: number | null;
   compilerFailureDocumentVersion?: number;
   compilerFailureMessage?: string;
-  pendingCanvasNavigation: VscodeCanvasNavigationRequest | null;
+  pendingCanvasNavigation: {
+    request: VscodeCanvasNavigationRequest;
+    sourceAnchor?: { editor: vscode.TextEditor; rawSource: string };
+  } | null;
   inFlightCanvasNavigation: {
     requestId: number;
     documentVersion: number;
@@ -1911,13 +1914,32 @@ export const activate = (
       generation: update.generation
     } satisfies ExtensionToVscodeMessage);
   };
+  const invalidateCanvasNavigationReadiness = (session: DocumentSession): void => {
+    session.authoritativeDocumentVersion = null;
+    session.pendingCanvasFocus = null;
+    session.inFlightCanvasNavigation = null;
+  };
   const challengeCanvasIncarnation = (session: DocumentSession): void => {
     const challengeId = surfaceFeedbackDiagnostics.beginIncarnationChallenge(session.surfaceFeedbackSession);
     if (!challengeId) return;
+    invalidateCanvasNavigationReadiness(session);
     void session.panel.webview.postMessage({
       type: "surfaceFeedbackIncarnationChallenge",
       challengeId
     } satisfies ExtensionToVscodeMessage);
+  };
+  const syncCanvasVisibility = (session: DocumentSession): void => {
+    const visible = session.panel.visible;
+    if (!surfaceFeedbackDiagnostics.setVisible(session.surfaceFeedbackSession, visible)) return;
+    if (visible) challengeCanvasIncarnation(session);
+    else invalidateCanvasNavigationReadiness(session);
+  };
+  const revealCanvasForNavigation = (session: DocumentSession): void => {
+    // VS Code can update panel.visible in reveal() before delivering view-state
+    // events. Record the actual hidden state first so old ACKs cannot be reused.
+    syncCanvasVisibility(session);
+    session.panel.reveal(vscode.ViewColumn.Beside, true);
+    syncCanvasVisibility(session);
   };
   const postCanvasCompilerFailure = (session: DocumentSession): void => {
     const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
@@ -2319,23 +2341,43 @@ export const activate = (
     postAuthoritativeDocument(session.panel, session.document, imageResourcesFor(session.panel, session.document));
   };
 
+  const canvasNavigationSourceReady = (session: DocumentSession): boolean =>
+    sessions.get(session.documentUri, "canvas") === session &&
+    session.panel.visible &&
+    session.webviewReady &&
+    surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession) !== null &&
+    session.authoritativeDocumentVersion === session.document.version;
+
   const deliverPendingCanvasNavigation = (session: DocumentSession): void => {
     const pending = session.pendingCanvasNavigation;
+    if (!pending) return;
+    const { request, sourceAnchor } = pending;
     if (
-      !pending ||
-      !session.webviewReady ||
-      session.authoritativeDocumentVersion !== session.document.version ||
+      request.documentVersion !== session.document.version ||
+      (sourceAnchor && (
+        vscode.window.activeTextEditor !== sourceAnchor.editor ||
+        !sameDocument(sourceAnchor.editor.document, session.document) ||
+        sourceAnchor.editor.document.getText() !== sourceAnchor.rawSource ||
+        normalizedOffsetFromRaw(sourceAnchor.rawSource, sourceAnchor.editor.document.offsetAt(sourceAnchor.editor.selection.active))
+          !== request.normalizedSourceOffset
+      ))
+    ) {
+      session.pendingCanvasNavigation = null;
+      return;
+    }
+    if (
+      !canvasNavigationSourceReady(session) ||
       session.inFlightCanvasHistory !== null ||
       canvasHistoryHandoffSession !== null
     ) return;
     session.pendingCanvasNavigation = null;
     session.pendingCanvasFocus = null;
     session.inFlightCanvasNavigation = {
-      requestId: pending.requestId,
-      documentVersion: pending.documentVersion,
+      requestId: request.requestId,
+      documentVersion: request.documentVersion,
       focusSent: false
     };
-    void session.panel.webview.postMessage(pending satisfies ExtensionToVscodeMessage);
+    void session.panel.webview.postMessage(request satisfies ExtensionToVscodeMessage);
   };
 
   const handleCanvasSourceDefinitionResult = async (
@@ -2451,7 +2493,7 @@ export const activate = (
       session.pendingCanvasFocus = null;
       return;
     }
-    if (!session.panel.active) return;
+    if (!session.panel.active || !canvasNavigationSourceReady(session)) return;
     if (inFlight.focusSent) {
       session.pendingCanvasFocus = null;
       return;
@@ -2466,7 +2508,7 @@ export const activate = (
     message: Extract<VscodeToExtensionMessage, { type: "canvasNavigationResult" }>
   ): void => {
     const inFlight = session.inFlightCanvasNavigation;
-    if (!inFlight || inFlight.requestId !== message.requestId) return;
+    if (!inFlight || inFlight.requestId !== message.requestId || !canvasNavigationSourceReady(session)) return;
     if (message.status === "resolved") {
       if (
         session.document.version !== inFlight.documentVersion ||
@@ -3004,8 +3046,7 @@ export const activate = (
     }
 
     session.disposables.push(panel.onDidChangeViewState(() => {
-      const visibilityChanged = surfaceFeedbackDiagnostics.setVisible(session.surfaceFeedbackSession, panel.visible);
-      if (panel.visible && visibilityChanged) challengeCanvasIncarnation(session);
+      syncCanvasVisibility(session);
       updateActiveCanvasTabContext();
       if (panel.active) {
         lastActiveCanvasSession = session;
@@ -3242,6 +3283,7 @@ export const activate = (
         const documentReadyReceivedAt = session.canvasOpenCapture ? performance.now() : null;
         if (
           message.documentVersion !== session.document.version ||
+          !panel.visible ||
           !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
           session.compilerFailureDocumentVersion === message.documentVersion ||
           sessions.get(session.documentUri, "canvas") !== session ||
@@ -3705,14 +3747,15 @@ export const activate = (
         canvasHistoryHandoffSession !== null
       ) return { accepted: false, retryable: true } satisfies CanvasNavigationHandoffResult;
       const requestId = nextNavigationRequestId++;
-      session.pendingCanvasNavigation = {
+      session.pendingCanvasNavigation = { request: {
         type: "canvasNavigationRequest",
         requestId,
         documentVersion: session.document.version,
         normalizedSourceOffset
-      };
+      } };
       session.pendingCanvasFocus = null;
-      session.panel.reveal(vscode.ViewColumn.Beside, true);
+      session.inFlightCanvasNavigation = null;
+      revealCanvasForNavigation(session);
       deliverPendingCanvasNavigation(session);
       return { accepted: true } satisfies CanvasNavigationHandoffResult;
     },
@@ -3931,23 +3974,27 @@ export const activate = (
 
       const requestId = nextNavigationRequestId++;
       session.pendingCanvasNavigation = {
-        type: "canvasNavigationRequest",
-        requestId,
-        documentVersion: target.documentVersion,
-        normalizedSourceOffset: target.normalizedSourceOffset,
-        ...(target.graphRevision === null
-          ? {}
-          : {
-              sourceTarget: target.target,
-              sourceRevision: target.sourceRevision,
-              graphRevision: target.graphRevision,
-              ...(target.runtimeProjection === undefined
-                ? {}
-                : { runtimeProjection: target.runtimeProjection })
-            })
+        sourceAnchor: { editor, rawSource: editor.document.getText() },
+        request: {
+          type: "canvasNavigationRequest",
+          requestId,
+          documentVersion: target.documentVersion,
+          normalizedSourceOffset: target.normalizedSourceOffset,
+          ...(target.graphRevision === null
+            ? {}
+            : {
+                sourceTarget: target.target,
+                sourceRevision: target.sourceRevision,
+                graphRevision: target.graphRevision,
+                ...(target.runtimeProjection === undefined
+                  ? {}
+                  : { runtimeProjection: target.runtimeProjection })
+              })
+        }
       };
       session.pendingCanvasFocus = null;
-      session.panel.reveal(vscode.ViewColumn.Beside, true);
+      session.inFlightCanvasNavigation = null;
+      revealCanvasForNavigation(session);
       deliverPendingCanvasNavigation(session);
     };
 
