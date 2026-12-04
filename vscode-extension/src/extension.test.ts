@@ -170,6 +170,7 @@ type TestStatusBarItem = {
 };
 
 const mocks = vi.hoisted(() => ({
+  writeReferenceClipboard: vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined),
   activeTextEditor: null as TestEditor | null,
   displayLanguage: "en",
   visibleTextEditors: [] as TestEditor[],
@@ -411,6 +412,7 @@ vi.mock("vscode", () => {
   }
   return {
     env: {
+      clipboard: { writeText: mocks.writeReferenceClipboard },
       get language() {
         return mocks.displayLanguage;
       }
@@ -2412,6 +2414,125 @@ describe("VS Code production document lifecycle", () => {
       builds.mockClear();
       panel?.dispose();
       host.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("#1761 copies the selected imported reference through the registered normal Canvas Rust result", async () => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1761-copy-")));
+    const rootPath = join(directory, "root.nui");
+    const libraryPath = join(directory, "pick_group_lib.nui");
+    const library = "nui 1\nexport module M(y: number) {\n  export line Out = segment(start: (0, y), end: (10, y))\n}\n";
+    const source = [
+      "nui 1", 'import "./pick_group_lib.nui" as lib', "instance Root = lib::M(y: 0)",
+      "group G1 {", "  instance I = lib::M(y: 20)", "}",
+      "group G2 {", "  instance I = lib::M(y: 40)", "}", ""
+    ].join("\n");
+    const graphHost = createVscodeModuleMultiDocumentHost();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const evaluate = vi.fn(rust.evaluateInput);
+    mocks.writeReferenceClipboard.mockClear();
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, source);
+      await writeFile(libraryPath, library);
+      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      document.languageId = "nui";
+      const editor = editorFor(document);
+      mocks.evaluateRust = evaluate;
+      mocks.multiDocumentHost = {
+        diagnosticsStateFor: vi.fn(candidate => graphHost.diagnosticsStateFor(candidate)),
+        onDiagnosticsChanged: vi.fn(),
+        isCanvasEvaluationOnlyFor: vi.fn(candidate => graphHost.isCanvasEvaluationOnlyFor(candidate)),
+        isCanvasGraphCommitAuthorityCurrent: vi.fn((candidate, authority) =>
+          graphHost.isCanvasGraphCommitAuthorityCurrent(candidate, authority))
+      };
+      setup(false, editor, [document], undefined, () => graphHost.start());
+      panel = openPanelFor(editor);
+      panel.webview.postMessage.mockResolvedValue(true);
+      const canvas = panel;
+      const handle = messageHandlerFor(panel);
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+      await handle({ type: "webviewReady" });
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      const publication = await vi.waitFor(() => {
+        const found = messages().reverse().find(message => message.type === "multiDocumentGraphPublication" &&
+          message.status === "current" && message.graph.valid && message.canvasRuntime && !message.canvasRuntime.identityOnly);
+        if (found?.type !== "multiDocumentGraphPublication" || found.status !== "current" || !found.canvasRuntime) {
+          throw new Error("The Canvas has not published a current imported graph");
+        }
+        return found;
+      });
+      const version = document.version;
+      const hostDocumentUri = String(publication.graph.rootDocumentId);
+      const graphRevision = publication.graph.revision;
+      const sourceRevision = publication.graph.rootSource.sourceRevision;
+      await handle({
+        type: "rustEvaluationRequest", id: 42, input: publication.canvasRuntime!.preparedRustEvaluation.input,
+        canvasGraphIdentity: { documentVersion: version, graphRevision, sourceRevision, hostDocumentUri }
+      });
+      const response = messages().reverse().find(message => message.type === "rustEvaluationResponse" && message.id === 42);
+      if (response?.type !== "rustEvaluationResponse") throw new Error("Missing Rust response");
+      const lines = (response.payload as Awaited<ReturnType<typeof rust.evaluateInput>>).computedGeometry
+        .filter(geometry => geometry.kind === "line");
+      expect(lines).toHaveLength(3);
+      const state = graphHost.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+      if (state?.status !== "current" || state.owner !== "multi-document") throw new Error("Missing current graph compiler");
+      const origins = state.snapshot.compiled.moduleMaterialization!.originByRuntimeElementId;
+      const item = lines.find(geometry => geometry.kind === "line" && geometry.start.y === 40)!;
+      const origin = origins.get(item.elementId)!;
+      const identity = {
+        generation: 1, incarnationId: canvas.incarnationId!, documentVersion: version, hostDocumentUri,
+        normalizedSource: source, runtimeElementId: item.elementId,
+        graph: {
+          rootDocumentId: hostDocumentUri, graphRevision, sourceRevision, evaluationRequestId: 42,
+          sourceDocumentId: String(origin.sourceDocumentId), instancePath: origin.instancePath,
+          sourceStatementId: origin.sourceStatementId
+        }
+      };
+      await handle({ type: "canvasReferenceCopyProof", generation: 1, incarnationId: canvas.incarnationId, identity });
+      const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
+      if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing selected proof");
+      expect(proof.leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
+        "G2::I::Out", "G2::I::Out.start", "G2::I::Out.length", "G2::I::Out.startPoint.x"
+      ]));
+      expect(proof.leaves.every(leaf => leaf.sourceText.startsWith("G2::I::Out"))).toBe(true);
+      const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
+      await command({
+        webviewSection: "element", "nuinuiCAD.canvasReferenceCopyGeneration": 0,
+        "nuinuiCAD.canvasReferenceCopyDocument": hostDocumentUri,
+        "nuinuiCAD.canvasReferenceCopyIncarnation": canvas.incarnationId
+      });
+      expect(messages().some(message => message.type === "canvasReferenceCopyOpen")).toBe(false);
+      await command();
+      const open = messages().reverse().find(message => message.type === "canvasReferenceCopyOpen");
+      if (open?.type !== "canvasReferenceCopyOpen") throw new Error("Missing native copy invocation");
+      const leafKey = proof.leaves.find(leaf => leaf.sourceText === "G2::I::Out.startPoint.x")!.key;
+      await handle({ ...open, type: "canvasReferenceCopyLeaf", leafKey });
+      expect(messages().at(-1)).toMatchObject({ type: "canvasReferenceCopyConfirm", requestId: open.requestId, leafKey });
+      await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
+      await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("G2::I::Out.startPoint.x");
+      // A saved dependency edit has no root document version change. Even if
+      // the Webview retains the old popup, the Host must never confirm its leaf.
+      await command();
+      const secondOpen = messages().reverse().find(message => message.type === "canvasReferenceCopyOpen");
+      if (secondOpen?.type !== "canvasReferenceCopyOpen" || secondOpen.requestId === open.requestId) {
+        throw new Error("Missing second native invocation");
+      }
+      await writeFile(libraryPath, library.replace("end: (10, y)", "end: (12, y)"));
+      expect(document.version).toBe(version);
+      await handle({ ...secondOpen, type: "canvasReferenceCopyLeaf", leafKey });
+      await handle({ ...secondOpen, type: "canvasReferenceCopyConfirmed", leafKey });
+      expect(messages().some(message => message.type === "canvasReferenceCopyConfirm" &&
+        message.requestId === secondOpen.requestId)).toBe(false);
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(1);
+      expect(evaluate).toHaveBeenCalledTimes(1);
+    } finally {
+      panel?.dispose();
+      graphHost.dispose();
+      rust.dispose();
       await rm(directory, { recursive: true, force: true });
     }
   });

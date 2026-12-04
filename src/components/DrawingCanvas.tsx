@@ -139,6 +139,7 @@ type DrawingCanvasProps = {
 
 /** Narrow command-facing boundary for Canvas state that must not survive creation-session re-entry. */
 export type DrawingCanvasHandle = {
+  isCanvasReferenceCopyReady?: () => boolean;
   clearPendingCanvasPointerIntent: () => void;
   clearEditorFocusReservation: () => void;
   finalizeCanvasInteraction: () => void;
@@ -1375,6 +1376,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }, [previewBezierHandleDragAtLastPointer, previewPointDragAtLastPointer]);
 
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    if (hostAdapter.canvasReferenceCopyPopupOpen) return;
     if (viewportSize.width <= 0 || viewportSize.height <= 0) return;
     event.preventDefault();
 
@@ -1633,7 +1635,16 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setOverlapSession
   ]);
 
+  const canvasReferenceCopyReady = !canvasModalMode && !commandLineSession &&
+    !isPanning && !isPointDragging && !isBezierHandleDragging && !rectangleSelectionSession &&
+    !overlapCandidateSession && pendingPointerState.kind !== "waiting";
+  const publishCanvasReferenceCopyReady = hostAdapter.publishCanvasReferenceCopyReady;
+  useLayoutEffect(() => {
+    publishCanvasReferenceCopyReady?.(canvasReferenceCopyReady);
+  }, [canvasReferenceCopyReady, publishCanvasReferenceCopyReady]);
+
   const hoverSuppressed = Boolean(
+    hostAdapter.canvasReferenceCopyPopupOpen ||
     isPanning ||
     isPointDragging ||
     isBezierHandleDragging ||
@@ -1868,6 +1879,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }, []);
 
   useImperativeHandle(ref, () => ({
+    isCanvasReferenceCopyReady: () => canvasReferenceCopyReady &&
+      !overlapCandidateSessionRef.current && !panDragRef.current &&
+      pendingPointerStateRef.current.kind !== "waiting",
     clearPendingCanvasPointerIntent: () => {
       applyPendingPointerTransition(cancelPendingCanvasPointer(pendingPointerStateRef.current));
     },
@@ -1881,7 +1895,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       finalizeOverlapSession();
       clearHoveredElement();
     }
-  }), [applyPendingPointerTransition, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, clearHoveredElement, finalizeOverlapSession, renderDragProjection]);
+  }), [applyPendingPointerTransition, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, canvasReferenceCopyReady, clearHoveredElement, finalizeOverlapSession, renderDragProjection]);
 
   /**
    * Resolves an intent only against the current render.  The original pointer
@@ -2412,6 +2426,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (hostAdapter.canvasReferenceCopyPopupOpen) return;
     if (!claimPrimaryPointerDown(event)) return;
     markReactPointerEvent(event);
     if (event.button === 0 && renderDragProjection) cancelGeometryDrag();
@@ -2511,6 +2526,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   };
 
   const handleCanvasKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (hostAdapter.canvasReferenceCopyPopupOpen) return;
     if (
       hostAdapter.spacePrimaryPanEnabled &&
       (event.key === " " || event.code === "Space") &&
@@ -2680,6 +2696,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   };
 
   const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (hostAdapter.canvasReferenceCopyPopupOpen) { event.preventDefault(); return; }
     const screen = screenPointForPointerEvent(event);
     const pointer = publishWorldPointerForScreen(screen);
     const kind = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) &&
@@ -2709,6 +2726,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (hostAdapter.canvasReferenceCopyPopupOpen) return;
     markReactPointerEvent(event);
     const screen = screenPointForPointerEvent(event);
     publishWorldPointerForScreen(screen);
@@ -2855,6 +2873,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   };
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (hostAdapter.canvasReferenceCopyPopupOpen) return;
     markReactPointerEvent(event);
     deferPointerGestureCleanup(() => recentPrimaryPointerIdsRef.current.delete(event.pointerId));
     if (pendingPointerStateRef.current.kind === "waiting") {

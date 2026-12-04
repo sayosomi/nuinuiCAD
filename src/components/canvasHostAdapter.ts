@@ -129,6 +129,8 @@ export type CanvasHostAdapter = {
   renderFixedCanvasChrome?: boolean;
   /** Enables Space-primary temporary pan for this DrawingCanvas host. */
   spacePrimaryPanEnabled?: boolean;
+  publishCanvasReferenceCopyReady?: (ready: boolean) => void;
+  canvasReferenceCopyPopupOpen?: boolean;
   /** Optional host projection for the semantic context of the latest right click. */
   canvasContextMenuData?: string;
   publishCanvasContextMenu?: (context: {

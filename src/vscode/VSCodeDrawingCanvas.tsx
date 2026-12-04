@@ -1,8 +1,13 @@
+import { canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
+import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
+import { referencePickCandidateForSelectedElement } from "../model/referencePickCandidates";
+import { canvasReferenceCopyPopupFits, useVSCodeCanvasReferenceCopy, type CanvasReferenceCopyPreparation } from "./useVSCodeCanvasReferenceCopy";
+import { VSCodeCanvasReferenceCopyPopup } from "./VSCodeCanvasReferenceCopyPopup";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import { canvasImageSourceUrl } from "./canvasImageResources";
 import type { VscodeCanvasGraphCommitAuthority, VscodeCanvasImageResources } from "./protocol";
 import type { RefObject } from "react";
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { dispatchCommand } from "../commands/commands";
 import type { CommandContext, CommandId } from "../commands/commandTypes";
 import { commitCanvasRectangleSelection } from "../commands/canvasRectangleSelectionCommands";
@@ -145,6 +150,9 @@ type VSCodeDrawingCanvasProps = {
   hostDocumentEpoch?: number;
   awaitingHostGraph?: boolean;
   webviewPresentation?: VscodeWebviewPresentation | null;
+  postCanvasReferenceCopy?: (message: CanvasReferenceCopyFromWebview) => void;
+  canvasReferenceCopyEvaluationRequestId?: number | null;
+  isCanvasReferenceCopyAuthorityCurrent?: (identity: Omit<CanvasReferenceCopyIdentity, "generation">) => boolean;
   currentReferencePickAuthorityFor: VscodeReferencePickAuthorityFor;
   evaluateReferencePickCandidate?: (compiled: LastGoodDslDocument) => Promise<EvaluationResult>;
   currentCoordinatePointConversionAuthorityFor?: (
@@ -167,6 +175,7 @@ const mutationFeedbackMessage = (value: unknown): string | null =>
     : null;
 
 export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
+  receiveCanvasReferenceCopy?: (message: CanvasReferenceCopyToWebview) => void;
   isReferencePickActive: () => boolean;
   fitDrawing: () => void;
 };
@@ -203,6 +212,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     hostDocumentEpoch = 0,
     awaitingHostGraph = false,
     webviewPresentation = null,
+    postCanvasReferenceCopy,
+    canvasReferenceCopyEvaluationRequestId = null,
+    isCanvasReferenceCopyAuthorityCurrent,
     currentReferencePickAuthorityFor,
     evaluateReferencePickCandidate,
     currentCoordinatePointConversionAuthorityFor,
@@ -986,6 +998,118 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       pickModeActive: effectivePickModeActive,
       coordinatePointCreationActive
     });
+    const [referenceCopyReady, setReferenceCopyReady] = useState(false);
+    const copyEligible = useCadUiStore(state => selectedElementId !== null &&
+      state.canvasSelectionEligibleElementIds?.has(selectedElementId) === true);
+    const copyFrameCurrent = referenceCopyReady && copyEligible && !canvasModalMode && !commandLineSession &&
+      !compilerEditingBlocked && !graphFramePinned && !canvasPresentation.isPinned &&
+      canvasPresentation.hasCoherentSnapshot && !staleCanvasPresentation && !awaitingHostGraph &&
+      evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, presentationCompiledDocumentRevision);
+    const copyPreparation = useMemo<CanvasReferenceCopyPreparation | null>(() => {
+      if (!postCanvasReferenceCopy || !copyFrameCurrent || documentVersion === null || !hostRootDocumentId || !surfaceFeedbackIncarnationId ||
+        selectedElementId === null || selectedElementIds.length !== 1 || selectedElementIds[0] !== selectedElementId) return null;
+      const ui = useCadUiStore.getState();
+      const state = useCadDocumentStore.getState();
+      const eligibleIds = ui.canvasSelectionEligibleElementIds;
+      const normalizedSource = normalizedSourceFor(sourceText);
+      if (ui.selectionSubject.kind !== "elements" || !eligibleIds?.has(selectedElementId) ||
+        state.sourceText !== sourceText || state.previewElements !== null) return null;
+      const identity = { documentVersion, incarnationId: surfaceFeedbackIncarnationId, hostDocumentUri: hostRootDocumentId, normalizedSource, runtimeElementId: selectedElementId };
+      if (multiDocumentRuntimePresentation) {
+        const runtime = multiDocumentRuntimePresentation;
+        if (canvasReferenceCopyEvaluationRequestId === null || runtime.rootDocumentId !== hostRootDocumentId ||
+          !canvasPresentation.renderEvaluation.computedGeometry.has(selectedElementId)) return null;
+        const origin = runtime.moduleMaterialization?.originByRuntimeElementId.get(selectedElementId);
+        if (origin && !origin.sourceDocumentId) return null;
+        return { hiddenLayerIds: hiddenCanvasLayerIds, identity: { ...identity, graph: {
+          rootDocumentId: runtime.rootDocumentId,
+          graphRevision: runtime.graphRevision,
+          sourceRevision: runtime.rootSourceRevision,
+          evaluationRequestId: canvasReferenceCopyEvaluationRequestId,
+          sourceDocumentId: origin?.sourceDocumentId ?? runtime.rootDocumentId,
+          sourceStatementId: origin?.sourceStatementId,
+          instancePath: origin?.instancePath ?? []
+        } } };
+      }
+      if (hasFeedbackGraphIdentity && (!verifiedLocalFrameGraphAssociation ||
+        verifiedLocalFrameGraphAssociation.normalizedSource !== normalizedSource ||
+        verifiedLocalFrameGraphAssociation.graphIdentity.hostDocumentUri !== feedbackGraphHostDocumentUri ||
+        verifiedLocalFrameGraphAssociation.graphIdentity.graphRevision !== feedbackGraphRevision ||
+        verifiedLocalFrameGraphAssociation.graphIdentity.sourceRevision !== feedbackGraphSourceRevision)) return null;
+      const local = currentReferencePickContext();
+      if (!local?.evaluationIsCurrent) return null;
+      const localLeaves = canvasReferenceCopyLeavesForCandidate(referencePickCandidateForSelectedElement({
+        compiled: local.compiled, evaluation: local.evaluation, selectedElementId,
+        canvasEligibleElementIds: eligibleIds
+      }));
+      return localLeaves.length ? { hiddenLayerIds: hiddenCanvasLayerIds, identity: {
+        ...identity,
+        ...(hasFeedbackGraphIdentity && verifiedLocalFrameGraphAssociation ? { localGraph: {
+          graphRevision: verifiedLocalFrameGraphAssociation.graphIdentity.graphRevision,
+          sourceRevision: verifiedLocalFrameGraphAssociation.graphIdentity.sourceRevision
+        } } : {})
+      }, localLeaves } : null;
+    }, [
+      canvasPresentation.renderEvaluation, canvasReferenceCopyEvaluationRequestId, copyFrameCurrent,
+      currentReferencePickContext, documentVersion, feedbackGraphHostDocumentUri, feedbackGraphRevision,
+      feedbackGraphSourceRevision, hasFeedbackGraphIdentity, hiddenCanvasLayerIds, hostRootDocumentId,
+      multiDocumentRuntimePresentation, postCanvasReferenceCopy, selectedElementId, selectedElementIds, sourceText, surfaceFeedbackIncarnationId,
+      verifiedLocalFrameGraphAssociation
+    ]);
+    const copyPreparationRef = useRef(copyPreparation);
+    useLayoutEffect(() => {
+      copyPreparationRef.current = copyPreparation;
+    }, [copyPreparation]);
+    const copySelectionIsCurrent = useCallback((prepared: CanvasReferenceCopyPreparation) => {
+      if (copyPreparationRef.current?.identity !== prepared.identity ||
+        !drawingCanvasRef.current?.isCanvasReferenceCopyReady?.() ||
+        referencePickActiveRef.current || !isCanvasReferenceCopyAuthorityCurrent?.(prepared.identity)) return false;
+      const ui = useCadUiStore.getState();
+      const state = useCadDocumentStore.getState();
+      const selected = prepared.identity.runtimeElementId;
+      if (ui.activePickModeSession || ui.hiddenCanvasLayerIds !== prepared.hiddenLayerIds || ui.selectionSubject.kind !== "elements" ||
+        ui.selectedElementId !== selected || ui.selectedElementIds.length !== 1 || ui.selectedElementIds[0] !== selected ||
+        ui.canvasSelectionEligibleElementIds?.has(selected) !== true || state.previewElements !== null) return false;
+      return true;
+    }, [isCanvasReferenceCopyAuthorityCurrent]);
+    const copyPopupFits = useCallback(() => {
+      const viewport = canvasFocusRef.current;
+      return Boolean(viewport && canvasReferenceCopyPopupFits(
+        { width: viewport.clientWidth, height: viewport.clientHeight },
+        viewport.querySelector(".canvas-mode-chrome")?.getBoundingClientRect().height ?? 0
+      ));
+    }, [canvasFocusRef]);
+    const referenceCopy = useVSCodeCanvasReferenceCopy({
+      preparation: copyPreparation,
+      post: postCanvasReferenceCopy,
+      isCurrent: copySelectionIsCurrent,
+      popupFits: copyPopupFits
+    });
+    const retireReferenceCopy = referenceCopy.retire;
+    useLayoutEffect(() => {
+      if (!postCanvasReferenceCopy) return;
+      const stopUi = useCadUiStore.subscribe((next, previous) => {
+        if (next.selectedElementId !== previous.selectedElementId ||
+          next.selectedElementIds !== previous.selectedElementIds ||
+          next.selectionSubject !== previous.selectionSubject ||
+          next.hiddenCanvasLayerIds !== previous.hiddenCanvasLayerIds ||
+          next.activePickModeSession !== previous.activePickModeSession ||
+          (copyPreparationRef.current &&
+            next.canvasSelectionEligibleElementIds?.has(copyPreparationRef.current.identity.runtimeElementId) !== true)) {
+          retireReferenceCopy();
+        }
+      });
+      const stopDocument = useCadDocumentStore.subscribe((next, previous) => {
+        if (next.sourceText !== previous.sourceText || next.currentSourceRevision !== previous.currentSourceRevision ||
+          next.compiledDocumentRevision !== previous.compiledDocumentRevision || next.previewElements !== previous.previewElements) {
+          retireReferenceCopy();
+        }
+      });
+      return () => { stopUi(); stopDocument(); };
+    }, [postCanvasReferenceCopy, retireReferenceCopy]);
+    const restoreReferenceCopyFocus = useCallback(() => {
+      if (document.hasFocus()) canvasFocusRef.current?.focus({ preventScroll: true });
+    }, [canvasFocusRef]);
     const referencePickPresentationContext = referencePickSession
       ? currentReferencePickContext()
       : null;
@@ -1350,6 +1474,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         }
       ),
       publishCanvasPointerPosition: postCanvasPointerPosition,
+      publishCanvasReferenceCopyReady: postCanvasReferenceCopy ? setReferenceCopyReady : undefined,
+      canvasReferenceCopyPopupOpen: Boolean(referenceCopy.popup),
       publishCanvasContextMenu: ({ kind, pointer, selectionPriorityEligible }) => {
         const viewport = canvasFocusRef.current;
         if (!viewport) return;
@@ -1405,7 +1531,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             showCanvasDirectionArrows: currentSelection.showCanvasDirectionArrows,
             canvasGridEnabled: canvasGridSettings.enabled,
             canvasGridSnapEnabled: canvasGridSettings.snapEnabled
-          }
+          },
+          selectionPriorityEligible && currentPresentationIsActionable && referenceCopy.available && !referenceCopy.popup &&
+            copySelectionIsCurrent(referenceCopy.available)
+            ? { generation: referenceCopy.available.generation, documentUri: referenceCopy.available.identity.hostDocumentUri, incarnationId: referenceCopy.available.identity.incarnationId }
+            : undefined
         );
       },
       flushSourceEditorOnCanvasPointerDown: () => "clean",
@@ -1610,7 +1740,20 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         numericReference: activeNumericReferencePickTarget,
         line: activeLinePickTarget
       }) ? <PickModeStatus /> : null,
-      renderHostDrawingOverlay: referencePickSession ? (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
+      renderHostDrawingOverlay: referenceCopy.popup ? (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
+        <VSCodeCanvasReferenceCopyPopup
+          key={referenceCopy.popup!.id}
+          viewportSize={viewportSize}
+          visibleTopInset={layout.canvasModeChromeHeight}
+          focusRef={canvasFocusRef}
+          restoreFocus={restoreReferenceCopyFocus}
+          elementId={referenceCopy.popup!.proof.identity.runtimeElementId}
+          leaves={referenceCopy.popup!.proof.leaves}
+          label={document.documentElement.lang.startsWith("ja") ? "参照をコピー" : "Copy Reference"}
+          onChoose={referenceCopy.choose}
+          onCancel={referenceCopy.cancel}
+        />
+      ) : referencePickSession ? (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <VSCodeReferencePickOverlay
           canvasFocusRef={canvasFocusRef}
           viewportSize={viewportSize}
@@ -1724,6 +1867,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       insertReferencePick,
       cancelReferencePick,
       postCanvasPointerPosition,
+      postCanvasReferenceCopy,
+      referenceCopy.available,
+      referenceCopy.popup,
+      referenceCopy.choose,
+      referenceCopy.cancel,
+      copySelectionIsCurrent,
+      restoreReferenceCopyFocus,
       coordinatePointConversionSession,
       applyCoordinatePointConversionBasePick,
       coordinatePointConversionCanvasBasePick,
@@ -1740,8 +1890,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       clearEditorFocusReservation: () => drawingCanvasRef.current?.clearEditorFocusReservation(),
       finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
       isReferencePickActive: () => referencePickActiveRef.current,
+      receiveCanvasReferenceCopy: referenceCopy.receive,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")
-    }), [dispatchSharedCanvasCommand]);
+    }), [dispatchSharedCanvasCommand, referenceCopy.receive]);
 
     // An imported graph's ephemeral edit preview stays in the shared edit
     // boundary. The graph evaluator and canonical frame read the Host snapshot.

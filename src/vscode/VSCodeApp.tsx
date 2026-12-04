@@ -1,3 +1,4 @@
+import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity } from "./canvasReferenceCopyProtocol";
 import type {
   VscodeCanvasImageResources,
   VscodeSurfaceCompilerFailure
@@ -1176,6 +1177,48 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       }
     };
   }, [currentGraphIsEvaluationOnly, currentHostSourceAuthorityFor]);
+
+  const postCanvasReferenceCopy = useCallback((message: CanvasReferenceCopyFromWebview) => {
+    if (!benchmarkConfig) api.postMessage(message);
+  }, [api, benchmarkConfig]);
+
+  const currentCanvasReferenceCopyRuntime = useCallback((expectedVersion: number) => {
+    const host = currentHostSourceAuthorityFor(expectedVersion);
+    const publication = multiDocumentGraphPublicationRef.current;
+    const runtime = publication?.status === "current" ? publication.canvasRuntime : null;
+    const present = multiDocumentRuntimePresentationRef.current;
+    if (!host || !runtime || !present || runtime.identityOnly || runtime.staleForCurrent ||
+      publication?.status !== "current" || !publication.graph.valid || publication.documentVersion !== expectedVersion ||
+      publication.hostDocumentUri !== host.source.hostDocumentUri || runtime.rootDocumentId !== host.source.hostDocumentUri ||
+      publication.graph.rootSource.normalizedSource !== host.source.normalizedSource ||
+      present.graphRevision !== runtime.graphRevision || present.rootSourceRevision !== runtime.rootSourceRevision ||
+      !evaluationStateIsCurrentFor(evaluationStateRef.current, runtime.graphRevision)) return null;
+    const evaluationRequestId = rustTransport.requestIdForInput(runtime.preparedRustEvaluation.input);
+    if (evaluationRequestId === null) return null;
+    return { runtime, present, evaluationRequestId };
+  }, [currentHostSourceAuthorityFor, rustTransport]);
+
+  const isCanvasReferenceCopyAuthorityCurrent = useCallback((identity: Omit<CanvasReferenceCopyIdentity, "generation">) => {
+    const host = currentHostSourceAuthorityFor(identity.documentVersion);
+    if (!host || identity.incarnationId !== surfaceFeedbackIncarnationId || host.source.hostDocumentUri !== identity.hostDocumentUri ||
+      host.source.normalizedSource !== identity.normalizedSource) return false;
+    const publication = multiDocumentGraphPublicationRef.current;
+    if (publication && (publication.status !== "current" || !publication.graph.valid ||
+      publication.documentVersion !== identity.documentVersion || publication.hostDocumentUri !== identity.hostDocumentUri ||
+      publication.graph.rootSource.normalizedSource !== identity.normalizedSource)) return false;
+    if (!identity.graph) {
+      return Boolean(currentAuthoritativeDocument(identity.documentVersion)) && (publication
+        ? (!publication.canvasRuntime || publication.canvasRuntime.identityOnly === true) &&
+          identity.localGraph?.graphRevision === publication.graph.revision &&
+          identity.localGraph?.sourceRevision === publication.graph.rootSource.sourceRevision
+        : !identity.localGraph);
+    }
+    const graph = currentCanvasReferenceCopyRuntime(identity.documentVersion);
+    return graph !== null && graph.evaluationRequestId === identity.graph.evaluationRequestId &&
+      graph.runtime.rootDocumentId === identity.graph.rootDocumentId &&
+      graph.runtime.graphRevision === identity.graph.graphRevision &&
+      graph.runtime.rootSourceRevision === identity.graph.sourceRevision;
+  }, [currentAuthoritativeDocument, currentCanvasReferenceCopyRuntime, currentHostSourceAuthorityFor, surfaceFeedbackIncarnationId]);
 
   const currentAuthoritativeCanvasSourceDocument = useCallback((expectedDocumentVersion: number) => {
     const hostSource = currentHostSourceAuthorityFor(expectedDocumentVersion);
@@ -2357,6 +2400,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     const onMessage = (event: MessageEvent<ExtensionToVscodeMessage>) => {
       const message = event.data;
       if (rustTransport.handleMessage(message)) return;
+      if (message.type === "canvasReferenceCopyProofResult" || message.type === "canvasReferenceCopyOpen" ||
+        message.type === "canvasReferenceCopyConfirm" || message.type === "canvasReferenceCopyFinish") {
+        drawingCanvasRef.current?.receiveCanvasReferenceCopy?.(message);
+        return;
+      }
       if (message.type === "surfaceFeedbackIncarnationChallenge") {
         api.postMessage({
           type: "surfaceFeedbackIncarnationAcknowledgement",
@@ -3302,6 +3350,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         onToggleCanvasGrid={() => api.postMessage({ type: "toggleCanvasGrid" })}
         onConfigureCanvasGrid={() => api.postMessage({ type: "configureCanvasGrid" })}
         onToggleCanvasGridSnap={() => api.postMessage({ type: "toggleCanvasGridSnap" })}
+        postCanvasReferenceCopy={benchmarkConfig ? undefined : postCanvasReferenceCopy}
+        canvasReferenceCopyEvaluationRequestId={activeMultiDocumentRuntimeSnapshot &&
+          evaluationStateIsCurrentFor(evaluationState, activeMultiDocumentRuntimeSnapshot.graphRevision)
+          ? rustTransport.requestIdForInput(activeMultiDocumentRuntimeSnapshot.preparedRustEvaluation.input)
+          : null}
+        isCanvasReferenceCopyAuthorityCurrent={isCanvasReferenceCopyAuthorityCurrent}
         currentReferencePickAuthorityFor={currentReferencePickAuthorityFor}
         evaluateReferencePickCandidate={evaluateReferencePickCandidate}
         currentCoordinatePointConversionAuthorityFor={currentReferencePickAuthorityFor}

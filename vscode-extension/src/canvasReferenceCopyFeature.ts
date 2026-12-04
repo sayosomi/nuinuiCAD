@@ -1,0 +1,139 @@
+import type { CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import type {
+  CanvasReferenceCopyFromWebview,
+  CanvasReferenceCopyIdentity,
+  CanvasReferenceCopyToWebview
+} from "../../src/vscode/canvasReferenceCopyProtocol";
+import {
+  isCanonicalReferencePickReference,
+  referencePickReferenceKey
+} from "../../src/vscode/referencePickProtocol";
+import { isNumericComputedGeometryProperty } from "../../src/geometry/numericExpressions";
+import { writeCanonicalReferenceToClipboard } from "./referenceClipboard";
+
+type Proof = {
+  identity: CanvasReferenceCopyIdentity;
+  leaves: ReadonlyMap<string, CanvasReferenceCopyLeaf>;
+};
+type Invocation = {
+  proof: Proof;
+  id: number;
+  phase: "opening" | "choosing" | "checking" | "confirming";
+  leafKey?: string;
+};
+
+/** One proof and one invocation, owned by a single existing Canvas session. */
+export const createCanvasReferenceCopyFeature = ({
+  current,
+  active = () => true,
+  checkGraph,
+  post,
+  availabilityChanged
+}: {
+  current: (identity: CanvasReferenceCopyIdentity) => boolean;
+  active?: () => boolean;
+  checkGraph: (identity: CanvasReferenceCopyIdentity) => Promise<boolean>;
+  post: (message: CanvasReferenceCopyToWebview) => Thenable<boolean>;
+  availabilityChanged: () => void;
+}) => {
+  let proof: Proof | null = null;
+  let invocation: Invocation | null = null;
+  let generation = -1;
+  let nextId = 1;
+  let writing = false;
+
+  const finish = (invocationToFinish = invocation): void => {
+    if (!invocationToFinish || invocationToFinish !== invocation) return;
+    invocation = null;
+    const { id: requestId, proof: { identity } } = invocationToFinish;
+    void Promise.resolve(post({ type: "canvasReferenceCopyFinish", requestId, generation: identity.generation }))
+      .catch(() => undefined);
+  };
+  const invalidate = (): void => {
+    proof = null;
+    finish();
+    availabilityChanged();
+  };
+  const publish = (next: number, identity: CanvasReferenceCopyIdentity | null, leaves: readonly CanvasReferenceCopyLeaf[]): readonly CanvasReferenceCopyLeaf[] | null => {
+    if (!Number.isSafeInteger(next) || next <= generation) return null;
+    generation = next;
+    finish();
+    proof = null;
+    if (identity?.generation === next && current(identity)) {
+      const byKey = new Map<string, CanvasReferenceCopyLeaf>();
+      for (const leaf of leaves) {
+        if (!isCanonicalReferencePickReference(leaf.reference) || leaf.reference.occurrenceIndex !== undefined) continue;
+        if (leaf.kind !== "geometry" && leaf.kind !== "point" && leaf.kind !== "numericProperty") continue;
+        const property = leaf.kind === "numericProperty" ? leaf.property : null;
+        if (leaf.kind === "numericProperty" && (!isNumericComputedGeometryProperty(property) || leaf.reference.pointKey !== undefined)) continue;
+        const key = JSON.stringify([referencePickReferenceKey(leaf.reference), property]);
+        if (leaf.key === key) byKey.set(key, leaf);
+      }
+      if (byKey.size) proof = { identity, leaves: byKey };
+    }
+    availabilityChanged();
+    return proof ? [...proof.leaves.values()] : [];
+  };
+  const availableGeneration = (): number | undefined =>
+    proof && current(proof.identity) ? proof.identity.generation : undefined;
+  const isCurrent = (request: Invocation): boolean =>
+    invocation === request && proof === request.proof && active() && current(request.proof.identity);
+  const awaitGraph = async (request: Invocation): Promise<boolean> => {
+    try {
+      const { identity } = request.proof;
+      return (!identity.graph || await checkGraph(identity)) && isCurrent(request);
+    } catch {
+      return false;
+    }
+  };
+  const open = async (menuGeneration?: number): Promise<void> => {
+    const available = availableGeneration();
+    if (!active() || available === undefined || !proof || invocation || writing ||
+      (menuGeneration !== undefined && menuGeneration !== available)) return;
+    const request: Invocation = { proof, id: nextId++, phase: "opening" };
+    invocation = request;
+    if (!await awaitGraph(request) || !isCurrent(request)) { finish(request); return; }
+    request.phase = "choosing";
+    try {
+      if (!await post({ type: "canvasReferenceCopyOpen", requestId: request.id, generation: available })) finish(request);
+    } catch {
+      finish(request);
+    }
+  };
+  const receive = async (message: Exclude<CanvasReferenceCopyFromWebview, { type: "canvasReferenceCopyProof" }>): Promise<void> => {
+    const request = invocation;
+    if (!request || message.requestId !== request.id || message.generation !== request.proof.identity.generation) return;
+    if (message.type === "canvasReferenceCopyCancel" || !isCurrent(request)) { finish(request); return; }
+    if (message.type === "canvasReferenceCopyLeaf") {
+      if (request.phase !== "choosing" || !request.proof.leaves.has(message.leafKey)) return;
+      request.phase = "checking";
+      request.leafKey = message.leafKey;
+      if (!await awaitGraph(request) || !isCurrent(request)) { finish(request); return; }
+      request.phase = "confirming";
+      try {
+        if (!await post({
+          type: "canvasReferenceCopyConfirm", requestId: request.id, generation: message.generation, leafKey: message.leafKey
+        })) finish(request);
+      } catch {
+        finish(request);
+      }
+      return;
+    }
+    if (request.phase !== "confirming" || request.leafKey !== message.leafKey) return;
+    const leaf = request.proof.leaves.get(message.leafKey);
+    if (!leaf) return;
+    // Consume before starting the OS write. The final Webview confirmation
+    // follows (never precedes) the asynchronous saved dependency check.
+    invocation = null;
+    writing = true;
+    try {
+      await writeCanonicalReferenceToClipboard(leaf.reference, leaf.kind === "numericProperty" ? leaf.property : undefined);
+    } finally {
+      writing = false;
+      void Promise.resolve(post({
+        type: "canvasReferenceCopyFinish", requestId: request.id, generation: message.generation
+      })).catch(() => undefined);
+    }
+  };
+  return { publish, invalidate, reset: () => { generation = -1; invalidate(); }, cancel: () => finish(), availableGeneration, open, receive };
+};

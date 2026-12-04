@@ -2,6 +2,7 @@ import type { NumericComputedGeometryProperty } from "../geometry/numericExpress
 import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   referencePickCandidateOptionKey,
+  type ReferencePickCandidateOption,
   type ReferencePickSelectedCandidate
 } from "../model/referencePickCandidates";
 import {
@@ -14,6 +15,7 @@ import {
 export type CanvasReferenceCopyLeaf = {
   key: string;
   optionKey: string;
+  presentation: ReferencePickCandidateOption;
   reference: CanonicalGeometrySourceReference;
   /** Already canonical Source, not the UI label or the property's evaluated value. */
   sourceText: string;
@@ -42,6 +44,7 @@ export const canvasReferenceCopyLeavesForCandidate = (
         const key = JSON.stringify([referenceKey, property]);
         if (!leaves.has(key)) leaves.set(key, {
           key, optionKey, kind: option.kind, reference, property,
+          presentation: { ...option, properties: [property] },
           sourceText: `${referencePickSourceForReference(reference)}.${property}`
         });
       }
@@ -49,7 +52,7 @@ export const canvasReferenceCopyLeavesForCandidate = (
       if (!isCanonicalReferencePickReference(reference)) continue;
       const key = JSON.stringify([referenceKey, null]);
       if (!leaves.has(key)) leaves.set(key, {
-        key, optionKey, kind: option.kind, reference,
+        key, optionKey, kind: option.kind, reference, presentation: option,
         sourceText: referencePickSourceForReference(reference)
       });
     }
