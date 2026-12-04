@@ -27,6 +27,11 @@ const fingerprintFor = (session: ReturnType<typeof createNuiLanguageSession>, co
   return { source: diagnostic.source, code: diagnostic.code, range: diagnostic.range };
 };
 
+const explicitUndefinedBindingFixes = (session: ReturnType<typeof createNuiLanguageSession>) =>
+  session.diagnostics().flatMap(diagnostic => diagnostic.code === "undefined-binding"
+    ? session.quickFixes({ source: diagnostic.source, code: diagnostic.code, range: diagnostic.range })
+    : []);
+
 describe("NuiLanguageSession", () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -103,12 +108,9 @@ describe("NuiLanguageSession", () => {
       range: {
         start: { line: 2, character: 23 },
         end: { line: 2, character: 28 }
-      },
-      suffixPresentation: {
-        key: "typoSuggestion.diagnosticSuffix",
-        parameters: { candidate: "width" }
       }
     });
+    expect(diagnostic?.suffixPresentation).toBeUndefined();
     expect(plans).toEqual([
       expect.objectContaining({
         kind: "typo-suggestion",
@@ -179,20 +181,16 @@ describe("NuiLanguageSession", () => {
 
     session.replaceSource(typoSource);
     revisions.push(session.getSourceRevision());
-    expect(session.diagnostics().find((diagnostic) => diagnostic.code === "undefined-binding")?.suffixPresentation)
-      .toMatchObject({ parameters: { candidate: "width" } });
+    expect(explicitUndefinedBindingFixes(session).map(plan => plan.edit.newText)).toEqual(["width"]);
     session.replaceSource(nextTypoSource);
     revisions.push(session.getSourceRevision());
-    expect(session.diagnostics().find((diagnostic) => diagnostic.code === "undefined-binding")?.suffixPresentation)
-      .toMatchObject({ parameters: { candidate: "height" } });
+    expect(explicitUndefinedBindingFixes(session).map(plan => plan.edit.newText)).toEqual(["height"]);
     session.replaceSource(typoSource);
     revisions.push(session.getSourceRevision());
-    expect(session.diagnostics().find((diagnostic) => diagnostic.code === "undefined-binding")?.suffixPresentation)
-      .toMatchObject({ parameters: { candidate: "width" } });
+    expect(explicitUndefinedBindingFixes(session).map(plan => plan.edit.newText)).toEqual(["width"]);
     session.replaceSource(nextTypoSource);
     revisions.push(session.getSourceRevision());
-    expect(session.diagnostics().find((diagnostic) => diagnostic.code === "undefined-binding")?.suffixPresentation)
-      .toMatchObject({ parameters: { candidate: "height" } });
+    expect(explicitUndefinedBindingFixes(session).map(plan => plan.edit.newText)).toEqual(["height"]);
 
     expect(querySpy).toHaveBeenCalledTimes(4);
     expect(new Set(revisions).size).toBe(revisions.length);
@@ -208,8 +206,7 @@ describe("NuiLanguageSession", () => {
     const session = createNuiLanguageSession(typoSource);
     const querySpy = vi.spyOn(typoSuggestionQuery, "queryDslTypoSuggestions");
 
-    expect(session.diagnostics().find((diagnostic) => diagnostic.code === "undefined-binding")?.suffixPresentation)
-      .toMatchObject({ parameters: { candidate: "width" } });
+    expect(explicitUndefinedBindingFixes(session).map(plan => plan.edit.newText)).toEqual(["width"]);
     expect(querySpy).toHaveBeenCalledTimes(1);
 
     session.replaceSource(incompleteSource);
@@ -220,8 +217,7 @@ describe("NuiLanguageSession", () => {
 
     session.replaceSource(typoSource);
 
-    expect(session.diagnostics().find((diagnostic) => diagnostic.code === "undefined-binding")?.suffixPresentation)
-      .toMatchObject({ parameters: { candidate: "width" } });
+    expect(explicitUndefinedBindingFixes(session).map(plan => plan.edit.newText)).toEqual(["width"]);
     expect(querySpy).toHaveBeenCalledTimes(2);
   });
 
@@ -235,8 +231,7 @@ describe("NuiLanguageSession", () => {
     const session = createNuiLanguageSession(crlfSource);
     const querySpy = vi.spyOn(typoSuggestionQuery, "queryDslTypoSuggestions");
 
-    expect(session.diagnostics().find((candidate) => candidate.code === "undefined-binding")?.suffixPresentation)
-      .toMatchObject({ parameters: { candidate: "width" } });
+    expect(explicitUndefinedBindingFixes(session).map(plan => plan.edit.newText)).toEqual(["width"]);
     expect(querySpy).toHaveBeenCalledTimes(1);
     const crlfRevision = session.getSourceRevision();
 
@@ -244,8 +239,7 @@ describe("NuiLanguageSession", () => {
 
     expect(session.getSource()).toBe(lfSource);
     expect(session.getSourceRevision()).not.toBe(crlfRevision);
-    expect(session.diagnostics().find((candidate) => candidate.code === "undefined-binding")?.suffixPresentation)
-      .toMatchObject({ parameters: { candidate: "width" } });
+    expect(explicitUndefinedBindingFixes(session).map(plan => plan.edit.newText)).toEqual(["width"]);
     expect(querySpy).toHaveBeenCalledTimes(2);
   });
 
@@ -265,7 +259,7 @@ describe("NuiLanguageSession", () => {
     const querySpy = vi.spyOn(typoSuggestionQuery, "queryDslTypoSuggestions");
 
     const diagnostics = session.diagnostics();
-    const typo = diagnostics.find((diagnostic) => diagnostic.suffixPresentation?.parameters?.candidate === candidate);
+    const typo = diagnostics.find((diagnostic) => diagnostic.message.includes(typedText));
     if (!typo?.code) throw new Error(`missing ${candidate} typo diagnostic`);
     const fingerprint: NuiQuickFixInput = { source: typo.source, code: typo.code, range: typo.range };
     expect(session.quickFixes(fingerprint)).toEqual(expect.arrayContaining([
@@ -292,11 +286,11 @@ describe("NuiLanguageSession", () => {
 
     const editedDiagnostics = session.diagnostics();
     const editedTypo = editedDiagnostics.find((diagnostic) =>
-      diagnostic.suffixPresentation?.parameters?.candidate === editedCandidate
+      diagnostic.message.includes(editedTypedText)
     );
     if (!editedTypo?.code) throw new Error(`missing ${editedCandidate} typo diagnostic after edit`);
     expect(editedDiagnostics.some((diagnostic) =>
-      diagnostic.suffixPresentation?.parameters?.candidate === candidate
+      diagnostic.suffixPresentation !== undefined
     )).toBe(false);
     expect(session.quickFixes(fingerprint)).toEqual([]);
 
@@ -334,14 +328,18 @@ describe("NuiLanguageSession", () => {
     const querySpy = vi.spyOn(typoSuggestionQuery, "queryDslTypoSuggestions");
 
     expect(session.diagnostics().filter((diagnostic) => diagnostic.code === "undefined-binding")).toHaveLength(2);
+    expect(querySpy).not.toHaveBeenCalled();
+    expect(explicitUndefinedBindingFixes(session).map(p => p.edit.newText)).toEqual(["width", "height"]);
     expect(querySpy).toHaveBeenCalledTimes(2);
 
     session.replaceSource(oneTypo);
     expect(session.diagnostics().filter((diagnostic) => diagnostic.code === "undefined-binding")).toHaveLength(1);
+    expect(explicitUndefinedBindingFixes(session).map(p => p.edit.newText)).toEqual(["height"]);
     expect(querySpy).toHaveBeenCalledTimes(3);
 
     session.replaceSource(twoTypos);
     expect(session.diagnostics().filter((diagnostic) => diagnostic.code === "undefined-binding")).toHaveLength(2);
+    expect(explicitUndefinedBindingFixes(session).map(p => p.edit.newText)).toEqual(["width", "height"]);
     expect(querySpy).toHaveBeenCalledTimes(5);
   });
 
@@ -355,9 +353,9 @@ describe("NuiLanguageSession", () => {
     const second = createNuiLanguageSession(source);
     const querySpy = vi.spyOn(typoSuggestionQuery, "queryDslTypoSuggestions");
 
-    first.diagnostics();
-    first.diagnostics();
-    second.diagnostics();
+    explicitUndefinedBindingFixes(first);
+    explicitUndefinedBindingFixes(first);
+    explicitUndefinedBindingFixes(second);
     expect(querySpy).toHaveBeenCalledTimes(2);
 
     const internal = first as unknown as {
@@ -365,7 +363,7 @@ describe("NuiLanguageSession", () => {
     };
     internal.document.state.currentCompiled = { ...internal.document.state.currentCompiled };
 
-    first.diagnostics();
+    explicitUndefinedBindingFixes(first);
     expect(querySpy).toHaveBeenCalledTimes(3);
   });
 
@@ -376,12 +374,13 @@ describe("NuiLanguageSession", () => {
       "const result: number = widht"
     ].join("\n");
     const session = createNuiLanguageSession(source);
-    session.diagnostics();
+    expect(explicitUndefinedBindingFixes(session)).toHaveLength(1);
     const internal = session as unknown as { document: { state: { sourceText: string } } };
     internal.document.state.sourceText = source.replace("widht", "width");
 
     expect(session.diagnostics().find((diagnostic) => diagnostic.code === "undefined-binding")?.suffixPresentation)
       .toBeUndefined();
+    expect(explicitUndefinedBindingFixes(session)).toEqual([]);
   });
 
   it("rejects a stale diagnostic fingerprint after the source no longer contains that diagnostic", () => {
@@ -428,7 +427,7 @@ describe("NuiLanguageSession", () => {
     expect(session.completion(incomplete.length)).toBeDefined();
   });
 
-  it("projects diagnostics with exact ranges, codes, and typo presentation", () => {
+  it("projects diagnostics with exact ranges and codes without a typo suffix", () => {
     const session = createNuiLanguageSession([
       "nui 1",
       "const width: number = 10",
@@ -441,12 +440,9 @@ describe("NuiLanguageSession", () => {
       range: {
         start: { line: 2, character: 23 },
         end: { line: 2, character: 28 }
-      },
-      suffixPresentation: {
-        key: "typoSuggestion.diagnosticSuffix",
-        parameters: { candidate: "width" }
       }
     });
+    expect(diagnostic?.suffixPresentation).toBeUndefined();
   });
 
   it("exposes direct navigation, hover, references, rename, and signature queries", () => {

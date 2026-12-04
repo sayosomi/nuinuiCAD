@@ -1,6 +1,5 @@
 import { knotIdsForRevision } from "@nuinuicad/nui-language/document";
 import { analyzeDslLintDiagnostics, compileDslDocument } from "@nuinuicad/nui-language";
-import type { DslCompletionSemanticSnapshot } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext, hasIsolatedRootTransformCopyFailure } from "@nuinuicad/nui-language";
 import {
   projectMultiDocumentModuleSemanticDocumentView,
@@ -39,7 +38,6 @@ import {
   type CompilerDiagnostic,
   type CompilerDiagnosticRange
 } from "./compilerDiagnostics";
-import { projectConfiguredCompilerDiagnosticsWithTypoSuggestions } from "./typoDiagnosticPresentation";
 
 const sameStatementIds = (
   left: ReadonlyMap<number, string>,
@@ -339,21 +337,7 @@ export const projectVscodeModuleDiagnostics: VscodeMultiDocumentDiagnosticsProje
       diagnosticCompiled.diagnostics,
       diagnosticCompiled.bindingIssueDiagnostics ?? []
     );
-    const semantic: DslCompletionSemanticSnapshot = {
-      sourceRevision: graph.rootSource.sourceRevision,
-      sourceText: graph.rootSource.normalizedSource,
-      compiled: diagnosticCompiled,
-      ...(diagnosticCompiled.bindingAnalysis ? { bindingAnalysis: diagnosticCompiled.bindingAnalysis } : {})
-    };
-    const projected = projectConfiguredCompilerDiagnosticsWithTypoSuggestions(
-      base,
-      {
-        normalizedSource: graph.rootSource.normalizedSource,
-        sourceRevision: graph.rootSource.sourceRevision
-      },
-      semantic
-    );
-    for (const diagnostic of projected) add(projectCompilerDiagnostic(graph.rootSource.normalizedSource, sourceIdentity, diagnostic));
+    for (const diagnostic of base) add(projectCompilerDiagnostic(graph.rootSource.normalizedSource, sourceIdentity, diagnostic));
     for (const diagnostic of analyzeDslLintDiagnostics(diagnosticCompiled)) {
       add(projectDslDiagnostic(graph.rootSource.normalizedSource, sourceIdentity, diagnostic));
     }

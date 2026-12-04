@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   textDocuments: [] as TestDocument[],
-  applyEdit: vi.fn()
+  applyEdit: vi.fn(),
+  showQuickPick: vi.fn(),
+  showInformationMessage: vi.fn().mockResolvedValue(undefined)
 }));
 
 vi.mock("vscode", () => {
@@ -38,6 +40,7 @@ vi.mock("vscode", () => {
   }
   return {
     env: { language: "en" },
+    window: { showQuickPick: mocks.showQuickPick, showInformationMessage: mocks.showInformationMessage },
     workspace: {
       get textDocuments() {
         return mocks.textDocuments;
@@ -58,7 +61,6 @@ import * as vscode from "vscode";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { diagnosticMessageFor } from "./diagnosticLocalization";
 import {
-  compilerDiagnosticsWithTypoSuggestions,
   createNuiTypoQuickFixApplyHandler,
   createNuiTypoQuickFixProvider,
   NUI_TYPO_QUICK_FIX_APPLY_COMMAND,
@@ -125,7 +127,7 @@ const diagnosticFor = (
 const providerFor = (document: TestDocument, language = "en") => {
   const session = createLanguageAnalysisSession(document.getText());
   const provider = createNuiTypoQuickFixProvider(() => session, () => language);
-  const apply = createNuiTypoQuickFixApplyHandler(() => session);
+  const apply = createNuiTypoQuickFixApplyHandler(() => session, () => language);
   return { session, provider, apply };
 };
 
@@ -138,7 +140,7 @@ const actionsFor = (
   const { provider, ...rest } = providerFor(document, language);
   const actions = provider.provideCodeActions(
     document as unknown as vscode.TextDocument,
-    new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 0)),
+    diagnostics[0]!.range,
     { diagnostics } as unknown as vscode.CodeActionContext,
     undefined as never
   ) as vscode.CodeAction[];
@@ -156,6 +158,8 @@ afterEach(() => {
   mocks.textDocuments.length = 0;
   mocks.applyEdit.mockReset();
   mocks.applyEdit.mockResolvedValue(true);
+  mocks.showQuickPick.mockReset().mockImplementation(async (items: unknown[]) => items[0]);
+  mocks.showInformationMessage.mockClear();
 });
 
 describe("VS Code typo Quick Fix provider", () => {
@@ -174,13 +178,13 @@ describe("VS Code typo Quick Fix provider", () => {
     const ja = actionsFor(document, "undefined-binding", "ja", [diagnostic]).actions;
 
     expect(nuiTypoQuickFixSelector).toEqual({ language: "nui", scheme: "file" });
-    expect(en.map((action) => action.title)).toEqual(["Change to 'width'"]);
-    expect(ja.map((action) => action.title)).toEqual(["「width」に変更"]);
-    expect(en[0]?.isPreferred).toBe(true);
+    expect(en.map((action) => action.title)).toEqual(["Search for typo corrections..."]);
+    expect(ja.map((action) => action.title)).toEqual(["誤記の修正候補を検索..."]);
+    expect(en[0]?.isPreferred).toBe(false);
     expect(en[0]?.diagnostics).toEqual([diagnostic]);
   });
 
-  it("returns every eligible candidate in query order and prefers none when multiple exist", () => {
+  it("shows every eligible candidate in query order only after the single search action", async () => {
     const source = [
       "nui 1",
       "const alpha: number = 1",
@@ -190,13 +194,14 @@ describe("VS Code typo Quick Fix provider", () => {
     const document = documentFor(source);
     mocks.textDocuments.push(document);
 
-    const { actions } = actionsFor(document, "undefined-binding");
-
-    expect(actions.map((action) => action.title)).toEqual([
-      "Change to 'alpha'",
-      "Change to 'alphi'"
-    ]);
-    expect(actions.every((action) => action.isPreferred === undefined)).toBe(true);
+    const { actions, apply } = actionsFor(document, "undefined-binding");
+    expect(actions.map(action => action.title)).toEqual(["Search for typo corrections..."]);
+    expect(actions[0]?.isPreferred).toBe(false);
+    expect(mocks.showQuickPick).not.toHaveBeenCalled();
+    mocks.showQuickPick.mockImplementationOnce(async items => items[1]);
+    await apply(payloadFor(actions[0]!));
+    expect(mocks.showQuickPick.mock.calls[0]?.[0]).toEqual([{ label: "alpha" }, { label: "alphi" }]);
+    expect(mocks.applyEdit.mock.calls[0]?.[0].edits[0].newText).toBe("alphi");
   });
 
   it("routes only by source, stable code, and exact range", () => {
@@ -216,19 +221,19 @@ describe("VS Code typo Quick Fix provider", () => {
     expect(actionsFor(document, "unknown-dsl-keyword", "en", [wrongRange]).actions).toEqual([]);
   });
 
-  it("adds a localized diagnostic suffix only for a unique candidate", () => {
+  it("leaves diagnostics localized without searching or adding a suffix", () => {
     const uniqueSource = [
       "nui 1",
       "const width: number = 10",
       "const result: number = widht"
     ].join("\n");
     const unique = createLanguageAnalysisSession(uniqueSource);
-    const en = compilerDiagnosticsWithTypoSuggestions(uniqueSource, unique, "en")
+    const en = unique.getDiagnostics()
       .find((diagnostic) => diagnostic.code === "undefined-binding");
-    const ja = compilerDiagnosticsWithTypoSuggestions(uniqueSource, unique, "ja")
+    const ja = unique.getDiagnostics()
       .find((diagnostic) => diagnostic.code === "undefined-binding");
-    expect(en && diagnosticMessageFor(en, "en")).toContain("Did you mean 'width'?");
-    expect(ja && diagnosticMessageFor(ja, "ja")).toContain("「width」のことですか？");
+    expect(en && diagnosticMessageFor(en, "en")).not.toContain("Did you mean");
+    expect(ja && diagnosticMessageFor(ja, "ja")).not.toContain("のことですか");
 
     const multipleSource = [
       "nui 1",
@@ -238,7 +243,7 @@ describe("VS Code typo Quick Fix provider", () => {
     ].join("\n");
     const multiple = createLanguageAnalysisSession(multipleSource);
     const base = multiple.getDiagnostics().find((diagnostic) => diagnostic.code === "undefined-binding");
-    const projected = compilerDiagnosticsWithTypoSuggestions(multipleSource, multiple, "en")
+    const projected = multiple.getDiagnostics()
       .find((diagnostic) => diagnostic.code === "undefined-binding");
     expect(projected?.message).toBe(base?.message);
     expect(projected?.suffixPresentation).toBeUndefined();
@@ -271,7 +276,7 @@ describe("VS Code typo Quick Fix provider", () => {
     });
   });
 
-  it("fails closed for document version, raw source, source revision, diagnostic, range/text, and candidate staleness", async () => {
+  it("fails closed for document/version/session/compile identity, raw source and forged picker selection", async () => {
     const source = "nui 1\npont P = coordinate(x: 0, y: 0)\n";
 
     const versionDocument = documentFor(source, "/tmp/version.nui");
@@ -302,16 +307,13 @@ describe("VS Code typo Quick Fix provider", () => {
     const tamperedDocument = documentFor(source, "/tmp/tampered.nui");
     mocks.textDocuments.push(tamperedDocument);
     const tamperedCase = actionsFor(tamperedDocument, "unknown-dsl-keyword");
-    const rangePayload = payloadFor(tamperedCase.actions[0]!);
-    (rangePayload.replacementRange as Record<string, number>).from += 1;
-    await tamperedCase.apply(rangePayload);
-    const textPayload = payloadFor(tamperedCase.actions[0]!);
-    textPayload.expectedTypedText = "wrong";
-    await tamperedCase.apply(textPayload);
-    const candidatePayload = payloadFor(tamperedCase.actions[0]!);
-    (candidatePayload.candidate as Record<string, unknown>).label = "not-canonical";
-    await tamperedCase.apply(candidatePayload);
-
+    for (const field of ["documentIdentity", "sessionIdentity", "compilationIdentity"]) {
+      const tampered = structuredClone(payloadFor(tamperedCase.actions[0]!));
+      tampered[field] = -1;
+      await tamperedCase.apply(tampered);
+    }
+    mocks.showQuickPick.mockImplementationOnce(async () => ({ label: "point" }));
+    await tamperedCase.apply(payloadFor(tamperedCase.actions[0]!));
     expect(mocks.applyEdit).not.toHaveBeenCalled();
   });
 
@@ -320,4 +322,49 @@ describe("VS Code typo Quick Fix provider", () => {
     mocks.textDocuments.push(document);
     expect(actionsFor(document, "unknown-dsl-keyword").actions).toEqual([]);
   });
+});
+
+it.each(["edited", "closed/reopened", "different session", "new search"] as const)(
+  "rejects an old picker result after %s", async (change) => {
+    const source = "nui 1\nconst width: number = 10\nconst result: number = widht";
+    const doc = documentFor(source);
+    let session = createLanguageAnalysisSession(source);
+    mocks.textDocuments.push(doc);
+    const provider = createNuiTypoQuickFixProvider(() => session);
+    const apply = createNuiTypoQuickFixApplyHandler(() => session);
+    const diagnostic = diagnosticFor(doc, "undefined-binding");
+    const result = provider.provideCodeActions(doc as unknown as vscode.TextDocument,
+      diagnostic.range, { diagnostics: [diagnostic], triggerKind: 1 },
+      { isCancellationRequested: false } as vscode.CancellationToken) as vscode.CodeAction[];
+    const payload = payloadFor(result[0]!);
+    let finish!: () => void;
+    mocks.showQuickPick.mockImplementationOnce((items: unknown[]) => new Promise(resolve => {
+      finish = () => resolve(items[0]);
+    }));
+    const pending = apply(payload);
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+    if (change === "edited") doc.setSourceText(source.replace("10", "11"));
+    else if (change === "closed/reopened") mocks.textDocuments[0] = documentFor(source);
+    else if (change === "different session") session = createLanguageAnalysisSession(source);
+    else {
+      mocks.showQuickPick.mockResolvedValueOnce(undefined);
+      await apply(payload);
+      expect(mocks.showQuickPick).toHaveBeenCalledTimes(2);
+    }
+    finish();
+    await pending;
+    expect(mocks.applyEdit).not.toHaveBeenCalled();
+  }
+);
+
+it("reports no candidates only after explicit search and never opens a picker", async () => {
+  const doc = documentFor("nui 1\nconst result: number = zxqvph");
+  mocks.textDocuments.push(doc);
+  const { actions, apply } = actionsFor(doc, "undefined-binding");
+  expect(actions).toHaveLength(1);
+  expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+  await apply(payloadFor(actions[0]!));
+  expect(mocks.showInformationMessage).toHaveBeenCalledWith("No typo corrections found.");
+  expect(mocks.showQuickPick).not.toHaveBeenCalled();
+  expect(mocks.applyEdit).not.toHaveBeenCalled();
 });

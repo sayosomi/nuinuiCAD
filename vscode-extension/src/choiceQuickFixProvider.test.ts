@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   textDocuments: [] as TestDocument[],
-  applyEdit: vi.fn()
+  applyEdit: vi.fn(),
+  showQuickPick: vi.fn(),
+  showInformationMessage: vi.fn().mockResolvedValue(undefined)
 }));
 
 vi.mock("vscode", () => {
@@ -43,6 +45,7 @@ vi.mock("vscode", () => {
       },
       applyEdit: mocks.applyEdit
     },
+    window: { showQuickPick: mocks.showQuickPick, showInformationMessage: mocks.showInformationMessage },
     CodeActionKind: { QuickFix: "quickfix" },
     Position,
     Range,
@@ -157,6 +160,8 @@ afterEach(() => {
   mocks.textDocuments.length = 0;
   mocks.applyEdit.mockReset();
   mocks.applyEdit.mockResolvedValue(true);
+  mocks.showQuickPick.mockReset().mockImplementation(async (items: unknown[]) => items[0]);
+  mocks.showInformationMessage.mockClear();
 });
 
 describe("VS Code choice Quick Fix provider", () => {
@@ -453,7 +458,7 @@ describe("VS Code choice Quick Fix provider", () => {
     ) as vscode.CodeAction[];
 
     expect(actions).toHaveLength(1);
-    expect(actions[0]?.title).toBe("Change to 'width'");
+    expect(actions[0]?.title).toBe("Search for typo corrections...");
     expect(actions[0]?.diagnostics).toEqual([diagnostic]);
     expect(actions[0]?.command?.command).toBe(NUI_CHOICE_QUICK_FIX_APPLY_COMMAND);
 

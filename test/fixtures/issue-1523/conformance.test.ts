@@ -1,7 +1,9 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   textDocuments: [] as TestDocument[],
-  applyEdit: vi.fn()
+  applyEdit: vi.fn(),
+  showQuickPick: vi.fn(),
+  showInformationMessage: vi.fn().mockResolvedValue(undefined)
 }));
 
 vi.mock("vscode", () => {
@@ -37,6 +39,7 @@ vi.mock("vscode", () => {
   }
   return {
     env: { language: "en" },
+    window: { showQuickPick: mocks.showQuickPick, showInformationMessage: mocks.showInformationMessage },
     workspace: {
       get textDocuments() {
         return mocks.textDocuments;
@@ -57,7 +60,7 @@ import * as vscode from "vscode";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { createNuiLanguageSession, type NuiLanguageSession, type NuiQuickFixInput } from "@nuinuicad/nui-language";
+import { createNuiLanguageSession, isDslTypoSuggestionDiagnosticCode, type NuiLanguageSession, type NuiQuickFixInput } from "@nuinuicad/nui-language";
 import { createNuiChoiceQuickFixApplyHandler, createNuiChoiceQuickFixProvider } from "../../../vscode-extension/src/choiceQuickFixProvider";
 import { rawOffsetFromNormalized } from "../../../vscode-extension/src/sourceOffsetAdapter";
 import { buildEvaluationOptions } from "../../../src/geometry/productionEvaluationContext";
@@ -162,6 +165,8 @@ beforeEach(() => {
   mocks.textDocuments.length = 0;
   sessions.clear();
   mocks.applyEdit.mockReset();
+  mocks.showQuickPick.mockReset().mockImplementation(async (items: unknown[]) => items[0]);
+  mocks.showInformationMessage.mockClear();
   mocks.applyEdit.mockImplementation(async (workspaceEdit: { edits: Edit[] }) => {
     for (const e of workspaceEdit.edits) {
       const doc = mocks.textDocuments.find(d => d.uri.toString() === e.uri.toString())!;
@@ -210,16 +215,34 @@ async function ordinaryCase(c: Case, record: Record<string, unknown>): Promise<v
   }
   assertControls(c);
   const actions = actionsFor(doc, fingerprint(c));
-  expect(actions).toHaveLength(c.expectedEdits.length);
-  if (c.preferred !== null) expect(actions.every(a => Boolean(a.isPreferred) === c.preferred)).toBe(true);
+  const typo = isDslTypoSuggestionDiagnosticCode(c.diagnostic.code);
+  expect(actions).toHaveLength(typo ? 1 : c.expectedEdits.length);
+  if (typo) {
+    expect(actions[0]?.title).toBe("Search for typo corrections...");
+    expect(actions[0]?.isPreferred).toBe(false);
+  } else if (c.preferred !== null) {
+    expect(actions.every(a => Boolean(a.isPreferred) === c.preferred)).toBe(true);
+  }
   record.actualApplies = [];
-  // Every offered choice/category candidate is physically applied in a fresh document.
-  for (const [i, action] of actions.entries()) {
+  if (typo && c.expectedEdits.length === 0) {
+    const before = mocks.applyEdit.mock.calls.length;
+    const pickerBefore = mocks.showQuickPick.mock.calls.length;
+    await apply(payloadFor(actions[0]));
+    expect(mocks.applyEdit.mock.calls.length).toBe(before);
+    expect(mocks.showQuickPick.mock.calls.length).toBe(pickerBefore);
+  }
+  // Keep the frozen semantic candidate order and apply every expected edit.
+  for (const [i] of c.expectedEdits.entries()) {
     doc.setSource(c.rawSource);
     session.replaceSource(c.rawSource);
     const fresh = actionsFor(doc, fingerprint(c));
-    const payload = payloadFor(fresh[i]);
+    const action = fresh[typo ? 0 : i]!;
+    const payload = payloadFor(action);
     const before = mocks.applyEdit.mock.calls.length;
+    if (typo) mocks.showQuickPick.mockImplementationOnce(async (items: Array<{ label: string }>) => {
+      expect(items.map(item => item.label)).toEqual(c.expectedEdits.map(edit => edit.newText));
+      return items[i];
+    });
     await apply(payload);
     expect(mocks.applyEdit.mock.calls.length).toBe(before + 1);
     const expected = applyNormalized(c.rawSource, c.expectedEdits[i]);
@@ -346,20 +369,25 @@ async function rejections(c: Case): Promise<void> {
     p => { (p.targetDiagnostic as { code: string }).code = "unknown-type"; },
     p => { (p.targetDiagnostic as NuiQuickFixInput).range.start.character++; },
     p => { p.expectedTypedText = "changed"; },
-    p => { (p.candidate as { label: string }).label = "notCanonical"; },
-    p => { (p.candidate as { kind: string }).kind = "module"; },
-    p => { (p.candidate as { identity: string }).identity = "wrong-owner"; },
+    p => { p.documentIdentity = -1; },
+    p => { p.sessionIdentity = -1; },
+    p => { p.compilationIdentity = -1; },
     p => { p.replacementRange = { from: -1, to: 2 }; },
     p => { p.sourceRevision = 0; },
     p => { p.rawSource = "different"; }
   ];
   const before = mocks.applyEdit.mock.calls.length;
+  const beforePicker = mocks.showQuickPick.mock.calls.length;
   for (const patch of patches) {
     const payload = structuredClone(original); patch(payload); await apply(payload);
     expect(doc.getText()).toBe(c.rawSource);
     expect(mocks.applyEdit.mock.calls.length).toBe(before);
   }
   for (const malformed of [null, {}, [], { candidate: null }, { ...original, candidate: null }]) await apply(malformed);
+  expect(mocks.applyEdit.mock.calls.length).toBe(before);
+  expect(mocks.showQuickPick.mock.calls.length).toBe(beforePicker);
+  mocks.showQuickPick.mockImplementationOnce(async (items: Array<{ label: string }>) => ({ ...items[0] }));
+  await apply(original);
   expect(mocks.applyEdit.mock.calls.length).toBe(before);
   for (const p of patches.slice(0, 3)) {
     const invalid = structuredClone(fingerprint(c));

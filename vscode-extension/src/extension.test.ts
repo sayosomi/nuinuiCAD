@@ -5781,6 +5781,9 @@ describe("VS Code production document lifecycle", () => {
             expect(mocks.executeCommand).not.toHaveBeenCalledWith("editor.unfold");
             expect(editor.revealRange).not.toHaveBeenCalled();
           } else if (scenario === "placement commit") {
+            // Let the background export validity check finish while the saved
+            // dependency is unchanged, so the placement commit detects staleness.
+            await waitFor(() => expect(screen.getByRole("button", { name: "Export SVG" })).toBeEnabled());
             const plan = planAt(7);
             if (!plan || plan.type !== "outputPreviewPlanResult") throw new Error("missing current placement plan");
             const from = source.indexOf("0, 0");
@@ -11034,7 +11037,7 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     expect(context.subscriptions).toContain(collection);
   });
 
-  it("reuses typo suggestions when multi-document diagnostics republish the same version", () => {
+  it("does not warm typo suggestions when multi-document diagnostics republish the same version", () => {
     const source = [
       "nui 1",
       "const width: number = 10",
@@ -11054,10 +11057,9 @@ describe("VS Code compiler diagnostics lifecycle", () => {
       typoSuggestionCache: { resultByDiagnostic: Map<unknown, unknown> } | null;
     } | undefined;
     const initialTypoCache = session?.typoSuggestionCache;
-    expect(initialTypoCache).not.toBeNull();
-    expect(initialTypoCache?.resultByDiagnostic.size).toBe(1);
+    expect(initialTypoCache).toBeNull();
     expect(initialPublication).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "undefined-binding", message: expect.stringContaining("width") })
+      expect.objectContaining({ code: "undefined-binding", message: expect.stringContaining("widht") })
     ]));
     expect(mocks.multiDocumentDiagnosticsListeners.length).toBeGreaterThan(0);
 
@@ -11068,7 +11070,7 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     expect(document.getText()).toBe(source);
     expect(duplicatePublication).toEqual(initialPublication);
     expect(session?.typoSuggestionCache).toBe(initialTypoCache);
-    expect(initialTypoCache?.resultByDiagnostic.size).toBe(1);
+    expect((duplicatePublication as Array<{ message: string }>).some(d => /Did you mean|のことですか/.test(d.message))).toBe(false);
   });
 
   it("publishes lint warnings through the existing single DiagnosticCollection alongside correctness warnings", () => {

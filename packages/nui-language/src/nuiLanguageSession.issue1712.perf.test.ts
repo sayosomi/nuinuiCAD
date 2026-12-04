@@ -9,15 +9,16 @@ const syntheticSource = (): string => [
   ),
   "const width: number = 10",
   "const height: number = 20",
-  "const result: number = widht"
+  "const result: number = widht",
+  "const another: number = heigth"
 ].join("\n");
 
 describe("Issue #1712 synthetic typo-cache measurements", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("measures canonical typo-query work across duplicate diagnostics and an edit", () => {
+  it("measures cache work only across explicit searches and preserves zero-cost diagnostics", () => {
     const source = syntheticSource();
-    const editedSource = source.replace("widht", "heigth");
+    const editedSource = source.replace("width: number = 10", "width: number = 11");
     const session = createNuiLanguageSession(source);
     const canonicalQuery = typoSuggestionQuery.queryDslTypoSuggestions;
     let providerDurationMs = 0;
@@ -50,27 +51,29 @@ describe("Issue #1712 synthetic typo-cache measurements", () => {
       });
     };
 
-    measure("initial diagnostics", () => {
-      expect(session.diagnostics().some((diagnostic) => diagnostic.code === "undefined-binding")).toBe(true);
-    });
-    measure("same-source duplicate diagnostics", () => {
+    const diagnostics = () => session.diagnostics().filter(diagnostic => diagnostic.code === "undefined-binding");
+    const find = (index: number, replacement: string) => {
+      const { source, code, range } = diagnostics()[index]!;
+      expect(session.quickFixes({ source, code: code!, range }).map(plan => plan.edit.newText)).toContain(replacement);
+    };
+    measure("initial diagnostics", () => expect(diagnostics()).toHaveLength(2));
+    measure("first explicit search", () => find(0, "width"));
+    measure("duplicate explicit search after no-op", () => {
       session.replaceSource(source);
-      session.diagnostics();
+      find(0, "width");
     });
-    measure("genuine source edit followed by diagnostics", () => {
+    measure("other diagnostic only on its own search", () => find(1, "height"));
+    measure("real edit and diagnostics", () => {
       session.replaceSource(editedSource);
-      expect(session.diagnostics().some((diagnostic) => diagnostic.code === "undefined-binding")).toBe(true);
+      expect(diagnostics()).toHaveLength(2);
     });
-    measure("duplicate diagnostics after the edit", () => {
-      session.replaceSource(editedSource);
-      session.diagnostics();
-    });
+    measure("fresh explicit search after edit", () => find(0, "width"));
 
     console.info("ISSUE_1712_PERF " + JSON.stringify({
       lineCount: source.split("\n").length,
       sourceBytes: source.length,
       observations
     }));
-    expect(observations.map(({ queryCalls }) => queryCalls)).toEqual([1, 0, 1, 0]);
+    expect(observations.map(({ queryCalls }) => queryCalls)).toEqual([0, 1, 0, 1, 0, 1]);
   });
 });
