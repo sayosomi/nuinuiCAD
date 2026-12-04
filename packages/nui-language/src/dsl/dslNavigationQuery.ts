@@ -1,9 +1,9 @@
-import { sourceOwnerByRuntimeElementId, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { sourceOwnerByRuntimeElementId, sourceOwnerForRuntimeElementId, type SourceOwner } from "./sourceOwnership";
+import { readDslReferencePathSegments } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 import type { ElementId } from "../types/geometry";
 import {
-  sourceIdentityOf,
   type DocumentSourceIdentity,
   type MultiDocumentSourceSnapshot
 } from "../document/multiDocumentPrimitives";
@@ -125,6 +125,55 @@ export const queryDslCanvasSourceDefinition = ({
   );
 };
 
+/** Only an imported body occurrence can redirect to its proven root call. */
+const importedBodyRootCaller = (
+  source: SourceSnapshot,
+  compiled: CompiledDslDocument,
+  owner: SourceOwner,
+  rootIdentity: Extract<DocumentSourceIdentity, { kind: "root-current" }>
+): DslCanvasSourceDefinitionTarget | null => {
+  const runtime = compiled.moduleMaterialization;
+  const origin = owner.origin;
+  const sourceStatementIndex = runtime?.sourceExecutionPositionByRuntimeElementId.get(owner.runtimeElementId);
+  if (!runtime || runtime.rootDocumentId !== rootIdentity.documentId || !origin ||
+      origin.kind !== "moduleBody" || sourceStatementIndex === undefined) return null;
+
+  const unit = runtime.sourceExecutionUnits.find(item => item.sourceStatementIndex === sourceStatementIndex);
+  if (!unit) return null;
+  const caller = runtime.executionStatements[unit.runtimeStart];
+  const body = runtime.executionStatements.slice(unit.runtimeStart + 1, unit.runtimeEnd)
+    .find(entry => entry.runtimeElementId === owner.runtimeElementId);
+  const statement = compiled.statements[sourceStatementIndex];
+  const callerId = compiled.statementMap?.statementIdByStatementIndex?.get(sourceStatementIndex);
+  const parentPath = caller?.runtimeInstancePath;
+  const bodyPath = origin.runtimeInstancePath;
+  if (!caller || !parentPath || parentPath.length !== 1 || !bodyPath || bodyPath.length < 1 ||
+      parentPath[0] !== bodyPath[0] || !body || body.origin !== origin ||
+      body.instancePath.length !== origin.instancePath.length ||
+      !body.instancePath.every((step, i) => step === origin.instancePath[i]) ||
+      !body.runtimeInstancePath || body.runtimeInstancePath.length !== bodyPath.length ||
+      !body.runtimeInstancePath.every((step, i) => step === bodyPath[i]) ||
+      body.executionUnitStatementIndex !== sourceStatementIndex ||
+      caller.origin?.kind !== "moduleInstance" ||
+      caller.origin.source?.kind !== "root-current" ||
+      caller.origin.source.documentId !== rootIdentity.documentId ||
+      caller.origin.source.sourceRevision !== rootIdentity.sourceRevision ||
+      caller.origin.sourceStatementIndex !== sourceStatementIndex ||
+      caller.sourceStatementIndex !== sourceStatementIndex ||
+      !callerId || caller.sourceStatementId !== callerId ||
+      caller.instancePath.length !== 1 || caller.instancePath[0] !== callerId ||
+      origin.instancePath[0] !== callerId ||
+      !statement || statement.kind !== "moduleInstance" ||
+      statement.sourceRevision !== source.sourceRevision) return null;
+
+  const name = singleSafePhysicalSegment(source, statement.moduleNamePhysicalSpan);
+  if (!name || source.normalizedSource.slice(name.from, name.to) !== statement.moduleName) return null;
+  const parsed = readDslReferencePathSegments(source.normalizedSource, name.from, name.to);
+  const leaf = parsed.kind === "valid" ? parsed.segments.at(-1) : undefined;
+  if (!leaf || leaf.end !== name.to) return null;
+  return { source: rootIdentity, sourceStatementIndex, range: { from: leaf.start, to: leaf.end } };
+};
+
 /**
  * Resolve Canvas source ownership across the exact Module runtime context.
  * The returned source identity is document-qualified and is safe to hand to a
@@ -143,14 +192,22 @@ export const queryDslCanvasSourceDefinitionQualified = ({
     moduleMaterialization: compiled.moduleMaterialization,
     moduleRuntimeContext: compiled.moduleRuntimeContext
   }, runtimeElementId);
-  if (!owner) return null;
+  if (!owner || (owner.kind === "ordinary" &&
+      compiled.moduleMaterialization?.runtimeIdentityByElementId.get(runtimeElementId)?.kind === "moduleBody")) return null;
 
-  const rootSourceIdentity = sourceIdentityOf({
-    kind: "root-current",
+  const rootSourceIdentity = {
+    kind: "root-current" as const,
     documentId: rootDocumentId,
-    normalizedSource: source.normalizedSource,
     sourceRevision: source.sourceRevision
-  });
+  };
+  if (owner.kind === "moduleBody" && owner.source?.kind === "dependency-saved") {
+    const context = compiled.moduleRuntimeContext;
+    const rootSource = context?.graph.rootSource;
+    if (!context?.valid || !context.graph.valid || rootSource?.kind !== "root-current" ||
+        rootSource.documentId !== rootDocumentId || rootSource.sourceRevision !== source.sourceRevision ||
+        rootSource.normalizedSource !== source.normalizedSource) return null;
+    return importedBodyRootCaller(source, compiled, owner, rootSourceIdentity);
+  }
   const targetDocument = owner.sourceDocumentId
     ? compiled.moduleRuntimeContext?.documentFor(owner.sourceDocumentId)
     : undefined;

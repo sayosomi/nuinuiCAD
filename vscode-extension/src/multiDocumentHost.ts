@@ -243,6 +243,8 @@ export type VscodeCanvasSourceDefinitionTarget = {
   normalizedSource: string;
   range: NormalizedSourceRange;
   sourceIdentity: DocumentSourceIdentity;
+  /** Host-only handoff proof for a redirect from an imported Module body. */
+  revalidateSourceAuthority?: () => Promise<boolean>;
 };
 
 type RootStatementIdentity = {
@@ -1764,8 +1766,26 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!target) return { handled: true, value: undefined };
     const targetNode = graph.nodes.get(target.source.documentId);
     const targetSource = targetNode?.artifact.source;
+    const selectionOrigin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+    const redirectsImportedBody = target.source.kind === "root-current" &&
+      selectionOrigin?.kind === "moduleBody" && selectionOrigin.source?.kind === "dependency-saved";
+    const version = document.version;
+    const requestRevision = state.requestRevision;
+    const rootGeneration = state.rootGeneration;
+    const currentRoot = () => !this.disposed && this.openDocumentFor(documentId) === document &&
+      document.version === version && this.rootByDocumentId.get(documentId) === state &&
+      state.document === document && state.documentVersion === version &&
+      state.requestRevision === requestRevision && state.rootGeneration === rootGeneration &&
+      state.graph === graph && state.compiled === compiled &&
+      graph.rootSource.normalizedSource === normalizedSourceFor(document.getText());
+    const dependenciesClean = () => [...graph.dependencyFingerprints.keys()].every(id =>
+      !this.openDocumentFor(id)?.isDirty);
+    const revalidateSourceAuthority = redirectsImportedBody ? async () =>
+      currentRoot() && dependenciesClean() && await this.savedGraphSourcesCurrent(graph, currentRoot) &&
+      currentRoot() && dependenciesClean() : undefined;
     if (!targetSource || !sourceSnapshotMatchesIdentity(targetSource, target.source) ||
-        !(await this.sourceStillCurrent(targetSource))) {
+        !(await this.sourceStillCurrent(targetSource)) ||
+        (revalidateSourceAuthority && !(await revalidateSourceAuthority()))) {
       return { handled: true, value: undefined };
     }
     return {
@@ -1774,7 +1794,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         targetUri: vscode.Uri.parse(String(target.source.documentId)),
         normalizedSource: targetSource.normalizedSource,
         range: target.range,
-        sourceIdentity: target.source
+        sourceIdentity: target.source,
+        ...(revalidateSourceAuthority ? { revalidateSourceAuthority } : {})
       }
     };
   }

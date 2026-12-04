@@ -11616,6 +11616,56 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     }));
   });
 
+  it.each(["current", "stale dependency", "newer root version"])("applies a redirected Canvas caller only after source revalidation (%s) (#1669)", async state => {
+    const source = ["nui 1", 'import "./probe.nui" as probe', "instance G = probe::Panel()"].join("\n");
+    const document = documentFor("/tmp/canvas-caller.nui", "file:///tmp/canvas-caller.nui", source);
+    const editor = editorFor(document);
+    const from = source.indexOf("Panel");
+    const revalidate = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(state !== "stale dependency");
+    mocks.multiDocumentHost = {
+      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
+      onDiagnosticsChanged: vi.fn(),
+      canvasSourceDefinitionFor: vi.fn().mockResolvedValue({
+        handled: true,
+        value: {
+          targetUri: document.uri,
+          normalizedSource: source,
+          range: { from, to: from + 5 },
+          sourceIdentity: { kind: "root-current", documentId: document.uri.toString(), sourceRevision: 1 },
+          revalidateSourceAuthority: revalidate
+        }
+      })
+    };
+    setup(false, editor, [document]);
+    const panel = openPanelFor(editor);
+    mocks.openTextDocument.mockResolvedValue(document);
+    mocks.showTextDocument.mockImplementation(async () => {
+      if (state === "newer root version") document.version += 1;
+      return editor;
+    });
+    const before = editor.selection;
+    commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
+    const request = panel.webview.postMessage.mock.calls.map(([message]) => message)
+      .find((message) => message?.type === "canvasSourceDefinitionRequest") as { requestId: number };
+    await messageHandlerFor(panel)({
+      type: "canvasSourceDefinitionResult",
+      requestId: request.requestId,
+      documentVersion: 1,
+      runtimeElementId: "imported-runtime",
+      range: { from: 0, to: 5 }
+    });
+    expect(mocks.showTextDocument).toHaveBeenCalledWith(document, expect.not.objectContaining({
+      selection: expect.anything()
+    }));
+    if (state === "current") {
+      expect(editor.selection.active).toEqual(document.positionAt(from));
+      expect(editor.revealRange).toHaveBeenCalledTimes(1);
+    } else {
+      expect(editor.selection).toBe(before);
+      expect(editor.revealRange).not.toHaveBeenCalled();
+    }
+  });
+
   it("does not transfer focus for stale or no-target navigation results", async () => {
     const source = [
       "nui 1",

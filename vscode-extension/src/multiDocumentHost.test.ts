@@ -5098,6 +5098,7 @@ describe("VS Code multi-document host lifecycle", () => {
       "nui 1",
       "export module Panel() {",
       "  point P = coordinate(x: 3, y: 4)",
+      "  line Edge = segment(start: (3, 4), end: (6, 7))",
       "}"
     ].join("\n");
     mocks.files.set(libraryPath, encoder.encode(librarySource));
@@ -5127,14 +5128,21 @@ describe("VS Code multi-document host lifecycle", () => {
 
     const target = await host.canvasSourceDefinitionFor(root, bodyId);
     expect(target.handled).toBe(true);
+    const caller = rootSource.indexOf("Panel");
     expect(target.value).toMatchObject({
-      targetUri: { scheme: "file", fsPath: libraryPath },
-      normalizedSource: librarySource,
-      sourceIdentity: {
-        kind: "dependency-saved",
-        documentId: `file://${libraryPath}`
-      }
+      targetUri: { scheme: "file", fsPath: rootPath },
+      normalizedSource: rootSource,
+      range: { from: caller, to: caller + "Panel".length },
+      sourceIdentity: { kind: "root-current", documentId: rootUri }
     });
+    await expect(target.value?.revalidateSourceAuthority?.()).resolves.toBe(true);
+    const edgeId = runtime!.preparedRustEvaluation.input.elements.find(element => element.name === "Edge")!.id;
+    await expect(host.canvasSourceDefinitionFor(root, edgeId)).resolves.toMatchObject({
+      handled: true, value: { range: { from: caller, to: caller + "Panel".length } }
+    });
+
+    const sourceDefinition = await host.provideDefinition(root, root.positionAt(caller));
+    expect(sourceDefinition).toMatchObject({ handled: true, value: [{ targetUri: { fsPath: libraryPath } }] });
 
     const dirtyDependency = documentFor(libraryPath, [
       "nui 1",
@@ -5146,6 +5154,7 @@ describe("VS Code multi-document host lifecycle", () => {
     mocks.textDocuments = [root, dirtyDependency];
     const dirtyTarget = await host.canvasSourceDefinitionFor(root, bodyId);
     expect(dirtyTarget).toEqual({ handled: true, value: undefined });
+    await expect(target.value?.revalidateSourceAuthority?.()).resolves.toBe(false);
 
     mocks.textDocuments = [root];
     const libraryUri = vscode.Uri.file(libraryPath) as unknown as TestUri;
@@ -5423,7 +5432,45 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
-  it("recovers the importer Canvas runtime after opening a clean source-navigation dependency", async () => {
+  it("preserves the caller for a re-export and rejects changed dependency bytes before handoff (#1669)", async () => {
+    const dir = "/workspace/canvas-caller-reexport";
+    const rootPath = `${dir}/main.nui`;
+    const facadePath = `${dir}/facade.nui`;
+    const libraryPath = `${dir}/library.nui`;
+    const librarySource = "nui 1\nexport module Panel() {\n  point Tip = coordinate(x: 10, y: 0)\n}";
+    const facadeSource = 'nui 1\nimport "./library.nui" as lib\nexport lib::Panel';
+    const rootSource = 'nui 1\nimport "./facade.nui" as f\ninstance Picked = f::Panel()';
+    const root = documentFor(rootPath, rootSource);
+    mocks.textDocuments = [root];
+    mocks.files.set(libraryPath, encoder.encode(librarySource));
+    mocks.files.set(facadePath, encoder.encode(facadeSource));
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      const id = await vi.waitFor(() => {
+        const runtime = latestCurrentPublicationFor(root.uri.toString())?.canvasRuntime;
+        const element = runtime?.preparedRustEvaluation.input.elements.find(el => el.name === "Tip");
+        if (!element) throw new Error("missing imported runtime element");
+        return element.id;
+      });
+      const caller = rootSource.indexOf("Panel");
+      const target = await host.canvasSourceDefinitionFor(root, id);
+      expect(target).toMatchObject({
+        handled: true, value: { targetUri: { fsPath: rootPath }, range: { from: caller, to: caller + 5 } }
+      });
+      if (!target.handled || !target.value?.revalidateSourceAuthority) throw new Error("missing navigation authority");
+      await expect(host.provideDefinition(root, root.positionAt(caller))).resolves.toMatchObject({
+        handled: true, value: [{ targetUri: { fsPath: libraryPath } }]
+      });
+      // No watcher publication: the handoff must still prove the saved bytes.
+      mocks.files.set(facadePath, encoder.encode(facadeSource + "\n// changed on disk"));
+      await expect(target.value.revalidateSourceAuthority()).resolves.toBe(false);
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("recovers the importer Canvas runtime after opening a clean dependency following a caller navigation", async () => {
     const rootPath = "/workspace/root.nui";
     const libraryPath = "/workspace/library.nui";
     const rootSource = [
@@ -5461,12 +5508,10 @@ describe("VS Code multi-document host lifecycle", () => {
     expect(target).toMatchObject({
       handled: true,
       value: {
-        targetUri: { scheme: "file", fsPath: libraryPath },
-        normalizedSource: librarySource,
-        sourceIdentity: {
-          kind: "dependency-saved",
-          documentId: `file://${libraryPath}`
-        }
+        targetUri: { scheme: "file", fsPath: rootPath },
+        normalizedSource: rootSource,
+        range: { from: rootSource.indexOf("Panel"), to: rootSource.indexOf("Panel") + 5 },
+        sourceIdentity: { kind: "root-current", documentId: rootUri }
       }
     });
 
