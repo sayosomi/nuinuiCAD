@@ -45,7 +45,7 @@ jobs:
           --test-reporter-destination=${{ runner.temp }}/classification-change-classifier.xml
           scripts/ci/classifyChanges.node-test.mjs
 
-      - name: Test Discord PR notification helper
+      - name: Test Discord PR notification helpers
         run: >-
           node --test
           --test-reporter=spec
@@ -53,6 +53,7 @@ jobs:
           --test-reporter-destination=stdout
           --test-reporter-destination=${{ runner.temp }}/classification-discord-notification.xml
           scripts/ci/discordPrNotification.node-test.mjs
+          scripts/ci/discordReviewReady.node-test.mjs
 
       - name: Test Discord bot auto-merge reconciliation
         run: >-
