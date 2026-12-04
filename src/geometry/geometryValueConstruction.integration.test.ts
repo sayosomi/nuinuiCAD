@@ -1521,6 +1521,37 @@ describe("pure geometry construction runtime", () => {
     });
   });
 
+  it("retries a pure join after closure failure alone without snapping either source", () => {
+    const { compiled, result } = evaluate([
+      "nui 1",
+      "line A = segment(start: (0, 160), end: (0.0000000015, 160))",
+      "line B = segment(start: (0.00000000075, 160), end: (0.000000002, 160))",
+      "const Open: path = join(paths: [A, B], closed: false)",
+      "const Closed: path = join(paths: [A, B], closed: true)"
+    ].join("\n"));
+
+    expect(compiled.diagnostics).toEqual([]);
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors).toEqual([]);
+    const joinedValues = [...(result.computedGeometryValues?.values() ?? [])]
+      .map((entry) => entry.value)
+      .filter((value) => value.kind === "joinedPath");
+    const open = joinedValues.find((value) => value.kind === "joinedPath" && !value.closed);
+    const closed = joinedValues.find((value) => value.kind === "joinedPath" && value.closed);
+    expect(open).toMatchObject({ start: { x: 0, y: 160 }, end: { x: 2e-9, y: 160 }, closed: false });
+    expect(open?.kind === "joinedPath" ? open.length : undefined).toBeCloseTo(2.75e-9, 16);
+    expect(open?.kind === "joinedPath" ? open.segments.map(({ start, end }) => [start.x, start.y, end.x, end.y]) : undefined)
+      .toEqual([[0, 160, 1.5e-9, 160], [0.75e-9, 160, 2e-9, 160]]);
+    expect(closed).toMatchObject({ start: { x: 1.5e-9, y: 160 }, end: { x: 2e-9, y: 160 }, closed: true });
+    expect(closed?.kind === "joinedPath" ? closed.length : undefined).toBeCloseTo(2.75e-9, 16);
+    expect(closed?.kind === "joinedPath" ? closed.segments.map(({ start, end }) => [start.x, start.y, end.x, end.y]) : undefined)
+      .toEqual([[1.5e-9, 160, 0, 160], [0.75e-9, 160, 2e-9, 160]]);
+    expect(result.computedGeometry.get(compiled.document!.elements.find((element) => element.name === "A")!.id))
+      .toMatchObject({ start: { x: 0, y: 160 }, end: { x: 1.5e-9, y: 160 } });
+    expect(result.computedGeometry.get(compiled.document!.elements.find((element) => element.name === "B")!.id))
+      .toMatchObject({ start: { x: 0.75e-9, y: 160 }, end: { x: 2e-9, y: 160 } });
+  });
+
   it("keeps usable endpoint tangents when a joined path contains degenerate primitives", () => {
     const { compiled, result } = evaluate([
       "nui 1",

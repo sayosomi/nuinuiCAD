@@ -282,6 +282,34 @@ describe("joined path construction", () => {
     expect(result.computedGeometry.get("openA")).toMatchObject({ start: { x: 10, y: 0 }, end: { x: 0, y: 0 } });
   });
 
+  it("retries after closure failure alone and preserves unsnapped source coordinates", () => {
+    const result = evaluateElements([
+      point("aStart", 0, 160), point("aEnd", 1.5e-9, 160),
+      point("bStart", 0.75e-9, 160), point("bEnd", 2e-9, 160),
+      line("closureA", "aStart", "aEnd"), line("closureB", "bStart", "bEnd"),
+      join("open", ["closureA", "closureB"]),
+      join("closed", ["closureA", "closureB"], true)
+    ]);
+
+    expect(result.errors).toEqual([]);
+    const open = joined(result.computedGeometry.get("open"));
+    const closed = joined(result.computedGeometry.get("closed"));
+    expect(open).toMatchObject({ start: { x: 0, y: 160 }, end: { x: 2e-9, y: 160 }, closed: false });
+    expect(open.length).toBeCloseTo(2.75e-9, 16);
+    expect(open.segments.map(({ start, end }) => [start.x, start.y, end.x, end.y]))
+      .toEqual([[0, 160, 1.5e-9, 160], [0.75e-9, 160, 2e-9, 160]]);
+    expect(closed).toMatchObject({ start: { x: 1.5e-9, y: 160 }, end: { x: 2e-9, y: 160 }, closed: true });
+    expect(closed.length).toBeCloseTo(2.75e-9, 16);
+    expect(closed.segments.map(({ start, end }) => [start.x, start.y, end.x, end.y]))
+      .toEqual([[1.5e-9, 160, 0, 160], [0.75e-9, 160, 2e-9, 160]]);
+    expect(result.computedGeometry.get("closureA")).toMatchObject({
+      start: { x: 0, y: 160 }, end: { x: 1.5e-9, y: 160 }
+    });
+    expect(result.computedGeometry.get("closureB")).toMatchObject({
+      start: { x: 0.75e-9, y: 160 }, end: { x: 2e-9, y: 160 }
+    });
+  });
+
   it("reverses first Bezier, directed-arc, and multi-primitive paths without changing their sources", () => {
     const result = evaluateElements([
       point("curveStart", 10, 0), point("curveEnd", 0, 0), point("curveNext", 20, 0),

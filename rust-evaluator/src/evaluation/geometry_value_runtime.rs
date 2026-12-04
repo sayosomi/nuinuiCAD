@@ -2121,42 +2121,58 @@ fn orient_joined_path_segments(
     source_groups: &[Vec<SourceSegment>],
     closed: bool,
     reverse_first: bool,
-) -> Result<Vec<SourceSegment>, JoinedPathOrientationError> {
-    let mut oriented = Vec::<SourceSegment>::new();
+) -> Result<Vec<bool>, JoinedPathOrientationError> {
+    let mut reversals = Vec::with_capacity(source_groups.len());
+    let mut chain_start = None;
+    let mut chain_end = None;
     for (index, authored_segments) in source_groups.iter().enumerate() {
-        let segments = if index == 0 && reverse_first {
-            authored_segments
-                .iter()
-                .rev()
-                .map(reverse_source_segment)
-                .collect::<Vec<_>>()
+        let first = authored_segments
+            .first()
+            .expect("validated path has segments");
+        let last = authored_segments
+            .last()
+            .expect("validated path has segments");
+        let authored_start = source_start(first);
+        let authored_end = source_end(last);
+        let reversed = if index == 0 {
+            reverse_first
         } else {
-            authored_segments.clone()
-        };
-        let first = segments.first().expect("validated path has segments");
-        let last = segments.last().expect("validated path has segments");
-        if let Some(previous_end) = oriented.last().map(source_end) {
-            if line_length(previous_end, source_start(first)) <= EPSILON {
-                oriented.extend(segments);
-            } else if line_length(previous_end, source_end(last)) <= EPSILON {
-                oriented.extend(segments.iter().rev().map(reverse_source_segment));
+            let previous_end = chain_end.expect("previous path endpoint");
+            if line_length(previous_end, authored_start) <= EPSILON {
+                false
+            } else if line_length(previous_end, authored_end) <= EPSILON {
+                true
             } else {
                 return Err(JoinedPathOrientationError::Continuity(
                     "join geometry value construction paths are not continuous in the specified order.".to_owned(),
                 ));
             }
-        } else {
-            oriented.extend(segments);
+        };
+        if index == 0 {
+            chain_start = Some(if reversed {
+                authored_end
+            } else {
+                authored_start
+            });
         }
+        chain_end = Some(if reversed {
+            authored_start
+        } else {
+            authored_end
+        });
+        reversals.push(reversed);
     }
-    let first_segment = oriented.first().expect("non-empty input paths");
-    let last_segment = oriented.last().expect("non-empty input paths");
-    if closed && line_length(source_end(last_segment), source_start(first_segment)) > EPSILON {
+    if closed
+        && line_length(
+            chain_end.expect("non-empty input paths"),
+            chain_start.expect("non-empty input paths"),
+        ) > EPSILON
+    {
         return Err(JoinedPathOrientationError::Closure(
             "join geometry value construction is closed but the final path does not connect to the first path.".to_owned(),
         ));
     }
-    Ok(oriented)
+    Ok(reversals)
 }
 
 fn joined_path_segment_value(segment: &SourceSegment) -> Option<Value> {
@@ -2237,13 +2253,7 @@ fn joined_path_json(geometries: &[Value], closed: bool) -> Result<Value, String>
                 .map(Vec::len),
             _ => None,
         };
-        if expected_segment_count != Some(segments.len())
-            || segments
-                .iter()
-                .map(joined_path_segment_value)
-                .collect::<Option<Vec<_>>>()
-                .is_none()
-        {
+        if expected_segment_count != Some(segments.len()) {
             return Err(
                 "join geometry value construction inputs are unavailable or invalid.".to_owned(),
             );
@@ -2251,16 +2261,31 @@ fn joined_path_json(geometries: &[Value], closed: bool) -> Result<Value, String>
         source_groups.push(segments);
     }
     let authored_attempt = orient_joined_path_segments(&source_groups, closed, false);
-    let oriented = match authored_attempt {
-        Ok(oriented) => oriented,
+    let reversals = match authored_attempt {
+        Ok(reversals) => reversals,
         Err(authored_failure) if source_groups.len() >= 2 => {
             match orient_joined_path_segments(&source_groups, closed, true) {
-                Ok(oriented) => oriented,
+                Ok(reversals) => reversals,
                 Err(_) => return Err(authored_failure.message()),
             }
         }
         Err(failure) => return Err(failure.message()),
     };
+    let oriented = source_groups
+        .into_iter()
+        .zip(reversals)
+        .flat_map(|(group, reversed)| {
+            if reversed {
+                group
+                    .into_iter()
+                    .rev()
+                    .map(|segment| reverse_source_segment(&segment))
+                    .collect::<Vec<_>>()
+            } else {
+                group
+            }
+        })
+        .collect::<Vec<_>>();
     let segments = oriented
         .iter()
         .map(joined_path_segment_value)

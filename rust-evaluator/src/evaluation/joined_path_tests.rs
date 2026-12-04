@@ -296,6 +296,89 @@ fn first_path_retry_uses_shared_epsilon_without_snapping() {
 }
 
 #[test]
+fn retries_first_path_when_only_authored_closure_fails() {
+    let result = evaluate_document_input(EvaluationInput {
+        evaluation_order: None,
+        geometry_input_targets: None,
+        geometry_collection_nodes: None,
+        geometry_value_program: None,
+        module_materialization: None,
+        property_bindings: None,
+        control_boolean_bindings: None,
+        condition_expressions: None,
+        text_templates: None,
+        text_property_bindings: None,
+        transformation_recipes: None,
+        source_statement_indices: None,
+        elements: vec![
+            free_point("a_start", "A Start", 0.0, 160.0),
+            free_point("a_end", "A End", 1.5e-9, 160.0),
+            free_point("b_start", "B Start", 0.75e-9, 160.0),
+            free_point("b_end", "B End", 2.0e-9, 160.0),
+            line("a", "A", "a_start", "a_end"),
+            line("b", "B", "b_start", "b_end"),
+            element(
+                json!({ "id": "open", "name": "Open", "type": "joinedPath", "activity": "visible", "pathIds": ["a", "b"], "closed": false }),
+            ),
+            element(
+                json!({ "id": "closed", "name": "Closed", "type": "joinedPath", "activity": "visible", "pathIds": ["a", "b"], "closed": true }),
+            ),
+        ],
+        evaluation_limit_index: None,
+        drawing_modifiers: None,
+        scalar_expression_payload: None,
+        scalar_program: None,
+        binding_versions: None,
+    });
+
+    assert!(
+        result.errors.is_empty(),
+        "unexpected diagnostics: {:?}",
+        result.errors
+    );
+    let open = geometry(&result, "open");
+    assert_eq!(open["closed"], json!(false));
+    assert_eq!(open["segments"].as_array().unwrap().len(), 2);
+    assert_eq!(open["segments"][0]["start"]["x"], json!(0.0));
+    assert_eq!(open["segments"][0]["start"]["y"], json!(160.0));
+    assert_eq!(open["segments"][0]["end"]["x"], json!(1.5e-9));
+    assert_eq!(open["segments"][0]["end"]["y"], json!(160.0));
+    assert_eq!(open["segments"][1]["start"]["x"], json!(0.75e-9));
+    assert_eq!(open["segments"][1]["start"]["y"], json!(160.0));
+    assert_eq!(open["segments"][1]["end"]["x"], json!(2.0e-9));
+    assert_eq!(open["segments"][1]["end"]["y"], json!(160.0));
+    assert_eq!(open["start"]["y"], json!(160.0));
+    assert_eq!(open["end"]["y"], json!(160.0));
+    assert!((open["length"].as_f64().unwrap() - 2.75e-9).abs() < 1e-24);
+
+    let closed = geometry(&result, "closed");
+    assert_eq!(closed["closed"], json!(true));
+    assert_eq!(closed["start"]["x"], json!(1.5e-9));
+    assert_eq!(closed["start"]["y"], json!(160.0));
+    assert_eq!(closed["end"]["x"], json!(2.0e-9));
+    assert_eq!(closed["end"]["y"], json!(160.0));
+    assert_eq!(closed["segments"].as_array().unwrap().len(), 2);
+    assert_eq!(closed["segments"][0]["start"]["x"], json!(1.5e-9));
+    assert_eq!(closed["segments"][0]["start"]["y"], json!(160.0));
+    assert_eq!(closed["segments"][0]["end"]["x"], json!(0.0));
+    assert_eq!(closed["segments"][0]["end"]["y"], json!(160.0));
+    assert_eq!(closed["segments"][1]["start"]["x"], json!(0.75e-9));
+    assert_eq!(closed["segments"][1]["start"]["y"], json!(160.0));
+    assert_eq!(closed["segments"][1]["end"]["x"], json!(2.0e-9));
+    assert_eq!(closed["segments"][1]["end"]["y"], json!(160.0));
+    assert!((closed["length"].as_f64().unwrap() - 2.75e-9).abs() < 1e-24);
+
+    assert_eq!(geometry(&result, "a")["start"]["x"], json!(0.0));
+    assert_eq!(geometry(&result, "a")["start"]["y"], json!(160.0));
+    assert_eq!(geometry(&result, "a")["end"]["x"], json!(1.5e-9));
+    assert_eq!(geometry(&result, "a")["end"]["y"], json!(160.0));
+    assert_eq!(geometry(&result, "b")["start"]["x"], json!(0.75e-9));
+    assert_eq!(geometry(&result, "b")["start"]["y"], json!(160.0));
+    assert_eq!(geometry(&result, "b")["end"]["x"], json!(2.0e-9));
+    assert_eq!(geometry(&result, "b")["end"]["y"], json!(160.0));
+}
+
+#[test]
 fn reverses_first_bezier_arc_and_multi_primitive_path_with_independent_results() {
     let result = evaluate_document_input(EvaluationInput {
         evaluation_order: None,

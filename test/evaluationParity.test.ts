@@ -743,6 +743,52 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       expect(repeated.pathIds).toEqual([element("A").id, element("A").id]);
       expect(coordinates(repeated)).toEqual([[10, 0, 0, 0], [0, 0, 10, 0]]);
 
+      const closureOpen = result.computedGeometry.get(element("ClosureOpen").id);
+      const closureRetry = result.computedGeometry.get(element("ClosureRetry").id);
+      if (closureOpen?.kind !== "joinedPath" || closureRetry?.kind !== "joinedPath") {
+        throw new Error("expected closure control and closure-triggered retry results");
+      }
+      expect(closureOpen).toMatchObject({
+        pathIds: [element("ClosureA").id, element("ClosureB").id],
+        start: { x: 0, y: 160 }, end: { x: 2e-9, y: 160 }, closed: false
+      });
+      expect(closureOpen.length).toBeCloseTo(2.75e-9, 16);
+      expect(coordinates(closureOpen)).toEqual([
+        [0, 160, 1.5e-9, 160], [0.75e-9, 160, 2e-9, 160]
+      ]);
+      expect(closureRetry).toMatchObject({
+        pathIds: [element("ClosureA").id, element("ClosureB").id],
+        start: { x: 1.5e-9, y: 160 }, end: { x: 2e-9, y: 160 }, closed: true
+      });
+      expect(closureRetry.length).toBeCloseTo(2.75e-9, 16);
+      expect(coordinates(closureRetry)).toEqual([
+        [1.5e-9, 160, 0, 160], [0.75e-9, 160, 2e-9, 160]
+      ]);
+      expect(result.computedGeometry.get(element("ClosureA").id)).toMatchObject({
+        start: { x: 0, y: 160 }, end: { x: 1.5e-9, y: 160 }
+      });
+      expect(result.computedGeometry.get(element("ClosureB").id)).toMatchObject({
+        start: { x: 0.75e-9, y: 160 }, end: { x: 2e-9, y: 160 }
+      });
+
+      const closureOpenValue = valueFor(result, "ClosureOpenValue");
+      const closureRetryValue = valueFor(result, "ClosureRetryValue");
+      if (closureOpenValue?.kind !== "joinedPath" || closureRetryValue?.kind !== "joinedPath") {
+        throw new Error("expected pure closure control and retry values");
+      }
+      expect(closureOpenValue).toMatchObject({
+        start: { x: 0, y: 160 }, end: { x: 2e-9, y: 160 }, closed: false
+      });
+      expect(closureOpenValue.length).toBeCloseTo(2.75e-9, 16);
+      expect(closureOpenValue.segments.map(({ start, end }) => [start.x, start.y, end.x, end.y]))
+        .toEqual([[0, 160, 1.5e-9, 160], [0.75e-9, 160, 2e-9, 160]]);
+      expect(closureRetryValue).toMatchObject({
+        start: { x: 1.5e-9, y: 160 }, end: { x: 2e-9, y: 160 }, closed: true
+      });
+      expect(closureRetryValue.length).toBeCloseTo(2.75e-9, 16);
+      expect(closureRetryValue.segments.map(({ start, end }) => [start.x, start.y, end.x, end.y]))
+        .toEqual([[1.5e-9, 160, 0, 160], [0.75e-9, 160, 2e-9, 160]]);
+
       expect(valueFor(result, "P")).toMatchObject({
         kind: "joinedPath", start: { x: 0, y: 0 }, end: { x: 30, y: 0 }, length: 30, closed: false
       });
