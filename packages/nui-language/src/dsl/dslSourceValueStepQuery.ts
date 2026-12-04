@@ -16,6 +16,10 @@ import {
 } from "./dslTypedValueStep";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { parseDslNumericParameterSteps } from "./dslApplyArgs";
+import { argNameForParameter, parameterKeyForArg } from "./dslConstructions";
+import { dslRequiredValueTypeOf } from "./dslValueTypes";
+import { parseRecordConstructorFields, type RecordConstructorFieldSemantic } from "./recordSemanticAnalysis";
 import { resolveParameterTargetAt } from "./dslParameterSpans";
 import { findParameterDefinition } from "../parameters/parameterDefinitions";
 import { findNumericExpressionLiteralSpanAt } from "../geometry/numericExpressionLiteralSpan";
@@ -249,7 +253,7 @@ export const queryDslSourceValueStepIntent = (
   const custom = (plan: DslSourceValueStepPlan | null): DslSourceValueStepIntent =>
     plan ? { kind: "edit", plan } : { kind: "noop" };
 
-  if (statement.kind === "typedDeclaration" && statement.valueType?.kind === "number") {
+  if (statement.kind === "typedDeclaration" && dslRequiredValueTypeOf(statement.valueType)?.kind === "number") {
     const span = statement.payloadSpans.initializer;
     if (!span || !inSpan(span)) return { kind: "none" };
     if (statement.numericTypeOptions) return custom(typedPlan(source, compiled, statement, index, selection, direction));
@@ -261,7 +265,7 @@ export const queryDslSourceValueStepIntent = (
     return custom(typedPlan(source, compiled, statement, index, selection, direction));
   }
 
-  if (statement.kind === "typedDeclaration" && statement.valueType?.kind === "record") {
+  if (statement.kind === "typedDeclaration" && dslRequiredValueTypeOf(statement.valueType)?.kind === "record") {
     const initializer = statement.payloadSpans.initializer;
     if (!initializer || !inSpan(initializer)) return { kind: "none" };
     const records = compiled.sourceLexicalNamespace?.recordSemanticAnalysis;
@@ -269,14 +273,32 @@ export const queryDslSourceValueStepIntent = (
     if (!record?.typeIdentity) return { kind: "none", needsGraph: true };
     const ctor = record.constructor;
     if (!ctor?.targetTypeIdentity) return { kind: "none" };
-    const fields = ctor.fields.filter(field => inSpan(field.valueSpan));
-    if (fields.length !== 1 || fields[0]!.expectedType.kind !== "number") return { kind: "none" };
-    const [selected] = fields;
-    const field = records?.definitionsByStatementId.get(ctor.targetTypeIdentity)?.fields.find(
-      field => field.fieldIndex === selected!.field.fieldIndex
-    );
-    if (!field) return { kind: "none", needsGraph: true };
-    return field.numericTypeOptions ? { kind: "noop" } : nativeAt(selected!.valueSpan);
+    let recordIdentity = ctor.targetTypeIdentity;
+    let fields: readonly RecordConstructorFieldSemantic[] = ctor.fields;
+    // Follow the selected constructor field using the canonical nominal
+    // field identity and the existing named-field parser, not digit scanning.
+    for (;;) {
+      const matching = fields.filter(field => inSpan(field.valueSpan));
+      if (matching.length !== 1) return { kind: "none" };
+      const selected = matching[0]!;
+      if (selected.field.recordStatementId !== recordIdentity) return { kind: "none" };
+      const definition = records?.definitionsByStatementId.get(recordIdentity);
+      const field = definition?.fields.find(field => field.fieldIndex === selected.field.fieldIndex);
+      if (!field) return { kind: "none", needsGraph: true };
+      const requiredType = dslRequiredValueTypeOf(field.type);
+      if (requiredType?.kind === "number") {
+        return field.numericTypeOptions ? { kind: "noop" } : nativeAt(selected.valueSpan);
+      }
+      if (requiredType?.kind !== "record" || !requiredType.identity) return { kind: "none" };
+      const nested = records?.definitionsByStatementId.get(requiredType.identity);
+      if (!nested) return { kind: "none", needsGraph: true };
+      const parsed = parseRecordConstructorFields({
+        initializer: selected.value, initializerSpan: selected.valueSpan, definition: nested
+      });
+      if (!parsed || parsed.issues.length || parsed.name.split("::").at(-1) !== nested.name) return { kind: "none" };
+      recordIdentity = nested.statementId;
+      fields = parsed.fields;
+    }
   }
 
   if (statement.kind === "next") {
@@ -285,7 +307,7 @@ export const queryDslSourceValueStepIntent = (
     if (!resolved || resolved.kind !== "resolved" || resolved.declaration.kind !== "carry") return { kind: "none" };
     const owner = resolved.declaration.statement;
     const carry = owner.kind === "element" ? owner.forCarries?.find(candidate => candidate.name === resolved.declaration.name) : null;
-    if (!carry || carry.valueType?.kind !== "number") {
+    if (!carry || dslRequiredValueTypeOf(carry.valueType)?.kind !== "number") {
       return custom(typedPlan(source, compiled, statement, index, selection, direction));
     }
     return carry.numericTypeOptions ? custom(typedPlan(source, compiled, statement, index, selection, direction))
@@ -314,20 +336,33 @@ export const queryDslSourceValueStepIntent = (
     const binding = instance.parameterBindings.find(binding => binding.argumentSpan?.start === authored[0]!.valueSpan.start &&
       binding.argumentSpan.end === authored[0]!.valueSpan.end);
     const parameter = binding && definition?.parameters[binding.parameterIndex];
-    if (!parameter || parameter.valueType?.kind !== "number") return { kind: "none" };
+    if (!parameter || dslRequiredValueTypeOf(parameter.valueType)?.kind !== "number") return { kind: "none" };
     return parameter.numericTypeOptions ? { kind: "noop" } : nativeAt(authored[0]!.valueSpan);
   }
 
   if (statement.kind === "element") {
     const carries = statement.forCarries?.filter(carry => inSpan(carry.initializerSpan));
-    if (carries?.length === 1 && carries[0]!.valueType?.kind === "number") {
+    if (carries?.length === 1 && dslRequiredValueTypeOf(carries[0]!.valueType)?.kind === "number") {
       return carries[0]!.numericTypeOptions ? { kind: "noop" } : nativeAt(carries[0]!.initializerSpan);
     }
     if (statement.forCarries?.some(carry => inSpan(carry.typeSpan))) return { kind: "none" };
     if (statement.payloadSpans.steps && inSpan(statement.payloadSpans.steps)) return { kind: "none" };
     const element = compiled.sourceElementsByStatementIndex.get(index);
     const target = element ? resolveParameterTargetAt(logical.logicalText, element, caret) : null;
-    if (!target && statement.payloadSpans.steps) return { kind: "noop" };
+    if (!target && statement.payloadSpans.steps) {
+      const candidates = Object.entries(statement.payloadSpans)
+        .filter(([key, span]) => key !== "steps" && numericAt(span) !== null);
+      if (candidates.length !== 1 || !statement.type) return { kind: "none" };
+      const [argName, span] = candidates[0]!;
+      const stepsSpan = statement.payloadSpans.steps;
+      const { steps, invalidCount } = parseDslNumericParameterSteps(logical.logicalText.slice(stepsSpan.start, stepsSpan.end));
+      if (invalidCount) return { kind: "noop" };
+      const type = statement.type;
+      const targetKey = parameterKeyForArg(type, argName);
+      const explicitForTarget = Object.keys(steps).some(key => key === targetKey ||
+        argNameForParameter(type, key.replace(/:(?:x|y)$/, "")) === argName);
+      return explicitForTarget ? { kind: "noop" } : nativeAt(span);
+    }
     if (target && element) {
       const definition = findParameterDefinition(element, target.parameterKey);
       if (definition && definition.kind !== "number") return custom(elementPlan(source, compiled, statement, index, selection, direction));

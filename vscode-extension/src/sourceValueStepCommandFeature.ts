@@ -35,6 +35,7 @@ export const registerVscodeSourceValueStepFeature = ({
   graphAuthorityFor?: (document: vscode.TextDocument) => Promise<SourceValueStepGraphAuthority | null>;
 }): vscode.Disposable => {
   let contextUpdate: Promise<void> = Promise.resolve();
+  let sourceGeneration = 0;
 
   const setContext = (available: boolean): void => {
     contextUpdate = contextUpdate
@@ -57,6 +58,7 @@ export const registerVscodeSourceValueStepFeature = ({
     const document = editor.document;
     const documentVersion = document.version;
     const documentUri = document.uri.toString();
+    const generation = sourceGeneration;
     const rawSource = document.getText();
     const source = normalizedSourceFor(rawSource);
     const selected = editor.selections[0]!;
@@ -85,7 +87,7 @@ export const registerVscodeSourceValueStepFeature = ({
     const sourceRevision = intent.kind === "edit" ? intent.plan.sourceRevision : intent.sourceRevision;
     const currentEditor = vscode.window.activeTextEditor;
     if (
-      currentEditor !== editor || !sourceValueStepIsAvailableForEditor(currentEditor) ||
+      generation !== sourceGeneration || currentEditor !== editor || !sourceValueStepIsAvailableForEditor(currentEditor) ||
       currentEditor.document !== document || document.uri.toString() !== documentUri ||
       document.version !== documentVersion || document.getText() !== rawSource ||
       session.getSourceRevision() !== localRevision ||
@@ -139,15 +141,28 @@ export const registerVscodeSourceValueStepFeature = ({
     VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID,
     () => execute(-1)
   );
-  const activeEditorListener = vscode.window.onDidChangeActiveTextEditor((editor) => refreshContext(editor));
+  const activeEditorListener = vscode.window.onDidChangeActiveTextEditor((editor) => {
+    sourceGeneration += 1;
+    refreshContext(editor);
+  });
   const selectionListener = vscode.window.onDidChangeTextEditorSelection((event) => {
-    if (event.textEditor === vscode.window.activeTextEditor) refreshContext(event.textEditor);
+    if (event.textEditor === vscode.window.activeTextEditor) {
+      sourceGeneration += 1;
+      refreshContext(event.textEditor);
+    }
   });
   const documentChangeListener = vscode.workspace.onDidChangeTextDocument((event) => {
     const editor = vscode.window.activeTextEditor;
-    if (editor && sameDocument(editor.document, event.document)) refreshContext(editor);
+    if (editor && sameDocument(editor.document, event.document)) {
+      sourceGeneration += 1;
+      refreshContext(editor);
+    }
   });
-  const closeListener = vscode.workspace.onDidCloseTextDocument(() => refreshContext(vscode.window.activeTextEditor));
+  const closeListener = vscode.workspace.onDidCloseTextDocument((document) => {
+    const editor = vscode.window.activeTextEditor;
+    if (editor && sameDocument(editor.document, document)) sourceGeneration += 1;
+    refreshContext(editor);
+  });
 
   refreshContext();
   return vscode.Disposable.from(
@@ -159,6 +174,6 @@ export const registerVscodeSourceValueStepFeature = ({
     selectionListener,
     documentChangeListener,
     closeListener,
-    { dispose: () => setContext(false) }
+    { dispose: () => { sourceGeneration += 1; setContext(false); } }
   );
 };

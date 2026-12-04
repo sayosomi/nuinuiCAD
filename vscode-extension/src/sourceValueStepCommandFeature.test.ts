@@ -190,7 +190,7 @@ describe("VS Code Source Value Step feature", () => {
     feature.dispose();
   });
 
-  it.each(["current", "selection", "document", "graph"] as const)(
+  it.each(["current", "selection", "document", "graph", "restored selection", "restored editor"] as const)(
     "#1830 dispatches a graph-resolved native intent only while %s is current",
     async (subject) => {
       const source = "nui 1\nconst Size: number = 4";
@@ -205,6 +205,19 @@ describe("VS Code Source Value Step feature", () => {
         await Promise.resolve();
         if (subject === "selection") editor.selections = [cursor(0)];
         if (subject === "document") document.version += 1;
+        if (subject === "restored selection") {
+          const original = editor.selections;
+          editor.selections = [cursor(0)];
+          mocks.selectionListeners.forEach(listener => listener({ textEditor: editor }));
+          editor.selections = original;
+          mocks.selectionListeners.forEach(listener => listener({ textEditor: editor }));
+        }
+        if (subject === "restored editor") {
+          mocks.activeTextEditor = undefined;
+          mocks.activeEditorListeners.forEach(listener => listener(undefined));
+          mocks.activeTextEditor = editor;
+          mocks.activeEditorListeners.forEach(listener => listener(editor));
+        }
         return { semantic: { ...semantic, sourceText: source }, isCurrent: () => subject !== "graph" };
       });
       mocks.activeTextEditor = editor;

@@ -207,6 +207,13 @@ describe("#1830 Source Value Step intent", () => {
   });
 
   const matrix = [
+    { lines: ["const N: number? = 42"], token: "42", kind: "native" },
+    { lines: ["record R(width: number?)", "const N: R = R(width: 42)"], token: "42", kind: "native" },
+    { lines: ["module M(width: number?) {", "}", "instance N = M(width: 42)"], token: "42", kind: "native" },
+    { lines: ["record R(width: number)", "record S(r: R)", "const N: S = S(r: R(width: 42))"], token: "42", kind: "native" },
+    { lines: ["record R(width: number(step: 0.1))", "record S(r: R)", "const N: S = S(r: R(width: 42))"], token: "42", kind: "noop" },
+    { lines: ["module M() {", "  point P = coordinate(x: 41, y: 42, steps: [x: 0.1])", "}"], token: "42", kind: "native" },
+    { lines: ["module M() {", "  point P = coordinate(x: 41, y: 42, steps: [x: 0.1])", "}"], token: "41", kind: "noop" },
     { lines: ["const N: boolean = true"], token: "true", kind: "edit", replacement: "false" },
     { lines: ["const N: choice(left, right) = @left"], token: "@left", kind: "edit", replacement: "@right" },
     { lines: ["const N: number = 4.25"], token: "4.25", kind: "native" },
