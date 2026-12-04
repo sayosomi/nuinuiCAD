@@ -1527,38 +1527,89 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(latestObservation()?.snapshot).toMatchObject({
       selectedElementIds: [], canvasCanSelectInstance: false
     });
+    const withdrawal = {
+      type: "canvasObservationPublication", snapshot: null, documentVersion: issue1651DocumentVersion
+    };
+    const withRevision = (graphPublication: typeof publication, revision: number) => ({
+      ...graphPublication,
+      graph: { ...graphPublication.graph, revision },
+      canvasRuntime: { ...graphPublication.canvasRuntime!, graphRevision: revision }
+    });
+    const revision = publication.graph.revision;
+    const wrongSourceRevision = withRevision(publication, revision + 1);
     choose(a.id);
+    expect(latestObservation()?.snapshot?.selectedElementIds).toEqual([a.id]);
+    await send({
+      ...wrongSourceRevision,
+      canvasRuntime: {
+        ...wrongSourceRevision.canvasRuntime,
+        rootSourceRevision: wrongSourceRevision.canvasRuntime.rootSourceRevision + 1
+      }
+    });
+    expect(latestObservation()).toEqual(withdrawal);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([a.id]);
+
+    // A still exists in the new valid graph. It is current again without
+    // changing the UI selection just to satisfy the observation checks.
+    await send(withRevision(publication, revision + 2));
+    expect(latestObservation()?.snapshot).toMatchObject({
+      selectedElementIds: [a.id], compiledDocumentRevision: revision + 2,
+      selectedElementSources: [], coordinatePointConversionTargetIds: []
+    });
+
+    choose(imported.id);
+    expect(latestObservation()?.snapshot?.selectedElementIds).toEqual([imported.id]);
     await send({
       type: "multiDocumentGraphPublication", status: "invalidated", graph: null,
       hostDocumentUri: issue1651RootDocumentUri, documentVersion: issue1651DocumentVersion
     });
-    expect(latestObservation()).toEqual({
-      type: "canvasObservationPublication", snapshot: null, documentVersion: issue1651DocumentVersion
+    expect(latestObservation()).toEqual(withdrawal);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([imported.id]);
+    await send({
+      ...withRevision(publication, revision + 3),
+      graph: { ...publication.graph, revision: revision + 3, valid: false },
+      canvasRuntime: null
     });
+    expect(latestObservation()).toEqual(withdrawal);
+    await send({ type: "canvasSourceDefinitionRequest", requestId: 18379 });
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "canvasSourceDefinitionResult", requestId: 18379, range: null
+    }));
 
-    choose(null);
-    const revision = publication.graph.revision + 1;
-    const renewed = {
-      ...publication,
-      graph: { ...publication.graph, revision },
-      canvasRuntime: { ...publication.canvasRuntime!, graphRevision: revision }
-    };
+    // Keep the old selection and eligibility in the UI while the Host
+    // publishes a real new dependency graph without that imported point.
+    const recovered = await buildIssue1651ImportedModuleCanvasEditFixture(false);
+    expect(recovered.source).toBe(source);
+    expect(recovered.publication.documentVersion).toBe(issue1651DocumentVersion);
+    expect(recovered.publication.graph.valid).toBe(true);
+    expect(recovered.runtimePresentation.elements.some(element => element.id === imported.id)).toBe(false);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([imported.id]);
+    expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(imported.id)).toBe(true);
     api.postMessage.mockClear();
-    await send({
-      ...renewed,
-      canvasRuntime: { ...renewed.canvasRuntime, rootSourceRevision: renewed.canvasRuntime.rootSourceRevision + 1 }
-    });
-    expect(latestObservation()).toBeUndefined();
-    await send({
-      ...renewed,
-      graph: { ...renewed.graph, revision: revision + 1 },
-      canvasRuntime: { ...renewed.canvasRuntime, graphRevision: revision + 1 }
+    await send(withRevision(recovered.publication, revision + 4));
+    const recoveredSnapshots = api.postMessage.mock.calls.map(([message]) => message)
+      .filter(message => message.type === "canvasObservationPublication")
+      .map(message => message.snapshot);
+    expect(recoveredSnapshots.length).toBeGreaterThan(0);
+    for (const snapshot of recoveredSnapshots) {
+      expect(snapshot).toMatchObject({
+        documentVersion: issue1651DocumentVersion, compiledDocumentRevision: revision + 4,
+        selectedElementIds: [], selectedElementSources: [], coordinatePointConversionTargetIds: [],
+        canvasCanSelectInstance: false
+      });
+    }
+    // A subsequent normal user choice from the recovered graph publishes
+    // its current root element and never revives the removed imported ID.
+    const recoveredElements = recovered.runtimePresentation.elements;
+    const recoveredA = recoveredElements.find(element => element.name === "A")!;
+    act(() => {
+      const recoveredEligibility = new Set([recoveredA.id]);
+      useCadUiStore.getState().setCanvasSelectionEligibility(recoveredElements, recoveredEligibility);
+      replaceCanvasSelection([recoveredA.id], recoveredA.id, false, "requested", recoveredEligibility, recoveredElements);
     });
     expect(latestObservation()?.snapshot).toMatchObject({
-      selectedElementIds: [], compiledDocumentRevision: revision + 1
+      selectedElementIds: [recoveredA.id], selectedElementSources: [], compiledDocumentRevision: revision + 4
     });
-    choose(imported.id);
-    expect(latestObservation()?.snapshot?.selectedElementIds).toEqual([imported.id]);
 
     const localSource = issue1651RootSourceFor("A");
     await send({

@@ -5105,6 +5105,9 @@ describe("VS Code multi-document host lifecycle", () => {
       expect(current).toBeDefined();
       expect(current?.canvasRuntime).toBeNull();
     });
+    expect(latestCurrentPublicationFor(rootUri)?.documentVersion).toBe(publication?.documentVersion);
+    await expect(host.canvasSourceDefinitionFor(root, bodyId))
+      .resolves.toEqual({ handled: true, value: undefined });
     const diagnosticsState = host.diagnosticsStateFor(root);
     expect(diagnosticsState).toMatchObject({ status: "current", owner: "multi-document" });
     if (diagnosticsState.status === "current" && diagnosticsState.owner === "multi-document") {
@@ -5128,6 +5131,20 @@ describe("VS Code multi-document host lifecycle", () => {
       expect(current?.graph.valid).toBe(true);
       expect(current?.canvasRuntime?.preparedRustEvaluation.rustEligible).toBe(true);
     });
+
+    // The root is unchanged; dependency recovery is a different runtime
+    // universe when the saved Module no longer contains the former selection.
+    mocks.files.set(libraryPath, encoder.encode("nui 1\nexport module Panel() {\n}"));
+    mocks.watcherChangeListeners[0]?.(libraryUri);
+    await savedFileChanged.mock.results.at(-1)?.value;
+    const recovered = latestCurrentPublicationFor(rootUri);
+    expect(recovered?.documentVersion).toBe(publication?.documentVersion);
+    expect(recovered?.graph.valid).toBe(true);
+    const recoveredIds = recovered?.canvasRuntime?.preparedRustEvaluation.input.elements.map(element => element.id);
+    expect(recoveredIds).toBeDefined();
+    expect(recoveredIds).not.toContain(bodyId);
+    await expect(host.canvasSourceDefinitionFor(root, bodyId))
+      .resolves.toEqual({ handled: true, value: undefined });
 
     const invalidLibrary = "nui 1\nexport module Panel( {";
     mocks.files.set(libraryPath, encoder.encode(invalidLibrary));
