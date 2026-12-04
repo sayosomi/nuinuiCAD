@@ -1,3 +1,4 @@
+import type { ReferencePickPointRankingContext } from "./referencePickPointRanking";
 import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sameSavedCandidateSources } from "./referencePickExtractProjectionProof";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
@@ -523,6 +524,7 @@ export const startVscodeReferencePickCanvasSession = ({
 }): {
   session: VscodeReferencePickCanvasSession | null;
   result: VscodeReferencePickResult;
+  pointRanking?: ReferencePickPointRankingContext;
 } => {
   const rejected = (status: "stale" | "rejected"): VscodeReferencePickResult => ({
     type: "referencePickResult",
@@ -683,7 +685,11 @@ export const startVscodeReferencePickCanvasSession = ({
     snapshot,
     ...(candidateTarget.role === "numericPropertyBase" ? { numericCandidates } : {})
   };
-  return { session, result };
+  const namespace = candidateCompiled.sourceLexicalNamespace;
+  const pointRanking = namespace && candidateTarget.expectedGeometryInterface === "point" &&
+    candidateTarget.role !== "numericPropertyBase" && candidateTarget.syntax !== "transformationTarget"
+    ? { namespace, statementIndex: candidateTarget.sourceAnchor.statementIndex } : undefined;
+  return { session, result, ...(pointRanking ? { pointRanking } : {}) };
 };
 
 const optionBelongsToSession = (

@@ -10,7 +10,8 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { LEGACY_CANVAS_THEME } from "../components/canvasTheme";
 import { candidateWheelDeltaFor } from "../components/canvasCandidateWheel";
-import type { ReferencePickCandidate } from "../model/referencePickCandidates";
+import { referencePickCandidates, type ReferencePickCandidate } from "../model/referencePickCandidates";
+import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { ReferencePickHover, ReferencePickNumericPropertySession } from "../model/referencePickSession";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import type { CadElement, ComputedJoinedPath, ComputedLine, EvaluationResult } from "../types/geometry";
@@ -19,6 +20,7 @@ import { webviewPresentationFor } from "../../vscode-extension/src/webviewPresen
 import type { VscodeReferencePickCanvasSession } from "./referencePickCanvasSession";
 import { webviewCanvasPresentationFor } from "./webviewCanvasPresentation";
 import { VSCodeReferencePickOverlay } from "./VSCodeReferencePickOverlay";
+import { rankReferencePickPointHits } from "./referencePickPointRanking";
 import {
   compositeCssColorOver,
   contrastRatio,
@@ -138,6 +140,7 @@ const renderOverlay = (
     showCanvasGeometryNames?: boolean;
     viewportSize?: { width: number; height: number };
     visibleTopInset?: number;
+    rankPointHits?: Parameters<typeof VSCodeReferencePickOverlay>[0]["rankPointHits"];
   } = {},
   presentation?: ReturnType<typeof webviewCanvasPresentationFor>
 ) => {
@@ -156,6 +159,7 @@ const renderOverlay = (
       canvasFocusRef: { current: viewport },
       viewportSize: nextSurface.viewportSize ?? { width: 640, height: 480 },
       visibleTopInset: nextSurface.visibleTopInset,
+      rankPointHits: nextSurface.rankPointHits,
       canvasViewport: { panX: 0, panY: 0, zoom: 1 },
       canvasTheme: nextSurface.canvasTheme ?? LEGACY_CANVAS_THEME,
       elements: nextSurface.elements ?? [],
@@ -1169,6 +1173,69 @@ describe("VSCodeReferencePickOverlay", () => {
     expect(screen.queryByText(/length|angle/i)).not.toBeInTheDocument();
     second.view.unmount();
     second.viewport.remove();
+  });
+
+  it("#1839 ranks exact overlaps by source scope, then point kind, not reverse hit order", () => {
+    const source = `nui 1
+point RootPoint = coordinate(x: 0, y: 0)
+group Parent {
+  point ParentPoint = coordinate(x: 0, y: 0)
+  group Local {
+    point LocalPoint = coordinate(x: 0, y: 0)
+    line LocalEdge = segment(start: (0, 0), end: (50, 0))
+    group Child {
+      point ChildPoint = coordinate(x: 0, y: 0)
+    }
+    point Probe = from(source: LocalPoint)
+  }
+  group Sibling {
+    point SiblingPoint = coordinate(x: 0, y: 0)
+  }
+}
+group Far {
+  point FarPoint = coordinate(x: 0, y: 0)
+}`;
+    const compiled = compileFreshCanonicalText(source).currentCompiled;
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const target = queryDslReferencePickTarget({
+      source: { normalizedSource: source, sourceRevision },
+      position: source.indexOf("source: LocalPoint") + "source: ".length,
+      semantic: { sourceRevision, sourceText: source, compiled }
+    });
+    expect(target?.expectedGeometryInterface).toBe("point");
+    const elements = compiled.document!.elements;
+    const evaluation = evaluateElements(elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const matches = ["LocalPoint", "LocalEdge.start", "ParentPoint", "ChildPoint", "RootPoint", "SiblingPoint", "FarPoint"];
+    const candidates = referencePickCandidates({ compiled, evaluation, target }).flatMap(candidate => {
+      const options = candidate.options.filter(option => {
+        const reference = option.reference;
+        return matches.some(name => name === `${reference.base.split("::").at(-1)}${reference.pointKey ? `.${reference.pointKey}` : ""}`);
+      });
+      return options.length ? [{ ...candidate, options }] : [];
+    });
+    const rankPointHits = vi.fn<NonNullable<Parameters<typeof VSCodeReferencePickOverlay>[0]["rankPointHits"]>>(hits =>
+      rankReferencePickPointHits(hits, { namespace: compiled.sourceLexicalNamespace!, statementIndex: target!.sourceAnchor.statementIndex })
+    );
+    const { viewport, view, callbacks } = renderOverlay(sessionFor({
+      expectedGeometryInterface: "point", candidates
+    }), {}, { elements, evaluation, rankPointHits });
+    try {
+      expect(rankPointHits).not.toHaveBeenCalled();
+      fireEvent.pointerMove(viewport, { clientX: 320, clientY: 240 });
+      expect(rankPointHits).not.toHaveBeenCalled();
+      fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+      expect(rankPointHits).toHaveBeenCalledTimes(1);
+      const options = screen.getAllByRole("option").map(option => option.textContent ?? "");
+      expect(options.map(option => matches.find(name => option.includes(name)))).toEqual(matches);
+      expect(callbacks.onSelect).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      viewport.remove();
+    }
   });
 
   it("opens an exact-reference popup for overlapping point hits without changing the draft", () => {

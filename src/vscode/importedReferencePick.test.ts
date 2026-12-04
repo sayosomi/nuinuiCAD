@@ -182,3 +182,155 @@ it.each(["missing", "invalid"] as const)("#1623 %s imported dependency/instance 
   expect(f.compiled.diagnostics.some(d => d.severity === "error") || !f.graph.valid).toBe(true);
   expect(projectVscodeMultiDocumentCanvasRuntime({ ...f, graphRevision: 41 })).toBeNull();
 });
+
+const rankPerformance = process.env.NUINUI_PICK_RANK_BENCH === "1";
+const rankScenarios = rankPerformance ? [true, false] : [true];
+
+it.each(rankScenarios)("#1839 ranks public Module points by instance Source scope (imported=%s)", async imported => {
+  const { hitTestReferencePickPoints } = await import("../model/referencePickHitTest");
+  const { rankReferencePickPointHits } = await import("./referencePickPointRanking");
+  const { parseDslSnapshot } = await import("@nuinuicad/nui-language");
+  const definition = `export module M() {
+  export point Out = coordinate(x: 0, y: 0)
+}`;
+  const geometry = rankPerformance ? Array.from({ length: 1000 }, (_, i) =>
+    `point Filler${i} = coordinate(x: ${i < 12 ? 0 : i + 100}, y: ${i < 12 ? 0 : 10})`
+  ).join("\n") : "";
+  const normalizedSource = `nui 1
+${imported ? 'import "./definition.nui" as lib' : definition}
+${geometry}
+point RootPoint = coordinate(x: 0, y: 0)
+group Other {
+  instance Placed = ${imported ? "lib::" : ""}M()
+}
+group Local {
+  point Near = coordinate(x: 0, y: 0)
+  instance Placed = ${imported ? "lib::" : ""}M()
+  point Probe = from(source: Near)
+}`;
+  const sourceRevision = 12;
+  const source = { normalizedSource, sourceRevision };
+  const root = { ...source, kind: "root-current" as const, documentId: documentIdFromHost(uri) };
+  const graph = await buildMultiDocumentImportGraph({
+    root,
+    loader: { async loadSavedDependency() {
+      return { status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: documentIdFromHost("file:///workspace/patterns/definition.nui"),
+        savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:1839-public-rank"),
+        normalizedSource: `nui 1\n${definition}\n`
+      } };
+    } },
+    declarationContributors: [moduleDeclarationContributor]
+  });
+  expect(graph.valid).toBe(true);
+  const artifact = graph.nodes.get(root.documentId)!.artifact;
+  const compiled = compileDslDocument(normalizedSource, {
+    preparsed: artifact.parsed, sourceRevision,
+    assignedStatementIds: artifact.statementIdByStatementIndex,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+  });
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const evaluation = evaluateElements(compiled.document!.elements, buildEvaluationOptions({
+    compiledDocument: { ...compiled, document: compiled.document!, statementMap: compiled.statementMap!, majorVersion: compiled.majorVersion! },
+    evaluationLimitIndex: undefined
+  }));
+  expect(evaluation.errors).toEqual([]);
+  const normalizedSourceOffset = normalizedSource.indexOf("source: Near") + "source: ".length;
+  const target = queryDslReferencePickTarget({ source, position: normalizedSourceOffset, semantic: { sourceRevision, compiled } })!;
+  const request = { type: "referencePickStartRequest" as const, requestId: 1839, documentUri: uri, documentVersion: 7, normalizedSourceOffset,
+    targetProof: referencePickTargetProofFor(normalizedSource, target) };
+  const graphSnapshot = projectReferencePickGraphSnapshot({ request, evaluation, semantic: {
+    sourceDocumentUri: uri, rootDocumentId: uri, documentVersion: 7, graphRevision: 42,
+    sourceRevision, sourceText: normalizedSource, compiled
+  } });
+  expect(graphSnapshot).not.toBeNull();
+  const wire: NonNullable<typeof graphSnapshot> = JSON.parse(JSON.stringify(graphSnapshot));
+  const preparsed = parseDslSnapshot(source);
+  const local = compileDslDocument(normalizedSource, { preparsed, sourceRevision,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `rank-local:${i}`])) });
+  if (imported) expect(local.document).toBeNull();
+  expect(local.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(target.sourceAnchor.statementIndex)).not.toBe(target.sourceAnchor.scopeId);
+  const expected = ["Near", "Placed::Out", "RootPoint", "Other::Placed::Out"];
+  const hits = hitTestReferencePickPoints({
+    candidates: wire.session.candidates, screen: { x: 0, y: 0 }, worldToScreen: point => point
+  }).filter(hit => expected.includes(hit.option.reference.base));
+  expect(hits.map(hit => hit.option.reference.base)).not.toEqual(expected);
+  const ranked = rankReferencePickPointHits(hits, { namespace: local.sourceLexicalNamespace!, statementIndex: target.sourceAnchor.statementIndex });
+  expect(ranked.map(hit => hit.option.reference.base)).toEqual(expected);
+  expect(ranked.every(item => hits.includes(item))).toBe(true);
+  if (!rankPerformance) return;
+
+  const [{ render, fireEvent }, { createElement }, { VSCodeReferencePickOverlay }, { LEGACY_CANVAS_THEME }] = await Promise.all([
+    import("@testing-library/react"), import("react"), import("./VSCodeReferencePickOverlay"), import("../components/canvasTheme")
+  ]);
+  const viewport = document.createElement("div");
+  viewport.tabIndex = 0;
+  document.body.append(viewport);
+  const noop = () => undefined;
+  let rankCalls = 0;
+  let rankedHits = 0;
+  const overlay = render(createElement(VSCodeReferencePickOverlay, {
+    canvasFocusRef: { current: viewport },
+    viewportSize: { width: 640, height: 480 },
+    canvasViewport: { panX: 0, panY: 0, zoom: 1 },
+    canvasTheme: LEGACY_CANVAS_THEME,
+    elements: compiled.document!.elements,
+    evaluation,
+    visibilityProfiles: [],
+    activeVisibilityProfileId: null,
+    session: { ...wire.session, request },
+    onSelect: noop, onHover: noop, onConfirm: noop, onCancel: noop,
+    rankPointHits: clickHits => {
+      rankCalls++;
+      rankedHits += clickHits.length;
+      return rankReferencePickPointHits(clickHits, { namespace: local.sourceLexicalNamespace!, statementIndex: target.sourceAnchor.statementIndex });
+    }
+  }), { container: viewport });
+  const startDurations: number[] = [];
+  const clickDurations: number[] = [];
+  try {
+    expect(rankCalls).toBe(0);
+    for (let trial = -5; trial < 21; trial++) {
+      const start = performance.now();
+      if (imported) projectReferencePickGraphSnapshot({ request, evaluation, semantic: {
+        sourceDocumentUri: uri, rootDocumentId: uri, documentVersion: 7, graphRevision: 42,
+        sourceRevision, sourceText: normalizedSource, compiled
+      } });
+      else startVscodeReferencePickCanvasSession({
+        request, source, compiled, evaluation, evaluationIsCurrent: true,
+        authoritativeDocumentUri: uri, authoritativeDocumentVersion: 7
+      });
+      if (trial >= 0) startDurations.push(performance.now() - start);
+      const click = performance.now();
+      fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+      if (trial >= 0) clickDurations.push(performance.now() - click);
+      expect(viewport.querySelector('[role="listbox"]')).toBeTruthy();
+      fireEvent.keyDown(window, { key: "Escape" });
+    }
+    const summary = (values: number[]) => {
+      const ordered = [...values].sort((a, b) => a - b);
+      return { median: ordered[10], p25: ordered[5], p75: ordered[15] };
+    };
+    const isBase = process.env.NUINUI_PICK_RANK_BASE === "1";
+    expect(rankCalls).toBe(isBase ? 0 : 26);
+    if (!isBase) {
+      expect(rankedHits / rankCalls).toBeLessThan(30);
+      expect(wire.session.candidates.length).toBeGreaterThan(1000);
+    }
+    const result = JSON.stringify({
+      imported, geometry: compiled.document!.elements.length,
+      candidates: wire.session.candidates.length, trials: 21, warmup: 5,
+      rankCalls, rankedHits, start: summary(startDurations), click: summary(clickDurations)
+    });
+    const evidencePath = process.env.NUINUI_PICK_RANK_EVIDENCE;
+    if (evidencePath) {
+      const { appendFileSync } = await import("node:fs");
+      appendFileSync(evidencePath, result + "\n");
+    } else {
+      console.info("POINT_RANK_1839", result);
+    }
+  } finally {
+    overlay.unmount();
+    viewport.remove();
+  }
+}, 60_000);

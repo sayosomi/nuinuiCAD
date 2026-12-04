@@ -1,3 +1,5 @@
+import { rankReferencePickPointHits, type ReferencePickPointRankingContext } from "./referencePickPointRanking";
+import type { ReferencePickPointHit } from "../model/referencePickHitTest";
 import { referencePickGraphFreshness, type VscodeReferencePickGraphContext } from "./referencePickGraphSnapshot";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
@@ -159,6 +161,7 @@ export const useVSCodeReferencePickSession = ({
   currentContextFor,
   currentReferencePickAuthorityFor,
   prepareCandidateSnapshot,
+  pointRankingIsCurrent,
   canvasLayerPresentation,
   onBeforeSessionStart,
   canStart = () => true
@@ -170,6 +173,7 @@ export const useVSCodeReferencePickSession = ({
     request: ReferencePickStartRequest,
     current: VscodeReferencePickCurrentContext
   ) => Promise<VscodeReferencePickCanvasSnapshot | null>;
+  pointRankingIsCurrent?: (request: ReferencePickStartRequest, compiled: CompiledDslDocument) => boolean;
   /** The exact live Canvas Layer projection used by the host Canvas. */
   canvasLayerPresentation?: CanvasLayerPresentation;
   canStart?: () => boolean;
@@ -180,11 +184,19 @@ export const useVSCodeReferencePickSession = ({
   const pendingStartRequestRef = useRef<ReferencePickStartRequest | null>(null);
   const preparingRef = useRef<{ request: ReferencePickStartRequest } | null>(null);
   const activeCompiledRef = useRef<CompiledDslDocument | null>(null);
+  const pointRankingRef = useRef<{
+    request: ReferencePickStartRequest;
+    context: ReferencePickPointRankingContext;
+  } | null>(null);
   const [candidateSnapshot, setCandidateSnapshot] = useState<VscodeReferencePickCanvasSnapshot | null>(null);
   const canvasLayerPresentationRef = useRef(canvasLayerPresentation);
+  const pointRankingIsCurrentRef = useRef(pointRankingIsCurrent);
   useLayoutEffect(() => {
     canvasLayerPresentationRef.current = canvasLayerPresentation;
   }, [canvasLayerPresentation]);
+  useLayoutEffect(() => {
+    pointRankingIsCurrentRef.current = pointRankingIsCurrent;
+  }, [pointRankingIsCurrent]);
   const liveRef = useRef(true);
   useEffect(() => {
     liveRef.current = true;
@@ -200,6 +212,7 @@ export const useVSCodeReferencePickSession = ({
     setSession(next);
     if (!next) {
       activeCompiledRef.current = null;
+      pointRankingRef.current = null;
       setCandidateSnapshot(null);
     }
   }, []);
@@ -219,7 +232,8 @@ export const useVSCodeReferencePickSession = ({
     result: VscodeReferencePickResult,
     next: VscodeReferencePickCanvasSession | null,
     compiled: CompiledDslDocument,
-    projected?: VscodeReferencePickCanvasSnapshot
+    projected?: VscodeReferencePickCanvasSnapshot,
+    ranking?: ReferencePickPointRankingContext
   ) => {
     pendingStartRequestRef.current = null;
     if (next) onBeforeSessionStart?.();
@@ -229,6 +243,7 @@ export const useVSCodeReferencePickSession = ({
     replaceSession(next);
     if (next) {
       activeCompiledRef.current = compiled;
+      pointRankingRef.current = ranking ? { request: next.request, context: ranking } : null;
       setCandidateSnapshot(projected ?? null);
     }
   }, [api, onBeforeSessionStart, replaceSession]);
@@ -259,7 +274,7 @@ export const useVSCodeReferencePickSession = ({
     // render must not suppress incomplete-source projection. The projected
     // result and ordinary current/empty selections keep their existing policy.
     if (deferUnusableSnapshot && (started.result.status === "stale" || started.result.status === "rejected" || (started.session?.mode === "browse" && started.session.candidates.length === 0))) return false;
-    publishStart(started.result, started.session, current.compiled, projected);
+    publishStart(started.result, started.session, current.compiled, projected, started.pointRanking);
     return true;
   }, [publishStart]);
 
@@ -309,7 +324,20 @@ export const useVSCodeReferencePickSession = ({
     }
     if (message.graphSnapshot) {
       const prepared = message.graphSnapshot;
-      publishStart(prepared.result, { ...prepared.session, request: message }, current.compiled);
+      // The already matched Source revision and physical statement position
+      // identify the local index without comparing Host/Webview compiler IDs.
+      const anchor = message.targetProof?.sourceAnchor;
+      const statement = anchor && current.compiled.statements[anchor.statementIndex];
+      const namespace = current.compiled.sourceLexicalNamespace;
+      const ranking = namespace && anchor && statement &&
+        !(statement.kind === "element" && statement.extractPart) &&
+        statement.documentRange.from === anchor.statementRange.from &&
+        statement.documentRange.to === anchor.statementRange.to &&
+        prepared.session.target?.expectedGeometryInterface === "point" &&
+        prepared.session.target.role !== "numericPropertyBase" &&
+        prepared.session.target.syntax !== "transformationTarget"
+        ? { namespace, statementIndex: anchor.statementIndex } : undefined;
+      publishStart(prepared.result, { ...prepared.session, request: message }, current.compiled, undefined, ranking);
       return;
     }
     const needsProjection = !current.compiled.document || [...current.compiled.diagnostics, ...current.compiled.bindingIssueDiagnostics ?? []].some(d => d.severity === "error");
@@ -519,6 +547,16 @@ export const useVSCodeReferencePickSession = ({
     replaceSession(null);
   }, [api, replaceSession]);
 
+  const renderedRequest = session?.request;
+  const rankPointHits = useCallback((hits: ReferencePickPointHit[]) => {
+    const ranking = pointRankingRef.current;
+    const active = sessionRef.current;
+    const compiled = activeCompiledRef.current;
+    if (!ranking || !active?.target || active.request !== renderedRequest || active.request !== ranking.request || !compiled ||
+      pointRankingIsCurrentRef.current?.(active.request, compiled) === false) return hits;
+    return rankReferencePickPointHits(hits, ranking.context);
+  }, [renderedRequest]);
+
   const visibleSession = session
     ? visibleSessionForCanvasLayers(session, canvasLayerPresentation)
     : null;
@@ -526,6 +564,7 @@ export const useVSCodeReferencePickSession = ({
   return {
     session: visibleSession,
     candidateSnapshot,
+    rankPointHits,
     setHover,
     select,
     selectNumericProperty,
