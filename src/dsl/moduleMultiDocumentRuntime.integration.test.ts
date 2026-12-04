@@ -1643,7 +1643,7 @@ path Rendered = from(source: Use::Curve)`);
     expect(point && result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 13, y: 24 });
   });
 
-  it("resolves Canvas source definitions to qualified root and nested dependency documents", async () => {
+  it("uses the root Canvas caller for a nested dependency body (#1669)", async () => {
     const helper = savedSource("qualified-helper", "sha256:qualified-helper", [
       "nui 1",
       "export module Shift(input: point) {",
@@ -1661,7 +1661,8 @@ path Rendered = from(source: Use::Curve)`);
       "nui 1",
       "point Base = coordinate(x: 10, y: 20)",
       "import \"./qualified-library.nui\" as lib",
-      "instance use = lib::Outer(input: Base)"
+      "instance use = lib::Outer(input: Base)",
+      "instance second = lib::Outer(input: Base)"
     ].join("\n"));
     const { compiled } = await compileImported(root, new Map([
       [`${root.documentId}|./qualified-library.nui`, library],
@@ -1669,11 +1670,12 @@ path Rendered = from(source: Use::Curve)`);
     ]));
     if (!compiled.document) throw new Error("expected compiled document");
 
-    const moduleBody = compiled.document.elements.find((element) => element.name === "P");
+    const [moduleBody, secondBody] = compiled.document.elements.filter((element) => element.name === "P");
     const moduleInstance = compiled.document.elements.find((element) => element.name === "use");
     expect(moduleBody).toBeDefined();
+    expect(secondBody).toBeDefined();
     expect(moduleInstance).toBeDefined();
-    if (!moduleBody || !moduleInstance) return;
+    if (!moduleBody || !secondBody || !moduleInstance) throw new Error("missing runtime identities");
 
     const bodyTarget = queryDslCanvasSourceDefinitionQualified({
       source: root,
@@ -1682,16 +1684,34 @@ path Rendered = from(source: Use::Curve)`);
     });
     expect(bodyTarget).toEqual({
       source: {
-        kind: "dependency-saved",
-        documentId: helper.documentId,
-        savedSourceFingerprint: helper.savedSourceFingerprint
+        kind: "root-current",
+        documentId: root.documentId,
+        sourceRevision: root.sourceRevision
       },
-      sourceStatementIndex: 2,
+      sourceStatementIndex: 3,
       range: {
-        from: helper.normalizedSource.indexOf("P"),
-        to: helper.normalizedSource.indexOf("P") + 1
+        from: root.normalizedSource.indexOf("Outer"),
+        to: root.normalizedSource.indexOf("Outer") + "Outer".length
       }
     });
+
+    const secondTarget = queryDslCanvasSourceDefinitionQualified({ source: root, compiled, runtimeElementId: secondBody.id });
+    const secondFrom = root.normalizedSource.lastIndexOf("Outer");
+    expect(secondTarget).toEqual({
+      source: { kind: "root-current", documentId: root.documentId, sourceRevision: root.sourceRevision },
+      sourceStatementIndex: 4,
+      range: { from: secondFrom, to: secondFrom + "Outer".length }
+    });
+    const material = compiled.moduleMaterialization!;
+    const tampered = new Map(material.sourceExecutionPositionByRuntimeElementId).set(moduleBody.id, 4);
+    expect(queryDslCanvasSourceDefinitionQualified({
+      source: root,
+      compiled: { ...compiled, moduleMaterialization: { ...material, sourceExecutionPositionByRuntimeElementId: tampered } },
+      runtimeElementId: moduleBody.id
+    })).toBeNull();
+    expect(queryDslCanvasSourceDefinitionQualified({
+      source: { ...root, sourceRevision: root.sourceRevision + 1 }, compiled, runtimeElementId: moduleBody.id
+    })).toBeNull();
 
     const instanceTarget = queryDslCanvasSourceDefinitionQualified({
       source: root,

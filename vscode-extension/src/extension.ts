@@ -2538,6 +2538,11 @@ export const activate = (
       if (resolved.handled) {
         if (!resolved.value) return;
         const target = resolved.value;
+        const redirected = target.revalidateSourceAuthority;
+        const requestIsCurrent = () => session.document.version === message.documentVersion &&
+          sessions.get(session.documentUri, "canvas") === session &&
+          nextNavigationRequestId === message.requestId + 1 &&
+          session.inFlightCanvasHistory === null && canvasHistoryHandoffSession === null;
         let targetDocument: vscode.TextDocument;
         try {
           targetDocument = await vscode.workspace.openTextDocument(target.targetUri);
@@ -2549,6 +2554,8 @@ export const activate = (
           (target.sourceIdentity.kind === "dependency-saved" && targetDocument.isDirty) ||
           !normalizedRangeIsSafe(targetDocument, target.range)
         ) return;
+        if (redirected && (!requestIsCurrent() || !(await redirected()) ||
+            !requestIsCurrent() || !session.panel.active)) return;
         const targetRange = vscodeRangeForNormalized(
           targetDocument,
           targetDocument.getText(),
@@ -2561,7 +2568,7 @@ export const activate = (
             viewColumn: visibleEditor?.viewColumn ?? vscode.ViewColumn.Beside,
             preserveFocus: false,
             preview: false,
-            selection: new vscode.Range(targetRange.start, targetRange.start)
+            ...(redirected ? {} : { selection: new vscode.Range(targetRange.start, targetRange.start) })
           });
         } catch {
           return;
@@ -2571,11 +2578,18 @@ export const activate = (
           normalizedSourceFor(targetDocument.getText()) !== target.normalizedSource ||
           (target.sourceIdentity.kind === "dependency-saved" && targetDocument.isDirty)
         ) return;
+        if (redirected) {
+          // Opening the editor is asynchronous. Do not move its caret until
+          // the original graph-backed request and destination are still exact.
+          if (!requestIsCurrent() || !(await redirected()) || !requestIsCurrent()) return;
+          editor.selection = new vscode.Selection(targetRange.start, targetRange.start);
+        }
         try {
           await vscode.commands.executeCommand("editor.unfold");
         } catch {
           return;
         }
+        if (redirected && (!requestIsCurrent() || !(await redirected()) || !requestIsCurrent())) return;
         canvasFreePointAtPointerFeature?.setExplicitSourceAuthoringPosition(targetDocument, {
           documentVersion: targetDocument.version,
           line: targetRange.start.line,
