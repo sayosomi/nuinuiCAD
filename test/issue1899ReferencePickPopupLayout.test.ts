@@ -181,6 +181,12 @@ const canvasFocusRef = createRef();
 const root = createRoot(document.getElementById("canvas-root"));
 let chromeHeight = 56;
 let activeScenario = "browse";
+const pointerHoverEvents = [];
+const canonicalFixtureRibbonPositions = {
+  viewport: { x: 8, y: 120 },
+  display: { x: 8, y: 160 },
+  grid: { x: 8, y: 200 }
+};
 const selected = [];
 const selectedProperties = [];
 const canceled = [];
@@ -283,6 +289,7 @@ const hostAdapter = {
       onActivateOverlapCandidate: noop,
       onFocusCanvas: noop
     });
+    const session = activeSessions[activeScenario];
     return h("div", {
       "data-issue1899-scenario": activeScenario,
       "data-issue1899-canvas-size": viewportSize.width + "x" + viewportSize.height
@@ -296,9 +303,13 @@ const hostAdapter = {
       evaluation: activeEvaluation,
       visibilityProfiles: [],
       activeVisibilityProfileId: null,
-      session: activeSessions[activeScenario],
+      session,
       visibleTopInset: layout?.canvasModeChromeHeight,
-      onHover: noop,
+      onHover: (hover) => pointerHoverEvents.push({
+        requestId: session.request.requestId,
+        candidateElementId: hover?.candidateElementId ?? null,
+        reference: hover?.reference ?? null
+      }),
       onSelect: (selection) => selected.push(selection),
       onSelectNumericProperty: (property) => selectedProperties.push(property),
       onConfirm: noop,
@@ -323,7 +334,9 @@ const hostAdapter = {
     h(VSCodeCanvasRibbonOverlay, {
       canvasFocusRef,
       canvasViewport: viewport,
-      canvasRibbonPositions: {},
+      canvasRibbonPositions: activeScenario === "legalBrowse" || activeScenario === "legalTargetBound"
+        ? canonicalFixtureRibbonPositions
+        : {},
       viewportSize,
       canvasModeChromeHeight: layout?.canvasModeChromeHeight,
       ribbonCommandContext: {
@@ -384,9 +397,21 @@ window.issue1899Fixture = {
     layerToggleActivations.length = 0;
     ribbonCommandActivations.length = 0;
     modeBarActivations.length = 0;
+    pointerHoverEvents.length = 0;
     render();
   },
   sessionRequestId: () => activeSessions[activeScenario].request.requestId,
+  sessionIdentity: () => {
+    const session = activeSessions[activeScenario];
+    return {
+      requestId: session.request.requestId,
+      documentUri: session.request.documentUri,
+      documentVersion: session.request.documentVersion,
+      candidateElementIds: session.candidates.map(candidate => candidate.elementId)
+    };
+  },
+  clearPointerHoverEvents: () => { pointerHoverEvents.length = 0; },
+  pointerHoverEvents,
   selected,
   selectedProperties,
   canceled,
@@ -537,6 +562,18 @@ type Issue1899FixtureApi = {
     targetBoundSession: VscodeReferencePickCanvasSession;
   }) => void;
   sessionRequestId: () => number;
+  sessionIdentity: () => {
+    requestId: number;
+    documentUri: string;
+    documentVersion: number;
+    candidateElementIds: string[];
+  };
+  clearPointerHoverEvents: () => void;
+  pointerHoverEvents: {
+    requestId: number;
+    candidateElementId: string | null;
+    reference: { base: string } | null;
+  }[];
   selected: unknown[];
   selectedProperties: string[];
   canceled: number[];
@@ -750,6 +787,199 @@ const hostControlSnapshot = async (page: import("playwright").Page) => {
   });
 };
 
+type CanvasRelativePoint = { x: number; y: number };
+
+const canonicalHostControlsSnapshot = async (page: import("playwright").Page) =>
+  page.evaluate(() => {
+    const viewport = document.querySelector<HTMLElement>(".canvas-viewport")!;
+    const viewportRect = viewport.getBoundingClientRect();
+    const rect = (element: Element | null) => {
+      if (!element) return null;
+      const bounds = element.getBoundingClientRect();
+      return {
+        left: bounds.left - viewportRect.left,
+        right: bounds.right - viewportRect.left,
+        top: bounds.top - viewportRect.top,
+        bottom: bounds.bottom - viewportRect.top,
+        width: bounds.width,
+        height: bounds.height
+      };
+    };
+    const ribbons = Array.from(viewport.querySelectorAll<HTMLElement>(
+      ".command-ribbon-layer .command-ribbon[data-ribbon-id]"
+    )).map(ribbon => {
+      const button = ribbon.querySelector<HTMLButtonElement>("button:not(:disabled)");
+      const buttonRect = button?.getBoundingClientRect();
+      const buttonHit = buttonRect
+        ? document.elementFromPoint(buttonRect.left + buttonRect.width / 2, buttonRect.top + buttonRect.height / 2)
+        : null;
+      return {
+        id: ribbon.dataset.ribbonId ?? "",
+        rect: rect(ribbon),
+        visibility: getComputedStyle(ribbon).visibility,
+        buttonCount: ribbon.querySelectorAll("button:not(:disabled)").length,
+        representativeButtonHitAccess: Boolean(button && buttonHit?.closest("button") === button)
+      };
+    });
+    const layerPanel = viewport.querySelector<HTMLElement>(".canvas-layer-panel");
+    const layerCheckbox = layerPanel?.querySelector<HTMLInputElement>("input[type='checkbox']");
+    const layerRect = layerCheckbox?.getBoundingClientRect();
+    const layerHit = layerRect
+      ? document.elementFromPoint(layerRect.left + layerRect.width / 2, layerRect.top + layerRect.height / 2)
+      : null;
+    return {
+      viewport: rect(viewport),
+      modeChrome: rect(viewport.querySelector(".canvas-mode-chrome")),
+      session: window.issue1899Fixture.sessionIdentity(),
+      ribbons,
+      ribbonLayerVisibility: getComputedStyle(viewport.querySelector<HTMLElement>(".command-ribbon-layer")!).visibility,
+      layers: {
+        rect: rect(layerPanel),
+        visibility: layerPanel ? getComputedStyle(layerPanel).visibility : null,
+        checkboxRect: rect(layerCheckbox ?? null),
+        checkboxHitAccess: Boolean(layerCheckbox && layerHit === layerCheckbox)
+      },
+      popupCount: viewport.querySelectorAll("[data-reference-pick-ui='true'] > .canvas-overlap-candidate-menu").length
+    };
+  });
+
+const assertCanonicalHostControlsUsable = async (page: import("playwright").Page) => {
+  const controls = await canonicalHostControlsSnapshot(page);
+  expect(controls.popupCount, JSON.stringify(controls)).toBe(0);
+  expect(controls.ribbons.map(ribbon => ribbon.id).sort(), JSON.stringify(controls)).toEqual([
+    "display", "grid", "viewport"
+  ]);
+  expect(controls.ribbonLayerVisibility, JSON.stringify(controls)).toBe("visible");
+  for (const ribbon of controls.ribbons) {
+    expect(ribbon.visibility, JSON.stringify(controls)).toBe("visible");
+    expect(ribbon.buttonCount, JSON.stringify(controls)).toBeGreaterThan(0);
+    expect(ribbon.representativeButtonHitAccess, JSON.stringify(controls)).toBe(true);
+  }
+  expect(controls.layers.visibility, JSON.stringify(controls)).toBe("visible");
+  expect(controls.layers.checkboxHitAccess, JSON.stringify(controls)).toBe(true);
+  return controls;
+};
+
+const canvasInteractionDiagnostics = async (
+  page: import("playwright").Page,
+  canvasPoint: CanvasRelativePoint
+) => page.evaluate(({ x, y }) => {
+  const viewport = document.querySelector<HTMLElement>(".canvas-viewport")!;
+  const viewportRect = viewport.getBoundingClientRect();
+  const clientPoint = { x: viewportRect.left + x, y: viewportRect.top + y };
+  const target = document.elementFromPoint(clientPoint.x, clientPoint.y);
+  const drawingSurface = viewport.querySelector<HTMLElement>(".canvas-drawing-layer");
+  const describe = (element: Element | null) => {
+    if (!element) return null;
+    const bounds = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    return {
+      tag: element.tagName,
+      id: element.id,
+      className: element.getAttribute("class"),
+      role: element.getAttribute("role"),
+      text: element.textContent?.trim().slice(0, 80) ?? "",
+      rect: { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom, width: bounds.width, height: bounds.height },
+      visibility: style.visibility,
+      pointerEvents: style.pointerEvents,
+      zIndex: style.zIndex,
+      html: element.outerHTML.slice(0, 240)
+    };
+  };
+  const popupSelectors = [
+    ".reference-pick-candidate-tree",
+    ".reference-pick-candidate-menu",
+    ".reference-pick-numeric-property-menu"
+  ];
+  const popups = popupSelectors.flatMap(selector => Array.from(document.querySelectorAll<HTMLElement>(selector))
+    .map(popup => ({ selector, ...describe(popup)! })));
+  const path: Element[] = [];
+  for (let current = target; current; current = current.parentElement) path.push(current);
+  const session = window.issue1899Fixture.sessionIdentity();
+  return {
+    canvasPoint: { x, y },
+    clientPoint,
+    viewport: describe(viewport),
+    drawingSurface: describe(drawingSurface),
+    target: describe(target),
+    targetInsideDrawingSurface: Boolean(target && drawingSurface?.contains(target)),
+    targetInsideRibbon: Boolean(target?.closest(".command-ribbon-layer")),
+    targetInsideLayers: Boolean(target?.closest(".canvas-layer-panel")),
+    targetInsideModeChrome: Boolean(target?.closest(".canvas-mode-chrome")),
+    targetPath: path.slice(0, 8).map(element => ({ tag: element.tagName, className: element.getAttribute("class") })),
+    controls: {
+      modeChrome: describe(viewport.querySelector(".canvas-mode-chrome")),
+      ribbonLayer: describe(viewport.querySelector(".command-ribbon-layer")),
+      ribbons: Array.from(viewport.querySelectorAll<HTMLElement>(".command-ribbon-layer .command-ribbon[data-ribbon-id]"))
+        .map(ribbon => ({ id: ribbon.dataset.ribbonId, ...describe(ribbon)! })),
+      layers: describe(viewport.querySelector(".canvas-layer-panel"))
+    },
+    session,
+    hoverEvents: window.issue1899Fixture.pointerHoverEvents.slice(-8),
+    popupState: {
+      scenario: document.querySelector<HTMLElement>("[data-issue1899-scenario]")?.dataset.issue1899Scenario ?? null,
+      count: popups.length,
+      popups
+    }
+  };
+}, canvasPoint);
+
+const openCanonicalCandidatePopup = async (
+  page: import("playwright").Page,
+  session: VscodeReferencePickCanvasSession,
+  popupSelector: string,
+  canvasPoint: CanvasRelativePoint,
+  expectedHoverBase?: string
+) => {
+  const expectedCandidateIds = expectedHoverBase
+    ? session.candidates.filter(candidate => candidate.options.some(option =>
+        option.kind === "geometry" && option.reference.base === expectedHoverBase
+      )).map(candidate => candidate.elementId)
+    : session.candidates.map(candidate => candidate.elementId);
+  expect(expectedCandidateIds.length, `canonical session omitted hover candidate ${expectedHoverBase ?? "identity"}`)
+    .toBeGreaterThan(0);
+  const controlsBefore = await assertCanonicalHostControlsUsable(page);
+  const initial = await canvasInteractionDiagnostics(page, canvasPoint);
+  expect(initial.session.requestId, JSON.stringify(initial)).toBe(session.request.requestId);
+  expect(initial.session.candidateElementIds, JSON.stringify(initial)).toEqual(session.candidates.map(candidate => candidate.elementId));
+  await page.evaluate(() => window.issue1899Fixture.clearPointerHoverEvents());
+
+  await page.mouse.move(initial.clientPoint.x, initial.clientPoint.y);
+  try {
+    await page.waitForFunction(({ requestId, candidateIds }) => {
+      const fixture = window.issue1899Fixture;
+      const current = fixture.sessionIdentity();
+      return current.requestId === requestId && candidateIds.every(candidateId => current.candidateElementIds.includes(candidateId)) &&
+        fixture.pointerHoverEvents.some(event => event.requestId === requestId &&
+          event.candidateElementId !== null && candidateIds.includes(event.candidateElementId));
+    }, { requestId: session.request.requestId, candidateIds: expectedCandidateIds });
+  } catch (cause) {
+    const diagnostics = await canvasInteractionDiagnostics(page, canvasPoint);
+    throw new Error(`Reference Pick hover readiness failed: ${JSON.stringify(diagnostics)}`, { cause });
+  }
+
+  const ready = await canvasInteractionDiagnostics(page, canvasPoint);
+  const observedHover = ready.hoverEvents.find(event => event.requestId === session.request.requestId &&
+    event.candidateElementId !== null && expectedCandidateIds.includes(event.candidateElementId));
+  expect(ready.session.requestId, JSON.stringify(ready)).toBe(session.request.requestId);
+  expect(observedHover, JSON.stringify(ready)).toBeDefined();
+  if (expectedHoverBase) expect(observedHover?.reference?.base, JSON.stringify(ready)).toBe(expectedHoverBase);
+  expect(ready.popupState.count, JSON.stringify(ready)).toBe(0);
+  expect(ready.targetInsideDrawingSurface, JSON.stringify(ready)).toBe(true);
+  expect(ready.targetInsideRibbon, JSON.stringify(ready)).toBe(false);
+  expect(ready.targetInsideLayers, JSON.stringify(ready)).toBe(false);
+  expect(ready.targetInsideModeChrome, JSON.stringify(ready)).toBe(false);
+
+  await page.mouse.click(ready.clientPoint.x, ready.clientPoint.y);
+  try {
+    await page.locator(popupSelector).waitFor();
+  } catch (cause) {
+    const diagnostics = await canvasInteractionDiagnostics(page, canvasPoint);
+    throw new Error(`Reference Pick popup did not open at ${JSON.stringify(canvasPoint)}: ${JSON.stringify(diagnostics)}`, { cause });
+  }
+  return { controlsBefore, diagnostics: await canvasInteractionDiagnostics(page, canvasPoint) };
+};
+
 const assertPopupControlsSuppressed = async (page: import("playwright").Page) => {
   const state = await hostControlSnapshot(page);
   expect(state.popupCount).toBe(1);
@@ -866,9 +1096,8 @@ describe("Issue #1899 actual-browser popup layout", () => {
       const activePopup = ".reference-pick-candidate-tree";
       const activePopupLocator = page.locator(activePopup);
 
-      await page.mouse.click(30, 70);
+      await openCanonicalCandidatePopup(page, fixture.browseSession, activePopup, { x: 30, y: 70 }, "Probe");
       const seamTree = page.locator(activePopup);
-      await seamTree.waitFor();
       const browsePopupControls = await assertPopupControlsSuppressed(page);
       expect(browsePopupControls.layerPosition).toEqual(controlsBeforePopup.layerPosition);
       expect(browsePopupControls.ribbonPosition).toEqual(controlsBeforePopup.ribbonPosition);
@@ -933,11 +1162,18 @@ describe("Issue #1899 actual-browser popup layout", () => {
       }))).toEqual({ canvas: 0, page: 0, canvasSelections: [], history: [] });
       expect(await page.locator("[id^='canvas-overlap-candidate-']").count()).toBe(0);
 
-      await page.mouse.click(298, 226);
-      await seamTree.waitFor();
+      const edgeOpening = await openCanonicalCandidatePopup(
+        page, fixture.browseSession, activePopup, { x: 298, y: 226 }
+      );
       const edgePopupControls = await assertPopupControlsSuppressed(page);
       measured = await popupMetrics(page, activePopup);
       assertContained(measured, 320, 240, 56);
+      const viewportRibbonRect = edgeOpening.controlsBefore.ribbons.find(ribbon => ribbon.id === "viewport")?.rect;
+      if (!viewportRibbonRect) throw new Error(`Missing measured viewport ribbon rectangle: ${JSON.stringify(edgeOpening.controlsBefore)}`);
+      const overlapWidth = Math.max(0, Math.min(measured.right, viewportRibbonRect.right) - Math.max(measured.left, viewportRibbonRect.left));
+      const overlapHeight = Math.max(0, Math.min(measured.bottom, viewportRibbonRect.bottom) - Math.max(measured.top, viewportRibbonRect.top));
+      expect(overlapWidth * overlapHeight, JSON.stringify({ popup: measured, viewportRibbonRect, edgeOpening: edgeOpening.diagnostics }))
+        .toBeGreaterThan(0);
       expect(measured.left).toBeLessThan(298);
       expect(measured.top).toBeLessThan(226);
       expect(await assertActiveRowVisibleInPopup(page, activePopup)).toBe(true);
@@ -986,8 +1222,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(await page.evaluate(() => window.issue1899Fixture.sessionRequestId())).toBe(1899);
       expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
 
-      await page.mouse.click(290, 225);
-      await seamTree.waitFor();
+      await openCanonicalCandidatePopup(page, fixture.browseSession, activePopup, { x: 290, y: 225 });
       await assertPopupControlsSuppressed(page);
       measured = await popupMetrics(page, activePopup);
       assertContained(measured, 320, 240, 56);
@@ -1015,8 +1250,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
         if (occurrenceIndex === 2) {
           expect(await page.locator(".reference-pick-candidate-tree").count()).toBe(0);
           expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
-          await page.mouse.click(290, 225);
-          await seamTree.waitFor();
+          await openCanonicalCandidatePopup(page, fixture.browseSession, activePopup, { x: 290, y: 225 });
           await assertPopupControlsSuppressed(page);
         }
         const rootRow = await treeRowAtLabel(page, activePopup, 1, `Mark[${occurrenceIndex}]`);
@@ -1102,9 +1336,10 @@ describe("Issue #1899 actual-browser popup layout", () => {
       await page.evaluate(() => window.issue1899Fixture.setScenario("legalTargetBound"));
       await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalTargetBound']") !== null);
       const selectedCountBeforeTargetBound = await page.evaluate(() => window.issue1899Fixture.selected.length);
-      await page.mouse.click(30, 70);
+      await openCanonicalCandidatePopup(
+        page, fixture.targetBoundSession, ".reference-pick-candidate-menu", { x: 30, y: 70 }, "Probe"
+      );
       const targetPopup = page.locator(".reference-pick-candidate-menu");
-      await targetPopup.waitFor();
       const targetPopupControls = await assertPopupControlsSuppressed(page);
       measured = await popupMetrics(page, ".reference-pick-candidate-menu");
       assertContained(measured, 320, 240, 56);
@@ -1433,8 +1668,9 @@ describe("Issue #1899 actual-browser popup layout", () => {
       await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
       await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalBrowse']") !== null);
       const controlsBeforePopup = await assertPopupControlsRestored(page);
-      await page.mouse.click(30, 70);
-      await page.locator(".reference-pick-candidate-tree").waitFor();
+      await openCanonicalCandidatePopup(
+        page, fixture.browseSession, ".reference-pick-candidate-tree", { x: 30, y: 70 }, "Probe"
+      );
       await assertPopupControlsSuppressed(page);
 
       const cancelButton = page.getByRole("button", { name: "Cancel" });
