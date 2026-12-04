@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
@@ -71,6 +71,7 @@ const resolveTestSessionPath = (path: string): string => {
 type ShortSessionFileSystemHooks = {
   parentStat?: (stat: fs.Stats) => fs.Stats;
   sessionStat?: (path: string, stat: fs.Stats) => fs.Stats;
+  virtualSessionName?: string;
 };
 
 const createShortSessionTestFileSystem = (
@@ -84,11 +85,26 @@ const createShortSessionTestFileSystem = (
   const actualParent = fs.realpathSync(actualParentPath);
   const mapPath = (path: string): string => {
     const normalizedPath = path.replaceAll("\\", "/");
+    const mappings = [...virtualSessionMappings.entries()].sort(([left], [right]) => right.length - left.length);
+    for (const [virtualPath, actualPath] of mappings) {
+      if (normalizedPath === virtualPath || normalizedPath.startsWith(`${virtualPath}/`)) {
+        return join(actualPath, normalizedPath.slice(virtualPath.length + 1));
+      }
+    }
     if (normalizedPath === virtualParent) return actualParent;
     if (normalizedPath.startsWith(`${virtualParent}/`)) return join(actualParent, normalizedPath.slice(virtualParent.length + 1));
     return path;
   };
   const unmapPath = (path: string): string => {
+    const normalizedPath = path.replaceAll("\\", "/");
+    const mappings = [...virtualSessionMappings.entries()].sort(([, left], [, right]) => right.length - left.length);
+    for (const [virtualPath, actualPath] of mappings) {
+      const normalizedActualPath = actualPath.replaceAll("\\", "/");
+      if (normalizedPath === normalizedActualPath || normalizedPath.startsWith(`${normalizedActualPath}/`)) {
+        const suffix = normalizedPath.slice(normalizedActualPath.length).replace(/^\/+/, "");
+        return suffix === "" ? virtualPath : posix.join(virtualPath, suffix);
+      }
+    }
     const pathFromParent = relative(actualParent, path);
     if (pathFromParent === "" || (pathFromParent !== ".." && !pathFromParent.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`))) {
       return pathFromParent === "" ? virtualParent : posix.join(virtualParent, pathFromParent.replaceAll("\\", "/"));
@@ -104,7 +120,7 @@ const createShortSessionTestFileSystem = (
             throw new Error(`Unexpected isolated session prefix: ${prefix}`);
           }
           const actualPath = target.mkdtempSync(join(actualParent, "nui-"));
-          const virtualPath = posix.join(virtualParent, basename(actualPath));
+          const virtualPath = posix.join(virtualParent, hooks.virtualSessionName ?? basename(actualPath));
           virtualSessionMappings.set(virtualPath, actualPath);
           allocatedSessionRoots.push(virtualPath);
           return virtualPath;
@@ -141,6 +157,124 @@ const createShortSessionTestFileSystem = (
   }) as DogfoodFileSystem;
   shortSessionFileSystems.add(fileSystem);
   return fileSystem;
+};
+
+type BoundedSubprocessResult = {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  error: Error | undefined;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+};
+
+const realNpmSubprocessTimeoutMs = 30_000;
+
+const processGroupExists = (processGroupId: number): boolean => {
+  try {
+    process.kill(-processGroupId, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return false;
+    if (code === "EPERM") return true;
+    throw error;
+  }
+};
+
+const signalOwnedProcessGroup = (processGroupId: number, signal: NodeJS.Signals): void => {
+  try {
+    process.kill(-processGroupId, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+};
+
+const waitForProcessGroupExit = async (processGroupId: number, timeoutMs: number): Promise<boolean> => {
+  const deadline = Date.now() + timeoutMs;
+  while (processGroupExists(processGroupId)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise<void>((resolveWait) => setTimeout(resolveWait, 25));
+  }
+  return true;
+};
+
+const stopOwnedProcessGroup = async (processGroupId: number): Promise<void> => {
+  if (!processGroupExists(processGroupId)) return;
+  signalOwnedProcessGroup(processGroupId, "SIGTERM");
+  if (await waitForProcessGroupExit(processGroupId, 1_000)) return;
+  signalOwnedProcessGroup(processGroupId, "SIGKILL");
+  if (await waitForProcessGroupExit(processGroupId, 5_000)) return;
+  throw new Error(`Owned npm subprocess group ${processGroupId} remained alive after SIGTERM and SIGKILL`);
+};
+
+const waitForCloseWithin = async <T>(closePromise: Promise<T>, timeoutMs: number): Promise<T | undefined> => {
+  let timeoutHandle: NodeJS.Timeout | undefined;
+  const outcome = await Promise.race([
+    closePromise.then((result) => ({ kind: "closed" as const, result })),
+    new Promise<{ kind: "timeout" }>((resolveTimeout) => {
+      timeoutHandle = setTimeout(() => resolveTimeout({ kind: "timeout" }), timeoutMs);
+    })
+  ]);
+  if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+  return outcome.kind === "closed" ? outcome.result : undefined;
+};
+
+const runBoundedDogfoodNpm = async (
+  script: "build" | "launch",
+  invalidArgument: string,
+  longTemporaryPath: string
+): Promise<BoundedSubprocessResult> => {
+  const child = spawn("npm", ["run", `dogfood:${script}`, "--", invalidArgument], {
+    cwd: process.cwd(),
+    detached: true,
+    env: {
+      ...process.env,
+      TMPDIR: longTemporaryPath,
+      XDG_RUNTIME_DIR: longTemporaryPath
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  let stdout = "";
+  let stderr = "";
+  let error: Error | undefined;
+  child.stdout?.on("data", (chunk: Buffer) => { stdout += String(chunk); });
+  child.stderr?.on("data", (chunk: Buffer) => { stderr += String(chunk); });
+  child.stdout?.once("error", (streamError) => { error ??= streamError; });
+  child.stderr?.once("error", (streamError) => { error ??= streamError; });
+
+  let resolveClose!: (result: { status: number | null; signal: NodeJS.Signals | null }) => void;
+  const closed = new Promise<{ status: number | null; signal: NodeJS.Signals | null }>((resolveClosePromise) => {
+    resolveClose = resolveClosePromise;
+  });
+  child.once("error", (spawnError) => { error = spawnError; });
+  child.once("close", (status, signal) => resolveClose({ status, signal: signal ?? null }));
+
+  let timeoutHandle: NodeJS.Timeout | undefined;
+  const timeout = new Promise<void>((resolveTimeout) => {
+    timeoutHandle = setTimeout(resolveTimeout, realNpmSubprocessTimeoutMs);
+  });
+  const firstResult = await Promise.race([
+    closed.then((result) => ({ kind: "closed" as const, result })),
+    timeout.then(() => ({ kind: "timeout" as const }))
+  ]);
+  if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+
+  const timedOut = firstResult.kind === "timeout";
+  let result: { status: number | null; signal: NodeJS.Signals | null };
+  if (timedOut) {
+    if (child.pid !== undefined) await stopOwnedProcessGroup(child.pid);
+    const afterTermination = await waitForCloseWithin(closed, 5_000);
+    if (afterTermination === undefined) {
+      throw new Error(`dogfood:${script} npm subprocess timed out and did not close after owned-process cleanup`);
+    }
+    result = afterTermination;
+  } else {
+    result = firstResult.result;
+    if (child.pid !== undefined) await stopOwnedProcessGroup(child.pid);
+  }
+
+  return { ...result, error, stdout, stderr, timedOut };
 };
 
 const writeText = (path: string, content: string): void => {
@@ -435,7 +569,7 @@ const createControlledSpawn = () => {
 };
 
 describe("dogfood snapshot identity and paths", () => {
-  it.skipIf(process.platform !== "darwin")("runs both npm dogfood scripts through the installed Node tsx preload with long temp paths", () => {
+  it.skipIf(process.platform !== "darwin")("runs both npm dogfood scripts through the installed Node tsx preload with long temp paths", async () => {
     const parent = temporaryDirectory();
     const longTemporaryPath = join(parent, "a".repeat(55), "長い作業用一時ディレクトリ".repeat(5), `runtime-${"b".repeat(45)}`);
     fs.mkdirSync(longTemporaryPath, { recursive: true });
@@ -446,16 +580,9 @@ describe("dogfood snapshot identity and paths", () => {
       ["build", "Unknown dogfood:build option"],
       ["launch", "Unknown dogfood:launch option"]
     ] as const) {
-      const result = spawnSync("npm", ["run", `dogfood:${script}`, "--", "--__nui1954_invalid"], {
-        cwd: process.cwd(),
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          TMPDIR: longTemporaryPath,
-          XDG_RUNTIME_DIR: longTemporaryPath
-        }
-      });
-      const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+      const result = await runBoundedDogfoodNpm(script, "--__nui1954_invalid", longTemporaryPath);
+      const output = `${result.stdout}${result.stderr}`;
+      expect(result.timedOut, `npm run dogfood:${script} exceeded ${realNpmSubprocessTimeoutMs}ms`).toBe(false);
       expect(result.error).toBeUndefined();
       expect(result.signal).toBeNull();
       expect(result.status).toBe(1);
@@ -1688,6 +1815,57 @@ describe("dogfood launcher validation and runtime boundary", () => {
     expect(fs.readFileSync(snapshotMetadataPath, "utf8")).toBe(originalSnapshotMetadata);
     expect(environment).toEqual(originalEnvironment);
     expect(process.env).toEqual(originalProcessEnvironment);
+  });
+
+  it.skipIf(process.platform !== "darwin")("rejects an over-budget multibyte short session before Japanese CLI or GUI launch", async () => {
+    const context = makeBuildContext();
+    context.dogfoodRoot = join(context.parent, `${"裁断パターン".repeat(12)}-dogfood`);
+    buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const application = makeMacApplicationFixture(context.parent);
+    const fixture = join(context.parent, "external fixture.nui");
+    writeText(fixture, "nui 1\n");
+    const virtualSessionName = `nui-${"長".repeat(40)}`;
+    const fileSystem = createShortSessionTestFileSystem(context, fs as unknown as DogfoodFileSystem, { virtualSessionName });
+    const messages: string[] = [];
+    const allocationsBefore = allocatedSessionRoots.length;
+    const executeFile = vi.fn(async (_command: string, args: string[]) => {
+      if (args.includes("--list-extensions")) {
+        writeJapaneseLanguagePackMetadata(
+          launchDirectoryArgument(args, "--user-data-dir"),
+          launchDirectoryArgument(args, "--extensions-dir")
+        );
+        return { stdout: "MS-CEINTL.vscode-language-pack-ja@1.0.0\n", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    });
+    const spawn = vi.fn(() => { throw new Error("GUI spawn reached after over-budget profile allocation"); });
+
+    const outcome = await launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
+    ], launchOverrides(context, {
+      fileSystem,
+      platform: "darwin",
+      validateMacApplication: async () => application,
+      executeFile,
+      spawn: spawn as unknown as DogfoodDependencies["spawn"],
+      print: (message) => messages.push(message)
+    })).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    const allocatedRoot = allocatedSessionRoots[allocationsBefore];
+    expect(allocatedRoot).toBeDefined();
+    expect(allocatedRoot).toContain("長".repeat(40));
+    const representativeSocketPath = posix.resolve(posix.join(allocatedRoot!, "u"), "1.14-main.sock");
+    expect(Buffer.byteLength(representativeSocketPath, "utf8")).toBeGreaterThan(103);
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toMatch(/socket path exceeds the macOS 103-byte limit \(lexical path is \d+ bytes\)/);
+    expect((outcome as Error).message).toContain(allocatedRoot!);
+    expect(messages).toContain(`Isolated root: ${allocatedRoot}`);
+    expect(fs.existsSync(resolveTestSessionPath(allocatedRoot!))).toBe(true);
+    expect(executeFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it.each(["symlink", "insecure permissions", "wrong owner"] as const)(
