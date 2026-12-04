@@ -11,6 +11,7 @@ import {
 import { analyzeCanvasOpenPhaseEvidence, createCanvasOpenPhaseRecorder, type CanvasOpenPhaseRecorder } from "../../src/performance/canvasOpenPhaseTracker";
 import type { CanvasOpenFrameAcknowledgement } from "../../src/performance/canvasOpenFrameObserver";
 import { createNuiRuntimeEvaluationService } from "./runtimeEvaluationService";
+import { registerVscodeShowEvaluationResultFeature } from "./showEvaluationResultCommandFeature";
 import { createOutputPreviewExportValidity } from "./outputPreviewExportValidity";
 import { CanvasImageResources } from "./canvasImageResources";
 import type { VscodeCanvasImageResources } from "../../src/vscode/protocol";
@@ -3854,6 +3855,21 @@ export const activate = (
     }),
     { providedCodeActionKinds: [...nuiRefactorCodeActionKinds] }
   );
+  const showEvaluationResultFeature = registerVscodeShowEvaluationResultFeature({
+    activeSourceEditor: activeNuiTextEditorForCommand,
+    rustProcessOwner,
+    language: extensionDisplayLanguage,
+    authorityFor: (document) => {
+      const key = documentKey(document);
+      const host = activeVscodeMultiDocumentHost();
+      const state = host?.diagnosticsStateFor(document);
+      if (!host || state?.status !== "current" || state.owner !== "local" ||
+          state.documentVersion !== document.version ||
+          compilerFailuresByUri.get(key)?.documentVersion === document.version) return null;
+      const session = languageAnalysisSessions.get(key);
+      return session ? { host, rootGeneration: state.rootGeneration, session } : null;
+    }
+  });
   const sourceValueStepFeature = registerVscodeSourceValueStepFeature({
     languageAnalysisSessionFor
   });
@@ -4133,6 +4149,7 @@ export const activate = (
     geometryReferenceRetargetFeature,
     refactorCodeActionProvider,
     sourceValueStepFeature,
+    showEvaluationResultFeature,
     generateRandomNumberFeature,
     canvasFreePointAtPointerFeature,
     sourceAuthoringPositionFeature,

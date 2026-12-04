@@ -60,6 +60,12 @@
     ],
     "keybindings": [
       {
+        "command": "nuinuiCAD.showEvaluationResult",
+        "key": "ctrl+shift+alt+v",
+        "mac": "ctrl+shift+v",
+        "when": "editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+      },
+      {
         "command": "nuinuiCAD.stepSourceValueForward.keybinding",
         "key": "ctrl+shift+.",
         "mac": "shift+cmd+.",
@@ -303,6 +309,10 @@
         },
         {
           "command": "nuinuiCAD.stepSourceValueBackward",
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+        },
+        {
+          "command": "nuinuiCAD.showEvaluationResult",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
         },
         {
@@ -699,6 +709,11 @@
           "command": "nuinuiCAD.stepSourceValueBackward",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget",
           "group": "3_value@2"
+        },
+        {
+          "command": "nuinuiCAD.showEvaluationResult",
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui",
+          "group": "3_value@3"
         }
       ]
     },
@@ -792,6 +807,12 @@
         "title": "%command.stepSourceValueBackward.title%",
         "category": "nuinuiCAD",
         "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget"
+      },
+      {
+        "command": "nuinuiCAD.showEvaluationResult",
+        "title": "%command.showEvaluationResult.title%",
+        "category": "nuinuiCAD",
+        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
       },
       {
         "command": "nuinuiCAD.generateRandomNumber",

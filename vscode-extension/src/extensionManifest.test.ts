@@ -882,7 +882,8 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.openOutputPreview", when: outputPreviewOpenFallbackContextWhen, group: "1_view@2" },
       { command: "nuinuiCAD.pickReferenceFromCanvas", when: referencePickContextWhen, group: "2_reference@1" },
       { command: "nuinuiCAD.stepSourceValueForward", when: sourceValueStepContextWhen, group: "3_value@1" },
-      { command: "nuinuiCAD.stepSourceValueBackward", when: sourceValueStepContextWhen, group: "3_value@2" }
+      { command: "nuinuiCAD.stepSourceValueBackward", when: sourceValueStepContextWhen, group: "3_value@2" },
+      { command: "nuinuiCAD.showEvaluationResult", when: sourcePaletteWhen, group: "3_value@3" }
     ]);
     const placements = Object.entries(menus ?? {});
     expect(placements.flatMap(([menu, items]) => items.filter(({ submenu }) => submenu === sourceContextMenuId)
@@ -954,7 +955,8 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD.openOutputPreview",
       "nuinuiCAD.pickReferenceFromCanvas",
       "nuinuiCAD.stepSourceValueForward",
-      "nuinuiCAD.stepSourceValueBackward"
+      "nuinuiCAD.stepSourceValueBackward",
+      "nuinuiCAD.showEvaluationResult"
     ]);
     expect(editorContextCommands).not.toContain("nuinuiCAD.inlineModuleInstance");
     expect(editorContextCommands).not.toContain("nuinuiCAD.extractModule");
@@ -1051,7 +1053,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(29);
+    expect(keybindings).toHaveLength(30);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",
@@ -1253,10 +1255,11 @@ describe("VS Code extension manifest keybindings", () => {
       "nuinuiCAD.outputPreviewRedo"
     ];
 
-    expect(keybindings).toHaveLength(existingBindingCommands.length + expectedNewBindings.length);
+    expect(keybindings).toHaveLength(existingBindingCommands.length + expectedNewBindings.length + 1);
     expect(keybindings.filter(({ command }) => newBindingCommands.includes(command))).toEqual(expectedNewBindings);
     expect(keybindings.every(({ command }) =>
-      existingBindingCommands.includes(command) || newBindingCommands.includes(command))).toBe(true);
+      existingBindingCommands.includes(command) || newBindingCommands.includes(command) ||
+      command === "nuinuiCAD.showEvaluationResult")).toBe(true);
     expect(expectedNewBindings.flatMap(({ key, mac }) => [key, mac].filter((shortcut): shortcut is string => typeof shortcut === "string"))
       .every((shortcut) => !shortcut.includes(" "))).toBe(true);
     expect(new Set(expectedNewBindings.map(({ command, key, when }) => `${command}::${key}::${when}`)).size)
@@ -1416,4 +1419,24 @@ it("#1760 removes dedicated Module Preview contributions and localization", asyn
   }
   const agents = await readFile(agentsPath, "utf8");
   expect(agents).not.toMatch(/Module Preview/);
+});
+
+
+it("#1950 exposes one read-only Source command through its three agreed entry points", async () => {
+  const manifest = await readManifest();
+  const id = "nuinuiCAD.showEvaluationResult";
+  const { commands, menus, keybindings } = manifest.contributes ?? {};
+  expect(commands?.filter(row => row.command === id)).toEqual([{
+    command: id, title: "%command.showEvaluationResult.title%", category: "nuinuiCAD", enablement: sourcePaletteWhen
+  }]);
+  const placements = Object.entries(menus ?? {}).flatMap(([menu, rows]) =>
+    rows.filter(row => row.command === id).map(row => [menu, row.when]));
+  expect(placements).toEqual([["commandPalette", sourcePaletteWhen], ["nuinuiCAD.sourceContext", sourcePaletteWhen]]);
+  expect(keybindings?.filter(row => row.command === id)).toEqual([{
+    command: id, key: "ctrl+shift+alt+v", mac: "ctrl+shift+v", when: `editorTextFocus && ${sourcePaletteWhen}`
+  }]);
+  for (const [path, title] of [[packageNlsPath, "Show Evaluation Result"], [packageNlsJaPath, "計算結果を表示"]]) {
+    const strings = JSON.parse(await readFile(path!, "utf8")) as Record<string, string>;
+    expect(strings["command.showEvaluationResult.title"]).toBe(title);
+  }
 });
