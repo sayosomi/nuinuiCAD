@@ -1,3 +1,4 @@
+import { isReferencePickGraphRuntimeReusable } from "./referencePickGraphEvaluationReuse";
 import { canvasRevealSemanticResolutionCause } from "../../src/dsl/dslCanvasRevealRuntime";
 import { projectReferencePickGraphSnapshot } from "../../src/vscode/referencePickGraphSnapshot";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
@@ -1127,19 +1128,22 @@ export const registerVscodeReferencePickFeature = ({
       postMessage: (message) => {
         if (message.type !== "referencePickStartRequest" || !graphSemantic) return current.endpoint.panel.webview.postMessage(message);
         const runtimeContext = graphSemantic.compiled.moduleRuntimeContext;
-        const runtime = runtimeContext && projectVscodeMultiDocumentCanvasRuntime({
+        if (!runtimeContext) return current.endpoint.panel.webview.postMessage(message);
+        const runtime = projectVscodeMultiDocumentCanvasRuntime({
           graph: runtimeContext.graph, compiled: graphSemantic.compiled, graphRevision: graphSemantic.graphRevision
         });
         if (!runtime) return current.endpoint.panel.webview.postMessage(message);
+        const reusable = isReferencePickGraphRuntimeReusable(runtime, runtimeContext.graph.dependencyFingerprints.size);
         void (async () => {
           if (!rustTransport) throw new Error("Graph runtime transport unavailable");
-          const verify = current.endpoint.verifyPreparedGraph;
+          const verify = reusable ? current.endpoint.verifyPreparedGraph : undefined;
           if (verify) {
             const currentGraph = await verify(graphSemantic);
             if (active !== current) return;
             if (!currentGraph?.()) throw new Error("Saved graph changed before Pick evaluation");
           }
-          const evaluation = await (current.endpoint.evaluatePreparedGraph?.(graphSemantic, runtime.preparedRustEvaluation) ??
+          const reuse = reusable ? current.endpoint.evaluatePreparedGraph : undefined;
+          const evaluation = await (reuse?.(graphSemantic, runtime.preparedRustEvaluation) ??
             evaluatePreparedRust(runtime.preparedRustEvaluation, rustTransport));
           const latest = await graphSemanticSnapshotFor(current.editor.document);
           if (active !== current) return;

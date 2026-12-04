@@ -3,7 +3,11 @@ import { canvasReferenceCopyLeavesForCandidate } from "../../src/vscode/canvasRe
 import type { CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { referencePickCandidateForSelectedElement } from "../../src/model/referencePickCandidates";
 import { createCanvasReferenceCopyFeature } from "./canvasReferenceCopyFeature";
-import { ReferencePickGraphEvaluationReuse, referencePickEvaluationWire } from "./referencePickGraphEvaluationReuse";
+import {
+  ReferencePickGraphEvaluationReuse,
+  isReferencePickGraphRuntimeReusable,
+  referencePickEvaluationWire
+} from "./referencePickGraphEvaluationReuse";
 import {
   CANVAS_OPEN_CAPTURE_SCHEMA_VERSION,
   type CanvasOpenFrameRejectReason,
@@ -1593,10 +1597,8 @@ export const activate = (
   const isReusableReferencePickGraphPublication = (
     publication: NonNullable<ReturnType<typeof currentCanvasGraphRuntimePublicationFor>>
   ): boolean => {
-    const runtime = publication.canvasRuntime;
-    return publication.graph.valid && publication.graph.dependencyFingerprints.length > 0 &&
-      !!runtime?.preparedRustEvaluation.rustEligible &&
-      !runtime.rootOnly && !runtime.identityOnly && !runtime.evaluationOnly && !runtime.partialEvaluation && !runtime.staleForCurrent;
+    return publication.graph.valid &&
+      isReferencePickGraphRuntimeReusable(publication.canvasRuntime, publication.graph.dependencyFingerprints.length);
   };
 
   const currentCanvasReferenceCopyGraph = (session: DocumentSession, identity: CanvasReferenceCopyIdentity) => {

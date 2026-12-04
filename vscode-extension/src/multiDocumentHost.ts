@@ -3012,6 +3012,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     this.latestSavedObservationByDocumentId.set(documentId, observation);
     this.latestSavedObservationByUri.set(uriKey, observation);
     this.pendingSavedFileObservations.add(observation);
+    let affectedRootIds: DocumentId[];
     try {
       const result = await outcome;
       if (this.latestSavedObservationByDocumentId.get(documentId) !== observation ||
@@ -3032,7 +3033,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         this.latestSavedObservationByDocumentId.get(documentId) !== observation ||
         this.latestSavedObservationByUri.get(uriKey) !== observation
       ) return;
-      const affectedRootIds = affectedCandidates.filter(candidate => {
+      affectedRootIds = affectedCandidates.filter(candidate => {
         const current = this.rootByDocumentId.get(candidate.documentId);
         return current === candidate.state &&
           current.requestRevision === candidate.requestRevision &&
@@ -3043,12 +3044,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
       this.coordinator.invalidateSavedDependency(documentId, affectedRootIds);
       this.retireRootStates(affectedRootIds);
-      for (const rootId of affectedRootIds) {
-        const document = this.openDocumentFor(rootId);
-        if (document) await this.activateRoot(document);
-      }
     } finally {
+      // Pending protects superseded graph authority, not downstream rebuilds.
+      // Every affected old root has been retired before any new one can publish.
       this.pendingSavedFileObservations.delete(observation);
+    }
+    for (const rootId of affectedRootIds) {
+      const document = this.openDocumentFor(rootId);
+      if (document) await this.activateRoot(document);
     }
   }
 
