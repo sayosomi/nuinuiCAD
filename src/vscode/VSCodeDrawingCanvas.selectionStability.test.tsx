@@ -398,6 +398,139 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(ordinaryMenu()).toBeInTheDocument();
   });
 
+  it("records only a directly confirmed overlap row after provisional navigation", () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 0, y: 0)",
+      "point C = coordinate(x: 60, y: 0)",
+      "line AC = segment(start: A, end: C)"
+    ].join("\n");
+    const postCanonicalSourceText = vi.fn();
+    useCadDocumentStore.getState().replaceTextDocument(source, {
+      currentFilePath: null,
+      dirtySinceSave: false
+    });
+    const { elements, compiledDocumentRevision } = useCadDocumentStore.getState();
+    const idOf = (name: string) => elements.find((element) => element.name === name)!.id;
+    const baselineSelection = {
+      selectedElementId: idOf("C"),
+      selectedElementIds: [idOf("C")],
+      selectionAnchorElementId: idOf("C")
+    };
+    const evaluation = evaluateElements(elements);
+    const view = render(
+      <VSCodeDrawingCanvas
+        evaluation={evaluation}
+        evaluationState={evaluationState(evaluation, compiledDocumentRevision, compiledDocumentRevision)}
+        canvasFocusRef={createRef()}
+        postCanonicalSourceText={postCanonicalSourceText}
+        currentReferencePickAuthorityFor={() => ({ documentVersion: 7, normalizedSource: source })}
+      />
+    );
+    act(() => useCadUiStore.getState().applySelection(elements, baselineSelection));
+
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const coordinates = worldToScreen(
+      { x: 0, y: 0 },
+      { width: 500, height: 400 },
+      useCadUiStore.getState().canvasViewport
+    );
+    clickRenderedGeometry(viewport, { clientX: coordinates.x, clientY: coordinates.y });
+    const ordinaryMenu = () => viewport.querySelector('[id^="canvas-overlap-candidate-"]');
+    expect(ordinaryMenu()).toBeInTheDocument();
+
+    fireEvent.keyDown(viewport, { key: "ArrowDown" });
+    fireEvent.wheel(viewport, { deltaY: -24, deltaMode: 0, clientX: coordinates.x, clientY: coordinates.y });
+    expect(ordinaryMenu()).toBeInTheDocument();
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+
+    const confirmedRow = viewport.querySelector<HTMLButtonElement>(`#canvas-overlap-candidate-${idOf("B")}`);
+    expect(confirmedRow).toBeInTheDocument();
+    fireEvent.click(confirmedRow!);
+
+    expect(ordinaryMenu()).toBeNull();
+    expect(viewport).toHaveFocus();
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementId: idOf("B"),
+      selectedElementIds: [idOf("B")],
+      selectionAnchorElementId: idOf("B")
+    });
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([baselineSelection]);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(postCanonicalSourceText).not.toHaveBeenCalled();
+
+    act(() => {
+      expect(useCadDocumentStore.getState().undoCanvasSelection()).toBe(true);
+    });
+    expect(useCadUiStore.getState()).toMatchObject(baselineSelection);
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+
+    act(() => {
+      expect(useCadDocumentStore.getState().redoCanvasSelection()).toBe(true);
+    });
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementId: idOf("B"),
+      selectedElementIds: [idOf("B")],
+      selectionAnchorElementId: idOf("B")
+    });
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(postCanonicalSourceText).not.toHaveBeenCalled();
+  });
+
+  it("keeps no-op active-row confirmation out of selection history", () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 0, y: 0)",
+      "point C = coordinate(x: 60, y: 0)"
+    ].join("\n");
+    const postCanonicalSourceText = vi.fn();
+    useCadDocumentStore.getState().replaceTextDocument(source, {
+      currentFilePath: null,
+      dirtySinceSave: false
+    });
+    const { elements, compiledDocumentRevision } = useCadDocumentStore.getState();
+    const idOf = (name: string) => elements.find((element) => element.name === name)!.id;
+    const baselineSelection = {
+      selectedElementId: idOf("B"),
+      selectedElementIds: [idOf("B")],
+      selectionAnchorElementId: idOf("B")
+    };
+    const evaluation = evaluateElements(elements);
+    const view = render(
+      <VSCodeDrawingCanvas
+        evaluation={evaluation}
+        evaluationState={evaluationState(evaluation, compiledDocumentRevision, compiledDocumentRevision)}
+        canvasFocusRef={createRef()}
+        postCanonicalSourceText={postCanonicalSourceText}
+        currentReferencePickAuthorityFor={() => null}
+      />
+    );
+    act(() => useCadUiStore.getState().applySelection(elements, baselineSelection));
+
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const coordinates = worldToScreen(
+      { x: 0, y: 0 },
+      { width: 500, height: 400 },
+      useCadUiStore.getState().canvasViewport
+    );
+    clickRenderedGeometry(viewport, { clientX: coordinates.x, clientY: coordinates.y });
+    const activeRow = viewport.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]');
+    expect(activeRow).toHaveAttribute("id", `canvas-overlap-candidate-${idOf("B")}`);
+    fireEvent.click(activeRow!);
+
+    expect(viewport.querySelector('[role="listbox"]')).toBeNull();
+    expect(useCadUiStore.getState()).toMatchObject(baselineSelection);
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+    expect(useCadDocumentStore.getState().selectionFuture).toEqual([]);
+    expect(useCadDocumentStore.getState().undoCanvasSelection()).toBe(false);
+    expect(useCadDocumentStore.getState().redoCanvasSelection()).toBe(false);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(postCanonicalSourceText).not.toHaveBeenCalled();
+  });
+
   it("excludes the complete Layers overlay from native Canvas pointer fallback while keeping geometry eligible", () => {
     const layerPanel = document.createElement("fieldset");
     layerPanel.className = "canvas-layer-panel";

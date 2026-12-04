@@ -1132,6 +1132,211 @@ describe("DrawingCanvas rendering", () => {
     expect(viewport.querySelector('[role="listbox"]')).toBeNull();
   });
 
+  it("confirms a directly clicked non-active overlap candidate from the original selection baseline", () => {
+    const callOrder: string[] = [];
+    const previewCanvasSelection = vi.fn<CanvasHostAdapter["previewCanvasSelection"]>((before, elementId) => {
+      callOrder.push(`preview:${elementId}`);
+      return before;
+    });
+    const finalizeCanvasSelectionSession = vi.fn(() => {
+      callOrder.push("finalize");
+    });
+    const { hostAdapter, viewport } = renderWithHostAdapter({
+      previewCanvasSelection,
+      finalizeCanvasSelectionSession
+    });
+    const selectionBefore = {
+      selectedElementId: "point-a",
+      selectedElementIds: ["point-a"],
+      selectionAnchorElementId: "point-a"
+    };
+
+    fireEvent.pointerDown(viewport, {
+      button: 0,
+      buttons: 1,
+      clientX: 300,
+      clientY: 250,
+      pointerId: 1
+    });
+    fireEvent.pointerUp(viewport, {
+      buttons: 0,
+      clientX: 300,
+      clientY: 250,
+      pointerId: 1
+    });
+
+    const rows = Array.from(viewport.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(rows.map((row) => row.id)).toEqual([
+      "canvas-overlap-candidate-point-a",
+      "canvas-overlap-candidate-curve-ac",
+      "canvas-overlap-candidate-line-ab"
+    ]);
+    expect(rows[0]).toHaveAttribute("aria-selected", "true");
+    expect(previewCanvasSelection).toHaveBeenNthCalledWith(1, selectionBefore, "point-a", "replace");
+
+    fireEvent.click(rows[1]!);
+
+    expect(previewCanvasSelection).toHaveBeenLastCalledWith(selectionBefore, "curve-ac", "replace");
+    expect({
+      popupPresent: Boolean(viewport.querySelector('[role="listbox"]')),
+      finalizationCount: finalizeCanvasSelectionSession.mock.calls.length
+    }).toEqual({ popupPresent: false, finalizationCount: 1 });
+    expect(callOrder.slice(-2)).toEqual(["preview:curve-ac", "finalize"]);
+    expect(hostAdapter.selectElement).not.toHaveBeenCalled();
+    expect(viewport).toHaveFocus();
+  });
+
+  it("confirms a clicked row after provisional Arrow and wheel navigation", () => {
+    const previewCanvasSelection = vi.fn();
+    const finalizeCanvasSelectionSession = vi.fn();
+    const { viewport } = renderWithHostAdapter({
+      previewCanvasSelection,
+      finalizeCanvasSelectionSession
+    });
+    const selectionBefore = {
+      selectedElementId: "point-a",
+      selectedElementIds: ["point-a"],
+      selectionAnchorElementId: "point-a"
+    };
+
+    fireEvent.pointerDown(viewport, {
+      button: 0, buttons: 1, clientX: 300, clientY: 250, pointerId: 1
+    });
+    fireEvent.pointerUp(viewport, {
+      buttons: 0, clientX: 300, clientY: 250, pointerId: 1
+    });
+    expect(viewport.querySelector('[role="listbox"]')).toBeInTheDocument();
+
+    fireEvent.keyDown(viewport, { key: "ArrowDown" });
+    expect(viewport.querySelector('[role="listbox"]')).toBeInTheDocument();
+    expect(finalizeCanvasSelectionSession).not.toHaveBeenCalled();
+    const afterArrow = previewCanvasSelection.mock.calls.length;
+
+    fireEvent.wheel(viewport, { deltaY: -24, deltaMode: 0, clientX: 300, clientY: 250 });
+    expect(viewport.querySelector('[role="listbox"]')).toBeInTheDocument();
+    expect(finalizeCanvasSelectionSession).not.toHaveBeenCalled();
+    expect(previewCanvasSelection.mock.calls.length).toBe(afterArrow + 1);
+
+    const clickedRow = viewport.querySelector<HTMLButtonElement>("#canvas-overlap-candidate-line-ab");
+    expect(clickedRow).toBeInTheDocument();
+    fireEvent.click(clickedRow!);
+
+    expect(previewCanvasSelection).toHaveBeenLastCalledWith(selectionBefore, "line-ab", "replace");
+    expect(finalizeCanvasSelectionSession).toHaveBeenCalledTimes(1);
+    expect(viewport.querySelector('[role="listbox"]')).toBeNull();
+    expect(viewport).toHaveFocus();
+  });
+
+  it("confirms an active row, reopens a fresh session, resets wheel remainder, and restores zoom", () => {
+    const previewCanvasSelection = vi.fn();
+    const finalizeCanvasSelectionSession = vi.fn();
+    const zoomCanvasViewportAt = vi.fn();
+    const { viewport } = renderWithHostAdapter({
+      previewCanvasSelection,
+      finalizeCanvasSelectionSession,
+      zoomCanvasViewportAt
+    });
+    const startOverlapSession = (pointerId: number) => {
+      fireEvent.pointerDown(viewport, {
+        button: 0, buttons: 1, clientX: 300, clientY: 250, pointerId
+      });
+      fireEvent.pointerUp(viewport, {
+        buttons: 0, clientX: 300, clientY: 250, pointerId
+      });
+    };
+
+    startOverlapSession(1);
+    const activeRow = viewport.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]');
+    expect(activeRow).toHaveAttribute("id", "canvas-overlap-candidate-point-a");
+    fireEvent.wheel(viewport, { deltaY: 20, deltaMode: 0, clientX: 300, clientY: 250 });
+    expect(viewport.querySelector('[role="listbox"]')).toBeInTheDocument();
+    expect(finalizeCanvasSelectionSession).not.toHaveBeenCalled();
+
+    fireEvent.click(activeRow!);
+    expect(finalizeCanvasSelectionSession).toHaveBeenCalledTimes(1);
+    expect(viewport.querySelector('[role="listbox"]')).toBeNull();
+
+    startOverlapSession(2);
+    expect(viewport.querySelectorAll('[role="option"]')).toHaveLength(3);
+    const previewCountBeforeSmallWheel = previewCanvasSelection.mock.calls.length;
+    fireEvent.wheel(viewport, { deltaY: 5, deltaMode: 0, clientX: 300, clientY: 250 });
+    expect(previewCanvasSelection).toHaveBeenCalledTimes(previewCountBeforeSmallWheel);
+    expect(viewport.querySelector('[role="listbox"]')).toBeInTheDocument();
+    const reopenedActiveRow = viewport.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]');
+    fireEvent.click(reopenedActiveRow!);
+    expect(finalizeCanvasSelectionSession).toHaveBeenCalledTimes(2);
+    expect(viewport.querySelector('[role="listbox"]')).toBeNull();
+
+    fireEvent.wheel(viewport, { deltaY: 5, deltaMode: 0, clientX: 300, clientY: 250 });
+    expect(zoomCanvasViewportAt).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { label: "replace", mode: "replace" as const, modifiers: {} },
+    { label: "add", mode: "add" as const, modifiers: { shiftKey: true } },
+    { label: "toggle", mode: "toggle" as const, modifiers: { ctrlKey: true } }
+  ])("confirms the clicked candidate in the original $label selection mode", ({ mode, modifiers }) => {
+    const previewCanvasSelection = vi.fn();
+    const finalizeCanvasSelectionSession = vi.fn();
+    const { viewport } = renderWithHostAdapter({
+      previewCanvasSelection,
+      finalizeCanvasSelectionSession
+    });
+    const selectionBefore = {
+      selectedElementId: "point-a",
+      selectedElementIds: ["point-a"],
+      selectionAnchorElementId: "point-a"
+    };
+
+    fireEvent.pointerDown(viewport, {
+      button: 0, buttons: 1, clientX: 300, clientY: 250, pointerId: 1, ...modifiers
+    });
+    fireEvent.pointerUp(viewport, {
+      buttons: 0, clientX: 300, clientY: 250, pointerId: 1, ...modifiers
+    });
+    fireEvent.keyDown(viewport, { key: "ArrowDown" });
+    fireEvent.keyDown(viewport, { key: "ArrowUp" });
+    const clickedRow = viewport.querySelector<HTMLButtonElement>("#canvas-overlap-candidate-curve-ac");
+    expect(clickedRow).toBeInTheDocument();
+    fireEvent.click(clickedRow!);
+
+    expect(previewCanvasSelection).toHaveBeenLastCalledWith(selectionBefore, "curve-ac", mode);
+    expect(finalizeCanvasSelectionSession).toHaveBeenCalledTimes(1);
+    expect(viewport.querySelector('[role="listbox"]')).toBeNull();
+  });
+
+  it("keeps Escape and blank-click close behavior and prevents duplicate finalization", () => {
+    const finalizeCanvasSelectionSession = vi.fn();
+    const clearCanvasSelection = vi.fn();
+    const { viewport } = renderWithHostAdapter({ finalizeCanvasSelectionSession, clearCanvasSelection });
+    const startOverlapSession = (pointerId: number) => {
+      fireEvent.pointerDown(viewport, {
+        button: 0, buttons: 1, clientX: 300, clientY: 250, pointerId
+      });
+      fireEvent.pointerUp(viewport, {
+        buttons: 0, clientX: 300, clientY: 250, pointerId
+      });
+    };
+
+    startOverlapSession(1);
+    fireEvent.keyDown(viewport, { key: "Escape" });
+    expect(viewport.querySelector('[role="listbox"]')).toBeNull();
+    expect(finalizeCanvasSelectionSession).toHaveBeenCalledTimes(1);
+    expect(clearCanvasSelection).not.toHaveBeenCalled();
+    fireEvent.keyDown(viewport, { key: "Escape" });
+    expect(clearCanvasSelection).toHaveBeenCalledTimes(1);
+
+    startOverlapSession(2);
+    fireEvent.pointerDown(viewport, {
+      button: 0, buttons: 1, clientX: 1, clientY: 1, pointerId: 3
+    });
+    fireEvent.pointerUp(viewport, { buttons: 0, clientX: 1, clientY: 1, pointerId: 3 });
+    expect(viewport.querySelector('[role="listbox"]')).toBeNull();
+    expect(finalizeCanvasSelectionSession).toHaveBeenCalledTimes(2);
+    expect(clearCanvasSelection).toHaveBeenCalledTimes(1);
+    expect(viewport).toHaveFocus();
+  });
+
   it("cycles overlap candidates by wheel remainder without reversing direction", () => {
     const previewCanvasSelection = vi.fn();
     const { viewport } = renderWithHostAdapter({ previewCanvasSelection });
