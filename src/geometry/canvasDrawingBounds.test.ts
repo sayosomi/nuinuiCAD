@@ -4,6 +4,7 @@ import type { CadElement, ComputedGeometry, EvaluationResult } from "../types/ge
 import {
   canvasElementDrawingBounds,
   canvasPresentationEligibleElementIds,
+  currentCanvasFitDrawingBounds,
   visibleCanvasDrawingBounds
 } from "./canvasDrawingBounds";
 
@@ -308,6 +309,50 @@ describe("visibleCanvasDrawingBounds", () => {
       visibilityProfiles: profiles,
       activeVisibilityProfileId: profiles[0]!.id
     })).toEqual({ minX: 10, minY: 15, maxX: 13.1, maxY: 20 });
+  });
+});
+
+describe("currentCanvasFitDrawingBounds", () => {
+  it("uses occurrence geometry and activity, not authored-template evaluation state", () => {
+    const point = (id: string, x: number, y: number): ComputedGeometry => ({
+      kind: "point", elementId: id, name: id, x, y
+    });
+    const row = (id: string, template = "template"): NonNullable<EvaluationResult["forGroupGeneratedRows"]>[number] => ({
+      generatedElementId: id, templateElementId: template, forGroupId: "loop",
+      iterationIndex: 0, occurrencePath: [{ templateForGroupId: "loop", iterationIndex: 0 }],
+      variableName: "i", variableValue: 0, elementName: id, elementType: "freePoint"
+    });
+    const elements = [
+      element("template", "freePoint"), element("other-template", "freePoint"), element("authored", "freePoint")
+    ];
+    const evaluation = {
+      ...evaluationFor([
+        point("a", 10, 20), point("b", 30, 40), point("disabled", -900, 0), point("inactive", 0, 999),
+        point("layer-hidden", 999, 0), point("ambiguous", -850, -850), point("unproved", 777, 777),
+        point("authored", 500, 500), point("hidden", -999, -999)
+      ], ["a", "b", "disabled", "inactive", "layer-hidden", "ambiguous", "unproved", "missing-geometry", "authored"], {
+        evaluatedIds: ["template"],
+        enabledIds: ["template", "a", "b", "inactive", "layer-hidden", "ambiguous", "unproved", "missing-geometry", "authored", "hidden"],
+        conditionInactiveIds: ["inactive"]
+      }),
+      forGroupGeneratedRows: [
+        row("a"), row("b"), row("disabled"), row("inactive"), row("layer-hidden"), row("missing-geometry"),
+        row("ambiguous"), row("ambiguous", "other-template"), row("a"),
+        row("unproved", "missing-template"), row("hidden")
+      ]
+    };
+    const input = {
+      elements, evaluation, visibilityProfiles: [], activeVisibilityProfileId: null,
+      showCanvasPoints: true,
+      canvasLayerPresentation: {
+        layers: [], hiddenLayerIds: new Set(["hidden-layer"]),
+        layerIdByElementId: new Map([["layer-hidden", "hidden-layer"]]),
+        unmappedModuleDrawableIds: new Set<string>()
+      }
+    };
+    expect(currentCanvasFitDrawingBounds(input)).toEqual({ minX: 10, minY: 20, maxX: 30, maxY: 40 });
+    expect(currentCanvasFitDrawingBounds({ ...input, showCanvasPoints: false })).toBeNull();
+    expect(canvasPresentationEligibleElementIds(input)).toEqual(new Set());
   });
 });
 

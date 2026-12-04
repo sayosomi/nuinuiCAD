@@ -1,6 +1,6 @@
 import { effectiveElements, useCadDocumentStore } from "../state/cadDocumentStore";
 import { useCadUiStore } from "../state/cadUiStore";
-import { canvasPresentationEligibleElementIds, visibleCanvasDrawingBounds } from "../geometry/canvasDrawingBounds";
+import { currentCanvasFitDrawingBounds, visibleCanvasDrawingBounds } from "../geometry/canvasDrawingBounds";
 import { CANVAS_FIT_PADDING_PX, fitCanvasViewportToBounds } from "../geometry/canvasViewportFit";
 import { pickModeCanvasOperationAllowed } from "../vscode/pickModeCanvasPolicy";
 import { VIEWPORT_ZOOM_STEP } from "../geometry/viewport";
@@ -31,26 +31,16 @@ const fitDrawing = (context?: CommandContext) => {
   const activeVisibilityProfileId = presentation
     ? presentation.activeVisibilityProfileId
     : documentState.activeVisibilityProfileId;
-  const fitEvaluation = presentation?.canvasLayerPresentation
-    ? {
-        ...evaluation,
-        effectiveVisibleElementIds: canvasPresentationEligibleElementIds({
-          elements,
-          evaluation,
-          visibilityProfiles,
-          activeVisibilityProfileId,
-          showCanvasPoints: uiState.showCanvasPoints,
-          canvasLayerPresentation: presentation.canvasLayerPresentation
-        })
-      }
-    : evaluation;
-  const bounds = visibleCanvasDrawingBounds({
+  const drawing = {
     elements,
-    evaluation: fitEvaluation,
+    evaluation,
     visibilityProfiles,
     activeVisibilityProfileId,
     canvasLayerPresentation: presentation?.canvasLayerPresentation
-  });
+  };
+  const bounds = presentation?.canvasLayerPresentation
+    ? currentCanvasFitDrawingBounds({ ...drawing, showCanvasPoints: uiState.showCanvasPoints })
+    : visibleCanvasDrawingBounds(drawing);
   if (!bounds) return;
 
   const viewport = fitCanvasViewportToBounds({
