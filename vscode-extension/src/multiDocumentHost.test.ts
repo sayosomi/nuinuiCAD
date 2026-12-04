@@ -6,6 +6,12 @@ import { tmpdir } from "node:os";
 
 const mocks = vi.hoisted(() => ({
   textDocuments: [] as TestDocument[],
+  activeEditor: undefined as vscode.TextEditor | undefined,
+  registerCommand: vi.fn(),
+  showErrorMessage: vi.fn(),
+  showQuickPick: vi.fn(),
+  applyEdit: vi.fn(),
+  writeFile: vi.fn(),
   files: new Map<string, Uint8Array>(),
   publications: [] as Array<{ documentUri: string; publication: unknown }>,
   openListeners: [] as Array<(document: TestDocument) => void>,
@@ -28,6 +34,7 @@ type TestUri = {
 type TestDocument = {
   uri: TestUri;
   fileName: string;
+  languageId: string;
   version: number;
   isDirty: boolean;
   getText: () => string;
@@ -73,11 +80,25 @@ vi.mock("vscode", () => {
   }
 
   return {
+    Disposable: { from: (...items: Array<{ dispose(): void }>) => ({
+      dispose: () => items.forEach(item => item.dispose())
+    }) },
+    commands: { registerCommand: mocks.registerCommand, executeCommand: vi.fn() },
+    window: {
+      get activeTextEditor() { return mocks.activeEditor; },
+      showErrorMessage: mocks.showErrorMessage,
+      showQuickPick: mocks.showQuickPick,
+      onDidChangeActiveTextEditor: () => disposable(),
+      onDidChangeTextEditorSelection: () => disposable()
+    },
     workspace: {
+      applyEdit: mocks.applyEdit,
       get textDocuments() {
         return mocks.textDocuments;
       },
       fs: {
+        isWritableFileSystem: () => true,
+        writeFile: mocks.writeFile,
         readFile: vi.fn(async (uri: TestUri) => {
           const bytes = mocks.files.get(uri.fsPath);
           if (!bytes) throw new FileSystemError(`missing ${uri.fsPath}`, "FileNotFound");
@@ -164,6 +185,7 @@ import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { CanvasImageResources } from "./canvasImageResources";
 import { canvasImageSourceUrl } from "../../src/vscode/canvasImageResources";
 import {
+  activeVscodeMultiDocumentHost,
   canonicalVscodeDocumentId,
   observeVscodeMultiDocumentGraphPhases,
   VscodeMultiDocumentHost,
@@ -175,6 +197,7 @@ import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import { createNuiDefinitionProvider } from "./definitionProvider";
+import { registerVscodeGeometryReferenceRetargetFeature } from "./geometryReferenceRetargetCommandFeature";
 import { createNuiReferenceProvider } from "./referenceProvider";
 import { createNuiRenameProvider } from "./renameProvider";
 import { createNuiCompletionProvider, normalizedOffsetAt, normalizedPositionAt } from "./completionProvider";
@@ -193,6 +216,7 @@ const documentFor = (
 ): TestDocument => ({
   uri: vscode.Uri.file(filePath) as unknown as TestUri,
   fileName: filePath,
+  languageId: "nui",
   version: options.version ?? 1,
   isDirty: options.dirty ?? false,
   getText: () => source,
@@ -272,6 +296,10 @@ const latestCurrentPublicationFor = (documentUri: string) => {
 };
 
 afterEach(() => {
+  mocks.activeEditor = undefined;
+  for (const mock of [mocks.registerCommand, mocks.showErrorMessage, mocks.showQuickPick, mocks.applyEdit, mocks.writeFile]) {
+    mock.mockReset();
+  }
   mocks.textDocuments = [];
   mocks.files.clear();
   mocks.publications = [];
@@ -328,6 +356,7 @@ describe("#1891 local References in a document using an external Module", () => 
 
   async function withRoot(source: string, run: (fixture: {
     root: TestDocument;
+    host: VscodeMultiDocumentHost;
     currentGraph: (valid?: boolean, afterRevision?: number) => Promise<NonNullable<ReturnType<typeof latestCurrentGraphFor>>>;
     expectReferences: (origins: readonly Leaf[], declaration: Leaf | undefined, usages: readonly Leaf[]) => Promise<void>;
     changeRoot: (source: string) => void;
@@ -394,6 +423,7 @@ describe("#1891 local References in a document using an external Module", () => 
     try {
       await run({
         get root() { return root; },
+        host,
         currentGraph,
         expectReferences,
         changeRoot(next) {
@@ -407,6 +437,89 @@ describe("#1891 local References in a document using an external Module", () => 
       host.dispose();
     }
   }
+
+  it("#1916 preserves Replace refusal without changing a caller or its live saved Module", async () => {
+    const source = [
+      ...header, a, "point B = coordinate(x: 20, y: 0)",
+      "instance M = lib::Marker(base: A)",
+      c, "point Foreign = offset(from: M::Tip, dx: 5, dy: 0)"
+    ].join("\n");
+
+    await withRoot(source, async ({ root, host, currentGraph }) => {
+      const document = asTextDocument(root);
+      expect(activeVscodeMultiDocumentHost()).toBe(host);
+      const libraryUri = vscode.Uri.file(libraryPath);
+      const positions = [new vscode.Position(6, 23), new vscode.Position(5, 31), new vscode.Position(7, 32)];
+      const savedLibrary = () => vscode.workspace.fs.readFile(libraryUri);
+      const sourceIdentities = async () => {
+        const definitions = await Promise.all(positions.map(position => host.provideDefinition(document, position)));
+        return definitions.map(result => handledValue(result)?.map(link => [
+          link.targetUri.toString(), link.targetSelectionRange.start.line, link.targetSelectionRange.start.character,
+          link.targetSelectionRange.end.line, link.targetSelectionRange.end.character
+        ]));
+      };
+      // Hand-written declaration identities: caller A and the saved library's Tip.
+      const expectedIdentities = [
+        [[root.uri.toString(), 3, 6, 3, 7]],
+        [[root.uri.toString(), 3, 6, 3, 7]],
+        [[libraryUri.toString(), 3, 15, 3, 18]]
+      ];
+      const libraryIdentity = async () => {
+        const graph = await currentGraph();
+        return {
+          generation: graph.revision,
+          node: graph.nodes.find(node => node.documentId === libraryUri.toString()),
+          fingerprint: graph.dependencyFingerprints.find(item => item.documentId === libraryUri.toString())
+        };
+      };
+      const before = await libraryIdentity();
+      expect(before.node).toBeDefined();
+      expect(before.fingerprint?.savedSourceFingerprint).toBeTruthy();
+      expect(await savedLibrary()).toEqual(encoder.encode(librarySource));
+      expect(await sourceIdentities()).toEqual(expectedIdentities);
+
+      // Match extension.ts: the active workspace host owns imported definitions and
+      // diagnostics; Replace still uses the document's ordinary analysis session.
+      // Do not inject a graph-backed edit authority that production does not use.
+      const edit = vi.fn();
+      const editor = { document, selection: { active: positions[0] }, edit };
+      mocks.activeEditor = editor as unknown as vscode.TextEditor;
+      const session = createLanguageAnalysisSession(document.getText());
+      const sessionFor = vi.fn(() => session);
+      mocks.registerCommand.mockImplementation(() => disposable());
+      const feature = registerVscodeGeometryReferenceRetargetFeature({ languageAnalysisSessionFor: sessionFor });
+
+      try {
+        expect(mocks.registerCommand).toHaveBeenCalledWith("nuinuiCAD.replaceGeometryReferences", expect.any(Function));
+        const command = mocks.registerCommand.mock.calls.find(([id]) => id === "nuinuiCAD.replaceGeometryReferences")?.[1];
+        if (typeof command !== "function") throw new Error("Replace was not registered");
+        sessionFor.mockClear();
+        for (const position of positions) {
+          editor.selection.active = position;
+          mocks.showErrorMessage.mockClear();
+          await command();
+          expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
+          // Base uses the caret rejection; the candidate explains unavailable semantics.
+          expect(mocks.showErrorMessage.mock.calls[0]?.[0]).toMatch(
+            /^nuinuiCAD: (Place the Source caret on an exact geometry reference to replace it\.|Current Source semantics are unavailable\. Fix the current Source diagnostics and try again\.)$/
+          );
+          expect(mocks.showQuickPick).not.toHaveBeenCalled();
+          expect(edit).not.toHaveBeenCalled();
+          expect(mocks.applyEdit).not.toHaveBeenCalled();
+          expect(mocks.writeFile).not.toHaveBeenCalled();
+          expect(document.getText()).toBe(source);
+          expect(document.version).toBe(1);
+          expect(await vscode.workspace.fs.readFile(document.uri)).toEqual(encoder.encode(source));
+          expect(await savedLibrary()).toEqual(encoder.encode(librarySource));
+          expect(await libraryIdentity()).toEqual(before);
+          expect(await sourceIdentities()).toEqual(expectedIdentities);
+        }
+        expect(sessionFor).toHaveBeenCalledWith(document);
+      } finally {
+        feature.dispose();
+      }
+    });
+  });
 
   it("finds local A at both ordinary and imported-instance usages, including on the settled graph", async () => {
     await withRoot(r1, async ({ currentGraph, expectReferences }) => {

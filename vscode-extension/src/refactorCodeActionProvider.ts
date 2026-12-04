@@ -7,10 +7,7 @@ import {
   collectInlineModuleSourceTargets,
   VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID
 } from "./inlineModuleCommandFeature";
-import {
-  geometryReferenceRetargetTargetForEditor,
-  VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID
-} from "./geometryReferenceRetargetCommandFeature";
+import { VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID } from "./geometryReferenceRetargetCommandFeature";
 import {
   VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID,
   VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID,
@@ -113,7 +110,6 @@ export const createNuiRefactorCodeActionProvider = ({
     if (!editor) return [];
 
     const requested = (kind: vscode.CodeActionKind): boolean => kindRequestedBy(kind, context.only);
-    const session = languageAnalysisSessionFor(document);
     const actions: vscode.CodeAction[] = [];
 
     if (requested(vscode.CodeActionKind.RefactorExtract)) {
@@ -139,8 +135,9 @@ export const createNuiRefactorCodeActionProvider = ({
     }
 
     if (requested(vscode.CodeActionKind.RefactorRewrite)) {
-      const geometryTarget = geometryReferenceRetargetTargetForEditor(editor, session);
-      if (geometryTarget) {
+      // Listing owns only the active Source guard. The command resolves the
+      // caret and proves the exact-current edit after selection.
+      if (editor.document === document) {
         actions.push(actionFor(
           titleFor("replace", displayLanguageFor()),
           vscode.CodeActionKind.RefactorRewrite,

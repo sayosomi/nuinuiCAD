@@ -1,4 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as nuiLanguage from "@nuinuicad/nui-language";
+import {
+  analyzeMultiDocumentModuleSemantics,
+  buildMultiDocumentImportGraph,
+  documentIdFromHost,
+  moduleDeclarationContributor,
+  savedSourceFingerprintFromHost
+} from "@nuinuicad/nui-language/workspace";
+import * as languageAnalysis from "./languageAnalysisSession";
 import { createLanguageAnalysisSession, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 
 const mocks = vi.hoisted(() => ({
@@ -87,10 +96,8 @@ vi.mock("vscode", () => {
 });
 
 import {
-  geometryReferenceRetargetTargetForEditor,
   registerVscodeGeometryReferenceRetargetFeature,
-  VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID,
-  VSCODE_GEOMETRY_REFERENCE_RETARGET_CONTEXT_KEY
+  VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID
 } from "./geometryReferenceRetargetCommandFeature";
 
 const sourceWithReplacement = (lineEnding = "\n"): string => [
@@ -194,7 +201,7 @@ const registerFor = async (fixture: ReturnType<typeof createEditor>, displayLang
     displayLanguageFor: () => displayLanguage
   });
   await flush();
-  return { feature, command: mocks.commands.get(VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID)! };
+  return { feature, command: mocks.commands.get(VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID)!, sessions };
 };
 
 beforeEach(() => {
@@ -213,36 +220,118 @@ beforeEach(() => {
 });
 
 describe("VS Code geometry-reference retarget feature", () => {
-  it("projects the exact semantic target context key and clears it for a declaration", async () => {
-    const source = sourceWithReplacement();
+  it("does not acquire, synchronize, or search Source during registration or ordinary editor events", async () => {
+    const source = `${sourceWithReplacement()}\n// from: A`;
     const fixture = createEditor(source, source.indexOf("from: A") + "from: ".length);
-    const { feature } = await registerFor(fixture);
+    mocks.activeTextEditor = fixture.editor;
+    const session = createLanguageAnalysisSession(source);
+    const acquire = vi.fn(() => session);
+    const read = vi.spyOn(fixture.document, "getText");
+    const synchronize = vi.spyOn(session, "replaceSource");
+    const snapshot = vi.spyOn(languageAnalysis, "currentCompiledSemanticSnapshotFor");
+    const query = vi.spyOn(nuiLanguage, "queryDslGeometryReferenceRetargetTarget");
+    const plan = vi.spyOn(nuiLanguage, "planDslGeometryReferenceRetargetEditsResult");
+    const feature = registerVscodeGeometryReferenceRetargetFeature({ languageAnalysisSessionFor: acquire });
+    const counts = () => [acquire, read, synchronize, snapshot, query, plan].map(spy => spy.mock.calls.length);
+    try {
+      expect.soft(counts(), "registration").toEqual([0, 0, 0, 0, 0, 0]);
+      for (const listener of mocks.activeEditorListeners) listener(fixture.editor);
+      for (const offset of [source.indexOf("from: A") + "from: ".length,
+        source.indexOf("point A") + "point ".length, source.lastIndexOf("A")]) {
+        fixture.setSelectionOffset(offset);
+        for (const listener of mocks.selectionListeners) listener({ textEditor: fixture.editor });
+      }
+      fixture.bumpSource(source.replace("dx: 1", "dx: 3"));
+      for (const listener of mocks.documentChangeListeners) listener({ document: fixture.document });
+      for (const listener of mocks.closeListeners) listener(fixture.document);
+      expect.soft(counts(), "switch, selection, edit and close").toEqual([0, 0, 0, 0, 0, 0]);
 
-    expect(mocks.executeCommand).toHaveBeenCalledWith(
-      "setContext",
-      VSCODE_GEOMETRY_REFERENCE_RETARGET_CONTEXT_KEY,
-      true
-    );
-
-    fixture.setSelectionOffset(source.indexOf("point A") + "point ".length);
-    for (const listener of mocks.selectionListeners) listener({ textEditor: fixture.editor });
-    await flush();
-
-    const contextCalls = mocks.executeCommand.mock.calls.filter(([command, key]) =>
-      command === "setContext" && key === VSCODE_GEOMETRY_REFERENCE_RETARGET_CONTEXT_KEY
-    );
-    expect(contextCalls.at(-1)?.[2]).toBe(false);
-    feature.dispose();
+      // Real positive control: the same feature/session resolves A and prepares a picker
+      // only after invocation. Cancelling never asks the planner or changes the Source.
+      fixture.setSelectionOffset(fixture.source().indexOf("from: A") + "from: ".length);
+      const previouslyQueried = query.mock.calls.length;
+      const previouslyPlanned = plan.mock.calls.length;
+      await mocks.commands.get(VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID)?.();
+      expect(query.mock.calls.length - previouslyQueried).toBeGreaterThan(0);
+      expect(mocks.showQuickPick.mock.calls[0]?.[0]).toEqual([expect.objectContaining({ label: "B" })]);
+      expect(plan).toHaveBeenCalledTimes(previouslyPlanned);
+      expect(fixture.editor.edit).not.toHaveBeenCalled();
+    } finally {
+      feature.dispose();
+      for (const spy of [read, synchronize, snapshot, query, plan]) spy.mockRestore();
+    }
   });
 
-  it("returns no target for unsupported editors", () => {
+  it.each(["unsupported", "readonly"] as const)("does not execute on %s Source", async mode => {
     const source = sourceWithReplacement();
     const fixture = createEditor(source, source.indexOf("from: A") + "from: ".length);
-    Object.defineProperty(fixture.editor.document, "languageId", { value: "plaintext" });
-    expect(geometryReferenceRetargetTargetForEditor(
-      fixture.editor,
-      createLanguageAnalysisSession(source)
-    )).toBeNull();
+    if (mode === "unsupported") {
+      Object.defineProperty(fixture.document, "languageId", { value: "plaintext" });
+    } else {
+      mocks.writable = false;
+    }
+    const { feature, command } = await registerFor(fixture);
+    try {
+      await command();
+      expect(mocks.showQuickPick).not.toHaveBeenCalled();
+      expect(fixture.editor.edit).not.toHaveBeenCalled();
+    } finally {
+      feature.dispose();
+    }
+  });
+
+  it("preserves fail-closed execution for a real imported Module when the Source session has no exact edit proof", async () => {
+    const library = "nui 1\nexport module Marker(base: point) {\n  export point Tip = offset(from: base, dx: 10, dy: 0)\n}\n";
+    const source = sourceWithReplacement()
+      .replace("nui 1", 'nui 1\nimport "./library.nui" as lib')
+      + "\ninstance M = lib::Marker(base: A)\npoint Foreign = offset(from: M::Tip, dx: 5, dy: 0)";
+    const fixture = createEditor(source, source.indexOf("from: A") + "from: ".length);
+    const root = {
+      kind: "root-current" as const,
+      documentId: documentIdFromHost(fixture.document.uri.toString()),
+      normalizedSource: source,
+      sourceRevision: 1
+    };
+    const dependency = {
+      kind: "dependency-saved" as const,
+      documentId: documentIdFromHost("file:///tmp/library.nui"),
+      savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:issue1916-library"),
+      normalizedSource: library
+    };
+    const graph = await buildMultiDocumentImportGraph({
+      root,
+      declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async (id, path) => id === root.documentId && path === "./library.nui"
+        ? { status: "loaded", snapshot: dependency }
+        : { status: "failed", reason: "missing" } }
+    });
+    expect(graph.valid).toBe(true);
+    const runtime = nuiLanguage.createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+    expect(runtime.valid).toBe(true);
+    const artifact = graph.nodes.get(root.documentId)?.artifact;
+    if (!artifact) throw new Error("Expected root artifact");
+    const compiled = nuiLanguage.compileDslDocument(source, {
+      preparsed: artifact.parsed,
+      assignedStatementIds: artifact.statementIdByStatementIndex,
+      moduleRuntimeContext: runtime,
+      sourceRevision: root.sourceRevision
+    });
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(compiled.document).not.toBeNull();
+
+    const { feature, command } = await registerFor(fixture);
+    try {
+      await command();
+      fixture.setSelectionOffset(source.indexOf("M::Tip") + "M::".length);
+      await command();
+      expect(mocks.showErrorMessage).toHaveBeenCalledTimes(2);
+      expect(mocks.showQuickPick).not.toHaveBeenCalled();
+      expect(fixture.editor.edit).not.toHaveBeenCalled();
+      expect(fixture.source()).toBe(source);
+      expect(graph.nodes.get(dependency.documentId)?.artifact.source).toEqual(dependency);
+    } finally {
+      feature.dispose();
+    }
   });
 
   it("fails closed on a non-target caret without mutation", async () => {
@@ -322,7 +411,7 @@ describe("VS Code geometry-reference retarget feature", () => {
     const source = sourceWithReplacement();
     const fixture = createEditor(source, source.indexOf("from: A") + "from: ".length);
     mocks.showQuickPick.mockImplementation(async (items: readonly unknown[]) => items[0]);
-    const { feature, command } = await registerFor(fixture);
+    const { feature, command, sessions } = await registerFor(fixture);
 
     await command();
 
@@ -330,6 +419,21 @@ describe("VS Code geometry-reference retarget feature", () => {
     expect(fixture.editor.edit).toHaveBeenCalledTimes(1);
     expect(fixture.editor.replaceCalls).toHaveLength(2);
     expect(fixture.editor.edit.mock.calls[0]?.[1]).toEqual({ undoStopBefore: true, undoStopAfter: true });
+
+    const session = sessions.get(fixture.document.uri.toString());
+    if (!session) throw new Error("Expected the invoked real Source session");
+    session.replaceSource(fixture.source());
+    const current = { normalizedSource: fixture.source(), sourceRevision: session.getSourceRevision() };
+    const semantic = languageAnalysis.currentCompiledSemanticSnapshotFor(session, current);
+    const replacement = semantic?.compiled?.document?.elements.find(element => element.name === "B");
+    expect(replacement).toBeDefined();
+    const uses = [...fixture.source().matchAll(/from: B/g)];
+    expect(uses).toHaveLength(2);
+    for (const use of uses) {
+      expect(nuiLanguage.queryDslGeometryReferenceRetargetTarget(
+        { source: current, semantic }, use.index! + "from: ".length
+      )?.identity).toEqual({ kind: "element", elementId: replacement?.id });
+    }
     feature.dispose();
   });
 
@@ -354,6 +458,56 @@ describe("VS Code geometry-reference retarget feature", () => {
       "nuinuiCAD: Source changed while choosing a replacement. No changes were made."
     );
     feature.dispose();
+  });
+
+  it("rejects a retired editor and succeeds only on a fresh explicit invocation", async () => {
+    const source = sourceWithReplacement();
+    const fixture = createEditor(source, source.indexOf("from: A") + "from: ".length);
+    const current = createEditor(source, source.indexOf("from: A") + "from: ".length);
+    let resolvePick: ((item: unknown) => void) | undefined;
+    mocks.showQuickPick.mockImplementationOnce(() => new Promise(resolve => { resolvePick = resolve; }))
+      .mockImplementation(async (items: readonly unknown[]) => items[0]);
+    const { feature, command } = await registerFor(fixture);
+    try {
+      const pending = command();
+      await flush();
+      expect(resolvePick).toBeDefined();
+      mocks.activeTextEditor = current.editor;
+      resolvePick?.(mocks.showQuickPick.mock.calls[0]?.[0]?.[0]);
+      await pending;
+      expect(fixture.editor.edit).not.toHaveBeenCalled();
+      expect(current.editor.edit).not.toHaveBeenCalled();
+      await command();
+      expect(current.editor.edit).toHaveBeenCalledTimes(1);
+      expect(current.source()).toBe(source.replaceAll("from: A", "from: B"));
+    } finally {
+      feature.dispose();
+    }
+  });
+
+  it("rejects a missing current snapshot and an incomplete edit without a partial mutation", async () => {
+    const source = sourceWithReplacement();
+    const fixture = createEditor(source, source.indexOf("from: A") + "from: ".length);
+    const { feature, command } = await registerFor(fixture);
+    const stale = vi.spyOn(languageAnalysis, "currentCompiledSemanticSnapshotFor").mockReturnValueOnce(undefined);
+    try {
+      await command();
+      expect(mocks.showErrorMessage).toHaveBeenCalledWith(
+        "nuinuiCAD: Current Source semantics are unavailable. Fix the current Source diagnostics and try again."
+      );
+      fixture.bumpSource(source.replace("from: A", "from: Missing"));
+      await command();
+      expect(mocks.showQuickPick).not.toHaveBeenCalled();
+      expect(fixture.editor.edit).not.toHaveBeenCalled();
+      fixture.bumpSource(source);
+      mocks.showQuickPick.mockImplementation(async (items: readonly unknown[]) => items[0]);
+      await command();
+      expect(fixture.editor.edit).toHaveBeenCalledTimes(1);
+      expect(fixture.source()).toBe(source.replaceAll("from: A", "from: B"));
+    } finally {
+      stale.mockRestore();
+      feature.dispose();
+    }
   });
 
   it("reports planner rejection without editing", async () => {

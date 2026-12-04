@@ -7320,10 +7320,10 @@ describe("VS Code production document lifecycle", () => {
     });
 
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "commitText" }));
-    // Diagnostics, Explorer, Reference Pick, Geometry Reference Retarget,
-    // Source Value Step, and the Canvas pointer-creation feature each observe
-    // document changes without mutating the benchmark Source document.
-    expect(mocks.onDidChangeTextDocument).toHaveBeenCalledTimes(6);
+    // Diagnostics, Explorer, Reference Pick, Source Value Step, and Canvas
+    // pointer creation still observe edits. Geometry Reference Retarget is
+    // invocation-only and no longer installs a document-change listener.
+    expect(mocks.onDidChangeTextDocument).toHaveBeenCalledTimes(5);
     expect(mocks.activeTextEditor!.edit).not.toHaveBeenCalled();
   });
 
