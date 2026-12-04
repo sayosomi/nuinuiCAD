@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { notifyDiscordReviewReady } from "./discordReviewReady.mjs";
+import { reportMappingForFailure } from "./structuredTestResults.mjs";
+
+const repo = "sayosomi/nuinuiCAD";
+const old = "a".repeat(40);
+const next = "b".repeat(40);
+const owner = { id: 21, login: "sayosomi", type: "User" };
+const bot = { id: 41898282, login: "github-actions[bot]", type: "Bot" };
+const environment = {
+  GITHUB_REPOSITORY: repo,
+  GITHUB_TOKEN: "fake-github-token",
+  DISCORD_WEBHOOK_URL: "https://discord.com/api/webhooks/123456789/fake-webhook-token"
+};
+const eventFor = head => ({
+  action: "created",
+  repository: { full_name: repo, owner, default_branch: "main" },
+  issue: { number: 42, pull_request: { url: "ignored" } },
+  comment: { author_association: "OWNER", user: owner, body: `/discord-review-ready ${head}` }
+});
+const marker = (head, state) => `<!-- discord-review-ready:${head}:${state} -->`;
+const fixture = (options = {}) => {
+  const state = { head: old, open: true, draft: false, base: "main", comments: [], sent: [], calls: [] };
+  const fetchImpl = async (input, request) => {
+    const url = new URL(input);
+    const body = request.body ? JSON.parse(request.body) : null;
+    state.calls.push({ host: url.hostname, path: url.pathname, method: request.method });
+    if (url.hostname === "discord.com") {
+      assert.equal(url.searchParams.get("wait"), "true");
+      assert.equal(request.redirect, "error");
+      assert.equal(request.headers.Authorization, undefined);
+      state.sent.push(body);
+      if (options.discordDrops) throw new Error(`Network failed for ${input}`);
+      if (options.discordNoReceipt) return Response.json({});
+      return Response.json({ id: "12345" });
+    }
+    assert.equal(url.hostname, "api.github.com");
+    assert.equal(request.headers.Authorization, "Bearer fake-github-token");
+    const path = url.pathname.split(`/repos/${repo}`)[1];
+    if (path === "/pulls/42") return Response.json({
+      number: 42, state: state.open ? "open" : "closed", draft: state.draft,
+      head: { sha: state.head }, base: { ref: state.base, repo: { full_name: repo } }
+    });
+    if (path === "/issues/42/comments" && request.method === "GET") {
+      const start = (Number(url.searchParams.get("page")) - 1) * 100;
+      assert.equal(url.searchParams.get("per_page"), "100");
+      return Response.json(state.comments.slice(start, start + 100));
+    }
+    if (path === "/issues/42/comments" && request.method === "POST") {
+      const claim = { id: 200 + state.comments.length, body: body.body, user: bot };
+      state.comments.push(claim);
+      if (options.moveAfterClaim) state.head = next;
+      await options.afterClaim?.();
+      return Response.json(claim);
+    }
+    if (path?.startsWith("/issues/comments/") && request.method === "PATCH") {
+      if (options.finalizeFails) return new Response(null, { status: 503 });
+      const claim = state.comments.find(comment => comment.id === Number(path.split("/").at(-1)));
+      assert.ok(claim);
+      claim.body = body.body;
+      return Response.json(claim);
+    }
+    throw new Error(`Unexpected mock call: ${request.method} ${path}`);
+  };
+  return { state, run: (event = eventFor(old), env = environment) => notifyDiscordReviewReady({ event, environment: env, fetchImpl }) };
+};
+
+test("posts only a short review-ready notice and deduplicates current and new exact heads", async () => {
+  const { state, run } = fixture();
+  assert.equal(await run(), "sent");
+  assert.equal(await run(), "duplicate");
+  assert.deepEqual(state.sent, [{
+    content: "🔎 レビュー待ち: PR #42 · HEAD `aaaaaaaaaaaa`\nhttps://github.com/sayosomi/nuinuiCAD/pull/42",
+    allowed_mentions: { parse: [] }
+  }]);
+  assert.equal(state.comments[0].body, marker(old, "sent"));
+  const outbound = state.calls.findIndex(call => call.host === "discord.com");
+  assert.equal(state.calls[outbound - 2].method, "POST");
+  assert.equal(state.calls[outbound - 1].path, `/repos/${repo}/pulls/42`);
+
+  state.head = next;
+  assert.equal(await run(), "stale");
+  assert.equal(await run(eventFor(next)), "sent");
+  assert.equal(await run(eventFor(next)), "duplicate");
+  assert.equal(state.sent.length, 2);
+  assert.match(state.sent[1].content, /bbbbbbbbbbbb/u);
+});
+
+test("unrelated or untrusted GitHub events never make any requests", async () => {
+  const { state, run } = fixture();
+  const event = eventFor(old);
+  for (const sample of [
+    { ...event, action: "edited" },
+    { ...event, issue: { number: 42 } },
+    { ...event, comment: { ...event.comment, author_association: "COLLABORATOR" } },
+    { ...event, comment: { ...event.comment, user: { ...owner, id: 900 } } },
+    { ...event, comment: { ...event.comment, user: { ...owner, type: "Bot" } } },
+    ...[
+      "/discord-review-ready deadbeef",
+      `/discord-review-ready ${old}\n`,
+      `/discord-review-ready ${old}; echo no`,
+      `text /discord-review-ready ${old}`,
+      `/discord-review-ready ${old.toUpperCase()}`
+    ].map(body => ({ ...event, comment: { ...event.comment, body } })),
+    { ...event, repository: { ...event.repository, full_name: "another/repo" } }
+  ]) assert.equal(await run(sample), "ignored");
+  assert.deepEqual(state.calls, []);
+});
+
+test("stale, closed, draft and wrong-base PRs do not claim or send", async () => {
+  for (const flag of [{ head: next }, { open: false }, { draft: true }, { base: "release" }]) {
+    const { state, run } = fixture();
+    Object.assign(state, flag);
+    assert.equal(await run(), "stale");
+    assert.deepEqual(state.comments, []);
+    assert.deepEqual(state.sent, []);
+  }
+});
+
+test("a head change after the claim cannot send a stale notification", async () => {
+  const { state, run } = fixture({ moveAfterClaim: true });
+  assert.equal(await run(), "stale");
+  assert.equal(state.comments[0].body, marker(old, "stale"));
+  assert.deepEqual(state.sent, []);
+});
+
+test("only a bot marker counts, including beyond the first page of comments", async () => {
+  const { state, run } = fixture();
+  state.comments.push({ user: owner, body: marker(old, "sent") });
+  assert.equal(await run(), "sent");
+  state.comments.unshift(...Array.from({ length: 100 }, () => ({ user: owner, body: "other" })));
+  assert.equal(await run(), "duplicate");
+  assert.equal(state.sent.length, 1);
+});
+
+test("unknown response or runner failure after claiming is never replayed", async () => {
+  for (const options of [{ discordDrops: true }, { discordNoReceipt: true }, { finalizeFails: true }]) {
+    const { state, run } = fixture(options);
+    await assert.rejects(run(), options.finalizeFails ? /GitHub review notification request failed/u :
+      error => /notification unconfirmed/u.test(error.message) && !error.message.includes("fake-webhook-token"));
+    assert.equal(state.comments[0].body, marker(old, options.finalizeFails ? "sending" : "unknown"));
+    assert.equal(await run(), "duplicate");
+    assert.equal(state.sent.length, 1);
+  }
+});
+
+test("invalid or missing secrets never create a claim or make a request", async () => {
+  const { state, run } = fixture();
+  await assert.rejects(run(eventFor(old), { ...environment, DISCORD_WEBHOOK_URL: "https://example.com/api/webhooks/123/secret" }), /webhook is invalid/u);
+  await assert.rejects(run(eventFor(old), { ...environment, DISCORD_WEBHOOK_URL: "" }), /webhook is not configured/u);
+  assert.deepEqual(state.calls, []);
+});
+
+test("workflow serializes chat review requests and uses only trusted default-branch code", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/discord-review-ready.yml", import.meta.url), "utf8");
+  assert.match(workflow, /issue_comment:\s+types: \[created\]/u);
+  assert.match(workflow, /group: discord-review-ready-pr-\$\{\{ github.event.issue.number \}\}/u);
+  assert.match(workflow, /cancel-in-progress: false/u);
+  assert.match(workflow, /ref: \$\{\{ github.sha \}\}/u);
+  assert.match(workflow, /persist-credentials: false/u);
+  assert.match(workflow, /secrets.DISCORD_MERGE_WEBHOOK_URL/u);
+  assert.doesNotMatch(workflow, /pull_request_target|workflow_dispatch|run:.*github\.event/u);
+});
+
+test("the registered CI helper step retains structured failure detail", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const stepName = workflow.match(/^\s*- name: (Test Discord PR notification helpers?)$/mu)?.[1];
+  assert.ok(stepName);
+  assert.deepEqual(reportMappingForFailure("Classify changes", stepName)?.reportNames,
+    ["classification-discord-notification.xml"]);
+});
+
+test("an old-head rerun cannot evict the pending valid new-head event", async () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/discord-review-ready.yml", import.meta.url), "utf8");
+  // Model the documented pending queue policy for one PR: max preserves the
+  // two pending jobs; the default only preserves the most recent one.
+  const preservesQueue = /^\s*queue: max\s*$/mu.test(workflow);
+  const pending = [];
+  const enqueue = event => {
+    if (!preservesQueue) pending.length = 0;
+    pending.push(event);
+  };
+
+  const claimed = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { state, run } = fixture({
+    afterClaim: async () => {
+      claimed.resolve();
+      await release.promise;
+    }
+  });
+  const oldRunning = run(eventFor(old));
+  await claimed.promise;
+  state.head = next;
+  enqueue(eventFor(next));
+  enqueue(eventFor(old));
+  release.resolve();
+  assert.equal(await oldRunning, "stale");
+
+  const verdicts = [];
+  for (const event of pending) verdicts.push(await run(event));
+  assert.deepEqual(verdicts, ["sent", "stale"]);
+  assert.equal(state.sent.length, 1);
+  assert.match(state.sent[0].content, /bbbbbbbbbbbb/u);
+  assert.equal(await run(eventFor(next)), "duplicate");
+});
