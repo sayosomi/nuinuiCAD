@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { notifyDiscordReviewReady } from "./discordReviewReady.mjs";
+import { reportMappingForFailure } from "./structuredTestResults.mjs";
 
 const repo = "sayosomi/nuinuiCAD";
 const old = "a".repeat(40);
@@ -51,6 +52,7 @@ const fixture = (options = {}) => {
       const claim = { id: 200 + state.comments.length, body: body.body, user: bot };
       state.comments.push(claim);
       if (options.moveAfterClaim) state.head = next;
+      await options.afterClaim?.();
       return Response.json(claim);
     }
     if (path?.startsWith("/issues/comments/") && request.method === "PATCH") {
@@ -160,4 +162,47 @@ test("workflow serializes chat review requests and uses only trusted default-bra
   assert.match(workflow, /persist-credentials: false/u);
   assert.match(workflow, /secrets.DISCORD_MERGE_WEBHOOK_URL/u);
   assert.doesNotMatch(workflow, /pull_request_target|workflow_dispatch|run:.*github\.event/u);
+});
+
+test("the registered CI helper step retains structured failure detail", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const stepName = workflow.match(/^\s*- name: (Test Discord PR notification helpers?)$/mu)?.[1];
+  assert.ok(stepName);
+  assert.deepEqual(reportMappingForFailure("Classify changes", stepName)?.reportNames,
+    ["classification-discord-notification.xml"]);
+});
+
+test("an old-head rerun cannot evict the pending valid new-head event", async () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/discord-review-ready.yml", import.meta.url), "utf8");
+  // Model the documented pending queue policy for one PR: max preserves the
+  // two pending jobs; the default only preserves the most recent one.
+  const preservesQueue = /^\s*queue: max\s*$/mu.test(workflow);
+  const pending = [];
+  const enqueue = event => {
+    if (!preservesQueue) pending.length = 0;
+    pending.push(event);
+  };
+
+  const claimed = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { state, run } = fixture({
+    afterClaim: async () => {
+      claimed.resolve();
+      await release.promise;
+    }
+  });
+  const oldRunning = run(eventFor(old));
+  await claimed.promise;
+  state.head = next;
+  enqueue(eventFor(next));
+  enqueue(eventFor(old));
+  release.resolve();
+  assert.equal(await oldRunning, "stale");
+
+  const verdicts = [];
+  for (const event of pending) verdicts.push(await run(event));
+  assert.deepEqual(verdicts, ["sent", "stale"]);
+  assert.equal(state.sent.length, 1);
+  assert.match(state.sent[0].content, /bbbbbbbbbbbb/u);
+  assert.equal(await run(eventFor(next)), "duplicate");
 });

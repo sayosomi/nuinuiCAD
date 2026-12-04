@@ -45,7 +45,7 @@ jobs:
           --test-reporter-destination=${{ runner.temp }}/classification-change-classifier.xml
           scripts/ci/classifyChanges.node-test.mjs
 
-      - name: Test Discord PR notification helpers
+      - name: Test Discord PR notification helper
         run: >-
           node --test
           --test-reporter=spec
