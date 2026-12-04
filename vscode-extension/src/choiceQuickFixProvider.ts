@@ -16,7 +16,6 @@ import type {
   NuiQuickFixInput
 } from "@nuinuicad/nui-language";
 import { choiceQuickFixTranslatorFor } from "./choiceQuickFixLocalization";
-import { configureNuiTypoDiagnosticPresentation } from "./typoDiagnosticPresentation";
 import {
   createNuiTypoQuickFixApplyHandler,
   createNuiTypoQuickFixProvider,
@@ -494,7 +493,6 @@ export const createNuiChoiceQuickFixProvider = (
   sessionFor: NuiChoiceQuickFixSessionFor,
   displayLanguageFor: () => string = vscodeDisplayLanguage
 ): vscode.CodeActionProvider => {
-  configureNuiTypoDiagnosticPresentation(displayLanguageFor);
   const choiceProvider = createNuiChoiceOnlyQuickFixProvider(sessionFor, displayLanguageFor);
   const typoProvider = createNuiTypoQuickFixProvider(sessionFor, displayLanguageFor);
 
@@ -523,11 +521,12 @@ export const createNuiChoiceQuickFixProvider = (
 };
 
 export const createNuiChoiceQuickFixApplyHandler = (
-  sessionFor: NuiChoiceQuickFixSessionFor
+  sessionFor: NuiChoiceQuickFixSessionFor,
+  displayLanguageFor: () => string = vscodeDisplayLanguage
 ): (payload: unknown) => Promise<void> => {
   const choiceApply = createNuiChoiceOnlyQuickFixApplyHandler(sessionFor);
   const categoryApply = createNuiConstructionCategoryQuickFixApplyHandler(sessionFor);
-  const typoApply = createNuiTypoQuickFixApplyHandler(sessionFor);
+  const typoApply = createNuiTypoQuickFixApplyHandler(sessionFor, displayLanguageFor);
   return async (payload) => {
     if (isConstructionCategoryQuickFixPayload(payload)) {
       await categoryApply(payload);
