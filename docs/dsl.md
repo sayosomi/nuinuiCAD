@@ -216,8 +216,9 @@ and defaults `angle` to `0` when both modes are omitted; `curveSide` accepts
 `@convex` or `@concave` for evaluated Bezier curves and nonempty `joinedPath`
 values containing only cubic Bezier segments, including single- and multi-segment
 `extract` results and pure values. Mixed or empty paths and `offsetLine`
-results remain unsupported, even if an offset contains Bezier data. Distance
-must be nonnegative and the base must be on the curve within `0.001 mm`;
+results remain unsupported, even if an offset contains Bezier data. Negative
+distance moves to the opposite physical side, and the base must be on the
+curve within `0.001 mm`;
 zero distance still validates the tangent, curvature, and unambiguous join.
 Concave points toward the curvature center, convex away; extraction and reversed
 traversal preserve the physical side.

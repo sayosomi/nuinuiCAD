@@ -161,9 +161,6 @@ pub(crate) fn tangent_offset_point_geometry_kernel(
         if !is_curve_side_geometry(base_line) {
             return Err("curveSide はベジェ曲線の計算結果にのみ指定できます。");
         }
-        if distance < 0.0 {
-            return Err("curveSide の距離は0以上で指定してください。");
-        }
         return curve_side_point(base_line, base_point, curve_side, distance);
     }
 
@@ -238,16 +235,6 @@ pub(crate) fn evaluate_line_tangent_offset_point(
                 element,
                 format!(
                     "{} の curveSide はベジェ曲線の計算結果にのみ指定できます。",
-                    element_name(element)
-                ),
-            ));
-            return;
-        }
-        if distance < 0.0 {
-            state.errors.push(geometry_error(
-                element,
-                format!(
-                    "{} の curveSide の距離は0以上で指定してください。",
                     element_name(element)
                 ),
             ));

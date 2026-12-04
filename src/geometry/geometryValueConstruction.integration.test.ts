@@ -1227,9 +1227,9 @@ describe("pure geometry construction runtime", () => {
       "tangentOffset geometry value curveSide はベジェ曲線の計算結果にのみ指定できます。"
     ],
     [
-      "negative curveSide distance",
-      ["const Curve: path = bezier(start: (0, 0), end: (10, 0), startAngle: 90, startLength: 10, endAngle: -90, endLength: 10)", "const Bad: point = tangentOffset(line: Curve, base: (5, 7.5), curveSide: @convex, distance: -1)"],
-      "tangentOffset geometry value curveSide の距離は0以上で指定してください。"
+      "off-curve base with negative curveSide distance",
+      ["const Curve: path = bezier(start: (0, 0), end: (10, 0), startAngle: 90, startLength: 10, endAngle: -90, endLength: 10)", "const Bad: point = tangentOffset(line: Curve, base: (5, 8), curveSide: @convex, distance: -1)"],
+      "tangentOffset geometry value curveSide の基準点は基準ベジェ曲線上にありません。基準曲線上の点を指定してください。"
     ],
     [
       "off-curve base point",

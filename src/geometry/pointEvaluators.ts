@@ -321,10 +321,6 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
             );
             break;
           }
-          if (distance < 0) {
-            errors.push(geometryError(element, `${element.name} の curveSide の距離は0以上で指定してください。`));
-            break;
-          }
           const result = curveSidePointGeometryKernel(baseLine, basePoint, element.curveSide, distance);
           if ("error" in result) {
             errors.push(geometryError(element, `${element.name}: ${result.error}`));

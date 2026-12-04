@@ -1254,7 +1254,9 @@ the concave normal is `sign(curvature) * leftNormal`, and the convex normal is
 its opposite. This definition preserves the physical side when the path is
 reversed. A zero tangent, zero or near-flat curvature, exact inflection,
 ambiguous/corner internal join, off-curve base point, invalid `curveSide`
-literal, or negative distance is an evaluation error. Distance zero remains
+literal is an evaluation error. A signed finite distance produces
+`base + distance * N_side`, where `N_side` is the selected unit normal.
+Negative distance moves to the opposite physical side. Distance zero remains
 valid after these geometry validations pass.
 
 The same `tangentOffset` construction is an implemented identity-free

@@ -737,7 +737,8 @@ or mixed paths, lines, arcs, polylines, and `offsetLine` results are rejected,
 even if an offset contains Bezier segments. Concave is the curvature-center
 side and convex is the opposite physical side; extraction and reversed
 traversal preserve that side. The base point must lie on the curve within
-`0.001 mm`, distance must be nonnegative, and zero/undefined tangents,
+`0.001 mm`. A positive distance moves to the specified side; a negative
+distance moves to the opposite side. Zero/undefined tangents,
 zero/near-flat curvature, and ambiguous/corner internal joins fail explicitly.
 Degenerate, ambiguous, or off-curve cases are occurrence-owned
 geometry-value errors for pure values; drawable errors remain attached to the

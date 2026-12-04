@@ -153,7 +153,7 @@ fn evaluates_convex_and_concave_curve_side_on_a_bezier() {
 }
 
 #[test]
-fn rejects_curve_side_on_non_bezier_and_negative_distance() {
+fn rejects_curve_side_on_non_bezier_but_accepts_negative_bezier_distance() {
     let mut elements = base_line_elements();
     elements.push(element(json!({
         "id": "base", "name": "Base", "type": "freePoint", "activity": "visible", "x": 0, "y": 0
@@ -247,8 +247,10 @@ fn rejects_curve_side_on_non_bezier_and_negative_distance() {
         scalar_program: None,
         binding_versions: None,
     });
-    assert_eq!(negative_result.errors.len(), 1);
-    assert!(negative_result.errors[0].message.contains("0以上"));
+    assert!(negative_result.errors.is_empty());
+    let signed = point(&negative_result, "negative");
+    assert!((signed["x"].as_f64().unwrap() - 5.0).abs() < 1e-9);
+    assert!((signed["y"].as_f64().unwrap() - 6.5).abs() < 1e-9);
 }
 
 #[test]
@@ -791,9 +793,18 @@ fn curve_side_extracted_cubic_preserves_physical_normals_and_validation() {
         assert_eq!(extracted["segments"][0]["kind"], "bezier");
         for geometry in [&extracted, &reverse_line_like_geometry(&extracted).unwrap()] {
             for (side, y) in [("convex", 8.5), ("concave", 6.5)] {
-                let p = kernel(geometry, Point { x: 5.0, y: 7.5 }, Some(side), None, 1.0).unwrap();
-                assert!((p.x - 5.0).abs() < 1e-9);
-                assert!((p.y - y).abs() < 1e-9);
+                for (distance, expected_y) in [(1.0, y), (-1.0, 15.0 - y)] {
+                    let p = kernel(
+                        geometry,
+                        Point { x: 5.0, y: 7.5 },
+                        Some(side),
+                        None,
+                        distance,
+                    )
+                    .unwrap();
+                    assert!((p.x - 5.0).abs() < 1e-9);
+                    assert!((p.y - expected_y).abs() < 1e-9);
+                }
             }
             let zero = kernel(
                 geometry,
@@ -824,7 +835,12 @@ fn curve_side_extracted_cubic_preserves_physical_normals_and_validation() {
                 1.0,
                 "convex または concave",
             ),
-            (Point { x: 5.0, y: 7.5 }, "concave", -1.0, "0以上"),
+            (
+                Point { x: 5.0, y: 8.0 },
+                "concave",
+                -1.0,
+                "曲線上にありません",
+            ),
         ] {
             assert!(kernel(&extracted, base, Some(side), None, distance)
                 .err()
