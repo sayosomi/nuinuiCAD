@@ -176,10 +176,20 @@ const fixedOriginExpected = (c: Frozen): Record<string, unknown> => {
         { x: width, y: baselineOffsetY + fontSizeMm * 0.8 }
       ].map((point) => rotateLocal(point, firstBaseline));
     });
-    const minX = Math.min(...lineCorners.map((point) => point.x));
-    const minY = Math.min(...lineCorners.map((point) => point.y));
-    const maxX = Math.max(...lineCorners.map((point) => point.x));
-    const maxY = Math.max(...lineCorners.map((point) => point.y));
+    // O7 has two nonempty two-character rows. Their SVG-only width is
+    // 2em even for ASCII AB; the old logical widths above remain the
+    // oracle for each drawable. Transform the SVG guard before union.
+    expect(lines).toEqual(["AB", "日本"]);
+    const svgCorners = lineCorners.concat(lines.flatMap((_, row) => {
+      const y = -row * lineHeightMm;
+      return [-0.25 * fontSizeMm, 2.25 * fontSizeMm].flatMap(x =>
+        [y - 0.45 * fontSizeMm, y + 1.05 * fontSizeMm].map(localY =>
+          rotateLocal({ x, y: localY }, firstBaseline)));
+    }));
+    const minX = Math.min(...svgCorners.map((point) => point.x));
+    const minY = Math.min(...svgCorners.map((point) => point.y));
+    const maxX = Math.max(...svgCorners.map((point) => point.x));
+    const maxY = Math.max(...svgCorners.map((point) => point.y));
     const bounds = { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY };
     const drawable = (expected.drawables as Record<string, unknown>[])[0]!;
     Object.assign(drawable, {

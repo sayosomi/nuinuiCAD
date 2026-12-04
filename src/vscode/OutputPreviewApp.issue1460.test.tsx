@@ -80,15 +80,14 @@ describe("Issue 1460 B4 ordinary/highlight multiline presentation", () => {
     expect(document.querySelectorAll('[data-output-preview-layer="page-fill"]')).not.toHaveLength(0);
 
     for (const node of [regular, highlight]) {
-      const runs = [...node.querySelectorAll("tspan")];
-      const baselines = [...new Set(runs.map((run) => Number(run.getAttribute("y"))))];
-      const lines = baselines.map((baseline) => runs.filter((run) => Number(run.getAttribute("y")) === baseline));
-      expect(lines.map((line) => line.map((run) => run.textContent).join(""))).toEqual(["Alpha", "Beta"]);
-      expect(baselines).toEqual([0, 6]);
-      expect(lines.map((line) => line.map((run) => Number(run.getAttribute("x"))))).toEqual([
-        [0, 3.1, 6.2, 9.3, 12.4],
-        [0, 3.1, 6.2, 9.3]
+      const rows = [...node.querySelectorAll(":scope > tspan")];
+      const baselines = rows.map(row => Number(row.getAttribute("y")));
+      expect(rows.map(row => [row.textContent, row.getAttribute("x"), row.getAttribute("y")])).toEqual([
+        ["Alpha", "0", "0"], ["Beta", "0", "6"]
       ]);
+      expect(node.querySelector("[textLength], [lengthAdjust]")).toBeNull();
+      expect(node).toHaveAttribute("font-family", "HeiseiKakuGo-W5, sans-serif");
+      expect(node).toHaveAttribute("xml:space", "preserve");
       near(Number(node.getAttribute("font-size")), 5);
       // Apply the actual SVG transform to glyph ascent and explicit baselines.
       const glyphUp = [-sy * sin, -sy * cos];
