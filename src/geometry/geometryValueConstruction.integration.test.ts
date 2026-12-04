@@ -1552,6 +1552,68 @@ describe("pure geometry construction runtime", () => {
       .toMatchObject({ start: { x: 0.75e-9, y: 160 }, end: { x: 2e-9, y: 160 } });
   });
 
+  it("uses computed reversed arc endpoints at the EPSILON continuity boundary", () => {
+    const { compiled, result } = evaluate([
+      "nui 1",
+      "const Arc: path = arc(center: (0, 0), radius: 20000000, start: 0.1, end: 180, direction: @counterclockwise)",
+      "const ActualTail: path = segment(start: (19999969.538265754, 34906.56731796444), end: (19999979.538265754, 34906.56731796444))",
+      "const AuthoredTail: path = segment(start: (19999969.538265754, 34906.56731796642), end: (19999979.538265754, 34906.56731796642))",
+      "const ActualJoin: path = join(paths: [Arc, ActualTail], closed: false)",
+      "const AuthoredJoin: path = join(paths: [Arc, AuthoredTail], closed: false)"
+    ].join("\n"));
+
+    expect(compiled.diagnostics).toEqual([]);
+    expect(result.errors).toEqual([]);
+    const valueEntry = (name: string) => compiled.bindingAnalysis!.catalog.bindings.find((binding) => binding.name === name)!;
+    const geometryValue = (name: string) => {
+      const binding = valueEntry(name);
+      const occurrence = compiled.geometryValueProgram!.find((entry) => entry.sourceStatementIndex === binding.statementIndex)!.occurrence;
+      return result.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence))?.value;
+    };
+    const arc = geometryValue("Arc");
+    const tail = geometryValue("ActualTail");
+    const joined = geometryValue("ActualJoin");
+
+    // The reversed sweep computes (0.1 + 179.9) - 179.9, which differs from 0.1 in binary floating point.
+    const reversedEndAngle = (0.1 + 179.9) - 179.9;
+    const expectedReversedEnd = {
+      x: 20000000 * Math.cos(reversedEndAngle * Math.PI / 180),
+      y: 20000000 * Math.sin(reversedEndAngle * Math.PI / 180)
+    };
+    expect(arc).toMatchObject({ kind: "arcLine", startAngleDeg: 0.1 });
+    expect(arc && arc.kind === "arcLine" ? arc.sweepAngleDeg : undefined).toBeCloseTo(179.9, 12);
+    expect(tail).toMatchObject({
+      kind: "line",
+      start: { x: 19999969.538265754, y: 34906.56731796444 },
+      end: { x: 19999979.538265754, y: 34906.56731796444 }
+    });
+    expect(Math.abs(expectedReversedEnd.y - 34906.56731796642)).toBeGreaterThan(1e-9);
+    expect(joined).toMatchObject({
+      kind: "joinedPath", end: { x: 19999979.538265754, y: 34906.56731796444 },
+      length: expect.closeTo(20000000 * 179.9 * Math.PI / 180 + 10, 7), closed: false
+    });
+    if (joined?.kind !== "joinedPath") throw new Error("expected a joined pure path");
+    expect(joined.segments).toHaveLength(2);
+    expect(joined.segments[0]).toMatchObject({ kind: "arc" });
+    expect(joined.segments[0].startAngleDeg).toBeCloseTo(180, 12);
+    expect(joined.segments[0].sweepAngleDeg).toBeCloseTo(-179.9, 12);
+    expect(joined.segments[0].end.x).toBeCloseTo(expectedReversedEnd.x, 8);
+    expect(joined.segments[0].end.y).toBeCloseTo(expectedReversedEnd.y, 8);
+    expect(joined.segments[1]).toMatchObject({
+      kind: "line", start: { x: 19999969.538265754, y: 34906.56731796444 }
+    });
+    expect(result.geometryValueErrors).toEqual([expect.objectContaining({
+      message: "join geometry value construction paths are not continuous in the specified order."
+    })]);
+    expect(geometryValue("AuthoredJoin")).toBeUndefined();
+    expect(arc).toMatchObject({ startAngleDeg: 0.1 });
+    expect(arc && arc.kind === "arcLine" ? arc.sweepAngleDeg : undefined).toBeCloseTo(179.9, 12);
+    expect(tail).toMatchObject({
+      start: { x: 19999969.538265754, y: 34906.56731796444 },
+      end: { x: 19999979.538265754, y: 34906.56731796444 }
+    });
+  });
+
   it("keeps usable endpoint tangents when a joined path contains degenerate primitives", () => {
     const { compiled, result } = evaluate([
       "nui 1",

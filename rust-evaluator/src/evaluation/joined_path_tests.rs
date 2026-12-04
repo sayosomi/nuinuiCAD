@@ -872,6 +872,96 @@ fn reverses_directed_arcs_broad_paths_and_nested_joined_paths_exactly() {
 }
 
 #[test]
+fn drawable_reversal_of_nested_arc_uses_its_computed_endpoint_fields() {
+    let result = evaluate_document_input(EvaluationInput {
+        evaluation_order: None,
+        geometry_input_targets: None,
+        geometry_collection_nodes: None,
+        geometry_value_program: None,
+        module_materialization: None,
+        property_bindings: None,
+        control_boolean_bindings: None,
+        condition_expressions: None,
+        text_templates: None,
+        text_property_bindings: None,
+        transformation_recipes: None,
+        source_statement_indices: None,
+        elements: vec![
+            free_point("center", "Center", 0.0, 0.0),
+            free_point(
+                "tail_start",
+                "Tail Start",
+                19_999_969.538265754,
+                34_906.567317966175,
+            ),
+            free_point(
+                "tail_end",
+                "Tail End",
+                19_999_979.538265754,
+                34_906.567317966175,
+            ),
+            element(json!({
+                "id": "arc",
+                "name": "Arc",
+                "type": "arcLine",
+                "activity": "visible",
+                "centerPoint": { "mode": "reference", "pointId": "center" },
+                "radius": 20_000_000.0,
+                "startAngleDeg": 0.1,
+                "endAngleDeg": 180.0,
+                "direction": "counterclockwise"
+            })),
+            element(json!({
+                "id": "nested_arc",
+                "name": "Nested Arc",
+                "type": "joinedPath",
+                "activity": "visible",
+                "pathIds": ["arc"],
+                "closed": false
+            })),
+            line("tail", "Tail", "tail_start", "tail_end"),
+            element(json!({
+                "id": "nested_arc_join",
+                "name": "Nested Arc Join",
+                "type": "joinedPath",
+                "activity": "visible",
+                "pathIds": ["nested_arc", "tail"],
+                "closed": false
+            })),
+        ],
+        evaluation_limit_index: None,
+        drawing_modifiers: None,
+        scalar_expression_payload: None,
+        scalar_program: None,
+        binding_versions: None,
+    });
+
+    assert!(
+        result.errors.is_empty(),
+        "unexpected diagnostics: {:?}",
+        result.errors
+    );
+    let authored_nested = geometry(&result, "nested_arc");
+    let joined = geometry(&result, "nested_arc_join");
+    let source_arc = &authored_nested["segments"][0];
+    let reversed_arc = &joined["segments"][0];
+    assert_eq!(source_arc["startAngleDeg"], json!(0.1));
+    assert_eq!(source_arc["sweepAngleDeg"], json!(179.9));
+    assert_eq!(reversed_arc["startAngleDeg"], json!(180.0));
+    assert_eq!(reversed_arc["sweepAngleDeg"], json!(-179.9));
+    assert_eq!(reversed_arc["end"], source_arc["start"]);
+    assert_eq!(
+        joined["segments"][1]["start"]["x"],
+        json!(19_999_969.538265754)
+    );
+    assert_eq!(
+        joined["segments"][1]["start"]["y"],
+        json!(34_906.567317966175)
+    );
+    assert_eq!(joined["pathIds"], json!(["nested_arc", "tail"]));
+}
+
+#[test]
 fn rejects_empty_and_discontinuous_joined_paths() {
     let result = evaluate_document_input(EvaluationInput {
         evaluation_order: None,

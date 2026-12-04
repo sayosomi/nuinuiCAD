@@ -705,7 +705,10 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
 
     for (const result of results) {
       expect(result.errors).toEqual([]);
-      expect(result.geometryValueErrors).toEqual([]);
+      expect(result.geometryValueErrors).toEqual([expect.objectContaining({
+        occurrence: valueEntryFor("BoundaryAuthoredJoin").occurrence,
+        message: "join geometry value construction paths are not continuous in the specified order."
+      })]);
       const issueJoin = result.computedGeometry.get(element("J").id);
       if (issueJoin?.kind !== "joinedPath") throw new Error("expected drawable issue join");
       expect(issueJoin).toMatchObject({
@@ -788,6 +791,29 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       expect(closureRetryValue.length).toBeCloseTo(2.75e-9, 16);
       expect(closureRetryValue.segments.map(({ start, end }) => [start.x, start.y, end.x, end.y]))
         .toEqual([[1.5e-9, 160, 0, 160], [0.75e-9, 160, 2e-9, 160]]);
+
+      const boundaryArc = valueFor(result, "BoundaryArc");
+      const boundaryActual = valueFor(result, "BoundaryActualJoin");
+      const boundaryAuthored = valueFor(result, "BoundaryAuthoredJoin");
+      if (boundaryActual?.kind !== "joinedPath") throw new Error("expected the computed reversed-arc endpoint to connect");
+      expect(boundaryArc).toMatchObject({ kind: "arcLine", startAngleDeg: 0.1 });
+      expect(boundaryArc && boundaryArc.kind === "arcLine" ? boundaryArc.sweepAngleDeg : undefined).toBeCloseTo(179.9, 12);
+      const reversedEndAngle = (0.1 + 179.9) - 179.9;
+      const computedReversedEndY = 20000000 * Math.sin(reversedEndAngle * Math.PI / 180);
+      expect(Math.abs(computedReversedEndY - 34906.56731796444)).toBeLessThan(1e-9);
+      expect(Math.abs(computedReversedEndY - 34906.56731796642)).toBeGreaterThan(1e-9);
+      expect(boundaryActual).toMatchObject({
+        closed: false,
+        segments: [
+          { kind: "arc" },
+          { kind: "line", start: { x: 19999969.538265754, y: 34906.56731796444 }, end: { x: 19999979.538265754, y: 34906.56731796444 } }
+        ]
+      });
+      expect(boundaryActual.segments[0]?.kind).toBe("arc");
+      if (boundaryActual.segments[0]?.kind !== "arc") throw new Error("expected reversed arc primitive");
+      expect(boundaryActual.segments[0].startAngleDeg).toBeCloseTo(180, 12);
+      expect(boundaryActual.segments[0].sweepAngleDeg).toBeCloseTo(-179.9, 12);
+      expect(boundaryAuthored).toBeUndefined();
 
       expect(valueFor(result, "P")).toMatchObject({
         kind: "joinedPath", start: { x: 0, y: 0 }, end: { x: 30, y: 0 }, length: 30, closed: false

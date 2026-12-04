@@ -2134,32 +2134,40 @@ fn orient_joined_path_segments(
             .expect("validated path has segments");
         let authored_start = source_start(first);
         let authored_end = source_end(last);
+        let mut reversed_start = None;
         let reversed = if index == 0 {
             reverse_first
         } else {
             let previous_end = chain_end.expect("previous path endpoint");
             if line_length(previous_end, authored_start) <= EPSILON {
                 false
-            } else if line_length(previous_end, authored_end) <= EPSILON {
-                true
             } else {
-                return Err(JoinedPathOrientationError::Continuity(
-                    "join geometry value construction paths are not continuous in the specified order.".to_owned(),
-                ));
+                let reversed_last = reverse_source_segment(last);
+                let candidate_start = source_start(&reversed_last);
+                if line_length(previous_end, candidate_start) <= EPSILON {
+                    reversed_start = Some(candidate_start);
+                    true
+                } else {
+                    return Err(JoinedPathOrientationError::Continuity(
+                        "join geometry value construction paths are not continuous in the specified order.".to_owned(),
+                    ));
+                }
             }
         };
-        if index == 0 {
-            chain_start = Some(if reversed {
-                authored_end
-            } else {
-                authored_start
+        let (oriented_start, oriented_end) = if reversed {
+            let start = reversed_start.unwrap_or_else(|| {
+                let reversed_last = reverse_source_segment(last);
+                source_start(&reversed_last)
             });
-        }
-        chain_end = Some(if reversed {
-            authored_start
+            let reversed_first = reverse_source_segment(first);
+            (start, source_end(&reversed_first))
         } else {
-            authored_end
-        });
+            (authored_start, authored_end)
+        };
+        if index == 0 {
+            chain_start = Some(oriented_start);
+        }
+        chain_end = Some(oriented_end);
         reversals.push(reversed);
     }
     if closed

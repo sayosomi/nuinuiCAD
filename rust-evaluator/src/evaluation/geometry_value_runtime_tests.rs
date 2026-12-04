@@ -655,6 +655,117 @@ fn pure_join_retries_when_only_authored_closure_fails() {
 }
 
 #[test]
+fn pure_join_uses_computed_reversed_arc_endpoint_at_epsilon_boundary() {
+    let radius = 20_000_000.0_f64;
+    let authored_start_y = radius * 0.1_f64.to_radians().sin();
+    let reversed_end_y = radius * ((0.1_f64 + 179.9_f64) - 179.9_f64).to_radians().sin();
+    let actual_tail_y = 34_906.56731796444_f64;
+    let authored_tail_y = 34_906.56731796642_f64;
+    assert!((reversed_end_y - actual_tail_y).abs() < 1e-9);
+    assert!((reversed_end_y - authored_tail_y).abs() > 1e-9);
+    assert!((authored_start_y - authored_tail_y).abs() < 1e-9);
+
+    let occurrence = |name: &str| json!({ "sourceStatementId": name, "instancePath": [] });
+    let entry = |name: &str, index: usize, construction: Value| {
+        json!({
+            "sourceStatementId": name,
+            "sourceStatementIndex": index,
+            "declaredInterfaceType": "path",
+            "occurrence": occurrence(name),
+            "executionPosition": index as f64,
+            "construction": construction
+        })
+    };
+    let target = |name: &str, index: usize| {
+        json!({
+            "kind": "geometryValue",
+            "statementId": name,
+            "statementIndex": index,
+            "geometryType": "path",
+            "occurrence": occurrence(name)
+        })
+    };
+    let point = |x: f64, y: f64| json!({ "kind": "coordinate", "x": number(x), "y": number(y) });
+    let segment = |y: f64| {
+        json!({
+            "kind": "segment",
+            "start": point(19_999_969.538265754, y),
+            "end": point(19_999_979.538265754, y)
+        })
+    };
+    let join = |name: &str, index: usize, tail_name: &str, tail_index: usize| {
+        entry(
+            name,
+            index,
+            json!({
+                "kind": "joinedPath",
+                "paths": [target("value:boundary_arc", 0), target(tail_name, tail_index)],
+                "closed": boolean(false)
+            }),
+        )
+    };
+    let result = evaluate_document_input(input(
+        Vec::new(),
+        vec![
+            entry(
+                "value:boundary_arc",
+                0,
+                json!({
+                    "kind": "arc",
+                    "center": point(0.0, 0.0),
+                    "radius": number(radius),
+                    "startAngleDeg": number(0.1),
+                    "endAngleDeg": number(180.0),
+                    "direction": choice("counterclockwise")
+                }),
+            ),
+            entry("value:actual_tail", 1, segment(actual_tail_y)),
+            entry("value:authored_tail", 2, segment(authored_tail_y)),
+            join("value:actual_join", 3, "value:actual_tail", 1),
+            join("value:authored_join", 4, "value:authored_tail", 2),
+        ],
+    ));
+    assert!(result.errors.is_empty());
+    assert_eq!(result.geometry_value_errors.len(), 1);
+    assert_eq!(
+        result.geometry_value_errors[0]
+            .occurrence
+            .source_statement_id,
+        "value:authored_join"
+    );
+    assert_eq!(
+        result.geometry_value_errors[0].message,
+        "join geometry value construction paths are not continuous in the specified order."
+    );
+    let value = |source_id: &str| {
+        result
+            .computed_geometry_values
+            .iter()
+            .find(|entry| entry["occurrence"]["sourceStatementId"] == source_id)
+            .map(|entry| &entry["value"])
+            .expect("successful geometry value")
+    };
+    let arc = value("value:boundary_arc");
+    let actual_tail = value("value:actual_tail");
+    let authored_tail = value("value:authored_tail");
+    let actual = value("value:actual_join");
+    let expected_reversed_end_y = radius * ((0.1_f64 + 179.9_f64) - 179.9_f64).to_radians().sin();
+    assert!(
+        (actual["segments"][0]["end"]["y"].as_f64().unwrap() - expected_reversed_end_y).abs()
+            < 1e-9
+    );
+    assert_eq!(actual["segments"][1]["start"]["y"], json!(actual_tail_y));
+    assert_eq!(arc["startAngleDeg"], json!(0.1));
+    assert_eq!(arc["sweepAngleDeg"], json!(179.9));
+    assert_eq!(actual_tail["start"]["y"], json!(actual_tail_y));
+    assert_eq!(authored_tail["start"]["y"], json!(authored_tail_y));
+    assert!(result
+        .computed_geometry_values
+        .iter()
+        .all(|entry| entry["occurrence"]["sourceStatementId"] != "value:authored_join"));
+}
+
+#[test]
 fn point_references_project_drawable_geometry_values_and_selected_stages() {
     let owner_id = "drawable:line";
     let source_occurrence = GeometryValueOccurrence {
