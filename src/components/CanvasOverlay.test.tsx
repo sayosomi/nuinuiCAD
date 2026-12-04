@@ -1,3 +1,10 @@
+import { accessSync, constants } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { chromium } from "playwright";
+import { compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { CanvasIdentityCandidate, CanvasOverlayText, CanvasOverlayLine } from "./DrawingCanvasTypes";
@@ -111,6 +118,118 @@ describe("CanvasOverlay text rendering", () => {
       { label: "warning", fill: "#aabbcc" }
     ]);
   });
+
+  it("#1769 keeps evaluated Canvas label fills under the production stylesheet", async () => {
+    const theme = {
+      ...textTheme, muted: "#556677", background: "#faf0ea", selection: "#236789", accent: "#205b81"
+    };
+    const rendered = (literalColor: string, selected: boolean) => {
+      const source = [
+        "nui 1",
+        "style RedText {",
+        `  color: ${literalColor},`,
+        "}",
+        "style WarningText {",
+        "  color: warning,",
+        "}",
+        'text Note [RedText] = label(text: "前身頃\\n見返し", anchor: (0, 0), size: 6)',
+        'text Plain = label(text: "Plain", anchor: (0, 20), size: 6)',
+        "group Group [RedText] {",
+        '  text Inherited = label(text: "Inherited", anchor: (0, 40), size: 6)',
+        '  text Override [WarningText] = label(text: "Override", anchor: (0, 60), size: 6)',
+        "}"
+      ].join("\n");
+      const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+      const compiled = compileDslDocument(source, {
+        preparsed,
+        assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `label-fill:${i}`]))
+      });
+      if (!isLastGoodDslDocument(compiled)) throw new Error("Expected valid label source");
+      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: undefined
+      }));
+      expect(evaluation.errors).toEqual([]);
+      const texts = ["Note", "Plain", "Inherited", "Override"].map(name => {
+        const text = [...evaluation.computedGeometry.values()].find(geometry => geometry.name === name);
+        if (text?.kind !== "text" || !text.anchor) throw new Error(`Missing computed label ${name}`);
+        return { text, screen: { x: 20, y: 30 - text.anchor.y }, fontSizePx: 12 };
+      });
+      const [note, plain, inherited, override] = texts;
+      expect(evaluation.effectiveDrawingModifierStrokes?.get(note!.text.elementId)?.color)
+        .toEqual({ kind: "fixed", hex: literalColor.toLowerCase() });
+      expect(evaluation.effectiveDrawingModifierStrokes?.get(inherited!.text.elementId)?.color)
+        .toEqual({ kind: "fixed", hex: literalColor.toLowerCase() });
+      expect(evaluation.effectiveDrawingModifierStrokes?.get(override!.text.elementId)?.color)
+        .toEqual({ kind: "themeRole", role: "warning" });
+      expect(plain!.text.text).toBe("Plain");
+      const view = renderOverlay(texts, {
+        canvasTheme: theme, effectiveDrawingModifierStrokes: evaluation.effectiveDrawingModifierStrokes,
+        selectedElementIdSet: new Set(selected ? [note!.text.elementId] : []),
+        showCanvasPointNames: true, showCanvasGeometryNames: true,
+        overlayIdentityCandidates: [
+          { elementId: "P", name: "Point name", kind: "point", representativeScreen: { x: 30, y: 40 } },
+          { elementId: "G", name: "Geometry name", kind: "line", representativeScreen: { x: 50, y: 60 } }
+        ],
+        hoverRepresentativeElementId: "G",
+        hoveredElementIds: new Set(["G"]),
+        mirrorCopyPreviewLabels: [{ ownerId: "mirror", name: "Existing preview name", anchor: { x: 80, y: 90 } }]
+      });
+      const result = view.container.innerHTML;
+      view.unmount();
+      return result;
+    };
+    const candidates = [
+      process.env.CHROME_BIN?.trim(),
+      "/usr/bin/google-chrome",
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      chromium.executablePath()
+    ];
+    const executablePath = candidates.find(path => {
+      if (!path) return false;
+      try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+    });
+    if (!executablePath) throw new Error("Chromium required for the label CSS regression: set CHROME_BIN or install Playwright Chromium");
+    const browser = await chromium.launch({ executablePath, headless: true });
+    try {
+      const page = await browser.newPage();
+      const css = await readFile("src/styles.css", "utf8");
+      const stages = [
+        { name: "fixed", literal: "#FF0000", selected: false, note: "rgb(255, 0, 0)", inherited: "rgb(255, 0, 0)" },
+        { name: "changed", literal: "#008000", selected: false, note: "rgb(0, 128, 0)", inherited: "rgb(0, 128, 0)" },
+        { name: "selected", literal: "#008000", selected: true, note: "rgb(35, 103, 137)", inherited: "rgb(0, 128, 0)" },
+        { name: "deselected", literal: "#008000", selected: false, note: "rgb(0, 128, 0)", inherited: "rgb(0, 128, 0)" }
+      ];
+      await page.setContent(`<style>${css}</style>${stages.map(stage =>
+        `<section id="${stage.name}">${rendered(stage.literal, stage.selected)}</section>`).join("")}`);
+      for (const stage of stages) {
+        const observed = await page.locator(`#${stage.name} .drawing-overlay text`).evaluateAll(nodes =>
+          Object.fromEntries(nodes.map(node => {
+            const style = getComputedStyle(node);
+            return [node.textContent, {
+              authoredFill: node.getAttribute("fill"), fill: style.fill, stroke: style.stroke,
+              paintOrder: style.paintOrder, strokeWidth: style.strokeWidth,
+              runs: Array.from(node.querySelectorAll("tspan"), child => getComputedStyle(child).fill)
+            }];
+          })));
+        if (process.env.NUI_LABEL_FILL_1769_EVIDENCE === "1") {
+          console.info("#1769", browser.version(), stage.name, JSON.stringify(observed));
+        }
+        expect.soft(observed["前身頃見返し"], stage.name).toMatchObject({
+          fill: stage.note, stroke: "rgb(250, 240, 234)", paintOrder: "stroke", strokeWidth: "3px",
+          runs: Array(6).fill(stage.note)
+        });
+        expect.soft(observed["Plain"]?.fill, stage.name).toBe("rgb(17, 34, 51)");
+        expect.soft(observed["Inherited"]?.fill, stage.name).toBe(stage.inherited);
+        expect.soft(observed["Override"]?.fill, stage.name).toBe("rgb(170, 187, 204)");
+        expect(observed["Point name"]?.fill).toBe("rgb(17, 34, 51)");
+        expect(observed["Geometry name"]?.fill).toBe("rgb(32, 91, 129)");
+        expect(observed["Existing preview name"]?.fill).toBe("rgb(85, 102, 119)");
+      }
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
 
   it("updates the final SVG font size when Canvas zoom changes", () => {
     const { container, rerender } = renderOverlay([overlayText("label", "text", 3)]);
