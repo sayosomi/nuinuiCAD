@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   textDocuments: [] as TestDocument[],
-  applyEdit: vi.fn()
+  applyEdit: vi.fn(),
+  showQuickPick: vi.fn(async (items: unknown[]) => items[0]),
+  showInformationMessage: vi.fn().mockResolvedValue(undefined)
 }));
 
 vi.mock("vscode", () => {
@@ -41,6 +43,7 @@ vi.mock("vscode", () => {
       },
       applyEdit: mocks.applyEdit
     },
+    window: { showQuickPick: mocks.showQuickPick, showInformationMessage: mocks.showInformationMessage },
     CodeActionKind: { QuickFix: "quickfix" },
     Position,
     Range,
@@ -52,6 +55,10 @@ vi.mock("vscode", () => {
 }, { virtual: true });
 
 import * as vscode from "vscode";
+import { spyOnDslTypoSuggestionQuery } from "../../packages/nui-language/test-support/spyOnDslTypoSuggestionQuery";
+import { buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor,
+  savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
+import { projectVscodeModuleDiagnostics } from "./moduleMultiDocumentHost";
 import {
   createNuiChoiceQuickFixApplyHandler,
   createNuiChoiceQuickFixProvider,
@@ -115,10 +122,12 @@ afterEach(() => {
   mocks.textDocuments.length = 0;
   mocks.applyEdit.mockReset();
   mocks.applyEdit.mockResolvedValue(true);
+  mocks.showQuickPick.mockReset().mockImplementation(async (items: unknown[]) => items[0]);
+  mocks.showInformationMessage.mockClear();
 });
 
 describe("native Quick Fix composition", () => {
-  it("publishes the localized typo hint and routes typo actions through the existing internal command", async () => {
+  it("publishes a plain diagnostic and routes typo search through the existing internal command", async () => {
     const source = [
       "nui 1",
       "const width: number = 10",
@@ -130,10 +139,10 @@ describe("native Quick Fix composition", () => {
 
     const provider = createNuiChoiceQuickFixProvider(() => session);
     const diagnostic = vscodeDiagnosticFor(document, session, "undefined-binding");
-    expect(diagnostic.message).toContain("Did you mean 'width'?");
+    expect(diagnostic.message).not.toContain("Did you mean");
 
     const actions = actionsFor(document, provider, diagnostic);
-    expect(actions.map((action) => action.title)).toEqual(["Change to 'width'"]);
+    expect(actions.map((action) => action.title)).toEqual(["Search for typo corrections..."]);
     expect(actions[0]?.command?.command).toBe(NUI_CHOICE_QUICK_FIX_APPLY_COMMAND);
 
     const apply = createNuiChoiceQuickFixApplyHandler(() => session);
@@ -157,4 +166,174 @@ describe("native Quick Fix composition", () => {
     ]);
     expect(actions.every((action) => action.command?.command === NUI_CHOICE_QUICK_FIX_APPLY_COMMAND)).toBe(true);
   });
+});
+
+const issue1843Source = [
+  "nui 1",
+  ...Array.from({ length: 1493 }, (_, i) => `const padding${i}: number = ${i}`),
+  "const width: number = 10",
+  "const height: number = 20",
+  "const result: number = widht",
+  "const another: number = heigth",
+  "const side: choice(left, right) = @center"
+].join("\n");
+const issue1843Context = (isTypo: boolean) => {
+  const line = isTypo ? 1496 : 1498;
+  const from = isTypo ? 23 : 34;
+  const diagnostic = new vscode.Diagnostic(new vscode.Range(
+    new vscode.Position(line, from), new vscode.Position(line, from + (isTypo ? 5 : 7))
+  ), "independent context fingerprint", 0);
+  diagnostic.code = isTypo ? "undefined-binding" : "invalid-choice-literal";
+  diagnostic.source = "nuinuiCAD";
+  return diagnostic;
+};
+
+it.each([
+  ["Automatic typo", 2, true], ["Invoke typo", 1, true],
+  ["Automatic other fix", 2, false], ["Invoke other fix", 1, false]
+] as const)("#1843 Base oracle: %s listing does not run the matcher", (_name, triggerKind, typo) => {
+  const document = documentFor(issue1843Source);
+  const session = createLanguageAnalysisSession(issue1843Source);
+  const provider = createNuiChoiceQuickFixProvider(() => session);
+  const diagnostic = issue1843Context(typo);
+  const spy = spyOnDslTypoSuggestionQuery();
+  try {
+    const result = provider.provideCodeActions(document as unknown as vscode.TextDocument,
+      diagnostic.range, { diagnostics: [diagnostic], triggerKind },
+      { isCancellationRequested: false } as vscode.CancellationToken) as vscode.CodeAction[];
+    expect(result.length, "prove context matched a real diagnostic").toBeGreaterThan(0);
+    expect(spy.mock.calls.length, JSON.stringify(spy.mock.calls.map(([request]) => ({
+      code: request.diagnostic.code, line: request.diagnostic.line, column: request.diagnostic.column
+    })))).toBe(0);
+  } finally { spy.mockRestore(); }
+});
+
+it.each([true, false])("#1843 omitted triggerKind listing does not search (typo=%s)", (typo) => {
+  const document = documentFor(issue1843Source);
+  const session = createLanguageAnalysisSession(issue1843Source);
+  const provider = createNuiChoiceQuickFixProvider(() => session);
+  const spy = spyOnDslTypoSuggestionQuery();
+  try {
+    const actions = actionsFor(document, provider, issue1843Context(typo));
+    expect(actions.map((action) => action.title)).toEqual(typo
+      ? ["Search for typo corrections..."]
+      : ["Replace with 'left'", "Replace with 'right'"]);
+    expect(spy).not.toHaveBeenCalled();
+  } finally { spy.mockRestore(); }
+});
+
+it("#1843 applying an ordinary Choice fix never searches even with two typos present", async () => {
+  const document = documentFor(issue1843Source);
+  const session = createLanguageAnalysisSession(issue1843Source);
+  mocks.textDocuments.push(document);
+  const provider = createNuiChoiceQuickFixProvider(() => session);
+  const apply = createNuiChoiceQuickFixApplyHandler(() => session);
+  const diagnostic = issue1843Context(false);
+  const spy = spyOnDslTypoSuggestionQuery();
+  try {
+    const actions = actionsFor(document, provider, diagnostic);
+    const left = actions.find((action) => action.title === "Replace with 'left'");
+    expect(left?.command?.command).toBe(NUI_CHOICE_QUICK_FIX_APPLY_COMMAND);
+    expect(spy).not.toHaveBeenCalled();
+
+    await apply(left?.command?.arguments?.[0]);
+    expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
+    expect(mocks.applyEdit.mock.calls[0]?.[0].edits).toEqual([
+      {
+        uri: document.uri,
+        // Replace the literal name only, preserving the fixture's @ prefix.
+        range: new vscode.Range(new vscode.Position(1498, 35), new vscode.Position(1498, 41)),
+        newText: "left"
+      }
+    ]);
+    expect(mocks.showQuickPick).not.toHaveBeenCalled();
+    expect(spy).not.toHaveBeenCalled();
+
+    // Explicit typo search on the same unwarmed session proves the spy is live.
+    const [search] = actionsFor(document, provider, issue1843Context(true));
+    expect(search?.title).toBe("Search for typo corrections...");
+    mocks.showQuickPick.mockResolvedValueOnce(undefined);
+    await apply(search?.command?.arguments?.[0]);
+    expect(spy.mock.calls.map(([request]) => request.diagnostic.line)).toEqual([1497]);
+    expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
+  } finally { spy.mockRestore(); }
+});
+
+it("#1843 Base oracle: local diagnostics do not search or warm the cache", () => {
+  const session = createLanguageAnalysisSession(issue1843Source);
+  const spy = spyOnDslTypoSuggestionQuery();
+  try {
+    const diagnostics = session.getDiagnostics();
+    expect(diagnostics.filter(x => x.code === "undefined-binding")).toHaveLength(2);
+    expect(spy).toHaveBeenCalledTimes(0);
+  } finally { spy.mockRestore(); }
+});
+
+it("#1843 Base oracle: production-configured graph diagnostics do not search", async () => {
+  const source = issue1843Source.replace("nui 1", 'nui 1\nimport "./symbols.nui" as symbols');
+  const dependency = documentIdFromHost("file:///tmp/symbols.nui");
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", documentId: documentIdFromHost("file:///tmp/composite.nui"), normalizedSource: source, sourceRevision: 1 },
+    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+      kind: "dependency-saved", documentId: dependency, normalizedSource: "nui 1\nexport module Marker() {\n}\n",
+      savedSourceFingerprint: savedSourceFingerprintFromHost("synthetic-symbols")
+    } }) },
+    declarationContributors: [moduleDeclarationContributor]
+  });
+  expect(graph.valid).toBe(true);
+  expect(graph.nodes.size).toBe(2);
+  createNuiChoiceQuickFixProvider(() => createLanguageAnalysisSession(source), () => "en");
+  const spy = spyOnDslTypoSuggestionQuery();
+  try {
+    const diagnostics = projectVscodeModuleDiagnostics({ graph, compiled: null });
+    expect(diagnostics.filter(x => x.code === "undefined-binding")).toHaveLength(2);
+    expect(spy).toHaveBeenCalledTimes(0);
+  } finally { spy.mockRestore(); }
+});
+
+it("#1843 searches only the selected diagnostic, caches exact requests, and refuses old searches", async () => {
+  const source = issue1843Source;
+  let raw = source;
+  const doc = documentFor(source);
+  doc.getText = () => raw;
+  const session = createLanguageAnalysisSession(source);
+  mocks.textDocuments.push(doc);
+  const provider = createNuiChoiceQuickFixProvider(() => session);
+  const apply = createNuiChoiceQuickFixApplyHandler(() => session);
+  const first = issue1843Context(true);
+  const second = new vscode.Diagnostic(new vscode.Range(new vscode.Position(1497, 24), new vscode.Position(1497, 30)), "second typo", 0);
+  second.code = "undefined-binding";
+  second.source = "nuinuiCAD";
+  const spy = spyOnDslTypoSuggestionQuery();
+  const selectedAt = (d: vscode.Diagnostic) => actionsFor(doc, provider, d)[0]!.command!.arguments![0];
+  try {
+    const requestA = selectedAt(first);
+    const requestB = selectedAt(second);
+    expect(spy).not.toHaveBeenCalled();
+    mocks.showQuickPick.mockResolvedValueOnce(undefined);
+    await apply(requestA);
+    expect(spy.mock.calls.map(([input]) => input.diagnostic.line)).toEqual([1497]);
+    expect(mocks.applyEdit).not.toHaveBeenCalled();
+
+    session.replaceSource(source);
+    mocks.showQuickPick.mockResolvedValueOnce(undefined);
+    await apply(requestA);
+    expect(spy).toHaveBeenCalledTimes(1);
+    mocks.showQuickPick.mockResolvedValueOnce(undefined);
+    await apply(requestB);
+    expect(spy.mock.calls.map(([input]) => input.diagnostic.line)).toEqual([1497, 1498]);
+    expect(mocks.applyEdit).not.toHaveBeenCalled();
+
+    raw = source.replace("width: number = 10", "width: number = 11");
+    doc.version++;
+    session.replaceSource(raw);
+    expect(session.getDiagnostics().filter(d => d.code === "undefined-binding")).toHaveLength(2);
+    const freshA = selectedAt(first);
+    await apply(requestA);
+    expect(spy).toHaveBeenCalledTimes(2);
+    await apply(freshA);
+    expect(spy.mock.calls.map(([input]) => input.diagnostic.line)).toEqual([1497, 1498, 1497]);
+    expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
+    expect(mocks.applyEdit.mock.calls[0]?.[0].edits[0]).toMatchObject({ newText: "width", range: first.range });
+  } finally { spy.mockRestore(); }
 });

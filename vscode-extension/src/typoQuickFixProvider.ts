@@ -1,17 +1,13 @@
 import * as vscode from "vscode";
 import {
   isDslTypoSuggestionDiagnosticCode,
-  type DslTypoSuggestionCandidate,
-  type DslTypoSuggestionDiagnosticCode
+  type DslTypoSuggestionDiagnosticCode,
+  type NuiLanguageSession,
+  type NuiQuickFixPlan
 } from "@nuinuicad/nui-language";
-import type { DslCompletionRange } from "@nuinuicad/nui-language";
-import type { SourceSnapshot } from "@nuinuicad/nui-language";
-import {
-  type CompilerDiagnostic,
-  type CompilerDiagnosticRange
-} from "./compilerDiagnostics";
-import type { NuiLanguageSession, NuiQuickFixInput, NuiQuickFixPlan } from "@nuinuicad/nui-language";
+import { type CompilerDiagnostic, type CompilerDiagnosticRange } from "./compilerDiagnostics";
 import { createTranslator, resolveLocale } from "./localization";
+import { nativeShowQuickPick } from "./nativeQuickInput";
 import { normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
 import { typoSuggestionTranslationCatalog } from "./typoSuggestionLocalization";
 
@@ -21,297 +17,200 @@ export const nuiTypoQuickFixSelector: vscode.DocumentSelector = {
 };
 
 export const NUI_TYPO_QUICK_FIX_APPLY_COMMAND = "nuinuiCAD.applyTypoQuickFix";
+const SEARCH = "search-typo-corrections";
 
-type TypoDiagnosticFingerprint = {
+type Fingerprint = {
   source: "nuinuiCAD";
   code: DslTypoSuggestionDiagnosticCode;
   range: CompilerDiagnosticRange;
 };
 
-type TypoCandidateFingerprint = Pick<DslTypoSuggestionCandidate, "kind" | "label" | "identity">;
-
-type TypoQuickFixPayload = {
+type SearchPayload = {
+  kind: typeof SEARCH;
   uri: string;
   documentVersion: number;
   rawSource: string;
   sourceRevision: number;
-  targetDiagnostic: TypoDiagnosticFingerprint;
-  replacementRange: DslCompletionRange;
-  expectedTypedText: string;
-  candidate: TypoCandidateFingerprint;
+  documentIdentity: number;
+  sessionIdentity: number;
+  compilationIdentity: number;
+  targetDiagnostic: Fingerprint;
+  targetKey: string;
 };
 
 export type NuiTypoQuickFixSessionFor = (document: vscode.TextDocument) => NuiLanguageSession;
+type TypoPlan = Extract<NuiQuickFixPlan, { kind: "typo-suggestion" }>;
+type Position = { line: number; character: number };
 
-const isSupportedDocument = (document: vscode.TextDocument): boolean =>
+const comparePosition = (a: Position, b: Position) => a.line - b.line || a.character - b.character;
+const sameRange = (a: CompilerDiagnosticRange, b: CompilerDiagnosticRange) =>
+  comparePosition(a.start, b.start) === 0 && comparePosition(a.end, b.end) === 0;
+const intersects = (a: CompilerDiagnosticRange, b: CompilerDiagnosticRange) =>
+  comparePosition(a.start, b.end) <= 0 && comparePosition(b.start, a.end) <= 0;
+
+const supported = (document: vscode.TextDocument) =>
   document.uri.scheme === "file" && document.fileName.endsWith(".nui");
+const sameDiagnostic = (expected: Fingerprint, actual: { source?: string; code?: unknown; range: CompilerDiagnosticRange }) =>
+  actual.source === expected.source && actual.code === expected.code && sameRange(actual.range, expected.range);
+const fingerprintFor = (d: CompilerDiagnostic): Fingerprint | undefined =>
+  d.source === "nuinuiCAD" && isDslTypoSuggestionDiagnosticCode(d.code)
+    ? { source: d.source, code: d.code, range: d.range }
+    : undefined;
 
-const samePosition = (
-  left: { line: number; character: number },
-  right: { line: number; character: number }
-): boolean => left.line === right.line && left.character === right.character;
+const fingerprintKey = ({ source, code, range }: Fingerprint) =>
+  JSON.stringify([source, code, range.start.line, range.start.character, range.end.line, range.end.character]);
 
-const sameRange = (
-  left: CompilerDiagnosticRange,
-  right: { start: { line: number; character: number }; end: { line: number; character: number } }
-): boolean => samePosition(left.start, right.start) && samePosition(left.end, right.end);
-
-const sameDiagnostic = (
-  fingerprint: TypoDiagnosticFingerprint,
-  diagnostic: {
-    source?: string;
-    code?: unknown;
-    range: { start: { line: number; character: number }; end: { line: number; character: number } };
-  }
-): boolean =>
-  diagnostic.source === fingerprint.source &&
-  diagnostic.code === fingerprint.code &&
-  sameRange(fingerprint.range, diagnostic.range);
-
-const fingerprintFor = (diagnostic: CompilerDiagnostic): TypoDiagnosticFingerprint | undefined => {
-  if (
-    diagnostic.source !== "nuinuiCAD" ||
-    !isDslTypoSuggestionDiagnosticCode(diagnostic.code)
-  ) return undefined;
-  return {
-    source: diagnostic.source,
-    code: diagnostic.code,
-    range: diagnostic.range
-  };
+const identities = new WeakMap<object, number>();
+let nextIdentity = 0;
+const identityOf = (owner: object): number => {
+  const existing = identities.get(owner);
+  if (existing !== undefined) return existing;
+  const id = ++nextIdentity;
+  identities.set(owner, id);
+  return id;
 };
 
-const contextDiagnosticFor = (
-  fingerprint: TypoDiagnosticFingerprint,
-  diagnostics: readonly vscode.Diagnostic[]
-): vscode.Diagnostic | undefined => diagnostics.find((diagnostic) => sameDiagnostic(fingerprint, diagnostic));
-
-const candidateFingerprint = (candidate: DslTypoSuggestionCandidate): TypoCandidateFingerprint => ({
-  kind: candidate.kind,
-  label: candidate.label,
-  ...(candidate.identity ? { identity: candidate.identity } : {})
-});
-
-const sameCandidate = (
-  expected: TypoCandidateFingerprint,
-  actual: DslTypoSuggestionCandidate
-): boolean =>
-  expected.kind === actual.kind &&
-  expected.label === actual.label &&
-  expected.identity === actual.identity;
-
-const sourceSnapshotFor = (
-  rawSource: string,
-  session: NuiLanguageSession
-): SourceSnapshot => ({
-  normalizedSource: normalizedSourceFor(rawSource),
-  sourceRevision: session.getSourceRevision()
-});
-
-const vscodeDisplayLanguage = (): string => {
-  try {
-    return vscode.env?.language ?? "en";
-  } catch {
-    // Some focused host mocks intentionally omit vscode.env.
-    return "en";
-  }
-};
-
-/** @internal Focused-test adapter; production diagnostic presentation is owned by typoDiagnosticPresentation.ts. */
-export const compilerDiagnosticsWithTypoSuggestions = (
-  rawSource: string,
-  session: NuiLanguageSession,
-  displayLanguage: string = vscodeDisplayLanguage()
-): CompilerDiagnostic[] => {
-  void rawSource;
-  void displayLanguage;
-  return [...session.diagnostics()];
-};
-
-const payloadFor = (
-  document: vscode.TextDocument,
-  source: SourceSnapshot,
-  diagnostic: TypoDiagnosticFingerprint,
-  replacementRange: DslCompletionRange,
-  expectedTypedText: string,
-  candidate: DslTypoSuggestionCandidate
-): TypoQuickFixPayload => ({
-  uri: document.uri.toString(),
-  documentVersion: document.version,
-  rawSource: document.getText(),
-  sourceRevision: source.sourceRevision,
-  targetDiagnostic: diagnostic,
-  replacementRange: { ...replacementRange },
-  expectedTypedText,
-  candidate: candidateFingerprint(candidate)
-});
+const vscodeDisplayLanguage = () => vscode.env?.language ?? "en";
+const translationFor = (locale: string) =>
+  createTranslator(typoSuggestionTranslationCatalog, resolveLocale(locale));
 
 export const createNuiTypoQuickFixProvider = (
   sessionFor: NuiTypoQuickFixSessionFor,
   displayLanguageFor: () => string = vscodeDisplayLanguage
 ): vscode.CodeActionProvider => ({
-  provideCodeActions: (document, _range, context) => {
-    if (!isSupportedDocument(document)) return [];
+  provideCodeActions: (document, range, context, token) => {
+    if (!supported(document) || token?.isCancellationRequested ||
+        (context.only && !context.only.contains(vscode.CodeActionKind.QuickFix))) return [];
 
-    const documentUri = document.uri.toString();
+    const candidates = context.diagnostics.filter(d =>
+      d.source === "nuinuiCAD" && isDslTypoSuggestionDiagnosticCode(d.code) &&
+      (!range || intersects(range, d.range)));
+    if (!candidates.length) return [];
+
+    const uri = document.uri.toString();
     const documentVersion = document.version;
     const rawSource = document.getText();
     const session = sessionFor(document);
     if (session.getSource() !== rawSource) session.replaceSource(rawSource);
-    const source = sourceSnapshotFor(rawSource, session);
-    if (
-      document.uri.toString() !== documentUri ||
-      document.version !== documentVersion ||
-      document.getText() !== rawSource
-    ) return [];
+    const sourceRevision = session.getSourceRevision();
+    const compilationIdentity = identityOf(session.quickFixCompilationIdentity());
+    if (token?.isCancellationRequested || document.version !== documentVersion ||
+        document.uri.toString() !== uri || document.getText() !== rawSource) return [];
 
-    const translate = createTranslator(
-      typoSuggestionTranslationCatalog,
-      resolveLocale(displayLanguageFor())
-    );
+    const title = translationFor(displayLanguageFor())("typoSuggestion.search");
     const actions: vscode.CodeAction[] = [];
-
+    const seen = new Set<vscode.Diagnostic>();
     for (const diagnostic of session.diagnostics()) {
       const fingerprint = fingerprintFor(diagnostic);
-      if (!fingerprint) continue;
-      const target = contextDiagnosticFor(fingerprint, context.diagnostics);
-      if (!target) continue;
-
-      const plans = session.quickFixes(fingerprint as NuiQuickFixInput)
-        .filter((plan): plan is Extract<NuiQuickFixPlan, { kind: "typo-suggestion" }> =>
-          plan.kind === "typo-suggestion"
-        );
-      if (plans.length === 0) continue;
-
-      for (const plan of plans) {
-        const title = translate("typoSuggestion.quickFixTitle", { candidate: plan.candidate.label });
-        const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
-        action.diagnostics = [target];
-        if (plans.length === 1) action.isPreferred = true;
-        action.command = {
-          command: NUI_TYPO_QUICK_FIX_APPLY_COMMAND,
-          title,
-          arguments: [payloadFor(
-            document,
-            source,
-            fingerprint,
-            { from: plan.edit.from, to: plan.edit.to },
-            plan.edit.expectedText,
-            plan.candidate
-          )]
-        };
-        actions.push(action);
-      }
+      const target = fingerprint && candidates.find(d => sameDiagnostic(fingerprint, d));
+      if (!fingerprint || !target || seen.has(target)) continue;
+      seen.add(target);
+      const payload: SearchPayload = {
+        kind: SEARCH, uri, documentVersion, rawSource, sourceRevision,
+        documentIdentity: identityOf(document), sessionIdentity: identityOf(session), compilationIdentity,
+        targetDiagnostic: fingerprint, targetKey: fingerprintKey(fingerprint)
+      };
+      const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+      action.diagnostics = [target];
+      action.isPreferred = false;
+      action.command = { command: NUI_TYPO_QUICK_FIX_APPLY_COMMAND, title, arguments: [payload] };
+      actions.push(action);
     }
-
     return actions;
   }
 });
 
-const isInteger = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value);
-
-const isCompilerRange = (value: unknown): value is CompilerDiagnosticRange => {
+const isIndex = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const isPosition = (value: unknown): value is Position => {
   if (!value || typeof value !== "object") return false;
-  const range = value as { start?: unknown; end?: unknown };
-  const isPosition = (position: unknown): position is { line: number; character: number } => {
-    if (!position || typeof position !== "object") return false;
-    const candidate = position as { line?: unknown; character?: unknown };
-    return isInteger(candidate.line) && isInteger(candidate.character);
-  };
-  return isPosition(range.start) && isPosition(range.end);
+  const p = value as Partial<Position>;
+  return isIndex(p.line) && isIndex(p.character);
 };
-
-const isReplacementRange = (value: unknown): value is DslCompletionRange => {
+const isFingerprint = (value: unknown): value is Fingerprint => {
   if (!value || typeof value !== "object") return false;
-  const range = value as { from?: unknown; to?: unknown };
-  return isInteger(range.from) && isInteger(range.to) && range.from >= 0 && range.to > range.from;
+  const d = value as Partial<Fingerprint>;
+  return d.source === "nuinuiCAD" && isDslTypoSuggestionDiagnosticCode(d.code) &&
+    isPosition(d.range?.start) && isPosition(d.range?.end) && comparePosition(d.range.start, d.range.end) <= 0;
 };
-
-const isDiagnosticFingerprint = (value: unknown): value is TypoDiagnosticFingerprint => {
+const isSearchPayload = (value: unknown): value is SearchPayload => {
   if (!value || typeof value !== "object") return false;
-  const diagnostic = value as { source?: unknown; code?: unknown; range?: unknown };
-  return diagnostic.source === "nuinuiCAD" &&
-    typeof diagnostic.code === "string" &&
-    isDslTypoSuggestionDiagnosticCode(diagnostic.code) &&
-    isCompilerRange(diagnostic.range);
+  const p = value as Partial<SearchPayload>;
+  return p.kind === SEARCH && typeof p.uri === "string" && typeof p.rawSource === "string" &&
+    isIndex(p.documentVersion) && isIndex(p.sourceRevision) && isIndex(p.documentIdentity) &&
+    isIndex(p.sessionIdentity) && isIndex(p.compilationIdentity) && isFingerprint(p.targetDiagnostic) &&
+    p.targetKey === fingerprintKey(p.targetDiagnostic) &&
+    !("candidate" in value) && !("replacementRange" in value) && !("expectedTypedText" in value);
 };
 
-const isCandidateFingerprint = (value: unknown): value is TypoCandidateFingerprint => {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as { kind?: unknown; label?: unknown; identity?: unknown };
-  return typeof candidate.kind === "string" &&
-    typeof candidate.label === "string" &&
-    (candidate.identity === undefined || typeof candidate.identity === "string");
-};
-
-const isPayload = (value: unknown): value is TypoQuickFixPayload => {
-  if (!value || typeof value !== "object") return false;
-  const payload = value as Partial<TypoQuickFixPayload>;
-  return typeof payload.uri === "string" &&
-    isInteger(payload.documentVersion) &&
-    typeof payload.rawSource === "string" &&
-    isInteger(payload.sourceRevision) &&
-    isDiagnosticFingerprint(payload.targetDiagnostic) &&
-    isReplacementRange(payload.replacementRange) &&
-    typeof payload.expectedTypedText === "string" &&
-    payload.expectedTypedText.length > 0 &&
-    isCandidateFingerprint(payload.candidate);
-};
-
-const currentOpenDocumentFor = (uri: string): vscode.TextDocument | undefined =>
-  vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri);
-
-const currentTypoResultFor = (
-  payload: TypoQuickFixPayload,
-  source: SourceSnapshot,
-  session: NuiLanguageSession
-): Extract<NuiQuickFixPlan, { kind: "typo-suggestion" }> | undefined => {
-  if (session.getSourceRevision() !== payload.sourceRevision) return undefined;
-  return session.quickFixes(payload.targetDiagnostic as NuiQuickFixInput)
-    .filter((plan): plan is Extract<NuiQuickFixPlan, { kind: "typo-suggestion" }> =>
-      plan.kind === "typo-suggestion"
-    )
-    .find((plan) =>
-      plan.edit.from === payload.replacementRange.from &&
-      plan.edit.to === payload.replacementRange.to &&
-      plan.edit.expectedText === payload.expectedTypedText &&
-      sameCandidate(payload.candidate, plan.candidate) &&
-      source.normalizedSource.slice(plan.edit.from, plan.edit.to) === plan.edit.expectedText
-    );
-};
+const currentDocument = (uri: string) => vscode.workspace.textDocuments.find(d => d.uri.toString() === uri);
+const samePlan = (a: TypoPlan, b: TypoPlan) =>
+  a.sourceRevision === b.sourceRevision &&
+  a.candidate.kind === b.candidate.kind &&
+  a.candidate.label === b.candidate.label &&
+  a.candidate.identity === b.candidate.identity &&
+  a.edit.from === b.edit.from && a.edit.to === b.edit.to &&
+  a.edit.expectedText === b.edit.expectedText && a.edit.newText === b.edit.newText;
 
 export const createNuiTypoQuickFixApplyHandler = (
-  sessionFor: NuiTypoQuickFixSessionFor
-): (payload: unknown) => Promise<void> => async (rawPayload) => {
-  if (!isPayload(rawPayload)) return;
-  const payload = rawPayload;
-  const document = currentOpenDocumentFor(payload.uri);
-  if (!document || !isSupportedDocument(document)) return;
-  if (
-    currentOpenDocumentFor(payload.uri) !== document ||
-    document.version !== payload.documentVersion ||
-    document.getText() !== payload.rawSource
-  ) return;
+  sessionFor: NuiTypoQuickFixSessionFor,
+  displayLanguageFor: () => string = vscodeDisplayLanguage
+): (payload: unknown) => Promise<void> => {
+  let generation = 0;
+  return async (rawPayload) => {
+    if (!isSearchPayload(rawPayload)) return;
+    const payload = rawPayload;
+    const document = currentDocument(payload.uri);
+    if (!document || !supported(document) || identities.get(document) !== payload.documentIdentity) return;
+    const exactDocument = () => currentDocument(payload.uri) === document &&
+      document.version === payload.documentVersion && document.getText() === payload.rawSource;
+    if (!exactDocument()) return;
 
-  const session = sessionFor(document);
-  const currentRawSource = document.getText();
-  if (session.getSource() !== currentRawSource) session.replaceSource(currentRawSource);
-  if (session.getSourceRevision() !== payload.sourceRevision) return;
+    const exactSession = () => {
+      if (!exactDocument()) return null;
+      try {
+        const session = sessionFor(document);
+        return identities.get(session) === payload.sessionIdentity &&
+          session.getSource() === payload.rawSource && session.getSourceRevision() === payload.sourceRevision &&
+          identities.get(session.quickFixCompilationIdentity()) === payload.compilationIdentity
+          ? session : null;
+      } catch {
+        return null;
+      }
+    };
+    const session = exactSession();
+    if (!session || !session.diagnostics().some(d => sameDiagnostic(payload.targetDiagnostic, d))) return;
+    if (exactSession() !== session) return;
 
-  const source = sourceSnapshotFor(currentRawSource, session);
-  const plan = currentTypoResultFor(payload, source, session);
-  if (!plan) return;
+    const request = ++generation;
+    const plansFor = () => session.quickFixes(payload.targetDiagnostic).filter(
+      (plan): plan is TypoPlan => plan.kind === "typo-suggestion" && plan.sourceRevision === payload.sourceRevision
+    );
+    const plans = plansFor();
+    const translate = translationFor(displayLanguageFor());
+    if (!plans.length) {
+      await vscode.window.showInformationMessage(translate("typoSuggestion.none"));
+      return;
+    }
 
-  if (
-    currentOpenDocumentFor(payload.uri) !== document ||
-    document.version !== payload.documentVersion ||
-    document.getText() !== payload.rawSource
-  ) return;
+    const choices = new Map(plans.map(plan => [
+      { label: plan.candidate.label },
+      { ...plan, candidate: { ...plan.candidate }, edit: { ...plan.edit } }
+    ] as const));
+    const items = [...choices.keys()];
+    const selected = await nativeShowQuickPick(items, { title: translate("typoSuggestion.select") });
+    const selectedPlan = selected ? choices.get(selected) : undefined;
+    if (!selectedPlan || request !== generation || exactSession() !== session) return;
 
-  const workspaceEdit = new vscode.WorkspaceEdit();
-  workspaceEdit.replace(
-    document.uri,
-    vscodeRangeForNormalized(document, payload.rawSource, plan.edit),
-    plan.candidate.label
-  );
-  await vscode.workspace.applyEdit(workspaceEdit);
+    const plan = plansFor().find(candidate => samePlan(selectedPlan, candidate));
+    if (!plan) return;
+    const { edit } = plan;
+    const normalized = normalizedSourceFor(payload.rawSource);
+    if (!isIndex(edit.from) || !isIndex(edit.to) || edit.from >= edit.to || edit.to > normalized.length ||
+        normalized.slice(edit.from, edit.to) !== edit.expectedText || edit.newText !== plan.candidate.label ||
+        request !== generation || exactSession() !== session) return;
+
+    const workspaceEdit = new vscode.WorkspaceEdit();
+    workspaceEdit.replace(document.uri, vscodeRangeForNormalized(document, payload.rawSource, edit), edit.newText);
+    await vscode.workspace.applyEdit(workspaceEdit);
+  };
 };

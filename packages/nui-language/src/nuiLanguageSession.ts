@@ -335,40 +335,12 @@ export class NuiLanguageSession {
 
   diagnostics(): readonly NuiDiagnostic[] {
     const state = this.document.getState();
-    const rawSourceText = state.sourceText;
-    const source = exactSourceFor(rawSourceText, state.currentCompiled.spans.sourceMap.sourceRevision);
-    const diagnostics = nuiDiagnosticsForState(rawSourceText, state);
-    const semantic = completionSemanticFor(state, source);
-    if (!semantic) return diagnostics;
+    return nuiDiagnosticsForState(state.sourceText, state);
+  }
 
-    const suffixCandidateByDiagnostic = new Map<string, string>();
-    for (const diagnostic of dslDiagnosticsFor(semantic.compiled)) {
-      if (!isDslTypoSuggestionDiagnosticCode(diagnostic.code)) continue;
-      const result = this.typoSuggestionsFor(state, rawSourceText, source, diagnostic);
-      if (!result || result.candidates.length !== 1) continue;
-      const projected = toNuiDiagnostic(rawSourceText, diagnostic);
-      if (!projected || projected.code === undefined) continue;
-      suffixCandidateByDiagnostic.set(
-        `${projected.code}:${projected.range.start.line}:${projected.range.start.character}:${projected.range.end.line}:${projected.range.end.character}`,
-        result.candidates[0]!.label
-      );
-    }
-
-    return diagnostics.map((diagnostic) => {
-      if (!isDslTypoSuggestionDiagnosticCode(diagnostic.code)) return diagnostic;
-      const candidate = suffixCandidateByDiagnostic.get(
-        `${diagnostic.code}:${diagnostic.range.start.line}:${diagnostic.range.start.character}:${diagnostic.range.end.line}:${diagnostic.range.end.character}`
-      );
-      return candidate
-        ? {
-            ...diagnostic,
-            suffixPresentation: {
-              key: "typoSuggestion.diagnosticSuffix",
-              parameters: { candidate }
-            }
-          }
-        : diagnostic;
-    });
+  /** Identity of the current quick-fix authority, including recoverable errors. */
+  quickFixCompilationIdentity(): object {
+    return this.document.getState().currentCompiled;
   }
 
   completion(offset: number): DslCompletionQueryResult | null {

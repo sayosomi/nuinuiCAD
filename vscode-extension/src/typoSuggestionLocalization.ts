@@ -1,12 +1,16 @@
 import type { TranslationCatalog } from "./localization";
 
 export const typoSuggestionTranslationCatalog = {
-  "typoSuggestion.diagnosticSuffix": {
-    en: "Did you mean '{candidate}'?",
-    ja: "「{candidate}」のことですか？"
+  "typoSuggestion.search": {
+    en: "Search for typo corrections...",
+    ja: "誤記の修正候補を検索..."
   },
-  "typoSuggestion.quickFixTitle": {
-    en: "Change to '{candidate}'",
-    ja: "「{candidate}」に変更"
+  "typoSuggestion.select": {
+    en: "Select a correction",
+    ja: "修正候補を選択"
+  },
+  "typoSuggestion.none": {
+    en: "No typo corrections found.",
+    ja: "誤記の修正候補が見つかりませんでした。"
   }
 } satisfies TranslationCatalog;
