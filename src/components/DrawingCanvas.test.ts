@@ -1084,13 +1084,121 @@ describe("DrawingCanvas rendering", () => {
 
     expect(publishCanvasContextMenu).toHaveBeenNthCalledWith(1, {
       kind: "blank",
+      selectionPriorityEligible: true,
       pointer: { x: -240, y: 190 }
     });
-    expect(publishCanvasContextMenu).toHaveBeenNthCalledWith(2, { kind: "element" });
+    expect(publishCanvasContextMenu).toHaveBeenNthCalledWith(2, {
+      kind: "element",
+      selectionPriorityEligible: true
+    });
     expect(publishCanvasPointerPosition).toHaveBeenNthCalledWith(1, { x: -240, y: 190 });
     expect(useCadUiStore.getState().selectedElementIds).toEqual(selectionBefore);
     expect(blankPreventDefault).not.toHaveBeenCalled();
     expect(elementPreventDefault).not.toHaveBeenCalled();
+  });
+
+  it("marks ordinary Canvas context dispatch as eligible for committed-selection priority", () => {
+    const publishCanvasContextMenu = vi.fn();
+    const { viewport } = renderWithHostAdapter({ publishCanvasContextMenu });
+    const selectionBefore = {
+      selectedElementId: useCadUiStore.getState().selectedElementId,
+      selectedElementIds: [...useCadUiStore.getState().selectedElementIds],
+      selectionAnchorElementId: useCadUiStore.getState().selectionAnchorElementId
+    };
+    expect(selectionBefore.selectedElementIds).toHaveLength(1);
+
+    viewport.dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true,
+      clientX: 10,
+      clientY: 10
+    }));
+
+    expect(publishCanvasContextMenu).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "blank",
+      selectionPriorityEligible: true
+    }));
+    expect(useCadUiStore.getState()).toMatchObject(selectionBefore);
+  });
+
+  it("excludes dedicated UI and editing handles from selection-priority context dispatch", () => {
+    const publishCanvasContextMenu = vi.fn();
+    const { viewport } = renderWithHostAdapter({ publishCanvasContextMenu });
+    const targets = [
+      Object.assign(document.createElement("button"), { className: "command-ribbon" }),
+      Object.assign(document.createElement("div"), { className: "canvas-mode-chrome" }),
+      Object.assign(document.createElement("div"), { className: "canvas-overlap-candidate-menu" }),
+      Object.assign(document.createElement("div"), { className: "overlay-bezier-handle" }),
+      Object.assign(document.createElement("div"), { className: "reference-pick-ui" }),
+      Object.assign(document.createElement("div"), { className: "canvas-hover-identity-candidate-menu" })
+    ];
+    targets[4]?.setAttribute("data-reference-pick-ui", "true");
+    targets[1]?.setAttribute("data-canvas-mode-chrome", "true");
+
+    for (const target of targets) {
+      viewport.append(target);
+      const callsBefore = publishCanvasContextMenu.mock.calls.length;
+      target.dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true,
+        clientX: 10,
+        clientY: 10
+      }));
+      target.remove();
+      expect(publishCanvasContextMenu.mock.calls.length).toBe(callsBefore + 1);
+      expect(publishCanvasContextMenu.mock.lastCall?.[0], `context target: ${target.className}`).toEqual(
+        expect.objectContaining({ selectionPriorityEligible: false })
+      );
+    }
+
+    expect(publishCanvasContextMenu).toHaveBeenCalledTimes(targets.length);
+  });
+
+  it.each(["pick", "coordinate-point-creation"] as const)(
+    "excludes the %s Canvas modal from selection-priority context dispatch",
+    (canvasModalMode) => {
+      const publishCanvasContextMenu = vi.fn();
+      const { viewport } = renderWithHostAdapter({ canvasModalMode, publishCanvasContextMenu });
+
+      viewport.dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true,
+        clientX: 10,
+        clientY: 10
+      }));
+
+      expect(publishCanvasContextMenu).toHaveBeenCalledWith(expect.objectContaining({
+        selectionPriorityEligible: false
+      }));
+    }
+  );
+
+  it("does not prioritize provisional selection while an overlap candidate session is unresolved", () => {
+    const publishCanvasContextMenu = vi.fn();
+    const { viewport } = renderWithHostAdapter({ publishCanvasContextMenu });
+
+    fireEvent.pointerDown(viewport, {
+      button: 0,
+      buttons: 1,
+      clientX: 300,
+      clientY: 250,
+      pointerId: 91
+    });
+    fireEvent.pointerUp(viewport, {
+      buttons: 0,
+      clientX: 300,
+      clientY: 250,
+      pointerId: 91
+    });
+    expect(viewport.querySelector('[role="listbox"]')).toBeInTheDocument();
+
+    viewport.dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true,
+      clientX: 10,
+      clientY: 10
+    }));
+
+    expect(publishCanvasContextMenu).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "blank",
+      selectionPriorityEligible: false
+    }));
   });
 
   it("opens an overlap candidate session for a short multi-hit point click and commits one final selection transition", () => {

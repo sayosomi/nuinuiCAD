@@ -1350,20 +1350,52 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         }
       ),
       publishCanvasPointerPosition: postCanvasPointerPosition,
-      publishCanvasContextMenu: ({ kind, pointer }) => {
+      publishCanvasContextMenu: ({ kind, pointer, selectionPriorityEligible }) => {
         const viewport = canvasFocusRef.current;
         if (!viewport) return;
         const currentSelection = useCadUiStore.getState();
-        const canSelectInstance = !graphFramePinned && kind === "element" && resolveOwningModuleInstanceId({
+        const currentDocument = useCadDocumentStore.getState();
+        const hasCurrentActionableSelection =
+          currentSelection.selectionSubject.kind === "elements" &&
+          currentSelection.selectedElementIds.length > 0 &&
+          currentSelection.selectedElementId !== null &&
+          currentSelection.selectedElementIds.includes(currentSelection.selectedElementId) &&
+          currentSelection.selectedElementIds.every((elementId) =>
+            canvasPresentation.elements.some((element) => element.id === elementId) &&
+            currentSelection.canvasSelectionEligibleElementIds?.has(elementId) === true
+          );
+        const currentPresentationIsActionable =
+          !compilerEditingBlocked &&
+          !graphFramePinned &&
+          !canvasPresentation.isPinned &&
+          canvasPresentation.hasCoherentSnapshot &&
+          !staleCanvasPresentation &&
+          canvasModalCanvasOperationAllowed("normal-selection", canvasModalMode) &&
+          evaluationStateIsCurrentFor(
+            canvasPresentation.renderEvaluationState,
+            presentationCompiledDocumentRevision
+          ) &&
+          currentDocument.previewElements === null &&
+          effectiveElements(currentDocument) === elements &&
+          effectiveCompiledDocument(currentDocument) === compiledDocument &&
+          currentDocument.sourceText === sourceText &&
+          currentDocument.currentSourceRevision === currentSourceRevision &&
+          currentDocument.compiledDocumentRevision === compiledDocumentRevision;
+        const promotesBlankContext = kind === "blank" &&
+          selectionPriorityEligible === true &&
+          currentPresentationIsActionable &&
+          hasCurrentActionableSelection;
+        const effectiveKind = promotesBlankContext ? "element" : kind;
+        const canSelectInstance = !graphFramePinned && effectiveKind === "element" && resolveOwningModuleInstanceId({
           selectedElementId: currentSelection.selectedElementId,
           elements: canvasPresentation.elements,
           moduleMaterialization: multiDocumentRuntimePresentation?.moduleMaterialization ??
             canvasPresentation.moduleSemanticContext.moduleMaterialization
         }) !== null;
         viewport.dataset.vscodeContext = vscodeCanvasContextDataFor(
-          kind,
+          effectiveKind,
           currentSelection.selectedElementIds.length > 0,
-          pointer,
+          effectiveKind === "blank" ? pointer : undefined,
           canSelectInstance,
           hasCoordinatePointConversionTarget,
           {
@@ -1637,6 +1669,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     }), [
       resolveImageSourceUrl,
       graphFramePinned,
+      compiledDocument,
+      compiledDocumentRevision,
+      currentSourceRevision,
+      elements,
+      sourceText,
+      staleCanvasPresentation,
       activeLinePickTarget,
       activeNumericReferencePickTarget,
       activePointPickTarget,
