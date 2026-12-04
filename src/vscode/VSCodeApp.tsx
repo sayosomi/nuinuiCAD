@@ -32,11 +32,13 @@ import {
 } from "../components/canvasGrid";
 import { parseCssColor, readVSCodeCanvasTheme } from "./vscodeCanvasTheme";
 import {
+  isDslRevealRuntimeSemanticProjection,
   queryDslCanvasSourceDefinition,
   sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
 import { queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import {
+  queryDslCanvasRevealRuntimeSemantic,
   queryDslCanvasRevealRuntimeStatementOwner,
   queryDslCanvasRevealRuntimeTarget
 } from "../dsl/dslCanvasRevealRuntime";
@@ -2585,20 +2587,21 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const graphBackedRequest = message.graphRevision !== undefined &&
           message.sourceRevision !== undefined &&
           message.sourceTarget !== undefined;
-        const graphBackedImportedStatementOwnerRequest = graphBackedRequest &&
-          message.sourceTarget.kind === "statement-owner";
+        const runtimeProjection = graphBackedRequest ? message.runtimeProjection : undefined;
+        const graphBackedProjectedRequest = graphBackedRequest &&
+          (message.sourceTarget.kind === "statement-owner" || runtimeProjection !== undefined);
         const currentHostSource = currentHostSourceAuthorityFor(message.documentVersion);
-        const current = graphBackedImportedStatementOwnerRequest
+        const current = graphBackedProjectedRequest
           ? null
           : currentAuthoritativeDocument(message.documentVersion);
         const freshness = canvasNavigationFreshnessFor(graphBackedRequest
           ? {
-              authoritativeDocumentAvailable: graphBackedImportedStatementOwnerRequest
+              authoritativeDocumentAvailable: graphBackedProjectedRequest
                 ? currentHostSource !== null
                 : current !== null,
               graphBackedRequest: true,
               documentVersion: message.documentVersion,
-              normalizedSource: (graphBackedImportedStatementOwnerRequest
+              normalizedSource: (graphBackedProjectedRequest
                 ? currentHostSource?.source.normalizedSource
                 : current?.source.normalizedSource) ?? "",
               sourceRevision: message.sourceRevision,
@@ -2623,7 +2626,16 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           deferredCanvasNavigationRequestRef.current = message;
           return;
         }
-        if (graphBackedImportedStatementOwnerRequest && message.runtimeProjection === undefined) {
+        const projectedSemantic = isDslRevealRuntimeSemanticProjection(runtimeProjection) ? runtimeProjection : undefined;
+        if (graphBackedProjectedRequest && (
+          runtimeProjection === undefined ||
+          (message.sourceTarget.kind === "semantic") !== (projectedSemantic !== undefined) ||
+          (projectedSemantic !== undefined && (
+            !currentHostSource?.source.hostDocumentUri ||
+            multiDocumentGraphPublicationRef.current?.hostDocumentUri !== currentHostSource.source.hostDocumentUri ||
+            multiDocumentRuntimePresentationRef.current?.rootDocumentId !== currentHostSource.source.hostDocumentUri
+          ))
+        )) {
           api.postMessage({
             type: "canvasNavigationResult",
             requestId: message.requestId,
@@ -2632,7 +2644,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           });
           return;
         }
-        if (!graphBackedImportedStatementOwnerRequest && !current) return;
+        if (!graphBackedProjectedRequest && !current) return;
         const sourceTarget = graphBackedRequest
           ? { status: "resolved" as const, target: message.sourceTarget }
           : queryDslCanvasRevealSourceTarget({
@@ -2653,7 +2665,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const currentEvaluation = evaluationRef.current;
         const runtimePresentation = multiDocumentRuntimePresentationRef.current;
         const presentationRevision = runtimePresentation?.graphRevision ?? (
-          graphBackedImportedStatementOwnerRequest
+          graphBackedProjectedRequest
             ? currentHostSource!.state.compiledDocumentRevision
             : current!.state.compiledDocumentRevision
         );
@@ -2667,9 +2679,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         }
 
         const runtimeElements = runtimePresentation?.elements ?? effectiveElements(
-          graphBackedImportedStatementOwnerRequest ? currentHostSource!.state : current!.state
+          graphBackedProjectedRequest ? currentHostSource!.state : current!.state
         );
-        const revealCompiled = graphBackedImportedStatementOwnerRequest
+        const revealCompiled = graphBackedProjectedRequest
           ? null
           : graphBackedRequest && runtimePresentation?.revealMaterialization
             ? { ...current!.compiled, moduleMaterialization: runtimePresentation.revealMaterialization }
@@ -2686,7 +2698,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           });
           return;
         }
-        const currentState = graphBackedImportedStatementOwnerRequest
+        const currentState = graphBackedProjectedRequest
           ? currentHostSource!.state
           : current!.state;
         const drawingModifiers = currentState.modifiers ?? [];
@@ -2695,7 +2707,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const presentationVisibilityProfiles = runtimePresentation?.visibilityProfiles ?? currentState.visibilityProfiles;
         const presentationActiveVisibilityProfileId = runtimePresentation?.activeVisibilityProfileId ?? currentState.activeVisibilityProfileId;
         const layerPresentation = projectCanvasLayerPresentation({
-          compiledDocument: graphBackedImportedStatementOwnerRequest
+          compiledDocument: graphBackedProjectedRequest
             ? effectiveCompiledDocument(currentHostSource!.state)
             : current!.compiled,
           sourceDocuments: runtimePresentation?.layerSourceDocuments,
@@ -2721,24 +2733,24 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
           canvasLayerPresentation: layerPresentation
         });
-        const revealResult = graphBackedImportedStatementOwnerRequest
-          ? queryDslCanvasRevealRuntimeStatementOwner({
-              candidates: message.runtimeProjection!.candidates,
-              elements: runtimeElements,
-              effectiveVisibleElementIds,
-              effectiveEnabledElementIds,
-              profileVisibleElementIds,
-              selectionEligibleElementIds: selectionEligibleIds
-            })
+        const revealPresentation = {
+          elements: runtimeElements,
+          effectiveVisibleElementIds,
+          effectiveEnabledElementIds,
+          profileVisibleElementIds,
+          selectionEligibleElementIds: selectionEligibleIds
+        };
+        const revealResult = graphBackedProjectedRequest
+          ? sourceTarget.target.kind === "semantic" && projectedSemantic
+            ? queryDslCanvasRevealRuntimeSemantic(sourceTarget.target, projectedSemantic, revealPresentation)
+            : queryDslCanvasRevealRuntimeStatementOwner({
+                ...revealPresentation, candidates: runtimeProjection!.candidates
+              })
           : queryDslCanvasRevealRuntimeTarget({
+              ...revealPresentation,
               target: sourceTarget.target,
               compiled: revealCompiled!,
-              moduleGeometryRuntime: current!.compiled.moduleGeometryRuntime,
-              elements: runtimeElements,
-              effectiveVisibleElementIds,
-              effectiveEnabledElementIds,
-              profileVisibleElementIds,
-              selectionEligibleElementIds: selectionEligibleIds
+              moduleGeometryRuntime: current!.compiled.moduleGeometryRuntime
             });
         if (revealResult.status === "failed") {
           api.postMessage({

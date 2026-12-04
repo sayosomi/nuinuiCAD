@@ -8,7 +8,8 @@ import type {
   DslCanvasRevealResult,
   DslCanvasRevealRuntimeOmissionCause,
   DslCanvasRevealSemanticTarget,
-  DslCanvasRevealSourceTarget
+  DslCanvasRevealSourceTarget,
+  DslRevealRuntimeSemanticProjection
 } from "@nuinuicad/nui-language";
 
 export type DslCanvasRevealRuntimeInput = {
@@ -122,10 +123,10 @@ export const queryDslCanvasRevealRuntimeStatementOwner = ({
   return resolvedResult(ownerSet, partial ? [partial] : []);
 };
 
-const semanticResolutionCause = (
+export const canvasRevealSemanticResolutionCause = (
   semantic: DslCanvasRevealSemanticTarget,
-  compiled: DslCanvasRevealRuntimeInput["compiled"]
-): DslCanvasRevealOwnerFallbackCause => {
+  compiled: Pick<DslCanvasRevealRuntimeInput["compiled"], "diagnostics">
+): DslRevealRuntimeSemanticProjection["unresolvedCause"] => {
   const ambiguous = compiled.diagnostics.some((diagnostic) =>
     diagnostic.statementIndex === semantic.sourceStatementIndex &&
     diagnostic.code?.includes("ambiguous")
@@ -144,7 +145,7 @@ const ownerFallback = ({
   cause: DslCanvasRevealOwnerFallbackCause;
   ownerSourceStatementIndex: number | null;
   ownerCandidates: readonly RuntimeCandidate[];
-  input: DslCanvasRevealRuntimeInput;
+  input: DslCanvasRevealRuntimePresentationInput;
 }): DslCanvasRevealResult => {
   if (ownerSourceStatementIndex === null) return { status: "failed", reason: "no-revealable-runtime-target" };
   const ownerSet = filterRevealable({
@@ -167,56 +168,40 @@ const ownerFallback = ({
   return resolvedResult(ownerSet, degradations);
 };
 
-/**
- * Expands one Reveal source target into the current materialized runtime set.
- * Ordering is source/materialization order; duplicate runtime IDs are removed
- * after revealability filtering while preserving the first occurrence.
- */
+/** Applies the same reference precedence and owner fallback to local and
+ * host-projected candidates, using the current Canvas presentation. */
+export const queryDslCanvasRevealRuntimeSemantic = (
+  target: Extract<DslCanvasRevealSourceTarget, { kind: "semantic" }>,
+  projection: DslRevealRuntimeSemanticProjection,
+  input: DslCanvasRevealRuntimePresentationInput
+): DslCanvasRevealResult => {
+  const { semantic, ownerSourceStatementIndex } = target;
+  const reference = semantic.reference;
+  const fallback = (cause: DslCanvasRevealOwnerFallbackCause) => ownerFallback({
+    semantic, cause, ownerSourceStatementIndex, ownerCandidates: projection.ownerCandidates, input
+  });
+  if (!reference.target || !["resolved", "deferred"].includes(reference.resolution)) {
+    return fallback(projection.unresolvedCause);
+  }
+  const semanticSet = filterRevealable({ ...input, candidates: projection.candidates });
+  if (semanticSet.ids.length > 0) {
+    const partial = partialDegradation(semanticSet);
+    return resolvedResult(semanticSet, partial ? [partial] : []);
+  }
+  return fallback(semanticSet.causes[0] ?? "runtime-target-unavailable");
+};
+
+/** Expands a local Reveal source target into the current materialized runtime set. */
 export const queryDslCanvasRevealRuntimeTarget = (
   input: DslCanvasRevealRuntimeInput
 ): DslCanvasRevealResult => {
   const projection = projectDslRevealRuntimeTarget(input);
   if (input.target.kind === "statement-owner") {
-    return queryDslCanvasRevealRuntimeStatementOwner({
-      candidates: projection.candidates,
-      elements: input.elements,
-      effectiveVisibleElementIds: input.effectiveVisibleElementIds,
-      effectiveEnabledElementIds: input.effectiveEnabledElementIds,
-      profileVisibleElementIds: input.profileVisibleElementIds,
-      selectionEligibleElementIds: input.selectionEligibleElementIds
-    });
+    return queryDslCanvasRevealRuntimeStatementOwner({ ...input, candidates: projection.candidates });
   }
-
-  const semantic = input.target.semantic;
-  const reference = semantic.reference;
-  if (!reference.target || !["resolved", "deferred"].includes(reference.resolution)) {
-    return ownerFallback({
-      semantic,
-      cause: semanticResolutionCause(semantic, input.compiled),
-      ownerSourceStatementIndex: input.target.ownerSourceStatementIndex,
-      ownerCandidates: projection.ownerCandidates,
-      input
-    });
-  }
-
-  const semanticSet = filterRevealable({
-    candidates: projection.candidates,
-    elements: input.elements,
-    effectiveVisibleElementIds: input.effectiveVisibleElementIds,
-    effectiveEnabledElementIds: input.effectiveEnabledElementIds,
-    profileVisibleElementIds: input.profileVisibleElementIds,
-    selectionEligibleElementIds: input.selectionEligibleElementIds
-  });
-  if (semanticSet.ids.length > 0) {
-    const partial = partialDegradation(semanticSet);
-    return resolvedResult(semanticSet, partial ? [partial] : []);
-  }
-
-  return ownerFallback({
-    semantic,
-    cause: semanticSet.causes[0] ?? "runtime-target-unavailable",
-    ownerSourceStatementIndex: input.target.ownerSourceStatementIndex,
-    ownerCandidates: projection.ownerCandidates,
-    input
-  });
+  const reference = input.target.semantic.reference;
+  const unresolvedCause = !reference.target || !["resolved", "deferred"].includes(reference.resolution)
+    ? canvasRevealSemanticResolutionCause(input.target.semantic, input.compiled)
+    : "unresolved";
+  return queryDslCanvasRevealRuntimeSemantic(input.target, { ...projection, unresolvedCause }, input);
 };

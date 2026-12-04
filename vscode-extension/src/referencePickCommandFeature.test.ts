@@ -11,6 +11,9 @@ import {
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
 import { createLanguageAnalysisSession, currentCompiledSemanticSnapshotFor } from "./languageAnalysisSession";
+import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
+import { vscodeMultiDocumentGraphSnapshot } from "../../src/vscode/multiDocumentGraphTransport";
+import { publishVscodeMultiDocumentGraphPublication } from "../../src/vscode/vscodeWebviewSession";
 import { referencePickTargetProofFor } from "../../src/vscode/referencePickProtocol";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
@@ -30,6 +33,8 @@ const mocks = vi.hoisted(() => ({
   documentCloseListeners: [] as Array<(document: TestDocument) => void>,
   multiDocumentHost: null as {
     languageSemanticSnapshotFor: (document: TestDocument) => Promise<unknown>;
+    diagnosticsStateFor?: () => unknown;
+    onDiagnosticsChanged?: (listener: (uri: string) => void) => { dispose: () => void };
   } | null,
   bridgeFactory: vi.fn()
 }));
@@ -113,12 +118,14 @@ vi.mock("./referencePickSourceBridge", () => ({
 }));
 
 vi.mock("./multiDocumentHost", () => ({
-  activeVscodeMultiDocumentHost: () => mocks.multiDocumentHost
+  activeVscodeMultiDocumentHost: () => mocks.multiDocumentHost,
+  canonicalVscodeDocumentId: (uri: { toString: () => string }) => uri.toString()
 }));
 
 import {
   registerVscodeReferencePickFeature,
   revealInCanvasSourceTargetForEditor,
+  localRevealSourceTargetForEditor,
   sourceTargetAvailabilityForEditor,
   sourceTargetAvailabilityForEditorAsync,
   VSCODE_REFERENCE_PICK_COMMAND_ID,
@@ -220,7 +227,9 @@ const graphSemanticSnapshotFor = async (
   editor: TestEditor,
   session: ReturnType<typeof createLanguageAnalysisSession>,
   graphRevision = 9,
-  identity?: { sourceDocumentUri: string; rootDocumentId: string }
+  identity?: { sourceDocumentUri: string; rootDocumentId: string },
+  librarySource = importedCallerLibrarySource,
+  materializationRequired = true
 ): Promise<{
   documentVersion: number;
   sourceDocumentUri: string;
@@ -229,6 +238,7 @@ const graphSemanticSnapshotFor = async (
   sourceRevision: number;
   sourceText: string;
   compiled: ReturnType<typeof compileDslDocument>;
+  graph: Awaited<ReturnType<typeof buildMultiDocumentImportGraph>>;
 }> => {
   const sourceDocumentUri = identity?.sourceDocumentUri ?? editor.document.uri.toString();
   const root: RootCurrentSourceSnapshot = {
@@ -241,7 +251,7 @@ const graphSemanticSnapshotFor = async (
     kind: "dependency-saved",
     documentId: documentIdFromHost("file:///tmp/library.nui"),
     savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:reference-pick-library"),
-    normalizedSource: importedCallerLibrarySource
+    normalizedSource: librarySource
   };
   const graph = await buildMultiDocumentImportGraph({
     root,
@@ -263,7 +273,7 @@ const graphSemanticSnapshotFor = async (
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
     moduleRuntimeContext
   });
-  if (!graph.valid || !analysis.valid || !moduleRuntimeContext.valid || !compiled.moduleMaterialization) {
+  if (!graph.valid || !analysis.valid || !moduleRuntimeContext.valid || (materializationRequired && !compiled.moduleMaterialization)) {
     throw new Error("missing genuine imported Module graph materialization");
   }
   return {
@@ -273,7 +283,8 @@ const graphSemanticSnapshotFor = async (
     graphRevision,
     sourceRevision: root.sourceRevision,
     sourceText: root.normalizedSource,
-    compiled
+    compiled,
+    graph
   };
 };
 
@@ -420,6 +431,221 @@ group Outer {
     expect(sourceTargetAvailabilityForEditor(editor, languageSession)).toMatchObject({
       revealInCanvas: true
     });
+  });
+
+  const ordinaryImportCaseFor = (mode: "C" | "A2" | "A3a") => {
+    if (mode === "C") return {
+      sourceText: "nui 1\n\nimport \"./library.nui\" as lib\n\ninstance I = lib::Helper(x: 10)\n\nline L = segment(start: (0, 40), end: (20, 40))",
+      library: "nui 1\nexport module Helper(x: number) {\n  export line Edge = segment(start: (x, 0), end: (x, 20))\n}",
+      geometry: "L", start: { x: 0, y: 40 }, end: { x: 20, y: 40 }
+    };
+    return {
+      sourceText: [
+        "nui 1", 'import "./library.nui" as lib', "group G {", "  instance Inserted = lib::Panel()",
+        "  line L = segment(start: (0, 0), end: (10, 0))",
+        "  line M = segment(start: (0, 20), end: (10, 20))", "}",
+        ...(mode === "A3a" ? ["group Extra {", "  point Other = coordinate(x: 3, y: 4)", "", "}"] : []),
+        "layout Printed {", "  place G(at: (0, 0))", "}",
+        "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
+      ].join("\n"),
+      library: "nui 1\nexport module Panel() {\n  line Edge = segment(start: (0, 10), end: (10, 10))\n}",
+      geometry: mode === "A2" ? "L" : "M",
+      start: { x: 0, y: mode === "A2" ? 0 : 20 }, end: { x: 10, y: mode === "A2" ? 0 : 20 }
+    };
+  };
+
+  it.each(["A", "B", "D"] as const)("#1799 keeps local ordinary Reveal for control %s", async mode => {
+    const { sourceText: caseC, library } = ordinaryImportCaseFor("C");
+    const line = "line L = segment(start: (0, 40), end: (20, 40))";
+    const sourceText = {
+      A: `nui 1\n\n${line}`,
+      B: caseC.replace("instance I = lib::Helper(x: 10)\n\n", ""),
+      D: `${library.replace("export module", "module")}\n\ninstance I = Helper(x: 10)\n\n${line}`
+    }[mode];
+    const editor = createEditorForSource(sourceText, sourceText.indexOf(line) + 5);
+    const textEditor = editor as unknown as import("vscode").TextEditor;
+    mocks.activeTextEditor = editor;
+    const session = createLanguageAnalysisSession(sourceText);
+    const graph = mode === "B" ? await graphSemanticSnapshotFor(editor, session, 19, undefined, library, false) : null;
+    if (graph) expect(graph.graph.valid).toBe(true);
+    const readGraph = vi.fn(async () => graph);
+    mocks.multiDocumentHost = { languageSemanticSnapshotFor: readGraph };
+    const compiled = session.runtimeEvaluationSnapshot()?.compiled;
+    const element = compiled?.document?.elements.find(entry => entry.name === "L");
+    const index = [...(compiled?.statementMap?.elementIdByStatementIndex ?? [])].find(([, id]) => id === element?.id)?.[0];
+    expect(index).toBeDefined();
+    expect((await sourceTargetAvailabilityForEditorAsync(textEditor, session))?.revealInCanvas).toBe(true);
+    expect(readGraph).not.toHaveBeenCalled();
+    const result = await revealInCanvasSourceTargetForEditor(textEditor, session);
+    expect(result).toMatchObject({ status: "resolved", value: {
+      target: { kind: "statement-owner", sourceStatementIndex: index }
+    } });
+    if (result.status !== "resolved") throw new Error("expected local Reveal");
+    expect(result.value.graphRevision).toBeNull();
+  });
+
+  it.each(["C", "A2", "A3a"] as const)("#1799 ordinary imported-root Reveal %s", async mode => {
+    const { sourceText, library, geometry, start, end } = ordinaryImportCaseFor(mode);
+    const editor = createEditorForSource(sourceText, sourceText.indexOf(`line ${geometry}`) + 5);
+    const textEditor = editor as unknown as import("vscode").TextEditor;
+    mocks.activeTextEditor = editor;
+    const session = createLanguageAnalysisSession(sourceText);
+    const snapshot = await graphSemanticSnapshotFor(editor, session, 9, undefined, library);
+    const { compiled } = snapshot;
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const named = compiled.document?.elements.find(element => element.name === geometry);
+    if (!named || !compiled.document || !compiled.statementMap || !compiled.majorVersion) throw new Error("missing ordinary root geometry");
+    const runtime = session.runtimeEvaluationSnapshot();
+    expect(runtime, "ordinary local session cannot evaluate imported root").toBeNull();
+    expect(localRevealSourceTargetForEditor(textEditor, session)).toEqual({ status: "failed", reason: "analysis-unavailable" });
+    const index = [...compiled.statementMap.elementIdByStatementIndex.entries()].find(([, id]) => id === named.id)?.[0];
+    if (index === undefined) throw new Error("missing compiler statement identity");
+    const mapProof = compiled.moduleMaterialization?.executionStatements.find(entry => entry.runtimeElementId === named.id);
+    expect(mapProof).toMatchObject({ sourceStatementIndex: index, instancePath: [] });
+    expect(mapProof?.origin).toBeUndefined();
+    const lastGood = { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion };
+    const evaluated = evaluateElementsReference(lastGood.document.elements, buildEvaluationOptions({
+      compiledDocument: lastGood, evaluationLimitIndex: undefined
+    }));
+    expect(evaluated.computedGeometry.get(named.id)).toMatchObject({ kind: "line", start, end });
+    expect(nuiLanguage.queryDslCanvasRevealSourceTarget({
+      source: { normalizedSource: sourceText, sourceRevision: snapshot.sourceRevision },
+      compiled, position: editor.document.offsetAt(editor.selection.active)
+    })).toMatchObject({ status: "resolved", target: { kind: "statement-owner", sourceStatementIndex: index } });
+    const graph = vi.fn(async () => snapshot);
+    const canvasRuntime = projectVscodeMultiDocumentCanvasRuntime({ graph: snapshot.graph, compiled, graphRevision: 9 });
+    expect(canvasRuntime).toMatchObject({ rootDocumentId: snapshot.rootDocumentId, graphRevision: 9 });
+    const publication = {
+      type: "multiDocumentGraphPublication" as const, status: "current" as const,
+      hostDocumentUri: snapshot.rootDocumentId, documentVersion: editor.document.version,
+      graph: vscodeMultiDocumentGraphSnapshot(snapshot.graph, 9), canvasRuntime
+    };
+    let onGraphChange: ((uri: string) => void) | undefined;
+    const diagnosticState = {
+      status: "current", owner: "multi-document", documentVersion: editor.document.version, rootGeneration: 1,
+      snapshot: { documentVersion: editor.document.version, rootGeneration: 1, graphRevision: 9, graph: snapshot.graph, compiled, diagnostics: [] }
+    };
+    mocks.multiDocumentHost = {
+      languageSemanticSnapshotFor: graph,
+      diagnosticsStateFor: () => diagnosticState,
+      onDiagnosticsChanged: listener => { onGraphChange = listener; return disposableFor(() => { onGraphChange = undefined; }); }
+    };
+    const revealQuery = vi.spyOn(nuiLanguage, "queryDslCanvasRevealSourceTarget");
+    const graphQueries = () => revealQuery.mock.calls.filter(([args]) => args.compiled === compiled);
+    const context = () => mocks.executeCommand.mock.calls.filter(
+      ([command, key]) => command === "setContext" && key === VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY
+    ).at(-1)?.[2];
+    const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor: () => session, ensureCanvas: () => null });
+    try {
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, publication);
+      onGraphChange?.(snapshot.sourceDocumentUri);
+      const availability = await sourceTargetAvailabilityForEditorAsync(textEditor, session);
+      const availabilityReads = graph.mock.calls.length;
+      expect(availabilityReads, "availability only uses the settled publication").toBe(0);
+      await vi.waitFor(() => expect(context(), `${mode} native menu context`).toBe(true));
+      if (mode === "C") {
+        const originalSelection = editor.selection;
+        editor.selection = { active: { offset: sourceText.indexOf("\n\n") + 1 } };
+        for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
+        await vi.waitFor(() => expect(context()).toBe(false));
+        editor.selection = originalSelection;
+        for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
+        await vi.waitFor(() => expect(context()).toBe(true));
+      }
+      expect.soft(graphQueries(), "passive context/selection refresh does not resolve graph targets").toHaveLength(0);
+      const priorGraphQueries = graphQueries().length;
+      const result = await revealInCanvasSourceTargetForEditor(textEditor, session);
+      expect(graphQueries().length - priorGraphQueries, "explicit invocation resolves the exact graph target").toBe(1);
+      expect.soft(availability?.revealInCanvas, `${mode} availability, graph reads=${availabilityReads}`).toBe(true);
+      expect.soft(result, `${mode} exact explicit Reveal`).toMatchObject({
+        status: "resolved", value: {
+          graphRevision: snapshot.graphRevision, sourceRevision: snapshot.sourceRevision,
+          target: { kind: "statement-owner", sourceStatementIndex: index },
+          runtimeProjection: { candidates: [named.id] }
+        }
+      });
+      await vi.waitFor(() => expect(context(), `${mode} native menu context`).toBe(true), { timeout: 300 });
+      if (mode === "C") {
+        // Replacing the publication with a foreign root cannot use a same-index candidate.
+        publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, {
+          ...publication, hostDocumentUri: "file:///tmp/foreign.nui"
+        });
+        onGraphChange?.(snapshot.sourceDocumentUri);
+        await vi.waitFor(() => expect(context()).toBe(false));
+        await expect(revealInCanvasSourceTargetForEditor(textEditor, session)).resolves.toMatchObject({ status: "failed" });
+      }
+    } finally {
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, {
+        type: "multiDocumentGraphPublication", status: "unavailable", documentVersion: null, graph: null
+      });
+      feature.dispose();
+      revealQuery.mockRestore();
+    }
+  });
+
+  it("#1799 resolves an ordinary root reference caret to the referenced drawable without passive graph queries", async () => {
+    const { sourceText: prefix, library } = ordinaryImportCaseFor("C");
+    const sourceText = prefix + "\npoint A = coordinate(x: 0, y: 0)\npoint B = offset(from: A, dx: 1, dy: 0)";
+    const offset = sourceText.indexOf("from: A") + "from: ".length;
+    const editor = createEditorForSource(sourceText, offset);
+    const textEditor = editor as unknown as import("vscode").TextEditor;
+    mocks.activeTextEditor = editor;
+    const session = createLanguageAnalysisSession(sourceText);
+    const snapshot = await graphSemanticSnapshotFor(editor, session, 9, undefined, library);
+    const { compiled } = snapshot;
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(session.runtimeEvaluationSnapshot()).toBeNull();
+    const a = compiled.document?.elements.find(element => element.name === "A");
+    const b = compiled.document?.elements.find(element => element.name === "B");
+    if (!a || !b) throw new Error("missing reference fixture drawables");
+    expect(a.id).not.toBe(b.id);
+    expect(nuiLanguage.queryDslCanvasRevealSourceTarget({
+      source: { normalizedSource: sourceText, sourceRevision: snapshot.sourceRevision },
+      compiled, position: offset
+    })).toMatchObject({
+      status: "resolved",
+      target: { kind: "semantic", semantic: { kind: "geometry-reference", referenceText: "A" } }
+    });
+
+    const canvasRuntime = projectVscodeMultiDocumentCanvasRuntime({ graph: snapshot.graph, compiled, graphRevision: 9 });
+    expect(canvasRuntime).toBeTruthy();
+    const diagnostics = {
+      status: "current", owner: "multi-document", documentVersion: editor.document.version, rootGeneration: 1,
+      snapshot: { documentVersion: editor.document.version, rootGeneration: 1, graphRevision: 9, graph: snapshot.graph, compiled, diagnostics: [] }
+    };
+    mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => snapshot, diagnosticsStateFor: () => diagnostics };
+    const revealQuery = vi.spyOn(nuiLanguage, "queryDslCanvasRevealSourceTarget");
+    try {
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, {
+        type: "multiDocumentGraphPublication", status: "current",
+        hostDocumentUri: snapshot.rootDocumentId, documentVersion: editor.document.version,
+        graph: vscodeMultiDocumentGraphSnapshot(snapshot.graph, 9), canvasRuntime
+      });
+      const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor: () => session, ensureCanvas: () => null });
+      try {
+        const context = () => mocks.executeCommand.mock.calls.filter(
+          ([command, key]) => command === "setContext" && key === VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY
+        ).at(-1)?.[2];
+        await vi.waitFor(() => expect(context()).toBe(true));
+        expect((await sourceTargetAvailabilityForEditorAsync(textEditor, session)).revealInCanvas).toBe(true);
+        expect(revealQuery.mock.calls.filter(([args]) => args.compiled === compiled)).toHaveLength(0);
+        await expect(revealInCanvasSourceTargetForEditor(textEditor, session)).resolves.toMatchObject({
+          status: "resolved", value: {
+            graphRevision: 9, sourceRevision: snapshot.sourceRevision,
+            target: { kind: "semantic", semantic: { referenceText: "A" } },
+            runtimeProjection: { candidates: [a.id], ownerCandidates: [b.id] }
+          }
+        });
+        expect(revealQuery.mock.calls.filter(([args]) => args.compiled === compiled)).toHaveLength(1);
+      } finally {
+        feature.dispose();
+      }
+    } finally {
+      revealQuery.mockRestore();
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, {
+        type: "multiDocumentGraphPublication", status: "unavailable", documentVersion: null, graph: null
+      });
+    }
   });
 
   it("publishes Reveal availability from the exact graph semantic snapshot for an imported caller", async () => {

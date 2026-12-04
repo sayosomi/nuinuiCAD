@@ -41,7 +41,10 @@ export const importedRevealDocumentVersion = 7;
 export const importedRevealGraphRevision = 41;
 export const importedRevealGraphRootSourceRevision = 37;
 
-export const buildImportedRevealFreshnessFixture = async (): Promise<{
+export const buildImportedRevealFreshnessFixture = async (
+  source = importedRevealRootSource,
+  targetName = "Direct"
+): Promise<{
   root: RootCurrentSourceSnapshot;
   dependency: DependencySavedSourceSnapshot;
   graph: Awaited<ReturnType<typeof buildMultiDocumentImportGraph>>;
@@ -55,7 +58,7 @@ export const buildImportedRevealFreshnessFixture = async (): Promise<{
   const root: RootCurrentSourceSnapshot = {
     kind: "root-current",
     documentId: documentIdFromHost(importedRevealRootDocumentId),
-    normalizedSource: importedRevealRootSource,
+    normalizedSource: source,
     sourceRevision: importedRevealGraphRootSourceRevision
   };
   const dependency: DependencySavedSourceSnapshot = {
@@ -98,7 +101,7 @@ export const buildImportedRevealFreshnessFixture = async (): Promise<{
       sourceRevision: root.sourceRevision
     },
     compiled,
-    position: root.normalizedSource.indexOf("Direct")
+    position: root.normalizedSource.indexOf(targetName)
   });
   if (targetResult.status !== "resolved") throw new Error("missing imported Reveal source target");
 
