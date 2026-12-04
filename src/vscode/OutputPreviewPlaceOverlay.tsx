@@ -52,6 +52,7 @@ type OutputPreviewPlaceOverlayProps = {
   onHighlightPlaceIdChange: (placeId: string | null) => void;
   spacePrimaryPanActiveRef?: RefObject<boolean>;
   clearInteractionKey?: number;
+  dismissInteractionKey?: number;
   focusViewport?: () => void;
   placeContextMenuData?: string;
   dragContextKey?: string;
@@ -62,7 +63,7 @@ type OutputPreviewPlaceOverlayProps = {
   presentation?: CanvasPresentation;
 };
 
-const OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX = 3;
+export const OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX = 3;
 
 export const OutputPreviewPlaceOverlay = ({
   projections,
@@ -73,6 +74,7 @@ export const OutputPreviewPlaceOverlay = ({
   onHighlightPlaceIdChange,
   spacePrimaryPanActiveRef,
   clearInteractionKey = 0,
+  dismissInteractionKey = 0,
   focusViewport,
   placeContextMenuData,
   dragContextKey = "",
@@ -98,6 +100,7 @@ export const OutputPreviewPlaceOverlay = ({
   const candidateWheelDeltaRef = useRef(0);
   const clearInteractionRef = useRef<() => void>(() => {});
   const previousClearInteractionKeyRef = useRef(clearInteractionKey);
+  const previousDismissInteractionKeyRef = useRef(dismissInteractionKey);
   const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragCallbacksRef = useRef({ onPreviewDrag, onCommitDrag, onCancelDrag });
 
@@ -140,14 +143,14 @@ export const OutputPreviewPlaceOverlay = ({
     if (cancel) dragCallbacksRef.current.onCancelDrag?.(current.proof);
   }, []);
 
-  const clearPlaceInteraction = useCallback(() => {
+  const clearPlaceInteraction = useCallback((focusViewportAfterClear = true) => {
     cancelHoverClear();
     candidateWheelDeltaRef.current = 0;
     if (dragSessionRef.current) finishDragSession(true);
     setHoveredPlaceId(null);
     setActivePlaceId(null);
     setCandidateSession(null);
-    focusViewport?.();
+    if (focusViewportAfterClear) focusViewport?.();
   }, [finishDragSession, focusViewport]);
 
   useEffect(() => {
@@ -159,6 +162,13 @@ export const OutputPreviewPlaceOverlay = ({
     previousClearInteractionKeyRef.current = clearInteractionKey;
     clearInteractionRef.current();
   }, [clearInteractionKey]);
+
+  useEffect(() => {
+    if (previousDismissInteractionKeyRef.current === dismissInteractionKey) return;
+    previousDismissInteractionKeyRef.current = dismissInteractionKey;
+    if (candidateSession || dragSessionRef.current) return;
+    clearPlaceInteraction(false);
+  }, [candidateSession, clearPlaceInteraction, dismissInteractionKey]);
 
   const applyDragPreview = useCallback((
     current: OutputPreviewPlaceDragSession,

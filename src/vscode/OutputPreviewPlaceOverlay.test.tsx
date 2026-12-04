@@ -304,6 +304,67 @@ describe("OutputPreviewPlaceOverlay", () => {
     expect(focusViewport).toHaveBeenCalledOnce();
   });
 
+  it("dismisses hovered detail, cancels its pending hover timer, and leaves focus alone", () => {
+    vi.useFakeTimers();
+    try {
+      const focusViewport = vi.fn();
+      const onHighlight = vi.fn();
+      const projections = [projection({ placeId: "a", groupName: "Front" })];
+      const props = {
+        projections,
+        sourceText,
+        viewportSize: { width: 400, height: 300 },
+        viewport: { panX: 0, panY: 0, zoom: 1 },
+        onNavigate: vi.fn(),
+        onHighlightPlaceIdChange: onHighlight,
+        focusViewport,
+        dismissInteractionKey: 0
+      };
+      const { rerender } = render(<OutputPreviewPlaceOverlay {...props} />);
+      const handle = screen.getByRole("button", { name: "Place Front" });
+      fireEvent.pointerEnter(handle);
+      expect(screen.getByLabelText("Place details for Front")).toBeInTheDocument();
+      fireEvent.pointerLeave(handle);
+
+      rerender(<OutputPreviewPlaceOverlay {...props} dismissInteractionKey={1} />);
+      expect(screen.queryByLabelText("Place details for Front")).toBeNull();
+      expect(handle).not.toHaveClass("is-active");
+      expect(onHighlight).toHaveBeenLastCalledWith(null);
+      expect(focusViewport).not.toHaveBeenCalled();
+
+      act(() => vi.advanceTimersByTime(120));
+      expect(screen.queryByLabelText("Place details for Front")).toBeNull();
+      expect(focusViewport).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves a standalone overlap candidate menu on an outside-dismiss request", () => {
+    const focusViewport = vi.fn();
+    const projections = [
+      projection({ placeId: "a", groupName: "Front" }),
+      projection({ placeId: "b", groupName: "Back" })
+    ];
+    const props = {
+      projections,
+      sourceText,
+      viewportSize: { width: 800, height: 300 },
+      viewport: { panX: 0, panY: 0, zoom: 1 },
+      onNavigate: vi.fn(),
+      onHighlightPlaceIdChange: vi.fn(),
+      focusViewport,
+      dismissInteractionKey: 0
+    };
+    const { rerender } = render(<OutputPreviewPlaceOverlay {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Place Front" }));
+    expect(screen.getByRole("listbox", { name: "Overlapping place handles" })).toBeInTheDocument();
+
+    rerender(<OutputPreviewPlaceOverlay {...props} dismissInteractionKey={1} />);
+    expect(screen.getByRole("listbox", { name: "Overlapping place handles" })).toBeInTheDocument();
+    expect(focusViewport).not.toHaveBeenCalled();
+  });
+
   it("clears a pinned handle detail when the host requests it", () => {
     const { rerender } = render(
       <OutputPreviewPlaceOverlay
