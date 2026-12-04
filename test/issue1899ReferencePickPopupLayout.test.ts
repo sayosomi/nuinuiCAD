@@ -1,0 +1,2023 @@
+// @vitest-environment node
+
+import { readFile } from "node:fs/promises";
+import { accessSync, constants as fsConstants, statSync } from "node:fs";
+import { resolve } from "node:path";
+import { build } from "esbuild";
+import { chromium } from "playwright";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
+import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { evaluateElements } from "../src/geometry/evaluate";
+import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
+import { referencePickCandidates } from "../src/model/referencePickCandidates";
+import { projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
+import {
+  startVscodeReferencePickCanvasSession,
+  type VscodeReferencePickCanvasSession
+} from "../src/vscode/referencePickCanvasSession";
+import { referencePickTargetProofFor } from "../src/vscode/referencePickProtocol";
+
+const repositoryRoot = resolve(process.cwd());
+const systemChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+type BrowserExecutable = { path: string; source: string };
+
+const usableBrowserExecutable = (): BrowserExecutable | null => {
+  const candidates = [
+    ...(process.env.CHROME_BIN?.trim() ? [{ path: process.env.CHROME_BIN.trim(), source: "CHROME_BIN" }] : []),
+    { path: "/usr/bin/google-chrome", source: "Ubuntu system Chrome" },
+    { path: systemChrome, source: "macOS system Chrome" },
+    { path: chromium.executablePath(), source: "Playwright-managed Chromium" }
+  ];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (seen.has(candidate.path)) continue;
+    seen.add(candidate.path);
+    try {
+      if (!statSync(candidate.path).isFile()) continue;
+      accessSync(candidate.path, fsConstants.X_OK);
+      return candidate;
+    } catch {
+      // Keep looking; the error below reports all checked locations.
+    }
+  }
+  return null;
+};
+
+const browserFixture = `
+import React, { createRef } from "react";
+import { createRoot } from "react-dom/client";
+import { DrawingCanvas } from "./src/components/DrawingCanvas";
+import { emptyEvaluationResult } from "./src/geometry/evaluationEngine";
+import { LEGACY_CANVAS_THEME } from "./src/components/canvasTheme";
+import { VSCodeReferencePickOverlay } from "./src/vscode/VSCodeReferencePickOverlay";
+import { CanvasCandidateMenus } from "./src/components/CanvasCandidateMenus";
+import { CanvasLayerPanel } from "./src/components/CanvasLayerPanel";
+import { VSCodeCanvasRibbonOverlay } from "./src/vscode/VSCodeCanvasRibbonOverlay";
+import { PickModeStatusView } from "./src/components/PickModeStatus";
+import { VSCodeReferencePickModeStatus } from "./src/vscode/VSCodeReferencePickModeStatus";
+
+const h = React.createElement;
+const numericLineElement = {
+  id: "Base",
+  name: "Base",
+  type: "line",
+  activity: "visible",
+  startPoint: { mode: "coordinate", x: -100, y: 0 },
+  endPoint: { mode: "coordinate", x: 100, y: 0 }
+};
+const numericLineGeometry = {
+  kind: "line",
+  elementId: "Base",
+  name: "Base",
+  startPointId: null,
+  endPointId: null,
+  start: { kind: "point", elementId: "Base:start", name: "start", x: -100, y: 0 },
+  end: { kind: "point", elementId: "Base:end", name: "end", x: 100, y: 0 },
+  length: 200,
+  startAngleDeg: 0,
+  endAngleDeg: 180,
+  startTangentAngleDeg: 0,
+  endTangentAngleDeg: 180
+};
+const elements = [numericLineElement];
+const evaluation = {
+  ...emptyEvaluationResult(elements),
+  computedGeometry: new Map([["Base", numericLineGeometry]]),
+  evaluatedElementIds: new Set(["Base"]),
+  effectiveVisibleElementIds: new Set(["Base"]),
+  effectiveEnabledElementIds: new Set(["Base"])
+};
+const viewport = { panX: 0, panY: 0, zoom: 1 };
+const pointCandidate = (index) => {
+  const base = "Front::VeryLongPatternSeamCandidate" + String(index).padStart(2, "0");
+  return {
+    elementId: "candidate-" + index,
+    actualGeometryInterface: "point",
+    options: [{
+      kind: "point",
+      label: base,
+      anchor: { mode: "reference", pointId: "candidate-" + index },
+      point: { kind: "point", elementId: "candidate-" + index, name: base, x: 0, y: 0 },
+      reference: { base }
+    }]
+  };
+};
+const candidates = Array.from({ length: 24 }, (_, index) => pointCandidate(index));
+const sessionFor = (requestId, target, routeCandidates, role = "geometry") => ({
+  request: { requestId, documentUri: "file:///issue1899.nui", documentVersion: 1 },
+  target,
+  candidates: routeCandidates,
+  draft: {
+    expectedGeometryInterface: target?.expectedGeometryInterface ?? "point",
+    role,
+    multiplicity: "single",
+    hover: null,
+    draftReferences: [],
+    numericProperty: role === "numericPropertyBase" ? {
+      target: { kind: "propertySelectionRequired" },
+      stage: "geometrySelection",
+      selectedGeometry: null,
+      properties: [],
+      draft: null
+    } : null,
+    status: "active"
+  }
+});
+const numericCandidate = {
+  elementId: "Base",
+  actualGeometryInterface: "line",
+  options: [{
+    kind: "numericProperty",
+    label: "Front::NumericLine",
+    reference: { base: "Base" },
+    subgeometry: { kind: "body" },
+    properties: ["length", "startAngleDeg"],
+    point: { kind: "point", elementId: "Base", name: "Base", x: 0, y: 0 }
+  }]
+};
+const transformationCandidate = {
+  elementId: "Base",
+  actualGeometryInterface: "line",
+  geometry: numericLineGeometry,
+  options: [
+    ...Array.from({ length: 24 }, (_, index) => ({
+      kind: "geometry",
+      label: "Front::Seam[" + index + "]",
+      reference: { base: "Front::Seam", occurrenceIndex: index }
+    })),
+    { kind: "geometry", label: "Front::Seam", reference: { base: "Front::Seam" } }
+  ]
+};
+const sessions = {
+  browse: sessionFor(1899, null, candidates),
+  targetBound: sessionFor(1900, {
+    expectedGeometryInterface: "point",
+    role: "geometry",
+    multiplicity: "single"
+  }, candidates),
+  targetBoundDisclosure: sessionFor(1902, {
+    syntax: "transformationTarget",
+    expectedGeometryInterface: "line",
+    role: "geometry",
+    multiplicity: "single"
+  }, [transformationCandidate]),
+  numericProperty: sessionFor(1901, {
+    expectedGeometryInterface: "path",
+    role: "numericPropertyBase",
+    multiplicity: "single",
+    numericProperty: { kind: "propertySelectionRequired" }
+  }, [numericCandidate], "numericPropertyBase")
+};
+let activeElements = elements;
+let activeEvaluation = evaluation;
+let activeSessions = sessions;
+let activeLayerPresentation = {
+  layers: [{ id: "default", name: "default", label: "default", isDefault: true }],
+  hiddenLayerIds: new Set()
+};
+const canvasFocusRef = createRef();
+const root = createRoot(document.getElementById("canvas-root"));
+let chromeHeight = 56;
+let activeScenario = "browse";
+let activeStatusProfile = "fixture";
+let activeStatusContext = null;
+const pointerHoverEvents = [];
+const canonicalFixtureRibbonPositions = {
+  viewport: { x: 8, y: 120 },
+  display: { x: 8, y: 160 },
+  grid: { x: 8, y: 200 }
+};
+const tallCanonicalFixtureRibbonPositions = {
+  viewport: { x: 8, y: 160 },
+  display: { x: 8, y: 200 },
+  grid: { x: 8, y: 240 }
+};
+const productionStatusRibbonPositions = {
+  viewport: { x: 8, y: 210 },
+  display: { x: 8, y: 250 },
+  grid: { x: 8, y: 290 }
+};
+const selected = [];
+const selectedProperties = [];
+const canceled = [];
+const canvasSelections = [];
+const canvasHistoryEvents = [];
+const layerToggleActivations = [];
+const ribbonCommandActivations = [];
+const modeBarActivations = [];
+let canvasPointsVisible = true;
+const noop = () => {};
+const hostAdapter = {
+  elements: activeElements,
+  canonicalElements: activeElements,
+  evaluationLimitIndex: undefined,
+  compiledDocumentRevision: 0,
+  canvasTheme: LEGACY_CANVAS_THEME,
+  renderFixedCanvasChrome: false,
+  visibilityProfiles: [],
+  activeVisibilityProfileId: null,
+  moduleSemanticContext: {},
+  selectedElementId: null,
+  selectedElementIds: [],
+  canvasViewport: viewport,
+  showCanvasPointNames: false,
+  showCanvasGeometryNames: false,
+  showCanvasPoints: canvasPointsVisible,
+  activePointPickTarget: null,
+  activeNumericReferencePickTarget: null,
+  activeLinePickTarget: null,
+  activePickModeSession: null,
+  commandLineSession: null,
+  flushSourceEditorOnCanvasPointerDown: () => "clean",
+  setCommandErrorMessage: noop,
+  focusSourceEditor: noop,
+  getCurrentCanonicalDocument: () => ({ elements, sourceRevision: 1, compiledDocumentRevision: 0, sourceText: "", docText: "" }),
+  panCanvasViewport: noop,
+  zoomCanvasViewportAt: noop,
+  selectElement: (...args) => canvasSelections.push(args),
+  getCanvasSelectionSnapshot: () => ({ selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null }),
+  previewCanvasSelection: (...args) => canvasSelections.push(args),
+  finalizeCanvasSelectionSession: (...args) => canvasHistoryEvents.push(args),
+  commitCanvasRectangleSelection: (...args) => canvasHistoryEvents.push(args),
+  clearCanvasSelection: noop,
+  movePointElementByDelta: noop,
+  moveBezierHandleByDelta: noop,
+  applyPickedNumericReference: noop,
+  applyNumericExpressionReference: noop,
+  applyPickedLine: noop,
+  applyPickedPoint: noop,
+  toggleCanvasPointNames: noop,
+  toggleCanvasGeometryNames: noop,
+  toggleCanvasPoints: noop,
+  resolveImageSourceUrl: (path) => path,
+  renderCanvasModeChrome: () => {
+    if (chromeHeight <= 0 || activeScenario === "cancelled" || activeScenario === "ordinaryOverlap") return null;
+    const canonicalScenario = activeScenario === "legalBrowse" || activeScenario === "legalTargetBound";
+    const contentHeight = Math.max(0, chromeHeight - 12);
+    const cancelPick = () => {
+      modeBarActivations.push("cancel");
+      canceled.push(activeSessions[activeScenario].request.requestId);
+      activeScenario = "cancelled";
+      render();
+    };
+    const status = canonicalScenario && activeStatusProfile === "production"
+      ? h(VSCodeReferencePickModeStatus, {
+          session: activeSessions[activeScenario],
+          context: activeStatusContext,
+          onFinish: () => modeBarActivations.push("finish"),
+          onCopy: () => modeBarActivations.push("copy"),
+          onInsert: () => modeBarActivations.push("insert"),
+          onCancel: cancelPick
+        })
+      : canonicalScenario
+        ? h("div", { "data-reference-pick-ui": "true", style: { display: "contents" } },
+          h(PickModeStatusView, { model: {
+              targetLabel: activeScenario === "legalBrowse" ? "Browse" : "Target",
+              instruction: "Pick.",
+            finishLabel: "Insert",
+            finishDisabled: true,
+            compactReferencePick: true,
+            actions: [{ label: "Cancel", onClick: cancelPick }],
+            onFinish: () => modeBarActivations.push("finish")
+          } }))
+      : h("aside", {
+          className: "canvas-mode-status",
+          role: "status",
+          "data-canvas-mode-status": "true",
+          style: {
+            height: "100%",
+            minHeight: 0,
+            boxSizing: "border-box",
+            flexWrap: "nowrap",
+            alignItems: "center",
+            overflow: "hidden"
+          }
+        }, contentHeight >= 26 ? [
+          h("span", { key: "label" }, "Pick"),
+          h("button", { key: "cancel", type: "button", onClick: cancelPick }, "Cancel")
+        ] : null);
+    return h("div", {
+      "data-issue1899-chrome-content": "true",
+      style: {
+        ...(canonicalScenario ? { minHeight: String(contentHeight) + "px" } : { height: String(contentHeight) + "px" }),
+        width: "100%"
+      }
+    }, status);
+  },
+  renderHostDrawingOverlay: (viewportSize, layout) => {
+    if (activeScenario === "cancelled") return null;
+    if (activeScenario === "ordinaryOverlap") return h(CanvasCandidateMenus, {
+      measurementCandidateMenu: null,
+      pointPickCandidateMenu: null,
+      linePickCandidateMenu: null,
+      overlapCandidateSession: {
+        anchor: { x: 160, y: 120 },
+        candidates: [
+          { elementId: "ordinary-a", name: "A", kind: "point", representativeScreen: { x: 160, y: 120 } },
+          { elementId: "ordinary-b", name: "B", kind: "point", representativeScreen: { x: 160, y: 120 } }
+        ],
+        activeIndex: 0,
+        selectionMode: "replace",
+        selectionBefore: { selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null }
+      },
+      hoverIdentityCandidatePopup: null,
+      viewportSize,
+      onApplyMeasurementCandidate: noop,
+      onApplyPointPickCandidate: noop,
+      onApplyLinePickCandidate: noop,
+      onActivateOverlapCandidate: noop,
+      onFocusCanvas: noop
+    });
+    const session = activeSessions[activeScenario];
+    return h("div", {
+      "data-issue1899-scenario": activeScenario,
+      "data-issue1899-canvas-size": viewportSize.width + "x" + viewportSize.height
+    },
+    h(VSCodeReferencePickOverlay, {
+      canvasFocusRef,
+      viewportSize,
+      canvasViewport: viewport,
+      canvasTheme: LEGACY_CANVAS_THEME,
+      elements: activeElements,
+      evaluation: activeEvaluation,
+      visibilityProfiles: [],
+      activeVisibilityProfileId: null,
+      session,
+      visibleTopInset: layout?.canvasModeChromeHeight,
+      onHover: (hover) => pointerHoverEvents.push({
+        requestId: session.request.requestId,
+        candidateElementId: hover?.candidateElementId ?? null,
+        reference: hover?.reference ?? null
+      }),
+      onSelect: (selection) => selected.push(selection),
+      onSelectNumericProperty: (property) => selectedProperties.push(property),
+      onConfirm: noop,
+      onCancel: () => canceled.push(activeSessions[activeScenario].request.requestId)
+    })
+    );
+  },
+  renderHostOverlay: (viewportSize, layout) => h(React.Fragment, null,
+    h(CanvasLayerPanel, {
+      layers: activeLayerPresentation.layers,
+      hiddenLayerIds: activeLayerPresentation.hiddenLayerIds,
+      onToggle: (layerId) => {
+        layerToggleActivations.push(layerId);
+        const hiddenLayerIds = new Set(activeLayerPresentation.hiddenLayerIds);
+        if (hiddenLayerIds.has(layerId)) hiddenLayerIds.delete(layerId);
+        else hiddenLayerIds.add(layerId);
+        activeLayerPresentation = { ...activeLayerPresentation, hiddenLayerIds };
+        render();
+      },
+      topInset: layout?.canvasModeChromeHeight
+    }),
+    h(VSCodeCanvasRibbonOverlay, {
+      canvasFocusRef,
+      canvasViewport: viewport,
+      canvasRibbonPositions: activeScenario === "legalBrowse" || activeScenario === "legalTargetBound"
+        ? activeStatusProfile === "production"
+          ? productionStatusRibbonPositions
+          : viewportSize.height >= 400 ? tallCanonicalFixtureRibbonPositions : canonicalFixtureRibbonPositions
+        : {},
+      viewportSize,
+      canvasModeChromeHeight: layout?.canvasModeChromeHeight,
+      ribbonCommandContext: {
+        showCanvasPointNames: false,
+        showCanvasGeometryNames: false,
+        showCanvasPoints: canvasPointsVisible,
+        showCanvasDirectionArrows: true,
+        canvasGridEnabled: true,
+        canvasGridSpacingMm: 10,
+        canvasGridMajorEvery: 5,
+        canvasGridSnapEnabled: false,
+        canvasGridSnapAvailable: true,
+        pickModeActive: true,
+        canvasModalMode: "pick"
+      },
+      onCommand: (item) => {
+        ribbonCommandActivations.push(item.commandId);
+        if (item.commandId === "toggleCanvasPoints") {
+          canvasPointsVisible = !canvasPointsVisible;
+          hostAdapter.showCanvasPoints = canvasPointsVisible;
+          render();
+        }
+      }
+    })
+  )
+};
+const render = () => root.render(h(DrawingCanvas, { evaluation: activeEvaluation, canvasFocusRef, hostAdapter }));
+render();
+window.issue1899Fixture = {
+  render,
+  setScenario: (scenario) => { activeScenario = scenario; render(); },
+  setStatusProfile: (profile) => { activeStatusProfile = profile; render(); },
+  setChromeHeight: (height) => { chromeHeight = height; render(); },
+  installLegalFixture: (payload) => {
+    activeElements = payload.elements;
+    hostAdapter.elements = activeElements;
+    hostAdapter.canonicalElements = activeElements;
+    canvasPointsVisible = true;
+    hostAdapter.showCanvasPoints = true;
+    activeEvaluation = {
+      ...emptyEvaluationResult(activeElements),
+      computedGeometry: new Map(payload.computedGeometry),
+      evaluatedElementIds: new Set(payload.evaluatedElementIds),
+      effectiveVisibleElementIds: new Set(payload.effectiveVisibleElementIds),
+      effectiveEnabledElementIds: new Set(payload.effectiveEnabledElementIds),
+      forGroupGeneratedRows: payload.forGroupGeneratedRows
+    };
+    activeSessions = { legalBrowse: payload.browseSession, legalTargetBound: payload.targetBoundSession };
+    activeStatusContext = payload.statusContext;
+    activeLayerPresentation = {
+      layers: payload.layers,
+      hiddenLayerIds: new Set(payload.hiddenLayerIds)
+    };
+    activeScenario = "legalBrowse";
+    selected.length = 0;
+    selectedProperties.length = 0;
+    canceled.length = 0;
+    canvasSelections.length = 0;
+    canvasHistoryEvents.length = 0;
+    layerToggleActivations.length = 0;
+    ribbonCommandActivations.length = 0;
+    modeBarActivations.length = 0;
+    pointerHoverEvents.length = 0;
+    render();
+  },
+  sessionRequestId: () => activeSessions[activeScenario].request.requestId,
+  sessionIdentity: () => {
+    const session = activeSessions[activeScenario];
+    return {
+      requestId: session.request.requestId,
+      documentUri: session.request.documentUri,
+      documentVersion: session.request.documentVersion,
+      candidateElementIds: session.candidates.map(candidate => candidate.elementId)
+    };
+  },
+  clearPointerHoverEvents: () => { pointerHoverEvents.length = 0; },
+  pointerHoverEvents,
+  selected,
+  selectedProperties,
+  canceled,
+  canvasSelections,
+  canvasHistoryEvents,
+  layerToggleActivations,
+  ribbonCommandActivations,
+  modeBarActivations
+};
+`;
+
+const combinedSource = `nui 1
+point A = coordinate(x: -140, y: 56)
+point B = coordinate(x: -140, y: 56)
+point C = coordinate(x: 142, y: -108)
+group Front {
+  line Seam = segment(start: A, end: C)
+}
+group Back {
+  line Seam = segment(start: B, end: C)
+}
+arc Arch = arc(center: (45, 20), radius: 14, start: 10, end: 170, direction: @counterclockwise)
+for i in range(min: 0, max: 2, step: 1, showGenerated: true) {
+  line Mark = segment(start: (120, -105), end: (140, -105))
+}
+line Probe = offset(sources: [Front::Seam], distance: 3, side: @left, closed: false, suppressTrimWarnings: false)
+`;
+
+const compileCombinedFixture = () => {
+  const compiled = compileFreshCanonicalText(combinedSource).currentCompiled;
+  if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) {
+    throw new Error(`combined fixture failed to compile: ${JSON.stringify(compiled.diagnostics)}`);
+  }
+  const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+  const source = { normalizedSource: combinedSource, sourceRevision };
+  const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled as LastGoodDslDocument,
+    evaluationLimitIndex: compiled.document.evaluationLimitIndex
+  }));
+  if (evaluation.errors.length) throw new Error(`combined fixture evaluation failed: ${JSON.stringify(evaluation.errors)}`);
+  const layerPresentation = projectCanvasLayerPresentation({
+    compiledDocument: compiled,
+    elements: compiled.document.elements,
+    evaluation
+  });
+  const browseCandidates = referencePickCandidates({ compiled, evaluation, target: null });
+  const targetOffset = combinedSource.indexOf("Front::Seam", combinedSource.indexOf("line Probe")) + 2;
+  const target = queryDslReferencePickTarget({
+    source,
+    position: targetOffset,
+    semantic: { sourceRevision, sourceText: combinedSource, compiled }
+  });
+  if (!target) throw new Error("combined fixture Probe does not have a Reference Pick target");
+  const targetProof = referencePickTargetProofFor(combinedSource, target);
+  if (!targetProof) throw new Error("combined fixture Probe target does not produce a valid proof");
+  const documentUri = "file:///issue1899-combined.nui";
+  const startSession = (requestId: number, mode: "browse" | "target-bound") => {
+    const request = {
+      type: "referencePickStartRequest" as const,
+      requestId,
+      documentUri,
+      documentVersion: 1,
+      mode,
+      normalizedSourceOffset: targetOffset,
+      targetProof: mode === "browse" ? null : targetProof
+    };
+    const started = startVscodeReferencePickCanvasSession({
+      request,
+      authoritativeDocumentUri: documentUri,
+      authoritativeDocumentVersion: 1,
+      source,
+      compiled,
+      evaluation,
+      evaluationIsCurrent: true
+    });
+    if (started.result.status !== "started" || !started.session) {
+      throw new Error(`combined fixture ${mode} session failed to start: ${JSON.stringify(started.result)}`);
+    }
+    return started.session;
+  };
+  const browseSession = startSession(1899, "browse");
+  const targetBoundSession = startSession(1900, "target-bound");
+  return {
+    compiled,
+    source,
+    evaluation,
+    browseCandidates,
+    layerPresentation,
+    target,
+    browseSession,
+    targetBoundSession
+  };
+};
+
+const browserPayloadFor = (fixture: ReturnType<typeof compileCombinedFixture>) => ({
+  elements: fixture.compiled.document!.elements,
+  computedGeometry: [...fixture.evaluation.computedGeometry.entries()],
+  evaluatedElementIds: [...fixture.evaluation.evaluatedElementIds],
+  effectiveVisibleElementIds: [...fixture.evaluation.effectiveVisibleElementIds],
+  effectiveEnabledElementIds: [...fixture.evaluation.effectiveEnabledElementIds],
+  forGroupGeneratedRows: [...(fixture.evaluation.forGroupGeneratedRows ?? [])],
+  statusContext: {
+    source: fixture.source,
+    compiled: { statements: fixture.compiled.statements }
+  },
+  layers: fixture.layerPresentation.layers,
+  hiddenLayerIds: [...fixture.layerPresentation.hiddenLayerIds],
+  browseSession: fixture.browseSession,
+  targetBoundSession: fixture.targetBoundSession
+});
+
+const buildBrowserFixture = async () => {
+  const result = await build({
+    stdin: {
+      contents: browserFixture,
+      resolveDir: repositoryRoot,
+      sourcefile: "issue1899-browser-fixture.tsx",
+      loader: "tsx"
+    },
+    bundle: true,
+    write: false,
+    platform: "browser",
+    format: "iife",
+    target: "es2022",
+    jsx: "automatic",
+    define: { "import.meta.env": "{}" }
+  });
+  return result.outputFiles[0]?.text;
+};
+
+const independentVisibleBounds = (width: number, height: number, topInset: number, margin = 8) => ({
+  left: margin,
+  right: width - margin,
+  top: topInset + margin,
+  bottom: height - margin,
+  maxHeight: Math.max(0, height - topInset - 2 * margin)
+});
+
+type Issue1899FixtureApi = {
+  render: () => void;
+  setScenario: (scenario: "browse" | "targetBound" | "targetBoundDisclosure" | "numericProperty" | "legalBrowse" | "legalTargetBound" | "ordinaryOverlap") => void;
+  setStatusProfile: (profile: "fixture" | "production") => void;
+  setChromeHeight: (height: number) => void;
+  installLegalFixture: (payload: {
+    elements: unknown[];
+    computedGeometry: [string, unknown][];
+    evaluatedElementIds: string[];
+    effectiveVisibleElementIds: string[];
+    effectiveEnabledElementIds: string[];
+    forGroupGeneratedRows: unknown[];
+    statusContext: {
+      source: { normalizedSource: string; sourceRevision: number };
+      compiled: { statements: unknown[] };
+    };
+    layers: { id: string; name: string; label: string; isDefault: boolean }[];
+    hiddenLayerIds: string[];
+    browseSession: VscodeReferencePickCanvasSession;
+    targetBoundSession: VscodeReferencePickCanvasSession;
+  }) => void;
+  sessionRequestId: () => number;
+  sessionIdentity: () => {
+    requestId: number;
+    documentUri: string;
+    documentVersion: number;
+    candidateElementIds: string[];
+  };
+  clearPointerHoverEvents: () => void;
+  pointerHoverEvents: {
+    requestId: number;
+    candidateElementId: string | null;
+    reference: { base: string } | null;
+  }[];
+  selected: unknown[];
+  selectedProperties: string[];
+  canceled: number[];
+  canvasSelections: unknown[];
+  canvasHistoryEvents: unknown[];
+  layerToggleActivations: string[];
+  ribbonCommandActivations: string[];
+  modeBarActivations: string[];
+};
+
+declare global {
+  interface Window {
+    issue1899Fixture: Issue1899FixtureApi;
+  }
+}
+
+let browser: Awaited<ReturnType<typeof chromium.launch>>;
+let browserExecutableUsed = "";
+let fixtureBundle: string;
+let productionCss: string;
+
+beforeAll(async () => {
+  fixtureBundle = await buildBrowserFixture() ?? "";
+  if (!fixtureBundle) throw new Error("esbuild did not produce the browser fixture bundle");
+  productionCss = await readFile(resolve(repositoryRoot, "src/styles.css"), "utf8");
+  const executable = usableBrowserExecutable();
+  if (!executable) {
+    throw new Error([
+      "Issue #1899 requires an installed Chromium-compatible browser, but none is executable.",
+      `Checked CHROME_BIN=${process.env.CHROME_BIN?.trim() || "<unset>"}, /usr/bin/google-chrome, ${systemChrome}, and ${chromium.executablePath()}.`,
+      "Set CHROME_BIN to an installed Chrome/Chromium executable, or install Playwright Chromium before running tests with `npx playwright install chromium`.",
+      "The test does not download browsers or skip when the browser is unavailable."
+    ].join(" "));
+  }
+  browserExecutableUsed = executable.path;
+  try {
+    browser = await chromium.launch({ headless: true, executablePath: executable.path });
+  } catch (cause) {
+    throw new Error(`Issue #1899 found ${executable.source} at ${executable.path}, but Playwright could not launch it. Verify that it is a usable Chromium browser.`, { cause });
+  }
+  console.info(`[Issue #1899] browser executable: ${browserExecutableUsed}; version: ${browser.version()}`);
+}, 60_000);
+
+afterAll(async () => {
+  await browser?.close();
+});
+
+const mountCanvas = async (width = 320, height = 240) => {
+  const page = await browser.newPage({ viewport: { width: 640, height }, deviceScaleFactor: 1 });
+  page.setDefaultTimeout(5_000);
+  const pageErrors: string[] = [];
+  page.on("pageerror", error => pageErrors.push(error.stack ?? error.message));
+  await page.setContent(`<style>${productionCss}\n#canvas-root { width: ${width}px; height: 100vh; position: relative; }</style><div id="canvas-root"></div>`);
+  await page.addScriptTag({ content: fixtureBundle });
+  await page.waitForFunction(({ expectedWidth, expectedHeight }) => {
+    const viewport = document.querySelector<HTMLElement>(".canvas-viewport");
+    const chrome = document.querySelector<HTMLElement>(".canvas-mode-chrome");
+    return viewport?.clientWidth === expectedWidth && viewport.clientHeight === expectedHeight &&
+      chrome?.getBoundingClientRect().height === 56;
+  }, { expectedWidth: width, expectedHeight: height }, { timeout: 5_000 });
+  expect(pageErrors).toEqual([]);
+  return { page, pageErrors };
+};
+
+const popupMetrics = async (page: import("playwright").Page, selector: string) =>
+  page.locator(selector).evaluate((popup) => {
+    const rect = popup.getBoundingClientRect();
+    const viewport = popup.closest<HTMLElement>(".canvas-viewport")!;
+    const viewportRect = viewport.getBoundingClientRect();
+    const chrome = viewport.querySelector<HTMLElement>(".canvas-mode-chrome");
+    const scrollports = [popup, ...popup.querySelectorAll<HTMLElement>("*")].filter((element) => {
+      const overflowY = getComputedStyle(element).overflowY;
+      return (overflowY === "auto" || overflowY === "scroll") && element.scrollHeight > element.clientHeight + 1;
+    }).map((element) => ({
+      isPopup: element === popup,
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight
+    }));
+    return {
+      left: rect.left - viewportRect.left,
+      right: rect.right - viewportRect.left,
+      top: rect.top - viewportRect.top,
+      bottom: rect.bottom - viewportRect.top,
+      width: rect.width,
+      height: rect.height,
+      topInset: chrome?.getBoundingClientRect().height ?? 0,
+      bounded: popup.getAttribute("data-canvas-popup-bounded"),
+      visibility: getComputedStyle(popup).visibility,
+      display: getComputedStyle(popup).display,
+      scrollTop: popup.scrollTop,
+      scrollHeight: popup.scrollHeight,
+      clientHeight: popup.clientHeight,
+      scrollports
+    };
+  });
+
+const canonicalChromeGeometry = async (page: import("playwright").Page) =>
+  page.evaluate(() => {
+    const viewport = document.querySelector<HTMLElement>(".canvas-viewport")!;
+    const viewportRect = viewport.getBoundingClientRect();
+    const chrome = viewport.querySelector<HTMLElement>(".canvas-mode-chrome");
+    const content = viewport.querySelector<HTMLElement>("[data-issue1899-chrome-content]");
+    const status = viewport.querySelector<HTMLElement>(".canvas-mode-status");
+    const rect = (element: Element | null) => {
+      if (!element) return null;
+      const bounds = element.getBoundingClientRect();
+      return {
+        left: bounds.left - viewportRect.left,
+        right: bounds.right - viewportRect.left,
+        top: bounds.top - viewportRect.top,
+        bottom: bounds.bottom - viewportRect.top,
+        width: bounds.width,
+        height: bounds.height
+      };
+    };
+    const chromeRect = rect(chrome);
+    const statusRect = rect(status);
+    return {
+      viewport: { width: viewport.clientWidth, height: viewport.clientHeight },
+      chrome: chromeRect,
+      content: rect(content),
+      status: statusRect,
+      statusContained: Boolean(chromeRect && statusRect &&
+        statusRect.left >= chromeRect.left - 0.5 && statusRect.right <= chromeRect.right + 0.5 &&
+        statusRect.top >= chromeRect.top - 0.5 && statusRect.bottom <= chromeRect.bottom + 0.5),
+      measuredInset: Number(viewport.querySelector<HTMLElement>(".canvas-drawing-layer")?.dataset.canvasModeCropHeight ?? "NaN")
+    };
+  });
+
+const pickBarLayoutMetrics = async (page: import("playwright").Page) =>
+  page.locator(".canvas-mode-chrome .canvas-mode-status").evaluate(status => {
+    const rect = status.getBoundingClientRect();
+    const textElements = Array.from(status.querySelectorAll<HTMLElement>(
+      ".canvas-mode-status-copy > strong, .canvas-mode-status-copy > small"
+    ));
+    const textLineCount = textElements.reduce((total, element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return total + Math.max(range.getClientRects().length, 1);
+    }, 0);
+    const childRows = [...new Set(Array.from(status.children).map(child =>
+      Math.round(child.getBoundingClientRect().top * 2) / 2
+    ))];
+    return {
+      rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
+      textLineCount,
+      childRows
+    };
+  });
+
+const nearChromeCanonicalSeamAnchor = async (page: import("playwright").Page) => {
+  const geometry = await canonicalChromeGeometry(page);
+  expect(geometry.chrome, JSON.stringify(geometry)).not.toBeNull();
+  expect(geometry.status, JSON.stringify(geometry)).not.toBeNull();
+  expect(geometry.statusContained, JSON.stringify(geometry)).toBe(true);
+  const seamVector = { x: 282, y: -164 };
+  const seamLength = Math.hypot(seamVector.x, seamVector.y);
+  const probeOffset = {
+    x: (-seamVector.y / seamLength) * 3,
+    y: (seamVector.x / seamLength) * 3
+  };
+  const probeStart = {
+    x: geometry.viewport.width / 2 - 140 + probeOffset.x,
+    y: geometry.viewport.height / 2 - 56 - probeOffset.y
+  };
+  const probeEnd = {
+    x: geometry.viewport.width / 2 + 142 + probeOffset.x,
+    y: geometry.viewport.height / 2 + 108 - probeOffset.y
+  };
+  const y = Math.max(probeStart.y + 4, geometry.chrome!.bottom + 4);
+  expect(y, JSON.stringify({ geometry, probeStart, probeEnd })).toBeLessThan(probeEnd.y);
+  const progress = (y - probeStart.y) / (probeEnd.y - probeStart.y);
+  return { x: probeStart.x + progress * (probeEnd.x - probeStart.x), y };
+};
+
+const canonicalMarkAnchor = async (page: import("playwright").Page) => {
+  const geometry = await canonicalChromeGeometry(page);
+  return {
+    x: geometry.viewport.width / 2 + 130,
+    y: geometry.viewport.height / 2 + 105
+  };
+};
+
+const assertContained = (
+  measured: Awaited<ReturnType<typeof popupMetrics>>,
+  width: number,
+  height: number,
+  topInset: number
+) => {
+  const bounds = independentVisibleBounds(width, height, topInset);
+  expect(measured.bounded).toBe("true");
+  expect(measured.visibility).toBe("visible");
+  expect(measured.left).toBeGreaterThanOrEqual(bounds.left - 0.01);
+  expect(measured.right).toBeLessThanOrEqual(bounds.right + 0.01);
+  expect(measured.top).toBeGreaterThanOrEqual(bounds.top - 0.01);
+  expect(measured.bottom).toBeLessThanOrEqual(bounds.bottom + 0.01);
+  expect(measured.width).toBeLessThanOrEqual(bounds.right - bounds.left + 0.01);
+  expect(measured.height).toBeLessThanOrEqual(Math.min(420, bounds.maxHeight) + 0.01);
+};
+
+const assertActiveRowVisibleInPopup = async (page: import("playwright").Page, selector: string) =>
+  page.locator(selector).evaluate((popup) => {
+    const row = popup.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!row) return false;
+    const popupRect = popup.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const innerTop = popupRect.top + popup.clientTop;
+    const innerBottom = innerTop + popup.clientHeight;
+    return rowRect.top >= innerTop - 0.5 && rowRect.bottom <= innerBottom + 0.5;
+  });
+
+const assertActiveRowHitAccess = async (page: import("playwright").Page, selector: string) =>
+  page.locator(selector).evaluate((popup) => {
+    const row = popup.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!row) return { matches: false, target: null };
+    const rect = row.getBoundingClientRect();
+    const target = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return {
+      matches: target?.closest('[role="treeitem"]') === row,
+      target: target ? { tag: target.tagName, className: target.getAttribute("class"), role: target.getAttribute("role") } : null,
+      row: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
+    };
+  });
+
+const treeRowAtLabel = async (
+  page: import("playwright").Page,
+  popupSelector: string,
+  level: number,
+  label: string
+) => {
+  const rows = page.locator(`${popupSelector} [role='treeitem'][aria-level='${level}']`);
+  const index = await rows.evaluateAll((elements, expectedLabel) => elements.findIndex((element) =>
+    element.querySelector("strong")?.textContent?.replace(/^[▸▾]\s*/, "").trim() === expectedLabel
+  ), label);
+  if (index < 0) {
+    throw new Error(`Missing tree row ${JSON.stringify({ level, label, available: await rows.locator("strong").allTextContents() })}`);
+  }
+  return rows.nth(index);
+};
+
+const waitForMeasuredChrome = async (page: import("playwright").Page, height: number) => {
+  await page.waitForFunction((expectedHeight) =>
+    document.querySelector<HTMLElement>(".canvas-drawing-layer")?.dataset.canvasModeCropHeight === String(expectedHeight),
+  height);
+};
+
+const waitForChromeMeasurementToMatchDom = async (page: import("playwright").Page) => {
+  await page.waitForFunction(() => {
+    const viewport = document.querySelector<HTMLElement>(".canvas-viewport");
+    const chrome = viewport?.querySelector<HTMLElement>(".canvas-mode-chrome");
+    const measured = Number(viewport?.querySelector<HTMLElement>(".canvas-drawing-layer")?.dataset.canvasModeCropHeight ?? "NaN");
+    return Number.isFinite(measured) && measured === (chrome?.getBoundingClientRect().height ?? 0);
+  });
+};
+
+const waitForCanvasSize = async (page: import("playwright").Page, width: number, height: number) => {
+  await page.waitForFunction((expectedSize) =>
+    document.querySelector<HTMLElement>("[data-issue1899-canvas-size]")?.dataset.issue1899CanvasSize === expectedSize,
+  width + "x" + height);
+};
+
+const waitForHostControlsSettled = async (page: import("playwright").Page) => {
+  await page.evaluate(async () => {
+    let previous = "";
+    let stableFrames = 0;
+    const deadline = performance.now() + 2_000;
+    while (stableFrames < 3) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      const viewport = document.querySelector<HTMLElement>(".canvas-viewport");
+      const layerPanel = viewport?.querySelector<HTMLElement>(".canvas-layer-panel");
+      const ribbon = viewport?.querySelector<HTMLElement>(".command-ribbon-layer > div");
+      if (!layerPanel || !ribbon) throw new Error("VS Code host controls must be mounted before layout settles");
+      const next = JSON.stringify({
+        layer: {
+          left: layerPanel.style.left,
+          top: layerPanel.style.top,
+          width: layerPanel.getBoundingClientRect().width,
+          height: layerPanel.getBoundingClientRect().height
+        },
+        ribbon: {
+          left: ribbon.style.left,
+          top: ribbon.style.top,
+          width: ribbon.getBoundingClientRect().width,
+          height: ribbon.getBoundingClientRect().height
+        }
+      });
+      stableFrames = next === previous ? stableFrames + 1 : 0;
+      previous = next;
+      if (performance.now() > deadline) throw new Error("VS Code host control positions did not settle within 2 seconds");
+    }
+  });
+};
+
+const hostControlSnapshot = async (page: import("playwright").Page) => {
+  await waitForHostControlsSettled(page);
+  return page.evaluate(() => {
+  const viewport = document.querySelector<HTMLElement>(".canvas-viewport")!;
+  const layerPanel = viewport.querySelector<HTMLElement>(".canvas-layer-panel")!;
+  const ribbonLayer = viewport.querySelector<HTMLElement>(".command-ribbon-layer")!;
+  const ribbonPosition = ribbonLayer.firstElementChild as HTMLElement | null;
+  const layerCheckbox = layerPanel.querySelector<HTMLInputElement>("input[type='checkbox']")!;
+  const pointsButton = ribbonLayer.querySelector<HTMLButtonElement>("button[data-command-id='toggleCanvasPoints']")!;
+  const modeStatus = viewport.querySelector<HTMLElement>(".canvas-mode-chrome .canvas-mode-status");
+  const cancelButton = modeStatus
+    ? Array.from(modeStatus.querySelectorAll<HTMLButtonElement>("button")).find(button =>
+        ["Cancel", "キャンセル"].includes(button.textContent?.trim() ?? "")
+      )
+    : undefined;
+  return {
+    popupCount: viewport.querySelectorAll('[data-reference-pick-ui="true"] > .canvas-overlap-candidate-menu').length,
+    layerVisibility: getComputedStyle(layerPanel).visibility,
+    layerPointerEvents: getComputedStyle(layerPanel).pointerEvents,
+    layerPosition: { left: layerPanel.style.left, top: layerPanel.style.top },
+    layerChecked: layerCheckbox.checked,
+    ribbonVisibility: getComputedStyle(ribbonLayer).visibility,
+    ribbonPointerEvents: getComputedStyle(ribbonLayer).pointerEvents,
+    ribbonPosition: ribbonPosition ? { left: ribbonPosition.style.left, top: ribbonPosition.style.top } : null,
+    pointsPressed: pointsButton.getAttribute("aria-pressed"),
+    modeStatusVisibility: modeStatus ? getComputedStyle(modeStatus).visibility : null,
+    modeCancelDisabled: cancelButton?.disabled ?? true
+  };
+  });
+};
+
+type CanvasRelativePoint = { x: number; y: number };
+
+const canonicalHostControlsSnapshot = async (page: import("playwright").Page) =>
+  page.evaluate(() => {
+    const viewport = document.querySelector<HTMLElement>(".canvas-viewport")!;
+    const viewportRect = viewport.getBoundingClientRect();
+    const rect = (element: Element | null) => {
+      if (!element) return null;
+      const bounds = element.getBoundingClientRect();
+      return {
+        left: bounds.left - viewportRect.left,
+        right: bounds.right - viewportRect.left,
+        top: bounds.top - viewportRect.top,
+        bottom: bounds.bottom - viewportRect.top,
+        width: bounds.width,
+        height: bounds.height
+      };
+    };
+    const ribbons = Array.from(viewport.querySelectorAll<HTMLElement>(
+      ".command-ribbon-layer .command-ribbon[data-ribbon-id]"
+    )).map(ribbon => {
+      const button = ribbon.querySelector<HTMLButtonElement>("button:not(:disabled)");
+      const buttonRect = button?.getBoundingClientRect();
+      const buttonHit = buttonRect
+        ? document.elementFromPoint(buttonRect.left + buttonRect.width / 2, buttonRect.top + buttonRect.height / 2)
+        : null;
+      return {
+        id: ribbon.dataset.ribbonId ?? "",
+        rect: rect(ribbon),
+        visibility: getComputedStyle(ribbon).visibility,
+        buttonCount: ribbon.querySelectorAll("button:not(:disabled)").length,
+        representativeButtonHitAccess: Boolean(button && buttonHit?.closest("button") === button)
+      };
+    });
+    const layerPanel = viewport.querySelector<HTMLElement>(".canvas-layer-panel");
+    const layerCheckbox = layerPanel?.querySelector<HTMLInputElement>("input[type='checkbox']");
+    const layerRect = layerCheckbox?.getBoundingClientRect();
+    const layerHit = layerRect
+      ? document.elementFromPoint(layerRect.left + layerRect.width / 2, layerRect.top + layerRect.height / 2)
+      : null;
+    return {
+      viewport: rect(viewport),
+      modeChrome: rect(viewport.querySelector(".canvas-mode-chrome")),
+      session: window.issue1899Fixture.sessionIdentity(),
+      ribbons,
+      ribbonLayerVisibility: getComputedStyle(viewport.querySelector<HTMLElement>(".command-ribbon-layer")!).visibility,
+      layers: {
+        rect: rect(layerPanel),
+        visibility: layerPanel ? getComputedStyle(layerPanel).visibility : null,
+        checkboxRect: rect(layerCheckbox ?? null),
+        checkboxHitAccess: Boolean(layerCheckbox && layerHit === layerCheckbox)
+      },
+      popupCount: viewport.querySelectorAll("[data-reference-pick-ui='true'] > .canvas-overlap-candidate-menu").length
+    };
+  });
+
+const assertCanonicalHostControlsUsable = async (page: import("playwright").Page) => {
+  const controls = await canonicalHostControlsSnapshot(page);
+  expect(controls.popupCount, JSON.stringify(controls)).toBe(0);
+  expect(controls.ribbons.map(ribbon => ribbon.id).sort(), JSON.stringify(controls)).toEqual([
+    "display", "grid", "viewport"
+  ]);
+  expect(controls.ribbonLayerVisibility, JSON.stringify(controls)).toBe("visible");
+  for (const ribbon of controls.ribbons) {
+    expect(ribbon.visibility, JSON.stringify(controls)).toBe("visible");
+    expect(ribbon.buttonCount, JSON.stringify(controls)).toBeGreaterThan(0);
+    expect(ribbon.representativeButtonHitAccess, JSON.stringify(controls)).toBe(true);
+  }
+  expect(controls.layers.visibility, JSON.stringify(controls)).toBe("visible");
+  expect(controls.layers.checkboxHitAccess, JSON.stringify(controls)).toBe(true);
+  return controls;
+};
+
+const canvasInteractionDiagnostics = async (
+  page: import("playwright").Page,
+  canvasPoint: CanvasRelativePoint
+) => page.evaluate(({ x, y }) => {
+  const viewport = document.querySelector<HTMLElement>(".canvas-viewport")!;
+  const viewportRect = viewport.getBoundingClientRect();
+  const clientPoint = { x: viewportRect.left + x, y: viewportRect.top + y };
+  const target = document.elementFromPoint(clientPoint.x, clientPoint.y);
+  const drawingSurface = viewport.querySelector<HTMLElement>(".canvas-drawing-layer");
+  const modeChrome = viewport.querySelector<HTMLElement>(".canvas-mode-chrome");
+  const modeStatus = viewport.querySelector<HTMLElement>(".canvas-mode-status");
+  const describe = (element: Element | null) => {
+    if (!element) return null;
+    const bounds = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    return {
+      tag: element.tagName,
+      id: element.id,
+      className: element.getAttribute("class"),
+      role: element.getAttribute("role"),
+      text: element.textContent?.trim().slice(0, 80) ?? "",
+      rect: { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom, width: bounds.width, height: bounds.height },
+      visibility: style.visibility,
+      pointerEvents: style.pointerEvents,
+      zIndex: style.zIndex,
+      html: element.outerHTML.slice(0, 240)
+    };
+  };
+  const popupSelectors = [
+    ".reference-pick-candidate-tree",
+    ".reference-pick-candidate-menu",
+    ".reference-pick-numeric-property-menu"
+  ];
+  const popups = popupSelectors.flatMap(selector => Array.from(document.querySelectorAll<HTMLElement>(selector))
+    .map(popup => ({ selector, ...describe(popup)! })));
+  const path: Element[] = [];
+  for (let current = target; current; current = current.parentElement) path.push(current);
+  const chromeRect = modeChrome?.getBoundingClientRect();
+  const statusRect = modeStatus?.getBoundingClientRect();
+  const session = window.issue1899Fixture.sessionIdentity();
+  return {
+    canvasPoint: { x, y },
+    clientPoint,
+    viewport: describe(viewport),
+    drawingSurface: describe(drawingSurface),
+    target: describe(target),
+    targetInsideDrawingSurface: Boolean(target && drawingSurface?.contains(target)),
+    targetInsideRibbon: Boolean(target?.closest(".command-ribbon-layer")),
+    targetInsideLayers: Boolean(target?.closest(".canvas-layer-panel")),
+    targetInsideModeChrome: Boolean(target?.closest(".canvas-mode-chrome")),
+    modeStatusContainedInChrome: Boolean(chromeRect && statusRect &&
+      statusRect.left >= chromeRect.left - 0.5 && statusRect.right <= chromeRect.right + 0.5 &&
+      statusRect.top >= chromeRect.top - 0.5 && statusRect.bottom <= chromeRect.bottom + 0.5),
+    targetPath: path.slice(0, 8).map(element => ({ tag: element.tagName, className: element.getAttribute("class") })),
+    controls: {
+      modeChrome: describe(viewport.querySelector(".canvas-mode-chrome")),
+      modeChromeContent: describe(viewport.querySelector("[data-issue1899-chrome-content]")),
+      modeStatus: describe(modeStatus),
+      ribbonLayer: describe(viewport.querySelector(".command-ribbon-layer")),
+      ribbons: Array.from(viewport.querySelectorAll<HTMLElement>(".command-ribbon-layer .command-ribbon[data-ribbon-id]"))
+        .map(ribbon => ({ id: ribbon.dataset.ribbonId, ...describe(ribbon)! })),
+      layers: describe(viewport.querySelector(".canvas-layer-panel"))
+    },
+    session,
+    hoverEvents: window.issue1899Fixture.pointerHoverEvents.slice(-8),
+    popupState: {
+      scenario: document.querySelector<HTMLElement>("[data-issue1899-scenario]")?.dataset.issue1899Scenario ?? null,
+      count: popups.length,
+      popups
+    }
+  };
+}, canvasPoint);
+
+const openCanonicalCandidatePopup = async (
+  page: import("playwright").Page,
+  session: VscodeReferencePickCanvasSession,
+  popupSelector: string,
+  canvasPoint: CanvasRelativePoint,
+  expectedHoverBase?: string
+) => {
+  const expectedCandidateIds = expectedHoverBase
+    ? session.candidates.filter(candidate => candidate.options.some(option =>
+        option.kind === "geometry" && option.reference.base === expectedHoverBase
+      )).map(candidate => candidate.elementId)
+    : session.candidates.map(candidate => candidate.elementId);
+  expect(expectedCandidateIds.length, `canonical session omitted hover candidate ${expectedHoverBase ?? "identity"}`)
+    .toBeGreaterThan(0);
+  const controlsBefore = await assertCanonicalHostControlsUsable(page);
+  const initial = await canvasInteractionDiagnostics(page, canvasPoint);
+  expect(initial.session.requestId, JSON.stringify(initial)).toBe(session.request.requestId);
+  expect(initial.session.candidateElementIds, JSON.stringify(initial)).toEqual(session.candidates.map(candidate => candidate.elementId));
+  expect(initial.modeStatusContainedInChrome, JSON.stringify(initial)).toBe(true);
+  expect(initial.targetInsideDrawingSurface, JSON.stringify(initial)).toBe(true);
+  expect(initial.targetInsideRibbon, JSON.stringify(initial)).toBe(false);
+  expect(initial.targetInsideLayers, JSON.stringify(initial)).toBe(false);
+  expect(initial.targetInsideModeChrome, JSON.stringify(initial)).toBe(false);
+  await page.evaluate(() => window.issue1899Fixture.clearPointerHoverEvents());
+
+  await page.mouse.move(initial.clientPoint.x, initial.clientPoint.y);
+  try {
+    await page.waitForFunction(({ requestId, candidateIds }) => {
+      const fixture = window.issue1899Fixture;
+      const current = fixture.sessionIdentity();
+      return current.requestId === requestId && candidateIds.every(candidateId => current.candidateElementIds.includes(candidateId)) &&
+        fixture.pointerHoverEvents.some(event => event.requestId === requestId &&
+          event.candidateElementId !== null && candidateIds.includes(event.candidateElementId));
+    }, { requestId: session.request.requestId, candidateIds: expectedCandidateIds });
+  } catch (cause) {
+    const diagnostics = await canvasInteractionDiagnostics(page, canvasPoint);
+    throw new Error(`Reference Pick hover readiness failed: ${JSON.stringify(diagnostics)}`, { cause });
+  }
+
+  const ready = await canvasInteractionDiagnostics(page, canvasPoint);
+  const observedHover = ready.hoverEvents.find(event => event.requestId === session.request.requestId &&
+    event.candidateElementId !== null && expectedCandidateIds.includes(event.candidateElementId));
+  expect(ready.session.requestId, JSON.stringify(ready)).toBe(session.request.requestId);
+  expect(observedHover, JSON.stringify(ready)).toBeDefined();
+  if (expectedHoverBase) expect(observedHover?.reference?.base, JSON.stringify(ready)).toBe(expectedHoverBase);
+  expect(ready.popupState.count, JSON.stringify(ready)).toBe(0);
+  expect(ready.targetInsideDrawingSurface, JSON.stringify(ready)).toBe(true);
+  expect(ready.targetInsideRibbon, JSON.stringify(ready)).toBe(false);
+  expect(ready.targetInsideLayers, JSON.stringify(ready)).toBe(false);
+  expect(ready.targetInsideModeChrome, JSON.stringify(ready)).toBe(false);
+
+  await page.mouse.click(ready.clientPoint.x, ready.clientPoint.y);
+  try {
+    await page.locator(popupSelector).waitFor();
+  } catch (cause) {
+    const diagnostics = await canvasInteractionDiagnostics(page, canvasPoint);
+    throw new Error(`Reference Pick popup did not open at ${JSON.stringify(canvasPoint)}: ${JSON.stringify(diagnostics)}`, { cause });
+  }
+  return {
+    controlsBefore,
+    inputDiagnostics: ready,
+    diagnostics: await canvasInteractionDiagnostics(page, canvasPoint)
+  };
+};
+
+const assertPopupControlsSuppressed = async (page: import("playwright").Page) => {
+  const state = await hostControlSnapshot(page);
+  expect(state.popupCount).toBe(1);
+  expect(state.layerVisibility).toBe("hidden");
+  expect(state.layerPointerEvents).toBe("none");
+  expect(state.ribbonVisibility).toBe("hidden");
+  expect(state.ribbonPointerEvents).toBe("none");
+  expect(state.modeStatusVisibility).toBe("visible");
+  expect(state.modeCancelDisabled).toBe(false);
+  return state;
+};
+
+const assertPopupControlsRestored = async (
+  page: import("playwright").Page,
+  previous?: Awaited<ReturnType<typeof hostControlSnapshot>>
+) => {
+  const state = await hostControlSnapshot(page);
+  expect(state.popupCount).toBe(0);
+  expect(state.layerVisibility).toBe("visible");
+  expect(state.ribbonVisibility).toBe("visible");
+  const controls = await Promise.all([
+    page.getByRole("checkbox", { name: "Show layer default" }).evaluate(control => {
+      const rect = control.getBoundingClientRect();
+      return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === control;
+    }),
+    page.locator(".command-ribbon-layer button[data-command-id='toggleCanvasPoints']").evaluate(control => {
+      const rect = control.getBoundingClientRect();
+      return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest("button") === control;
+    })
+  ]);
+  expect(controls).toEqual([true, true]);
+  if (previous) {
+    expect(state.layerPosition).toEqual(previous.layerPosition);
+    expect(state.ribbonPosition).toEqual(previous.ribbonPosition);
+    expect(state.layerChecked).toBe(previous.layerChecked);
+    expect(state.pointsPressed).toBe(previous.pointsPressed);
+  }
+  return state;
+};
+
+describe("Issue #1899 actual-browser popup layout", () => {
+  it("compiles the combined legal fixture and obtains candidates through the canonical Pick owners", () => {
+    const fixture = compileCombinedFixture();
+    const references = fixture.browseCandidates.flatMap(candidate => candidate.options.map(option => ({
+      candidateElementId: candidate.elementId,
+      label: option.label,
+      base: option.reference.base,
+      occurrenceIndex: option.reference.occurrenceIndex
+    })));
+    expect(fixture.compiled.diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
+    expect(fixture.evaluation.errors).toEqual([]);
+    expect(references.map(({ base }) => base)).toEqual(expect.arrayContaining([
+      "A", "B", "C", "Front::Seam", "Back::Seam", "Arch", "Mark"
+    ]));
+    expect([...new Set(references.filter(({ base, occurrenceIndex }) => base === "Mark" && occurrenceIndex !== undefined)
+      .map(({ occurrenceIndex }) => occurrenceIndex))].sort()).toEqual([0, 1, 2]);
+    expect(fixture.target).toMatchObject({ sourceAnchor: expect.any(Object) });
+    expect(fixture.targetBoundSession.target).toEqual(fixture.target);
+    expect(fixture.targetBoundSession.candidates.flatMap(candidate => candidate.options.map(option => option.reference.base)))
+      .toContain("Front::Seam");
+    expect(fixture.browseSession.target).toBeNull();
+  });
+
+  it("tracks the production Pick bar's natural wrapping height while a candidate popup is open", async () => {
+    const fixture = compileCombinedFixture();
+    const { page } = await mountCanvas(560, 400);
+    try {
+      await page.setViewportSize({ width: 600, height: 400 });
+      await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
+      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalBrowse']") !== null);
+      await page.evaluate(() => window.issue1899Fixture.setStatusProfile("production"));
+      await waitForChromeMeasurementToMatchDom(page);
+
+      const wideChrome = await canonicalChromeGeometry(page);
+      const wideBar = await pickBarLayoutMetrics(page);
+      expect(wideChrome.statusContained, JSON.stringify(wideChrome)).toBe(true);
+      expect(await page.locator(".canvas-mode-chrome [data-reference-pick-ui='true'] .canvas-mode-status").count()).toBe(1);
+      const sessionBefore = await page.evaluate(() => window.issue1899Fixture.sessionIdentity());
+      const controlsBeforePopup = await hostControlSnapshot(page);
+      await assertCanonicalHostControlsUsable(page);
+      const opening = await openCanonicalCandidatePopup(
+        page,
+        fixture.browseSession,
+        ".reference-pick-candidate-tree",
+        await nearChromeCanonicalSeamAnchor(page),
+        "Probe"
+      );
+      expect(opening.inputDiagnostics.target.tag).toBe("polyline");
+      expect(opening.inputDiagnostics.targetInsideDrawingSurface).toBe(true);
+
+      const activeRowSelector = ".reference-pick-candidate-tree [role='treeitem'][aria-selected='true']";
+      const activeCandidateBefore = await page.locator(activeRowSelector).evaluate(row => ({
+        text: row.textContent?.trim() ?? "",
+        level: row.getAttribute("aria-level"),
+        attributes: Array.from(row.attributes).map(attribute => [attribute.name, attribute.value])
+      }));
+      const pickBarCancel = page.getByRole("button", { name: "キャンセル" });
+      expect(await pickBarCancel.isVisible()).toBe(true);
+      expect(await pickBarCancel.isEnabled()).toBe(true);
+      expect(await pickBarCancel.evaluate(control => {
+        const rect = control.getBoundingClientRect();
+        return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest("button") === control;
+      })).toBe(true);
+
+      await page.evaluate(() => {
+        (document.getElementById("canvas-root") as HTMLElement).style.width = "320px";
+      });
+      await page.waitForFunction(() => document.querySelector<HTMLElement>(".canvas-viewport")?.clientWidth === 320);
+      await waitForCanvasSize(page, 320, 400);
+      await waitForChromeMeasurementToMatchDom(page);
+      const narrowChrome = await canonicalChromeGeometry(page);
+      const narrowBar = await pickBarLayoutMetrics(page);
+      expect(narrowChrome.statusContained, JSON.stringify(narrowChrome)).toBe(true);
+      expect(narrowBar.rect.height, JSON.stringify({ wideBar, narrowBar, wideChrome, narrowChrome }))
+        .toBeGreaterThan(wideBar.rect.height);
+      expect(narrowBar.childRows.length, JSON.stringify({ wideBar, narrowBar }))
+        .toBeGreaterThan(wideBar.childRows.length);
+
+      const narrowPopup = await popupMetrics(page, ".reference-pick-candidate-tree");
+      expect(narrowPopup.topInset).toBe(narrowChrome.chrome!.height);
+      expect(narrowPopup.topInset).toBeGreaterThan(wideChrome.chrome!.height);
+      assertContained(narrowPopup, 320, 400, narrowChrome.chrome!.height);
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-tree")).toBe(true);
+      const narrowActiveRowHit = await assertActiveRowHitAccess(page, ".reference-pick-candidate-tree");
+      expect(narrowActiveRowHit.matches, JSON.stringify(narrowActiveRowHit)).toBe(true);
+      expect(await page.locator(activeRowSelector).evaluate(row => ({
+        text: row.textContent?.trim() ?? "",
+        level: row.getAttribute("aria-level"),
+        attributes: Array.from(row.attributes).map(attribute => [attribute.name, attribute.value])
+      }))).toEqual(activeCandidateBefore);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionIdentity())).toEqual(sessionBefore);
+      const suppressedAtNarrowWidth = await assertPopupControlsSuppressed(page);
+      expect(suppressedAtNarrowWidth.modeStatusVisibility).toBe("visible");
+
+      await page.evaluate(() => {
+        (document.getElementById("canvas-root") as HTMLElement).style.width = "560px";
+      });
+      await page.waitForFunction(() => document.querySelector<HTMLElement>(".canvas-viewport")?.clientWidth === 560);
+      await waitForCanvasSize(page, 560, 400);
+      await waitForChromeMeasurementToMatchDom(page);
+      const recoveredChrome = await canonicalChromeGeometry(page);
+      const recoveredBar = await pickBarLayoutMetrics(page);
+      expect(recoveredChrome.statusContained, JSON.stringify(recoveredChrome)).toBe(true);
+      expect(recoveredBar.rect.height).toBeCloseTo(wideBar.rect.height, 1);
+      expect(recoveredChrome.chrome!.height).toBeCloseTo(wideChrome.chrome!.height, 1);
+
+      const recoveredPopup = await popupMetrics(page, ".reference-pick-candidate-tree");
+      expect(recoveredPopup.topInset).toBe(recoveredChrome.chrome!.height);
+      assertContained(recoveredPopup, 560, 400, recoveredChrome.chrome!.height);
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-tree")).toBe(true);
+      const recoveredActiveRowHit = await assertActiveRowHitAccess(page, ".reference-pick-candidate-tree");
+      expect(recoveredActiveRowHit.matches, JSON.stringify(recoveredActiveRowHit)).toBe(true);
+      expect(await page.locator(activeRowSelector).evaluate(row => ({
+        text: row.textContent?.trim() ?? "",
+        level: row.getAttribute("aria-level"),
+        attributes: Array.from(row.attributes).map(attribute => [attribute.name, attribute.value])
+      }))).toEqual(activeCandidateBefore);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionIdentity())).toEqual(sessionBefore);
+      await assertPopupControlsSuppressed(page);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-tree"));
+      await assertPopupControlsRestored(page, controlsBeforePopup);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionIdentity())).toEqual(sessionBefore);
+      expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
+      console.info(`[Issue #1899] natural Pick bar geometry: ${JSON.stringify({
+        sessionRequestId: opening.diagnostics.session.requestId,
+        openingClientPoint: opening.inputDiagnostics.clientPoint,
+        openingTarget: {
+          tag: opening.inputDiagnostics.target.tag,
+          className: opening.inputDiagnostics.target.className,
+          rect: opening.inputDiagnostics.target.rect
+        },
+        observedHover: opening.inputDiagnostics.hoverEvents.at(-1),
+        wide: { chrome: wideChrome.chrome, content: wideChrome.content, status: wideChrome.status, bar: wideBar },
+        narrow: { chrome: narrowChrome.chrome, content: narrowChrome.content, status: narrowChrome.status, bar: narrowBar },
+        recovered: { chrome: recoveredChrome.chrome, content: recoveredChrome.content, status: recoveredChrome.status, bar: recoveredBar }
+      })}`);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it("renders canonical combined.nui candidates at chrome and viewport edges without changing Canvas selection", async () => {
+    const fixture = compileCombinedFixture();
+    const { page } = await mountCanvas(320, 400);
+    try {
+      await page.setViewportSize({ width: 320, height: 400 });
+      await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
+      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalBrowse']") !== null);
+      await waitForChromeMeasurementToMatchDom(page);
+      expect(await page.locator(".canvas-display-controls").count()).toBe(0);
+      const layerControl = page.getByRole("checkbox", { name: "Show layer default" });
+      const ribbonControl = page.locator(".command-ribbon[data-ribbon-id='display'] button[data-command-id='toggleCanvasPoints']");
+      await layerControl.waitFor();
+      await ribbonControl.waitFor();
+      const hostControlBoxes = await Promise.all([layerControl.boundingBox(), ribbonControl.boundingBox()]);
+      expect(hostControlBoxes.every(Boolean)).toBe(true);
+      const initialChrome = await canonicalChromeGeometry(page);
+      expect(initialChrome.statusContained, JSON.stringify(initialChrome)).toBe(true);
+      const controlsAtNaturalChromeHeight = await canonicalHostControlsSnapshot(page);
+      expect(controlsAtNaturalChromeHeight.layers.checkboxRect!.top)
+        .toBeGreaterThanOrEqual(initialChrome.chrome!.bottom);
+      expect(controlsAtNaturalChromeHeight.ribbons.find(ribbon => ribbon.id === "display")!.rect!.top)
+        .toBeGreaterThanOrEqual(initialChrome.chrome!.bottom);
+      const hostControlHitAccess = await Promise.all([
+        layerControl.evaluate((control) => {
+          const rect = control.getBoundingClientRect();
+          return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === control;
+        }),
+        ribbonControl.evaluate((control) => {
+          const rect = control.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          return {
+            matches: hit?.closest("button") === control,
+            control: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
+            hit: hit ? { tag: hit.tagName, className: (hit as HTMLElement).className, html: hit.outerHTML } : null,
+            hitStack: document.elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+              .slice(0, 5).map(element => ({ tag: element.tagName, className: (element as HTMLElement).className }))
+          };
+        })
+      ]);
+      expect(hostControlHitAccess[0]).toBe(true);
+      expect(hostControlHitAccess[1], JSON.stringify({
+        hitAccess: hostControlHitAccess[1],
+        measuredControls: controlsAtNaturalChromeHeight,
+        chrome: initialChrome
+      })).toMatchObject({ matches: true });
+      await layerControl.click();
+      expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([null]);
+      await ribbonControl.click();
+      expect(await page.evaluate(() => window.issue1899Fixture.layerToggleActivations)).toEqual([fixture.layerPresentation.layers[0]?.id]);
+      expect(await page.evaluate(() => window.issue1899Fixture.ribbonCommandActivations)).toEqual(["toggleCanvasPoints"]);
+      expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([null, null]);
+      expect(await page.evaluate(() => ({
+        canvasSelections: window.issue1899Fixture.canvasSelections,
+        history: window.issue1899Fixture.canvasHistoryEvents,
+        requestId: window.issue1899Fixture.sessionRequestId()
+      }))).toEqual({ canvasSelections: [], history: [], requestId: 1899 });
+      const controlsBeforePopup = await assertPopupControlsRestored(page);
+      const frontCandidate = fixture.browseSession.candidates.find(candidate => candidate.options.some(option =>
+        option.kind === "geometry" && option.reference.base === "Front::Seam"
+      ));
+      if (!frontCandidate) throw new Error("canonical Browse candidates omitted Front::Seam");
+      const activePopup = ".reference-pick-candidate-tree";
+      const activePopupLocator = page.locator(activePopup);
+
+      await openCanonicalCandidatePopup(
+        page, fixture.browseSession, activePopup, await nearChromeCanonicalSeamAnchor(page), "Probe"
+      );
+      const seamTree = page.locator(activePopup);
+      const browsePopupControls = await assertPopupControlsSuppressed(page);
+      expect(browsePopupControls.layerPosition).toEqual(controlsBeforePopup.layerPosition);
+      expect(browsePopupControls.ribbonPosition).toEqual(controlsBeforePopup.ribbonPosition);
+      expect(browsePopupControls.layerChecked).toBe(controlsBeforePopup.layerChecked);
+      expect(browsePopupControls.pointsPressed).toBe(controlsBeforePopup.pointsPressed);
+      const hiddenControlsHitAccess = await page.evaluate(() => {
+        const viewport = document.querySelector<HTMLElement>(".canvas-viewport")!;
+        const layer = viewport.querySelector<HTMLElement>(".canvas-layer-panel input")!;
+        const ribbon = viewport.querySelector<HTMLElement>(".command-ribbon-layer button[data-command-id='toggleCanvasPoints']")!;
+        const hitsControl = (control: HTMLElement) => {
+          const rect = control.getBoundingClientRect();
+          return Boolean(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+            ?.closest(".canvas-layer-panel, .command-ribbon-layer"));
+        };
+        return { layer: hitsControl(layer), ribbon: hitsControl(ribbon) };
+      });
+      expect(hiddenControlsHitAccess).toEqual({ layer: false, ribbon: false });
+      await page.keyboard.press("Tab");
+      expect(await page.evaluate(() => Boolean(document.activeElement?.closest(".canvas-layer-panel, .command-ribbon-layer")))).toBe(false);
+      expect(await page.locator(".canvas-mode-chrome .canvas-mode-status").isVisible()).toBe(true);
+      const pickBarCancel = page.getByRole("button", { name: "Cancel" });
+      expect(await pickBarCancel.isEnabled()).toBe(true);
+      expect(await pickBarCancel.evaluate((control) => {
+        const rect = control.getBoundingClientRect();
+        return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest("button") === control;
+      })).toBe(true);
+      let measured = await popupMetrics(page, activePopup);
+      assertContained(measured, 320, 400, measured.topInset);
+      expect(measured.left).toBeGreaterThanOrEqual(8);
+      expect(measured.top).toBeGreaterThanOrEqual(measured.topInset + 8 - 0.01);
+      const seamRootLabels = await seamTree.locator("[role='treeitem'][aria-level='1'] strong").allTextContents();
+      expect(seamRootLabels.some(label => label.includes("Front::Seam"))).toBe(true);
+      expect(seamRootLabels.some(label => label.includes("Back::Seam"))).toBe(true);
+      expect(await assertActiveRowVisibleInPopup(page, activePopup)).toBe(true);
+      const seamRoot = await treeRowAtLabel(page, activePopup, 1, "Front::Seam");
+      await seamRoot.click();
+      expect(await seamRoot.getAttribute("aria-expanded")).toBe("true");
+      const expandedSeamLabels = await seamTree.locator("[role='treeitem'][aria-level='2'] strong").allTextContents();
+      expect(expandedSeamLabels).toContain("Front::Seam");
+      expect(await seamTree.locator("[role='treeitem'][aria-level='2']").first().evaluate((row) =>
+        getComputedStyle(row.querySelector("strong")!).whiteSpace === "normal"
+      )).toBe(true);
+
+      const frontLeaf = await treeRowAtLabel(page, activePopup, 2, "Front::Seam");
+      await frontLeaf.click();
+      await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-tree"));
+      expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([
+        null,
+        null,
+        {
+          candidateElementId: frontCandidate.elementId,
+          reference: { base: "Front::Seam" }
+        }
+      ]);
+      await assertPopupControlsRestored(page, controlsBeforePopup);
+      expect(await page.evaluate(() => document.activeElement?.matches(".canvas-viewport"))).toBe(true);
+      expect(await page.evaluate(() => ({
+        canvas: document.querySelector<HTMLElement>(".canvas-viewport")?.scrollTop ?? -1,
+        page: document.scrollingElement?.scrollTop ?? -1,
+        canvasSelections: window.issue1899Fixture.canvasSelections,
+        history: window.issue1899Fixture.canvasHistoryEvents
+      }))).toEqual({ canvas: 0, page: 0, canvasSelections: [], history: [] });
+      expect(await page.locator("[id^='canvas-overlap-candidate-']").count()).toBe(0);
+
+      const edgeOpening = await openCanonicalCandidatePopup(
+        page, fixture.browseSession, activePopup, { x: 298, y: 306 }
+      );
+      const edgePopupControls = await assertPopupControlsSuppressed(page);
+      measured = await popupMetrics(page, activePopup);
+      assertContained(measured, 320, 400, measured.topInset);
+      const viewportRibbonRect = edgeOpening.controlsBefore.ribbons.find(ribbon => ribbon.id === "viewport")?.rect;
+      if (!viewportRibbonRect) throw new Error(`Missing measured viewport ribbon rectangle: ${JSON.stringify(edgeOpening.controlsBefore)}`);
+      const overlapWidth = Math.max(0, Math.min(measured.right, viewportRibbonRect.right) - Math.max(measured.left, viewportRibbonRect.left));
+      const overlapHeight = Math.max(0, Math.min(measured.bottom, viewportRibbonRect.bottom) - Math.max(measured.top, viewportRibbonRect.top));
+      expect(overlapWidth * overlapHeight, JSON.stringify({ popup: measured, viewportRibbonRect, edgeOpening: edgeOpening.diagnostics }))
+        .toBeGreaterThan(0);
+      expect(measured.left).toBeLessThan(298);
+      expect(measured.top).toBeLessThan(306);
+      expect(await assertActiveRowVisibleInPopup(page, activePopup)).toBe(true);
+      const bottomRightHitAccess = await seamTree.locator('[aria-selected="true"]').evaluate((row) => {
+        const rect = row.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        const hit = document.elementFromPoint(x, y);
+        const viewport = row.closest<HTMLElement>(".canvas-viewport");
+        const describe = (element: Element | null) => {
+          if (!(element instanceof HTMLElement)) return null;
+          const bounds = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return {
+            tag: element.tagName,
+            className: element.className,
+            role: element.getAttribute("role"),
+            rect: { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom },
+            position: style.position,
+            zIndex: style.zIndex,
+            pointerEvents: style.pointerEvents
+          };
+        };
+        const popup = row.closest(".canvas-overlap-candidate-menu");
+        const drawingLayer = row.closest(".canvas-drawing-layer");
+        const ribbonLayer = viewport?.querySelector(".command-ribbon-layer") ?? null;
+        const ribbon = hit?.closest(".command-ribbon") ?? null;
+        const layerPanel = viewport?.querySelector(".canvas-layer-panel") ?? null;
+        return {
+          matches: hit?.closest("[role='treeitem']") === row,
+          point: { x, y },
+          row: { ...describe(row), html: row.outerHTML },
+          hit: { ...describe(hit), html: hit?.outerHTML ?? null },
+          popup: describe(popup),
+          drawingLayer: describe(drawingLayer),
+          ribbonLayer: describe(ribbonLayer),
+          ribbon: describe(ribbon),
+          layerPanel: describe(layerPanel),
+          hitStack: document.elementsFromPoint(x, y).slice(0, 8).map(describe)
+        };
+      });
+      expect(bottomRightHitAccess.matches, JSON.stringify(bottomRightHitAccess)).toBe(true);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-tree"));
+      await assertPopupControlsRestored(page, edgePopupControls);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionRequestId())).toBe(1899);
+      expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
+
+      await openCanonicalCandidatePopup(
+        page, fixture.browseSession, activePopup, await canonicalMarkAnchor(page)
+      );
+      await assertPopupControlsSuppressed(page);
+      measured = await popupMetrics(page, activePopup);
+      assertContained(measured, 320, 400, measured.topInset);
+      const markRoots = seamTree.locator("[role='treeitem'][aria-level='1']");
+      const markRootLabels = await markRoots.locator("strong").allTextContents();
+      expect(markRootLabels).toEqual([
+        "▸ Mark[2]",
+        "▸ Mark[1]",
+        "▸ Mark[0]",
+        "▸ Back::Seam",
+        "▸ Front::Seam"
+      ]);
+      const generatedRows = fixture.evaluation.forGroupGeneratedRows?.filter(row =>
+        row.templateElementId === fixture.compiled.document?.elements.find(element => element.name === "Mark")?.id
+      ) ?? [];
+      expect(generatedRows.map(row => row.iterationIndex)).toEqual([0, 1, 2]);
+      const generatedCandidates = generatedRows.map(row => fixture.browseCandidates.find(candidate =>
+        candidate.elementId === row.generatedElementId && candidate.options.some(option =>
+          option.reference.base === "Mark" && option.reference.occurrenceIndex === row.iterationIndex
+        )
+      ));
+      expect(generatedCandidates.every(Boolean)).toBe(true);
+
+      for (const occurrenceIndex of [0, 2]) {
+        if (occurrenceIndex === 2) {
+          expect(await page.locator(".reference-pick-candidate-tree").count()).toBe(0);
+          expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
+          await openCanonicalCandidatePopup(
+            page, fixture.browseSession, activePopup, await canonicalMarkAnchor(page)
+          );
+          await assertPopupControlsSuppressed(page);
+        }
+        const rootRow = await treeRowAtLabel(page, activePopup, 1, `Mark[${occurrenceIndex}]`);
+        await rootRow.click();
+        expect(await rootRow.getAttribute("aria-expanded")).toBe("true");
+        const occurrenceLeaf = await treeRowAtLabel(page, activePopup, 2, `Mark[${occurrenceIndex}]`);
+        const popupScrollBefore = await activePopupLocator.evaluate(popup => popup.scrollTop);
+        const popupBox = await activePopupLocator.boundingBox();
+        const leafBox = await occurrenceLeaf.boundingBox();
+        if (!popupBox || !leafBox) throw new Error("canonical Browse popup and row need browser bounds");
+        const scrollDelta = leafBox.y < popupBox.y
+          ? leafBox.y - popupBox.y - 4
+          : leafBox.y + leafBox.height > popupBox.y + popupBox.height
+            ? leafBox.y + leafBox.height - popupBox.y - popupBox.height + 4
+            : 0;
+        if (scrollDelta) {
+          await page.mouse.move(popupBox.x + popupBox.width / 2, popupBox.y + popupBox.height / 2);
+          await page.mouse.wheel(0, scrollDelta);
+          await page.waitForFunction(({ before, direction }) => {
+            const popup = document.querySelector<HTMLElement>(".reference-pick-candidate-tree");
+            return Boolean(popup && (direction > 0 ? popup.scrollTop > before : popup.scrollTop < before));
+          }, { before: popupScrollBefore, direction: scrollDelta });
+        }
+        expect(await page.evaluate(() => ({
+          popup: document.querySelector<HTMLElement>(".reference-pick-candidate-tree")?.scrollTop ?? -1,
+          viewport: document.querySelector<HTMLElement>(".canvas-viewport")?.scrollTop ?? -1,
+          page: document.scrollingElement?.scrollTop ?? -1
+        }))).toMatchObject({ viewport: 0, page: 0 });
+        const leafHitAccess = await occurrenceLeaf.evaluate((row) => {
+          const rect = row.getBoundingClientRect();
+          const x = rect.left + rect.width / 2;
+          const y = rect.top + rect.height / 2;
+          const hit = document.elementFromPoint(x, y);
+          const popup = row.closest<HTMLElement>(".canvas-overlap-candidate-menu");
+          return {
+            matches: hit?.closest("[role='treeitem']") === row,
+            row: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
+            popup: popup ? {
+              left: popup.getBoundingClientRect().left,
+              right: popup.getBoundingClientRect().right,
+              top: popup.getBoundingClientRect().top,
+              bottom: popup.getBoundingClientRect().bottom,
+              scrollTop: popup.scrollTop,
+              clientHeight: popup.clientHeight,
+              scrollHeight: popup.scrollHeight
+            } : null,
+            hit: hit ? { tag: hit.tagName, className: hit.className, role: hit.getAttribute("role") } : null,
+            hitStack: document.elementsFromPoint(x, y).slice(0, 5).map(element => ({
+              tag: element.tagName,
+              className: element.className,
+              role: element.getAttribute("role")
+            }))
+          };
+        });
+        expect(leafHitAccess.matches, JSON.stringify(leafHitAccess)).toBe(true);
+        await occurrenceLeaf.click();
+        await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-tree"));
+        const expectedCandidate = generatedCandidates[occurrenceIndex];
+        if (!expectedCandidate) throw new Error(`missing canonical Mark[${occurrenceIndex}] candidate`);
+        expect(await page.evaluate(() => window.issue1899Fixture.selected.at(-1))).toEqual({
+          candidateElementId: expectedCandidate.elementId,
+          reference: { base: "Mark", occurrenceIndex }
+        });
+        await assertPopupControlsRestored(page, controlsBeforePopup);
+      }
+
+      expect(await page.evaluate(() => ({
+        requestId: window.issue1899Fixture.sessionRequestId(),
+        canceled: window.issue1899Fixture.canceled,
+        canvasSelections: window.issue1899Fixture.canvasSelections,
+        history: window.issue1899Fixture.canvasHistoryEvents,
+        canvasScroll: document.querySelector<HTMLElement>(".canvas-viewport")?.scrollTop ?? -1,
+        pageScroll: document.scrollingElement?.scrollTop ?? -1
+      }))).toEqual({
+        requestId: 1899,
+        canceled: [],
+        canvasSelections: [],
+        history: [],
+        canvasScroll: 0,
+        pageScroll: 0
+      });
+
+      await page.evaluate(() => window.issue1899Fixture.setScenario("legalTargetBound"));
+      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalTargetBound']") !== null);
+      await waitForChromeMeasurementToMatchDom(page);
+      const selectedCountBeforeTargetBound = await page.evaluate(() => window.issue1899Fixture.selected.length);
+      await openCanonicalCandidatePopup(
+        page, fixture.targetBoundSession, ".reference-pick-candidate-menu", await nearChromeCanonicalSeamAnchor(page), "Probe"
+      );
+      const targetPopup = page.locator(".reference-pick-candidate-menu");
+      const targetPopupControls = await assertPopupControlsSuppressed(page);
+      measured = await popupMetrics(page, ".reference-pick-candidate-menu");
+      assertContained(measured, 320, 400, measured.topInset);
+      const targetLabels = await targetPopup.locator("[role='option'] strong").allTextContents();
+      expect(targetLabels).toEqual(expect.arrayContaining(["Front::Seam", "Back::Seam"]));
+      expect(await page.evaluate(() => window.issue1899Fixture.selected)).toHaveLength(selectedCountBeforeTargetBound);
+      expect(await page.evaluate(() => window.issue1899Fixture.canvasSelections)).toEqual([]);
+      expect(await page.evaluate(() => window.issue1899Fixture.canvasHistoryEvents)).toEqual([]);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-menu"));
+      await assertPopupControlsRestored(page, targetPopupControls);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionRequestId())).toBe(1900);
+      expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it("keeps Browse content visible through expansion, chrome and Canvas resizes, and tiny viewport recovery", async () => {
+    const { page } = await mountCanvas();
+    try {
+      await page.mouse.click(160, 120);
+      const popup = page.locator(".reference-pick-candidate-tree");
+      await popup.waitFor();
+      await assertPopupControlsSuppressed(page);
+      expect((await popupMetrics(page, ".reference-pick-candidate-tree")).topInset).toBe(56);
+      assertContained(await popupMetrics(page, ".reference-pick-candidate-tree"), 320, 240, 56);
+      expect(await page.evaluate(() => document.activeElement?.matches(".canvas-viewport"))).toBe(true);
+
+      const collapsedRowCount = await popup.locator("[role='treeitem']").count();
+      await page.keyboard.press("ArrowRight");
+      await page.waitForFunction((count) =>
+        document.querySelectorAll(".reference-pick-candidate-tree [role='treeitem']").length > count,
+      collapsedRowCount);
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-tree")).toBe(true);
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("ArrowLeft");
+      await page.waitForFunction((count) =>
+        document.querySelectorAll(".reference-pick-candidate-tree [role='treeitem']").length === count,
+      collapsedRowCount);
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-tree")).toBe(true);
+      await page.keyboard.press("ArrowRight");
+      await page.waitForFunction((count) =>
+        document.querySelectorAll(".reference-pick-candidate-tree [role='treeitem']").length > count,
+      collapsedRowCount);
+      const rowCount = await popup.locator("[role='treeitem']").count();
+      for (let index = 1; index < rowCount; index += 1) await page.keyboard.press("ArrowDown");
+      const activeRowText = await popup.locator("[role='treeitem'][aria-selected='true'] strong").textContent();
+      expect(activeRowText).toContain("VeryLongPatternSeamCandidate00");
+      let measured = await popupMetrics(page, ".reference-pick-candidate-tree");
+      expect(measured.scrollports).toHaveLength(1);
+      expect(measured.scrollports[0]?.isPopup).toBe(true);
+      expect(measured.scrollTop).toBeGreaterThan(0);
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-tree")).toBe(true);
+      const treeHitAccess = await popup.locator('[aria-selected="true"]').evaluate((row) => {
+        const rect = row.getBoundingClientRect();
+        return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest("[role='treeitem']") === row;
+      });
+      expect(treeHitAccess).toBe(true);
+      expect(await page.locator(".canvas-viewport").evaluate((element) => element.scrollTop)).toBe(0);
+      expect(await page.evaluate(() => document.scrollingElement?.scrollTop)).toBe(0);
+
+      await page.evaluate(() => window.issue1899Fixture.setChromeHeight(80.5));
+      await page.waitForFunction(() => document.querySelector<HTMLElement>(".canvas-mode-chrome")?.getBoundingClientRect().height === 80.5);
+      await waitForMeasuredChrome(page, 80.5);
+      measured = await popupMetrics(page, ".reference-pick-candidate-tree");
+      assertContained(measured, 320, 240, 80.5);
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-tree")).toBe(true);
+      await assertPopupControlsSuppressed(page);
+
+      await page.evaluate(() => {
+        (document.getElementById("canvas-root") as HTMLElement).style.width = "360px";
+      });
+      await page.setViewportSize({ width: 640, height: 300 });
+      await page.waitForFunction(() => {
+        const viewport = document.querySelector<HTMLElement>(".canvas-viewport");
+        return viewport?.clientWidth === 360 && viewport.clientHeight === 300;
+      });
+      await waitForCanvasSize(page, 360, 300);
+      measured = await popupMetrics(page, ".reference-pick-candidate-tree");
+      assertContained(measured, 360, 300, 80.5);
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-tree")).toBe(true);
+      await assertPopupControlsSuppressed(page);
+
+      await page.evaluate(() => window.issue1899Fixture.setChromeHeight(0));
+      await page.waitForFunction(() => !document.querySelector(".canvas-mode-chrome"));
+      await waitForMeasuredChrome(page, 0);
+      measured = await popupMetrics(page, ".reference-pick-candidate-tree");
+      assertContained(measured, 360, 300, 0);
+
+      await page.evaluate(() => {
+        (document.getElementById("canvas-root") as HTMLElement).style.width = "12px";
+        window.issue1899Fixture.setChromeHeight(20);
+      });
+      await page.setViewportSize({ width: 640, height: 12 });
+      await page.waitForFunction(() => {
+        const viewport = document.querySelector<HTMLElement>(".canvas-viewport");
+        const chrome = document.querySelector<HTMLElement>(".canvas-mode-chrome");
+        return viewport?.clientWidth === 12 && viewport.clientHeight === 12 && chrome?.getBoundingClientRect().height === 20;
+      });
+      await waitForCanvasSize(page, 12, 12);
+      await waitForMeasuredChrome(page, 20);
+      const tinyViewportControlState = await hostControlSnapshot(page);
+      expect(tinyViewportControlState.popupCount).toBe(1);
+      expect(tinyViewportControlState.layerVisibility).toBe("hidden");
+      expect(tinyViewportControlState.ribbonVisibility).toBe("hidden");
+      measured = await popupMetrics(page, ".reference-pick-candidate-tree");
+      expect(measured.display).toBe("none");
+      expect(Number.isFinite(measured.left) && Number.isFinite(measured.top)).toBe(true);
+      expect(measured.width).toBe(0);
+      expect(measured.height).toBe(0);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionRequestId())).toBe(1899);
+
+      await page.evaluate(() => {
+        (document.getElementById("canvas-root") as HTMLElement).style.width = "360px";
+        window.issue1899Fixture.setChromeHeight(56);
+      });
+      await page.setViewportSize({ width: 640, height: 300 });
+      await page.waitForFunction(() => {
+        const viewport = document.querySelector<HTMLElement>(".canvas-viewport");
+        const popup = document.querySelector<HTMLElement>(".reference-pick-candidate-tree");
+        return viewport?.clientWidth === 360 && viewport.clientHeight === 300 &&
+          popup !== null && getComputedStyle(popup).visibility === "visible";
+      });
+      await waitForCanvasSize(page, 360, 300);
+      await waitForMeasuredChrome(page, 56);
+      assertContained(await popupMetrics(page, ".reference-pick-candidate-tree"), 360, 300, 56);
+      const recoveredViewportControlState = await assertPopupControlsSuppressed(page);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionRequestId())).toBe(1899);
+      expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-tree"));
+      await assertPopupControlsRestored(page, recoveredViewportControlState);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionRequestId())).toBe(1899);
+      expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it("bounds target-bound and disclosure candidates, preserving wheel, focus, order and hit access", async () => {
+    const { page } = await mountCanvas();
+    try {
+      await page.evaluate(() => window.issue1899Fixture.setScenario("targetBound"));
+      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='targetBound']") !== null);
+      await page.mouse.move(160, 120);
+      await waitForHostControlsSettled(page);
+      const controlsBeforeTargetPopup = await assertPopupControlsRestored(page);
+      await page.mouse.click(160, 120);
+      const popup = page.locator(".reference-pick-candidate-menu");
+      await popup.waitFor();
+      const controlsDuringTargetPopup = await assertPopupControlsSuppressed(page);
+      expect(controlsDuringTargetPopup.layerPosition).toEqual(controlsBeforeTargetPopup.layerPosition);
+      expect(controlsDuringTargetPopup.ribbonPosition).toEqual(controlsBeforeTargetPopup.ribbonPosition);
+      assertContained(await popupMetrics(page, ".reference-pick-candidate-menu"), 320, 240, 56);
+      const labels = await popup.locator("[role='option'] strong").allTextContents();
+      expect(labels).toHaveLength(24);
+      expect(labels).toEqual(Array.from({ length: 24 }, (_, index) =>
+        "Front::VeryLongPatternSeamCandidate" + String(23 - index).padStart(2, "0")
+      ));
+      const initialActive = await popup.locator('[aria-selected="true"]').getAttribute("id");
+      const beforeWheel = await popupMetrics(page, ".reference-pick-candidate-menu");
+      expect(beforeWheel.scrollports).toHaveLength(1);
+      expect(beforeWheel.scrollHeight).toBeGreaterThan(beforeWheel.clientHeight);
+      const popupBox = await popup.boundingBox();
+      if (!popupBox) throw new Error("Reference Pick popup has no browser box");
+      await page.mouse.move(popupBox.x + popupBox.width / 2, popupBox.y + popupBox.height / 2);
+      await page.mouse.wheel(0, 100);
+      await page.waitForFunction(() =>
+        (document.querySelector<HTMLElement>(".reference-pick-candidate-menu")?.scrollTop ?? 0) > 0,
+      null, { timeout: 1_000 });
+      const afterWheel = await popupMetrics(page, ".reference-pick-candidate-menu");
+      expect(afterWheel.scrollTop, JSON.stringify({ beforeWheel, afterWheel, popupBox })).toBeGreaterThan(0);
+      expect(await popup.locator('[aria-selected="true"]').getAttribute("id")).toBe(initialActive);
+      expect(afterWheel.scrollports).toHaveLength(1);
+      expect(afterWheel.scrollports[0]?.isPopup).toBe(true);
+
+      for (let index = 0; index < 23; index += 1) await page.keyboard.press("ArrowDown");
+      const activeCandidate = popup.locator('[aria-selected="true"]');
+      const activeCandidateId = await activeCandidate.getAttribute("id");
+      expect(await activeCandidate.locator("strong").textContent()).toContain("Candidate00");
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-menu")).toBe(true);
+      expect((await popupMetrics(page, ".reference-pick-candidate-menu")).scrollTop).toBeGreaterThan(0);
+      expect(await page.locator(".canvas-viewport").evaluate((element) => element.scrollTop)).toBe(0);
+      const activeBox = await activeCandidate.boundingBox();
+      if (!activeBox) throw new Error("Active target-bound candidate has no browser box");
+      const activeRowHitAccess = await page.evaluate(({ x, y }) =>
+        document.elementFromPoint(x, y)?.closest("[aria-selected='true']")?.getAttribute("id"),
+      { x: activeBox.x + activeBox.width / 2, y: activeBox.y + activeBox.height / 2 });
+      expect(activeRowHitAccess).toBe(activeCandidateId);
+      await page.mouse.move(activeBox.x + activeBox.width / 2, activeBox.y + activeBox.height / 2);
+      await waitForHostControlsSettled(page);
+      const controlsAtTargetSelection = await assertPopupControlsSuppressed(page);
+      await page.mouse.click(activeBox.x + activeBox.width / 2, activeBox.y + activeBox.height / 2);
+      await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-menu"));
+      await assertPopupControlsRestored(page, controlsAtTargetSelection);
+      expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([
+        { candidateElementId: "candidate-0", reference: { base: "Front::VeryLongPatternSeamCandidate00" } }
+      ]);
+      expect(await page.evaluate(() => document.activeElement?.matches(".canvas-viewport"))).toBe(true);
+
+      await page.mouse.click(160, 120);
+      await popup.waitFor();
+      const controlsBeforeTargetEscape = await assertPopupControlsSuppressed(page);
+
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-menu"));
+      await assertPopupControlsRestored(page, controlsBeforeTargetEscape);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionRequestId())).toBe(1900);
+      expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
+
+      await page.evaluate(() => window.issue1899Fixture.setScenario("targetBoundDisclosure"));
+      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='targetBoundDisclosure']") !== null);
+      await page.mouse.click(160, 120);
+      const disclosurePopup = page.locator(".reference-pick-candidate-menu");
+      await disclosurePopup.waitFor();
+      await assertPopupControlsSuppressed(page);
+      assertContained(await popupMetrics(page, ".reference-pick-candidate-menu"), 320, 240, 56);
+      const disclosure = disclosurePopup.locator("[data-reference-pick-disclosure='true']");
+      expect(await disclosure.count()).toBe(1);
+      let measured = await popupMetrics(page, ".reference-pick-candidate-menu");
+      expect(measured.scrollports).toHaveLength(1);
+      expect(measured.scrollports[0]?.isPopup).toBe(true);
+      await disclosurePopup.evaluate(element => { element.scrollTop = element.scrollHeight; });
+      const disclosureHitAccess = await disclosure.evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === button;
+      });
+      expect(disclosureHitAccess).toBe(true);
+      await disclosure.click();
+      expect(await disclosure.getAttribute("aria-expanded")).toBe("true");
+      await assertPopupControlsSuppressed(page);
+      measured = await popupMetrics(page, ".reference-pick-candidate-menu");
+      expect(measured.scrollports).toHaveLength(1);
+      expect(measured.scrollports[0]?.isPopup).toBe(true);
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-menu")).toBe(true);
+      await disclosure.click();
+      expect(await disclosure.getAttribute("aria-expanded")).toBe("false");
+      const controlsBeforeDisclosureEscape = await assertPopupControlsSuppressed(page);
+      measured = await popupMetrics(page, ".reference-pick-candidate-menu");
+      expect(measured.scrollports).toHaveLength(1);
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-menu")).toBe(true);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-menu"));
+      await assertPopupControlsRestored(page, controlsBeforeDisclosureEscape);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionRequestId())).toBe(1902);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it("bounds numeric-property candidates and keeps keyboard selection inside the active Pick session", async () => {
+    const { page } = await mountCanvas();
+    try {
+      await page.evaluate(() => window.issue1899Fixture.setScenario("numericProperty"));
+      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='numericProperty']") !== null);
+      await page.mouse.move(160, 120);
+      await waitForHostControlsSettled(page);
+      const controlsBeforeNumericPopup = await assertPopupControlsRestored(page);
+      await page.mouse.click(160, 120);
+      const popup = page.locator(".canvas-overlap-candidate-menu");
+      await popup.waitFor();
+      const controlsDuringNumericPopup = await assertPopupControlsSuppressed(page);
+      expect(controlsDuringNumericPopup.layerPosition).toEqual(controlsBeforeNumericPopup.layerPosition);
+      expect(controlsDuringNumericPopup.ribbonPosition).toEqual(controlsBeforeNumericPopup.ribbonPosition);
+      assertContained(await popupMetrics(page, ".canvas-overlap-candidate-menu"), 320, 240, 56);
+      await expectPopupOption(page, "length");
+      await expectPopupOption(page, "startAngleDeg");
+      expect(await popupMetrics(page, ".canvas-overlap-candidate-menu")).toMatchObject({ topInset: 56, bounded: "true" });
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => !document.querySelector(".canvas-overlap-candidate-menu"));
+      await assertPopupControlsRestored(page, controlsBeforeNumericPopup);
+      expect(await page.evaluate(() => window.issue1899Fixture.selectedProperties)).toEqual(["startAngleDeg"]);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionRequestId())).toBe(1901);
+      expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it("leaves the ordinary Canvas overlap popup and host controls unchanged outside Reference Pick", async () => {
+    const fixture = compileCombinedFixture();
+    const { page } = await mountCanvas();
+    try {
+      await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
+      await page.evaluate(() => window.issue1899Fixture.setScenario("ordinaryOverlap"));
+      await page.waitForFunction(() =>
+        !document.querySelector(".canvas-mode-chrome") &&
+        !document.querySelector("[data-reference-pick-ui='true']") &&
+        Boolean(document.querySelector(".canvas-overlap-candidate-menu[role='listbox']"))
+      );
+      await waitForHostControlsSettled(page);
+      const controlsBeforePopup = await assertPopupControlsRestored(page);
+      const popup = page.locator(".canvas-overlap-candidate-menu[role='listbox']");
+      expect(await page.locator("[data-reference-pick-ui='true']").count()).toBe(0);
+      expect(await popup.locator("[role='option'] strong").allTextContents()).toEqual(["A", "B"]);
+      const controlsDuringPopup = await assertPopupControlsRestored(page);
+      expect(controlsDuringPopup.layerPosition).toEqual(controlsBeforePopup.layerPosition);
+      expect(controlsDuringPopup.ribbonPosition).toEqual(controlsBeforePopup.ribbonPosition);
+      const activeOption = popup.locator("[aria-selected='true']");
+      const activeOptionHitAccess = await activeOption.evaluate(option => {
+        const rect = option.getBoundingClientRect();
+        return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+          ?.closest("[role='option']") === option;
+      });
+      expect(activeOptionHitAccess).toBe(true);
+      await page.getByRole("checkbox", { name: "Show layer default" }).click();
+      await page.locator(".command-ribbon-layer button[data-command-id='toggleCanvasPoints']").click();
+      expect(await page.evaluate(() => window.issue1899Fixture.layerToggleActivations))
+        .toEqual(["source-layer:builtin:default"]);
+      expect(await page.evaluate(() => window.issue1899Fixture.ribbonCommandActivations)).toEqual(["toggleCanvasPoints"]);
+      expect(await popup.locator("[role='option']").count()).toBe(2);
+      const controlsAfterOperations = await assertPopupControlsRestored(page);
+      expect(controlsAfterOperations.layerChecked).not.toBe(controlsBeforePopup.layerChecked);
+      expect(controlsAfterOperations.pointsPressed).not.toBe(controlsBeforePopup.pointsPressed);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it("restores ordinary host controls when the Pick operation bar cancels an open popup session", async () => {
+    const fixture = compileCombinedFixture();
+    const { page } = await mountCanvas();
+    try {
+      await page.setViewportSize({ width: 320, height: 240 });
+      await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
+      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalBrowse']") !== null);
+      await waitForChromeMeasurementToMatchDom(page);
+      const controlsBeforePopup = await assertPopupControlsRestored(page);
+      await openCanonicalCandidatePopup(
+        page, fixture.browseSession, ".reference-pick-candidate-tree", await nearChromeCanonicalSeamAnchor(page), "Probe"
+      );
+      await assertPopupControlsSuppressed(page);
+
+      const cancelButton = page.getByRole("button", { name: "Cancel" });
+      expect(await cancelButton.isEnabled()).toBe(true);
+      await cancelButton.click();
+      await page.waitForFunction(() =>
+        !document.querySelector(".reference-pick-candidate-tree") &&
+        !document.querySelector(".canvas-mode-chrome") &&
+        document.querySelector("[data-issue1899-scenario='cancelled']") === null
+      );
+      const restored = await assertPopupControlsRestored(page);
+      expect(restored.layerChecked).toBe(controlsBeforePopup.layerChecked);
+      expect(restored.pointsPressed).toBe(controlsBeforePopup.pointsPressed);
+      expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([1899]);
+      expect(await page.evaluate(() => window.issue1899Fixture.modeBarActivations)).toEqual(["cancel"]);
+      expect(restored.popupCount).toBe(0);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+});
+
+const expectPopupOption = async (page: import("playwright").Page, label: string) => {
+  expect(await page.locator(".canvas-overlap-candidate-menu [role='option']").allTextContents())
+    .toEqual(expect.arrayContaining([expect.stringContaining(label)]));
+};

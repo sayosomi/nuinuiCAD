@@ -210,7 +210,10 @@ export type CanvasHostAdapter = {
   /** Shared Canvas mode status row rendered above the clipped world-space layer. */
   renderCanvasModeChrome?: () => ReactNode;
   /** Host-owned overlays that use Canvas/world-space coordinates. */
-  renderHostDrawingOverlay?: (viewportSize: ViewportSize) => ReactNode;
+  renderHostDrawingOverlay?: (
+    viewportSize: ViewportSize,
+    layout?: CanvasHostOverlayLayout
+  ) => ReactNode;
   /** Host-owned Canvas UI chrome, outside the clipped world-space layer. */
   renderHostOverlay?: (
     viewportSize: ViewportSize,

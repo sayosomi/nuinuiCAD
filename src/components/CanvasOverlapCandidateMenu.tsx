@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEventHandler } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEventHandler } from "react";
 import { CanvasMeasuredPopup } from "./CanvasMeasuredPopup";
 import type { ViewportSize } from "./canvasViewport";
 
@@ -13,6 +13,7 @@ type CanvasOverlapCandidateMenuProps = {
   candidates: readonly CanvasOverlapCandidatePresentation[];
   activeIndex: number;
   viewportSize: ViewportSize;
+  visibleTopInset?: number;
   idPrefix: string;
   ariaLabel: string;
   unnamedLabel?: string;
@@ -31,6 +32,7 @@ export const CanvasOverlapCandidateMenu = ({
   candidates,
   activeIndex,
   viewportSize,
+  visibleTopInset,
   idPrefix,
   ariaLabel,
   unnamedLabel = "(unnamed)",
@@ -45,13 +47,31 @@ export const CanvasOverlapCandidateMenu = ({
 }: CanvasOverlapCandidateMenuProps) => {
   const candidateRowRefs = useRef(new Map<string, HTMLButtonElement>());
   const listboxRef = useRef<HTMLDivElement>(null);
+  const [popupMeasurementRevision, setPopupMeasurementRevision] = useState(0);
   const hasDisclosure = Boolean(disclosure);
+  const measurementKey = candidates.map(({ id, name, detail }) => `${id}:${name ?? ""}:${detail}`).join("|");
+  const onPopupMeasured = useCallback(() => {
+    setPopupMeasurementRevision((revision) => revision + 1);
+  }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const candidate = candidates[activeIndex];
     if (!candidate) return;
-    candidateRowRefs.current.get(candidate.id)?.scrollIntoView?.({ block: "nearest" });
-  }, [activeIndex, candidates]);
+    const row = candidateRowRefs.current.get(candidate.id);
+    if (!row) return;
+    if (visibleTopInset === undefined) {
+      row.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    const popup = row.closest<HTMLElement>("[data-canvas-popup-bounded='true']");
+    if (!popup || popup.clientHeight <= 0) return;
+    const rowRect = row.getBoundingClientRect();
+    const popupRect = popup.getBoundingClientRect();
+    const scrollTop = popupRect.top + popup.clientTop;
+    const scrollBottom = scrollTop + popup.clientHeight;
+    if (rowRect.top < scrollTop) popup.scrollTop -= scrollTop - rowRect.top;
+    else if (rowRect.bottom > scrollBottom) popup.scrollTop += rowRect.bottom - scrollBottom;
+  }, [activeIndex, candidates, measurementKey, popupMeasurementRevision, viewportSize.height, viewportSize.width, visibleTopInset]);
 
   useEffect(() => {
     if (hasDisclosure && autoFocus) listboxRef.current?.focus();
@@ -94,8 +114,10 @@ export const CanvasOverlapCandidateMenu = ({
     <CanvasMeasuredPopup
       className={["canvas-overlap-candidate-menu", className].filter(Boolean).join(" ")}
       pointer={anchor}
-      measurementKey={candidates.map(({ id, name, detail }) => `${id}:${name ?? ""}:${detail}`).join("|")}
+      measurementKey={measurementKey}
       viewportSize={viewportSize}
+      visibleTopInset={visibleTopInset}
+      onMeasuredSizeChange={visibleTopInset === undefined ? undefined : onPopupMeasured}
       role={disclosure ? undefined : "listbox"}
       ariaLabel={disclosure ? undefined : ariaLabel}
       ariaActiveDescendant={disclosure ? undefined : `${idPrefix}-${candidates[activeIndex]?.id ?? ""}`}
@@ -108,10 +130,10 @@ export const CanvasOverlapCandidateMenu = ({
       {disclosure ? (
         <div
           className="canvas-overlap-candidate-menu__contents"
-          style={{
+          style={visibleTopInset === undefined ? {
             maxHeight: Math.max(0, Math.min(418, viewportSize.height - 18)),
             overflowY: "auto"
-          }}
+          } : undefined}
         >
           <div
             ref={listboxRef}

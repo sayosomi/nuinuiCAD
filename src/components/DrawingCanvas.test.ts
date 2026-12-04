@@ -1388,9 +1388,10 @@ describe("DrawingCanvas rendering", () => {
         : baseRect;
     });
     const renderCanvasModeChrome = vi.fn(() => createElement("div", { "data-testid": "pick-mode-chrome-content" }, "Pick"));
-    const renderHostDrawingOverlay = vi.fn((size) => createElement("div", {
+    const renderHostDrawingOverlay = vi.fn((size, layout) => createElement("div", {
       "data-testid": "host-drawing-overlay",
-      "data-viewport": `${size.width}x${size.height}`
+      "data-viewport": `${size.width}x${size.height}`,
+      "data-pick-height": layout?.canvasModeChromeHeight
     }));
     const renderHostOverlay = vi.fn((size, layout) => createElement("div", {
       "data-testid": "host-ui-overlay",
@@ -1415,7 +1416,10 @@ describe("DrawingCanvas rendering", () => {
     expect(view.container.querySelector("[data-testid='host-ui-overlay']")).not.toBeNull();
     expect(layer).toHaveAttribute("data-canvas-mode-crop-height", "48");
     expect(layer?.style.clipPath).toBe("inset(48px 0 0 0)");
-    expect(renderHostDrawingOverlay).toHaveBeenLastCalledWith({ width: 500, height: 400 });
+    expect(renderHostDrawingOverlay).toHaveBeenLastCalledWith(
+      { width: 500, height: 400 },
+      { canvasModeChromeHeight: 48 }
+    );
     expect(renderHostOverlay).toHaveBeenLastCalledWith(
       { width: 500, height: 400 },
       { canvasModeChromeHeight: 48 }

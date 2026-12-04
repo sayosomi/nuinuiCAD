@@ -269,6 +269,32 @@ describe("Canvas layer panel", () => {
     expect(positionOf(panel)).toEqual({ left: 236, top: 56 });
   });
 
+  it("retains measured ribbon obstacles while Reference Pick temporarily hides them", async () => {
+    const measurements: PanelMeasurements = {
+      viewport: { left: 0, top: 0, width: 400, height: 300 },
+      panel: { width: 160, height: 120 },
+      ribbons: new Map([[0, { left: 250, top: 8, width: 140, height: 40 }]])
+    };
+    const { panel, layer, viewport } = renderPanel({ measurements });
+    expect(positionOf(panel)).toEqual({ left: 236, top: 56 });
+
+    const popupMarker = document.createElement("div");
+    popupMarker.setAttribute("data-reference-pick-ui", "true");
+    popupMarker.innerHTML = '<div class="canvas-overlap-candidate-menu"></div>';
+    layer.style.visibility = "hidden";
+    act(() => {
+      viewport.append(popupMarker);
+      fireEvent(window, new Event("resize"));
+    });
+    await waitFor(() => expect(positionOf(panel)).toEqual({ left: 236, top: 56 }));
+
+    act(() => {
+      popupMarker.remove();
+      fireEvent(window, new Event("resize"));
+    });
+    await waitFor(() => expect(positionOf(panel)).toEqual({ left: 236, top: 4 }));
+  });
+
   it("keeps checkbox keyboard behavior, drag structure, list scroll surface, and pointer isolation", () => {
     const onToggle = vi.fn();
     const parentPointerDown = vi.fn();

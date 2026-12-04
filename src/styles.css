@@ -4396,6 +4396,12 @@ textarea {
   pointer-events: none;
 }
 
+.canvas-viewport:has([data-reference-pick-ui="true"] > .canvas-overlap-candidate-menu) :is(.command-ribbon-layer, .canvas-layer-panel),
+.canvas-viewport:has([data-reference-pick-ui="true"] > .canvas-overlap-candidate-menu) :is(.command-ribbon-layer, .canvas-layer-panel) * {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .canvas-viewport-controls {
   position: absolute;
   z-index: 1;
@@ -4970,6 +4976,11 @@ textarea {
   overflow-y: auto;
 }
 
+.canvas-overlap-candidate-menu[data-canvas-popup-bounded="true"] .canvas-overlap-candidate-menu__contents {
+  max-height: none;
+  overflow-y: visible;
+}
+
 .canvas-overlap-candidate-menu__disclosure {
   border-top: 1px solid color-mix(in srgb, var(--canvas-foreground) 54%, var(--canvas-background)) !important;
   color: var(--canvas-foreground) !important;
@@ -5003,6 +5014,20 @@ textarea {
   padding: 8px 10px;
   color: var(--canvas-foreground);
   text-align: left;
+}
+
+.canvas-overlap-candidate-menu[data-canvas-popup-bounded="true"] button {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.canvas-overlap-candidate-menu[data-canvas-popup-bounded="true"] button > strong,
+.canvas-overlap-candidate-menu[data-canvas-popup-bounded="true"] button > small {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .reference-pick-candidate-tree button {

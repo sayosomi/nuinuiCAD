@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { CanvasMeasuredPopup } from "../components/CanvasMeasuredPopup";
 import { CANVAS_POPUP_MARGIN_PX } from "../components/canvasPopupPlacement";
 import type { ScreenPoint } from "../components/DrawingCanvasHitTest";
@@ -8,6 +8,7 @@ import type { ReferencePickBrowseRow } from "./referencePickCandidatePresentatio
 export const VSCodeReferencePickCandidateTree = ({
   anchor,
   viewportSize,
+  visibleTopInset,
   rows,
   expanded,
   activeId,
@@ -18,6 +19,7 @@ export const VSCodeReferencePickCandidateTree = ({
 }: {
   anchor: ScreenPoint;
   viewportSize: ViewportSize;
+  visibleTopInset?: number;
   rows: readonly ReferencePickBrowseRow[];
   expanded: ReadonlySet<string>;
   activeId: string;
@@ -28,8 +30,13 @@ export const VSCodeReferencePickCandidateTree = ({
 }) => {
   const idPrefix = useId();
   const treeRef = useRef<HTMLDivElement>(null);
+  const [popupMeasurementRevision, setPopupMeasurementRevision] = useState(0);
   const activeIndex = rows.findIndex(({ node }) => node.id === activeId);
   const itemId = (index: number) => `${idPrefix}-${index}`;
+  const measurementKey = JSON.stringify(rows.map(({ node }) => [node.id, node.label, detailFor(node)]));
+  const onPopupMeasured = useCallback(() => {
+    setPopupMeasurementRevision((revision) => revision + 1);
+  }, []);
 
   useEffect(() => {
     treeRef.current?.focus({ preventScroll: true });
@@ -41,15 +48,31 @@ export const VSCodeReferencePickCandidateTree = ({
     };
   }, [onRestoreFocus]);
   useLayoutEffect(() => {
-    treeRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
-  }, [activeId, activeIndex]);
+    const tree = treeRef.current;
+    const row = tree?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!row) return;
+    if (visibleTopInset === undefined) {
+      row.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    const popup = row.closest<HTMLElement>("[data-canvas-popup-bounded='true']");
+    if (!popup || popup.clientHeight <= 0) return;
+    const rowRect = row.getBoundingClientRect();
+    const popupRect = popup.getBoundingClientRect();
+    const scrollTop = popupRect.top + popup.clientTop;
+    const scrollBottom = scrollTop + popup.clientHeight;
+    if (rowRect.top < scrollTop) popup.scrollTop -= scrollTop - rowRect.top;
+    else if (rowRect.bottom > scrollBottom) popup.scrollTop += rowRect.bottom - scrollBottom;
+  }, [activeId, activeIndex, measurementKey, popupMeasurementRevision, viewportSize.height, viewportSize.width, visibleTopInset]);
 
   return (
     <CanvasMeasuredPopup
       className="canvas-overlap-candidate-menu reference-pick-candidate-tree"
       pointer={anchor}
       viewportSize={viewportSize}
-      measurementKey={JSON.stringify(rows.map(({ node }) => [node.id, node.label, detailFor(node)]))}
+      visibleTopInset={visibleTopInset}
+      measurementKey={measurementKey}
+      onMeasuredSizeChange={visibleTopInset === undefined ? undefined : onPopupMeasured}
       onPointerDown={event => event.stopPropagation()}
     >
       <div
@@ -59,7 +82,9 @@ export const VSCodeReferencePickCandidateTree = ({
         aria-label={ariaLabel}
         aria-activedescendant={itemId(activeIndex)}
         tabIndex={0}
-        style={{ maxHeight: Math.max(0, Math.min(418, viewportSize.height - 2 * CANVAS_POPUP_MARGIN_PX - 2)) }}
+        style={visibleTopInset === undefined
+          ? { maxHeight: Math.max(0, Math.min(418, viewportSize.height - 2 * CANVAS_POPUP_MARGIN_PX - 2)) }
+          : undefined}
       >
         {rows.map(({ node, level, position, siblingCount }, index) => {
           const isExpanded = node.kind === "branch" ? expanded.has(node.id) : undefined;
