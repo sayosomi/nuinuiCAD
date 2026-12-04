@@ -963,3 +963,80 @@ group Far {
     hook.unmount();
   }
 );
+
+it.each(["pinned", "unproved-pinned", "temporary-extract", "unproved-temporary"] as const)(
+  "#1839 ranks only a reanchored point target in a fallback Canvas snapshot (%s)",
+  async variant => {
+    const { hitTestReferencePickPoints } = await import("../model/referencePickHitTest");
+    const temp = variant === "temporary-extract" || variant === "unproved-temporary";
+    const valid = `nui 1
+point Far = coordinate(x: 40, y: 0)
+group Nearby {
+  line Base = segment(start: (0, 0), end: (100, 0))
+  point Local = coordinate(x: 40, y: 0)
+  ${temp ? "extract E(source: Base, parts: [part: start..end])" : "point Probe = from(source: Local)"}
+}`;
+    const normalizedSource = temp ? valid.replace("start..end", "start..") : valid.replace("source: Local", "source: Far");
+    const baseline = compileFreshCanonicalText(valid);
+    const compiled = compileCanonicalText(baseline, normalizedSource).currentCompiled;
+    const source = { normalizedSource, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+    const offset = temp ? normalizedSource.indexOf("start..]") + "start..".length
+      : normalizedSource.indexOf("source: Far") + "source: ".length;
+    const target = queryDslReferencePickTarget({ source, position: offset,
+      semantic: { sourceText: normalizedSource, sourceRevision: source.sourceRevision, compiled } })!;
+    expect(target?.expectedGeometryInterface).toBe("point");
+    const request: VscodeReferencePickStartRequest = {
+      type: "referencePickStartRequest", requestId: 1839, documentUri: DOCUMENT_URI,
+      documentVersion: DOCUMENT_VERSION, normalizedSourceOffset: offset,
+      targetProof: referencePickTargetProofFor(normalizedSource, target)
+    };
+    const pinnedCompiled = variant === "unproved-pinned"
+      ? compileCanonicalText(baseline, valid.replace("(100, 0)", "(110, 0)")).currentCompiled
+      : baseline.doc;
+    const evaluation = evaluationFor(pinnedCompiled);
+    const context: VscodeReferencePickCurrentContext = { source, compiled, evaluation, evaluationIsCurrent: false,
+      ...(temp ? {} : { canvasSnapshot: {
+        source: { normalizedSource: pinnedCompiled.spans.sourceMap.source, sourceRevision: pinnedCompiled.spans.sourceMap.sourceRevision },
+        compiled: pinnedCompiled, evaluation
+      } })
+    };
+    const projected = temp ? projectIncompleteReferencePickCandidate({ ...context, request }) : null;
+    if (temp) expect(projected).not.toBeNull();
+    const prepareCandidateSnapshot = vi.fn(async () => projected ? {
+      compiled: projected,
+      evaluation: evaluationFor(projected),
+      source: { normalizedSource: projected.spans.sourceMap.source,
+        sourceRevision: projected.spans.sourceMap.sourceRevision + (variant === "unproved-temporary" ? 1 : 0) },
+      temporaryExtract: true as const
+    } : null);
+    const api = createApi();
+    const hook = renderHook(() => useVSCodeReferencePickSession({ api,
+      currentContextFor: () => context,
+      currentReferencePickAuthorityFor: () => ({ documentVersion: DOCUMENT_VERSION, normalizedSource }),
+      ...(temp ? { prepareCandidateSnapshot } : {})
+    }));
+    try {
+      await act(async () => dispatch(request));
+      const session = hook.result.current.session;
+      if (variant.startsWith("unproved-")) {
+        expect(session?.mode).not.toBe("target-bound");
+        const controls = hitTestReferencePickPoints({
+          candidates: session?.candidates ?? [], screen: { x: 40, y: 0 }, worldToScreen: point => point
+        });
+        expect(hook.result.current.rankPointHits(controls)).toBe(controls);
+        return;
+      }
+      expect(session?.mode).toBe("target-bound");
+      expect(session?.snapshot?.origin).toBe(temp ? "temporary-extract" : "pinned");
+      expect(prepareCandidateSnapshot).toHaveBeenCalledTimes(temp ? 1 : 0);
+      const controls = hitTestReferencePickPoints({
+        candidates: session!.candidates, screen: { x: 40, y: 0 }, worldToScreen: point => point
+      }).filter(hit => ["Local", "Far"].includes(hit.option.reference.base))
+        .sort((a, b) => a.option.reference.base.localeCompare(b.option.reference.base));
+      expect(controls.map(hit => hit.option.reference.base)).toEqual(["Far", "Local"]);
+      expect(hook.result.current.rankPointHits(controls)).toEqual([controls[1], controls[0]]);
+    } finally {
+      hook.unmount();
+    }
+  }
+);

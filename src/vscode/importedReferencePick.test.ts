@@ -258,7 +258,33 @@ group Local {
   const ranked = rankReferencePickPointHits(hits, { namespace: local.sourceLexicalNamespace!, statementIndex: target.sourceAnchor.statementIndex });
   expect(ranked.map(hit => hit.option.reference.base)).toEqual(expected);
   expect(ranked.every(item => hits.includes(item))).toBe(true);
-  if (!rankPerformance) return;
+  if (!rankPerformance) {
+    const [{ renderHook, act }, { useVSCodeReferencePickSession }] = await Promise.all([
+      import("@testing-library/react"), import("./useVSCodeReferencePickSession")
+    ]);
+    const context = { source, compiled: local, evaluation, evaluationIsCurrent: false,
+      graph: { rootDocumentId: uri, graphRevision: 42, sourceRevision, ready: true } };
+    const hook = renderHook(() => useVSCodeReferencePickSession({
+      api: { postMessage: () => undefined },
+      currentContextFor: () => context,
+      currentReferencePickAuthorityFor: () => ({ documentVersion: 7, normalizedSource })
+    }));
+    try {
+      act(() => window.dispatchEvent(new MessageEvent("message", { data: { ...request, graphSnapshot: wire } })));
+      const active = hook.result.current.session;
+      expect(active?.mode).toBe("target-bound");
+      expect(active?.candidates).toBe(wire.session.candidates);
+      const ordered = hook.result.current.rankPointHits(hits);
+      expect(ordered.map(hit => hit.option.reference.base)).toEqual(expected);
+      expect(ordered.every(hit => hits.includes(hit))).toBe(true);
+      expect(hook.result.current.session?.candidates).toBe(wire.session.candidates);
+      act(() => hook.result.current.cancel());
+      expect(hook.result.current.rankPointHits(hits)).toBe(hits);
+    } finally {
+      hook.unmount();
+    }
+    return;
+  }
 
   const [{ render, fireEvent }, { createElement }, { VSCodeReferencePickOverlay }, { LEGACY_CANVAS_THEME }] = await Promise.all([
     import("@testing-library/react"), import("react"), import("./VSCodeReferencePickOverlay"), import("../components/canvasTheme")
