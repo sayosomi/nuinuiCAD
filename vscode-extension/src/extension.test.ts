@@ -9813,12 +9813,18 @@ describe("VS Code activation command ownership", () => {
 describe("VS Code explicit Canvas navigation lifecycle", () => {
   it.each([
     ["LF", "\n", "current"], ["CRLF", "\r\n", "current"],
-    ["original editor hidden", "\n", "hidden"], ["source version changed", "\n", "drift"]
-  ] as const)("#1956 handles the Source caret after actual Canvas extraction (%s)", async (_, newline, state) => {
+    ["original editor hidden", "\n", "hidden"], ["source version changed", "\n", "drift"],
+    ["occupied default name, comment and EOF caret", "\r\n", "current", true]
+  ] as const)("#1956 handles the Source caret after actual Canvas extraction (%s)", async (_, newline, state, collision = false) => {
+    const expectedInstance = collision ? "Extracted2" : "Extracted";
+    const expectedModule = collision ? "Extracted2Module" : "ExtractedModule";
+    const declaration = `instance ${expectedInstance} = ${expectedModule}()`;
+    const comment = "// Keep this example: instance Extracted2 = Extracted2Module()";
     const source = [
       "nui 1", "", "module Stamp() {", "  group Body {",
       "    point Anchor = coordinate(x: 0, y: 0)", "  }", "}", "",
       "instance First = Stamp()", "instance Second = Stamp()", "",
+      ...(collision ? ["instance Extracted = Stamp()", comment, ""] : []),
       "point Ordinary = coordinate(x: 40, y: 20)"
     ].join(newline);
     const document = documentFor("/tmp/extract-caret.nui", "file:///tmp/extract-caret.nui", source);
@@ -9848,8 +9854,15 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       }
     });
     await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.extractModuleCanvasTarget")).toBe(true));
-    mocks.showInputBox.mockResolvedValue("Extracted");
-    mocks.showQuickPick.mockResolvedValue({ label: "Use module name: ExtractedModule" });
+    mocks.showInputBox.mockImplementation(async (options: { value: string }) => {
+      expect(options.value).toBe(expectedInstance);
+      return options.value;
+    });
+    mocks.showQuickPick.mockImplementation(async (items: readonly { label: string }[]) => {
+      const choice = items.find(item => item.label === `Use module name: ${expectedModule}`);
+      if (!choice) throw new Error("expected to accept the generated default module name");
+      return choice;
+    });
     editor.edit.mockImplementationOnce(async (apply: (builder: TestEditor["editBuilder"]) => void) => {
       apply(editor.editBuilder);
       const replacements = editor.editBuilder.replace.mock.calls.map(([range, value]: [vscode.Range, string]) => ({
@@ -9861,7 +9874,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       }
       document.setSourceText(next);
       document.version += 1;
-      const adjusted = document.positionAt(next.indexOf("module ExtractedModule"));
+      const adjusted = document.positionAt(collision ? next.length : next.indexOf(`module ${expectedModule}`));
       editor.selection = { start: adjusted, end: adjusted, anchor: adjusted, active: adjusted };
       emitDocumentChange(document);
       return true;
@@ -9874,11 +9887,19 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       undoStopBefore: true, undoStopAfter: true
     });
     const applied = document.getText();
-    const declaration = "instance Extracted = ExtractedModule()";
-    const rawOffset = applied.indexOf(declaration);
-    expect(rawOffset).toBeGreaterThan(applied.indexOf("module ExtractedModule"));
+    const lines = applied.split(newline);
+    const declarationLine = lines.indexOf(declaration);
+    expect(declarationLine).toBeGreaterThan(lines.indexOf(`module ${expectedModule}() {`));
+    expect(lines.filter(line => line === declaration)).toHaveLength(1);
+    const rawOffset = document.offsetAt(new vscode.Position(declarationLine, 0));
     const normalizedSourceOffset = applied.slice(0, rawOffset).replace(/\r\n/g, "\n").length;
     const oldCaret = editor.selection;
+    if (collision) {
+      expect(oldCaret.active).toEqual(document.positionAt(applied.length));
+      expect(lines).toContain(comment);
+      expect(lines).toContain("instance Extracted = Stamp()");
+      expect(applied.indexOf(declaration)).toBeLessThan(rawOffset); // The comment is not the declaration.
+    }
     const otherEditor = editorFor(documentFor("/tmp/other-caret.nui"));
     const otherCaret = otherEditor.selection;
     if (state === "hidden") {
