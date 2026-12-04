@@ -1,3 +1,4 @@
+import { canvasRevealSemanticResolutionCause } from "../../src/dsl/dslCanvasRevealRuntime";
 import { projectReferencePickGraphSnapshot } from "../../src/vscode/referencePickGraphSnapshot";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { latestVscodeMultiDocumentGraphPublicationFor } from "../../src/vscode/vscodeWebviewSession";
@@ -9,10 +10,11 @@ import { evaluatePreparedRust, type RustEvaluationTransport } from "../../src/ge
 import * as vscode from "vscode";
 import {
   projectDslRevealRuntimeStatementOwner,
+  projectDslRevealRuntimeTarget,
   queryDslCanvasRevealSourceTarget,
   sourceOwnerForRuntimeElementId,
   type CompiledDslDocument,
-  type DslRevealRuntimeStatementOwnerProjection
+  type DslRevealRuntimeNavigationProjection
 } from "@nuinuicad/nui-language";
 import {
   isDslOutputPreviewRevealSourceTargetStructurallyAvailable,
@@ -122,7 +124,7 @@ export type VscodeCanvasRevealSourceTarget = {
   normalizedSourceOffset: number;
   sourceRevision: number;
   graphRevision: number | null;
-  runtimeProjection?: DslRevealRuntimeStatementOwnerProjection;
+  runtimeProjection?: DslRevealRuntimeNavigationProjection;
 };
 
 export type VscodeCanvasRevealSourceTargetResult =
@@ -409,7 +411,7 @@ const currentGraphRevealAuthorityFor = (
     compiled.statementMap.sourceRevision !== root.sourceRevision
   ) return null;
 
-  return { compiled, statementMap: compiled.statementMap, root, graphRevision };
+  return { compiled, statementMap: compiled.statementMap, elements: compiled.document.elements, root, graphRevision };
 };
 
 type CurrentGraphRevealAuthority = NonNullable<ReturnType<typeof currentGraphRevealAuthorityFor>>;
@@ -458,15 +460,48 @@ const ordinaryGraphRevealFromPublication = (
     compiled, position: state.normalizedSourceOffset,
     source: { normalizedSource: root.normalizedSource, sourceRevision: root.sourceRevision }
   });
-  if (target.status !== "resolved" || target.target.kind !== "statement-owner") return null;
-  const id = ordinaryGraphRuntimeIdAt(authority, target.target.sourceStatementIndex);
+  if (target.status !== "resolved") return null;
+  const sourceTarget = target.target;
+  const ownerIndex = sourceTarget.kind === "statement-owner"
+    ? sourceTarget.sourceStatementIndex
+    : sourceTarget.ownerSourceStatementIndex;
+  if (ownerIndex === null) return null;
+  const id = ordinaryGraphRuntimeIdAt(authority, ownerIndex);
   if (!id) return null;
+
+  let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: [id] };
+  if (sourceTarget.kind === "semantic") {
+    // Only an exact reference authored in this ordinary root statement may use
+    // the Host's graph projection; keep the already-proven owner for fallback.
+    if (sourceTarget.semantic.sourceStatementIndex !== ownerIndex) return null;
+    const reference = sourceTarget.semantic.reference;
+    const destination = reference.target;
+    const { candidates } = projectDslRevealRuntimeTarget({
+      target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime,
+      elements: authority.elements
+    });
+    const directRootTarget = destination?.kind === "sourceGeometry" || destination?.kind === "sourceGeometryProperty";
+    const expectedDirectId = directRootTarget
+      ? (!destination.identity || (destination.identity.documentId === root.documentId &&
+          destination.identity.localIdentity === destination.statementId)) &&
+        authority.statementMap.statementIdByStatementIndex?.get(destination.statementIndex) === destination.statementId
+        ? ordinaryGraphRuntimeIdAt(authority, destination.statementIndex)
+        : null
+      : null;
+    runtimeProjection = {
+      candidates: directRootTarget ? candidates.map(candidate => candidate === expectedDirectId ? candidate : null) : candidates,
+      ownerCandidates: [id],
+      unresolvedCause: !destination || !["resolved", "deferred"].includes(reference.resolution)
+        ? canvasRevealSemanticResolutionCause(sourceTarget.semantic, compiled)
+        : "unresolved"
+    };
+  }
   return {
     status: "resolved",
     value: {
-      target: target.target, documentVersion: document.version,
+      target: sourceTarget, documentVersion: document.version,
       normalizedSourceOffset: state.normalizedSourceOffset, sourceRevision: root.sourceRevision,
-      graphRevision, runtimeProjection: { candidates: [id] }
+      graphRevision, runtimeProjection
     }
   };
 };

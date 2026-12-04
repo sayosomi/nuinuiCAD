@@ -9959,13 +9959,14 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     })));
   });
 
-  it("#1799 dispatches the ordinary current-root figure on cold and warm production Canvas", async () => {
+  it.each([false, true])("#1799 dispatches current-root Reveal on cold and warm production Canvas (reference=%s)", async reference => {
     const directory = await mkdtemp(join(realpathSync(tmpdir()), "nuinui-1799-reveal-"));
     const root = join(directory, "root.nui");
     const library = join(directory, "library.nui");
     const source = [
       "nui 1", 'import "./library.nui" as lib', "instance I = lib::Helper(x: 10)",
-      "line L = segment(start: (0, 40), end: (20, 40))"
+      "line L = segment(start: (0, 40), end: (20, 40))",
+      ...(reference ? ["point A = coordinate(x: 0, y: 0)", "point B = offset(from: A, dx: 1, dy: 0)"] : [])
     ].join("\n");
     const librarySource = [
       "nui 1", "export module Helper(x: number) {",
@@ -9974,7 +9975,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const document = documentFor(root, `file://${root}`, source);
     document.languageId = "nui";
     const editor = editorFor(document);
-    const caret = document.positionAt(source.indexOf("line L") + 5);
+    const caret = document.positionAt(reference ? source.indexOf("A, dx") : source.indexOf("line L") + 5);
     editor.selection = { start: caret, end: caret, active: caret, anchor: caret };
     const host = createVscodeModuleMultiDocumentHost();
     let panel: TestPanel | undefined;
@@ -9985,10 +9986,12 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget")).toBe(true));
       expect(mocks.panels).toHaveLength(0);
       const semantic = await host.languageSemanticSnapshotFor(document as unknown as vscode.TextDocument);
-      const id = semantic?.compiled.document?.elements.find(element => element.name === "L")?.id;
-      if (!semantic || !id) throw new Error("missing current root line from the real compiler");
-      const binding = semantic.compiled.statementMap?.elementIdByStatementIndex.get(3);
+      const id = semantic?.compiled.document?.elements.find(element => element.name === (reference ? "A" : "L"))?.id;
+      if (!semantic || !id) throw new Error("missing current root drawable from the real compiler");
+      const binding = semantic.compiled.statementMap?.elementIdByStatementIndex.get(reference ? 4 : 3);
       expect(binding).toBe(id);
+      const ownerId = semantic.compiled.statementMap?.elementIdByStatementIndex.get(5);
+      if (reference) expect(semantic.compiled.document?.elements.find(element => element.name === "B")?.id).toBe(ownerId);
 
       commandHandlerFor("nuinuiCAD.revealInCanvas")?.();
       await vi.waitFor(() => expect(mocks.panels).toHaveLength(1));
@@ -10004,8 +10007,12 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       const expected = {
         type: "canvasNavigationRequest", documentVersion: document.version,
         graphRevision: semantic.graphRevision, sourceRevision: semantic.sourceRevision,
-        sourceTarget: { kind: "statement-owner", sourceStatementIndex: 3 },
-        runtimeProjection: { candidates: [id] }
+        sourceTarget: reference
+          ? { kind: "semantic", semantic: { referenceText: "A" }, ownerSourceStatementIndex: 5 }
+          : { kind: "statement-owner", sourceStatementIndex: 3 },
+        runtimeProjection: reference
+          ? { candidates: [id], ownerCandidates: [ownerId], unresolvedCause: "unresolved" }
+          : { candidates: [id] }
       };
       await vi.waitFor(() => expect(requests()).toMatchObject([expected]));
       const firstRequestId = requests()[0]!.requestId;

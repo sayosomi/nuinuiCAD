@@ -583,6 +583,71 @@ group Outer {
     }
   });
 
+  it("#1799 resolves an ordinary root reference caret to the referenced drawable without passive graph queries", async () => {
+    const { sourceText: prefix, library } = ordinaryImportCaseFor("C");
+    const sourceText = prefix + "\npoint A = coordinate(x: 0, y: 0)\npoint B = offset(from: A, dx: 1, dy: 0)";
+    const offset = sourceText.indexOf("from: A") + "from: ".length;
+    const editor = createEditorForSource(sourceText, offset);
+    const textEditor = editor as unknown as import("vscode").TextEditor;
+    mocks.activeTextEditor = editor;
+    const session = createLanguageAnalysisSession(sourceText);
+    const snapshot = await graphSemanticSnapshotFor(editor, session, 9, undefined, library);
+    const { compiled } = snapshot;
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(session.runtimeEvaluationSnapshot()).toBeNull();
+    const a = compiled.document?.elements.find(element => element.name === "A");
+    const b = compiled.document?.elements.find(element => element.name === "B");
+    if (!a || !b) throw new Error("missing reference fixture drawables");
+    expect(a.id).not.toBe(b.id);
+    expect(nuiLanguage.queryDslCanvasRevealSourceTarget({
+      source: { normalizedSource: sourceText, sourceRevision: snapshot.sourceRevision },
+      compiled, position: offset
+    })).toMatchObject({
+      status: "resolved",
+      target: { kind: "semantic", semantic: { kind: "geometry-reference", referenceText: "A" } }
+    });
+
+    const canvasRuntime = projectVscodeMultiDocumentCanvasRuntime({ graph: snapshot.graph, compiled, graphRevision: 9 });
+    expect(canvasRuntime).toBeTruthy();
+    const diagnostics = {
+      status: "current", owner: "multi-document", documentVersion: editor.document.version, rootGeneration: 1,
+      snapshot: { documentVersion: editor.document.version, rootGeneration: 1, graphRevision: 9, graph: snapshot.graph, compiled, diagnostics: [] }
+    };
+    mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => snapshot, diagnosticsStateFor: () => diagnostics };
+    const revealQuery = vi.spyOn(nuiLanguage, "queryDslCanvasRevealSourceTarget");
+    try {
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, {
+        type: "multiDocumentGraphPublication", status: "current",
+        hostDocumentUri: snapshot.rootDocumentId, documentVersion: editor.document.version,
+        graph: vscodeMultiDocumentGraphSnapshot(snapshot.graph, 9), canvasRuntime
+      });
+      const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor: () => session, ensureCanvas: () => null });
+      try {
+        const context = () => mocks.executeCommand.mock.calls.filter(
+          ([command, key]) => command === "setContext" && key === VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY
+        ).at(-1)?.[2];
+        await vi.waitFor(() => expect(context()).toBe(true));
+        expect((await sourceTargetAvailabilityForEditorAsync(textEditor, session)).revealInCanvas).toBe(true);
+        expect(revealQuery.mock.calls.filter(([args]) => args.compiled === compiled)).toHaveLength(0);
+        await expect(revealInCanvasSourceTargetForEditor(textEditor, session)).resolves.toMatchObject({
+          status: "resolved", value: {
+            graphRevision: 9, sourceRevision: snapshot.sourceRevision,
+            target: { kind: "semantic", semantic: { referenceText: "A" } },
+            runtimeProjection: { candidates: [a.id], ownerCandidates: [b.id] }
+          }
+        });
+        expect(revealQuery.mock.calls.filter(([args]) => args.compiled === compiled)).toHaveLength(1);
+      } finally {
+        feature.dispose();
+      }
+    } finally {
+      revealQuery.mockRestore();
+      publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, {
+        type: "multiDocumentGraphPublication", status: "unavailable", documentVersion: null, graph: null
+      });
+    }
+  });
+
   it("publishes Reveal availability from the exact graph semantic snapshot for an imported caller", async () => {
     const moduleSource = [
       "nui 1",

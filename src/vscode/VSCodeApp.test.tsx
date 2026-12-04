@@ -2729,6 +2729,66 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
   });
 
+  it.each([false, true])("#1799 selects the graph semantic reference, with existing hidden-target fallback (hidden=%s)", async hidden => {
+    const source = importedRevealRootSource +
+      `\npoint A = coordinate(x: 13, y: 25${hidden ? ", visible: false" : ""})\npoint B = offset(from: A, dx: 20, dy: 0)`;
+    const referenceText = "A, dx";
+    const fixture = await buildImportedRevealFreshnessFixture(source, referenceText);
+    const publication = { ...fixture.publication, hostDocumentUri: fixture.publication.graph.rootDocumentId };
+    expect(fixture.target).toMatchObject({ kind: "semantic", semantic: { referenceText: "A" } });
+    const { compiled } = fixture;
+    if (!compiled.document || !compiled.statementMap || !compiled.majorVersion) throw new Error("missing compiled root");
+    const elements = fixture.runtimePresentation.elements;
+    const a = elements.find(element => element.name === "A")!;
+    const b = elements.find(element => element.name === "B")!;
+    const evaluationEngine = await vi.importActual<typeof import("../geometry/evaluationEngine")>("../geometry/evaluationEngine");
+    const productionContext = await vi.importActual<typeof import("../geometry/productionEvaluationContext")>("../geometry/productionEvaluationContext");
+    drawingCanvasProps.evaluation = evaluationEngine.evaluateElementsReference(elements, productionContext.buildEvaluationOptions({
+      compiledDocument: { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion },
+      evaluationLimitIndex: undefined
+    }));
+    expect(drawingCanvasProps.evaluation.computedGeometry.get(a.id)).toMatchObject({ kind: "point", x: 13, y: 25 });
+    expect(drawingCanvasProps.evaluation.computedGeometry.get(b.id)).toMatchObject({ kind: "point", x: 33, y: 25 });
+    const api = { postMessage: vi.fn() };
+    render(<VSCodeAppForTest api={api} />);
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: {
+        type: "replaceTextDocument", sourceText: source, documentVersion: importedRevealDocumentVersion,
+        hostDocumentUri: publication.hostDocumentUri
+      } }));
+      window.dispatchEvent(new MessageEvent("message", { data: publication }));
+    });
+    expect(useCadDocumentStore.getState().doc.spans.sourceMap.source).not.toBe(source);
+    const request = {
+      type: "canvasNavigationRequest",
+      documentVersion: importedRevealDocumentVersion,
+      normalizedSourceOffset: source.indexOf(referenceText),
+      sourceTarget: fixture.target,
+      sourceRevision: importedRevealGraphRootSourceRevision,
+      graphRevision: importedRevealGraphRevision,
+      runtimeProjection: { candidates: [a.id], ownerCandidates: [b.id], unresolvedCause: "unresolved" }
+    };
+    const send = async (data: object) => {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    await send({ ...request, requestId: 17991, sourceRevision: request.sourceRevision - 1 });
+    expect(api.postMessage).toHaveBeenCalledWith({
+      type: "canvasNavigationResult", requestId: 17991, status: "failed", reason: "source-mismatch"
+    });
+    expect(useCadUiStore.getState().selectedElementId).toBeNull();
+    await send({ ...request, requestId: 17992, runtimeProjection: { candidates: [a.id] } });
+    expect(api.postMessage).toHaveBeenCalledWith({
+      type: "canvasNavigationResult", requestId: 17992, status: "failed", reason: "source-mismatch"
+    });
+    await send({ ...request, requestId: 17993 });
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([hidden ? b.id : a.id]);
+    expect(api.postMessage).toHaveBeenCalledWith({
+      type: "canvasNavigationResult", requestId: 17993, status: "resolved",
+      degradations: hidden ? [{ kind: "owner-fallback", cause: "hidden", referenceText: "A" }] : []
+    });
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+  });
+
   it("fails closed for an imported statement-owner request without its graph runtime projection", async () => {
     const fixture = await buildImportedRevealFreshnessFixture();
     const publication = { ...fixture.publication, hostDocumentUri: fixture.publication.graph.rootDocumentId };

@@ -9,7 +9,7 @@ import type {
   DslCanvasRevealFailureReason,
   DslCanvasRevealSourceTarget
 } from "@nuinuicad/nui-language";
-import type { DslRevealRuntimeStatementOwnerProjection } from "@nuinuicad/nui-language";
+import type { DslRevealRuntimeNavigationProjection } from "@nuinuicad/nui-language";
 import type {
   VscodeCanvasRibbonId,
   VscodeCanvasRibbonPositions
@@ -236,7 +236,7 @@ export type VscodeCanvasNavigationRequest =
       sourceTarget: DslCanvasRevealSourceTarget;
       sourceRevision: number;
       graphRevision: number;
-      runtimeProjection?: DslRevealRuntimeStatementOwnerProjection;
+      runtimeProjection?: DslRevealRuntimeNavigationProjection;
     };
 
 /** Host-checkable identity of the imported graph used to prepare a Canvas edit. */
