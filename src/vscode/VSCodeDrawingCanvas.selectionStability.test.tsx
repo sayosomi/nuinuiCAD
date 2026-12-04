@@ -79,7 +79,18 @@ const evaluationState = (
 const renderCurrent = (
   evaluation: EvaluationResult,
   state: EvaluationEngineState,
-  multiDocumentRuntimePresentation?: VscodeMultiDocumentCanvasRuntimePresentation | null
+  multiDocumentRuntimePresentation?: VscodeMultiDocumentCanvasRuntimePresentation | null,
+  options: {
+    suppressUnverifiedGeometry?: boolean;
+    coordinatePointCreationActive?: boolean;
+    staleCanvasPresentation?: {
+      status: "loading" | "ready" | "failed";
+      currentGraphRevision: number;
+      currentSourceRevision: number;
+      lastGoodGraphRevision: number;
+      lastGoodSourceRevision: number;
+    } | null;
+  } = {}
 ) => (
   <VSCodeDrawingCanvas
     evaluation={evaluation}
@@ -88,6 +99,7 @@ const renderCurrent = (
     multiDocumentRuntimePresentation={multiDocumentRuntimePresentation}
     postCanonicalSourceText={vi.fn()}
     currentReferencePickAuthorityFor={() => null}
+    {...options}
   />
 );
 
@@ -460,6 +472,30 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
     expect(postCanonicalSourceText).not.toHaveBeenCalled();
 
+    const confirmedHistory = useCadDocumentStore.getState().selectionPast;
+    const confirmedRightClick = new MouseEvent("contextmenu", {
+      bubbles: true,
+      clientX: 450,
+      clientY: 350
+    });
+    const confirmedRightClickPreventDefault = vi.spyOn(confirmedRightClick, "preventDefault");
+    viewport.dispatchEvent(confirmedRightClick);
+    const confirmedContext = JSON.parse(viewport.dataset.vscodeContext ?? "{}");
+    expect(confirmedContext).toMatchObject({
+      webviewSection: "element",
+      "nuinuiCAD.canvasHasSelection": true
+    });
+    expect(confirmedContext).not.toHaveProperty("nuinuiCAD.canvasPointerWorldX");
+    expect(confirmedContext).not.toHaveProperty("nuinuiCAD.canvasPointerWorldY");
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementId: idOf("B"),
+      selectedElementIds: [idOf("B")],
+      selectionAnchorElementId: idOf("B")
+    });
+    expect(useCadDocumentStore.getState().selectionPast).toEqual(confirmedHistory);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(confirmedRightClickPreventDefault).not.toHaveBeenCalled();
+
     act(() => {
       expect(useCadDocumentStore.getState().undoCanvasSelection()).toBe(true);
     });
@@ -672,6 +708,24 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(useCadUiStore.getState().selectedElementId).toBe(selectedA);
     expect(selectedPointCount(view.container)).toBe(1);
     expect(selectedGlowCount(view.container)).toBe(1);
+
+    const staleViewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport");
+    if (!staleViewport) throw new Error("Expected Canvas viewport while the previous frame is pinned");
+    const staleSourceBeforeContext = useCadDocumentStore.getState().sourceText;
+    const staleElementsBeforeContext = useCadDocumentStore.getState().elements;
+    const staleHistoryBeforeContext = useCadDocumentStore.getState().selectionPast;
+    fireEvent.contextMenu(staleViewport, { button: 2, clientX: 450, clientY: 350 });
+    const staleContext = JSON.parse(staleViewport.dataset.vscodeContext ?? "{}");
+    expect(staleContext).toMatchObject({
+      webviewSection: "blank",
+      "nuinuiCAD.canvasHasSelection": true
+    });
+    expect(staleContext["nuinuiCAD.canvasPointerWorldX"]).toBe(200);
+    expect(staleContext["nuinuiCAD.canvasPointerWorldY"]).toBe(-150);
+    expect(useCadUiStore.getState().selectedElementId).toBe(selectedA);
+    expect(useCadDocumentStore.getState().selectionPast).toEqual(staleHistoryBeforeContext);
+    expect(useCadDocumentStore.getState().sourceText).toBe(staleSourceBeforeContext);
+    expect(useCadDocumentStore.getState().elements).toBe(staleElementsBeforeContext);
 
     const errorfulEvaluation = evaluateElements(errorfulState.elements);
     await act(async () => {
@@ -888,12 +942,252 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport");
     const line = view.container.querySelector<SVGLineElement>(".drawing-overlay line");
     if (!viewport || !line) throw new Error("Expected Canvas viewport and rendered SVG line overlay");
+    const selectionBefore = {
+      selectedElementId: useCadUiStore.getState().selectedElementId,
+      selectedElementIds: [...useCadUiStore.getState().selectedElementIds],
+      selectionAnchorElementId: useCadUiStore.getState().selectionAnchorElementId
+    };
 
     fireEvent.contextMenu(line, { button: 2, ...renderedLineMidpoint(line) });
 
     expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")).toMatchObject({
       webviewSection: "element"
     });
+    expect(useCadUiStore.getState()).toMatchObject(selectionBefore);
+  });
+
+  it("uses a committed selection for blank Canvas context without changing selection or blank pointer context after clear", () => {
+    useCadDocumentStore.getState().replaceTextDocument(baseline, {
+      currentFilePath: null,
+      dirtySinceSave: false
+    });
+    const documentBefore = useCadDocumentStore.getState();
+    const evaluation = evaluateElements(documentBefore.elements);
+    const view = render(renderCurrent(
+      evaluation,
+      evaluationState(evaluation, documentBefore.compiledDocumentRevision, documentBefore.compiledDocumentRevision)
+    ));
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport");
+    const elementA = documentBefore.elements.find((element) => element.name === "A");
+    if (!viewport || !elementA) throw new Error("Expected Canvas viewport and fixture point A");
+
+    act(() => useCadUiStore.getState().setSelectedElementId(elementA.id));
+    const selectionBefore = {
+      selectedElementId: useCadUiStore.getState().selectedElementId,
+      selectedElementIds: [...useCadUiStore.getState().selectedElementIds],
+      selectionAnchorElementId: useCadUiStore.getState().selectionAnchorElementId
+    };
+    const historyBefore = {
+      past: useCadDocumentStore.getState().selectionPast,
+      future: useCadDocumentStore.getState().selectionFuture
+    };
+    const sourceBefore = useCadDocumentStore.getState().sourceText;
+    const elementsBefore = useCadDocumentStore.getState().elements;
+    const selectedBlankEvent = new MouseEvent("contextmenu", {
+      bubbles: true,
+      clientX: 450,
+      clientY: 350
+    });
+    const selectedBlankPreventDefault = vi.spyOn(selectedBlankEvent, "preventDefault");
+    viewport.dispatchEvent(selectedBlankEvent);
+
+    const selectedContext = JSON.parse(viewport.dataset.vscodeContext ?? "{}");
+    expect(selectedContext).toMatchObject({
+      webviewSection: "element",
+      "nuinuiCAD.canvasHasSelection": true
+    });
+    expect(selectedContext).not.toHaveProperty("nuinuiCAD.canvasPointerWorldX");
+    expect(selectedContext).not.toHaveProperty("nuinuiCAD.canvasPointerWorldY");
+    expect(useCadUiStore.getState()).toMatchObject(selectionBefore);
+    expect(useCadDocumentStore.getState().selectionPast).toEqual(historyBefore.past);
+    expect(useCadDocumentStore.getState().selectionFuture).toEqual(historyBefore.future);
+    expect(useCadDocumentStore.getState().sourceText).toBe(sourceBefore);
+    expect(useCadDocumentStore.getState().elements).toBe(elementsBefore);
+    expect(selectedBlankPreventDefault).not.toHaveBeenCalled();
+
+    act(() => useCadUiStore.getState().setSelectedElementId(null));
+    const clearedBlankEvent = new MouseEvent("contextmenu", {
+      bubbles: true,
+      clientX: 450,
+      clientY: 350
+    });
+    viewport.dispatchEvent(clearedBlankEvent);
+    const clearedContext = JSON.parse(viewport.dataset.vscodeContext ?? "{}");
+    expect(clearedContext).toMatchObject({ webviewSection: "blank" });
+    expect(clearedContext["nuinuiCAD.canvasPointerWorldX"]).toBe(200);
+    expect(clearedContext["nuinuiCAD.canvasPointerWorldY"]).toBe(-150);
+  });
+
+  it("keeps the existing single and multiple selection targets when right-clicking another element or blank space", () => {
+    useCadDocumentStore.getState().replaceTextDocument(baseline, {
+      currentFilePath: null,
+      dirtySinceSave: false
+    });
+    const state = useCadDocumentStore.getState();
+    const evaluation = evaluateElements(state.elements);
+    const idOf = (name: string) => state.elements.find((element) => element.name === name)!.id;
+    const pointAId = idOf("A");
+    const pointBId = idOf("B");
+    const view = render(renderCurrent(
+      evaluation,
+      evaluationState(evaluation, state.compiledDocumentRevision, state.compiledDocumentRevision)
+    ));
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport");
+    const line = view.container.querySelector<SVGLineElement>(".drawing-overlay line");
+    if (!viewport || !line) throw new Error("Expected Canvas viewport and rendered fixture line");
+
+    act(() => useCadUiStore.getState().setSelectedElementId(pointAId));
+    fireEvent.contextMenu(line, { button: 2, ...renderedLineMidpoint(line) });
+    expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")).toMatchObject({
+      webviewSection: "element",
+      "nuinuiCAD.canvasHasSelection": true
+    });
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementId: pointAId,
+      selectedElementIds: [pointAId],
+      selectionAnchorElementId: pointAId
+    });
+
+    act(() => useCadUiStore.getState().setSelectedElementIds([pointAId, pointBId], pointAId));
+    fireEvent.contextMenu(viewport, { button: 2, clientX: 450, clientY: 350 });
+    expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")).toMatchObject({
+      webviewSection: "element",
+      "nuinuiCAD.canvasHasSelection": true
+    });
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementId: pointAId,
+      selectedElementIds: [pointAId, pointBId],
+      selectionAnchorElementId: pointAId
+    });
+  });
+
+  it("keeps invalidated selection IDs in blank context without granting element context", () => {
+    useCadDocumentStore.getState().replaceTextDocument(baseline, {
+      currentFilePath: null,
+      dirtySinceSave: false
+    });
+    const state = useCadDocumentStore.getState();
+    const evaluation = evaluateElements(state.elements);
+    const pointAId = state.elements.find((element) => element.name === "A")!.id;
+    const view = render(renderCurrent(
+      evaluation,
+      evaluationState(evaluation, state.compiledDocumentRevision, state.compiledDocumentRevision)
+    ));
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    act(() => useCadUiStore.getState().setSelectedElementId(pointAId));
+    act(() => useCadUiStore.getState().invalidateCanvasSelectionEligibility());
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([pointAId]);
+    expect(useCadUiStore.getState().canvasSelectionEligibleElementIds).toBeNull();
+
+    fireEvent.contextMenu(viewport, { button: 2, clientX: 450, clientY: 350 });
+
+    expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")).toMatchObject({
+      webviewSection: "blank",
+      "nuinuiCAD.canvasHasSelection": true
+    });
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([pointAId]);
+  });
+
+  it("does not promote preview geometry selections to committed element context", () => {
+    useCadDocumentStore.getState().replaceTextDocument(baseline, {
+      currentFilePath: null,
+      dirtySinceSave: false
+    });
+    const state = useCadDocumentStore.getState();
+    const evaluation = evaluateElements(state.elements);
+    const pointAId = state.elements.find((element) => element.name === "A")!.id;
+    const view = render(renderCurrent(
+      evaluation,
+      evaluationState(evaluation, state.compiledDocumentRevision, state.compiledDocumentRevision)
+    ));
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    act(() => useCadUiStore.getState().setSelectedElementId(pointAId));
+    act(() => useCadDocumentStore.setState({
+      previewElements: [...useCadDocumentStore.getState().elements],
+      previewEvaluationLimitIndex: null
+    }));
+    expect(useCadDocumentStore.getState().previewElements).not.toBeNull();
+
+    fireEvent.contextMenu(viewport, { button: 2, clientX: 450, clientY: 350 });
+
+    expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")).toMatchObject({
+      webviewSection: "blank"
+    });
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([pointAId]);
+  });
+
+  it("does not promote an unverified presentation or an active Canvas modal selection", () => {
+    useCadDocumentStore.getState().replaceTextDocument(baseline, {
+      currentFilePath: null,
+      dirtySinceSave: false
+    });
+    const state = useCadDocumentStore.getState();
+    const evaluation = evaluateElements(state.elements);
+    const revision = state.compiledDocumentRevision;
+    const pointAId = state.elements.find((element) => element.name === "A")!.id;
+    const unverifiedView = render(renderCurrent(
+      evaluation,
+      evaluationState(evaluation, revision, revision),
+      null,
+      { suppressUnverifiedGeometry: true }
+    ));
+    const unverifiedViewport = unverifiedView.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    act(() => useCadUiStore.setState({
+      selectedElementId: pointAId,
+      selectedElementIds: [pointAId],
+      selectionAnchorElementId: pointAId,
+      selectionSubject: { kind: "elements" }
+    }));
+    fireEvent.contextMenu(unverifiedViewport, { button: 2, clientX: 450, clientY: 350 });
+    expect(JSON.parse(unverifiedViewport.dataset.vscodeContext ?? "{}")).toMatchObject({
+      webviewSection: "blank"
+    });
+
+    unverifiedView.unmount();
+    useCadUiStore.setState(initialCadUiState());
+    const modalView = render(renderCurrent(
+      evaluation,
+      evaluationState(evaluation, revision, revision),
+      null,
+      { coordinatePointCreationActive: true }
+    ));
+    const modalViewport = modalView.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    act(() => useCadUiStore.getState().setSelectedElementId(pointAId));
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([pointAId]);
+    fireEvent.contextMenu(modalViewport, { button: 2, clientX: 450, clientY: 350 });
+    expect(JSON.parse(modalViewport.dataset.vscodeContext ?? "{}")).toMatchObject({
+      webviewSection: "blank"
+    });
+  });
+
+  it("does not promote a stale frame pinned for a module graph", async () => {
+    useCadDocumentStore.getState().replaceTextDocument(baseline, {
+      currentFilePath: null,
+      dirtySinceSave: false
+    });
+    const state = useCadDocumentStore.getState();
+    const pointAId = state.elements.find((element) => element.name === "A")!.id;
+    const evaluation = evaluateElements(state.elements);
+    const currentState = evaluationState(evaluation, state.compiledDocumentRevision, state.compiledDocumentRevision);
+    const graph = multiDocumentRuntimePresentationFor(
+      state.compiledDocumentRevision,
+      state.elements,
+      pointAId
+    );
+    const view = render(renderCurrent(evaluation, currentState, graph));
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    act(() => useCadUiStore.getState().setSelectedElementId(pointAId));
+
+    await act(async () => {
+      view.rerender(renderCurrent(evaluation, { ...currentState, isStale: true }, graph));
+      await Promise.resolve();
+    });
+
+    fireEvent.contextMenu(viewport, { button: 2, clientX: 450, clientY: 350 });
+    expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")).toMatchObject({
+      webviewSection: "blank"
+    });
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([pointAId]);
   });
 
   it("keeps blank Canvas right-click on the blank context path", () => {
@@ -912,8 +1206,16 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
 
     fireEvent.contextMenu(viewport, { button: 2, clientX: 450, clientY: 350 });
 
-    expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")).toMatchObject({
+    const context = JSON.parse(viewport.dataset.vscodeContext ?? "{}");
+    expect(context).toMatchObject({
       webviewSection: "blank"
+    });
+    expect(context["nuinuiCAD.canvasPointerWorldX"]).toBe(200);
+    expect(context["nuinuiCAD.canvasPointerWorldY"]).toBe(-150);
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementId: null,
+      selectedElementIds: [],
+      selectionAnchorElementId: null
     });
   });
 

@@ -134,6 +134,8 @@ export type CanvasHostAdapter = {
   publishCanvasContextMenu?: (context: {
     kind: CanvasContextMenuKind;
     pointer?: CanvasWorldPoint;
+    /** True only for an ordinary Canvas context-menu event outside transient UI. */
+    selectionPriorityEligible?: boolean;
   }) => void;
   /** Publishes the latest finite pointer position in world millimetres. */
   publishCanvasPointerPosition?: (pointer: CanvasWorldPoint) => void;
