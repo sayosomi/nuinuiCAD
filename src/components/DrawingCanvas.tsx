@@ -1592,6 +1592,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setOverlapCandidateSession(next);
   }, [previewOverlapSelection]);
 
+  const confirmOverlapCandidate = useCallback((index: number) => {
+    const session = overlapCandidateSessionRef.current;
+    if (!session || !Number.isInteger(index) || index < 0 || index >= session.candidates.length) return;
+    activateOverlapCandidate(index);
+    finalizeOverlapSession();
+  }, [activateOverlapCandidate, finalizeOverlapSession]);
+
   const cycleOverlapCandidate = useCallback((offset: number) => {
     const session = overlapCandidateSessionRef.current;
     if (!session) return;
@@ -3026,7 +3033,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             onApplyMeasurementCandidate={applyMeasurementCandidate}
             onApplyPointPickCandidate={applyPointPickCandidate}
             onApplyLinePickCandidate={applyLinePickCandidate}
-            onActivateOverlapCandidate={activateOverlapCandidate}
+            onActivateOverlapCandidate={confirmOverlapCandidate}
             onFocusCanvas={() => canvasFocusRef.current?.focus()}
             presentation={hostAdapter.presentation}
           />
