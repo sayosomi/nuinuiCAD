@@ -208,6 +208,57 @@ it.each([
   } finally { spy.mockRestore(); }
 });
 
+it.each([true, false])("#1843 omitted triggerKind listing does not search (typo=%s)", (typo) => {
+  const document = documentFor(issue1843Source);
+  const session = createLanguageAnalysisSession(issue1843Source);
+  const provider = createNuiChoiceQuickFixProvider(() => session);
+  const spy = vi.spyOn(canonicalTypoQuery, "queryDslTypoSuggestions");
+  try {
+    const actions = actionsFor(document, provider, issue1843Context(typo));
+    expect(actions.map((action) => action.title)).toEqual(typo
+      ? ["Search for typo corrections..."]
+      : ["Replace with 'left'", "Replace with 'right'"]);
+    expect(spy).not.toHaveBeenCalled();
+  } finally { spy.mockRestore(); }
+});
+
+it("#1843 applying an ordinary Choice fix never searches even with two typos present", async () => {
+  const document = documentFor(issue1843Source);
+  const session = createLanguageAnalysisSession(issue1843Source);
+  mocks.textDocuments.push(document);
+  const provider = createNuiChoiceQuickFixProvider(() => session);
+  const apply = createNuiChoiceQuickFixApplyHandler(() => session);
+  const diagnostic = issue1843Context(false);
+  const spy = vi.spyOn(canonicalTypoQuery, "queryDslTypoSuggestions");
+  try {
+    const actions = actionsFor(document, provider, diagnostic);
+    const left = actions.find((action) => action.title === "Replace with 'left'");
+    expect(left?.command?.command).toBe(NUI_CHOICE_QUICK_FIX_APPLY_COMMAND);
+    expect(spy).not.toHaveBeenCalled();
+
+    await apply(left?.command?.arguments?.[0]);
+    expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
+    expect(mocks.applyEdit.mock.calls[0]?.[0].edits).toEqual([
+      {
+        uri: document.uri,
+        // Replace the literal name only, preserving the fixture's @ prefix.
+        range: new vscode.Range(new vscode.Position(1498, 35), new vscode.Position(1498, 41)),
+        newText: "left"
+      }
+    ]);
+    expect(mocks.showQuickPick).not.toHaveBeenCalled();
+    expect(spy).not.toHaveBeenCalled();
+
+    // Explicit typo search on the same unwarmed session proves the spy is live.
+    const [search] = actionsFor(document, provider, issue1843Context(true));
+    expect(search?.title).toBe("Search for typo corrections...");
+    mocks.showQuickPick.mockResolvedValueOnce(undefined);
+    await apply(search?.command?.arguments?.[0]);
+    expect(spy.mock.calls.map(([request]) => request.diagnostic.line)).toEqual([1497]);
+    expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
+  } finally { spy.mockRestore(); }
+});
+
 it("#1843 Base oracle: local diagnostics do not search or warm the cache", () => {
   const session = createLanguageAnalysisSession(issue1843Source);
   const spy = vi.spyOn(canonicalTypoQuery, "queryDslTypoSuggestions");
