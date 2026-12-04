@@ -331,6 +331,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const latestHostDocumentVersionRef = useRef<number | null>(null);
   const surfaceCompilerFailureRef = useRef<VscodeSurfaceCompilerFailure | null>(null);
   const multiDocumentGraphPublicationRef = useRef<VscodeMultiDocumentGraphPublication | null>(null);
+  const publishedGraphObservationRef = useRef<{ documentVersion: number; hostDocumentUri: string } | null>(null);
   const lastGraphPublicationRef = useRef<{ rootDocumentId: string; revision: number } | null>(null);
   const evaluationOnlySourceRef = useRef<{
     documentVersion: number; hostDocumentUri: string; normalizedSource: string;
@@ -1490,10 +1491,63 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, [canvasSelectionEligibleElementIds, compiledDocumentRevision, elements, sourceRevision, sourceText, tryApplyPendingCanvasSelectionRestore]);
 
   const publishCanvasObservation = useCallback((documentVersion: number) => {
-    const current = currentAuthoritativeDocument(documentVersion);
-    if (!current) return;
+    const currentHost = currentHostSourceAuthorityFor(documentVersion);
+    const publication = multiDocumentGraphPublicationRef.current;
     const runtimePresentation = multiDocumentRuntimePresentationRef.current;
+    const hostDocumentUri = currentHost?.source.hostDocumentUri;
     const uiState = useCadUiStore.getState();
+    // Only the validated, non-identity runtime is installed alongside its
+    // publication; a newly received publication clears the runtime immediately.
+    if (
+      currentHost &&
+      hostDocumentUri &&
+      runtimePresentation &&
+      publication?.status === "current" &&
+      publication.documentVersion === documentVersion &&
+      publication.hostDocumentUri === hostDocumentUri &&
+      publication.graph.rootSource.normalizedSource === currentHost.source.normalizedSource &&
+      lastAuthoritativeHostSourceSnapshotRef.current?.documentEpoch === canvasDocumentEpochRef.current
+    ) {
+      const selectedElementIds = uiState.selectionSubject.kind === "elements"
+        ? uiState.selectedElementIds.filter(id =>
+            uiState.canvasSelectionEligibleElementIds?.has(id) &&
+            runtimePresentation.elements.some(element => element.id === id))
+        : [];
+      const selectedElementId = uiState.selectedElementId;
+      api.postMessage({
+        type: "canvasObservationPublication",
+        snapshot: canvasObservationSnapshot({
+          documentVersion,
+          selectedElementIds,
+          selectedElementId: selectedElementId && selectedElementIds.includes(selectedElementId)
+            ? selectedElementId
+            : null,
+          elements: runtimePresentation.elements,
+          moduleMaterialization: runtimePresentation.moduleMaterialization,
+          selectionSubject: uiState.selectionSubject,
+          compiledDocumentRevision: runtimePresentation.graphRevision,
+          previewActive: currentHost.state.previewElements !== null,
+          evaluationState: evaluationStateRef.current,
+          runtimePresentationActive: true
+        })
+      });
+      publishedGraphObservationRef.current = { documentVersion, hostDocumentUri };
+      return;
+    }
+
+    const current = currentAuthoritativeDocument(documentVersion);
+    const publishedGraph = publishedGraphObservationRef.current;
+    if (!current) {
+      const authority = lastAuthoritativeHostSourceSnapshotRef.current;
+      if (publishedGraph?.documentVersion === documentVersion &&
+        publishedGraph.hostDocumentUri === authority?.hostDocumentUri &&
+        authority?.documentVersion === documentVersion) {
+        api.postMessage({ type: "canvasObservationPublication", snapshot: null, documentVersion });
+        publishedGraphObservationRef.current = null;
+      }
+      return;
+    }
+    publishedGraphObservationRef.current = null;
     api.postMessage({
       type: "canvasObservationPublication",
       snapshot: canvasObservationSnapshot({
@@ -1508,16 +1562,15 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           bindingIssueDiagnostics: current.state.bindingIssueDiagnostics,
           typedDependencyGraph: current.state.typedDependencyGraph
         },
-        elements: runtimePresentation?.elements ?? current.state.elements,
-        moduleMaterialization: runtimePresentation?.moduleMaterialization ?? current.state.doc.moduleMaterialization,
+        elements: current.state.elements,
+        moduleMaterialization: current.state.doc.moduleMaterialization,
         selectionSubject: uiState.selectionSubject,
-        compiledDocumentRevision: runtimePresentation?.graphRevision ?? current.state.compiledDocumentRevision,
+        compiledDocumentRevision: current.state.compiledDocumentRevision,
         previewActive: current.state.previewElements !== null,
-        evaluationState: evaluationStateRef.current,
-        runtimePresentationActive: runtimePresentation !== null
+        evaluationState: evaluationStateRef.current
       })
     });
-  }, [api, currentAuthoritativeDocument]);
+  }, [api, currentAuthoritativeDocument, currentHostSourceAuthorityFor]);
 
   const applyPendingCoordinatePointConversionSelection = useCallback(() => {
     const pending = pendingCoordinatePointConversionSelectionRef.current;
@@ -1691,10 +1744,22 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   useEffect(() => {
     const documentVersion = latestHostDocumentVersionRef.current;
-    if (documentVersion !== null) {
-      publishCanvasObservation(documentVersion);
-      publishInlineModuleCanvasTargets(documentVersion);
-    }
+    if (documentVersion !== null) publishCanvasObservation(documentVersion);
+  }, [
+    canvasSelectionEligibleElementIds,
+    compiledDocumentRevision,
+    evaluationState,
+    multiDocumentGraphPublication,
+    multiDocumentRuntimePresentation,
+    observationSelectedElementIds,
+    observationSelectionSubject,
+    previewActive,
+    publishCanvasObservation
+  ]);
+
+  useEffect(() => {
+    const documentVersion = latestHostDocumentVersionRef.current;
+    if (documentVersion !== null) publishInlineModuleCanvasTargets(documentVersion);
   }, [
     compiledDocumentRevision,
     evaluationState,
@@ -1702,7 +1767,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     observationSelectedElementIds,
     observationSelectionSubject,
     previewActive,
-    publishCanvasObservation,
     publishInlineModuleCanvasTargets
   ]);
 

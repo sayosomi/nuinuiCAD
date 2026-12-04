@@ -1,3 +1,4 @@
+import type { VscodeCanvasObservationPayload } from "../../src/vscode/canvasObservationProtocol";
 import type { CompilerDiagnostic } from "./compilerDiagnostics";
 import type {
   VscodeCanvasObservationSnapshot,
@@ -129,17 +130,18 @@ export class VscodeObservationState {
     sessionSurfaceKind: VscodeWebviewSurfaceKind;
     sessionIsCurrent: boolean;
     currentDocumentVersion: number;
-    snapshot: VscodeCanvasObservationSnapshot;
-  }): boolean {
+  } & VscodeCanvasObservationPayload): boolean {
     this.refreshHostFacts();
     if (!input.sessionIsCurrent || input.sessionSurfaceKind !== "canvas") return false;
     const hostDocument = this.hostFacts.get(input.sessionDocumentUri);
     if (!hostDocument) return false;
     if (hostDocument.documentVersion !== input.currentDocumentVersion) return false;
-    if (input.snapshot.documentVersion !== input.currentDocumentVersion) return false;
+    const publicationVersion = input.snapshot === null ? input.documentVersion : input.snapshot.documentVersion;
+    if (publicationVersion !== input.currentDocumentVersion) return false;
     if (!hostDocument.canvasSessionPresent) return false;
 
-    this.canvasByDocument.set(input.sessionDocumentUri, input.snapshot);
+    if (input.snapshot === null) this.invalidateCanvasRuntime(input.sessionDocumentUri);
+    else this.canvasByDocument.set(input.sessionDocumentUri, input.snapshot);
     return true;
   }
 

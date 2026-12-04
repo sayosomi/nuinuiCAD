@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
-import type { VscodeCanvasObservationSnapshot, VscodeWebviewSurfaceKind } from "../../src/vscode/protocol";
+import type { VscodeWebviewSurfaceKind } from "../../src/vscode/protocol";
+import type { VscodeCanvasObservationPayload } from "../../src/vscode/canvasObservationProtocol";
 import {
   vscodeObservationState,
   type VscodeObservationHostFacts,
@@ -17,8 +18,7 @@ export type VscodeObservationCanvasPublication = {
   sessionSurfaceKind: VscodeWebviewSurfaceKind;
   sessionIsCurrent: boolean;
   currentDocumentVersion: number;
-  snapshot: VscodeCanvasObservationSnapshot;
-};
+} & VscodeCanvasObservationPayload;
 
 export type VscodeObservationFeatureHost = {
   hostDocuments: () => readonly VscodeObservationHostDocument[];
