@@ -5025,7 +5025,10 @@ export const compileDslDocument = (
     ...sourceOutputPlacementDiagnostics,
     ...compiled.diagnostics.map((diagnostic) =>
       (diagnostic.code === "undefined-geometry-reference" || diagnostic.code === "unused-drawing-style" ||
-        diagnostic.code === "source-reference-undefined")
+        diagnostic.code === "source-reference-undefined" ||
+        (diagnostic.logicalSpan !== undefined && diagnostic.statementIndex !== undefined &&
+          (diagnostic.code === "module-undefined-export" || diagnostic.code === "module-private-member" ||
+            diagnostic.code === "module-geometry-type-mismatch")))
         ? projectCompilerDiagnostic(diagnostic)
         : diagnostic
     ),
