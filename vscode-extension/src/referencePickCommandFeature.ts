@@ -1,5 +1,6 @@
 import { projectReferencePickGraphSnapshot } from "../../src/vscode/referencePickGraphSnapshot";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
+import { latestVscodeMultiDocumentGraphPublicationFor } from "../../src/vscode/vscodeWebviewSession";
 import {
   sameOutputPreviewGraphAuthority,
   type VscodeOutputPreviewGraphAuthority
@@ -9,6 +10,7 @@ import * as vscode from "vscode";
 import {
   projectDslRevealRuntimeStatementOwner,
   queryDslCanvasRevealSourceTarget,
+  sourceOwnerForRuntimeElementId,
   type CompiledDslDocument,
   type DslRevealRuntimeStatementOwnerProjection
 } from "@nuinuicad/nui-language";
@@ -371,9 +373,67 @@ const graphSemanticSnapshotFor = async (
   return host.languageSemanticSnapshotFor(document);
 };
 
-/** Resolve Reveal once from the exact graph snapshot when the target is an
- * imported Module caller, while retaining the established local path for all
- * other targets. */
+// Reuse the already-published Canvas authority. This lookup must not activate a
+// graph rebuild or project/evaluate a second Canvas from menu/selection events.
+const canvasPublicationFor = (document: vscode.TextDocument) =>
+  latestVscodeMultiDocumentGraphPublicationFor(document.uri.toString());
+
+const ordinaryGraphRevealFromPublication = (
+  document: vscode.TextDocument,
+  state: EditorRevealQueryState,
+  publication: ReturnType<typeof canvasPublicationFor>
+): Extract<VscodeCanvasRevealSourceTargetResult, { status: "resolved" }> | null => {
+  if (publication?.status !== "current" || publication.documentVersion !== document.version) return null;
+  const runtime = publication.canvasRuntime;
+  if (!runtime || runtime.rootOnly || runtime.identityOnly || runtime.evaluationOnly || !runtime.preparedRustEvaluation.rustEligible) return null;
+  const current = activeVscodeMultiDocumentHost()?.diagnosticsStateFor?.(document);
+  if (current?.status !== "current" || current.owner !== "multi-document" || current.documentVersion !== document.version) return null;
+  const { graph, graphRevision, compiled } = current.snapshot;
+  const root = graph.rootSource;
+  const rootId = String(canonicalVscodeDocumentId(document.uri));
+  if (
+    !graph.valid || root.kind !== "root-current" || String(root.documentId) !== rootId ||
+    String(graph.rootDocumentId) !== rootId || root.normalizedSource !== state.source.normalizedSource ||
+    current.snapshot.documentVersion !== document.version || current.snapshot.rootGeneration !== current.rootGeneration ||
+    publication.hostDocumentUri !== rootId || publication.graph.rootDocumentId !== rootId ||
+    publication.graph.rootSource.documentId !== rootId || !publication.graph.valid ||
+    publication.graph.rootSource.normalizedSource !== root.normalizedSource ||
+    publication.graph.revision !== graphRevision || publication.graph.rootSource.sourceRevision !== root.sourceRevision ||
+    runtime.rootDocumentId !== rootId || runtime.graphRevision !== graphRevision ||
+    runtime.rootSourceRevision !== root.sourceRevision ||
+    !compiled?.document || !compiled.statementMap ||
+    compiled.moduleRuntimeContext?.graph !== graph ||
+    compiled.spans.sourceMap.source !== root.normalizedSource ||
+    compiled.spans.sourceMap.sourceRevision !== root.sourceRevision ||
+    compiled.statementMap.sourceRevision !== root.sourceRevision
+  ) return null;
+
+  const target = queryDslCanvasRevealSourceTarget({
+    compiled, position: state.normalizedSourceOffset,
+    source: { normalizedSource: root.normalizedSource, sourceRevision: root.sourceRevision }
+  });
+  if (target.status !== "resolved" || target.target.kind !== "statement-owner") return null;
+  const index = target.target.sourceStatementIndex;
+  const id = compiled.statementMap.elementIdByStatementIndex.get(index);
+  if (!id) return null;
+  const owner = sourceOwnerForRuntimeElementId({
+    statementMap: compiled.statementMap, moduleMaterialization: compiled.moduleMaterialization
+  }, id);
+  // A same-index imported body is never an ordinary owner in this exact root.
+  if (owner?.kind !== "ordinary" || owner.sourceStatementIndex !== index ||
+      owner.statement.sourceRevision !== root.sourceRevision) return null;
+  return {
+    status: "resolved",
+    value: {
+      target: target.target, documentVersion: document.version,
+      normalizedSourceOffset: state.normalizedSourceOffset, sourceRevision: root.sourceRevision,
+      graphRevision, runtimeProjection: { candidates: [id] }
+    }
+  };
+};
+
+/** Resolve imported callers and ordinary owners in the current graph-backed
+ * Canvas, while retaining the established local path for other targets. */
 export const revealInCanvasSourceTargetForEditor = async (
   editor: vscode.TextEditor,
   languageAnalysisSession: NuiLanguageAnalysisSession
@@ -404,6 +464,9 @@ export const revealInCanvasSourceTargetForEditor = async (
       editor.document.offsetAt(editor.selection.active)
     ) !== capturedOffset
   ) return { status: "failed", reason: "source-mismatch" };
+
+  const ordinary = ordinaryGraphRevealFromPublication(document, state, canvasPublicationFor(document));
+  if (ordinary) return ordinary;
 
   if (
     graphSemantic &&
@@ -625,8 +688,15 @@ type LocalSourceTargetContext = {
 const localSourceTargetContextFor = (
   editor: vscode.TextEditor,
   state: ReferencePickEditorState | null,
-  outputGraph: VscodeMultiDocumentDiagnosticSnapshot | null | undefined
+  outputGraph: VscodeMultiDocumentDiagnosticSnapshot | null | undefined,
+  publication = canvasPublicationFor(editor.document)
 ): LocalSourceTargetContext => {
+  const ordinary = state ? ordinaryGraphRevealFromPublication(editor.document, state, publication) : null;
+  if (ordinary) return {
+    availability: sourceTargetAvailabilityFromState(state, ordinary, outputGraph),
+    revealTarget: ordinary,
+    requiresGraph: false
+  };
   const revealTarget = localRevealSourceTargetFromState(editor, state);
   const requiresGraph = localRevealRequiresMultiDocumentRuntime(editor, state, revealTarget) ||
     (revealTarget.status !== "resolved" && currentImportedModuleInstanceFor(state));
@@ -762,6 +832,7 @@ export const registerVscodeReferencePickFeature = ({
     sourceRevision: number;
     compiled: unknown;
     outputGraph: VscodeMultiDocumentDiagnosticSnapshot | null | undefined;
+    canvasPublication: ReturnType<typeof canvasPublicationFor>;
     local: LocalSourceTargetContext;
   } | null = null;
 
@@ -843,6 +914,7 @@ export const registerVscodeReferencePickFeature = ({
     const compiled = state.semantic?.compiled ?? null;
     const outputRequirement = outputPreviewGraphRequirementFor(state);
     const outputGraph = outputPreviewGraphForRequirement(expectedDocument, outputRequirement);
+    const canvasPublication = canvasPublicationFor(expectedDocument);
     const previous = lastContextState;
     if (previous &&
       previous.editor === editor &&
@@ -853,10 +925,11 @@ export const registerVscodeReferencePickFeature = ({
       previous.selectionSignature === expectedSelection &&
       previous.sourceRevision === state.source.sourceRevision &&
       previous.compiled === compiled &&
-      previous.outputGraph === outputGraph) return;
+      previous.outputGraph === outputGraph &&
+      previous.canvasPublication === canvasPublication) return;
 
     lastUnsupportedContextSurface = false;
-    const local = localSourceTargetContextFor(editor, state, outputGraph);
+    const local = localSourceTargetContextFor(editor, state, outputGraph, canvasPublication);
     const refreshRevision = ++contextRefreshRevision;
     const contextIsCurrent = (): boolean =>
       refreshRevision === contextRefreshRevision &&
@@ -865,6 +938,7 @@ export const registerVscodeReferencePickFeature = ({
       editor.document.version === expectedVersion &&
       editor.document.getText() === expectedSource &&
       selectionSignatureFor(editor) === expectedSelection &&
+      canvasPublicationFor(expectedDocument) === canvasPublication &&
       (outputRequirement !== "graph" || outputPreviewGraphSnapshotFor(expectedDocument) === outputGraph);
     lastContextState = {
       editor,
@@ -876,6 +950,7 @@ export const registerVscodeReferencePickFeature = ({
       sourceRevision: state.source.sourceRevision,
       compiled,
       outputGraph,
+      canvasPublication,
       local
     };
     const host = activeVscodeMultiDocumentHost();

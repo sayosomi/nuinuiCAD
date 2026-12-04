@@ -2667,6 +2667,68 @@ describe("VSCodeApp Canvas history coordinator", () => {
     });
   });
 
+  it("selects, fits, and focuses the ordinary current-root line in a real graph publication (#1799)", async () => {
+    const source = importedRevealRootSource + "\nline L = segment(start: (0, 40), end: (20, 40))";
+    const fixture = await buildImportedRevealFreshnessFixture(source, "L = segment");
+    const publication = { ...fixture.publication, hostDocumentUri: fixture.publication.graph.rootDocumentId };
+    if (fixture.target.kind !== "statement-owner") throw new Error("expected ordinary statement owner");
+    const { compiled } = fixture;
+    if (!compiled.document || !compiled.statementMap || !compiled.majorVersion) throw new Error("missing compiled root");
+    const id = compiled.statementMap.elementIdByStatementIndex.get(fixture.target.sourceStatementIndex)!;
+    const elements = fixture.runtimePresentation.elements;
+    expect(elements.find((element) => element.id === id)?.name).toBe("L");
+    const evaluationEngine = await vi.importActual<typeof import("../geometry/evaluationEngine")>("../geometry/evaluationEngine");
+    const productionContext = await vi.importActual<typeof import("../geometry/productionEvaluationContext")>("../geometry/productionEvaluationContext");
+    drawingCanvasProps.evaluation = evaluationEngine.evaluateElementsReference(elements, productionContext.buildEvaluationOptions({
+      compiledDocument: { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion },
+      evaluationLimitIndex: undefined
+    }));
+    expect(drawingCanvasProps.evaluation.computedGeometry.get(id)).toMatchObject({
+      kind: "line", start: { x: 0, y: 40 }, end: { x: 20, y: 40 }
+    });
+    const api = { postMessage: vi.fn() };
+    render(<VSCodeAppForTest api={api} />);
+    const canvas = screen.getByTestId("canvas");
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100, toJSON: () => ({})
+    });
+    const requestId = 1799;
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: {
+        type: "replaceTextDocument",
+        sourceText: source,
+        documentVersion: importedRevealDocumentVersion,
+        hostDocumentUri: publication.hostDocumentUri
+      } }));
+      window.dispatchEvent(new MessageEvent("message", { data: publication }));
+    });
+    useCadUiStore.getState().setCanvasViewport({ panX: 0, panY: 0, zoom: 1 });
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: {
+        type: "canvasNavigationRequest",
+        requestId,
+        documentVersion: importedRevealDocumentVersion,
+        normalizedSourceOffset: source.indexOf("L = segment"),
+        sourceTarget: fixture.target,
+        sourceRevision: importedRevealGraphRootSourceRevision,
+        graphRevision: importedRevealGraphRevision,
+        runtimeProjection: { candidates: [id] }
+      } }));
+    });
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([id]);
+    expect(useCadUiStore.getState().canvasViewport).toEqual({ panX: -18, panY: 72, zoom: 1.8 });
+    expect(api.postMessage).toHaveBeenCalledWith({
+      type: "canvasNavigationResult", requestId, status: "resolved", degradations: []
+    });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: { type: "focusCanvas", requestId } }));
+    });
+    expect(document.activeElement).toBe(canvas);
+    expect(api.postMessage).toHaveBeenCalledWith({ type: "canvasNavigationResult", requestId, status: "focused" });
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+  });
+
   it("fails closed for an imported statement-owner request without its graph runtime projection", async () => {
     const fixture = await buildImportedRevealFreshnessFixture();
     const publication = { ...fixture.publication, hostDocumentUri: fixture.publication.graph.rootDocumentId };
