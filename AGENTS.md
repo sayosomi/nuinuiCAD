@@ -159,8 +159,14 @@ explicitly. Selecting the action, not requesting the list, is the invocation.
 Keep existing surface and menu contracts. Use inexpensive existing surface,
 context and selection checks, and writability only when the operation writes.
 Reuse available canonical exact-current results without triggering new work; a
-missing result does not justify starting feature-specific analysis early. Once
-invoked, resolve and validate the exact target, availability, value or edit
+missing result does not justify starting feature-specific analysis early.
+For target-contextual Canvas commands, projecting a cheap proof for the current
+selected target from already available, exact-current compiler, evaluation,
+selection and presentation results is allowed. This is reuse of existing
+results, not permission to start new analysis, compilation, graph construction
+or runtime evaluation. It does not change the rules for Source editing, caret
+movement or action listing.
+Once invoked, resolve and validate the exact target, availability, value or edit
 plan through the canonical owner. Preserve identity, revision, cancellation,
 stale-result and source-write proof, and safely refuse unproved actions. Do not
 introduce another resolver, evaluator or cache owner, or treat stale or last-good

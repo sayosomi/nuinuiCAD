@@ -1,0 +1,58 @@
+import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
+import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import {
+  referencePickCandidateOptionKey,
+  type ReferencePickSelectedCandidate
+} from "../model/referencePickCandidates";
+import {
+  isCanonicalReferencePickReference,
+  isValidNumericReferencePickCandidate,
+  referencePickReferenceKey,
+  referencePickSourceForReference
+} from "./referencePickProtocol";
+
+export type CanvasReferenceCopyLeaf = {
+  key: string;
+  optionKey: string;
+  reference: CanonicalGeometrySourceReference;
+  /** Already canonical Source, not the UI label or the property's evaluated value. */
+  sourceText: string;
+} & (
+  | { kind: "geometry" | "point" }
+  | { kind: "numericProperty"; property: NumericComputedGeometryProperty }
+);
+
+/** Convert one proven drawable's existing Pick options to actual copyable leaves. */
+export const canvasReferenceCopyLeavesForCandidate = (
+  candidate: ReferencePickSelectedCandidate | null
+): readonly CanvasReferenceCopyLeaf[] => {
+  if (!candidate || candidate.elementId !== candidate.identity.runtimeElementId ||
+      candidate.authority?.status === "unidentifiable" ||
+      candidate.authority?.status === "incompatible") return [];
+
+  const leaves = new Map<string, CanvasReferenceCopyLeaf>();
+  for (const option of candidate.options) {
+    const { reference } = option;
+    if (option.authority?.status === "incompatible" || reference.occurrenceIndex !== undefined) continue;
+    const referenceKey = referencePickReferenceKey(reference);
+    const optionKey = referencePickCandidateOptionKey(option);
+    if (option.kind === "numericProperty") {
+      if (!isValidNumericReferencePickCandidate(option)) continue;
+      for (const property of option.properties) {
+        const key = JSON.stringify([referenceKey, property]);
+        if (!leaves.has(key)) leaves.set(key, {
+          key, optionKey, kind: option.kind, reference, property,
+          sourceText: `${referencePickSourceForReference(reference)}.${property}`
+        });
+      }
+    } else {
+      if (!isCanonicalReferencePickReference(reference)) continue;
+      const key = JSON.stringify([referenceKey, null]);
+      if (!leaves.has(key)) leaves.set(key, {
+        key, optionKey, kind: option.kind, reference,
+        sourceText: referencePickSourceForReference(reference)
+      });
+    }
+  }
+  return [...leaves.values()];
+};
