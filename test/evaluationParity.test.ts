@@ -15,7 +15,7 @@ import {
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
-import type { GeometryInputTarget } from "../src/types/geometry";
+import type { ComputedJoinedPath, GeometryInputTarget } from "../src/types/geometry";
 import {
   evaluateWithRustFixture,
   isCurrentReleaseFixture,
@@ -677,6 +677,92 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     expect(result.computedGeometry.get(joined.id)).toMatchObject({
       kind: "joinedPath", start: { x: 0, y: 20 }, end: { x: 10, y: 20 }
     });
+  }, 30000);
+
+  it("preserves ordered first-path reversal across drawable and pure joined paths", async () => {
+    const fixture = readParityFixture(repoRoot, "nui1-joined-path.nui");
+    expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error") ?? []).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+
+    const results = [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)];
+    const element = (name: string) => fixture.elements.find((candidate) => candidate.name === name)!;
+    const bindingFor = (name: string) => fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find((binding) => binding.name === name);
+    const valueEntryFor = (name: string) => {
+      const binding = bindingFor(name);
+      if (!binding) throw new Error(`missing ${name} binding`);
+      const entry = options.geometryValueProgram?.find((candidate) => candidate.sourceStatementIndex === binding.statementIndex);
+      if (!entry) throw new Error(`missing ${name} geometry value occurrence`);
+      return entry;
+    };
+    const valueFor = (result: ReturnType<typeof evaluationPayloadToResult>, name: string) =>
+      result.computedGeometryValues?.get(geometryValueOccurrenceKey(valueEntryFor(name).occurrence))?.value;
+    const coordinates = (geometry: ComputedJoinedPath) =>
+      geometry.segments.map((segment) => [segment.start.x, segment.start.y, segment.end.x, segment.end.y]);
+
+    for (const result of results) {
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors).toEqual([]);
+      const issueJoin = result.computedGeometry.get(element("J").id);
+      if (issueJoin?.kind !== "joinedPath") throw new Error("expected drawable issue join");
+      expect(issueJoin).toMatchObject({
+        pathIds: [element("A").id, element("B").id, element("C").id],
+        start: { x: 0, y: 0 }, end: { x: 30, y: 0 }, length: 30, closed: false
+      });
+      expect(coordinates(issueJoin)).toEqual([
+        [0, 0, 10, 0], [10, 0, 20, 0], [20, 0, 30, 0]
+      ]);
+      expect(result.computedGeometry.get(element("A").id)).toMatchObject({
+        start: { x: 10, y: 0 }, end: { x: 0, y: 0 }
+      });
+
+      const two = result.computedGeometry.get(element("TwoInput").id);
+      if (two?.kind !== "joinedPath") throw new Error("expected two-input join");
+      expect(coordinates(two)).toEqual([[0, 0, 10, 0], [10, 0, 20, 0]]);
+      const startEnd = result.computedGeometry.get(element("StartEnd").id);
+      if (startEnd?.kind !== "joinedPath") throw new Error("expected start-to-end join");
+      expect(coordinates(startEnd)).toEqual([
+        [0, 40, 10, 40], [10, 40, 20, 40], [20, 40, 30, 40]
+      ]);
+      const triangle = result.computedGeometry.get(element("Triangle").id);
+      if (triangle?.kind !== "joinedPath") throw new Error("expected closed triangle");
+      expect(triangle).toMatchObject({ start: { x: 0, y: 80 }, end: { x: 0, y: 80 }, closed: true });
+      expect(triangle.segments).toHaveLength(3);
+      expect(triangle.length).toBeCloseTo(20 + Math.sqrt(200), 10);
+      const authored = result.computedGeometry.get(element("AuthoredFirst").id);
+      if (authored?.kind !== "joinedPath") throw new Error("expected authored-first success");
+      expect(coordinates(authored)).toEqual([[0, 120, 10, 120], [10, 120, 0, 120]]);
+      const single = result.computedGeometry.get(element("Single").id);
+      if (single?.kind !== "joinedPath") throw new Error("expected single-input join");
+      expect(coordinates(single)).toEqual([[10, 0, 0, 0]]);
+      const repeated = result.computedGeometry.get(element("Repeated").id);
+      if (repeated?.kind !== "joinedPath") throw new Error("expected repeated-input join");
+      expect(repeated.pathIds).toEqual([element("A").id, element("A").id]);
+      expect(coordinates(repeated)).toEqual([[10, 0, 0, 0], [0, 0, 10, 0]]);
+
+      expect(valueFor(result, "P")).toMatchObject({
+        kind: "joinedPath", start: { x: 0, y: 0 }, end: { x: 30, y: 0 }, length: 30, closed: false
+      });
+      expect(valueFor(result, "TwoInputValue")).toMatchObject({
+        kind: "joinedPath", start: { x: 0, y: 0 }, end: { x: 20, y: 0 }, length: 20, closed: false
+      });
+      expect(valueFor(result, "StartEndValue")).toMatchObject({
+        kind: "joinedPath", start: { x: 0, y: 40 }, end: { x: 30, y: 40 }, length: 30, closed: false
+      });
+      expect(valueFor(result, "TriangleValue")).toMatchObject({
+        kind: "joinedPath", start: { x: 0, y: 80 }, end: { x: 0, y: 80 }, closed: true
+      });
+      expect(valueFor(result, "AuthoredFirstValue")).toMatchObject({
+        kind: "joinedPath", start: { x: 0, y: 120 }, end: { x: 0, y: 120 }, closed: false,
+        segments: [
+          { start: { x: 0, y: 120 }, end: { x: 10, y: 120 } },
+          { start: { x: 10, y: 120 }, end: { x: 0, y: 120 } }
+        ]
+      });
+    }
   }, 30000);
 
   it("accumulates independent point input diagnostics across the persistent Rust stdio boundary", async () => {

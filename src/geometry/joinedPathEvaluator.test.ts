@@ -26,18 +26,26 @@ const line = (id: string, startPoint: string, endPoint: string, activity: CadEle
   endPoint: { mode: "reference", pointId: endPoint }
 });
 
-const bezier = (id: string, startPoint: string, endPoint: string): BezierCurveElement => ({
+const bezier = (
+  id: string,
+  startPoint: string,
+  endPoint: string,
+  startHandleAngleDeg = 90,
+  startHandleLength = 2,
+  endHandleAngleDeg = 270,
+  endHandleLength = 3
+): BezierCurveElement => ({
   id,
   name: id,
   type: "bezierCurve",
   activity: "visible",
   startPoint: { mode: "reference", pointId: startPoint },
-  startHandleAngleDeg: 90,
-  startHandleLength: 2,
+  startHandleAngleDeg,
+  startHandleLength,
   intermediatePoints: [],
   endPoint: { mode: "reference", pointId: endPoint },
-  endHandleAngleDeg: 270,
-  endHandleLength: 3
+  endHandleAngleDeg,
+  endHandleLength
 });
 
 const arc = (id: string, centerPoint: string, startAngleDeg: number, endAngleDeg: number, direction: ArcLineElement["direction"]): ArcLineElement => ({
@@ -73,36 +81,45 @@ const joined = (geometry: ComputedGeometry | undefined): ComputedJoinedPath => {
 describe("joined path construction", () => {
   it("uses the ordered canonical geometryValue target instead of the owner final geometry", () => {
     const ownerElement = line("owner", "owner-start", "owner-end");
+    const tailElement = line("tail", "tail-start", "tail-end");
     const ownerResult = evaluateElements([
       point("owner-start", 100, 50),
       point("owner-end", 110, 50),
-      ownerElement
+      point("tail-start", 10, 20),
+      point("tail-end", 20, 20),
+      ownerElement,
+      tailElement
     ]);
     const ownerGeometry = ownerResult.computedGeometry.get(ownerElement.id);
-    if (!ownerGeometry) throw new Error("expected owner final geometry");
+    const tailGeometry = ownerResult.computedGeometry.get(tailElement.id);
+    if (!ownerGeometry || !tailGeometry) throw new Error("expected source final geometry");
 
     const occurrence = { sourceStatementId: "immutable-path", instancePath: [] } as const;
     const target: GeometryInputTarget = { kind: "geometryValue", occurrence, geometryType: "path" };
+    const tailTarget: GeometryInputTarget = { kind: "drawable", elementId: tailElement.id, geometryType: "line", stagePath: ["final"] };
     const key = geometryValueOccurrenceKey(occurrence);
     const value = {
       kind: "line" as const,
-      start: { x: 0, y: 20 },
-      end: { x: 10, y: 20 },
+      start: { x: 10, y: 20 },
+      end: { x: 0, y: 20 },
       length: 10,
-      startAngleDeg: 0,
-      endAngleDeg: 0,
-      startTangentAngleDeg: 0,
-      endTangentAngleDeg: 0
+      startAngleDeg: 180,
+      endAngleDeg: 180,
+      startTangentAngleDeg: 180,
+      endTangentAngleDeg: 180
     };
     const computedGeometryValues = new Map([[key, { occurrence, value } satisfies ComputedGeometryValueEntry]]);
-    const joinedElement = join("joined", [ownerElement.id]);
+    const orderedTargets = [target, tailTarget] as const;
+    const joinedElement = join("joined", [ownerElement.id, tailElement.id]);
     const context = {
-      computedGeometry: new Map<string, ComputedGeometry>([[ownerElement.id, ownerGeometry]]),
+      computedGeometry: new Map<string, ComputedGeometry>([
+        [ownerElement.id, ownerGeometry], [tailElement.id, tailGeometry]
+      ]),
       computedGeometryValues,
       geometryInputTargets: new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>([
-        ["pathIds", [target]]
+        ["pathIds", orderedTargets]
       ]),
-      elementsById: new Map([[ownerElement.id, ownerElement]]),
+      elementsById: new Map([[ownerElement.id, ownerElement], [tailElement.id, tailElement]]),
       errors: [],
       warnings: [],
       disabledByGroupId: new Map(),
@@ -113,9 +130,16 @@ describe("joined path construction", () => {
 
     expect(context.errors).toEqual([]);
     expect(computedGeometryValues.get(key)?.value).toEqual(value);
+    expect(context.geometryInputTargets.get("pathIds")).toEqual(orderedTargets);
     expect(context.computedGeometry.get(ownerElement.id)).toMatchObject({ start: { y: 50 }, end: { y: 50 } });
+    expect(context.computedGeometry.get(tailElement.id)).toEqual(tailGeometry);
     expect(context.computedGeometry.get("joined")).toMatchObject({
-      kind: "joinedPath", start: { x: 0, y: 20 }, end: { x: 10, y: 20 }
+      kind: "joinedPath", pathIds: [tailElement.id],
+      start: { x: 0, y: 20 }, end: { x: 20, y: 20 }, length: 20,
+      segments: [
+        { start: { x: 0, y: 20 }, end: { x: 10, y: 20 } },
+        { start: { x: 10, y: 20 }, end: { x: 20, y: 20 } }
+      ]
     });
   });
 
@@ -206,6 +230,118 @@ describe("joined path construction", () => {
       control2: tieSource.segments[0].control2,
       end: tieSource.segments[0].end
     });
+  });
+
+  it("retries once with the first path reversed and preserves authored-first priority", () => {
+    const result = evaluateElements([
+      point("openStart", 10, 0), point("openZero", 0, 0), point("openNext", 20, 0), point("openEnd", 30, 0),
+      point("twoStart", 10, 10), point("twoZero", 0, 10), point("twoEnd", 20, 10),
+      point("reverseStart", 10, 20), point("reverseZero", 0, 20), point("reverseNext", 20, 20), point("reverseEnd", 30, 20),
+      point("triangleStart", 10, 40), point("triangleZero", 0, 40), point("triangleTop", 10, 50),
+      point("ambiguousStart", 0, 60), point("ambiguousEnd", 10, 60),
+      point("singleStart", 50, 0), point("singleEnd", 60, 0), point("tiePathStart", 70, 0),
+      point("tieEnd", 80, 0), point("tieStart", 80 - 0.5e-9, 0), point("tieFinish", 80 + 0.5e-9, 0),
+      point("insideStart", 10, 30), point("insideZero", 0, 30), point("insideNext", 10 + 0.5e-9, 30), point("insideEnd", 20, 30),
+      point("outsideStart", 10, 40), point("outsideZero", 0, 40), point("outsideNext", 10 + 1.5e-9, 40), point("outsideEnd", 20, 40),
+      line("openA", "openStart", "openZero"), line("openB", "openStart", "openNext"), line("openC", "openNext", "openEnd"),
+      line("twoA", "twoStart", "twoZero"), line("twoB", "twoStart", "twoEnd"),
+      line("reverseA", "reverseStart", "reverseZero"), line("reverseB", "reverseNext", "reverseStart"), line("reverseC", "reverseEnd", "reverseNext"),
+      line("triangleA", "triangleStart", "triangleZero"), line("triangleB", "triangleStart", "triangleTop"), line("triangleC", "triangleTop", "triangleZero"),
+      line("ambiguousA", "ambiguousStart", "ambiguousEnd"), line("ambiguousB", "ambiguousEnd", "ambiguousStart"),
+      line("single", "singleStart", "singleEnd"), line("tieFirst", "tiePathStart", "tieEnd"), line("tied", "tieStart", "tieFinish"),
+      line("insideA", "insideStart", "insideZero"), line("insideB", "insideNext", "insideEnd"),
+      line("outsideA", "outsideStart", "outsideZero"), line("outsideB", "outsideNext", "outsideEnd"),
+      join("openThree", ["openA", "openB", "openC"]), join("two", ["twoA", "twoB"]),
+      join("startToEnd", ["reverseA", "reverseB", "reverseC"]),
+      join("triangle", ["triangleA", "triangleB", "triangleC"], true),
+      join("ambiguous", ["ambiguousA", "ambiguousB"]), join("singleJoin", ["single"]),
+      join("tieJoin", ["tieFirst", "tied"]), join("insideJoin", ["insideA", "insideB"]),
+      join("outsideJoin", ["outsideA", "outsideB"])
+    ]);
+
+    expect(result.errors.map((error) => error.elementId)).toEqual(["outsideJoin"]);
+    expect(joined(result.computedGeometry.get("openThree")).segments.map(({ start, end }) => [start.x, end.x]))
+      .toEqual([[0, 10], [10, 20], [20, 30]]);
+    expect(joined(result.computedGeometry.get("two")).segments.map(({ start, end }) => [start.x, end.x]))
+      .toEqual([[0, 10], [10, 20]]);
+    expect(joined(result.computedGeometry.get("startToEnd")).segments.map(({ start, end }) => [start.x, end.x]))
+      .toEqual([[0, 10], [10, 20], [20, 30]]);
+    expect(joined(result.computedGeometry.get("triangle"))).toMatchObject({
+      start: { x: 0, y: 40 }, end: { x: 0, y: 40 }, closed: true,
+      length: 20 + Math.sqrt(200), startTangentAngleDeg: 0, endTangentAngleDeg: 45
+    });
+    expect(joined(result.computedGeometry.get("triangle")).segments).toHaveLength(3);
+    expect(joined(result.computedGeometry.get("ambiguous")).segments.map(({ start, end }) => [start.x, end.x]))
+      .toEqual([[0, 10], [10, 0]]);
+    expect(joined(result.computedGeometry.get("singleJoin")).segments[0])
+      .toMatchObject({ start: { x: 50, y: 0 }, end: { x: 60, y: 0 } });
+    expect(joined(result.computedGeometry.get("tieJoin")).segments[1])
+      .toMatchObject({ start: { x: 80 - 0.5e-9, y: 0 }, end: { x: 80 + 0.5e-9, y: 0 } });
+    expect(joined(result.computedGeometry.get("insideJoin")).end?.x).toBe(20);
+    expect(result.computedGeometry.has("outsideJoin")).toBe(false);
+    expect(result.computedGeometry.get("openA")).toMatchObject({ start: { x: 10, y: 0 }, end: { x: 0, y: 0 } });
+  });
+
+  it("reverses first Bezier, directed-arc, and multi-primitive paths without changing their sources", () => {
+    const result = evaluateElements([
+      point("curveStart", 10, 0), point("curveEnd", 0, 0), point("curveNext", 20, 0),
+      point("arcCenter", 0, 100), point("arcTailStart", 0, 110), point("arcTailEnd", 0, 120),
+      point("multiStart", 10, 200), point("multiMiddle", 10, 210), point("multiEnd", 0, 210), point("multiTailEnd", 20, 200),
+      bezier("curve", "curveStart", "curveEnd", 180, 2, 180, 3),
+      line("curveTail", "curveStart", "curveNext"),
+      arc("directedArc", "arcCenter", 90, 0, "clockwise"),
+      line("arcTail", "arcTailStart", "arcTailEnd"),
+      polyline("multi", ["multiStart", "multiMiddle", "multiEnd"]),
+      line("multiTail", "multiStart", "multiTailEnd"),
+      join("curveJoined", ["curve", "curveTail"]),
+      join("arcJoined", ["directedArc", "arcTail"]),
+      join("multiJoined", ["multi", "multiTail"])
+    ]);
+
+    expect(result.errors).toEqual([]);
+    const curveSource = result.computedGeometry.get("curve");
+    if (!curveSource || curveSource.kind !== "bezierCurve") throw new Error("expected source Bezier");
+    expect(joined(result.computedGeometry.get("curveJoined"))).toMatchObject({
+      start: { x: 0, y: 0 }, end: { x: 20, y: 0 }, length: 20,
+      startTangentAngleDeg: 0, endTangentAngleDeg: 180,
+      segments: [
+        { kind: "bezier", start: { x: 0, y: 0 }, control1: { x: 3, y: expect.closeTo(0, 10) }, control2: { x: 8, y: expect.closeTo(0, 10) }, end: { x: 10, y: 0 }, length: 10 },
+        { kind: "line", start: { x: 10, y: 0 }, end: { x: 20, y: 0 }, length: 10 }
+      ]
+    });
+    expect(curveSource.segments[0]).toMatchObject({
+      start: { x: 10, y: 0 }, control1: { x: 8, y: expect.closeTo(0, 10) }, control2: { x: 3, y: expect.closeTo(0, 10) }, end: { x: 0, y: 0 }
+    });
+
+    const arcSource = result.computedGeometry.get("directedArc");
+    if (!arcSource || arcSource.kind !== "arcLine") throw new Error("expected source directed arc");
+    expect(joined(result.computedGeometry.get("arcJoined"))).toMatchObject({
+      start: { x: 10, y: 100 }, end: { x: 0, y: 120 }, length: 10 + 5 * Math.PI,
+      startTangentAngleDeg: 90, endTangentAngleDeg: 270,
+      segments: [
+        { kind: "arc", startAngleDeg: 0, sweepAngleDeg: 90, start: { x: 10, y: 100 }, end: { x: expect.closeTo(0, 10), y: 110 }, length: 5 * Math.PI },
+        { kind: "line", start: { x: 0, y: 110 }, end: { x: 0, y: 120 }, length: 10 }
+      ]
+    });
+    expect(arcSource).toMatchObject({ startAngleDeg: 90, sweepAngleDeg: -90 });
+
+    const multiSource = result.computedGeometry.get("multi");
+    if (!multiSource || multiSource.kind !== "polyline") throw new Error("expected source multi-primitive path");
+    expect(joined(result.computedGeometry.get("multiJoined"))).toMatchObject({
+      start: { x: 0, y: 210 }, end: { x: 20, y: 200 }, length: 30,
+      startTangentAngleDeg: 0, endTangentAngleDeg: 180,
+      segments: [
+        { kind: "line", start: { x: 0, y: 210 }, end: { x: 10, y: 210 }, length: 10 },
+        { kind: "line", start: { x: 10, y: 210 }, end: { x: 10, y: 200 }, length: 10 },
+        { kind: "line", start: { x: 10, y: 200 }, end: { x: 20, y: 200 }, length: 10 }
+      ]
+    });
+    expect(multiSource.segments.map(({ start, end }) => ({
+      start: { x: start.x, y: start.y }, end: { x: end.x, y: end.y }
+    }))).toEqual([
+      { start: { x: 10, y: 200 }, end: { x: 10, y: 210 } },
+      { start: { x: 10, y: 210 }, end: { x: 0, y: 210 } }
+    ]);
   });
 
   it("reverses Bezier controls, directed arcs, broad paths, and nested joins exactly", () => {

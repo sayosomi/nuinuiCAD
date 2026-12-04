@@ -65,32 +65,87 @@ const endpoints = (segments: readonly SourceSegment[]): { start: Point; end: Poi
   return first && last ? { start: sourceStart(first), end: sourceEnd(last) } : null;
 };
 
+type JoinedPathOrientationAttempt =
+  | { oriented: SourceSegment[] }
+  | { failure: { kind: "continuity" | "closure"; message: string } };
+
+const orientJoinedPathSegments = (
+  sourceGroups: readonly (readonly SourceSegment[])[],
+  closed: boolean,
+  reverseFirst: boolean
+): JoinedPathOrientationAttempt => {
+  const oriented: SourceSegment[] = [];
+  for (const [index, authoredSegments] of sourceGroups.entries()) {
+    const segments = index === 0 && reverseFirst
+      ? reverseSegments(authoredSegments)
+      : authoredSegments;
+    const previousEnd = oriented.length > 0 ? sourceEnd(oriented.at(-1)!) : null;
+    const authored = endpoints(segments);
+    if (!authored) {
+      return {
+        failure: {
+          kind: "continuity",
+          message: "join geometry value construction contains a path without endpoints."
+        }
+      };
+    }
+    if (!previousEnd || lineLength(previousEnd, authored.start) <= EPSILON) {
+      oriented.push(...segments);
+    } else if (lineLength(previousEnd, authored.end) <= EPSILON) {
+      oriented.push(...reverseSegments(segments));
+    } else {
+      return {
+        failure: {
+          kind: "continuity",
+          message: "join geometry value construction paths are not continuous in the specified order."
+        }
+      };
+    }
+  }
+
+  const first = endpoints(oriented);
+  if (!first) {
+    return {
+      failure: {
+        kind: "continuity",
+        message: "join geometry value construction produced no segments."
+      }
+    };
+  }
+  if (closed && lineLength(first.end, sourceStart(oriented[0]!)) > EPSILON) {
+    return {
+      failure: {
+        kind: "closure",
+        message: "join geometry value construction is closed but the final path does not connect to the first path."
+      }
+    };
+  }
+  return { oriented };
+};
+
 export const joinedPathGeometryValueKernel = (
   sources: readonly (ComputedGeometry | ComputedGeometryValue)[],
   closed: boolean
 ): ComputedGeometryValueJoinedPath | { error: string } => {
   if (sources.length === 0) return { error: "join geometry value construction requires at least one path." };
 
-  const oriented: SourceSegment[] = [];
+  const sourceGroups: SourceSegment[][] = [];
   for (const source of sources) {
     const segments = sourceSegmentsForGeometry(source);
     if (segments.length === 0) return { error: "join geometry value construction contains an empty or unsupported path." };
-    const previousEnd = oriented.length > 0 ? sourceEnd(oriented.at(-1)!) : null;
-    const authored = endpoints(segments);
-    if (!authored) return { error: "join geometry value construction contains a path without endpoints." };
-    if (!previousEnd || lineLength(previousEnd, authored.start) <= EPSILON) {
-      oriented.push(...segments);
-    } else if (lineLength(previousEnd, authored.end) <= EPSILON) {
-      oriented.push(...reverseSegments(segments));
-    } else {
-      return { error: "join geometry value construction paths are not continuous in the specified order." };
-    }
+    if (!endpoints(segments)) return { error: "join geometry value construction contains a path without endpoints." };
+    sourceGroups.push(segments);
   }
 
-  const first = endpoints(oriented);
-  if (!first) return { error: "join geometry value construction produced no segments." };
-  if (closed && lineLength(first.end, sourceStart(oriented[0]!)) > EPSILON) {
-    return { error: "join geometry value construction is closed but the final path does not connect to the first path." };
+  const authoredAttempt = orientJoinedPathSegments(sourceGroups, closed, false);
+  let oriented = "oriented" in authoredAttempt ? authoredAttempt.oriented : undefined;
+  if (!oriented && sourceGroups.length >= 2) {
+    const reversedFirstAttempt = orientJoinedPathSegments(sourceGroups, closed, true);
+    if ("oriented" in reversedFirstAttempt) oriented = reversedFirstAttempt.oriented;
+  }
+  if (!oriented) {
+    if ("failure" in authoredAttempt) return { error: authoredAttempt.failure.message };
+    return { error: "join geometry value construction could not produce an oriented path." };
   }
 
   const segments = oriented.map(exactSegment);

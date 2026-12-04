@@ -1730,13 +1730,21 @@ is an implemented path construction for both drawable `line` declarations and
 immutable `path` values. Its required `paths` argument has type `path[]`; the
 existing directional covariance also accepts `line[]`. The list is evaluated
 in authored order and preserves duplicates. A later path is accepted when its
-authored start meets the current chain end, or its computed view is reversed
-when its authored end meets the chain end. No route search, reordering,
-snapping, connector, trimming, simplification, or deduplication occurs. Open
-joins validate adjacent connections; `closed: true` additionally validates
-the last-to-first connection and never synthesizes a closing segment. Empty
-lists, discontinuities, unavailable dependencies, and invalid sources fail
-with an actionable evaluation error. The result retains each source's exact
+authored start meets the current chain end; otherwise its computed view is
+reversed when its authored end meets. The evaluator first attempts this rule
+with the first path in authored orientation. Only when continuity or closure
+validation fails, and there are at least two paths, it retries once with the
+first path reversed. Later paths still use the authored-start-first rule. The
+first successful candidate wins, so authored orientation has priority when
+both candidates succeed. If both candidates fail, the authored attempt's
+continuity or closure diagnostic is retained. Unavailable dependencies,
+invalid sources, and unsupported geometry do not trigger a retry. No route
+search, reordering, snapping, connector, trimming, simplification, or
+deduplication occurs. Open joins validate adjacent connections; `closed: true`
+additionally validates the last-to-first connection and never synthesizes a
+closing segment. Empty lists, discontinuities, unavailable dependencies, and
+invalid sources fail with an actionable evaluation error. The result retains
+each source's exact
 primitive order and geometry, including nested joined paths and degenerate
 primitives, and exposes the common path length, endpoints, and first/last
 usable tangents. For a drawable declaration the persisted element type is

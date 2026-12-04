@@ -838,12 +838,19 @@ into one path. `line[]` is accepted through the existing directional
 assignability rule. It is available as a drawable `joinedPath` line element
 and as an identity-free pure `path` initializer.
 
-**Notes:** Each later source must meet the current chain end at its authored
-start, or the computed view is reversed when its authored end meets. Sources
-are never reordered, snapped, trimmed, simplified, deduplicated, or connected
-with synthesized geometry. `closed: true` validates the last-to-first
-connection without adding a closing segment. Empty lists and discontinuities
-are errors; source primitive order and degenerate geometry are preserved.
+**Notes:** The evaluator first tries the first source in authored orientation.
+Each later source meets the current chain end at its authored start, or its
+computed view is reversed when its authored end meets. If continuity or closure
+validation fails, a join with at least two sources retries once with the first
+source reversed and applies the same start-first rule to later sources. The
+first successful candidate wins, so authored orientation has priority when
+both work. If both fail, the authored attempt's continuity or closure error is
+reported. Dependency, invalid-input, and unsupported-geometry failures do not
+trigger a retry. Sources are never reordered, snapped, trimmed, simplified,
+deduplicated, or connected with synthesized geometry. `closed: true` validates
+the last-to-first connection without adding a closing segment. Empty lists and
+discontinuities are errors; source primitive order and degenerate geometry are
+preserved.
 
 ### `split`
 

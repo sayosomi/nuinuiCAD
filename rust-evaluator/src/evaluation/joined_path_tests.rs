@@ -85,6 +85,364 @@ fn evaluates_ordered_joined_paths_with_reversal_and_closed_validation() {
 }
 
 #[test]
+fn reverses_only_the_first_path_after_authored_orientation_fails() {
+    let result = evaluate_document_input(EvaluationInput {
+        evaluation_order: None,
+        geometry_input_targets: None,
+        geometry_collection_nodes: None,
+        geometry_value_program: None,
+        module_materialization: None,
+        property_bindings: None,
+        control_boolean_bindings: None,
+        condition_expressions: None,
+        text_templates: None,
+        text_property_bindings: None,
+        transformation_recipes: None,
+        source_statement_indices: None,
+        elements: vec![
+            free_point("open_start", "Open Start", 10.0, 0.0),
+            free_point("open_zero", "Open Zero", 0.0, 0.0),
+            free_point("open_middle", "Open Middle", 20.0, 0.0),
+            free_point("open_end", "Open End", 30.0, 0.0),
+            free_point("two_start", "Two Start", 10.0, 10.0),
+            free_point("two_zero", "Two Zero", 0.0, 10.0),
+            free_point("two_end", "Two End", 20.0, 10.0),
+            free_point("reverse_start", "Reverse Start", 10.0, 20.0),
+            free_point("reverse_zero", "Reverse Zero", 0.0, 20.0),
+            free_point("reverse_middle", "Reverse Middle", 20.0, 20.0),
+            free_point("reverse_end", "Reverse End", 30.0, 20.0),
+            free_point("triangle_start", "Triangle Start", 10.0, 40.0),
+            free_point("triangle_zero", "Triangle Zero", 0.0, 40.0),
+            free_point("triangle_top", "Triangle Top", 10.0, 50.0),
+            free_point("ambiguous_start", "Ambiguous Start", 0.0, 60.0),
+            free_point("ambiguous_end", "Ambiguous End", 10.0, 60.0),
+            line("open_a", "Open A", "open_start", "open_zero"),
+            line("open_b", "Open B", "open_start", "open_middle"),
+            line("open_c", "Open C", "open_middle", "open_end"),
+            line("two_a", "Two A", "two_start", "two_zero"),
+            line("two_b", "Two B", "two_start", "two_end"),
+            line("reverse_a", "Reverse A", "reverse_start", "reverse_zero"),
+            line("reverse_b", "Reverse B", "reverse_middle", "reverse_start"),
+            line("reverse_c", "Reverse C", "reverse_end", "reverse_middle"),
+            line(
+                "triangle_a",
+                "Triangle A",
+                "triangle_start",
+                "triangle_zero",
+            ),
+            line("triangle_b", "Triangle B", "triangle_start", "triangle_top"),
+            line("triangle_c", "Triangle C", "triangle_top", "triangle_zero"),
+            line(
+                "ambiguous_a",
+                "Ambiguous A",
+                "ambiguous_start",
+                "ambiguous_end",
+            ),
+            line(
+                "ambiguous_b",
+                "Ambiguous B",
+                "ambiguous_end",
+                "ambiguous_start",
+            ),
+            element(
+                json!({ "id": "open_three", "name": "Open Three", "type": "joinedPath", "activity": "visible", "pathIds": ["open_a", "open_b", "open_c"], "closed": false }),
+            ),
+            element(
+                json!({ "id": "two", "name": "Two", "type": "joinedPath", "activity": "visible", "pathIds": ["two_a", "two_b"], "closed": false }),
+            ),
+            element(
+                json!({ "id": "start_to_end", "name": "Start To End", "type": "joinedPath", "activity": "visible", "pathIds": ["reverse_a", "reverse_b", "reverse_c"], "closed": false }),
+            ),
+            element(
+                json!({ "id": "triangle", "name": "Triangle", "type": "joinedPath", "activity": "visible", "pathIds": ["triangle_a", "triangle_b", "triangle_c"], "closed": true }),
+            ),
+            element(
+                json!({ "id": "ambiguous", "name": "Ambiguous", "type": "joinedPath", "activity": "visible", "pathIds": ["ambiguous_a", "ambiguous_b"], "closed": false }),
+            ),
+        ],
+        evaluation_limit_index: None,
+        drawing_modifiers: None,
+        scalar_expression_payload: None,
+        scalar_program: None,
+        binding_versions: None,
+    });
+
+    assert!(
+        result.errors.is_empty(),
+        "unexpected diagnostics: {:?}",
+        result.errors
+    );
+    assert_eq!(
+        geometry(&result, "open_three")["pathIds"],
+        json!(["open_a", "open_b", "open_c"])
+    );
+    assert_eq!(geometry(&result, "open_three")["length"], json!(30.0));
+    assert_eq!(geometry(&result, "open_three")["closed"], json!(false));
+    assert_eq!(
+        geometry(&result, "open_three")["segments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        geometry(&result, "open_three")["segments"][0]["start"]["x"],
+        json!(0.0)
+    );
+    assert_eq!(
+        geometry(&result, "open_three")["segments"][0]["start"]["y"],
+        json!(0.0)
+    );
+    assert_eq!(
+        geometry(&result, "open_three")["segments"][2]["end"]["x"],
+        json!(30.0)
+    );
+    assert_eq!(
+        geometry(&result, "open_three")["segments"][2]["end"]["y"],
+        json!(0.0)
+    );
+    assert_eq!(geometry(&result, "two")["length"], json!(20.0));
+    assert_eq!(
+        geometry(&result, "start_to_end")["segments"][1]["start"]["x"],
+        json!(10.0)
+    );
+    assert_eq!(
+        geometry(&result, "start_to_end")["segments"][2]["end"]["x"],
+        json!(30.0)
+    );
+    assert_eq!(geometry(&result, "triangle")["start"]["x"], json!(0.0));
+    assert_eq!(geometry(&result, "triangle")["start"]["y"], json!(40.0));
+    assert_eq!(geometry(&result, "triangle")["end"]["x"], json!(0.0));
+    assert_eq!(geometry(&result, "triangle")["end"]["y"], json!(40.0));
+    assert_eq!(geometry(&result, "triangle")["closed"], json!(true));
+    assert_eq!(
+        geometry(&result, "triangle")["segments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_close(
+        geometry(&result, "triangle")["length"].as_f64().unwrap(),
+        20.0 + 200.0_f64.sqrt(),
+    );
+    assert_eq!(
+        geometry(&result, "ambiguous")["segments"][0]["start"]["x"],
+        json!(0.0)
+    );
+    assert_eq!(
+        geometry(&result, "ambiguous")["segments"][0]["end"]["x"],
+        json!(10.0)
+    );
+    assert_eq!(geometry(&result, "open_a")["start"]["x"], json!(10.0));
+    assert_eq!(geometry(&result, "open_a")["end"]["x"], json!(0.0));
+    assert_eq!(
+        geometry(&result, "open_three")["start"]["elementId"],
+        json!("open_zero")
+    );
+    assert_eq!(
+        geometry(&result, "open_three")["end"]["elementId"],
+        json!("open_end")
+    );
+}
+
+#[test]
+fn first_path_retry_uses_shared_epsilon_without_snapping() {
+    let result = evaluate_document_input(EvaluationInput {
+        evaluation_order: None,
+        geometry_input_targets: None,
+        geometry_collection_nodes: None,
+        geometry_value_program: None,
+        module_materialization: None,
+        property_bindings: None,
+        control_boolean_bindings: None,
+        condition_expressions: None,
+        text_templates: None,
+        text_property_bindings: None,
+        transformation_recipes: None,
+        source_statement_indices: None,
+        elements: vec![
+            free_point("a_start", "A Start", 10.0, 30.0),
+            free_point("a_end", "A End", 0.0, 30.0),
+            free_point("inside_start", "Inside Start", 10.0 + 0.5e-9, 30.0),
+            free_point("outside_start", "Outside Start", 10.0 + 1.5e-9, 30.0),
+            free_point("tail_end", "Tail End", 20.0, 30.0),
+            line("first", "First", "a_start", "a_end"),
+            line("inside", "Inside", "inside_start", "tail_end"),
+            line("outside", "Outside", "outside_start", "tail_end"),
+            element(
+                json!({ "id": "inside_join", "name": "Inside Join", "type": "joinedPath", "activity": "visible", "pathIds": ["first", "inside"], "closed": false }),
+            ),
+            element(
+                json!({ "id": "outside_join", "name": "Outside Join", "type": "joinedPath", "activity": "visible", "pathIds": ["first", "outside"], "closed": false }),
+            ),
+        ],
+        evaluation_limit_index: None,
+        drawing_modifiers: None,
+        scalar_expression_payload: None,
+        scalar_program: None,
+        binding_versions: None,
+    });
+
+    assert_eq!(result.errors.len(), 1);
+    assert!(result.errors[0].message.contains("接続していません"));
+    assert!(geometry_missing(&result, "outside_join"));
+    let inside = geometry(&result, "inside_join");
+    assert_eq!(inside["start"]["x"], json!(0.0));
+    assert_eq!(inside["start"]["y"], json!(30.0));
+    assert_eq!(inside["segments"][1]["start"]["x"], json!(10.0 + 0.5e-9));
+    assert_eq!(geometry(&result, "first")["start"]["x"], json!(10.0));
+    assert_eq!(geometry(&result, "first")["end"]["x"], json!(0.0));
+}
+
+#[test]
+fn reverses_first_bezier_arc_and_multi_primitive_path_with_independent_results() {
+    let result = evaluate_document_input(EvaluationInput {
+        evaluation_order: None,
+        geometry_input_targets: None,
+        geometry_collection_nodes: None,
+        geometry_value_program: None,
+        module_materialization: None,
+        property_bindings: None,
+        control_boolean_bindings: None,
+        condition_expressions: None,
+        text_templates: None,
+        text_property_bindings: None,
+        transformation_recipes: None,
+        source_statement_indices: None,
+        elements: vec![
+            free_point("curve_start", "Curve Start", 10.0, 0.0),
+            free_point("curve_end", "Curve End", 0.0, 0.0),
+            free_point("curve_next", "Curve Next", 20.0, 0.0),
+            free_point("arc_center", "Arc Center", 0.0, 100.0),
+            free_point("arc_tail_start", "Arc Tail Start", 0.0, 110.0),
+            free_point("arc_tail_end", "Arc Tail End", 0.0, 120.0),
+            free_point("multi_start", "Multi Start", 10.0, 200.0),
+            free_point("multi_middle", "Multi Middle", 10.0, 210.0),
+            free_point("multi_end", "Multi End", 0.0, 210.0),
+            free_point("multi_tail_end", "Multi Tail End", 20.0, 200.0),
+            element(json!({
+                "id": "curve", "name": "Curve", "type": "bezierCurve", "activity": "visible",
+                "startPoint": { "mode": "reference", "pointId": "curve_start" },
+                "startHandleAngleDeg": 180.0, "startHandleLength": 2.0, "intermediatePoints": [],
+                "endPoint": { "mode": "reference", "pointId": "curve_end" },
+                "endHandleAngleDeg": 180.0, "endHandleLength": 3.0
+            })),
+            line("curve_tail", "Curve Tail", "curve_start", "curve_next"),
+            element(json!({
+                "id": "arc", "name": "Arc", "type": "arcLine", "activity": "visible",
+                "centerPoint": { "mode": "reference", "pointId": "arc_center" },
+                "radius": 10.0, "startAngleDeg": 90.0, "endAngleDeg": 0.0, "direction": "clockwise"
+            })),
+            line("arc_tail", "Arc Tail", "arc_tail_start", "arc_tail_end"),
+            element(json!({
+                "id": "multi", "name": "Multi", "type": "polyline", "activity": "visible",
+                "points": [
+                    { "mode": "reference", "pointId": "multi_start" },
+                    { "mode": "reference", "pointId": "multi_middle" },
+                    { "mode": "reference", "pointId": "multi_end" }
+                ], "closed": false
+            })),
+            line("multi_tail", "Multi Tail", "multi_start", "multi_tail_end"),
+            element(
+                json!({ "id": "curve_join", "name": "Curve Join", "type": "joinedPath", "activity": "visible", "pathIds": ["curve", "curve_tail"], "closed": false }),
+            ),
+            element(
+                json!({ "id": "arc_join", "name": "Arc Join", "type": "joinedPath", "activity": "visible", "pathIds": ["arc", "arc_tail"], "closed": false }),
+            ),
+            element(
+                json!({ "id": "multi_join", "name": "Multi Join", "type": "joinedPath", "activity": "visible", "pathIds": ["multi", "multi_tail"], "closed": false }),
+            ),
+        ],
+        evaluation_limit_index: None,
+        drawing_modifiers: None,
+        scalar_expression_payload: None,
+        scalar_program: None,
+        binding_versions: None,
+    });
+
+    assert!(
+        result.errors.is_empty(),
+        "unexpected diagnostics: {:?}",
+        result.errors
+    );
+    let curve_join = geometry(&result, "curve_join");
+    assert_eq!(curve_join["start"]["x"], json!(0.0));
+    assert_eq!(curve_join["start"]["y"], json!(0.0));
+    assert_eq!(curve_join["end"]["x"], json!(20.0));
+    assert_eq!(curve_join["end"]["y"], json!(0.0));
+    assert_eq!(curve_join["length"], json!(20.0));
+    assert_eq!(curve_join["startTangentAngleDeg"], json!(0.0));
+    assert_eq!(curve_join["endTangentAngleDeg"], json!(180.0));
+    assert_eq!(curve_join["segments"][0]["control1"]["x"], json!(3.0));
+    assert_close(
+        curve_join["segments"][0]["control1"]["y"].as_f64().unwrap(),
+        0.0,
+    );
+    assert_eq!(curve_join["segments"][0]["control2"]["x"], json!(8.0));
+    assert_close(
+        curve_join["segments"][0]["control2"]["y"].as_f64().unwrap(),
+        0.0,
+    );
+    assert_eq!(curve_join["segments"][0]["end"]["x"], json!(10.0));
+    assert_eq!(
+        geometry(&result, "curve")["segments"][0]["control1"]["x"],
+        json!(8.0)
+    );
+    assert_eq!(
+        geometry(&result, "curve")["segments"][0]["control2"]["x"],
+        json!(3.0)
+    );
+
+    let arc_join = geometry(&result, "arc_join");
+    assert_eq!(arc_join["start"]["x"], json!(10.0));
+    assert_eq!(arc_join["start"]["y"], json!(100.0));
+    assert_eq!(arc_join["end"]["x"], json!(0.0));
+    assert_eq!(arc_join["end"]["y"], json!(120.0));
+    assert_close(
+        arc_join["length"].as_f64().unwrap(),
+        10.0 + 5.0 * std::f64::consts::PI,
+    );
+    assert_eq!(arc_join["startTangentAngleDeg"], json!(90.0));
+    assert_eq!(arc_join["endTangentAngleDeg"], json!(270.0));
+    assert_eq!(arc_join["segments"][0]["startAngleDeg"], json!(0.0));
+    assert_eq!(arc_join["segments"][0]["sweepAngleDeg"], json!(90.0));
+    assert_close(
+        arc_join["segments"][0]["length"].as_f64().unwrap(),
+        5.0 * std::f64::consts::PI,
+    );
+    assert_eq!(arc_join["segments"][0]["start"]["x"], json!(10.0));
+    assert_eq!(arc_join["segments"][0]["start"]["y"], json!(100.0));
+    assert_close(arc_join["segments"][0]["end"]["x"].as_f64().unwrap(), 0.0);
+    assert_eq!(arc_join["segments"][0]["end"]["y"], json!(110.0));
+    assert_eq!(geometry(&result, "arc")["sweepAngleDeg"], json!(-90.0));
+
+    let multi_join = geometry(&result, "multi_join");
+    assert_eq!(multi_join["start"]["x"], json!(0.0));
+    assert_eq!(multi_join["start"]["y"], json!(210.0));
+    assert_eq!(multi_join["end"]["x"], json!(20.0));
+    assert_eq!(multi_join["end"]["y"], json!(200.0));
+    assert_eq!(multi_join["length"], json!(30.0));
+    assert_eq!(multi_join["startTangentAngleDeg"], json!(0.0));
+    assert_eq!(multi_join["endTangentAngleDeg"], json!(180.0));
+    assert_eq!(multi_join["segments"].as_array().unwrap().len(), 3);
+    assert_eq!(multi_join["segments"][0]["start"]["x"], json!(0.0));
+    assert_eq!(multi_join["segments"][0]["start"]["y"], json!(210.0));
+    assert_eq!(multi_join["segments"][1]["end"]["x"], json!(10.0));
+    assert_eq!(multi_join["segments"][1]["end"]["y"], json!(200.0));
+    assert_eq!(multi_join["segments"][2]["start"]["x"], json!(10.0));
+    assert_eq!(multi_join["segments"][2]["start"]["y"], json!(200.0));
+    assert_eq!(
+        geometry(&result, "multi")["segments"][0]["start"]["x"],
+        json!(10.0)
+    );
+    assert_eq!(
+        geometry(&result, "multi")["segments"][1]["end"]["x"],
+        json!(0.0)
+    );
+}
+
+#[test]
 fn joined_path_consumes_its_compiler_selected_drawable_stage_snapshot() {
     let owner = "owner".to_owned();
     let joined = json!({
@@ -445,14 +803,27 @@ fn rejects_empty_and_discontinuous_joined_paths() {
         text_property_bindings: None,
         transformation_recipes: None,
         source_statement_indices: None,
-        elements: vec![element(json!({
-            "id": "empty",
-            "name": "Empty",
-            "type": "joinedPath",
-            "activity": "visible",
-            "pathIds": [],
-            "closed": false
-        }))],
+        elements: vec![
+            free_point("a", "A", 0.0, 0.0),
+            free_point("b", "B", 10.0, 0.0),
+            free_point("c", "C", 20.0, 0.0),
+            free_point("d", "D", 30.0, 0.0),
+            line("first", "First", "a", "b"),
+            line("next", "Next", "b", "c"),
+            line("disconnected", "Disconnected", "c", "d"),
+            element(
+                json!({ "id": "empty", "name": "Empty", "type": "joinedPath", "activity": "visible", "pathIds": [], "closed": false }),
+            ),
+            element(
+                json!({ "id": "discontinuous", "name": "Discontinuous", "type": "joinedPath", "activity": "visible", "pathIds": ["first", "disconnected"], "closed": false }),
+            ),
+            element(
+                json!({ "id": "unclosable", "name": "Unclosable", "type": "joinedPath", "activity": "visible", "pathIds": ["first", "next"], "closed": true }),
+            ),
+            element(
+                json!({ "id": "missing", "name": "Missing", "type": "joinedPath", "activity": "visible", "pathIds": ["first", "not-found"], "closed": false }),
+            ),
+        ],
         evaluation_limit_index: None,
         drawing_modifiers: None,
         scalar_expression_payload: None,
@@ -460,5 +831,20 @@ fn rejects_empty_and_discontinuous_joined_paths() {
         binding_versions: None,
     });
     assert!(geometry_missing(&result, "empty"));
-    assert_eq!(result.errors.len(), 1);
+    assert!(geometry_missing(&result, "discontinuous"));
+    assert!(geometry_missing(&result, "unclosable"));
+    assert!(geometry_missing(&result, "missing"));
+    assert_eq!(result.errors.len(), 4);
+    assert!(result
+        .errors
+        .iter()
+        .any(|error| error.message.contains("closed: true")));
+    assert!(result
+        .errors
+        .iter()
+        .any(|error| error.message.contains("接続していません")));
+    assert!(result
+        .errors
+        .iter()
+        .any(|error| error.missing_dependency_id == "not-found"));
 }

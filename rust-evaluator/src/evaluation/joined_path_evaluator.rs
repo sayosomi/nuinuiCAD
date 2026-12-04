@@ -94,6 +94,116 @@ fn offset_segment(value: &Value) -> Option<OffsetSegment> {
     }
 }
 
+enum JoinedPathOrientationFailure {
+    Continuity(String),
+    Closure(String),
+    Invalid(String),
+}
+
+impl JoinedPathOrientationFailure {
+    fn message(self) -> String {
+        match self {
+            Self::Continuity(message) | Self::Closure(message) | Self::Invalid(message) => message,
+        }
+    }
+}
+
+fn orient_joined_sources(
+    sources: &[Value],
+    path_names: &[String],
+    name: &str,
+    closed: bool,
+    reverse_first: bool,
+) -> Result<Vec<Value>, JoinedPathOrientationFailure> {
+    let mut oriented = Vec::<Value>::new();
+    for (index, authored_source) in sources.iter().enumerate() {
+        let source = if index == 0 && reverse_first {
+            reverse_line_like_geometry(authored_source).ok_or_else(|| {
+                JoinedPathOrientationFailure::Invalid(format!(
+                    "{} の最初の path を反転できません。",
+                    name
+                ))
+            })?
+        } else {
+            authored_source.clone()
+        };
+        let Some((start, end)) = endpoints(&source) else {
+            return Err(JoinedPathOrientationFailure::Invalid(format!(
+                "{} の path「{}」には有効な始点または終点がありません。",
+                name,
+                path_names.get(index).map(String::as_str).unwrap_or("paths")
+            )));
+        };
+        if let Some(previous) = oriented.last() {
+            let Some((_, current_end)) = endpoints(previous) else {
+                return Err(JoinedPathOrientationFailure::Invalid(format!(
+                    "{} の chain end を解決できません。",
+                    name
+                )));
+            };
+            let (Some(current_end), Some(authored_start), Some(authored_end)) = (
+                value_point(&current_end),
+                value_point(&start),
+                value_point(&end),
+            ) else {
+                return Err(JoinedPathOrientationFailure::Invalid(format!(
+                    "{} の path endpoint geometry が無効です。",
+                    name
+                )));
+            };
+            if point_distance(&authored_start, &current_end) <= EPSILON {
+                oriented.push(source);
+            } else if point_distance(&authored_end, &current_end) <= EPSILON {
+                let reversed = reverse_line_like_geometry(&source).ok_or_else(|| {
+                    JoinedPathOrientationFailure::Invalid(format!(
+                        "{} の path「{}」を反転できません。",
+                        name,
+                        path_names.get(index).map(String::as_str).unwrap_or("paths")
+                    ))
+                })?;
+                oriented.push(reversed);
+            } else {
+                return Err(JoinedPathOrientationFailure::Continuity(format!(
+                    "{} の path「{}」は現在の chain end に接続していません。path の順序または向きを確認してください。",
+                    name,
+                    path_names.get(index).map(String::as_str).unwrap_or("paths")
+                )));
+            }
+        } else {
+            oriented.push(source);
+        }
+    }
+
+    let Some(first) = oriented.first().and_then(endpoints) else {
+        return Err(JoinedPathOrientationFailure::Invalid(format!(
+            "{} の chain start を解決できません。",
+            name
+        )));
+    };
+    let Some(last) = oriented.last().and_then(endpoints) else {
+        return Err(JoinedPathOrientationFailure::Invalid(format!(
+            "{} の chain end を解決できません。",
+            name
+        )));
+    };
+    if closed {
+        let (Some(first_start), Some(last_end)) = (value_point(&first.0), value_point(&last.1))
+        else {
+            return Err(JoinedPathOrientationFailure::Invalid(format!(
+                "{} の closed endpoint geometry が無効です。",
+                name
+            )));
+        };
+        if point_distance(&first_start, &last_end) > EPSILON {
+            return Err(JoinedPathOrientationFailure::Closure(format!(
+                "{} は closed: true ですが、最後の path.end が最初の path.start に接続していません。閉じるための線分は自動生成されません。",
+                name
+            )));
+        }
+    }
+    Ok(oriented)
+}
+
 pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState) {
     let Some(path_ids) = element.get("pathIds").and_then(Value::as_array) else {
         state.errors.push(geometry_error(
@@ -121,6 +231,7 @@ pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState)
     }
 
     let mut sources: Vec<Value> = Vec::new();
+    let mut path_names = Vec::new();
     let mut selected_ids = Vec::new();
     for (index, (path_id, geometry)) in inputs.into_iter().enumerate() {
         let path_name = path_id
@@ -154,8 +265,8 @@ pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState)
             state.errors.push(missing_geometry());
             return;
         };
-        if let Some(id) = path_id {
-            selected_ids.push(id);
+        if let Some(id) = path_id.as_ref() {
+            selected_ids.push(id.clone());
         }
         let Some((start, end)) = endpoints(&source) else {
             state.errors.push(geometry_error(
@@ -168,84 +279,85 @@ pub(crate) fn evaluate_joined_path(element: &Value, state: &mut EvaluationState)
             ));
             return;
         };
-        if let Some(previous) = sources.last() {
-            let Some((_, current_end)) = endpoints(previous) else {
-                state.errors.push(geometry_error(
-                    element,
-                    format!("{} の chain end を解決できません。", element_name(element)),
-                ));
-                return;
-            };
-            let Some(current_end) = value_point(&current_end) else {
-                state.errors.push(geometry_error(
-                    element,
-                    format!("{} の chain end を解決できません。", element_name(element)),
-                ));
-                return;
-            };
-            match (value_point(&start), value_point(&end)) {
-                (Some(authored_start), Some(_))
-                    if point_distance(&authored_start, &current_end) <= EPSILON => {}
-                (Some(_), Some(authored_end))
-                    if point_distance(&authored_end, &current_end) <= EPSILON =>
-                {
-                    let Some(reversed) = reverse_line_like_geometry(&source) else {
-                        state.errors.push(geometry_error(
-                            element,
-                            format!(
-                                "{} の path「{}」を反転できません。",
-                                element_name(element),
-                                path_name
-                            ),
-                        ));
-                        return;
-                    };
-                    sources.push(reversed);
-                    continue;
-                }
-                _ => {
-                    state.errors.push(geometry_error(
-                        element,
-                        format!(
-                            "{} の path「{}」は現在の chain end に接続していません。path の順序または向きを確認してください。",
-                            element_name(element), path_name
-                        ),
-                    ));
-                    return;
-                }
-            }
-        }
-        sources.push(source);
-    }
-
-    let Some(first_endpoints) = endpoints(sources.first().expect("non-empty paths")) else {
-        return;
-    };
-    let Some(last_endpoints) = endpoints(sources.last().expect("non-empty paths")) else {
-        return;
-    };
-    let closed = element
-        .get("closed")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if closed {
-        let (Some(first_start), Some(last_end)) = (
-            value_point(&first_endpoints.0),
-            value_point(&last_endpoints.1),
-        ) else {
-            return;
-        };
-        if point_distance(&first_start, &last_end) > EPSILON {
+        let Some(validated_segments) = exact_segments(&source) else {
             state.errors.push(geometry_error(
                 element,
                 format!(
-                    "{} は closed: true ですが、最後の path.end が最初の path.start に接続していません。閉じるための線分は自動生成されません。",
+                    "{} の path primitive を正確に結合できません。",
+                    element_name(element)
+                ),
+            ));
+            return;
+        };
+        if validated_segments
+            .iter()
+            .map(offset_segment)
+            .collect::<Option<Vec<_>>>()
+            .is_none()
+        {
+            state.errors.push(geometry_error(
+                element,
+                format!(
+                    "{} の path primitive を正確に結合できません。",
                     element_name(element)
                 ),
             ));
             return;
         }
+        if value_point(&start).is_none() || value_point(&end).is_none() {
+            state.errors.push(geometry_error(
+                element,
+                format!(
+                    "{} の path endpoint geometry が無効です。",
+                    element_name(element)
+                ),
+            ));
+            return;
+        }
+        sources.push(source);
+        path_names.push(path_name);
     }
+
+    let closed = element
+        .get("closed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let name = element_name(element);
+    let authored_attempt = orient_joined_sources(&sources, &path_names, &name, closed, false);
+    let oriented_sources = match authored_attempt {
+        Ok(oriented) => oriented,
+        Err(
+            authored_failure @ (JoinedPathOrientationFailure::Continuity(_)
+            | JoinedPathOrientationFailure::Closure(_)),
+        ) if sources.len() >= 2 => {
+            match orient_joined_sources(&sources, &path_names, &name, closed, true) {
+                Ok(oriented) => oriented,
+                Err(JoinedPathOrientationFailure::Invalid(message)) => {
+                    state.errors.push(geometry_error(element, message));
+                    return;
+                }
+                Err(_) => {
+                    state
+                        .errors
+                        .push(geometry_error(element, authored_failure.message()));
+                    return;
+                }
+            }
+        }
+        Err(failure) => {
+            state
+                .errors
+                .push(geometry_error(element, failure.message()));
+            return;
+        }
+    };
+    let sources = oriented_sources;
+    let Some(first_endpoints) = sources.first().and_then(endpoints) else {
+        return;
+    };
+    let Some(last_endpoints) = sources.last().and_then(endpoints) else {
+        return;
+    };
 
     let Some(segment_groups) = sources
         .iter()

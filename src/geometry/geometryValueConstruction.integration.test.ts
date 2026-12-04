@@ -1350,6 +1350,177 @@ describe("pure geometry construction runtime", () => {
     expect(result.computedGeometry.get("geometry-value-runtime:12")).toMatchObject({ kind: "line" });
   });
 
+  it("reproduces Issue 1819 first-path reversal for drawable and pure joins", () => {
+    const { compiled, result } = evaluate([
+      "nui 1",
+      "line A = segment(start: (10, 0), end: (0, 0))",
+      "line B = segment(start: (10, 0), end: (20, 0))",
+      "line C = segment(start: (20, 0), end: (30, 0))",
+      "line J = join(paths: [A, B, C], closed: false)",
+      "const P: path = join(paths: [A, B, C], closed: false)"
+    ].join("\n"));
+
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors).toEqual([]);
+    const element = (name: string) => compiled.document!.elements.find((candidate) => candidate.name === name)!;
+    const drawable = result.computedGeometry.get(element("J").id);
+    const source = result.computedGeometry.get(element("A").id);
+    const pure = [...(result.computedGeometryValues?.values() ?? [])]
+      .map((entry) => entry.value)
+      .find((value) => value.kind === "joinedPath");
+    const expectedSegments = [
+      { kind: "line", start: { x: 0, y: 0 }, end: { x: 10, y: 0 }, length: 10 },
+      { kind: "line", start: { x: 10, y: 0 }, end: { x: 20, y: 0 }, length: 10 },
+      { kind: "line", start: { x: 20, y: 0 }, end: { x: 30, y: 0 }, length: 10 }
+    ];
+
+    expect(drawable).toMatchObject({
+      kind: "joinedPath", start: { x: 0, y: 0 }, end: { x: 30, y: 0 },
+      length: 30, closed: false, segments: expectedSegments
+    });
+    expect(pure).toMatchObject({
+      kind: "joinedPath", start: { x: 0, y: 0 }, end: { x: 30, y: 0 },
+      length: 30, closed: false, segments: expectedSegments
+    });
+    expect(source).toMatchObject({ kind: "line", start: { x: 10, y: 0 }, end: { x: 0, y: 0 } });
+    expect(drawable).toMatchObject({ pathIds: [element("A").id, element("B").id, element("C").id] });
+  });
+
+  it("applies first-path reversal to pure joins while keeping authored-first and explicit failure results", () => {
+    const { compiled, result } = evaluate([
+      "nui 1",
+      "line TwoA = segment(start: (10, 10), end: (0, 10))",
+      "line TwoB = segment(start: (10, 10), end: (20, 10))",
+      "const Two: path = join(paths: [TwoA, TwoB], closed: false)",
+      "line EndA = segment(start: (10, 20), end: (0, 20))",
+      "line EndB = segment(start: (20, 20), end: (10, 20))",
+      "line EndC = segment(start: (30, 20), end: (20, 20))",
+      "const StartToEnd: path = join(paths: [EndA, EndB, EndC], closed: false)",
+      "line TriangleA = segment(start: (10, 40), end: (0, 40))",
+      "line TriangleB = segment(start: (10, 40), end: (10, 50))",
+      "line TriangleC = segment(start: (10, 50), end: (0, 40))",
+      "const Triangle: path = join(paths: [TriangleA, TriangleB, TriangleC], closed: true)",
+      "line Authored = segment(start: (0, 60), end: (10, 60))",
+      "line Return = segment(start: (10, 60), end: (0, 60))",
+      "const Ambiguous: path = join(paths: [Authored, Return], closed: false)",
+      "const Single: path = join(paths: [EndA], closed: false)",
+      "line BadFirst = segment(start: (0, 100), end: (10, 100))",
+      "line BadSecond = segment(start: (10, 100), end: (20, 100))",
+      "const Unclosable: path = join(paths: [BadFirst, BadSecond], closed: true)",
+      "line Disconnected = segment(start: (30, 110), end: (40, 110))",
+      "const Discontinuous: path = join(paths: [BadFirst, Disconnected], closed: false)",
+      "line EpsilonA = segment(start: (10, 80), end: (0, 80))",
+      "line EpsilonInside = segment(start: (10.0000000005, 80), end: (20, 80))",
+      "line EpsilonOutside = segment(start: (10.0000000015, 80), end: (20, 80))",
+      "const EpsilonJoin: path = join(paths: [EpsilonA, EpsilonInside], closed: false)",
+      "const OutsideJoin: path = join(paths: [EpsilonA, EpsilonOutside], closed: false)"
+    ].join("\n"));
+
+    expect(compiled.diagnostics).toEqual([]);
+    const joinedValues = [...(result.computedGeometryValues?.values() ?? [])]
+      .filter((entry) => entry.value.kind === "joinedPath");
+    const valueAt = (startY: number, closed?: boolean) => joinedValues.find((entry) =>
+      entry.value.kind === "joinedPath" && entry.value.start?.y === startY &&
+      (closed === undefined || entry.value.closed === closed)
+    )?.value;
+    expect(valueAt(10)).toMatchObject({
+      start: { x: 0, y: 10 }, end: { x: 20, y: 10 }, length: 20, closed: false,
+      segments: [
+        { kind: "line", start: { x: 0, y: 10 }, end: { x: 10, y: 10 }, length: 10 },
+        { kind: "line", start: { x: 10, y: 10 }, end: { x: 20, y: 10 }, length: 10 }
+      ]
+    });
+    expect(valueAt(20)).toMatchObject({ start: { x: 0, y: 20 }, end: { x: 30, y: 20 }, length: 30, closed: false });
+    expect(valueAt(40, true)).toMatchObject({
+      start: { x: 0, y: 40 }, end: { x: 0, y: 40 }, length: 20 + Math.sqrt(200), closed: true
+    });
+    expect(valueAt(60, false)).toMatchObject({
+      start: { x: 0, y: 60 }, end: { x: 0, y: 60 }, closed: false,
+      segments: [
+        { start: { x: 0, y: 60 }, end: { x: 10, y: 60 } },
+        { start: { x: 10, y: 60 }, end: { x: 0, y: 60 } }
+      ]
+    });
+    const startToEndValue = valueAt(20);
+    expect(startToEndValue?.kind === "joinedPath" ? startToEndValue.segments.map(({ start, end }) => [start.x, end.x]) : undefined)
+      .toEqual([[0, 10], [10, 20], [20, 30]]);
+    expect(joinedValues.find((entry) => entry.value.kind === "joinedPath" && entry.value.start?.y === 80)?.value)
+      .toMatchObject({
+        start: { x: 0, y: 80 }, end: { x: 20, y: 80 }, length: expect.closeTo(20, 8), closed: false,
+        segments: [
+          { start: { x: 0, y: 80 }, end: { x: 10, y: 80 } },
+          { start: { x: 10.0000000005, y: 80 }, end: { x: 20, y: 80 } }
+        ]
+      });
+    expect(joinedValues.find((entry) => entry.value.kind === "joinedPath" && entry.value.length === 10)?.value)
+      .toMatchObject({ start: { x: 10, y: 20 }, end: { x: 0, y: 20 }, closed: false });
+    expect(result.geometryValueErrors).toEqual([
+      expect.objectContaining({ message: "join geometry value construction is closed but the final path does not connect to the first path." }),
+      expect.objectContaining({ message: "join geometry value construction paths are not continuous in the specified order." }),
+      expect.objectContaining({ message: "join geometry value construction paths are not continuous in the specified order." })
+    ]);
+    expect(joinedValues).toHaveLength(6);
+  });
+
+  it("reverses pure Bezier, directed-arc, and multi-primitive first paths with exact result geometry", () => {
+    const { compiled, result } = evaluate([
+      "nui 1",
+      "const Curve: path = bezier(start: (10, 0), end: (0, 0), startAngle: 180, startLength: 2, endAngle: 180, endLength: 3)",
+      "line CurveTail = segment(start: (10, 0), end: (20, 0))",
+      "const CurveJoined: path = join(paths: [Curve, CurveTail], closed: false)",
+      "const Arc: path = arc(center: (0, 100), radius: 10, start: 90, end: 0, direction: @clockwise)",
+      "line ArcTail = segment(start: (0, 110), end: (0, 120))",
+      "const ArcJoined: path = join(paths: [Arc, ArcTail], closed: false)",
+      "const Multi: path = polyline(points: [(10, 200), (10, 210), (0, 210)], closed: false)",
+      "line MultiTail = segment(start: (10, 200), end: (20, 200))",
+      "const MultiJoined: path = join(paths: [Multi, MultiTail], closed: false)"
+    ].join("\n"));
+
+    expect(compiled.diagnostics).toEqual([]);
+    expect(result.geometryValueErrors).toEqual([]);
+    const values = [...(result.computedGeometryValues?.values() ?? [])].map((entry) => entry.value);
+    const joinedValues = values.filter((value) => value.kind === "joinedPath");
+    const curveJoin = joinedValues.find((value) => value.kind === "joinedPath" && value.segments[0]?.kind === "bezier");
+    const arcJoin = joinedValues.find((value) => value.kind === "joinedPath" && value.start?.y === 100);
+    const multiJoin = joinedValues.find((value) => value.kind === "joinedPath" && value.start?.y === 210);
+
+    expect(curveJoin).toMatchObject({
+      start: { x: 0, y: 0 }, end: { x: 20, y: 0 }, length: 20,
+      startTangentAngleDeg: 0, endTangentAngleDeg: 180,
+      segments: [
+        { kind: "bezier", start: { x: 0, y: 0 }, control1: { x: 3, y: expect.closeTo(0, 10) }, control2: { x: 8, y: expect.closeTo(0, 10) }, end: { x: 10, y: 0 }, length: 10 },
+        { kind: "line", start: { x: 10, y: 0 }, end: { x: 20, y: 0 }, length: 10 }
+      ]
+    });
+    expect(arcJoin).toMatchObject({
+      start: { x: 10, y: 100 }, end: { x: 0, y: 120 }, length: 10 + 5 * Math.PI,
+      startTangentAngleDeg: 90, endTangentAngleDeg: 270,
+      segments: [
+        { kind: "arc", startAngleDeg: 0, sweepAngleDeg: 90, start: { x: 10, y: 100 }, end: { x: expect.closeTo(0, 10), y: 110 }, length: 5 * Math.PI },
+        { kind: "line", start: { x: 0, y: 110 }, end: { x: 0, y: 120 }, length: 10 }
+      ]
+    });
+    expect(multiJoin).toMatchObject({
+      start: { x: 0, y: 210 }, end: { x: 20, y: 200 }, length: 30,
+      startTangentAngleDeg: 0, endTangentAngleDeg: 180,
+      segments: [
+        { kind: "line", start: { x: 0, y: 210 }, end: { x: 10, y: 210 }, length: 10 },
+        { kind: "line", start: { x: 10, y: 210 }, end: { x: 10, y: 200 }, length: 10 },
+        { kind: "line", start: { x: 10, y: 200 }, end: { x: 20, y: 200 }, length: 10 }
+      ]
+    });
+    expect(values.find((value) => value.kind === "bezierCurve" && value.segments[0]?.start.x === 10)).toMatchObject({
+      segments: [{ start: { x: 10, y: 0 }, control1: { x: 8, y: expect.closeTo(0, 10) }, control2: { x: 3, y: expect.closeTo(0, 10) }, end: { x: 0, y: 0 } }]
+    });
+    expect(values.find((value) => value.kind === "arcLine" && value.center.y === 100)).toMatchObject({ startAngleDeg: 90, sweepAngleDeg: -90 });
+    expect(values.find((value) => value.kind === "polyline" && value.start?.y === 200)).toMatchObject({
+      segments: [
+        { start: { x: 10, y: 200 }, end: { x: 10, y: 210 } },
+        { start: { x: 10, y: 210 }, end: { x: 0, y: 210 } }
+      ]
+    });
+  });
+
   it("keeps usable endpoint tangents when a joined path contains degenerate primitives", () => {
     const { compiled, result } = evaluate([
       "nui 1",

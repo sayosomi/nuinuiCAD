@@ -1279,7 +1279,7 @@ fn decode_entry(value: &Value) -> Result<GeometryValueProgramEntry, String> {
             kind => {
                 return Err(format!(
                     "unsupported geometry value construction kind {kind}"
-                ))
+                ));
             }
         };
     Ok(GeometryValueProgramEntry {
@@ -2104,6 +2104,61 @@ fn reverse_source_segment(segment: &SourceSegment) -> SourceSegment {
     }
 }
 
+enum JoinedPathOrientationError {
+    Continuity(String),
+    Closure(String),
+}
+
+impl JoinedPathOrientationError {
+    fn message(self) -> String {
+        match self {
+            Self::Continuity(message) | Self::Closure(message) => message,
+        }
+    }
+}
+
+fn orient_joined_path_segments(
+    source_groups: &[Vec<SourceSegment>],
+    closed: bool,
+    reverse_first: bool,
+) -> Result<Vec<SourceSegment>, JoinedPathOrientationError> {
+    let mut oriented = Vec::<SourceSegment>::new();
+    for (index, authored_segments) in source_groups.iter().enumerate() {
+        let segments = if index == 0 && reverse_first {
+            authored_segments
+                .iter()
+                .rev()
+                .map(reverse_source_segment)
+                .collect::<Vec<_>>()
+        } else {
+            authored_segments.clone()
+        };
+        let first = segments.first().expect("validated path has segments");
+        let last = segments.last().expect("validated path has segments");
+        if let Some(previous_end) = oriented.last().map(source_end) {
+            if line_length(previous_end, source_start(first)) <= EPSILON {
+                oriented.extend(segments);
+            } else if line_length(previous_end, source_end(last)) <= EPSILON {
+                oriented.extend(segments.iter().rev().map(reverse_source_segment));
+            } else {
+                return Err(JoinedPathOrientationError::Continuity(
+                    "join geometry value construction paths are not continuous in the specified order.".to_owned(),
+                ));
+            }
+        } else {
+            oriented.extend(segments);
+        }
+    }
+    let first_segment = oriented.first().expect("non-empty input paths");
+    let last_segment = oriented.last().expect("non-empty input paths");
+    if closed && line_length(source_end(last_segment), source_start(first_segment)) > EPSILON {
+        return Err(JoinedPathOrientationError::Closure(
+            "join geometry value construction is closed but the final path does not connect to the first path.".to_owned(),
+        ));
+    }
+    Ok(oriented)
+}
+
 fn joined_path_segment_value(segment: &SourceSegment) -> Option<Value> {
     match segment {
         SourceSegment::Line { start, end } => Some(json!({
@@ -2160,7 +2215,7 @@ fn joined_path_json(geometries: &[Value], closed: bool) -> Result<Value, String>
     if geometries.is_empty() {
         return Err("join geometry value construction requires at least one path.".to_owned());
     }
-    let mut oriented = Vec::<SourceSegment>::new();
+    let mut source_groups = Vec::<Vec<SourceSegment>>::new();
     for geometry in geometries {
         if !is_line_like_geometry(Some(geometry)) {
             return Err(
@@ -2168,40 +2223,44 @@ fn joined_path_json(geometries: &[Value], closed: bool) -> Result<Value, String>
             );
         }
         let segments = source_segments_for_geometry(geometry);
-        let Some(first) = segments.first() else {
+        if segments.is_empty() {
             return Err(
                 "join geometry value construction contains an empty or unsupported path."
                     .to_owned(),
             );
-        };
-        let Some(last) = segments.last() else {
-            return Err(
-                "join geometry value construction contains a path without endpoints.".to_owned(),
-            );
-        };
-        if let Some(previous_end) = oriented.last().map(source_end) {
-            let authored_start = source_start(first);
-            let authored_end = source_end(last);
-            if line_length(previous_end, authored_start) <= EPSILON {
-                oriented.extend(segments);
-            } else if line_length(previous_end, authored_end) <= EPSILON {
-                oriented.extend(segments.iter().rev().map(reverse_source_segment));
-            } else {
-                return Err("join geometry value construction paths are not continuous in the specified order.".to_owned());
-            }
-        } else {
-            oriented.extend(segments);
         }
+        let expected_segment_count = match geometry.get("kind").and_then(Value::as_str) {
+            Some("line" | "arcLine") => Some(1),
+            Some("bezierCurve" | "polyline" | "offsetLine" | "joinedPath") => geometry
+                .get("segments")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            _ => None,
+        };
+        if expected_segment_count != Some(segments.len())
+            || segments
+                .iter()
+                .map(joined_path_segment_value)
+                .collect::<Option<Vec<_>>>()
+                .is_none()
+        {
+            return Err(
+                "join geometry value construction inputs are unavailable or invalid.".to_owned(),
+            );
+        }
+        source_groups.push(segments);
     }
-    let Some(first_segment) = oriented.first() else {
-        return Err("join geometry value construction produced no segments.".to_owned());
+    let authored_attempt = orient_joined_path_segments(&source_groups, closed, false);
+    let oriented = match authored_attempt {
+        Ok(oriented) => oriented,
+        Err(authored_failure) if source_groups.len() >= 2 => {
+            match orient_joined_path_segments(&source_groups, closed, true) {
+                Ok(oriented) => oriented,
+                Err(_) => return Err(authored_failure.message()),
+            }
+        }
+        Err(failure) => return Err(failure.message()),
     };
-    let Some(last_segment) = oriented.last() else {
-        return Err("join geometry value construction produced no segments.".to_owned());
-    };
-    if closed && line_length(source_end(last_segment), source_start(first_segment)) > EPSILON {
-        return Err("join geometry value construction is closed but the final path does not connect to the first path.".to_owned());
-    }
     let segments = oriented
         .iter()
         .map(joined_path_segment_value)

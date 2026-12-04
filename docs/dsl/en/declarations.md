@@ -151,11 +151,18 @@ constructions remain unsupported as pure value initializers.
 `join(paths: ..., closed: ...)` is also an implemented pure `path` initializer.
 Its `paths` argument is `path[]` (with the existing `line[]` to `path[]`
 covariance), and it preserves authored order, duplicates, exact source
-primitives, and degenerate segments. Each adjacent source must meet the
-current chain end; only the computed view is reversed when the authored end
-matches. `closed: true` validates the final-to-first connection without adding
-a segment. The same construction creates a drawable `joinedPath` element in a
-`line` declaration, with actionable errors for empty lists and discontinuity.
+primitives, and degenerate segments. It first attempts to keep the first path
+in authored orientation. Each later path uses its authored start when that
+matches the current chain end, or its computed view is reversed when its
+authored end matches. If continuity or closure validation fails with at least
+two paths, it retries once with the first path reversed and keeps the same
+start-first rule for later paths. The first successful attempt wins, preserving
+authored-first priority when both work. If both attempts fail, the authored
+attempt's continuity or closure error is reported. Dependency, invalid-input,
+and unsupported-geometry failures do not trigger a retry. `closed: true`
+validates the final-to-first connection without adding a segment. The same
+construction creates a drawable `joinedPath` element in a `line` declaration,
+with actionable errors for empty lists and discontinuity.
 
 Point `polar(...)` is an identity-free pure point initializer with the same
 degree-angle and `distance` semantics and defaults (`angle: 0`, `distance: 0`)
