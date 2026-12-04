@@ -47,9 +47,19 @@ import {
   outputPreviewPlaceCoordinatePatchesFor,
   outputPreviewPlaceDragProofIsCurrent,
   outputPreviewPlacePreviewSourceFor,
+  type OutputPreviewPlaceCoordinatePatch,
   type OutputPreviewPlaceDragPlanIdentity,
   type OutputPreviewPlaceDragProof
 } from "./outputPreviewPlaceDrag";
+import {
+  matchOutputPreviewPlaceHistoryTransition,
+  outputPreviewPlaceHistoryEvidenceIsValid,
+  OUTPUT_PREVIEW_PLACE_HISTORY_LIMIT,
+  type MatchedOutputPreviewPlaceHistoryTransition,
+  type OutputPreviewPlaceHistoryEvidence,
+  type OutputPreviewPlaceHistoryGraphIdentity,
+  type OutputPreviewPlaceHistoryOutputIdentity
+} from "./outputPreviewPlaceHistoryProjection";
 import {
   outputPreviewCandidateForKey,
   outputPreviewCandidatesFor,
@@ -170,6 +180,48 @@ type OutputPreviewPlaceDragPreviewState = {
   phase: "dragging" | "commit-pending";
   expectedSourceText?: string;
   expectedDocumentVersion?: number;
+  coordinatePatches?: readonly OutputPreviewPlaceCoordinatePatch[];
+  afterCoordinates?: { x: number; y: number };
+};
+
+type OutputPreviewPlaceHistoryEndpoint = {
+  sourceText: string;
+  documentVersion: number;
+  graph: OutputPreviewPlaceHistoryGraphIdentity;
+  plan: OutputPlan;
+  compiledDocument: LastGoodDslDocument;
+  candidates: readonly OutputPreviewCandidate[];
+  outputKey: string;
+  outputIdentity: OutputPreviewPlaceHistoryOutputIdentity;
+};
+
+type OutputPreviewPlaceHistoryRecord = {
+  evidence: OutputPreviewPlaceHistoryEvidence;
+  before: OutputPreviewPlaceHistoryEndpoint;
+  after: OutputPreviewPlaceHistoryEndpoint;
+};
+
+type OutputPreviewPlaceHistoryProjection = {
+  record: OutputPreviewPlaceHistoryRecord;
+  sourceSide: "before" | "after";
+  stage: "awaiting-source" | "provisional";
+  expectedDocumentVersion: number;
+  sourceText: string;
+  compiledDocument: LastGoodDslDocument;
+  candidates: readonly OutputPreviewCandidate[];
+  outputKey: string;
+  outputIdentity: OutputPreviewPlaceHistoryOutputIdentity;
+  plan: OutputPlan;
+  graph: OutputPreviewPlaceHistoryGraphIdentity;
+  transition?: MatchedOutputPreviewPlaceHistoryTransition;
+};
+
+type OutputPreviewPlaceHistorySide = "before" | "after";
+
+type OutputPreviewCurrentHistoryEndpoint = {
+  record: OutputPreviewPlaceHistoryRecord;
+  side: OutputPreviewPlaceHistorySide;
+  endpoint: OutputPreviewPlaceHistoryEndpoint;
 };
 
 type OutputPreviewRevealState =
@@ -439,18 +491,29 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const graphAuthority = graphContext?.authority;
   const [placeDragPreview, setPlaceDragPreview] = useState<OutputPreviewPlaceDragPreviewState | null>(null);
   const placeDragPreviewRef = useRef<OutputPreviewPlaceDragPreviewState | null>(null);
+  const placeHistoryRef = useRef<OutputPreviewPlaceHistoryRecord[]>([]);
+  const [placeHistoryProjection, setPlaceHistoryProjection] = useState<OutputPreviewPlaceHistoryProjection | null>(null);
+  const placeHistoryProjectionRef = useRef<OutputPreviewPlaceHistoryProjection | null>(null);
   const setPlaceDragPreviewCurrent = useCallback((next: OutputPreviewPlaceDragPreviewState | null) => {
     placeDragPreviewRef.current = next;
     setPlaceDragPreview(next);
   }, []);
+  const setPlaceHistoryProjectionCurrent = useCallback((next: OutputPreviewPlaceHistoryProjection | null) => {
+    placeHistoryProjectionRef.current = next;
+    setPlaceHistoryProjection(next);
+  }, []);
+  const clearPlaceHistory = useCallback(() => {
+    placeHistoryRef.current = [];
+    setPlaceHistoryProjectionCurrent(null);
+  }, [setPlaceHistoryProjectionCurrent]);
   const [authoritativeContextGeneration, setAuthoritativeContextGeneration] = useState(0);
-  const effectiveSourceText = placeDragPreview?.sourceText ?? sourceText;
-  const compiledDocument = placeDragPreview?.compiledDocument ?? canonicalCompiledDocument;
+  const effectiveSourceText = placeDragPreview?.sourceText ?? placeHistoryProjection?.sourceText ?? sourceText;
+  const compiledDocument = placeDragPreview?.compiledDocument ?? placeHistoryProjection?.compiledDocument ?? canonicalCompiledDocument;
   const canonicalCandidates = useMemo(
     () => sourceIsCurrent ? outputPreviewCandidatesFor(sourceText, canonicalCompiledDocument) : [],
     [canonicalCompiledDocument, sourceIsCurrent, sourceText]
   );
-  const displayCandidates = placeDragPreview?.candidates ?? canonicalCandidates;
+  const displayCandidates = placeDragPreview?.candidates ?? placeHistoryProjection?.candidates ?? canonicalCandidates;
   const [selectedOutputKey, setSelectedOutputKey] = useState<string | null>(null);
   const [viewport, setViewport] = useState<OutputPreviewViewport>(DEFAULT_OUTPUT_PREVIEW_VIEWPORT);
   const [viewportSize, setViewportSize] = useState<OutputPreviewViewportSize>({ width: 0, height: 0 });
@@ -557,6 +620,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const updateSelectedOutputKey = useCallback((nextKey: string | null, preserveViewport = false) => {
     if (selectedOutputKeyRef.current === nextKey) return;
+    clearPlaceHistory();
     const pendingPlacement = placeDragPreviewRef.current;
     if (pendingPlacement && pendingPlacement.outputKey !== nextKey) {
       outputPreviewPlaceCommitPendingRef.current = null;
@@ -567,7 +631,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     selectedOutputKeyRef.current = nextKey;
     selectionGenerationRef.current += 1;
     setSelectedOutputKey(nextKey);
-  }, [setPlaceDragPreviewCurrent]);
+  }, [clearPlaceHistory, setPlaceDragPreviewCurrent]);
 
   const clearExplicitReveal = useCallback(() => {
     revealGenerationRef.current += 1;
@@ -583,7 +647,42 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     pendingGraphPlansRef.current.clear();
   }, []);
 
-  const invalidateAuthority = useCallback((preservePlacementPreview = false) => {
+  const currentHistoryEndpointFor = useCallback((
+    source: OutputPreviewHostSource,
+    nextSource?: string
+  ): OutputPreviewCurrentHistoryEndpoint | null => {
+    const context = graphContextRef.current;
+    const selectedKey = selectedOutputKeyRef.current;
+    const currentPlan = latestPlanRef.current;
+    const matches = placeHistoryRef.current.flatMap((record) => {
+      if (!outputPreviewPlaceHistoryEvidenceIsValid(record.evidence) || record.evidence.rootUri !== source.uri) return [];
+      const matchingEndpoints = (["before", "after"] as const).flatMap((side) => {
+        const endpoint = record[side];
+        const target = record[side === "before" ? "after" : "before"];
+        const candidate = outputPreviewCandidateForKey(endpoint.candidates, selectedKey);
+        const graphMatches = endpoint.graph.authority === null
+          ? !source.requiresGraph && context === null && endpoint.graph.dependencyIdentity === null
+          : source.requiresGraph && context !== null &&
+            sameOutputPreviewGraphAuthority(context.authority, endpoint.graph.authority) &&
+            context.dependencyIdentity === endpoint.graph.dependencyIdentity;
+        if (
+          endpoint.documentVersion !== source.version || endpoint.sourceText !== normalizedSourceForDrag(source.text) ||
+          (nextSource !== undefined && target.sourceText !== nextSource) ||
+          endpoint.outputKey !== selectedKey || !graphMatches || currentPlan !== endpoint.plan || !candidate ||
+          candidate.kind !== endpoint.outputIdentity.kind || candidate.output.id !== endpoint.outputIdentity.outputId ||
+          candidate.output.layoutId !== endpoint.outputIdentity.layoutId ||
+          endpoint.plan.kind !== endpoint.outputIdentity.kind || endpoint.plan.outputId !== endpoint.outputIdentity.outputId ||
+          endpoint.plan.layoutId !== endpoint.outputIdentity.layoutId
+        ) return [];
+        return [{ record, side, endpoint }];
+      });
+      return matchingEndpoints;
+    });
+    if (nextSource === undefined) return matches.at(-1) ?? null;
+    return matches.length === 1 ? matches[0]! : null;
+  }, []);
+
+  const invalidateAuthority = useCallback((preservePlacementPreview = false, preserveHistoryProjection = false) => {
     contextGenerationRef.current += 1;
     if (!preservePlacementPreview) outputPreviewPlaceCommitPendingRef.current = null;
     graphDragProofRef.current = null;
@@ -594,9 +693,10 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     setEvaluationState({ outputKey: null, sourceRevision: null, plan: null, error: null, evaluating: false });
     setPendingExportRequestId(null);
     if (!preservePlacementPreview) setPlaceDragPreviewCurrent(null);
+    if (!preserveHistoryProjection) setPlaceHistoryProjectionCurrent(null);
     clearExplicitReveal();
     setAuthoritativeContextGeneration(contextGenerationRef.current);
-  }, [clearExplicitReveal, rejectPendingGraphPlans, setPlaceDragPreviewCurrent]);
+  }, [clearExplicitReveal, rejectPendingGraphPlans, setPlaceDragPreviewCurrent, setPlaceHistoryProjectionCurrent]);
 
   const markCompilerFailure = useCallback((
     documentUri: string,
@@ -637,15 +737,21 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     graphContextRef.current = null;
     setGraphContext(null);
     setGraphError(message);
+    clearPlaceHistory();
     invalidateAuthority();
     if (notifyHost) api.postMessage(failure);
-  }, [api, invalidateAuthority, surfaceFeedbackIncarnationId]);
+  }, [api, clearPlaceHistory, invalidateAuthority, surfaceFeedbackIncarnationId]);
 
   const receiveGraphPublication = useCallback((publication: VscodeMultiDocumentGraphPublication) => {
     const sequence = publication.outputPreview?.sequence;
     if (sequence === undefined || !Number.isSafeInteger(sequence) || sequence <= graphSequenceRef.current) return;
     const source = hostSourceRef.current;
     const pendingPlacement = placeDragPreviewRef.current;
+    const activeHistoryProjection = placeHistoryProjectionRef.current;
+    const historyGraphSource = publication.status === "current"
+      ? publication.graph.rootSource.normalizedSource
+      : undefined;
+    const confirmedHistoryEndpoint = source ? currentHistoryEndpointFor(source, historyGraphSource) : null;
     if (source && publication.hostDocumentUri !== source.uri) {
       if (pendingPlacement?.phase === "commit-pending" && publication.status === "current") {
         setAwaitingSource(true);
@@ -657,6 +763,146 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       return;
     }
     setGraphDiagnosticLocation(null);
+    const potentialHistoryEndpoint = source && publication.status !== "invalidated" && publication.status !== "unavailable" &&
+      publication.hostDocumentUri === source.uri &&
+      publication.documentVersion === source.version + 1 &&
+      activeHistoryProjection === null
+      ? confirmedHistoryEndpoint
+      : null;
+    const potentialHistoryTarget = potentialHistoryEndpoint
+      ? potentialHistoryEndpoint.record[potentialHistoryEndpoint.side === "before" ? "after" : "before"]
+      : null;
+    const awaitingHistoryProjection = activeHistoryProjection?.stage === "awaiting-source"
+      ? activeHistoryProjection
+      : null;
+    const awaitingHistoryEndpoint = awaitingHistoryProjection
+      ? awaitingHistoryProjection.record[awaitingHistoryProjection.sourceSide]
+      : null;
+    const awaitingHistoryTarget = awaitingHistoryProjection
+      ? awaitingHistoryProjection.record[awaitingHistoryProjection.sourceSide === "before" ? "after" : "before"]
+      : null;
+    const awaitingHistoryCandidate = awaitingHistoryProjection
+      ? outputPreviewCandidateForKey(awaitingHistoryProjection.candidates, awaitingHistoryProjection.outputKey)
+      : null;
+    const awaitingHistoryEndpointMatchesSource = Boolean(
+      awaitingHistoryProjection && awaitingHistoryEndpoint && source &&
+      source.uri === awaitingHistoryProjection.record.evidence.rootUri &&
+      source.version === awaitingHistoryEndpoint.documentVersion &&
+      normalizedSourceForDrag(source.text) === awaitingHistoryProjection.sourceText &&
+      awaitingHistoryProjection.sourceText === awaitingHistoryEndpoint.sourceText &&
+      awaitingHistoryProjection.expectedDocumentVersion === source.version + 1 &&
+      awaitingHistoryProjection.outputKey === awaitingHistoryEndpoint.outputKey &&
+      awaitingHistoryProjection.outputKey === awaitingHistoryProjection.record.evidence.outputKey &&
+      awaitingHistoryProjection.plan === awaitingHistoryEndpoint.plan &&
+      awaitingHistoryProjection.graph.dependencyIdentity === awaitingHistoryEndpoint.graph.dependencyIdentity &&
+      (awaitingHistoryProjection.graph.authority === null
+        ? awaitingHistoryEndpoint.graph.authority === null
+        : awaitingHistoryEndpoint.graph.authority !== null && sameOutputPreviewGraphAuthority(
+          awaitingHistoryProjection.graph.authority,
+          awaitingHistoryEndpoint.graph.authority
+        )) &&
+      awaitingHistoryCandidate?.kind === awaitingHistoryProjection.outputIdentity.kind &&
+      awaitingHistoryCandidate.output.id === awaitingHistoryProjection.outputIdentity.outputId &&
+      awaitingHistoryCandidate.output.layoutId === awaitingHistoryProjection.outputIdentity.layoutId &&
+      awaitingHistoryProjection.outputIdentity.kind === awaitingHistoryProjection.record.evidence.outputIdentity.kind &&
+      awaitingHistoryProjection.outputIdentity.outputId === awaitingHistoryProjection.record.evidence.outputIdentity.outputId &&
+      awaitingHistoryProjection.outputIdentity.layoutId === awaitingHistoryProjection.record.evidence.outputIdentity.layoutId &&
+      selectedOutputKeyRef.current === awaitingHistoryProjection.outputKey
+    );
+    const historyPublicationTarget = potentialHistoryTarget ?? awaitingHistoryTarget;
+    const historyPublicationIdentity = potentialHistoryEndpoint?.record.evidence.outputIdentity ??
+      awaitingHistoryProjection?.record.evidence.outputIdentity ?? null;
+    const historyPublicationOutputKey = potentialHistoryEndpoint?.record.evidence.outputKey ??
+      awaitingHistoryProjection?.record.evidence.outputKey ?? null;
+    const historyPublicationEditing = publication.status === "current" && historyPublicationTarget &&
+      historyPublicationIdentity && historyPublicationOutputKey
+      ? outputPreviewSourceEditingFor(publication)
+      : null;
+    const historyPublicationCandidate = historyPublicationEditing && historyPublicationTarget && historyPublicationOutputKey
+      ? outputPreviewCandidateForKey(
+          outputPreviewCandidatesFor(historyPublicationTarget.sourceText, historyPublicationEditing.compiled),
+          historyPublicationOutputKey
+        )
+      : null;
+    const historyPublicationOutputMatches = Boolean(
+      historyPublicationTarget && historyPublicationIdentity && historyPublicationOutputKey &&
+      historyPublicationTarget.outputKey === historyPublicationOutputKey &&
+      historyPublicationTarget.outputIdentity.kind === historyPublicationIdentity.kind &&
+      historyPublicationTarget.outputIdentity.outputId === historyPublicationIdentity.outputId &&
+      historyPublicationTarget.outputIdentity.layoutId === historyPublicationIdentity.layoutId &&
+      historyPublicationCandidate?.key === historyPublicationOutputKey &&
+      historyPublicationCandidate.kind === historyPublicationIdentity.kind &&
+      historyPublicationCandidate.output.id === historyPublicationIdentity.outputId &&
+      historyPublicationCandidate.output.layoutId === historyPublicationIdentity.layoutId &&
+      selectedOutputKeyRef.current === historyPublicationOutputKey
+    );
+    const currentHistoryPublicationMatches = Boolean(
+      publication.status === "current" && potentialHistoryEndpoint && potentialHistoryTarget && source &&
+      publication.graph.valid &&
+      publication.graph.rootSource.normalizedSource === potentialHistoryTarget.sourceText &&
+      outputPreviewGraphAuthorityFor(
+        publication,
+        source.uri!,
+        publication.documentVersion!,
+        potentialHistoryTarget.sourceText
+      ) &&
+      graphDependencyIdentityFor(publication.graph) === potentialHistoryEndpoint.endpoint.graph.dependencyIdentity &&
+      graphDependencyIdentityFor(publication.graph) === potentialHistoryTarget.graph.dependencyIdentity &&
+      historyPublicationOutputMatches
+    );
+    const currentAwaitingHistoryPublicationMatches = Boolean(
+      publication.status === "current" && awaitingHistoryProjection && awaitingHistoryEndpoint &&
+      awaitingHistoryTarget && awaitingHistoryEndpointMatchesSource && source &&
+      publication.hostDocumentUri === awaitingHistoryProjection.record.evidence.rootUri &&
+      publication.hostDocumentUri === source.uri &&
+      publication.documentVersion === awaitingHistoryProjection.expectedDocumentVersion &&
+      publication.graph.valid &&
+      publication.graph.rootSource.normalizedSource === awaitingHistoryTarget.sourceText &&
+      outputPreviewGraphAuthorityFor(
+        publication,
+        source.uri!,
+        awaitingHistoryProjection.expectedDocumentVersion,
+        awaitingHistoryTarget.sourceText
+      ) &&
+      graphDependencyIdentityFor(publication.graph) === awaitingHistoryProjection.graph.dependencyIdentity &&
+      graphDependencyIdentityFor(publication.graph) === awaitingHistoryTarget.graph.dependencyIdentity &&
+      historyPublicationOutputMatches
+    );
+    if (potentialHistoryEndpoint && publication.status === "current" && !currentHistoryPublicationMatches) {
+      clearPlaceHistory();
+    }
+    const awaitingHistoryPublicationMatches = Boolean(
+      publication.status === "building" && awaitingHistoryProjection && awaitingHistoryEndpointMatchesSource &&
+      source && publication.hostDocumentUri === awaitingHistoryProjection.record.evidence.rootUri &&
+      publication.hostDocumentUri === source.uri &&
+      publication.documentVersion === awaitingHistoryProjection.expectedDocumentVersion
+    ) || currentAwaitingHistoryPublicationMatches;
+    if (awaitingHistoryProjection && awaitingHistoryEndpointMatchesSource && source &&
+        publication.hostDocumentUri === source.uri &&
+        publication.documentVersion !== null &&
+        publication.documentVersion >= awaitingHistoryProjection.expectedDocumentVersion &&
+        !awaitingHistoryPublicationMatches) {
+      clearPlaceHistory();
+    }
+    const potentialHistoryPublication = potentialHistoryEndpoint && (
+      publication.status === "building" || currentHistoryPublicationMatches
+    ) ? potentialHistoryEndpoint : null;
+    if (potentialHistoryPublication && source && publication.documentVersion !== null) {
+      const { record, side, endpoint } = potentialHistoryPublication;
+      setPlaceHistoryProjectionCurrent({
+        record,
+        sourceSide: side,
+        stage: "awaiting-source",
+        expectedDocumentVersion: publication.documentVersion,
+        sourceText: endpoint.sourceText,
+        compiledDocument: endpoint.compiledDocument,
+        candidates: endpoint.candidates,
+        outputKey: endpoint.outputKey,
+        outputIdentity: endpoint.outputIdentity,
+        plan: endpoint.plan,
+        graph: endpoint.graph
+      });
+    }
     const pendingGraphBuild = pendingPlacement?.phase === "commit-pending" &&
       publication.hostDocumentUri === pendingPlacement.documentUri &&
       (publication.documentVersion === pendingPlacement.expectedDocumentVersion || publication.documentVersion === null) &&
@@ -674,6 +920,11 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       publication.graph.rootDocumentId !== publication.hostDocumentUri ||
       publication.graph.rootSource.documentId !== publication.hostDocumentUri
     )) {
+      if (activeHistoryProjection && publication.hostDocumentUri === source?.uri) {
+        graphSequenceRef.current = sequence;
+        clearPlaceHistory();
+        invalidateAuthority();
+      }
       if (pendingPlacement?.phase === "commit-pending" &&
         publication.hostDocumentUri === pendingPlacement.documentUri &&
         publication.documentVersion === pendingPlacement.expectedDocumentVersion) {
@@ -712,6 +963,10 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
           )
         );
       }
+      const preserveHistoryProjection = Boolean(
+        potentialHistoryPublication ||
+        awaitingHistoryPublicationMatches
+      );
       const pending = pendingGraphRef.current;
       if (sequence > (pending?.outputPreview?.sequence ?? 0) &&
         (publication.documentVersion ?? 0) >= (pending?.documentVersion ?? 0)) {
@@ -722,7 +977,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         graphContextRef.current = null;
         setGraphContext(null);
         setGraphError(null);
-        invalidateAuthority(preservePendingPlacement);
+        invalidateAuthority(preservePendingPlacement, preserveHistoryProjection);
       } else if (
         pendingPlacement?.phase === "commit-pending" &&
         publication.status === "current" &&
@@ -757,10 +1012,11 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     if (publication.status === "current") {
       const authority = outputPreviewGraphAuthorityFor(publication, source.uri, source.version, normalizedSourceForDrag(source.text));
       if (!authority) {
-        if (expectedPendingRoot) {
+        if (expectedPendingRoot || activeHistoryProjection) {
           graphSequenceRef.current = sequence;
           setGraphError("The Output Preview graph does not match the committed Source document.");
           setAwaitingSource(false);
+          clearPlaceHistory();
           invalidateAuthority();
         }
         return;
@@ -848,6 +1104,46 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         outputPreviewCandidatesFor(source.text, next.compiled), pendingPlacement.outputKey
       )
     );
+    const currentHistoryProjection = placeHistoryProjectionRef.current;
+    const historySourceMatches = Boolean(
+      currentHistoryProjection?.stage === "provisional" &&
+      source.uri === currentHistoryProjection.record.evidence.rootUri &&
+      source.version === currentHistoryProjection.expectedDocumentVersion &&
+      currentHistoryProjection.sourceText === normalizedSourceForDrag(source.text)
+    );
+    let preserveHistoryProjection = false;
+    if (confirmedHistoryEndpoint && (
+      !next || !sameOutputPreviewGraphAuthority(next.authority, confirmedHistoryEndpoint.endpoint.graph.authority ?? undefined) ||
+      next.dependencyIdentity !== confirmedHistoryEndpoint.endpoint.graph.dependencyIdentity
+    )) clearPlaceHistory();
+    if (historySourceMatches && currentHistoryProjection) {
+      if (publication.status === "building" && publication.documentVersion === source.version) {
+        preserveHistoryProjection = true;
+      } else if (next && publication.status === "current") {
+        const expectedEndpoint = currentHistoryProjection.record[currentHistoryProjection.sourceSide];
+        const candidates = outputPreviewCandidatesFor(source.text, next.compiled);
+        const candidate = outputPreviewCandidateForKey(candidates, currentHistoryProjection.outputKey);
+        const identityMatches = Boolean(
+          publication.graph.valid && candidate && candidate.kind === currentHistoryProjection.outputIdentity.kind &&
+          candidate.output.id === currentHistoryProjection.outputIdentity.outputId &&
+          candidate.output.layoutId === currentHistoryProjection.outputIdentity.layoutId &&
+          next.dependencyIdentity === expectedEndpoint.graph.dependencyIdentity
+        );
+        if (identityMatches) {
+          preserveHistoryProjection = true;
+          setPlaceHistoryProjectionCurrent({
+            ...currentHistoryProjection,
+            compiledDocument: next.compiled,
+            candidates,
+            graph: { authority: next.authority, dependencyIdentity: next.dependencyIdentity }
+          });
+        } else {
+          clearPlaceHistory();
+        }
+      } else if (publication.status !== "building") {
+        clearPlaceHistory();
+      }
+    }
     if (preservePendingPlacement && pendingPlacement && next) {
       setPlaceDragPreviewCurrent({ ...pendingPlacement, graphAuthority: next.authority });
     }
@@ -855,7 +1151,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     setGraphContext(next);
     setGraphError(error);
     setAwaitingSource(false);
-    invalidateAuthority(preservePendingPlacement);
+    invalidateAuthority(preservePendingPlacement, preserveHistoryProjection);
     const graphDiagnosticLocation = graphDiagnosticForFailure?.location;
     if (!next && error && graphDiagnosticForFailure && graphAuthorityForFailure &&
         graphDiagnosticLocation?.source.kind === "root-current" &&
@@ -890,7 +1186,8 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         incarnationId: surfaceFeedbackIncarnationId
       });
     }
-  }, [api, invalidateAuthority, markCompilerFailure, setPlaceDragPreviewCurrent, surfaceFeedbackIncarnationId]);
+  }, [api, clearPlaceHistory, currentHistoryEndpointFor, invalidateAuthority, markCompilerFailure,
+    setPlaceDragPreviewCurrent, setPlaceHistoryProjectionCurrent, surfaceFeedbackIncarnationId]);
 
   const evaluateOutputPlanSerially = useCallback((request: Parameters<typeof evaluateOutputPlan>[0]) => {
     const evaluation = outputPlanEvaluationTailRef.current.then(() => evaluateOutputPlan(request));
@@ -925,7 +1222,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     const state = useCadDocumentStore.getState();
     const source = hostSourceRef.current;
     const context = graphContextRef.current;
-    if (source && graphAwaitsSource(source, pendingGraphRef.current)) return;
+    if (placeHistoryProjectionRef.current || (source && graphAwaitsSource(source, pendingGraphRef.current))) return;
     const compiled = context?.compiled ?? (!source?.requiresGraph ? localOutputCompilation(state) : null);
     if (!compiled) {
       pendingOpenRef.current = { normalizedSourceOffset };
@@ -980,7 +1277,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, [canonicalCandidates, selectedOutputKey, sourceIsCurrent, updateSelectedOutputKey]);
 
   const canonicalSelectedCandidate = outputPreviewCandidateForKey(canonicalCandidates, selectedOutputKey);
-  const selectedCandidate = placeDragPreview
+  const selectedCandidate = placeDragPreview || placeHistoryProjection
     ? outputPreviewCandidateForKey(displayCandidates, selectedOutputKey)
     : canonicalSelectedCandidate;
 
@@ -1021,10 +1318,138 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         : Boolean(graphContextRef.current &&
           sameOutputPreviewGraphAuthority(graphContextRef.current.authority, pending.graphAuthority) &&
           graphContextRef.current.dependencyIdentity === pending.graphDependencyIdentity));
+      if (exactPendingAuthority && pending?.phase === "commit-pending" && currentSource &&
+          pending.coordinatePatches && pending.afterCoordinates && pending.documentUri &&
+          pending.expectedSourceText && pending.expectedDocumentVersion === currentSource.version &&
+          canonicalSelectedCandidate && canonicalSelectedCandidate.key === pending.outputKey &&
+          plan.placements.filter((placement) => placement.id === pending.proof.placeId).length === 1 &&
+          pending.basePlan.placements.filter((placement) => placement.id === pending.proof.placeId).length === 1 &&
+          plan.placements.find((placement) => placement.id === pending.proof.placeId)?.at.x === pending.afterCoordinates.x &&
+          plan.placements.find((placement) => placement.id === pending.proof.placeId)?.at.y === pending.afterCoordinates.y &&
+          pending.basePlan.placements.find((placement) => placement.id === pending.proof.placeId)?.at.x === pending.proof.x.literal &&
+          pending.basePlan.placements.find((placement) => placement.id === pending.proof.placeId)?.at.y === pending.proof.y.literal) {
+        const afterGraphContext = graphContextRef.current;
+        const outputIdentity: OutputPreviewPlaceHistoryOutputIdentity = {
+          kind: candidate.kind,
+          outputId: candidate.output.id,
+          layoutId: candidate.output.layoutId
+        };
+        const beforeGraph: OutputPreviewPlaceHistoryGraphIdentity = {
+          authority: pending.originalGraphAuthority,
+          dependencyIdentity: pending.graphDependencyIdentity
+        };
+        const afterGraph: OutputPreviewPlaceHistoryGraphIdentity = {
+          authority: afterGraphContext?.authority ?? null,
+          dependencyIdentity: afterGraphContext?.dependencyIdentity ?? null
+        };
+        const evidence: OutputPreviewPlaceHistoryEvidence = {
+          rootUri: pending.documentUri,
+          beforeSource: pending.proof.normalizedSourceSnapshot,
+          afterSource: normalizedSourceForDrag(pending.expectedSourceText),
+          beforeDocumentVersion: pending.proof.documentVersion,
+          afterDocumentVersion: pending.expectedDocumentVersion,
+          proof: pending.proof,
+          patches: pending.coordinatePatches,
+          beforeCoordinates: { x: pending.proof.x.literal, y: pending.proof.y.literal },
+          afterCoordinates: { ...pending.afterCoordinates },
+          outputKey: candidate.key,
+          outputIdentity,
+          beforeGraph,
+          afterGraph
+        };
+        const afterCandidates = outputPreviewCandidatesFor(currentSource.text, canonicalCompiledDocument);
+        const beforeIdentityMatches = pending.basePlan.kind === outputIdentity.kind &&
+          pending.basePlan.outputId === outputIdentity.outputId && pending.basePlan.layoutId === outputIdentity.layoutId;
+        const afterIdentityMatches = plan.kind === outputIdentity.kind && plan.outputId === outputIdentity.outputId &&
+          plan.layoutId === outputIdentity.layoutId &&
+          (() => {
+            const confirmedCandidate = outputPreviewCandidateForKey(afterCandidates, candidate.key);
+            return confirmedCandidate?.kind === candidate.kind &&
+              confirmedCandidate.output.id === candidate.output.id &&
+              confirmedCandidate.output.layoutId === candidate.output.layoutId;
+          })();
+        if (beforeIdentityMatches && afterIdentityMatches && outputPreviewPlaceHistoryEvidenceIsValid(evidence)) {
+          const endpoint = (
+            sourceText: string,
+            documentVersion: number,
+            graph: OutputPreviewPlaceHistoryGraphIdentity,
+            endpointPlan: OutputPlan,
+            compiledDocument: LastGoodDslDocument,
+            candidates: readonly OutputPreviewCandidate[]
+          ): OutputPreviewPlaceHistoryEndpoint => ({
+            sourceText,
+            documentVersion,
+            graph,
+            plan: endpointPlan,
+            compiledDocument,
+            candidates,
+            outputKey: candidate.key,
+            outputIdentity
+          });
+          placeHistoryRef.current = [...placeHistoryRef.current, {
+            evidence,
+            before: endpoint(
+              evidence.beforeSource,
+              evidence.beforeDocumentVersion,
+              beforeGraph,
+              pending.basePlan,
+              pending.compiledDocument,
+              pending.candidates
+            ),
+            after: endpoint(
+              evidence.afterSource,
+              evidence.afterDocumentVersion,
+              afterGraph,
+              plan,
+              canonicalCompiledDocument,
+              afterCandidates
+            )
+          }].slice(-OUTPUT_PREVIEW_PLACE_HISTORY_LIMIT);
+        }
+      }
       if (pending?.phase === "commit-pending") {
         if (!exactPendingAuthority) fittedSelectionTokenRef.current = null;
         outputPreviewPlaceCommitPendingRef.current = null;
         setPlaceDragPreviewCurrent(null);
+      }
+      const historyProjection = placeHistoryProjectionRef.current;
+      if (historyProjection?.stage === "provisional" && currentSource &&
+          currentSource.uri === historyProjection.record.evidence.rootUri &&
+          currentSource.version === historyProjection.expectedDocumentVersion &&
+          normalizedSourceForDrag(currentSource.text) === historyProjection.sourceText &&
+          candidate.key === historyProjection.outputKey &&
+          candidate.kind === historyProjection.outputIdentity.kind &&
+          candidate.output.id === historyProjection.outputIdentity.outputId &&
+          candidate.output.layoutId === historyProjection.outputIdentity.layoutId &&
+          (historyProjection.graph.authority === null
+            ? !currentSource.requiresGraph && graphContextRef.current === null
+            : Boolean(graphContextRef.current &&
+              sameOutputPreviewGraphAuthority(graphContextRef.current.authority, historyProjection.graph.authority) &&
+              graphContextRef.current.dependencyIdentity === historyProjection.graph.dependencyIdentity))) {
+        const currentGraphIdentity: OutputPreviewPlaceHistoryGraphIdentity = {
+          authority: graphContextRef.current?.authority ?? null,
+          dependencyIdentity: graphContextRef.current?.dependencyIdentity ?? null
+        };
+        const rebaseEndpoint = (record: OutputPreviewPlaceHistoryRecord): OutputPreviewPlaceHistoryRecord => {
+          if (record.evidence.rootUri !== currentSource.uri) return record;
+          const rebaseSide = (endpoint: OutputPreviewPlaceHistoryEndpoint): OutputPreviewPlaceHistoryEndpoint =>
+            endpoint.sourceText !== historyProjection.sourceText || endpoint.outputKey !== candidate.key ||
+              endpoint.outputIdentity.kind !== candidate.kind || endpoint.outputIdentity.outputId !== candidate.output.id ||
+              endpoint.outputIdentity.layoutId !== candidate.output.layoutId ||
+              endpoint.graph.dependencyIdentity !== currentGraphIdentity.dependencyIdentity
+              ? endpoint
+              : {
+                  ...endpoint,
+                  documentVersion: currentSource.version,
+                  graph: currentGraphIdentity,
+                  plan,
+                  compiledDocument: canonicalCompiledDocument,
+                  candidates: canonicalCandidates
+                };
+          return { ...record, before: rebaseSide(record.before), after: rebaseSide(record.after) };
+        };
+        placeHistoryRef.current = placeHistoryRef.current.map(rebaseEndpoint);
+        setPlaceHistoryProjectionCurrent(null);
       }
       setEvaluationState({
         outputKey: candidate.key,
@@ -1038,6 +1463,9 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       if (placeDragPreviewRef.current?.phase === "commit-pending") {
         outputPreviewPlaceCommitPendingRef.current = null;
         setPlaceDragPreviewCurrent(null);
+        clearPlaceHistory();
+      } else if (placeHistoryProjectionRef.current?.stage === "provisional") {
+        clearPlaceHistory();
       }
       setEvaluationState({
         outputKey: candidate.key,
@@ -1048,7 +1476,9 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       });
     });
     return () => { cancelled = true; };
-  }, [bindingIssueDiagnostics, canonicalCompiledDocument, canonicalSelectedCandidate, currentSourceRevision, diagnostics, evaluateCandidate, graphContext, sourceIsCurrent, setPlaceDragPreviewCurrent]);
+  }, [bindingIssueDiagnostics, canonicalCandidates, canonicalCompiledDocument, canonicalSelectedCandidate, currentSourceRevision,
+    diagnostics, evaluateCandidate, graphContext, sourceIsCurrent, clearPlaceHistory, setPlaceDragPreviewCurrent,
+    setPlaceHistoryProjectionCurrent]);
 
   const activePlan = sourceIsCurrent
     && evaluationState.sourceRevision === currentSourceRevision
@@ -1057,7 +1487,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     ? evaluationState.plan
     : null;
 
-  const exportablePlan = !placeDragPreview
+  const exportablePlan = !placeDragPreview && !placeHistoryProjection
     && activePlan
     && !activePlan.empty
     && evaluationState.sourceRevision === currentSourceRevision
@@ -1136,7 +1566,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       current.candidate === exportProposal ? current : null;
     if (expectedGrant && (expectedGrant.incarnationId !== surfaceFeedbackIncarnationId ||
         expectedGrant.exportStateSequence !== grant?.sequence)) return false;
-    if (placeDragPreviewRef.current || !exportablePlan || !canonicalSelectedCandidate || documentVersion === null || pendingExportRequestId !== null || !grant) return false;
+    if (placeDragPreviewRef.current || placeHistoryProjectionRef.current || !exportablePlan || !canonicalSelectedCandidate || documentVersion === null || pendingExportRequestId !== null || !grant) return false;
     const requestId = nextExportRequestIdRef.current;
     nextExportRequestIdRef.current += 1;
     setPendingExportRequestId(requestId);
@@ -1209,7 +1639,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       });
     };
 
-    if (latestHostDocumentVersionRef.current !== message.documentVersion) {
+    if (placeHistoryProjectionRef.current || latestHostDocumentVersionRef.current !== message.documentVersion) {
       fail("stale");
       return;
     }
@@ -1366,7 +1796,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, [applyRevealViewportFit, currentSourceRevision, revealState, selectedOutputKey, sourceIsCurrent, viewportSize]);
 
   useLayoutEffect(() => {
-    if (!sourceIsCurrent || placeDragPreview) return;
+    if (!sourceIsCurrent || placeDragPreview || placeHistoryProjection) return;
     const plan = activePlan;
     if (!plan) return;
     const identity = `${plan.kind}:${plan.outputId}`;
@@ -1378,7 +1808,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     }
     if (fittedSelectionTokenRef.current === fitToken) return;
     if (fitPlan(plan)) fittedSelectionTokenRef.current = fitToken;
-  }, [activePlan, fitPlan, placeDragPreview, sourceIsCurrent, selectedOutputKey]);
+  }, [activePlan, fitPlan, placeDragPreview, placeHistoryProjection, sourceIsCurrent, selectedOutputKey]);
 
   useEffect(() => {
     const refreshCanvasTheme = () => setCanvasTheme(readVSCodeCanvasTheme());
@@ -1404,7 +1834,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         return;
       }
       if (message.type === "outputPreviewOpen") {
-        if (latestHostDocumentVersionRef.current !== message.documentVersion) return;
+        if (latestHostDocumentVersionRef.current !== message.documentVersion || placeHistoryProjectionRef.current) return;
         clearExplicitReveal();
         applyOpenSelection(message.normalizedSourceOffset);
         return;
@@ -1534,6 +1964,14 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
           }
           return;
         }
+        let requiresGraph: boolean;
+        try {
+          requiresGraph = outputPreviewRequiresGraph(message.sourceText);
+        } catch (error) {
+          const details = error instanceof Error ? error.message : String(error);
+          markCompilerFailure(uri, message.documentVersion, `Unexpected internal compiler failure: ${details}`, true, message.sourceText);
+          return;
+        }
         const matchingPlacementCommit = previous !== null && message.type === "commitText" && message.reason === "edit" &&
           pendingPlacement?.phase === "commit-pending" &&
           previous?.uri === pendingPlacement.documentUri &&
@@ -1542,13 +1980,104 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
           uri === pendingPlacement.documentUri &&
           message.documentVersion === pendingPlacement.expectedDocumentVersion &&
           normalizedSourceForDrag(message.sourceText) === pendingPlacement.expectedSourceText;
-        let requiresGraph: boolean;
-        try {
-          requiresGraph = outputPreviewRequiresGraph(message.sourceText);
-        } catch (error) {
-          const details = error instanceof Error ? error.message : String(error);
-          markCompilerFailure(uri, message.documentVersion, `Unexpected internal compiler failure: ${details}`, true, message.sourceText);
-          return;
+        let historyProjectionForSource: OutputPreviewPlaceHistoryProjection | null = null;
+        if (previous && message.type === "commitText" && (message.reason === "undo" || message.reason === "redo")) {
+          const transition = matchOutputPreviewPlaceHistoryTransition({
+            evidence: placeHistoryRef.current.map((record) => record.evidence),
+            rootUri: uri,
+            currentSource: normalizedSourceForDrag(previous.text),
+            nextSource: normalizedSourceForDrag(message.sourceText),
+            currentDocumentVersion: previous.version,
+            nextDocumentVersion: message.documentVersion,
+            reason: message.reason
+          });
+          const record = transition
+            ? placeHistoryRef.current.find((candidate) => candidate.evidence === transition.evidence) ?? null
+            : null;
+          if (transition && record) {
+            const currentSide: OutputPreviewPlaceHistorySide = transition.direction === "undo" ? "after" : "before";
+            const targetSide: OutputPreviewPlaceHistorySide = currentSide === "before" ? "after" : "before";
+            const currentEndpoint = record[currentSide];
+            const targetEndpoint = record[targetSide];
+            const awaitingHistorySource = placeHistoryProjectionRef.current?.stage === "awaiting-source"
+              ? placeHistoryProjectionRef.current
+              : null;
+            const currentEndpointIsConfirmed = awaitingHistorySource
+              ? awaitingHistorySource.expectedDocumentVersion === message.documentVersion &&
+                awaitingHistorySource.sourceText === currentEndpoint.sourceText &&
+                awaitingHistorySource.outputKey === currentEndpoint.outputKey &&
+                awaitingHistorySource.plan === currentEndpoint.plan &&
+                awaitingHistorySource.outputIdentity.kind === currentEndpoint.outputIdentity.kind &&
+                awaitingHistorySource.outputIdentity.outputId === currentEndpoint.outputIdentity.outputId &&
+                awaitingHistorySource.outputIdentity.layoutId === currentEndpoint.outputIdentity.layoutId &&
+                awaitingHistorySource.graph.dependencyIdentity === currentEndpoint.graph.dependencyIdentity &&
+                (awaitingHistorySource.graph.authority === null
+                  ? currentEndpoint.graph.authority === null
+                  : currentEndpoint.graph.authority !== null && sameOutputPreviewGraphAuthority(
+                    awaitingHistorySource.graph.authority, currentEndpoint.graph.authority
+                  ))
+              : (() => {
+                  const currentEndpointMatch = currentHistoryEndpointFor(previous, targetEndpoint.sourceText);
+                  return currentEndpointMatch?.record === record && currentEndpointMatch.side === currentSide;
+                })();
+            const currentCandidate = outputPreviewCandidateForKey(currentEndpoint.candidates, selectedOutputKeyRef.current);
+            const targetCandidate = outputPreviewCandidateForKey(targetEndpoint.candidates, record.evidence.outputKey);
+            const planIdentityMatches = currentCandidate?.key === record.evidence.outputKey &&
+              currentCandidate.kind === record.evidence.outputIdentity.kind &&
+              currentCandidate.output.id === record.evidence.outputIdentity.outputId &&
+              currentCandidate.output.layoutId === record.evidence.outputIdentity.layoutId &&
+              targetCandidate?.kind === record.evidence.outputIdentity.kind &&
+              targetCandidate.output.id === record.evidence.outputIdentity.outputId &&
+              targetCandidate.output.layoutId === record.evidence.outputIdentity.layoutId &&
+              currentEndpoint.plan.kind === record.evidence.outputIdentity.kind &&
+              currentEndpoint.plan.outputId === record.evidence.outputIdentity.outputId &&
+              currentEndpoint.plan.layoutId === record.evidence.outputIdentity.layoutId;
+            const graphShapeMatches = (currentEndpoint.graph.authority !== null) === previous.requiresGraph &&
+              (targetEndpoint.graph.authority !== null) === requiresGraph;
+            let projectedPlan: OutputPlan | null = null;
+            if (currentEndpointIsConfirmed && planIdentityMatches && graphShapeMatches &&
+                currentEndpoint.sourceText === normalizedSourceForDrag(previous.text) &&
+                currentEndpoint.documentVersion === previous.version &&
+                selectedOutputKeyRef.current === record.evidence.outputKey &&
+                targetEndpoint.sourceText === normalizedSourceForDrag(message.sourceText)) {
+              try {
+                projectedPlan = projectOutputPlanForPlaceTranslation({
+                  acceptedPlan: currentEndpoint.plan,
+                  placeId: record.evidence.proof.placeId,
+                  delta: {
+                    x: transition.toCoordinates.x - transition.fromCoordinates.x,
+                    y: transition.toCoordinates.y - transition.fromCoordinates.y
+                  }
+                });
+              } catch {
+                projectedPlan = null;
+              }
+            }
+            if (projectedPlan && projectedPlan.kind === record.evidence.outputIdentity.kind &&
+                projectedPlan.outputId === record.evidence.outputIdentity.outputId &&
+                projectedPlan.layoutId === record.evidence.outputIdentity.layoutId &&
+                projectedPlan.placements.filter((placement) => placement.id === record.evidence.proof.placeId).length === 1 &&
+                projectedPlan.placements.find((placement) => placement.id === record.evidence.proof.placeId)?.at.x === transition.toCoordinates.x &&
+                projectedPlan.placements.find((placement) => placement.id === record.evidence.proof.placeId)?.at.y === transition.toCoordinates.y) {
+              historyProjectionForSource = {
+                record,
+                sourceSide: targetSide,
+                stage: "provisional",
+                expectedDocumentVersion: message.documentVersion,
+                sourceText: targetEndpoint.sourceText,
+                compiledDocument: targetEndpoint.compiledDocument,
+                candidates: targetEndpoint.candidates,
+                outputKey: targetEndpoint.outputKey,
+                outputIdentity: targetEndpoint.outputIdentity,
+                plan: projectedPlan,
+                graph: targetEndpoint.graph,
+                transition
+              };
+            }
+          }
+          if (!historyProjectionForSource) clearPlaceHistory();
+        } else if (!matchingPlacementCommit) {
+          clearPlaceHistory();
         }
         const next = { uri, version: message.documentVersion, text: message.sourceText, requiresGraph };
         hostSourceRef.current = next;
@@ -1565,7 +2094,8 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         graphContextRef.current = null;
         setGraphContext(null);
         setGraphError(null);
-        invalidateAuthority(matchingPlacementCommit);
+        if (historyProjectionForSource) setPlaceHistoryProjectionCurrent(historyProjectionForSource);
+        invalidateAuthority(matchingPlacementCommit, historyProjectionForSource !== null);
         if (!next.requiresGraph) {
           try {
             if (message.type === "replaceTextDocument" || previous?.requiresGraph) {
@@ -1606,8 +2136,13 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       window.removeEventListener("message", onMessage);
       rejectPendingGraphPlans();
       rustTransport.dispose();
+      placeHistoryRef.current = [];
+      placeHistoryProjectionRef.current = null;
     };
-  }, [api, applyOpenSelection, clearExplicitReveal, handleRevealRequest, invalidateAuthority, markCompilerFailure, receiveGraphPublication, rejectPendingGraphPlans, rustTransport, setPlaceDragPreviewCurrent, surfaceFeedbackIncarnationId, updateSelectedOutputKey]);
+  }, [api, applyOpenSelection, clearExplicitReveal, clearPlaceHistory, currentHistoryEndpointFor,
+    handleRevealRequest, invalidateAuthority, markCompilerFailure, receiveGraphPublication, rejectPendingGraphPlans,
+    rustTransport, setPlaceDragPreviewCurrent, setPlaceHistoryProjectionCurrent,
+    surfaceFeedbackIncarnationId, updateSelectedOutputKey]);
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -1801,7 +2336,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const navigateToSourceRange = (range: { from: number; to: number } | null) => {
     const documentVersion = latestHostDocumentVersionRef.current;
-    if (!range || documentVersion === null || placeDragPreviewRef.current) return;
+    if (!range || documentVersion === null || placeDragPreviewRef.current || placeHistoryProjectionRef.current) return;
     api.postMessage({
       type: "outputPreviewSourceNavigation",
       documentVersion,
@@ -1812,7 +2347,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const navigateToSelectedOutput = () => navigateToSourceRange(canonicalSelectedCandidate?.sourceRange ?? null);
 
-  const plan = placeDragPreview?.plan ?? activePlan;
+  const plan = placeDragPreview?.plan ?? placeHistoryProjection?.plan ?? activePlan;
   const placeProjections = useMemo(
     () => plan ? projectOutputPlaces({ compiledDocument, plan }) : [],
     [compiledDocument, plan]
@@ -1832,7 +2367,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     const state = useCadDocumentStore.getState();
     const context = graphContextRef.current;
     const source = hostSourceRef.current;
-    if (source?.requiresGraph && (!context || graphDragProofRef.current !== proof)) return false;
+    if (placeHistoryProjectionRef.current || (source?.requiresGraph && (!context || graphDragProofRef.current !== proof))) return false;
     const sourceText = source?.requiresGraph ? source.text : state.sourceText;
     const compiled = localOutputCompilation(state);
     const currentCandidates = source?.requiresGraph
@@ -1851,6 +2386,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
   const beginPlaceDrag = useCallback((projection: (typeof placeProjections)[number]) => {
     if (
       outputPreviewPlaceCommitPendingRef.current !== null ||
+      placeHistoryProjectionRef.current !== null ||
       placeDragPreview ||
       !plan ||
       !currentDragPlanIdentity ||
@@ -1890,7 +2426,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     coordinates: { x: number; y: number }
   ): boolean => {
     const current = placeDragPreviewRef.current;
-    if (!current || current.proof !== proof || current.phase !== "dragging" || !dragProofIsCurrent(proof)) {
+    if (placeHistoryProjectionRef.current || !current || current.proof !== proof || current.phase !== "dragging" || !dragProofIsCurrent(proof)) {
       if (current?.proof === proof && current.phase === "dragging") setPlaceDragPreviewCurrent(null);
       return false;
     }
@@ -1924,7 +2460,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     coordinates: { x: number; y: number }
   ): boolean => {
     const current = placeDragPreviewRef.current;
-    if (outputPreviewPlaceCommitPendingRef.current !== null || !current || current.proof !== proof ||
+    if (placeHistoryProjectionRef.current || outputPreviewPlaceCommitPendingRef.current !== null || !current || current.proof !== proof ||
       current.phase !== "dragging" || !dragProofIsCurrent(proof)) {
       if (current?.proof === proof && current.phase === "dragging") setPlaceDragPreviewCurrent(null);
       return false;
@@ -1949,7 +2485,9 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       ...current,
       phase: "commit-pending",
       expectedSourceText,
-      expectedDocumentVersion
+      expectedDocumentVersion,
+      coordinatePatches: patches,
+      afterCoordinates: { x: coordinates.x, y: coordinates.y }
     });
     outputPreviewPlaceCommitPendingRef.current = proof.documentVersion;
     api.postMessage({
@@ -2166,7 +2704,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
               clearExplicitReveal();
               updateSelectedOutputKey(event.target.value || null);
             }}
-          disabled={canonicalCandidates.length === 0 || placeDragPreview !== null}
+          disabled={canonicalCandidates.length === 0 || placeDragPreview !== null || placeHistoryProjection !== null}
           >
           {displayCandidates.length === 0 ? (
               <option value="">{webviewPresentationTextFor(webviewPresentation, "output.selector.noOutputs", "No outputs")}</option>
@@ -2198,8 +2736,8 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
                   label: webviewPresentationTextFor(webviewPresentation, "output.ribbon.goToSource", "Go to Source"),
                   description: "",
                   showLabel: false,
-                  available: Boolean(canonicalSelectedCandidate) && !placeDragPreview,
-                  nativeDisabled: !canonicalSelectedCandidate || placeDragPreview !== null
+                  available: Boolean(canonicalSelectedCandidate) && !placeDragPreview && !placeHistoryProjection,
+                  nativeDisabled: !canonicalSelectedCandidate || placeDragPreview !== null || placeHistoryProjection !== null
                 }
               ]
             }}
@@ -2378,7 +2916,15 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
           }}
           iconResolver={resolveVscodeLucideIcon}
         />
-        {evaluationState.evaluating || placeDragPreview?.phase === "commit-pending" ? (
+        {placeHistoryProjection ? (
+          <span className="output-preview-status" role="status">
+            {webviewPresentationTextFor(
+              webviewPresentation,
+              "output.historyProjection.provisional",
+              "Re-evaluating — display is provisional (not current)"
+            )}
+          </span>
+        ) : evaluationState.evaluating || placeDragPreview?.phase === "commit-pending" ? (
           <span className="output-preview-status">
             {webviewPresentationTextFor(webviewPresentation, "output.evaluating", "Evaluating…")}
           </span>
@@ -2404,13 +2950,13 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
           <div className="output-preview-state output-preview-error" role="alert">
             <strong>{webviewPresentationTextFor(webviewPresentation, "output.unavailable", "Output Preview unavailable")}</strong>
             <span>{previewError}</span>
-            {sourceNavigationRange ? (
+            {sourceNavigationRange && !placeHistoryProjection ? (
               <button type="button" onClick={() => navigateToSourceRange(sourceNavigationRange)}>
                 {webviewPresentationTextFor(webviewPresentation, "output.goToSource", "Go to source")}
               </button>
             ) : null}
           </div>
-        ) : (!sourceIsCurrent && placeDragPreview?.phase !== "commit-pending") ||
+        ) : (!sourceIsCurrent && placeDragPreview?.phase !== "commit-pending" && !placeHistoryProjection) ||
           (sourceIsCurrent && Boolean(selectedCandidate) && !plan) ? (
           <div className="output-preview-state" role="status">
             <strong>{webviewPresentationTextFor(webviewPresentation, "output.evaluating", "Evaluating…")}</strong>
