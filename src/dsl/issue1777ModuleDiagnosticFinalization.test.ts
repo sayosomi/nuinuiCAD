@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   compileDslDocument,
   createModuleRuntimeContext,
@@ -616,6 +616,46 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
     expect(compiled.diagnostics.filter(d => d.severity === "error").map(d => d.code)).toEqual(expect.arrayContaining([
       "undefined-drawing-style", "reserved-builtin-constant-name"
     ]));
+  });
+
+  it("rejects early on the same diagnostic code from an unrelated producer in an otherwise exact valid graph", async () => {
+    const source = mainSource("A::P").replace("origin: A::P", "origin: A::P.x") +
+      "\nline Test = offset(sources: [Preview.end], distance: 1, side: @left, closed: false)";
+    const { compiled, graph, analysis, context } = await compileGraphRoot(source, 87);
+    expect([graph.valid, analysis.valid, context.valid]).toEqual([true, true, true]);
+    expect(compiled.document).toBeNull();
+    expect(compiled.moduleMaterialization).toBeUndefined();
+    expect(compiled.moduleRuntimeContext).toBeUndefined();
+    expect(diagnosticsFor(compiled).filter(d => d.severity === "error")).toEqual([
+      { code: "invalid-source-reference", severity: "error", line: 18 },
+      { code: "invalid-source-reference", severity: "error", line: 16 }
+    ]);
+  });
+
+  it.each([true, false])("contains materialization failure only when preserving a deferred fatal (Style=%s)", async withStyle => {
+    const good = mainSource("A::P");
+    const source = withStyle ? good.replace("group A {", "group A [MissingStyle] {") : good;
+    const revision = 88;
+    const { graph, analysis, context, rootNode } = await compileGraphRoot(source, revision);
+    expect([graph.valid, analysis.valid, context.valid]).toEqual([true, true, true]);
+    const unavailable = vi.spyOn(context, "definitionFor").mockReturnValue(undefined);
+    const compileAgain = () => compileDslDocument(source, {
+      preparsed: rootNode.artifact.parsed, sourceRevision: revision,
+      assignedStatementIds: rootNode.artifact.statementIdByStatementIndex, moduleRuntimeContext: context
+    });
+    try {
+      if (!withStyle) {
+        expect(compileAgain).toThrow();
+      } else {
+        const fallback = compileAgain();
+        expect(fallback.document).toBeNull();
+        expect(fallback.moduleRuntimeContext).toBeUndefined();
+        expect(diagnosticsFor(fallback)).toContainEqual({ code: "undefined-drawing-style", severity: "error", line: 11 });
+      }
+      expect(unavailable).toHaveBeenCalled();
+    } finally {
+      unavailable.mockRestore();
+    }
   });
 
 });

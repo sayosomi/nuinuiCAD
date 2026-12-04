@@ -1889,6 +1889,16 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
   const parsed = context.preparsed ?? parseDsl(source);
   const diagnostics: DslDiagnostic[] = [...parsed.diagnostics];
   const independentDiagnostics = (context as IndependentDiagnosticContext)[independentCompilerDiagnostics];
+  const buildTrackedSourceOutputModel: typeof buildSourceOutputModel = independentDiagnostics
+    ? inputs => {
+      const firstOutputDiagnostic = inputs.diagnostics.length;
+      const output = buildSourceOutputModel(inputs);
+      for (let i = firstOutputDiagnostic; i < inputs.diagnostics.length; i++) {
+        independentDiagnostics.add(inputs.diagnostics[i]!);
+      }
+      return output;
+    }
+    : buildSourceOutputModel;
   const sourceNamespace = context.sourceLexicalResolution?.sourceNamespace;
   const modifiers = modifierDefinitionsFromStatements(parsed.statements);
   // Same missing-attribute-value carve-out as dslDocument.ts's fatal gates:
@@ -1997,7 +2007,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       materialization: moduleMaterialization,
       moduleGeometryRuntime,
       applyStatement,
-      buildSourceOutputModel
+      buildSourceOutputModel: buildTrackedSourceOutputModel
     });
     // Root recipes target the materialized root geometry. Module-body recipes
     // use the same transformation compiler against each module definition and
@@ -2232,8 +2242,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     const sourceIndex = statementIndexOf.get(sourceStatement);
     if (sourceIndex !== undefined) elementIdBySourceStatement.set(sourceIndex, elementId);
   }
-  const firstOutputDiagnostic = diagnostics.length;
-  const outputModel = buildSourceOutputModel({
+  const outputModel = buildTrackedSourceOutputModel({
     statements: parsed.statements,
     elements,
     nameIndex: createNameIndex(elements, context.sourceLexicalResolution),
@@ -2243,12 +2252,6 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     diagnostics,
     includeStatement
   });
-
-  if (independentDiagnostics) {
-    for (let i = firstOutputDiagnostic; i < diagnostics.length; i++) {
-      independentDiagnostics.add(diagnostics[i]!);
-    }
-  }
 
   // nui1 has no source-derived evaluation terminator. Preview/bake callers
   // retain their explicit evaluationLimitIndex API outside the DSL compiler.
