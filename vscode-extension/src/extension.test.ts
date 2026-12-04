@@ -7818,7 +7818,48 @@ describe("VS Code production document lifecycle", () => {
     expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommand", commandId: "toggleCanvasDirectionArrows" });
     expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommand", commandId: "toggleCanvasElementNames" });
     expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommand", commandId: "toggleCanvasPoints" });
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommand", commandId: "duplicateAsSnapshot" });
+    expect(panel.webview.postMessage).toHaveBeenCalledWith({
+      type: "canvasCommand", commandId: "duplicateAsSnapshot",
+      hostDocumentUri: mocks.activeTextEditor!.document.uri.toString(), sourcePosition: null
+    });
+  });
+
+  it("routes the explicit cursor of the Canvas document to Duplicate as Snapshot (#1716)", async () => {
+    const uri = "file:///tmp/snapshot-cursor.nui";
+    const source = "nui 1\n// insert here\npoint P = coordinate(x: 1, y: 2)\n";
+    const document = documentFor("/tmp/snapshot-cursor.nui", uri, source);
+    const editor = editorFor(document);
+    setup(false, editor);
+    document.languageId = "nui";
+    const panel = openPanelFor(editor);
+    await messageHandlerFor(panel)({ type: "webviewReady" });
+    await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
+    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+
+    const other = documentFor("/tmp/other.nui", "file:///tmp/other.nui", "nui 1\n");
+    other.languageId = "nui";
+    const otherEditor = editorFor(other);
+    otherEditor.selection.active.line = 0;
+    otherEditor.selection.active.character = 3;
+    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: otherEditor, kind: 2 });
+
+    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
+    commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")?.();
+
+    expect(panel.webview.postMessage).toHaveBeenCalledWith({
+      type: "canvasCommand",
+      commandId: "duplicateAsSnapshot",
+      hostDocumentUri: uri,
+      sourcePosition: { documentVersion: 1, line: 1, character: 0 }
+    });
+
+    document.version = 2;
+    emitDocumentChange(document);
+    panel.webview.postMessage.mockClear();
+    commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")?.();
+    expect(panel.webview.postMessage).toHaveBeenCalledWith({
+      type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: uri, sourcePosition: null
+    });
   });
 
   it("accepts the direct Canvas TabInputWebview representation", () => {

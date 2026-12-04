@@ -95,11 +95,17 @@ const setupSelectedDocument = (source: string, selectedSourceLines: readonly str
   return { state: useCadDocumentStore.getState(), selectedElementIds };
 };
 
+const endCursor = (sourceText: string) => {
+  const rows = sourceText.split("\n");
+  return { line: rows.length - 1, character: rows.at(-1)!.length };
+};
+
 const dispatchSnapshot = (evaluation: ReturnType<typeof evaluateElements>, selectedElementIds: readonly string[], authority = vi.fn(() => true)) =>
   dispatchCommand("duplicateAsSnapshot", {
     evaluation,
     evaluationIsCurrent: true,
     duplicateSnapshotSelectedElementIds: selectedElementIds,
+    duplicateSnapshotSourceCursor: endCursor(useCadDocumentStore.getState().sourceText),
     duplicateSnapshotAuthorityIsCurrent: authority,
     duplicateSnapshotCanvasPresentation: presentation
   });
@@ -127,6 +133,134 @@ const assertLine = (actual: unknown, start: { x: number; y: number }, end: { x: 
 };
 
 describe("Duplicate as Snapshot planner and command", () => {
+  it("inserts once at the explicit root boundary and refuses nested or invalid positions (#1716)", () => {
+    const rows = [
+      "nui 1",
+      "point A = coordinate(x: 1, y: 2)",
+      "// retain this root comment",
+      "",
+      "point B = coordinate(",
+      "  x: 3, y: 4",
+      ")",
+      "group G {",
+      "  // nested comment is not a root boundary",
+      "",
+      "  point C = coordinate(x: 5, y: 6)",
+      "}",
+      "point D = coordinate(x: 7, y: 8)"
+    ];
+    const compiled = compile(rows.join("\n"));
+    const elements = compiled.doc.document.elements;
+    const selectedElementIds = [elementAtSourceLine(compiled, "point A")];
+    const evaluation = evaluateElements(elements, optionsFor(compiled));
+    const planAt = (sourceCursor?: { line: number; character: number }) => planDuplicateAsSnapshot({
+      sourceText: compiled.sourceText, compiled: compiled.doc, compiledDocumentRevision: 1,
+      elements, selectedElementIds, evaluation, presentation, sourceCursor
+    });
+    for (const [cursorLine, character, insertionLine] of [
+      [0, 1, 2], [1, 0, 2], [1, 8, 3], [2, 4, 3], [3, 0, 4],
+      [4, 9, 8], [5, 4, 8], [7, 4, 13], [11, 1, 13], [12, rows[12]!.length, 14]
+    ]) {
+      const result = planAt({ line: cursorLine!, character: character! });
+      expect(result.status, String(cursorLine)).toBe("planned");
+      if (result.status !== "planned") continue;
+      const [splice] = result.plan.splices;
+      expect(splice.startLine).toBe(insertionLine);
+      expect(splice.endLine).toBe(insertionLine! - 1);
+      expect(splice.replacementLines.filter(row => row === "group {")).toHaveLength(1);
+      const patched = applyLineSplices(compiled.sourceText, result.plan.splices);
+      const patchedRows = patched.split("\n");
+      patchedRows.splice(insertionLine! - 1, splice.replacementLines.length);
+      expect(patchedRows).toEqual(rows);
+      expect(compile(patched).doc.document.elements.some(element => element.type === "group" &&
+        element.name === "" && !element.parentGroupId)).toBe(true);
+    }
+    for (const cursor of [undefined, { line: 8, character: 2 }, { line: 9, character: 0 },
+      { line: 10, character: 4 }, { line: 11, character: 0 }, { line: 12, character: 500 },
+      { line: 99, character: 0 }, { line: 1, character: -1 }]) {
+      expect(planAt(cursor)).toMatchObject({ status: "rejected" });
+    }
+  });
+
+  it.each([
+    { name: "multiline comment body", line: 3, character: 3 },
+    { name: "after comment opener", line: 2, character: 2 },
+    { name: "before comment closer", line: 4, character: 0 },
+    { name: "after inline group opener", line: 6, character: 9 },
+    { name: "before group closer", line: 8, character: 0 }
+  ])("refuses a cursor at $name without mutating Source or history (#1716)", ({ line, character }) => {
+    const source = [
+      "nui 1",
+      "point P = coordinate(x: 1, y: 2)",
+      "/* note",
+      "   caret here",
+      "*/",
+      "// outside",
+      "group G { // trailing comment includes } and {",
+      "  point A = coordinate(x: 5, y: 6)",
+      "}   // trailing comment includes }",
+      "point Q = coordinate(x: 3, y: 4)"
+    ].join("\n");
+    const { state, selectedElementIds } = setupSelectedDocument(source, ["point P"]);
+    const ui = useCadUiStore.getState();
+    const result = dispatchCommand("duplicateAsSnapshot", {
+      evaluation: evaluateElements(state.elements),
+      evaluationIsCurrent: true,
+      duplicateSnapshotSelectedElementIds: selectedElementIds,
+      duplicateSnapshotSourceCursor: { line, character },
+      duplicateSnapshotAuthorityIsCurrent: () => true,
+      duplicateSnapshotCanvasPresentation: presentation
+    });
+    expect(result).toMatchObject({ status: "rejected" });
+    const after = useCadDocumentStore.getState();
+    expect(after.sourceText).toBe(state.sourceText);
+    expect(after.past).toBe(state.past);
+    expect(after.future).toBe(state.future);
+    expect(after.selectionPast).toBe(state.selectionPast);
+    expect(after.selectionFuture).toBe(state.selectionFuture);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual(ui.selectedElementIds);
+  });
+
+  it.each([
+    { name: "before the multiline comment", line: 2, character: 0, insertionLine: 3 },
+    { name: "the root comment after the multiline comment", line: 5, character: 3, insertionLine: 6 },
+    { name: "before the opening brace", line: 6, character: 8, insertionLine: 10 },
+    { name: "after the closing brace", line: 8, character: 1, insertionLine: 10 }
+  ])("creates a real root snapshot at $name (#1716)", ({ line, character, insertionLine }) => {
+    const rows = [
+      "nui 1",
+      "point P = coordinate(x: 1, y: 2)",
+      "/* note",
+      "   caret here",
+      "*/",
+      "// outside",
+      "group G { // trailing comment includes } and {",
+      "  point A = coordinate(x: 5, y: 6)",
+      "}   // trailing comment includes }",
+      "point Q = coordinate(x: 3, y: 4)"
+    ];
+    const { state, selectedElementIds } = setupSelectedDocument(rows.join("\n"), ["point P"]);
+    const result = dispatchCommand("duplicateAsSnapshot", {
+      evaluation: evaluateElements(state.elements),
+      evaluationIsCurrent: true,
+      duplicateSnapshotSelectedElementIds: selectedElementIds,
+      duplicateSnapshotSourceCursor: { line, character },
+      duplicateSnapshotAuthorityIsCurrent: () => true,
+      duplicateSnapshotCanvasPresentation: presentation
+    });
+    expect(result).toMatchObject({ status: "applied" });
+    const after = useCadDocumentStore.getState();
+    const patchedRows = after.sourceText.split("\n");
+    expect(patchedRows.splice(insertionLine - 1, 3)).toEqual(["group {", "  point = coordinate(x: 1, y: 2)", "}"]);
+    expect(patchedRows).toEqual(rows);
+    const snapshot = after.elements.find(element => element.type === "group" && element.name === "" &&
+      !element.parentGroupId);
+    expect(snapshot).toBeDefined();
+    expect(after.elements.filter(element => element.parentGroupId === snapshot!.id))
+      .toMatchObject([{ type: "freePoint", x: 1, y: 2 }]);
+    expect(after.past).toHaveLength(state.past.length + 1);
+  });
+
   it("snapshots mixed unconnected geometry across groups with independent world-coordinate oracles", async () => {
     const original = compile(sourceFixture);
     const originalElements = original.doc.document.elements;
@@ -143,6 +277,7 @@ describe("Duplicate as Snapshot planner and command", () => {
 
     const planned = planDuplicateAsSnapshot({
       sourceText: original.sourceText,
+      sourceCursor: endCursor(original.sourceText),
       compiled: original.doc,
       compiledDocumentRevision: 1,
       elements: originalElements,
@@ -355,6 +490,7 @@ describe("Duplicate as Snapshot planner and command", () => {
       evaluation,
       evaluationIsCurrent: true,
       duplicateSnapshotSelectedElementIds: selectedElementIds,
+    duplicateSnapshotSourceCursor: endCursor(useCadDocumentStore.getState().sourceText),
       duplicateSnapshotSelectionIsCurrent: selectionIsCurrent,
       duplicateSnapshotAuthorityIsCurrent: vi.fn(() => true),
       duplicateSnapshotCanvasPresentation: presentation
@@ -415,6 +551,7 @@ describe("Duplicate as Snapshot planner and command", () => {
       evaluation?: EvaluationResult;
     } = {}) => planDuplicateAsSnapshot({
       sourceText: state.sourceText,
+      sourceCursor: endCursor(state.sourceText),
       compiled: state.doc,
       compiledDocumentRevision: state.compiledDocumentRevision,
       elements: overrides.elements ?? state.elements,
@@ -478,6 +615,7 @@ describe("Duplicate as Snapshot planner and command", () => {
     const closedOffsetId = elementAtSourceLine(state, "line ClosedOffset");
     const offsetPlan = planDuplicateAsSnapshot({
       sourceText: state.sourceText,
+      sourceCursor: endCursor(state.sourceText),
       compiled: state.doc,
       compiledDocumentRevision: state.compiledDocumentRevision,
       elements: state.elements,
@@ -489,6 +627,7 @@ describe("Duplicate as Snapshot planner and command", () => {
     const closedJoinId = elementAtSourceLine(state, "line ClosedJoin");
     const joinPlan = planDuplicateAsSnapshot({
       sourceText: state.sourceText,
+      sourceCursor: endCursor(state.sourceText),
       compiled: state.doc,
       compiledDocumentRevision: state.compiledDocumentRevision,
       elements: state.elements,
@@ -505,6 +644,7 @@ describe("Duplicate as Snapshot planner and command", () => {
     nonfinite.computedGeometry.set(pointId, { kind: "point", elementId: pointId, name: "P", x: Number.POSITIVE_INFINITY, y: 2 });
     const nonfinitePlan = planDuplicateAsSnapshot({
       sourceText: state.sourceText,
+      sourceCursor: endCursor(state.sourceText),
       compiled: state.doc,
       compiledDocumentRevision: state.compiledDocumentRevision,
       elements: state.elements,
@@ -544,6 +684,7 @@ describe("Duplicate as Snapshot planner and command", () => {
     assertLine(beforeRust.computedGeometry.get(railId), { x: 5, y: 3 }, { x: 25, y: 3 });
     const planned = planDuplicateAsSnapshot({
       sourceText: original.sourceText,
+      sourceCursor: endCursor(original.sourceText),
       compiled: original.doc,
       compiledDocumentRevision: 1,
       elements,

@@ -468,6 +468,8 @@ export type ExtensionToVscodeMessage =
   | {
       type: "canvasCommand";
       commandId: VscodeCanvasCommandId;
+      hostDocumentUri?: string;
+      sourcePosition?: { documentVersion: number; line: number; character: number } | null;
     }
   | {
     type: "rustEvaluationResponse"; id: number; payload: unknown;

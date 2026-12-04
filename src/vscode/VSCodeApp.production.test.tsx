@@ -72,7 +72,7 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
     render(<VSCodeApp api={api} />);
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
+        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri: "file:///tmp/snapshot-production.nui" }
       }));
       await Promise.resolve();
     });
@@ -98,16 +98,35 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
     const initialRustRequestCount = api.postMessage.mock.calls
       .filter(([message]) => message?.type === "rustEvaluationRequest").length;
 
+    for (const [hostDocumentUri, sourcePosition] of [
+      ["file:///tmp/snapshot-production.nui", null],
+      ["file:///tmp/snapshot-production.nui", { documentVersion: 0, line: 4, character: 12 }],
+      ["file:///tmp/other.nui", { documentVersion: 1, line: 4, character: 12 }]
+    ] as const) {
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri, sourcePosition }
+        }));
+      });
+      expect(useCadDocumentStore.getState().sourceText).toBe(originalSourceText);
+      expect(useCadDocumentStore.getState().past).toHaveLength(initialHistoryLength);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([derived.id]);
+      expect(api.postMessage.mock.calls.some(([message]) => message.type === "canvasCommit")).toBe(false);
+    }
+
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasCommand", commandId: "duplicateAsSnapshot" }
+        data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-production.nui",
+          sourcePosition: { documentVersion: 1, line: 4, character: 12 } }
       }));
     });
 
     await waitFor(() => expect(useCadDocumentStore.getState().sourceText).not.toBe(source));
     const committedSource = useCadDocumentStore.getState().sourceText;
-    expect(committedSource.startsWith(originalSourceText)).toBe(true);
-    expect(committedSource.slice(originalSourceText.length)).toBe("\n\ngroup {\n  point = coordinate(x: 25, y: 0)\n}");
+    expect(committedSource).toContain("point A = coordinate(x: 0, y: 0)\ngroup {");
+    expect(committedSource.indexOf("group {")).toBeLessThan(committedSource.indexOf("point B ="));
+    expect(committedSource.replace(/group \{\n[^}]*\}\n/, "")).toBe(originalSourceText);
+    expect(committedSource).toContain("\ngroup {\n  point = coordinate(x: 25, y: 0)\n}\n");
     expect(useCadDocumentStore.getState().past).toHaveLength(initialHistoryLength + 1);
     expect(useCadUiStore.getState().selectedElementIds).toEqual([derived.id]);
     const committedElements = useCadDocumentStore.getState().doc.document.elements;

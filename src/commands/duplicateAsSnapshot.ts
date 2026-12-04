@@ -228,12 +228,74 @@ const finiteSnapshotElement = (element: CadElement) => {
   return false;
 };
 
-const rootAppendSplice = (sourceText: string, lines: string[]): LineSplice => {
-  const sourceLines = sourceText.replace(/\r\n/g, "\n").split("\n");
-  const trailingEmptyLine = sourceText.endsWith("\n") || sourceText.endsWith("\r");
-  const insertionLine = trailingEmptyLine ? sourceLines.length : sourceLines.length + 1;
-  const replacementLines = sourceText.trim().length === 0 ? lines : ["", ...lines];
-  return { startLine: insertionLine, endLine: insertionLine - 1, replacementLines };
+const snapshotInsertionError =
+  "Sourceのルート階層で安全な挿入位置を確認できません。ルートの文と文の間にカーソルを移動してください。";
+
+type SnapshotSourceCursor = NonNullable<CommandContext["duplicateSnapshotSourceCursor"]>;
+
+const rootSnapshotSplice = (
+  sourceText: string,
+  compiled: LastGoodDslDocument,
+  cursor: SnapshotSourceCursor | undefined,
+  lines: string[]
+): LineSplice | null => {
+  const sourceLines = sourceText.split("\n");
+  const cursorLine = cursor && sourceLines[cursor.line];
+  if (!cursor || cursorLine === undefined || !Number.isInteger(cursor.line) || !Number.isInteger(cursor.character) ||
+      cursor.character < 0 || cursor.character > cursorLine.length) return null;
+
+  const lexicalLines = compiled.spans.sourceMap.lexicalLines;
+  const lexical = lexicalLines[cursor.line];
+  if (!lexical || lexical.text !== cursorLine) return null;
+  const blockComments = lexical.comments.filter(comment => comment.kind === "block");
+  // Root comments may have a valid boundary before their opener or on a
+  // following row, but never within a block comment spanning physical rows.
+  if ((lexical.startsInBlockComment && cursor.character < (blockComments[0]?.end ?? cursorLine.length)) ||
+      (lexical.endsInBlockComment && cursor.character > (blockComments.at(-1)?.start ?? 0))) return null;
+
+  const line = cursor.line + 1;
+  const offset = sourceLines.slice(0, cursor.line).reduce((n, row) => n + row.length + 1, cursor.character);
+  const version = compiled.statementMap.byKey.get("version");
+  if (!version || version.indentDepth !== 0) return null;
+  const roots = compiled.statementMap.statements.filter(info =>
+    info.indentDepth === 0 && info.kind !== "blockEnd" && info.kind !== "blockElse");
+  const containing = roots.filter(info => info.line <= line && line <= Math.max(info.endLine, info.range.endLine));
+  if (containing.length > 1) return null;
+  const owner = containing[0];
+  let insertionLine = Math.max(line, version.endLine + 1);
+  if (owner) {
+    const statement = compiled.statements[owner.statementIndex];
+    if (!statement || statement.sourceRevision !== compiled.statementMap.sourceRevision ||
+        statement.documentRange.sourceRevision !== compiled.statementMap.sourceRevision) return null;
+    const atRootStart = line === owner.line && offset <= statement.documentRange.from;
+    if (!atRootStart) {
+      if (statement.opensBlock) {
+        if (!owner.closeBraceLine) return null;
+        const opener = owner.openBraceLine ?? owner.endLine;
+        if (line > opener && line < owner.closeBraceLine) return null;
+        // These structural rows are parser-owned. In the length-preserving
+        // code view, comments are spaces, so their braces cannot be mistaken
+        // for the opener or closer and columns still match the caret.
+        if (line === opener) {
+          const code = lexical.code.trimEnd();
+          if (!code.endsWith("{") || cursor.character >= code.length) return null;
+        }
+        if (line === owner.closeBraceLine) {
+          const code = lexical.code.trimStart();
+          if (!code.startsWith("}") || cursor.character <= lexical.code.length - code.length) return null;
+        }
+      }
+      insertionLine = Math.max(insertionLine, owner.endLine + 1, owner.range.endLine + 1);
+    }
+  }
+  const eof = sourceText.endsWith("\n") ? sourceLines.length : sourceLines.length + 1;
+  insertionLine = cursor.line === sourceLines.length - 1 && cursor.character === cursorLine.length
+    ? eof
+    : Math.min(insertionLine, eof);
+  const boundary = lexicalLines[insertionLine - 1];
+  if (boundary ? boundary.startsInBlockComment : lexicalLines.at(-1)?.endsInBlockComment) return null;
+
+  return { startLine: insertionLine, endLine: insertionLine - 1, replacementLines: insertionLine === eof ? ["", ...lines] : lines };
 };
 
 const allocatedId = (type: CadElement["type"], usedIds: Set<ElementId>): ElementId => {
@@ -254,7 +316,8 @@ export const planDuplicateAsSnapshot = ({
   selectedElementIds,
   presentation,
   runtimeSourceOwnership,
-  graphAuthority
+  graphAuthority,
+  sourceCursor
 }: {
   sourceText: string;
   compiled: LastGoodDslDocument;
@@ -265,6 +328,7 @@ export const planDuplicateAsSnapshot = ({
   presentation: SnapshotPresentation;
   runtimeSourceOwnership?: CommandContext["duplicateSnapshotRuntimeSourceOwnership"];
   graphAuthority?: CommandContext["duplicateSnapshotGraphAuthority"];
+  sourceCursor?: SnapshotSourceCursor;
 }): DuplicateAsSnapshotPlanningResult => {
   const normalizedSource = sourceText.replace(/\r\n/g, "\n");
   const sourceRevision = compiled.statementMap.sourceRevision;
@@ -376,11 +440,12 @@ export const planDuplicateAsSnapshot = ({
   if (generated.length === 0) return reject(null, "選択要素から描画プリミティブを作成できませんでした。");
   sourceLines.push("}");
 
-  const splice = rootAppendSplice(sourceText, sourceLines);
+  const splice = rootSnapshotSplice(normalizedSource, compiled, sourceCursor, sourceLines);
+  if (!splice) return reject(null, snapshotInsertionError);
   try {
     applyLineSplices(sourceText, [splice]);
   } catch {
-    return reject(null, "Source末尾の安全な挿入位置を特定できません。");
+    return reject(null, snapshotInsertionError);
   }
   return {
     status: "planned",
@@ -437,7 +502,8 @@ const runDuplicateAsSnapshot = (context?: CommandContext): DocumentMutationResul
     selectedElementIds,
     presentation,
     runtimeSourceOwnership: context.duplicateSnapshotRuntimeSourceOwnership,
-    graphAuthority
+    graphAuthority,
+    sourceCursor: context.duplicateSnapshotSourceCursor
   });
   if (result.status === "rejected") return reportFailure(result.failure);
 

@@ -279,6 +279,7 @@ const snapshotInvocation = (target: string, payload: EvaluationPayload): Snapsho
       baseEvaluation: evaluation,
       evaluationIsCurrent: authorityIsCurrent(),
       duplicateSnapshotSelectedElementIds: selectedElementIds,
+      duplicateSnapshotSourceCursor: { line: sourceText.split("\n").length - 1, character: sourceText.split("\n").at(-1)!.length },
       duplicateSnapshotAuthorityIsCurrent: authorityIsCurrent,
       duplicateSnapshotSelectionIsCurrent: selectionIsCurrent,
       recordSelectionHistory: true

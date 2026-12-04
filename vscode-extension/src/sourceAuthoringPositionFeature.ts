@@ -45,6 +45,7 @@ type PendingCommandOwnedEdit = {
 };
 
 export type VscodeSourceAuthoringPositionFeature = vscode.Disposable & {
+  explicitEditorPositionFor: (document: vscode.TextDocument) => VscodeSourceAuthoringPosition | null;
   sourceAuthoringPositionFor: (document: vscode.TextDocument) => VscodeSourceAuthoringPosition | null;
   beginCommandOwnedEdit: (options: {
     sessionToken: object;
@@ -124,6 +125,9 @@ export const registerVscodeSourceAuthoringPositionFeature = ({
   onDocumentInvalidated?: (document: vscode.TextDocument) => void;
   onSourceAuthoringPositionChanged?: (document: vscode.TextDocument) => void;
 } = {}): VscodeSourceAuthoringPositionFeature => {
+  // Free-point and navigation commands also update sourceAnchors. Snapshot
+  // requires an actual editor selection event, and never a reused URI.
+  const explicitEditorPositions = new WeakMap<vscode.TextDocument, VscodeSourceAuthoringPosition>();
   const sourceAnchors = new Map<string, VscodeSourceAuthoringPosition>();
   const commandOwnedAnchorHistories = new Map<string, CommandOwnedAnchorHistory>();
   const pendingCommandOwnedEdits = new Map<number, PendingCommandOwnedEdit>();
@@ -152,6 +156,7 @@ export const registerVscodeSourceAuthoringPositionFeature = ({
     if (!explicitSelectionChange(event)) return;
     const position = sourcePositionForEditor(event.textEditor);
     if (position) {
+      explicitEditorPositions.set(event.textEditor.document, position);
       sourceAnchors.set(sourceDocumentKey(event.textEditor.document), position);
       onSourceAuthoringPositionChanged(event.textEditor.document);
     }
@@ -230,6 +235,7 @@ export const registerVscodeSourceAuthoringPositionFeature = ({
 
   const closeListener = vscode.workspace.onDidCloseTextDocument((document) => {
     const documentUri = sourceDocumentKey(document);
+    explicitEditorPositions.delete(document);
     sourceAnchors.delete(documentUri);
     clearCommandOwnedAnchorHistory(documentUri);
     for (const [requestId, pending] of pendingCommandOwnedEdits) {
@@ -277,6 +283,10 @@ export const registerVscodeSourceAuthoringPositionFeature = ({
   };
 
   return Object.assign(vscode.Disposable.from(selectionListener, documentChangeListener, closeListener), {
+    explicitEditorPositionFor: (document: vscode.TextDocument): VscodeSourceAuthoringPosition | null => {
+      const position = explicitEditorPositions.get(document);
+      return position?.documentVersion === document.version ? { ...position } : null;
+    },
     sourceAuthoringPositionFor: (document: vscode.TextDocument): VscodeSourceAuthoringPosition | null => {
       const position = sourceAnchors.get(sourceDocumentKey(document));
       return position ? { ...position } : null;
