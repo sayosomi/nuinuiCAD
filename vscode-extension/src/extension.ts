@@ -3239,7 +3239,9 @@ export const activate = (
           sessionSurfaceKind: session.surfaceKind,
           sessionIsCurrent: sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document),
           currentDocumentVersion: session.document.version,
-          snapshot: message.snapshot
+          ...(message.snapshot === null
+            ? { snapshot: null, documentVersion: message.documentVersion }
+            : { snapshot: message.snapshot })
         });
         handleExtractModuleCanvasObservationPublication(session.document);
         return;

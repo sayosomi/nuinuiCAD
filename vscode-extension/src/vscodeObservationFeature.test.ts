@@ -311,6 +311,43 @@ describe("registerVscodeObservationFeature", () => {
     feature.dispose();
   });
 
+  it("#1837 withdraws only an exact current Canvas session and clears cached context", async () => {
+    const documents = [hostDocument()];
+    const hostDocuments = vi.fn(() => documents);
+    const hostFacts = vi.fn(() => factsFor(documents));
+    const state = new VscodeObservationState();
+    const feature = registerVscodeObservationFeature({ hostDocuments, hostFacts }, state);
+    const { snapshot: _unused, ...session } = publication();
+    void _unused;
+    const withdrawal = { ...session, snapshot: null, documentVersion: session.currentDocumentVersion };
+    expect(feature.acceptCanvasPublication(publication(runtimeSnapshot(3, ["graph-a"], true)))).toBe(true);
+    await flushContextUpdates();
+    expect(contextValue(VSCODE_CANVAS_HAS_SELECTION_CONTEXT_KEY)).toBe(true);
+    expect(contextValue(VSCODE_CANVAS_CAN_SELECT_INSTANCE_CONTEXT_KEY)).toBe(true);
+
+    expect(feature.acceptCanvasPublication({ ...withdrawal, documentVersion: 2 })).toBe(false);
+    expect(feature.acceptCanvasPublication({ ...withdrawal, sessionIsCurrent: false })).toBe(false);
+    expect(feature.acceptCanvasPublication({ ...withdrawal, sessionSurfaceKind: "outputPreview" })).toBe(false);
+    expect(feature.acceptCanvasPublication({
+      ...withdrawal, sessionDocumentUri: "file:///tmp/other.nui"
+    })).toBe(false);
+    expect(state.cachedSnapshot().documents[0]?.canvas?.selectedElementIds).toEqual(["graph-a"]);
+
+    expect(feature.acceptCanvasPublication(withdrawal)).toBe(true);
+    expect(state.cachedSnapshot().documents[0]?.canvas).toBeNull();
+    await vi.waitFor(() => {
+      expect(contextValue(VSCODE_CANVAS_HAS_SELECTION_CONTEXT_KEY)).toBe(false);
+      expect(contextValue(VSCODE_CANVAS_CAN_SELECT_INSTANCE_CONTEXT_KEY)).toBe(false);
+    });
+    expect(hostDocuments).not.toHaveBeenCalled();
+
+    expect(feature.acceptCanvasPublication(publication(runtimeSnapshot(3, ["graph-b"])))).toBe(true);
+    await flushContextUpdates();
+    expect(contextValue(VSCODE_CANVAS_HAS_SELECTION_CONTEXT_KEY)).toBe(true);
+    expect(state.cachedSnapshot().documents[0]?.canvas?.selectedElementIds).toEqual(["graph-b"]);
+    feature.dispose();
+  });
+
   it("projects accepted Select Instance availability and clears it for an ineligible snapshot", async () => {
     const state = new VscodeObservationState();
     const documents = [hostDocument()];

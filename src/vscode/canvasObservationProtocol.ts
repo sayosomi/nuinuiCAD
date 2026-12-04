@@ -45,9 +45,12 @@ export type VscodeCanvasObservationSnapshot = {
   warningSummaries: readonly VscodeCanvasObservationIssueSummary[];
 };
 
+export type VscodeCanvasObservationPayload =
+  | { snapshot: VscodeCanvasObservationSnapshot }
+  | { snapshot: null; documentVersion: number };
+
 export type VscodeCanvasObservationPublication = {
   type: "canvasObservationPublication";
-  snapshot: VscodeCanvasObservationSnapshot;
-};
+} & VscodeCanvasObservationPayload;
 
 export type VscodeCanvasObservationToExtensionMessage = VscodeCanvasObservationPublication;
