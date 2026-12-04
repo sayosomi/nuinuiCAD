@@ -3583,6 +3583,105 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
+  it("#1791 publishes the exact root member token across root edits and save, dependency saves, and reopen", async () => {
+    const rootPath = "/workspace/issue1791/root.nui";
+    const dependencyPath = "/workspace/issue1791/lib.nui";
+    const library = (exportName: string) => [
+      "nui 1",
+      "export module Sample() {",
+      `  export line ${exportName} = segment(start: (0, 0), end: (10, 10))`,
+      "}"
+    ].join("\n");
+    const rootSource = (member: string) => [
+      "nui 1", 'import "./lib.nui" as lib', "instance M = lib::Sample()",
+      'text Note = label(text: "🧵 Missing", anchor: (0, 30), size: 4)',
+      "line Preview = segment(", `  start: M::${member}.start,`, "  end: (30, 10),", ")"
+    ].join("\r\n");
+    mocks.files.set(dependencyPath, encoder.encode(library("Side")));
+    const root = documentFor(rootPath, rootSource("Side"), { version: 1 });
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+
+    const current = (doc: TestDocument) => {
+      const state = host.diagnosticsStateFor(asTextDocument(doc));
+      expect(state).toMatchObject({ status: "current", owner: "multi-document", documentVersion: doc.version });
+      if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing exact-current graph diagnostics");
+      expect(state.snapshot.graph.rootSource.normalizedSource).toBe(doc.getText().replace(/\r\n/g, "\n"));
+      return state.snapshot;
+    };
+    const expectGood = (doc: TestDocument) => vi.waitFor(() => {
+      const state = current(doc);
+      expect(state.compiled?.document).toBeTruthy();
+      expect(state.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    });
+    const expectMissing = (doc: TestDocument) => vi.waitFor(() => {
+      const snapshot = current(doc);
+      const normalized = doc.getText().replace(/\r\n/g, "\n");
+      const from = normalized.indexOf("M::Missing") + 3;
+      expect(snapshot.compiled?.document).toBeFalsy();
+      const matched = snapshot.diagnostics.filter(item => item.code === "module-undefined-export");
+      expect(matched).toMatchObject([{
+        severity: "error",
+        location: {
+          source: {
+            kind: "root-current", documentId: doc.uri.toString(),
+            sourceRevision: snapshot.graph.rootSource.sourceRevision
+          },
+          range: { from, to: from + "Missing".length }
+        }
+      }]);
+      expect(normalized.slice(matched[0]!.location.range.from, matched[0]!.location.range.to)).toBe("Missing");
+      return snapshot.graphRevision;
+    });
+    const saveDependency = (exportName: string, version: number) => {
+      const source = library(exportName);
+      mocks.files.set(dependencyPath, encoder.encode(source));
+      const saved = documentFor(dependencyPath, source, { version });
+      for (const listener of mocks.saveListeners) listener(saved);
+    };
+
+    try {
+      await expectGood(root);
+      const edited = documentFor(rootPath, rootSource("Missing"), { version: 2, dirty: true });
+      mocks.textDocuments = [edited];
+      for (const listener of mocks.changeListeners) listener({ document: edited });
+      const errorGraph = await expectMissing(edited);
+      saveDependency("Missing", 2); // Same root version, new dependency fingerprint.
+      await expectGood(edited);
+      expect(current(edited).graphRevision).toBeGreaterThan(errorGraph);
+      saveDependency("Side", 3);
+      await expectMissing(edited);
+
+      // Persist the invalid root itself, as VS Code does before emitting save.
+      const readFile = vi.mocked(vscode.workspace.fs.readFile);
+      const readsBeforeRootSave = readFile.mock.calls.length;
+      mocks.files.set(rootPath, encoder.encode(edited.getText()));
+      edited.isDirty = false;
+      for (const listener of mocks.saveListeners) listener(edited);
+      await vi.waitFor(() => expect(readFile.mock.calls.slice(readsBeforeRootSave))
+        .toContainEqual([expect.objectContaining({ fsPath: rootPath })]));
+      const savedBytes = mocks.files.get(rootPath);
+      if (!savedBytes) throw new Error("missing persisted invalid root");
+      const savedSource = new TextDecoder().decode(savedBytes);
+      expect(savedSource).toBe(edited.getText());
+      await expectMissing(edited);
+
+      mocks.textDocuments = [];
+      for (const listener of mocks.closeListeners) listener(edited);
+      const reopened = documentFor(rootPath, savedSource, { version: 1 });
+      mocks.textDocuments = [reopened];
+      for (const listener of mocks.openListeners) listener(reopened);
+      await expectMissing(reopened);
+      const recovered = documentFor(rootPath, rootSource("Side"), { version: 2 });
+      mocks.textDocuments = [recovered];
+      for (const listener of mocks.changeListeners) listener({ document: recovered });
+      await expectGood(recovered);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it("keeps dependencies disk-authoritative and rebuilds importing roots after a saved dependency watch change", async () => {
     const rootPath = "/workspace/root.nui";
     const dependencyPath = "/workspace/library.nui";

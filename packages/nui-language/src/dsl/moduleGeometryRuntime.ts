@@ -352,10 +352,35 @@ export const buildModuleGeometryRuntime = ({
       : undefined;
   };
 
+  // The diagnostic span is authored at the reference site, not in the
+  // document defining the export. Never project a dependency's local index
+  // through the root's source map.
+  const rootDiagnosticIndex = (
+    documentId: InstanceContext["instanceDocumentId"],
+    statement: DslStatement,
+    index: number
+  ): number | undefined =>
+    (!moduleRuntimeContext || documentId === moduleRuntimeContext.rootDocumentId) &&
+    statements[index] === statement
+      ? index
+      : undefined;
+
+  const collectExportDiagnostic = (
+    diagnostic: DslDiagnostic | null,
+    memberSpan: { start: number; end: number },
+    rootStatementIndex: number | undefined
+  ): void => {
+    if (!diagnostic) return;
+    diagnostics.push(rootStatementIndex === undefined
+      ? diagnostic
+      : { ...diagnostic, logicalSpan: memberSpan, statementIndex: rootStatementIndex });
+  };
+
   const validateDeferred = (
     statement: DslStatement,
     target: Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" }>,
-    currentPath: readonly string[]
+    currentPath: readonly string[],
+    rootStatementIndex: number | undefined
   ) => {
     const targetInstance = moduleRuntimeContext?.instanceFor(target.instanceIdentity) ?? moduleSemanticAnalysis.instancesByStatementId.get(target.instanceStatementId);
     const definition = targetInstance?.callee
@@ -372,13 +397,14 @@ export const buildModuleGeometryRuntime = ({
       ? moduleRuntimeContext?.documentFor(definition.documentId)?.statements ?? statements
       : statements;
     const diagnostic = diagnosticForExport(statement, target, definition, targetStatements, entry);
-    if (diagnostic) diagnostics.push(diagnostic);
+    collectExportDiagnostic(diagnostic, target.memberSpan, rootStatementIndex);
   };
 
   const validateDeferredNamespace = (
     statement: DslStatement,
     target: Extract<ModuleGeometryPropertySourceTarget, { kind: "deferredModuleExportProperty" }>,
-    currentPath: readonly string[]
+    currentPath: readonly string[],
+    rootStatementIndex: number | undefined
   ) => {
     const targetInstance = moduleRuntimeContext?.instanceFor(target.instanceIdentity) ?? moduleSemanticAnalysis.instancesByStatementId.get(target.instanceStatementId);
     const definition = targetInstance?.callee
@@ -395,13 +421,18 @@ export const buildModuleGeometryRuntime = ({
       ? moduleRuntimeContext?.documentFor(definition.documentId)?.statements ?? statements
       : statements;
     const diagnostic = diagnosticForExportNamespace(statement, target, definition, targetStatements, entry);
-    if (diagnostic) diagnostics.push(diagnostic);
+    collectExportDiagnostic(diagnostic, target.memberSpan, rootStatementIndex);
   };
 
-  const validateReference = (statement: DslStatement, reference: ModuleGeometryReferenceSemantic, currentPath: readonly string[]) => {
+  const validateReference = (
+    statement: DslStatement,
+    reference: ModuleGeometryReferenceSemantic,
+    currentPath: readonly string[],
+    rootStatementIndex: number | undefined
+  ) => {
     if (reference.target?.kind !== "deferredModuleExport") return;
     if (geometryArrayRuntime.acceptsDeferredLineListExport(reference, currentPath)) return;
-    validateDeferred(statement, reference.target, currentPath);
+    validateDeferred(statement, reference.target, currentPath, rootStatementIndex);
   };
 
   // Ownership belongs to the module definition, not to a particular
@@ -424,18 +455,25 @@ export const buildModuleGeometryRuntime = ({
     }) ?? moduleSemanticAnalysis.instancesByStatementId.get(context.instanceStatementId);
     if (!instance) continue;
     const instanceStatements = moduleRuntimeContext?.documentFor(context.instanceDocumentId)?.statements ?? statements;
-    for (const binding of instance.parameterBindings) {
-      if (binding.value?.kind === "geometry") validateReference(instanceStatements[instance.statementIndex], binding.value.reference, context.path.slice(0, -1));
+    const instanceStatement = instanceStatements[instance.statementIndex];
+    if (instanceStatement) {
+      const index = rootDiagnosticIndex(context.instanceDocumentId, instanceStatement, instance.statementIndex);
+      for (const binding of instance.parameterBindings) {
+        if (binding.value?.kind === "geometry") {
+          validateReference(instanceStatement, binding.value.reference, context.path.slice(0, -1), index);
+        }
+      }
     }
     const definitionStatements = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.statements ?? statements;
     for (const body of context.definition.bodyStatements) {
       const statement = definitionStatements[body.statementIndex];
       if (!statement) continue;
-      for (const site of body.geometryReferences) validateReference(statement, site.reference, context.path);
+      const index = rootDiagnosticIndex(context.definitionDocumentId, statement, body.statementIndex);
+      for (const site of body.geometryReferences) validateReference(statement, site.reference, context.path, index);
       for (const site of body.scalarExpressions) {
         for (const property of site.expression.geometryProperties) {
           if (property.target?.kind === "deferredModuleExportProperty") {
-            validateDeferredNamespace(statement, property.target, context.path);
+            validateDeferredNamespace(statement, property.target, context.path, index);
           }
         }
       }
@@ -521,7 +559,7 @@ export const buildModuleGeometryRuntime = ({
     const statementId = stableStatementIdByIndex.get(statementIndex);
     const sites = statementId ? moduleSemanticAnalysis.rootGeometryReferencesByStatementId.get(statementId) : undefined;
     if (!sites) continue;
-    for (const site of sites) validateReference(statement, site.reference, []);
+    for (const site of sites) validateReference(statement, site.reference, [], statementIndex);
   }
 
   const resolvePropertyTarget = (

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument,
-  createModuleRuntimeContext
+  createModuleRuntimeContext,
+  nuiDiagnosticsFor
 } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics,
@@ -405,4 +406,143 @@ describe("Issue #1777 Module diagnostic finalization", () => {
       line: 22
     }]);
   });
+});
+
+const exportReferenceSource = (form: "single" | "multi", trailing: boolean, member: string, geometry: "segment" | "offset" = "segment") => {
+  const constructor = geometry === "segment" ? "line Preview = segment" : "point Preview = offset";
+  const args = geometry === "segment"
+    ? [`start: M::${member}.start`, "end: (30, 10)"]
+    : [`from: M::${member}`, "dx: 1", "dy: 1"];
+  const declaration = form === "single"
+    ? [`${constructor}(${args.join(", ")}${trailing ? "," : ""})`]
+    : [`${constructor}(`, ...args.map((arg, index) => `  ${arg}${index < args.length - 1 || trailing ? "," : ""}`), ")"];
+  return ["nui 1", "", 'import "./mini_lib.nui" as lib', "", "instance M = lib::Sample()", "",
+    ...declaration, "", "group A {", "  point P = coordinate(x: 0, y: 0)", "}"].join("\n");
+};
+
+describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () => {
+  it.each([
+    { form: "single", trailing: false, member: "Missing", geometry: "segment", code: "module-undefined-export" },
+    { form: "single", trailing: true, member: "Missing", geometry: "segment", code: "module-undefined-export" },
+    { form: "multi", trailing: false, member: "Missing", geometry: "segment", code: "module-undefined-export" },
+    { form: "multi", trailing: true, member: "Missing", geometry: "segment", code: "module-undefined-export" },
+    { form: "single", trailing: false, member: "Hidden", geometry: "offset", code: "module-private-member" },
+    { form: "multi", trailing: true, member: "Hidden", geometry: "offset", code: "module-private-member" },
+    { form: "single", trailing: false, member: "Side", geometry: "offset", code: "module-geometry-type-mismatch" },
+    { form: "multi", trailing: true, member: "Side", geometry: "offset", code: "module-geometry-type-mismatch" }
+  ] as const)("$code $form trailing comma=$trailing", async ({ form, trailing, member, geometry, code }) => {
+    const source = exportReferenceSource(form, trailing, member, geometry);
+    const dependencySource = member === "Hidden"
+      ? librarySource.replace("export line Side", "line Hidden")
+      : librarySource;
+    const revision = 1791;
+    const { compiled, graph } = await compileGraphRoot(source, revision, { dependencySource });
+    expect(graph.rootSource).toMatchObject({ documentId: rootDocumentId, sourceRevision: revision });
+    expect(compiled.document).toBeNull();
+    const raw = compiled.diagnostics.filter(item => item.code === code);
+    expect(raw).toHaveLength(1);
+    expect(raw[0]).toMatchObject({
+      code, severity: "error",
+      presentation: { key: `diagnostic.${code}`, parameters: { target: member } }
+    });
+    if (member === "Missing") {
+      expect(compiled.diagnostics.map(item => item.code)).toContain("source-reference-invalid-traversal");
+    }
+
+    // The oracle uses the authored token, not the compiler's line/column data.
+    const lines = source.split("\n");
+    const line = form === "single" ? 6 : 7;
+    const character = lines[line]!.indexOf(`M::${member}`) + 3;
+    const from = lines.slice(0, line).join("\n").length + 1 + character;
+    expect(source.slice(from, from + member.length)).toBe(member);
+    const published = nuiDiagnosticsFor(source, compiled.diagnostics, []).filter(item => item.code === code);
+    expect.soft(published).toMatchObject([{
+      code, severity: "error", presentation: raw[0]?.presentation,
+      range: { start: { line, character }, end: { line, character: character + member.length } }
+    }]);
+    expect(raw[0]).toMatchObject({
+      exactSpanOnly: true,
+      physicalSpan: { sourceRevision: revision, segments: [{ from, to: from + member.length }] }
+    });
+  });
+
+  it("never projects an imported module body's invalid member onto a same-index root statement", async () => {
+    const dependencySource = [
+      "nui 1",
+      "module Inner() {",
+      "  export line Side = segment(start: (0, 0), end: (10, 10))",
+      "}",
+      "export module Sample() {",
+      "  instance N = Inner()",
+      "  export line Outer = segment(",
+      "    start: N::Missing.start,",
+      "    end: (30, 10),",
+      "  )",
+      "}"
+    ].join("\n");
+    const source = [
+      "nui 1",
+      'import "./mini_lib.nui" as lib',
+      "instance M = lib::Sample()",
+      "point P = coordinate(x: 0, y: 0)",
+      "point Q = coordinate(x: 20, y: 0)",
+      "point R = coordinate(x: 20, y: 20)",
+      "line Decoy = segment(",
+      "  start: (100, 0),",
+      "  end: (100, 20),",
+      ")"
+    ].join("\n");
+    const { compiled, rootNode, graph } = await compileGraphRoot(source, 1792, { dependencySource });
+    const dependency = [...graph.nodes.values()].find(node => node.artifact.source.kind === "dependency-saved");
+    const index = dependency?.artifact.parsed.statements.findIndex(statement => statement.name === "Outer") ?? -1;
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(rootNode.artifact.parsed.statements[index]?.name).toBe("Decoy");
+    const foreign = compiled.diagnostics.find(item => item.code === "module-undefined-export");
+    expect(foreign).toMatchObject({ severity: "error" });
+    expect(foreign?.physicalSpan).toBeUndefined();
+    expect(foreign?.exactSpanOnly).toBeUndefined();
+    expect(foreign?.logicalSpan).toBeUndefined();
+  });
+
+  it("projects a root-owned local module body through its authored statement map", async () => {
+    const source = [
+      "nui 1",
+      'import "./mini_lib.nui" as lib',
+      "module Local() {",
+      "  instance N = lib::Sample()",
+      "  export line Outer = segment(",
+      "    start: N::Missing.start,",
+      "    end: (30, 10),",
+      "  )",
+      "}",
+      "instance M = Local()"
+    ].join("\n");
+    const { compiled } = await compileGraphRoot(source, 1793);
+    const from = source.indexOf("Missing");
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.find(item => item.code === "module-undefined-export")).toMatchObject({
+      severity: "error", exactSpanOnly: true, physicalSpan: { sourceRevision: 1793, segments: [{ from, to: from + 7 }] }
+    });
+  });
+
+
+  it("uses the caller's multiline instance parameter span, not the imported callee's span", async () => {
+    const source = [
+      "nui 1",
+      'import "./mini_lib.nui" as lib',
+      "module Consumer(input: line) {",
+      "}",
+      "instance M = lib::Sample()",
+      "instance Use = Consumer(",
+      "  input: M::Missing,",
+      ")"
+    ].join("\n");
+    const { compiled } = await compileGraphRoot(source, 1794);
+    const from = source.indexOf("Missing");
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.find(item => item.code === "module-undefined-export")).toMatchObject({
+      severity: "error", exactSpanOnly: true, physicalSpan: { sourceRevision: 1794, segments: [{ from, to: from + 7 }] }
+    });
+  });
+
 });
