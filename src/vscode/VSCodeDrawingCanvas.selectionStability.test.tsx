@@ -11,7 +11,8 @@ import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
 import type { CadElement, EvaluationResult } from "../types/geometry";
 import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
-import { VSCodeDrawingCanvas } from "./VSCodeDrawingCanvas";
+import { VSCodeDrawingCanvas, type VSCodeDrawingCanvasHandle } from "./VSCodeDrawingCanvas";
+import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity } from "./canvasReferenceCopyProtocol";
 import type { VscodeMultiDocumentCanvasRuntimePresentation } from "./multiDocumentRuntimeTransport";
 import { canvasPointerBoundaryFallbackShouldRun } from "../components/DrawingCanvas";
 import { worldToScreen } from "../components/canvasViewport";
@@ -954,6 +955,72 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
       webviewSection: "element"
     });
     expect(useCadUiStore.getState()).toMatchObject(selectionBefore);
+  });
+
+  it("#1761 uses a confirmed local frame for native copy and invalidates A→B→A before clipboard confirmation", async () => {
+    useCadDocumentStore.getState().replaceTextDocument(baseline, { currentFilePath: null, dirtySinceSave: false });
+    const before = useCadDocumentStore.getState();
+    const evalResult = evaluateElements(before.elements);
+    const frame = evaluationState(evalResult, before.compiledDocumentRevision, before.compiledDocumentRevision);
+    const canvasRef = createRef<VSCodeDrawingCanvasHandle>();
+    const focusRef = createRef<HTMLDivElement>();
+    const post = vi.fn<(message: CanvasReferenceCopyFromWebview) => void>();
+    const edit = vi.fn();
+    const a = before.elements.find(el => el.name === "A")!.id;
+    const b = before.elements.find(el => el.name === "B")!.id;
+    const view = render(<VSCodeDrawingCanvas
+      ref={canvasRef}
+      evaluation={evalResult}
+      evaluationState={frame}
+      canvasFocusRef={focusRef}
+      documentVersion={5}
+      hostRootDocumentId="file:///root.nui"
+      surfaceFeedbackIncarnationId="canvas-incarnation"
+      postCanonicalSourceText={edit}
+      postCanvasReferenceCopy={post}
+      isCanvasReferenceCopyAuthorityCurrent={identity => identity.normalizedSource === baseline}
+      currentReferencePickAuthorityFor={() => null}
+    />);
+    const originalViewport = useCadUiStore.getState().canvasViewport;
+    const originalHistory = useCadDocumentStore.getState().selectionPast;
+    await act(async () => useCadUiStore.getState().setSelectedElementId(a));
+    const findProof = () => post.mock.calls.map(([message]) => message).reverse().find(
+      (message): message is Extract<CanvasReferenceCopyFromWebview, { type: "canvasReferenceCopyProof"; identity: CanvasReferenceCopyIdentity }> =>
+        message.type === "canvasReferenceCopyProof" && message.identity?.runtimeElementId === a
+    );
+    const proof = findProof();
+    expect(proof?.localLeaves?.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining(["A", "A.x", "A.y"]));
+    const leaf = proof?.localLeaves?.find(candidate => candidate.sourceText === "A.x");
+    if (!proof || !leaf) throw new Error("Missing selected Canvas leaf");
+    act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+      type: "canvasReferenceCopyProofResult", generation: proof.generation, leaves: [leaf]
+    }));
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    fireEvent.contextMenu(viewport, { clientX: 480, clientY: 390 });
+    expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")).toMatchObject({
+      webviewSection: "element",
+      "nuinuiCAD.canvasCanCopyReference": true,
+      "nuinuiCAD.canvasReferenceCopyGeneration": proof.generation
+    });
+    act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+      type: "canvasReferenceCopyOpen", generation: proof.generation, requestId: 1
+    }));
+    const confirm = {
+      type: "canvasReferenceCopyConfirm", generation: proof.generation, requestId: 1, leafKey: leaf.key
+    } as const;
+    expect(post).toHaveBeenCalledWith({ ...confirm, type: "canvasReferenceCopyLeaf" });
+    expect(view.container.querySelector("[data-canvas-reference-copy-ui='true']")).toBeNull();
+    await act(async () => {
+      useCadUiStore.getState().setSelectedElementId(b);
+      useCadUiStore.getState().setSelectedElementId(a);
+    });
+    expect(findProof()!.generation).toBeGreaterThan(proof.generation);
+    act(() => canvasRef.current?.receiveCanvasReferenceCopy?.(confirm));
+    expect(post).not.toHaveBeenCalledWith({ ...confirm, type: "canvasReferenceCopyConfirmed" });
+    expect(useCadUiStore.getState().canvasViewport).toEqual(originalViewport);
+    expect(useCadDocumentStore.getState().selectionPast).toEqual(originalHistory);
+    expect(useCadDocumentStore.getState().sourceText).toBe(baseline);
+    expect(edit).not.toHaveBeenCalled();
   });
 
   it("uses a committed selection for blank Canvas context without changing selection or blank pointer context after clear", () => {

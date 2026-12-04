@@ -1,3 +1,9 @@
+import {
+  activeBrowseRow,
+  navigateReferencePickTree,
+  referencePickPopupCanScroll,
+  referencePickPopupForWheel
+} from "./referencePickTreeNavigation";
 import type { RefObject } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CanvasIdentityCandidate } from "../components/DrawingCanvasTypes";
@@ -76,24 +82,6 @@ const eventTargetsReferencePickUi = (event: Event): boolean =>
   event.target instanceof Element && Boolean(event.target.closest(
     "[data-reference-pick-ui='true'], [data-canvas-mode-chrome='true']"
   ));
-
-const referencePickPopupForWheel = (event: WheelEvent): HTMLElement | null =>
-  event.target instanceof Element
-    ? event.target.closest<HTMLElement>(".canvas-overlap-candidate-menu")
-    : null;
-
-const referencePickPopupCanScroll = (popup: HTMLElement, event: WheelEvent): boolean => {
-  const eventTarget = event.target instanceof HTMLElement ? event.target : popup;
-  for (let current: HTMLElement | null = eventTarget; current; current = current.parentElement) {
-    if (
-      (current.classList.contains("canvas-overlap-candidate-menu") ||
-        current.classList.contains("canvas-overlap-candidate-menu__contents")) &&
-      current.scrollHeight > current.clientHeight
-    ) return true;
-    if (current === popup) break;
-  }
-  return false;
-};
 
 const geometryOptionFor = (candidate: ReferencePickCandidate) => candidate.options.find((option) =>
   option.kind === "geometry" ||
@@ -183,9 +171,6 @@ const liveBrowseHits = (
     return [{ ...hit, option: { ...option, properties } }];
   });
 };
-
-const activeBrowseRow = (rows: readonly ReferencePickBrowseRow[], activeId?: string) =>
-  rows.find(row => row.node.id === activeId) ?? rows[0];
 
 const referencePickAuthorityLabel = (hit: ReferencePickCandidateMenuHit): string =>
   hit.option.authority?.status === "incompatible" ? "不適合" : "未検証";
@@ -446,33 +431,11 @@ export const VSCodeReferencePickOverlay = ({
     if (!menu?.browse || !browseMenuIsCurrent(menu)) return;
     const browse = menu.browse;
     const rows = visibleReferencePickBrowseRows(browseTree, browse.expanded);
-    const row = clickedId ? rows.find(({ node }) => node.id === clickedId)
-      : activeBrowseRow(rows, browse.activeId);
-    if (!row) return;
-    const { node, parentId } = row;
-    const setBrowseState = (activeId: string, expanded = browse.expanded) => {
-      setCandidateMenu({ ...menu, browse: { request: session.request, activeId, expanded } });
-    };
-    const setExpanded = (open: boolean) => {
-      const next = new Set(browse.expanded);
-      if (open) next.add(node.id);
-      else next.delete(node.id);
-      setBrowseState(node.id, next);
-    };
-
-    if (typeof key === "number") {
-      const index = rows.indexOf(row);
-      const next = ((index + key) % rows.length + rows.length) % rows.length;
-      setBrowseState(rows[next]!.node.id);
-    } else if (key === "Enter" || key === "click") {
-      if (node.kind === "leaf") selectCandidateHit(menu, node.hit, node.property);
-      else setExpanded(key === "Enter" || !browse.expanded.has(node.id));
-    } else if (key === "ArrowRight" && node.kind === "branch") {
-      if (browse.expanded.has(node.id)) setBrowseState(node.children[0]!.id);
-      else setExpanded(true);
-    } else if (key === "ArrowLeft") {
-      if (node.kind === "branch" && browse.expanded.has(node.id)) setExpanded(false);
-      else if (parentId) setBrowseState(parentId);
+    const result = navigateReferencePickTree(rows, browse, key, clickedId);
+    if (result?.kind === "activate") {
+      selectCandidateHit(menu, result.node.hit, result.node.property);
+    } else if (result?.kind === "navigate") {
+      setCandidateMenu({ ...menu, browse: { request: session.request, ...result.state } });
     }
   }, [browseMenuIsCurrent, browseTree, selectCandidateHit, session.request, setCandidateMenu]);
 

@@ -1,4 +1,8 @@
-import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
+import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
+import { canvasReferenceCopyLeavesForCandidate } from "../../src/vscode/canvasReferenceCopy";
+import type { CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
+import { referencePickCandidateForSelectedElement } from "../../src/model/referencePickCandidates";
+import { createCanvasReferenceCopyFeature } from "./canvasReferenceCopyFeature";
 import {
   CANVAS_OPEN_CAPTURE_SCHEMA_VERSION,
   type CanvasOpenFrameRejectReason,
@@ -227,6 +231,7 @@ type CanvasGraphDiagnosticRequest = {
   id: number;
   publication: Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>;
   resultFingerprint: string | null;
+  copyResult?: { payload: EvaluationPayload; decoded?: ReturnType<typeof evaluationPayloadToResult> };
 };
 
 type DocumentSession = VscodeWebviewSessionBase & {
@@ -240,6 +245,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
   canvasGraphUpdateDocumentVersion?: number;
   canvasCurrentGraphIdentityKey?: string;
   graphDiagnosticRequest?: CanvasGraphDiagnosticRequest;
+  referenceCopy?: ReturnType<typeof createCanvasReferenceCopyFeature>;
   disposables: vscode.Disposable[];
   inFlightCanvasHistory: {
     direction: "undo" | "redo";
@@ -711,7 +717,10 @@ export const activate = (
       JSON.stringify(graphPublication.canvasRuntime.preparedRustEvaluation.input) === JSON.stringify(message.input)
       ? { id: message.id, publication: graphPublication, resultFingerprint: null }
       : null;
-    if (session.surfaceKind === "canvas" && graphRequest) session.graphDiagnosticRequest = graphRequest;
+    if (session.surfaceKind === "canvas" && graphRequest) {
+      session.referenceCopy?.invalidate();
+      session.graphDiagnosticRequest = graphRequest;
+    }
     const requestStartedAt = performance.now();
     const authority = capture ? activeVscodeMultiDocumentHost()?.canvasOpenMeasurementAuthorityFor(session.document) : null;
     const rustIdentity = {
@@ -730,6 +739,7 @@ export const activate = (
       if (session.surfaceKind === "canvas" && graphRequest && session.graphDiagnosticRequest === graphRequest &&
         sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document) &&
         graphRequest.publication === currentCanvasGraphRuntimePublicationFor(session.document)) {
+        graphRequest.copyResult = { payload };
         graphRequest.resultFingerprint = JSON.stringify({
           errors: payload.errors,
           geometryValueErrors: payload.geometryValueErrors ?? []
@@ -794,7 +804,16 @@ export const activate = (
       sessions.get(session.documentUri, "canvas") === session && session.panel.visible
     );
 
+  const updateCanvasReferenceCopyContext = (): void => {
+    const session = canvasSessionForCommand();
+    void vscode.commands.executeCommand(
+      "setContext", "nuinuiCAD.canvasCanCopyReference",
+      session?.referenceCopy?.availableGeneration() !== undefined
+    );
+  };
+
   const updateActiveCanvasTabContext = (): void => {
+    updateCanvasReferenceCopyContext();
     void vscode.commands.executeCommand(
       "setContext",
       activeCanvasTabContextKey,
@@ -1513,6 +1532,46 @@ export const activate = (
     return publication;
   };
 
+  const currentCanvasReferenceCopyGraph = (session: DocumentSession, identity: CanvasReferenceCopyIdentity) => {
+    const state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(session.document);
+    const publication = currentCanvasGraphRuntimePublicationFor(session.document, state);
+    const request = session.graphDiagnosticRequest;
+    const graph = identity.graph;
+    if (!graph || !publication || !publication.graph.valid || !request?.copyResult ||
+      publication !== request.publication || request.id !== graph.evaluationRequestId ||
+      publication.graph.rootDocumentId !== graph.rootDocumentId ||
+      publication.graph.revision !== graph.graphRevision ||
+      publication.graph.rootSource.sourceRevision !== graph.sourceRevision ||
+      state?.status !== "current" || state.owner !== "multi-document") return null;
+    return { compiled: state.snapshot.compiled, result: request.copyResult };
+  };
+
+  const canvasReferenceCopyIdentityIsCurrent = (session: DocumentSession, identity: CanvasReferenceCopyIdentity): boolean => {
+    if (!session.webviewReady || !session.panel.visible ||
+      sessions.get(session.documentUri, "canvas") !== session ||
+      !isOpenDocument(session.document) || session.inFlightCanvasHistory ||
+      !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, identity.incarnationId) ||
+      session.hostDocumentUri !== identity.hostDocumentUri ||
+      session.document.version !== identity.documentVersion ||
+      session.authoritativeDocumentVersion !== identity.documentVersion ||
+      normalizedSourceFor(session.document.getText()) !== identity.normalizedSource) return false;
+    if (identity.graph) return currentCanvasReferenceCopyGraph(session, identity) !== null;
+    const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+    if (!publication) return !identity.localGraph;
+    return publication.status === "current" && publication.graph.valid &&
+      publication.hostDocumentUri === identity.hostDocumentUri && publication.documentVersion === identity.documentVersion &&
+      publication.graph.rootSource.normalizedSource === identity.normalizedSource &&
+      (publication.canvasRuntime ? publication.canvasRuntime.identityOnly === true : publication.graph.nodes.length === 1) &&
+      identity.localGraph?.graphRevision === publication.graph.revision &&
+      identity.localGraph?.sourceRevision === publication.graph.rootSource.sourceRevision;
+  };
+
+  const clearCanvasReferenceCopy = (session: DocumentSession): void => {
+    // Keep the existing diagnostic-request lifecycle and fingerprint unchanged.
+    if (session.graphDiagnosticRequest) session.graphDiagnosticRequest.copyResult = undefined;
+    session.referenceCopy?.invalidate();
+  };
+
   const runtimeDiagnosticGraphIdentityFor = (
     document: vscode.TextDocument,
     state?: VscodeMultiDocumentDiagnosticsState | null
@@ -2069,6 +2128,9 @@ export const activate = (
     if (session.canvasGraphObservationKey === observationKey) return;
     session.canvasGraphObservationKey = observationKey;
 
+    if (publication.status !== "current" || publication !== session.graphDiagnosticRequest?.publication) {
+      clearCanvasReferenceCopy(session);
+    }
     const documentVersion = publication.documentVersion ?? session.document.version;
     if (documentVersion !== session.document.version) return;
     if (publication.status === "invalidated" || publication.status === "building") {
@@ -2838,6 +2900,7 @@ export const activate = (
 
   const disposeCanvasSession = (session: DocumentSession): void => {
     if (sessions.get(session.documentUri, "canvas") !== session) return;
+    clearCanvasReferenceCopy(session);
     surfaceFeedbackDiagnostics.disposeSession(session.surfaceFeedbackSession);
     coordinatePointCreationModeRuns.delete(session);
     sourceAuthoringPositionFeature.disposeSession(session, session.document);
@@ -2983,6 +3046,14 @@ export const activate = (
         graphRevision: graph?.revision ?? null
       });
     };
+    session.referenceCopy = createCanvasReferenceCopyFeature({
+      current: identity => canvasReferenceCopyIdentityIsCurrent(session, identity),
+      active: () => canvasSessionForCommand() === session && session.panel.active,
+      checkGraph: async identity => Boolean(identity.graph && await activeVscodeMultiDocumentHost()
+        ?.isCanvasGraphCommitAuthorityCurrent(session.document, identity.graph)),
+      post: message => panel.webview.postMessage(message),
+      availabilityChanged: updateCanvasReferenceCopyContext
+    });
     sessions.set(session);
     updateActiveCanvasTabContext();
     updatePanelTitles();
@@ -2992,6 +3063,7 @@ export const activate = (
       session.disposables.push(vscode.workspace.onDidChangeTextDocument((event) => {
         if (sameDocument(event.document, session.document)) {
           if (event.contentChanges.length === 0) return;
+          clearCanvasReferenceCopy(session);
 
           const compilerFailure = compilerFailuresByUri.get(session.documentUri);
           if (compilerFailure?.documentVersion === event.document.version) {
@@ -3047,6 +3119,7 @@ export const activate = (
     }
 
     session.disposables.push(panel.onDidChangeViewState(() => {
+      if (!panel.active) session.referenceCopy?.cancel();
       syncCanvasVisibility(session);
       updateActiveCanvasTabContext();
       if (panel.active) {
@@ -3103,6 +3176,8 @@ export const activate = (
       if (isVscodeSurfaceFeedbackIncarnationAcknowledgement(message)) {
         if (sessions.get(session.documentUri, "canvas") !== session || !isOpenDocument(session.document) || !panel.visible ||
             !surfaceFeedbackDiagnostics.confirmIncarnation(session.surfaceFeedbackSession, message)) return;
+        clearCanvasReferenceCopy(session);
+        session.referenceCopy?.reset();
         const webviewReadyAt = session.canvasOpenCapture ? performance.now() : null;
         session.webviewReady = true;
         if (webviewReadyAt !== null) {
@@ -3332,6 +3407,47 @@ export const activate = (
       if (message.type === "canvasHistoryRequest") {
         if (benchmarkConfig) return;
         await applyCanvasHistory(session, message);
+        return;
+      }
+      if (message.type === "canvasReferenceCopyProof") {
+        if (benchmarkConfig || !session.referenceCopy ||
+          !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
+        if (!message.identity) {
+          session.referenceCopy.publish(message.generation, null, []);
+          return;
+        }
+        const { identity } = message;
+        if (identity.incarnationId !== message.incarnationId) return;
+        let leaves = identity.graph ? [] : message.localLeaves ?? [];
+        if (identity.graph && canvasReferenceCopyIdentityIsCurrent(session, identity)) {
+          const authority = currentCanvasReferenceCopyGraph(session, identity);
+          if (authority) {
+            const { compiled, result } = authority;
+            result.decoded ??= evaluationPayloadToResult(result.payload);
+            const candidate = referencePickCandidateForSelectedElement({
+              compiled, evaluation: result.decoded, selectedElementId: identity.runtimeElementId,
+              canvasEligibleElementIds: new Set([identity.runtimeElementId])
+            });
+            if (candidate && candidate.identity.sourceDocumentId === identity.graph.sourceDocumentId &&
+              (candidate.identity.sourceStatementId === identity.graph.sourceStatementId ||
+                (identity.graph.sourceStatementId === undefined && candidate.identity.instancePath.length === 0 &&
+                  identity.graph.sourceDocumentId === identity.graph.rootDocumentId)) &&
+              JSON.stringify(candidate.identity.instancePath) === JSON.stringify(identity.graph.instancePath)) {
+              leaves = canvasReferenceCopyLeavesForCandidate(candidate);
+            }
+          }
+        }
+        const acceptedLeaves = session.referenceCopy.publish(message.generation, identity, leaves);
+        if (acceptedLeaves !== null) {
+          void panel.webview.postMessage({
+            type: "canvasReferenceCopyProofResult", generation: message.generation, leaves: acceptedLeaves
+          } satisfies ExtensionToVscodeMessage);
+        }
+        return;
+      }
+      if (message.type === "canvasReferenceCopyLeaf" || message.type === "canvasReferenceCopyConfirmed" ||
+        message.type === "canvasReferenceCopyCancel") {
+        if (!benchmarkConfig) await session.referenceCopy?.receive(message);
         return;
       }
       if (message.type === "rustEvaluationRequest") {
@@ -4079,6 +4195,19 @@ export const activate = (
 
     void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.sourceOrOutputPreview", extensionDisplayLanguage()));
   });
+  const copyCanvasReferenceCommand = vscode.commands.registerCommand("nuinuiCAD.copyCanvasReference", (context?: unknown) => {
+    const session = canvasSessionForCommand();
+    if (!session?.referenceCopy || benchmarkConfig) return;
+    if (context === undefined) return session.referenceCopy.open();
+    if (typeof context !== "object" || context === null || !("webviewSection" in context) ||
+      context.webviewSection !== "element" || !("nuinuiCAD.canvasReferenceCopyGeneration" in context) ||
+      typeof context["nuinuiCAD.canvasReferenceCopyGeneration"] !== "number" ||
+      !("nuinuiCAD.canvasReferenceCopyDocument" in context) ||
+      context["nuinuiCAD.canvasReferenceCopyDocument"] !== session.hostDocumentUri ||
+      !("nuinuiCAD.canvasReferenceCopyIncarnation" in context) ||
+      context["nuinuiCAD.canvasReferenceCopyIncarnation"] !== surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession)) return;
+    return session.referenceCopy.open(context["nuinuiCAD.canvasReferenceCopyGeneration"]);
+  });
   const goToSourceDefinitionCommand = vscode.commands.registerCommand(
     "nuinuiCAD.goToSourceDefinition",
     goToSourceDefinition
@@ -4145,6 +4274,7 @@ export const activate = (
     coordinatePointConversionFeature,
     inlineModuleFeature,
     extractModuleFeature,
+    copyCanvasReferenceCommand,
     goToSourceDefinitionCommand,
     revealInCanvasCommand,
     referencePickFeature,

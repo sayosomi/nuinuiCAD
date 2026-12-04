@@ -43,6 +43,7 @@ import type {
   EvaluationResult,
   PointAnchor
 } from "../types/geometry";
+import { runtimeOnlyElementTypes } from "../types/geometry";
 import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
@@ -178,6 +179,8 @@ type CandidateContext = {
   namespace: SourceLexicalNamespaceIndex;
   moduleSemanticContext: ModuleSemanticCandidateContext | null;
   elements: readonly CadElement[];
+  /** Selected-element queries can supply just the proven structural ancestry. */
+  pathElements?: CadElement[];
 };
 
 const numericReferenceGeometryFor = (
@@ -316,7 +319,7 @@ const ordinarySourceReference = (
 
   const candidates = [
     [declaration.name],
-    elementQualifiedNameParts(element, [...context.elements])
+    elementQualifiedNameParts(element, context.pathElements ?? [...context.elements])
   ];
   // Virtual extract namespaces do not have a runtime group. Build their path
   // from canonical lexical owners, then prove it through the ordinary resolver.
@@ -575,6 +578,162 @@ const parameterOptionsFor = ({
   return [...options.values()];
 };
 
+/** Shared Browse/numeric Pick option construction for one canonical drawable. */
+const valueOptionsForGeometry = (
+  geometry: ComputedGeometry,
+  element: CadElement,
+  entry: ReferencePickExecutionEntry,
+  actualGeometryInterface: ModuleGeometryInterfaceType,
+  reference: CanonicalGeometrySourceReference,
+  context: CandidateContext,
+  elementsById: Map<ElementId, CadElement>,
+  includeReferenceOptions: boolean
+): ReferencePickCandidateOption[] | null => {
+  const numericGeometry = numericReferenceGeometryFor(geometry);
+  if (!numericGeometry) return null;
+  const staticTarget = entry.origin?.kind === "moduleBody"
+    ? numericGeometryStaticTargetForModuleInterface(actualGeometryInterface)
+    : numericGeometryStaticTargetForElementInDocument(element, context.elements);
+  const points = selectablePointsForGeometry(numericGeometry, elementsById);
+  const numericOptions: ReferencePickCandidateOption[] = includeReferenceOptions
+    ? [...(numericGeometry.kind === "point" ? [] : [{ kind: "geometry" as const, label: geometry.name, reference }]), ...points.flatMap<ReferencePickPointOption>(point => {
+      const ref = referenceWithPointKey(reference, point.anchor);
+      return ref ? [{ kind: "point", label: point.label, anchor: point.anchor, point: point.point, reference: ref }] : [];
+    })] : [];
+  const bodyProperties = numericPropertiesForHit(numericGeometry, { kind: "body" }, staticTarget);
+  if (bodyProperties.length > 0) {
+    numericOptions.push({
+      kind: "numericProperty",
+      label: geometry.name,
+      reference,
+      subgeometry: { kind: "body" },
+      ...(numericGeometry.kind === "point" ? { point: numericGeometry } : {}),
+      properties: bodyProperties
+    });
+  }
+
+  for (const selectablePoint of points) {
+    const subgeometry = numericSubgeometryForAnchor(selectablePoint.anchor);
+    if (!subgeometry) continue;
+    const properties = numericPropertiesForHit(numericGeometry, subgeometry, staticTarget);
+    if (properties.length === 0) continue;
+    numericOptions.push({
+      kind: "numericProperty",
+      label: selectablePoint.label,
+      reference,
+      subgeometry,
+      properties,
+      point: selectablePoint.point
+    });
+  }
+
+  return numericOptions;
+};
+
+const pathElementsForSelectedElement = (element: CadElement, elements: readonly CadElement[]): CadElement[] => {
+  // The existing name formatter indexes only this path, not the whole Canvas.
+  const parents: CadElement[] = [];
+  const visited = new Set<ElementId>();
+  let parentId = element.parentGroupId;
+  while (parentId && !visited.has(parentId)) {
+    visited.add(parentId);
+    const parent = elements.find(candidate => candidate.id === parentId);
+    if (!parent) break;
+    parents.push(parent);
+    parentId = parent.parentGroupId;
+  }
+  return parents;
+};
+
+export type ReferencePickSelectedCandidate = ReferencePickCandidate & {
+  identity: {
+    runtimeElementId: ElementId;
+    sourceStatementId: string;
+    sourceDocumentId?: string;
+    instancePath: readonly string[];
+  };
+};
+
+/**
+ * Read one direct authored drawable from an exact-current Canvas frame.
+ * The caller owns frame provenance and supplies its existing presentation
+ * eligibility (profile, hidden layers, and normal selectable IDs); this
+ * query never rebuilds those sets or traverses generated occurrence rows.
+ */
+export const referencePickCandidateForSelectedElement = ({
+  compiled,
+  evaluation,
+  selectedElementId,
+  canvasEligibleElementIds
+}: {
+  compiled: CompiledDslDocument;
+  evaluation: EvaluationResult;
+  selectedElementId: ElementId;
+  canvasEligibleElementIds: ReadonlySet<ElementId>;
+}): ReferencePickSelectedCandidate | null => {
+  const { document, sourceLexicalNamespace: namespace, statementMap, moduleMaterialization: materialization } = compiled;
+  if (!document || !namespace || !statementMap || !canvasEligibleElementIds.has(selectedElementId)) return null;
+  if (
+    evaluation.effectiveEnabledElementIds?.has(selectedElementId) === false ||
+    evaluation.effectiveVisibleElementIds?.has(selectedElementId) === false ||
+    evaluation.evaluatedElementIds?.has(selectedElementId) === false ||
+    evaluation.conditionInactiveElementIds?.has(selectedElementId)
+  ) return null;
+  const geometry = evaluation.computedGeometry.get(selectedElementId);
+  const element = document.elements.find(candidate => candidate.id === selectedElementId);
+  if (!geometry || geometry.elementId !== selectedElementId || !element || runtimeOnlyElementTypes.has(element.type)) return null;
+
+  const origin = materialization?.originByRuntimeElementId.get(selectedElementId);
+  let entry: ReferencePickExecutionEntry | undefined;
+  if (origin) {
+    entry = materialization?.executionStatements.find(candidate => candidate.runtimeElementId === selectedElementId);
+    if (!entry || entry.origin !== origin) return null;
+  } else {
+    const info = statementMap.byElementId.get(selectedElementId);
+    if (!info || statementMap.elementIdByStatementIndex.get(info.statementIndex) !== selectedElementId) return null;
+    const statement = compiled.statements[info.statementIndex];
+    const declaration = namespace.allDeclarations.find(candidate =>
+      candidate.statementIndex === info.statementIndex && candidate.kind === "geometry"
+    );
+    if (!statement || !declaration) return null;
+    entry = {
+      statement, sourceStatementId: declaration.statementId, sourceStatementIndex: info.statementIndex,
+      runtimeElementId: selectedElementId, instancePath: []
+    };
+  }
+  const actualGeometryInterface = moduleGeometryInterfaceTypeOfElement(entry.statement);
+  if (!actualGeometryInterface) return null;
+  const context: CandidateContext = {
+    target: null, compiled, namespace, elements: document.elements,
+    pathElements: origin?.kind === "moduleBody" ? undefined : pathElementsForSelectedElement(element, document.elements),
+    moduleSemanticContext: materialization ? {
+      moduleMaterialization: materialization,
+      moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
+      moduleRuntimeContext: compiled.moduleRuntimeContext,
+      sourceLexicalNamespace: namespace,
+      statementInfoByElementId: statementMap.byElementId
+    } : null
+  };
+  const reference = canonicalReferenceForEntry(entry, element, context);
+  if (!reference) return null;
+  // Point anchors need only the selected drawable's metadata (for example its
+  // Bezier intermediate points); the canonical resolvers retain the full scope.
+  const options = valueOptionsForGeometry(
+    geometry, element, entry, actualGeometryInterface, reference, context,
+    new Map([[selectedElementId, element]]), true
+  );
+  if (!options?.length) return null;
+  const sourceDocumentId = origin?.sourceDocumentId ?? materialization?.rootDocumentId;
+  return {
+    elementId: selectedElementId, actualGeometryInterface, options, geometry,
+    identity: {
+      runtimeElementId: selectedElementId, sourceStatementId: entry.sourceStatementId,
+      ...(sourceDocumentId ? { sourceDocumentId } : {}),
+      instancePath: entry.instancePath
+    }
+  };
+};
+
 export const referencePickCandidates = ({
   compiled,
   evaluation,
@@ -729,46 +888,10 @@ export const referencePickCandidates = ({
       continue;
     }
     if (!target || target.role === "numericPropertyBase") {
-      const numericGeometry = numericReferenceGeometryFor(geometry);
-      if (!numericGeometry) continue;
-      const sourceElement = context.elements.find((candidate) => candidate.id === element.id);
-      const staticTarget = entry.origin?.kind === "moduleBody"
-        ? numericGeometryStaticTargetForModuleInterface(actualGeometryInterface)
-        : sourceElement
-          ? numericGeometryStaticTargetForElementInDocument(sourceElement, context.elements)
-          : undefined;
-      const numericOptions: ReferencePickCandidateOption[] = !target
-        ? [...(numericGeometry.kind === "point" ? [] : [{ kind: "geometry" as const, label: geometry.name, reference }]), ...selectablePointsForGeometry(geometry, elementsById).flatMap<ReferencePickPointOption>(point => {
-          const ref = referenceWithPointKey(reference!, point.anchor);
-          return ref ? [{ kind: "point", label: point.label, anchor: point.anchor, point: point.point, reference: ref }] : [];
-        })] : [];
-      const bodyProperties = numericPropertiesForHit(numericGeometry, { kind: "body" }, staticTarget);
-      if (bodyProperties.length > 0) {
-        numericOptions.push({
-          kind: "numericProperty",
-          label: geometry.name,
-          reference,
-          subgeometry: { kind: "body" },
-          ...(numericGeometry.kind === "point" ? { point: numericGeometry } : {}),
-          properties: bodyProperties
-        });
-      }
-
-      for (const selectablePoint of selectablePointsForGeometry(numericGeometry, elementsById)) {
-        const subgeometry = numericSubgeometryForAnchor(selectablePoint.anchor);
-        if (!subgeometry) continue;
-        const properties = numericPropertiesForHit(numericGeometry, subgeometry, staticTarget);
-        if (properties.length === 0) continue;
-        numericOptions.push({
-          kind: "numericProperty",
-          label: selectablePoint.label,
-          reference,
-          subgeometry,
-          properties,
-          point: selectablePoint.point
-        });
-      }
-
+      const numericOptions = valueOptionsForGeometry(
+        geometry, element, entry, actualGeometryInterface, reference, context, elementsById, !target
+      );
+      if (!numericOptions) continue;
       if (numericOptions.length === 0 && parameterOptions.length === 0) continue;
       candidates.push({
         elementId: geometry.elementId,

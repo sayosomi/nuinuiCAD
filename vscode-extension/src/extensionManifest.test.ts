@@ -69,6 +69,7 @@ const commandIds = [
   "nuinuiCAD.openOutputPreview",
   "nuinuiCAD.inlineModuleInstance",
   "nuinuiCAD.extractModule",
+  "nuinuiCAD.copyCanvasReference",
   "nuinuiCAD.goToSourceDefinition",
   "nuinuiCAD.revealInCanvas",
   "nuinuiCAD.revealInOutputPreview",
@@ -152,6 +153,7 @@ const staticWebviewCanonicalCommandIds = [
   "nuinuiCAD.fitOutputPreview",
   "nuinuiCAD.clearOutputPreviewFocus",
   "nuinuiCAD.selectInstance",
+  "nuinuiCAD.copyCanvasReference",
   "nuinuiCAD.goToSourceDefinition",
   "nuinuiCAD.inlineModuleInstance",
   "nuinuiCAD.extractModule",
@@ -478,6 +480,7 @@ describe("VS Code extension manifest command contributions", () => {
       "Open Output Preview",
       "Inline Module Instance",
       "Extract Module",
+      "Copy Reference",
       "Go to Source Definition",
       "Reveal in Canvas",
       "Reveal in Output Preview",
@@ -835,6 +838,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.toggleCanvasGridSnap", when: canvasPaletteWhen },
       { command: "nuinuiCAD.toggleCanvasGrid", when: canvasPaletteWhen },
       { command: "nuinuiCAD.configureCanvasGrid", when: canvasPaletteWhen },
+      { command: "nuinuiCAD.copyCanvasReference", when: canvasPaletteWhen },
       { command: "nuinuiCAD.goToSourceDefinition", when: canvasPaletteWhen },
       { command: "nuinuiCAD.revealInCanvas", when: sourcePaletteWhen },
       { command: "nuinuiCAD.revealInOutputPreview", when: sourcePaletteWhen },
@@ -910,6 +914,7 @@ describe("VS Code extension manifest command contributions", () => {
       { submenu: "nuinuiCAD.webview.convertPoint", when: coordinatePointConversionCanvasContextWhen, group: "1_modification@1" },
       { command: "nuinuiCAD.selectParentGroup", when: canvasElementWhen, group: "1_modification@2" },
       { command: "nuinuiCAD.selectInstance", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanSelectInstance", group: "1_modification@3" },
+      { command: "nuinuiCAD.copyCanvasReference", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanCopyReference", group: "1_modification@5" },
       { command: "nuinuiCAD.goToSourceDefinition", when: canvasElementWhen, group: "1_modification@4" },
       { command: "nuinuiCAD.inlineModuleInstance", when: inlineModuleCanvasContextWhen, group: "1_modification@7" },
       { command: "nuinuiCAD.extractModule", when: extractModuleCanvasContextWhen, group: "1_modification@8" },
@@ -1053,7 +1058,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(30);
+    expect(keybindings).toHaveLength(31);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",
@@ -1239,6 +1244,12 @@ describe("VS Code extension manifest keybindings", () => {
         when: sourceKeybindingWhen
       },
       {
+        command: "nuinuiCAD.copyCanvasReference",
+        key: "ctrl+c",
+        mac: "cmd+c",
+        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanCopyReference && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+      },
+      {
         command: "nuinuiCAD.goToSourceDefinition",
         key: "f12",
         mac: "f12",
@@ -1267,7 +1278,7 @@ describe("VS Code extension manifest keybindings", () => {
 
     const denseLetterBindings = expectedNewBindings.filter(({ command }) =>
       command !== "nuinuiCAD.pickReferenceFromCanvas" && command !== "nuinuiCAD.goToSourceDefinition" &&
-      command !== "nuinuiCAD.zoomInCanvas" && command !== "nuinuiCAD.zoomOutCanvas"
+      command !== "nuinuiCAD.copyCanvasReference" && command !== "nuinuiCAD.zoomInCanvas" && command !== "nuinuiCAD.zoomOutCanvas"
     );
     expect(denseLetterBindings.every(({ key, mac }) =>
       key.split("+").length === 4 && mac.split("+").length === 3

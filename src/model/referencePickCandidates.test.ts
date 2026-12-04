@@ -1,12 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
 import type { EvaluationResult } from "../types/geometry";
+import * as pointAnchors from "./pointAnchors";
+import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
 import {
   referencePickCandidates,
-  referencePickSourceIdentityAtTarget
+  referencePickSourceIdentityAtTarget,
+  referencePickCandidateForSelectedElement
 } from "./referencePickCandidates";
 
 const REVISION = 41;
@@ -45,6 +48,107 @@ const targetAt = (source: string, compiled: CompiledDslDocument, fragment: strin
 
 const referenceBases = (candidates: ReturnType<typeof referencePickCandidates>) =>
   candidates.flatMap((candidate) => candidate.options.map((option) => option.reference.base));
+
+describe("#1761 selected reference candidates", () => {
+  const visibilityFor = (compiled: CompiledDslDocument, evaluation: EvaluationResult) =>
+    canvasPresentationEligibleElementIds({
+      elements: compiled.document!.elements,
+      visibilityProfiles: compiled.document!.visibilityProfiles,
+      activeVisibilityProfileId: compiled.document!.activeVisibilityProfileId,
+      evaluation,
+      showCanvasPoints: true
+    });
+
+  it("constructs options only for the selected element while retaining root and nested reference context", () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "group Front {",
+      "  line Seam = segment(start: (0, 0), end: (20, 0))",
+      "}",
+      "group Back {",
+      "  line Seam = segment(start: (0, 10), end: (20, 10))",
+      "}",
+      ...Array.from({ length: 18 }, (_, i) => `line Other${i} = segment(start: (0, ${20 + i}), end: (20, ${20 + i}))`)
+    ].join("\n");
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const evaluation = evaluateSource(compiled);
+    const eligible = visibilityFor(compiled, evaluation);
+    const browse = referencePickCandidates({ compiled, evaluation, target: null });
+    expect(browse.length).toBeGreaterThan(20);
+    const seamAt = (y: number) => {
+      const matches = [...evaluation.computedGeometry.values()].filter(geometry =>
+        geometry.kind === "line" && geometry.start.x === 0 && geometry.start.y === y &&
+        geometry.end.x === 20 && geometry.end.y === y
+      );
+      expect(matches, `authored seam at Y=${y}`).toHaveLength(1);
+      return matches[0]!.elementId;
+    };
+    // Identify the physical drawables before checking any spelling returned by
+    // the shared canonical option builder.
+    const frontId = seamAt(0);
+    const backId = seamAt(10);
+    const wanted = browse.find(row => row.elementId === frontId);
+    const other = browse.find(row => row.elementId === backId);
+    expect(wanted).toBeDefined();
+    expect(other).toBeDefined();
+    const pointWork = vi.spyOn(pointAnchors, "selectablePointsForGeometry");
+    try {
+      const selected = referencePickCandidateForSelectedElement({
+        compiled, evaluation, selectedElementId: frontId, canvasEligibleElementIds: eligible
+      });
+      expect(selected?.options).toEqual(wanted!.options);
+      expect(selected?.identity.runtimeElementId).toBe(frontId);
+      expect(selected?.options).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "geometry", reference: { base: "Front::Seam" } }),
+        expect.objectContaining({ kind: "point", reference: { base: "Front::Seam", pointKey: "start" } }),
+        expect.objectContaining({ kind: "numericProperty", properties: expect.arrayContaining(["length"]) }),
+        expect.objectContaining({ kind: "numericProperty", properties: expect.arrayContaining(["startPoint.x"]) })
+      ]));
+      expect(pointWork.mock.calls.length).toBeGreaterThan(0);
+      expect(pointWork.mock.calls.every(([geometry]) => geometry.elementId === frontId)).toBe(true);
+      const back = referencePickCandidateForSelectedElement({
+        compiled, evaluation, selectedElementId: backId, canvasEligibleElementIds: eligible
+      });
+      expect(back?.options).toEqual(other!.options);
+      expect(back?.options.every(option => option.reference.base === "Back::Seam")).toBe(true);
+    } finally {
+      pointWork.mockRestore();
+    }
+  });
+
+  it("refuses noncurrent presentation, unavailable geometry and generated rows", () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  point Mark = coordinate(x: i * 20, y: 10)",
+      "}"
+    ].join("\n");
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const evaluation = evaluateSource(compiled);
+    const eligible = visibilityFor(compiled, evaluation);
+    const a = compiled.document!.elements.find(element => element.name === "A")!;
+    const generated = evaluation.forGroupGeneratedRows?.[0]?.generatedElementId;
+    expect(generated).toBeDefined();
+    const select = (id: string, result = evaluation, canvas = eligible) => referencePickCandidateForSelectedElement({
+      compiled, evaluation: result, selectedElementId: id, canvasEligibleElementIds: canvas
+    });
+    expect(select(a.id)?.options).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "point", reference: { base: "A" } }),
+      expect.objectContaining({ kind: "numericProperty", properties: ["x", "y"] })
+    ]));
+    expect(select(a.id, evaluation, new Set())).toBeNull();
+    expect(select(a.id, { ...evaluation, effectiveEnabledElementIds: new Set() })).toBeNull();
+    expect(select(a.id, { ...evaluation, effectiveVisibleElementIds: new Set() })).toBeNull();
+    expect(select(a.id, { ...evaluation, computedGeometry: new Map() })).toBeNull();
+    expect(select(generated!, evaluation, new Set([generated!]))).toBeNull();
+    expect(referencePickCandidates({ compiled, evaluation, target: null }).find(row => row.elementId === generated)?.options.some(option =>
+      option.reference.occurrenceIndex !== undefined)).toBe(true);
+  });
+});
 
 describe("referencePickCandidates", () => {
   it("offers owner endpoints without public stage selectors", () => {

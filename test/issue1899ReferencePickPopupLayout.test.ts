@@ -53,6 +53,8 @@ import { DrawingCanvas } from "./src/components/DrawingCanvas";
 import { emptyEvaluationResult } from "./src/geometry/evaluationEngine";
 import { LEGACY_CANVAS_THEME } from "./src/components/canvasTheme";
 import { VSCodeReferencePickOverlay } from "./src/vscode/VSCodeReferencePickOverlay";
+import { VSCodeCanvasReferenceCopyPopup } from "./src/vscode/VSCodeCanvasReferenceCopyPopup";
+import { referencePickReferenceKey } from "./src/vscode/referencePickProtocol";
 import { CanvasCandidateMenus } from "./src/components/CanvasCandidateMenus";
 import { CanvasLayerPanel } from "./src/components/CanvasLayerPanel";
 import { VSCodeCanvasRibbonOverlay } from "./src/vscode/VSCodeCanvasRibbonOverlay";
@@ -308,6 +310,28 @@ const hostAdapter = {
     }, status);
   },
   renderHostDrawingOverlay: (viewportSize, layout) => {
+    if (activeScenario === "referenceCopy") {
+      const reference = { base: "Front::VeryLongPatternSeamCandidate" };
+      const options = [
+        { kind: "geometry", reference, label: reference.base },
+        { kind: "geometry", reference: { ...reference, pointKey: "start" }, label: reference.base + ".start" },
+        ...["length", "startPoint.x", "startPoint.y", "endPoint.x", "endPoint.y"].map(property => ({
+          kind: "numericProperty", reference, label: reference.base + "." + property,
+          subgeometry: { kind: "body" }, properties: [property]
+        }))
+      ];
+      const leaves = options.map(presentation => ({
+        presentation,
+        key: JSON.stringify([referencePickReferenceKey(presentation.reference), presentation.properties?.[0] ?? null])
+      }));
+      const dismiss = () => { activeScenario = "cancelled"; render(); };
+      return h(VSCodeCanvasReferenceCopyPopup, {
+        viewportSize, visibleTopInset: layout.canvasModeChromeHeight, focusRef: canvasFocusRef,
+        restoreFocus: () => canvasFocusRef.current?.focus(), elementId: "Base", leaves, label: "Copy Reference",
+        onCancel: () => { canceled.push("referenceCopy"); dismiss(); },
+        onChoose: (key) => { selected.push(key); dismiss(); }
+      });
+    }
     if (activeScenario === "cancelled") return null;
     if (activeScenario === "ordinaryOverlap") return h(CanvasCandidateMenus, {
       measurementCandidateMenu: null,
@@ -407,7 +431,10 @@ const hostAdapter = {
     })
   )
 };
-const render = () => root.render(h(DrawingCanvas, { evaluation: activeEvaluation, canvasFocusRef, hostAdapter }));
+const render = () => root.render(h(DrawingCanvas, {
+  evaluation: activeEvaluation, canvasFocusRef,
+  hostAdapter: { ...hostAdapter, canvasReferenceCopyPopupOpen: activeScenario === "referenceCopy" }
+}));
 render();
 window.issue1899Fixture = {
   render,
@@ -598,7 +625,7 @@ const independentVisibleBounds = (width: number, height: number, topInset: numbe
 
 type Issue1899FixtureApi = {
   render: () => void;
-  setScenario: (scenario: "browse" | "targetBound" | "targetBoundDisclosure" | "numericProperty" | "legalBrowse" | "legalTargetBound" | "ordinaryOverlap") => void;
+  setScenario: (scenario: "browse" | "targetBound" | "targetBoundDisclosure" | "numericProperty" | "legalBrowse" | "legalTargetBound" | "ordinaryOverlap" | "referenceCopy") => void;
   setStatusProfile: (profile: "fixture" | "production") => void;
   setChromeHeight: (height: number) => void;
   installLegalFixture: (payload: {
@@ -2021,3 +2048,36 @@ const expectPopupOption = async (page: import("playwright").Page, label: string)
   expect(await page.locator(".canvas-overlap-candidate-menu [role='option']").allTextContents())
     .toEqual(expect.arrayContaining([expect.stringContaining(label)]));
 };
+
+
+it("#1761 keeps the production Copy Reference tree bounded, scrollable and exclusively hit-testable", async () => {
+  const { page, pageErrors } = await mountCanvas(196, 184);
+  try {
+    await page.evaluate(() => window.issue1899Fixture.setScenario("referenceCopy"));
+    const popup = page.locator("[data-canvas-reference-copy-ui] > .canvas-overlap-candidate-menu");
+    const tree = popup.getByRole("tree", { name: "Copy Reference" });
+    await tree.waitFor({ state: "visible" });
+    await tree.press("ArrowRight");
+    const endBranch = tree.getByRole("treeitem", { name: "endPoint", exact: true });
+    await endBranch.click();
+    const leaf = tree.getByRole("treeitem", { name: ".y", exact: true });
+    await leaf.scrollIntoViewIfNeeded();
+    const box = await leaf.boundingBox();
+    expect(box).not.toBeNull();
+    const hit = await leaf.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    });
+    expect(hit).toBe(true);
+    const bounds = await popupMetrics(page, "[data-canvas-reference-copy-ui] > .canvas-overlap-candidate-menu");
+    expect(bounds.left).toBeGreaterThanOrEqual(0);
+    expect(bounds.top).toBeGreaterThanOrEqual(56);
+    expect(await page.locator(".canvas-layer-panel").evaluate(node => getComputedStyle(node).visibility)).toBe("hidden");
+    await leaf.click();
+    await popup.waitFor({ state: "detached" });
+    expect(await page.locator(".canvas-layer-panel").evaluate(node => getComputedStyle(node).visibility)).toBe("visible");
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});

@@ -1,3 +1,5 @@
+import type { CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
+import type { VscodeMultiDocumentCanvasRuntimeSnapshot } from "./multiDocumentRuntimeTransport";
 import type { VscodeCanvasImageResources } from "./protocol";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { RefObject } from "react";
@@ -75,6 +77,8 @@ const drawingCanvasProps = vi.hoisted(() => ({
   compilerFailureMessage: null as string | null,
   suppressUnverifiedGeometry: false,
   fitDrawingOperation: vi.fn(),
+  receiveCanvasReferenceCopy: vi.fn<(message: CanvasReferenceCopyToWebview) => void>(),
+  canvasReferenceCopyEvaluationRequestId: null as number | null,
   currentReferencePickAuthorityFor: null as VscodeReferencePickAuthorityFor | null,
   multiDocumentRuntimePresentation: null as VscodeMultiDocumentCanvasRuntimePresentation | null,
   hostRootDocumentId: null as string | null,
@@ -97,6 +101,8 @@ const evaluationTransportCapture = vi.hoisted(() => ({
   localElements: [] as unknown[],
   localActive: true,
   multiDocument: null as unknown,
+  multiDocumentSnapshot: null as VscodeMultiDocumentCanvasRuntimeSnapshot | null,
+  currentGraphTransport: null as unknown,
 }));
 
 const completeGraphSnapshotEvaluationFor = (elements: readonly CadElement[]): EvaluationResult => ({
@@ -184,6 +190,7 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     evaluateReferencePickCandidate: (compiled: unknown) => Promise<EvaluationResult>;
     onFinishCoordinatePointCreation?: () => void;
     onProductionDrawCompleted?: (draw: { drawablePrimitiveCount: number; isCurrentDraw: boolean; isProjectedDraw: boolean }) => void;
+    canvasReferenceCopyEvaluationRequestId?: number | null;
     canvasUpdateProgress?: { documentVersion: number; generation: number } | null;
     canvasUpdateTerminal?: "failed" | "unavailable" | null;
     compilerFailureMessage?: string | null;
@@ -208,6 +215,7 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     evaluateReferencePickCandidate,
     onFinishCoordinatePointCreation,
     onProductionDrawCompleted,
+    canvasReferenceCopyEvaluationRequestId,
     canvasUpdateProgress,
     canvasUpdateTerminal,
     compilerFailureMessage,
@@ -219,7 +227,8 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
       clearEditorFocusReservation: () => undefined,
       finalizeCanvasInteraction: () => undefined,
       isReferencePickActive: () => false,
-      fitDrawing: drawingCanvasProps.fitDrawingOperation
+      fitDrawing: drawingCanvasProps.fitDrawingOperation,
+      receiveCanvasReferenceCopy: drawingCanvasProps.receiveCanvasReferenceCopy
     }), []);
     drawingCanvasProps.imageResources = imageResources ?? {};
     drawingCanvasProps.postCanvasCommit = postCanvasCommit;
@@ -237,6 +246,7 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     drawingCanvasProps.evaluateReferencePickCandidate = evaluateReferencePickCandidate;
     drawingCanvasProps.onFinishCoordinatePointCreation = onFinishCoordinatePointCreation ?? null;
     drawingCanvasProps.onProductionDrawCompleted = onProductionDrawCompleted ?? null;
+    drawingCanvasProps.canvasReferenceCopyEvaluationRequestId = canvasReferenceCopyEvaluationRequestId ?? null;
     drawingCanvasProps.canvasUpdateProgress = canvasUpdateProgress ?? null;
     drawingCanvasProps.canvasUpdateTerminal = canvasUpdateTerminal ?? null;
     drawingCanvasProps.compilerFailureMessage = compilerFailureMessage ?? null;
@@ -252,8 +262,12 @@ vi.mock("./VSCodeBenchmarkCaptureRunner", () => ({
 }));
 
 vi.mock("./useVscodeMultiDocumentRuntimeEvaluation", () => ({
-  useVscodeMultiDocumentRuntimeEvaluation: (snapshot: { graphRevision: number } | null, transport: unknown) => {
+  useVscodeMultiDocumentRuntimeEvaluation: (snapshot: VscodeMultiDocumentCanvasRuntimeSnapshot | null, transport: unknown) => {
     evaluationTransportCapture.multiDocument = transport;
+    if (snapshot && !snapshot.staleForCurrent) {
+      evaluationTransportCapture.multiDocumentSnapshot = snapshot;
+      evaluationTransportCapture.currentGraphTransport = transport;
+    }
     return {
       evaluation: drawingCanvasProps.evaluation,
       evaluationRevision: snapshot?.graphRevision ?? 0,
@@ -550,6 +564,8 @@ describe("VSCodeApp Canvas history coordinator", () => {
     evaluationTransportCapture.localElements = [];
     evaluationTransportCapture.localActive = true;
     evaluationTransportCapture.multiDocument = null;
+    evaluationTransportCapture.multiDocumentSnapshot = null;
+    evaluationTransportCapture.currentGraphTransport = null;
   });
 
   afterEach(() => vi.restoreAllMocks());
@@ -882,6 +898,44 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(evaluationTransportCapture.local).toBe(localTransport);
     expect(evaluationTransportCapture.multiDocument).toBe(graphTransport);
     expect(api.postMessage.mock.calls.filter(([message]) => message.type === "rustEvaluationRequest")).toEqual([]);
+  });
+
+  it("#1761 routes copy only to the Canvas and exposes the exact normal Rust request", async () => {
+    const source = sourceForSelectionChronology(0);
+    const hostDocumentUri = "file:///workspace/root.nui";
+    const postMessage = vi.fn();
+    const api = { postMessage };
+    const publish = (message: unknown) => act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: message }));
+    });
+    const app = render(<VSCodeAppForTest api={api} />);
+    await publish({ type: "replaceTextDocument", sourceText: source, documentVersion: 7, hostDocumentUri });
+    await publish(multiDocumentRuntimePublicationFor(source, 7, 37, 37, useCadDocumentStore.getState().elements));
+    expect(drawingCanvasProps.canvasReferenceCopyEvaluationRequestId).toBeNull();
+    const snapshot = evaluationTransportCapture.multiDocumentSnapshot;
+    if (!snapshot) throw new Error("Missing current graph runtime");
+    const input = snapshot.preparedRustEvaluation.input;
+    const transport = evaluationTransportCapture.currentGraphTransport as (prepared: typeof input) => Promise<unknown>;
+    let rustResult: Promise<unknown>;
+    act(() => { rustResult = transport(input); });
+    const request = await vi.waitFor(() => {
+      const sent = postMessage.mock.calls.map(([message]) => message).find(message => message.type === "rustEvaluationRequest");
+      expect(sent).toMatchObject({
+        type: "rustEvaluationRequest",
+        canvasGraphIdentity: { hostDocumentUri, documentVersion: 7, graphRevision: 12, sourceRevision: 37 }
+      });
+      return sent;
+    });
+    await publish({ type: "rustEvaluationResponse", id: request.id, payload: {} });
+    await rustResult!;
+    app.rerender(<VSCodeAppForTest api={api} />);
+    expect(drawingCanvasProps.canvasReferenceCopyEvaluationRequestId).toBe(request.id);
+    const open = { type: "canvasReferenceCopyOpen", requestId: 3, generation: 6 };
+    await publish(open);
+    expect(drawingCanvasProps.receiveCanvasReferenceCopy).toHaveBeenLastCalledWith(open);
+    expect(postMessage.mock.calls.filter(([message]) => message.type === "rustEvaluationRequest")).toHaveLength(1);
+    await publish({ type: "commitText", sourceText: source + "\n// new Source", documentVersion: 8, reason: "edit" });
+    expect(drawingCanvasProps.canvasReferenceCopyEvaluationRequestId).toBeNull();
   });
 
   it("carries current Source, graph, Rust, production draw, and rAF phases through the frame acknowledgement", async () => {
