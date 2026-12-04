@@ -224,7 +224,8 @@ const semanticCandidates = (
   for (const [statementId, sites] of analysis.rootGeometryReferencesByStatementId) {
     const statementIndex = statementIndexForId(compiled, statementId);
     if (statementIndex === null) continue;
-    for (const site of sites) addReference(statementIndex, site.reference);
+    // Evaluator-only self references can share the exact authored operand span.
+    for (const site of sites) if (!site.runtimeOnly) addReference(statementIndex, site.reference);
   }
   for (const [statementId, site] of analysis.rootScalarExpressionsByStatementId) {
     const statementIndex = statementIndexForId(compiled, statementId);
@@ -233,7 +234,7 @@ const semanticCandidates = (
   addRootCompiledGeometryPropertyCandidates(source, compiled, result);
   for (const definition of analysis.definitions) {
     for (const body of definition.bodyStatements) {
-      for (const site of body.geometryReferences) addReference(body.statementIndex, site.reference);
+      for (const site of body.geometryReferences) if (!site.runtimeOnly) addReference(body.statementIndex, site.reference);
       for (const site of body.scalarExpressions) addExpression(body.statementIndex, site.expression);
       for (const hole of body.textTemplateHoles) addExpression(body.statementIndex, hole.expression);
     }
