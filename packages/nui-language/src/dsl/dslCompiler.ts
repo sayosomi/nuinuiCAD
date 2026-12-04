@@ -1,3 +1,4 @@
+import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
 import { tokenize } from "../geometry/numericExpressionParser";
@@ -1887,6 +1888,17 @@ export const buildSourceOutputModel = ({
 export const compileDslToElements = (source: string, context: CompileDslContext): CompileDslResult => {
   const parsed = context.preparsed ?? parseDsl(source);
   const diagnostics: DslDiagnostic[] = [...parsed.diagnostics];
+  const independentDiagnostics = (context as IndependentDiagnosticContext)[independentCompilerDiagnostics];
+  const buildTrackedSourceOutputModel: typeof buildSourceOutputModel = independentDiagnostics
+    ? inputs => {
+      const firstOutputDiagnostic = inputs.diagnostics.length;
+      const output = buildSourceOutputModel(inputs);
+      for (let i = firstOutputDiagnostic; i < inputs.diagnostics.length; i++) {
+        independentDiagnostics.add(inputs.diagnostics[i]!);
+      }
+      return output;
+    }
+    : buildSourceOutputModel;
   const sourceNamespace = context.sourceLexicalResolution?.sourceNamespace;
   const modifiers = modifierDefinitionsFromStatements(parsed.statements);
   // Same missing-attribute-value carve-out as dslDocument.ts's fatal gates:
@@ -1942,12 +1954,14 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     for (const modifierName of statement.modifierNames ?? []) {
       referencedModifierNames.add(modifierName);
       if (!modifierNames.has(modifierName)) {
-        diagnostics.push(diagnostic(
+        const unresolvedStyle = diagnostic(
           statement.line,
           `未定義の style です: ${modifierName}`,
           "undefined-drawing-style",
           { name: modifierName }
-        ));
+        );
+        diagnostics.push(unresolvedStyle);
+        independentDiagnostics?.add(unresolvedStyle);
       }
     }
   }
@@ -1993,7 +2007,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       materialization: moduleMaterialization,
       moduleGeometryRuntime,
       applyStatement,
-      buildSourceOutputModel
+      buildSourceOutputModel: buildTrackedSourceOutputModel
     });
     // Root recipes target the materialized root geometry. Module-body recipes
     // use the same transformation compiler against each module definition and
@@ -2228,7 +2242,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     const sourceIndex = statementIndexOf.get(sourceStatement);
     if (sourceIndex !== undefined) elementIdBySourceStatement.set(sourceIndex, elementId);
   }
-  const outputModel = buildSourceOutputModel({
+  const outputModel = buildTrackedSourceOutputModel({
     statements: parsed.statements,
     elements,
     nameIndex: createNameIndex(elements, context.sourceLexicalResolution),

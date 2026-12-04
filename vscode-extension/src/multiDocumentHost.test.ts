@@ -5526,7 +5526,8 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
-  it("finalizes Issue #1777 diagnostics from exact current graphs across save, reopen, and dependency save", async () => {
+  it.each(["place-origin-outside-target-group", "undefined-drawing-style"] as const)(
+    "finalizes Issue #1777 %s diagnostics across save, reopen, and dependency save", async independentCode => {
     const rootPath = "/workspace/issue-1777-main.nui";
     const libraryPath = "/workspace/mini_lib.nui";
     const librarySource = [
@@ -5611,7 +5612,9 @@ describe("VS Code multi-document host lifecycle", () => {
         expect(state).toMatchObject({ status: "current", documentVersion: 1, owner: "multi-document" });
       });
 
-      const invalidSource = rootSourceFor("Q");
+      const invalidSource = independentCode === "undefined-drawing-style"
+        ? rootSourceFor("A::P").replace("group A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]!
+        : rootSourceFor("Q");
       const invalid = await changeRoot(root, invalidSource, 2);
       const invalidPublication = latestCurrentPublicationFor(rootUri)!;
       expect(invalid.snapshot.diagnostics.map(({ code, severity, location }) => ({
@@ -5620,7 +5623,7 @@ describe("VS Code multi-document host lifecycle", () => {
         sourceKind: location.source.kind,
         sourceDocumentId: location.source.documentId
       }))).toEqual([{
-        code: "place-origin-outside-target-group",
+        code: independentCode,
         severity: "error",
         sourceKind: "root-current",
         sourceDocumentId: rootUri
@@ -5636,7 +5639,7 @@ describe("VS Code multi-document host lifecycle", () => {
       root.isDirty = false;
       for (const listener of mocks.saveListeners) listener(root);
       const savedInvalid = await currentStateFor(root, 2);
-      expect(savedInvalid.snapshot.diagnostics.map(({ code }) => code)).toEqual(["place-origin-outside-target-group"]);
+      expect(savedInvalid.snapshot.diagnostics.map(({ code }) => code)).toEqual([independentCode]);
 
       mocks.textDocuments = [];
       for (const listener of mocks.closeListeners) listener(root);
@@ -5650,7 +5653,7 @@ describe("VS Code multi-document host lifecycle", () => {
       mocks.textDocuments = [reopened];
       for (const listener of mocks.openListeners) listener(reopened);
       const reopenedState = await currentStateFor(reopened, 1);
-      expect(reopenedState.snapshot.diagnostics.map(({ code }) => code)).toEqual(["place-origin-outside-target-group"]);
+      expect(reopenedState.snapshot.diagnostics.map(({ code }) => code)).toEqual([independentCode]);
       expect(latestCurrentPublicationFor(rootUri)?.canvasRuntime).toBeFalsy();
 
       const beforeDependencySave = latestCurrentPublicationFor(rootUri)!;
@@ -5664,7 +5667,7 @@ describe("VS Code multi-document host lifecycle", () => {
           .not.toBe(initialFingerprint);
       });
       const afterDependencySave = await currentStateFor(reopened, 1);
-      expect(afterDependencySave.snapshot.diagnostics.map(({ code }) => code)).toEqual(["place-origin-outside-target-group"]);
+      expect(afterDependencySave.snapshot.diagnostics.map(({ code }) => code)).toEqual([independentCode]);
       expect(latestCurrentPublicationFor(rootUri)?.canvasRuntime).toBeFalsy();
 
       const recoveredSource = rootSourceFor("A::P");

@@ -12116,6 +12116,39 @@ describe("VS Code compiler diagnostics lifecycle", () => {
         expect.objectContaining({ code: "place-origin-outside-target-group", severity: 0 })
       ]));
       expect(bothErrors.snapshot.compiled?.document ?? null).toBeNull();
+
+      const missingStyle = (source: string) => source.replace("group A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]!;
+      const invalidStyle = await edit(missingStyle(rootSourceFor("A::P")), 6);
+      expect(invalidStyle.snapshot.compiled?.document ?? null).toBeNull();
+      expect(sourceDiagnostics()).toMatchObject([{ code: "undefined-drawing-style", severity: 0, range: { start: { line: 10 } } }]);
+
+      const styleAndExport = await edit(missingStyle(rootSourceFor("A::P", "Missing")), 7);
+      expect(styleAndExport.snapshot.compiled?.document ?? null).toBeNull();
+      const styleAndExportErrors = sourceDiagnostics().filter(item => item.severity === 0);
+      expect(styleAndExportErrors).toHaveLength(2);
+      expect(styleAndExportErrors).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: "undefined-drawing-style", range: expect.objectContaining({ start: expect.objectContaining({ line: 10 }) }) }),
+        expect.objectContaining({ code: "module-undefined-export", range: expect.objectContaining({ start: expect.objectContaining({ line: 6 }) }) })
+      ]));
+      const bothRecovered = await edit(rootSourceFor("A::P"), 8);
+      expect(bothRecovered.snapshot.compiled?.document).not.toBeNull();
+      expect(sourceDiagnostics()).toEqual([]);
+
+      for (const [index, { declaration, token, code }] of [
+        { declaration: "print Pages(layout: Layout, layers: [default], paper: a4, overlap: 200)", token: "200", code: "print-overlap-too-large" },
+        { declaration: "svg PreviewSvg(layout: Layout, layers: [missing])", token: "missing", code: "output-layer-reference-undefined" },
+        { declaration: "svg PreviewSvg(\n  layout: Layout,\n  layers: [missing],\n)", token: "missing", code: "output-layer-reference-undefined" }
+      ].entries()) {
+        const nextSource = rootSourceFor("A::P") + "\n" + declaration;
+        const invalidOutput = await edit(nextSource, 9 + index);
+        expect(invalidOutput.snapshot.compiled?.document ?? null).toBeNull();
+        const lines = nextSource.split("\n");
+        const line = lines.findIndex(text => text.includes(token));
+        const character = lines[line]!.indexOf(token);
+        expect(sourceDiagnostics()).toMatchObject([{
+          code, severity: 0, range: { start: { line, character }, end: { line, character: character + token.length } }
+        }]);
+      }
     } finally {
       for (const subscription of context?.subscriptions ?? []) subscription.dispose();
       host.dispose();

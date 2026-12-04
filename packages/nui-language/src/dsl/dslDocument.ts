@@ -1,3 +1,4 @@
+import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
 import { createGraphExternalNamespaceResolver } from "../document/multiDocumentImportGraph";
 import { numericGeometryPropertySupportedByStaticTarget } from "../geometry/numericGeometryProperties";
 import { documentRecordTypeIdentity } from "./recordSemanticAnalysis";
@@ -1500,13 +1501,15 @@ export const compileDslDocument = (
     }
     return undefined;
   };
+  const independentPreflightDiagnostics = hasModuleStatements && moduleRuntimeContext
+    ? new Set<DslDiagnostic>() : undefined;
   if (sourceLexicalNamespace && stableStatementIdByIndex) {
     // The first compile establishes reconciler-owned element identities &&
     // structural metadata. Re-run the same compiler with the source
     // namespace attached so ordinary geometry consumers select source
     // declarations before the legacy materialized-name fallback. Module
     // export members are still handled by the later module runtime path.
-    compiled = compileDslToElements(normalized, {
+    const lexicalContext: IndependentDiagnosticContext = {
       elements: [],
       mode: "document",
       preparsed: parsed,
@@ -1514,12 +1517,14 @@ export const compileDslDocument = (
       assignedElementIds: options.assignedStatementIds ?? options.assignedElementIds ?? compiled.elementIdsByStatementIndex,
       stableStatementIdByIndex,
       majorVersion: versionValidation.majorVersion ?? NEW_DOCUMENT_DSL_MAJOR_VERSION,
+      ...(independentPreflightDiagnostics ? { [independentCompilerDiagnostics]: independentPreflightDiagnostics } : {}),
       sourceLexicalResolution: {
         sourceNamespace: sourceLexicalNamespace,
         elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map(),
         deferLineCollections: true
       }
-    });
+    };
+    compiled = compileDslToElements(normalized, lexicalContext);
   }
   // Task 48: the one parse-time span index every typed-variable diagnostic
   // producer - including ones that run later, against this exact compiled
@@ -1592,14 +1597,20 @@ export const compileDslDocument = (
       ...(physicalSpan ? { physicalSpan } : {})
     };
   };
-  const projectedCompilerDiagnostics = compiled.diagnostics.map(projectCompilerDiagnostic);
+  const projectedIndependentDiagnostics = independentPreflightDiagnostics?.size
+    ? new Set<DslDiagnostic>() : undefined;
+  const projectedCompilerDiagnostics = compiled.diagnostics.map(diagnostic => {
+    const projected = withDiagnosticPresentation(projectCompilerDiagnostic(diagnostic));
+    if (independentPreflightDiagnostics?.has(diagnostic)) projectedIndependentDiagnostics?.add(projected);
+    return projected;
+  });
   const baseDiagnostics = [
-    ...versionValidation.diagnostics,
-    ...sourceOutputPlacementDiagnostics,
+    ...versionValidation.diagnostics.map(withDiagnosticPresentation),
+    ...sourceOutputPlacementDiagnostics.map(withDiagnosticPresentation),
     ...projectedCompilerDiagnostics,
-    ...(sourceLexicalNamespace?.diagnostics ?? []),
-    ...collectionSourceDiagnostics
-  ].map(withDiagnosticPresentation);
+    ...(sourceLexicalNamespace?.diagnostics ?? []).map(withDiagnosticPresentation),
+    ...collectionSourceDiagnostics.map(withDiagnosticPresentation)
+  ];
 
   const carryCollectionIdForDeclaration = (declaration: ImmutableCarryCompilation["declarations"][number]) =>
     immutableCarryCollectionValueId(declaration.bindingId);
@@ -1996,10 +2007,10 @@ export const compileDslDocument = (
       diagnostic.severity === "error" && !diagnostic.isolatedExtractPart
     )
   );
-  const canDeferPlaceOriginFatal = earlyFatalDiagnostics.length > 0 &&
-    earlyFatalDiagnostics.every((item) => item.code === "place-origin-outside-target-group") &&
+  const canDeferIndependentFatal = earlyFatalDiagnostics.length > 0 &&
+    earlyFatalDiagnostics.every((item) => projectedIndependentDiagnostics?.has(item) === true) &&
     canFinalizeModuleDiagnostics;
-  if (earlyFatalDiagnostics.length > 0 && !canDeferPlaceOriginFatal) {
+  const rejectPreflight = (): CompiledDslDocument => {
     return {
       document: null,
       majorVersion: versionValidation.majorVersion,
@@ -2014,7 +2025,8 @@ export const compileDslDocument = (
       ...(compiled.runtimeTransformationRecipes ? { runtimeTransformationRecipes: compiled.runtimeTransformationRecipes } : {}),
       ...(sourceLexicalNamespace ? { sourceLexicalNamespace } : {})
     };
-  }
+  };
+  if (earlyFatalDiagnostics.length > 0 && !canDeferIndependentFatal) return rejectPreflight();
 
   const rootGeometryValuePropertyResolver = sourceLexicalNamespace
     ? ({ statementIndex, node }: {
@@ -4794,13 +4806,14 @@ export const compileDslDocument = (
         : undefined;
     }
   }
+  const finalIndependentDiagnostics = canDeferIndependentFatal ? new Set<DslDiagnostic>() : undefined;
   if (
     moduleSemanticCompilation &&
     !moduleSemanticCompilation.diagnostics.some((diagnostic) => diagnostic.severity === "error" && !diagnostic.isolatedExtractPart) &&
     stableStatementIdByIndex &&
     sourceLexicalNamespace
   ) {
-    compiled = compileDslToElements(normalized, {
+    const materializationContext: IndependentDiagnosticContext = {
       elements: [],
       mode: "document",
       preparsed: parsed,
@@ -4853,9 +4866,21 @@ export const compileDslDocument = (
       },
       moduleSemanticAnalysis: moduleSemanticCompilation,
       moduleRuntimeContext,
-      majorVersion: versionValidation.majorVersion ?? NEW_DOCUMENT_DSL_MAJOR_VERSION
-    });
+      majorVersion: versionValidation.majorVersion ?? NEW_DOCUMENT_DSL_MAJOR_VERSION,
+      ...(finalIndependentDiagnostics ? { [independentCompilerDiagnostics]: finalIndependentDiagnostics } : {})
+    };
+    try {
+      compiled = compileDslToElements(normalized, materializationContext);
+    } catch (error) {
+      // A failed attempt at diagnostic finalization must not hide the
+      // genuine error that already made this document ineligible.
+      if (canDeferIndependentFatal) return rejectPreflight();
+      throw error;
+    }
   }
+  // If the exact Module pass cannot materialize, the deferred diagnostics
+  // remain fatal; no provisional success may escape through the normal path.
+  if (canDeferIndependentFatal && !compiled.moduleMaterialization) return rejectPreflight();
   if (moduleSemanticCompilation && !compiled.geometryValueProgram && stableStatementIdByIndex) {
     const rootGeometryValueProgram = buildRootGeometryValueProgram({
       values: moduleSemanticCompilation.geometryValues,
@@ -5027,7 +5052,8 @@ export const compileDslDocument = (
       (diagnostic.code === "undefined-geometry-reference" || diagnostic.code === "unused-drawing-style" ||
         diagnostic.code === "source-reference-undefined" ||
         (diagnostic.logicalSpan !== undefined && diagnostic.statementIndex !== undefined &&
-          (diagnostic.code === "module-undefined-export" || diagnostic.code === "module-private-member" ||
+          (finalIndependentDiagnostics?.has(diagnostic) === true ||
+            diagnostic.code === "module-undefined-export" || diagnostic.code === "module-private-member" ||
             diagnostic.code === "module-geometry-type-mismatch")))
         ? projectCompilerDiagnostic(diagnostic)
         : diagnostic

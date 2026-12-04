@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   compileDslDocument,
   createModuleRuntimeContext,
@@ -110,7 +110,7 @@ const compileGraphRoot = async (source: string, revision: number, options: Graph
   const dependencyNode = graph.nodes.get(dependencyDocumentId);
   if (dependencyNode) expect(dependencyNode.artifact.source).toEqual(library);
   if (options.expectValidGraph !== false) {
-    expect(graph.valid).toBe(true);
+    expect(graph.valid, JSON.stringify(graph.diagnostics)).toBe(true);
     expect(analysis.valid).toBe(true);
     expect(context.valid).toBe(true);
   }
@@ -543,6 +543,119 @@ describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () =
     expect(compiled.diagnostics.find(item => item.code === "module-undefined-export")).toMatchObject({
       severity: "error", exactSpanOnly: true, physicalSpan: { sourceRevision: 1794, segments: [{ from, to: from + 7 }] }
     });
+  });
+
+});
+
+describe("#1777 reopened: exact Module diagnostics alongside independent fatal errors", () => {
+  it.each([
+    { name: "bad property origin", code: "invalid-source-reference", change: (s: string) => s.replace("origin: A::P", "origin: A::P.x") },
+    { name: "unknown origin", code: "place-origin-unresolved", change: (s: string) => s.replace("origin: A::P", "origin: A::Missing") },
+    { name: "negative layout scale", code: "invalid-layout-scale", change: (s: string) => s.replace("layout Layout {", "layout Layout(scale: -1) {") },
+    { name: "missing drawing Style without output", code: "undefined-drawing-style", change: (s: string) => s.replace("group A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]! },
+    { name: "negative SVG margin", code: "invalid-svg-margin", change: (s: string) => s + "\nsvg PreviewSvg(layout: Layout, layers: [default], margin: -1)" },
+    { name: "negative print overlap", code: "invalid-print-overlap", change: (s: string) => s + "\nprint Pages(layout: Layout, layers: [default], paper: a4, overlap: -1)" },
+    { name: "invalid place scale", code: "invalid-place-scale", change: (s: string) => s.replace("at: (0, 0)", "at: (0, 0), scale: -1") },
+    { name: "non-point place origin", code: "place-origin-not-point", change: (s: string) => s
+      .replace("  point P = coordinate(x: 0, y: 0)", "  line P = segment(start: (0, 0), end: (10, 0))") }
+  ])("keeps only the actual error for $name", async ({ code, change }) => {
+    const { compiled } = await compileGraphRoot(change(mainSource("A::P")), 81);
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.map(d => ({ code: d.code, severity: d.severity }))).toEqual([{ code, severity: "error" }]);
+  });
+
+  it("preserves a genuinely missing Module export with a missing drawing Style", async () => {
+    const source = mainSource("A::P", "Missing").replace("group A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]!;
+    const { compiled } = await compileGraphRoot(source, 82);
+    expect(compiled.document).toBeNull();
+    expect(diagnosticsFor(compiled)).toEqual(expect.arrayContaining([
+      { code: "undefined-drawing-style", severity: "error", line: 11 },
+      { code: "module-undefined-export", severity: "error", line: 7 }
+    ]));
+    expect(compiled.diagnostics.filter(d => d.code === "undefined-drawing-style")).toHaveLength(1);
+    expect(compiled.diagnostics.filter(d => d.code === "module-undefined-export")).toHaveLength(1);
+  });
+
+  it("keeps independent errors from multiple producer sites and recovers on the next revision", async () => {
+    const good = mainSource("A::P");
+    const failing = good.replace("group A {", "group A [MissingStyle] {")
+      .replace("layout Layout {", "layout Layout(scale: -1) {") +
+      "\nprint Pages(layout: Layout, layers: [default], paper: a4, overlap: -1)\nsvg PreviewSvg(layout: Layout, layers: [default], margin: -1)";
+    const { compiled } = await compileGraphRoot(failing, 83);
+    expect(compiled.document).toBeNull();
+    expect(diagnosticsFor(compiled)).toEqual([
+      { code: "undefined-drawing-style", severity: "error", line: 11 },
+      { code: "invalid-layout-scale", severity: "error", line: 15 },
+      { code: "invalid-print-overlap", severity: "error", line: 18 },
+      { code: "invalid-svg-margin", severity: "error", line: 19 }
+    ]);
+    const recovered = await compileGraphRoot(good, 84);
+    expect(recovered.compiled.document).not.toBeNull();
+    expect(recovered.compiled.diagnostics).toEqual([]);
+  });
+
+  it.each([
+    { name: "private member with Style", member: "Side" as const, independentCode: "undefined-drawing-style",
+      sourceChange: (s: string) => s.replace("group A {", "group A [MissingStyle] {"),
+      dependencySource: librarySource.replace("  export line Side", "  line Side"), memberCode: "module-private-member" },
+    { name: "missing member and bad scale", member: "Missing" as const, independentCode: "invalid-layout-scale",
+      sourceChange: (s: string) => s.replace("layout Layout {", "layout Layout(scale: -1) {"),
+      dependencySource: librarySource, memberCode: "module-undefined-export" }
+  ])("keeps the true Module error for $name", async ({ member, independentCode, sourceChange, dependencySource, memberCode }) => {
+    const { compiled } = await compileGraphRoot(sourceChange(mainSource("A::P", member)), 85, { dependencySource });
+    expect(compiled.document).toBeNull();
+    const errors = compiled.diagnostics.filter(d => d.severity === "error").map(d => d.code).sort();
+    expect(errors).toEqual([independentCode, memberCode].sort());
+  });
+
+  it("does not finalize through an unrelated fatal even with an exact graph and a Style error", async () => {
+    const source = mainSource("A::P").replace("group A {", "group A [MissingStyle] {") + "\nconst pi: number = 1";
+    const { compiled } = await compileGraphRoot(source, 86, { expectValidGraph: false });
+    expect(compiled.document).toBeNull();
+    expect(compiled.moduleMaterialization).toBeUndefined();
+    expect(compiled.diagnostics.filter(d => d.severity === "error").map(d => d.code)).toEqual(expect.arrayContaining([
+      "undefined-drawing-style", "reserved-builtin-constant-name"
+    ]));
+  });
+
+  it("rejects early on the same diagnostic code from an unrelated producer in an otherwise exact valid graph", async () => {
+    const source = mainSource("A::P").replace("origin: A::P", "origin: A::P.x") +
+      "\nline Test = offset(sources: [Preview.end], distance: 1, side: @left, closed: false)";
+    const { compiled, graph, analysis, context } = await compileGraphRoot(source, 87);
+    expect([graph.valid, analysis.valid, context.valid]).toEqual([true, true, true]);
+    expect(compiled.document).toBeNull();
+    expect(compiled.moduleMaterialization).toBeUndefined();
+    expect(compiled.moduleRuntimeContext).toBeUndefined();
+    expect(diagnosticsFor(compiled).filter(d => d.severity === "error")).toEqual([
+      { code: "invalid-source-reference", severity: "error", line: 18 },
+      { code: "invalid-source-reference", severity: "error", line: 16 }
+    ]);
+  });
+
+  it.each([true, false])("contains materialization failure only when preserving a deferred fatal (Style=%s)", async withStyle => {
+    const good = mainSource("A::P");
+    const source = withStyle ? good.replace("group A {", "group A [MissingStyle] {") : good;
+    const revision = 88;
+    const { graph, analysis, context, rootNode } = await compileGraphRoot(source, revision);
+    expect([graph.valid, analysis.valid, context.valid]).toEqual([true, true, true]);
+    const unavailable = vi.spyOn(context, "definitionFor").mockReturnValue(undefined);
+    const compileAgain = () => compileDslDocument(source, {
+      preparsed: rootNode.artifact.parsed, sourceRevision: revision,
+      assignedStatementIds: rootNode.artifact.statementIdByStatementIndex, moduleRuntimeContext: context
+    });
+    try {
+      if (!withStyle) {
+        expect(compileAgain).toThrow();
+      } else {
+        const fallback = compileAgain();
+        expect(fallback.document).toBeNull();
+        expect(fallback.moduleRuntimeContext).toBeUndefined();
+        expect(diagnosticsFor(fallback)).toContainEqual({ code: "undefined-drawing-style", severity: "error", line: 11 });
+      }
+      expect(unavailable).toHaveBeenCalled();
+    } finally {
+      unavailable.mockRestore();
+    }
   });
 
 });
