@@ -1,8 +1,9 @@
 import { execFile, execFileSync, spawn as nodeSpawn, type ChildProcess } from "node:child_process";
+import { Buffer } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const DOGFOOD_SCHEMA_VERSION = 1;
@@ -19,6 +20,10 @@ const requiredExtensionFiles = [
   "dist/webview.css"
 ] as const;
 const japaneseLanguagePackId = "MS-CEINTL.vscode-language-pack-ja";
+const isolatedSessionParentPath = "/private/tmp";
+const macOSIpcSocketPathByteLimit = 103;
+const representativeMainIpcSocketSuffix = "1.14-main.sock";
+const representativeTemporaryIpcSocketSuffix = "vscode-ipc-00000000-0000-4000-8000-000000000000.sock";
 
 export type SnapshotMetadata = {
   schemaVersion: typeof DOGFOOD_SCHEMA_VERSION;
@@ -194,9 +199,14 @@ const isolatedEnvironmentVariables = [
   "VSCODE_DEV"
 ] as const;
 
-const createIsolatedChildEnvironment = (environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+const createIsolatedChildEnvironment = (
+  environment: NodeJS.ProcessEnv,
+  temporaryPath: string
+): NodeJS.ProcessEnv => {
   const childEnvironment = { ...environment };
   for (const variable of isolatedEnvironmentVariables) delete childEnvironment[variable];
+  childEnvironment.TMPDIR = temporaryPath;
+  childEnvironment.XDG_RUNTIME_DIR = temporaryPath;
   return childEnvironment;
 };
 
@@ -1310,35 +1320,161 @@ const assertExternalAbsoluteTarget = (
   return resolve(target);
 };
 
-const createIsolatedProfile = (
-  root: string,
-  dependencies: DogfoodDependencies
-): { isolatedRoot: string; userDataPath: string; extensionsPath: string } => {
+const currentUserId = (): number | undefined =>
+  typeof process.getuid === "function" ? process.getuid() : undefined;
+
+const validateSessionParent = (dependencies: DogfoodDependencies): string => {
   const fileSystem = dependencies.fileSystem;
-  const sessionsPath = join(root, "human-e2e-sessions");
-  fileSystem.mkdirSync(sessionsPath, { recursive: true, mode: 0o700 });
-  const sessionsStat = fileSystem.lstatSync(sessionsPath);
-  if (sessionsStat.isSymbolicLink() || !sessionsStat.isDirectory()) {
-    throw new Error(`Human E2E session parent must be a real directory: ${sessionsPath}`);
+  let parentStat: fs.Stats;
+  try {
+    parentStat = fileSystem.lstatSync(isolatedSessionParentPath);
+  } catch (error) {
+    throw new Error(`Could not inspect ${isolatedSessionParentPath}: ${errorMessage(error)}`, { cause: error });
   }
-  const isolatedRoot = fileSystem.mkdtempSync(join(sessionsPath, "nuinuicad-"));
-  const isolatedStat = fileSystem.lstatSync(isolatedRoot);
-  if (isolatedStat.isSymbolicLink() || !isolatedStat.isDirectory() || (isolatedStat.mode & 0o077) !== 0) {
-    throw new Error(`Human E2E session directory is not a private real directory: ${isolatedRoot}`);
+  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+    throw new Error(`${isolatedSessionParentPath} must be a real directory, not a symlink`);
   }
-  const userDataPath = join(isolatedRoot, "user-data");
-  const extensionsPath = join(isolatedRoot, "extensions");
-  const userSettingsPath = join(userDataPath, "User");
-  fileSystem.mkdirSync(userDataPath, { mode: 0o700 });
-  fileSystem.mkdirSync(extensionsPath, { mode: 0o700 });
-  fileSystem.mkdirSync(userSettingsPath, { mode: 0o700 });
-  fileSystem.writeFileSync(join(userSettingsPath, "settings.json"), `${JSON.stringify({
-    "editor.wordBasedSuggestions": "off",
-    "editor.inlineSuggest.enabled": false,
-    "editor.quickSuggestions": false,
-    "editor.snippetSuggestions": "none"
-  }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  return { isolatedRoot, userDataPath, extensionsPath };
+  const uid = currentUserId();
+  if (uid !== undefined && parentStat.uid !== 0 && parentStat.uid !== uid) {
+    throw new Error(`${isolatedSessionParentPath} must be owned by root or the current user`);
+  }
+  const parentMode = parentStat.mode & 0o7777;
+  if ((parentMode & 0o022) !== 0 && (parentMode & 0o1000) === 0) {
+    throw new Error(`${isolatedSessionParentPath} is group- or world-writable without the sticky bit`);
+  }
+  let realParentPath: string;
+  try {
+    realParentPath = String(fileSystem.realpathSync(isolatedSessionParentPath));
+  } catch (error) {
+    throw new Error(`Could not resolve ${isolatedSessionParentPath}: ${errorMessage(error)}`, { cause: error });
+  }
+  if (realParentPath !== isolatedSessionParentPath) {
+    throw new Error(`${isolatedSessionParentPath} resolves to ${realParentPath}; a direct real parent is required`);
+  }
+  return realParentPath;
+};
+
+const validateSessionDirectory = (
+  directoryPath: string,
+  label: string,
+  expectedParent: string,
+  dependencies: DogfoodDependencies,
+  expectedMode?: number,
+  requirePrivate = false
+): string => {
+  const fileSystem = dependencies.fileSystem;
+  const stat = fileSystem.lstatSync(directoryPath);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`${label} must be a real directory, not a symlink: ${directoryPath}`);
+  }
+  const uid = currentUserId();
+  if (uid !== undefined && stat.uid !== uid) {
+    throw new Error(`${label} must be owned by the current user: ${directoryPath}`);
+  }
+  if (requirePrivate && (stat.mode & 0o077) !== 0) {
+    throw new Error(`${label} is not private before setup continues: ${directoryPath}`);
+  }
+  const realPath = String(fileSystem.realpathSync(directoryPath));
+  if (realPath !== posix.resolve(directoryPath) || posix.dirname(realPath) !== expectedParent) {
+    throw new Error(`${label} resolves outside its expected parent: ${directoryPath} -> ${realPath}`);
+  }
+  const confirmedStat = fileSystem.lstatSync(directoryPath);
+  if (confirmedStat.isSymbolicLink() || !confirmedStat.isDirectory() ||
+      confirmedStat.dev !== stat.dev || confirmedStat.ino !== stat.ino) {
+    throw new Error(`${label} changed while it was being validated: ${directoryPath}`);
+  }
+  if (expectedMode !== undefined && (confirmedStat.mode & 0o7777) !== expectedMode) {
+    throw new Error(`${label} must have mode ${expectedMode.toString(8)}: ${directoryPath}`);
+  }
+  return realPath;
+};
+
+const assertMacOSIpcPathBudget = (
+  label: string,
+  lexicalDirectory: string,
+  resolvedDirectory: string,
+  socketSuffix: string
+): void => {
+  for (const [kind, directory] of [["lexical", lexicalDirectory], ["resolved", resolvedDirectory]] as const) {
+    const socketPath = posix.resolve(directory, socketSuffix);
+    const byteLength = Buffer.byteLength(socketPath, "utf8");
+    if (byteLength > macOSIpcSocketPathByteLimit) {
+      throw new Error(
+        `${label} socket path exceeds the macOS ${macOSIpcSocketPathByteLimit}-byte limit ` +
+        `(${kind} path is ${byteLength} bytes): ${socketPath}`
+      );
+    }
+  }
+};
+
+const createIsolatedProfile = (
+  dependencies: DogfoodDependencies
+): { isolatedRoot: string; userDataPath: string; extensionsPath: string; temporaryPath: string } => {
+  const fileSystem = dependencies.fileSystem;
+  let realParentPath: string;
+  try {
+    realParentPath = validateSessionParent(dependencies);
+  } catch (error) {
+    throw new Error(
+      `Could not provision a safe short macOS session under ${isolatedSessionParentPath}; ` +
+      `verify that the parent is a real writable temporary directory with safe permissions. ${errorMessage(error)}`,
+      { cause: error }
+    );
+  }
+
+  let isolatedRoot: string;
+  try {
+    isolatedRoot = fileSystem.mkdtempSync(posix.join(isolatedSessionParentPath, "nui-"));
+  } catch (error) {
+    throw new Error(
+      `Could not allocate a short macOS session under ${isolatedSessionParentPath}; ` +
+      `verify that the directory is writable and retry. ${errorMessage(error)}`,
+      { cause: error }
+    );
+  }
+  dependencies.print(`Isolated root: ${isolatedRoot}`);
+
+  try {
+    if (!posix.isAbsolute(isolatedRoot) || posix.dirname(posix.resolve(isolatedRoot)) !== realParentPath || !basename(isolatedRoot).startsWith("nui-")) {
+      throw new Error(`The allocated session is not a direct nui-* child of ${realParentPath}: ${isolatedRoot}`);
+    }
+    validateSessionDirectory(isolatedRoot, "Isolated session directory", realParentPath, dependencies, undefined, true);
+    fileSystem.chmodSync(isolatedRoot, 0o700);
+    validateSessionDirectory(isolatedRoot, "Isolated session directory", realParentPath, dependencies, 0o700);
+
+    const userDataPath = posix.join(isolatedRoot, "u");
+    const extensionsPath = posix.join(isolatedRoot, "e");
+    const temporaryPath = posix.join(isolatedRoot, "t");
+    const userSettingsPath = posix.join(userDataPath, "User");
+    const childDirectories = [userDataPath, extensionsPath, temporaryPath, userSettingsPath];
+    for (const childPath of childDirectories) {
+      fileSystem.mkdirSync(childPath, { mode: 0o700 });
+      const parentPath = posix.dirname(childPath) === isolatedRoot ? isolatedRoot : userDataPath;
+      const expectedParent = parentPath === isolatedRoot ? isolatedRoot : String(fileSystem.realpathSync(userDataPath));
+      validateSessionDirectory(childPath, "Isolated profile directory", expectedParent, dependencies, undefined, true);
+      fileSystem.chmodSync(childPath, 0o700);
+      validateSessionDirectory(childPath, "Isolated profile directory", expectedParent, dependencies, 0o700);
+    }
+
+    const realUserDataPath = String(fileSystem.realpathSync(userDataPath));
+    const realTemporaryPath = String(fileSystem.realpathSync(temporaryPath));
+    assertMacOSIpcPathBudget("VS Code main-process", userDataPath, realUserDataPath, representativeMainIpcSocketSuffix);
+    assertMacOSIpcPathBudget("VS Code temporary", temporaryPath, realTemporaryPath, representativeTemporaryIpcSocketSuffix);
+
+    fileSystem.writeFileSync(posix.join(userSettingsPath, "settings.json"), `${JSON.stringify({
+      "editor.wordBasedSuggestions": "off",
+      "editor.inlineSuggest.enabled": false,
+      "editor.quickSuggestions": false,
+      "editor.snippetSuggestions": "none"
+    }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    return { isolatedRoot, userDataPath, extensionsPath, temporaryPath };
+  } catch (error) {
+    throw new Error(
+      `Could not safely prepare the isolated macOS profile at ${isolatedRoot}; ` +
+      `the profile is retained at ${isolatedRoot}. ${errorMessage(error)}`,
+      { cause: error }
+    );
+  }
 };
 
 const installJapaneseLanguagePack = async (
@@ -1383,16 +1519,16 @@ type JapaneseLanguagePackMetadataState =
   | { kind: "invalid"; reason: string };
 
 const isStrictlyInsideDirectory = (directoryPath: string, candidatePath: string): boolean => {
-  const pathFromDirectory = relative(directoryPath, candidatePath);
+  const pathFromDirectory = posix.relative(directoryPath, candidatePath);
   return pathFromDirectory !== "" && pathFromDirectory !== ".." &&
-    !pathFromDirectory.startsWith(`..${sep}`) && !isAbsolute(pathFromDirectory);
+    !pathFromDirectory.startsWith(`..${posix.sep}`) && !posix.isAbsolute(pathFromDirectory);
 };
 
 const inspectJapaneseLanguagePackMetadata = (
   profile: { userDataPath: string; extensionsPath: string },
   fileSystem: DogfoodFileSystem
 ): JapaneseLanguagePackMetadataState => {
-  const metadataPath = join(profile.userDataPath, "languagepacks.json");
+  const metadataPath = posix.join(profile.userDataPath, "languagepacks.json");
   let metadataStat: fs.Stats;
   try {
     metadataStat = fileSystem.lstatSync(metadataPath);
@@ -1427,7 +1563,7 @@ const inspectJapaneseLanguagePackMetadata = (
     return { kind: "invalid", reason: `${metadataPath} Japanese locale entry does not identify ${japaneseLanguagePackId}` };
   }
   if (!isRecord(japaneseEntry.translations) || typeof japaneseEntry.translations.vscode !== "string" ||
-    !isAbsolute(japaneseEntry.translations.vscode)) {
+    !posix.isAbsolute(japaneseEntry.translations.vscode)) {
     return { kind: "invalid", reason: `${metadataPath} Japanese locale entry has no absolute translations.vscode path` };
   }
 
@@ -1514,23 +1650,25 @@ export const launchDogfood = async (
   const selected = selectedSnapshot(root, dependencies, parsed.testedSha);
   let target = parsed.target;
   let application: ValidatedMacApplication | undefined;
-  let profile: { isolatedRoot: string; userDataPath: string; extensionsPath: string } | undefined;
-  const childEnvironment = parsed.isolated
-    ? createIsolatedChildEnvironment(dependencies.environment)
-    : { ...dependencies.environment };
+  let profile: { isolatedRoot: string; userDataPath: string; extensionsPath: string; temporaryPath: string } | undefined;
   if (parsed.isolated) {
     target = assertExternalAbsoluteTarget(target, resolve(dependencyOverrides.repositoryPath ?? sourceRepositoryRoot), dependencies.fileSystem);
     application = dependencies.validateMacApplication
       ? await dependencies.validateMacApplication(defaultVisualStudioCodeAppPath)
       : await validateMacApplication(defaultVisualStudioCodeAppPath, dependencies);
-    profile = createIsolatedProfile(root, dependencies);
-    if (parsed.locale === "ja") await installJapaneseLanguagePack(application, profile, childEnvironment, dependencies);
+    profile = createIsolatedProfile(dependencies);
   }
 
+  const childEnvironment = profile === undefined
+    ? { ...dependencies.environment }
+    : createIsolatedChildEnvironment(dependencies.environment, profile.temporaryPath);
+  const environment: NodeJS.ProcessEnv = {
+    ...childEnvironment,
+    NUINUICAD_RUST_EVALUATION_BINARY: selected.evaluatorPath
+  };
   const command = parsed.isolated
     ? application?.executablePath
     : dependencies.environment.NUINUICAD_VSCODE_CLI ?? "code";
-  if (command === undefined) throw new Error("Validated Visual Studio Code app executable is missing");
   const args = ["--new-window", `--extensionDevelopmentPath=${selected.extensionPath}`];
   if (profile !== undefined) {
     args.push(
@@ -1543,53 +1681,57 @@ export const launchDogfood = async (
     if (parsed.locale === "ja") args.push("--locale=ja");
   }
   if (target !== undefined) args.push(target);
-  const environment: NodeJS.ProcessEnv = {
-    ...childEnvironment,
-    NUINUICAD_RUST_EVALUATION_BINARY: selected.evaluatorPath
-  };
 
-  dependencies.print(`Dogfood SHA: ${selected.metadata.gitSha}`);
-  dependencies.print(`Snapshot: ${selected.snapshotPath}`);
-  if (profile !== undefined) dependencies.print(`Isolated root: ${profile.isolatedRoot}`);
-
-  if (parsed.locale === "ja" && profile !== undefined) {
-    const beforeLaunch = inspectJapaneseLanguagePackMetadata(profile, dependencies.fileSystem);
-    if (beforeLaunch.kind === "invalid") {
-      throw new Error(`Japanese language-pack metadata is invalid or unsafe; refusing to launch: ${beforeLaunch.reason}`);
-    }
-    if (beforeLaunch.kind === "absent") {
-      dependencies.print(
-        "Japanese locale preparation only: the first Extension Development Host may display English. Close only that preparation window; the launcher will continue after it exits."
-      );
-      const preparationExit = await launchDogfoodHost(command, args, environment, dependencies);
-      if (preparationExit.signal !== null || preparationExit.code !== 0) {
-        const outcome = preparationExit.signal !== null
-          ? `signal ${preparationExit.signal}`
-          : `exit code ${preparationExit.code ?? "unknown"}`;
-        throw new Error(`Japanese locale preparation window did not exit successfully (${outcome}); the final Japanese host was not launched.`);
+  try {
+    if (command === undefined) throw new Error("Validated Visual Studio Code app executable is missing");
+    dependencies.print(`Dogfood SHA: ${selected.metadata.gitSha}`);
+    dependencies.print(`Snapshot: ${selected.snapshotPath}`);
+    if (parsed.locale === "ja" && profile !== undefined) {
+      if (application === undefined) throw new Error("Validated Visual Studio Code app is missing");
+      await installJapaneseLanguagePack(application, profile, environment, dependencies);
+      const beforeLaunch = inspectJapaneseLanguagePackMetadata(profile, dependencies.fileSystem);
+      if (beforeLaunch.kind === "invalid") {
+        throw new Error(`Japanese language-pack metadata is invalid or unsafe; refusing to launch: ${beforeLaunch.reason}`);
       }
-
-      const afterPreparation = inspectJapaneseLanguagePackMetadata(profile, dependencies.fileSystem);
-      if (afterPreparation.kind !== "valid") {
-        const reason = afterPreparation.kind === "absent"
-          ? `languagepacks.json was not created at ${join(profile.userDataPath, "languagepacks.json")}`
-          : afterPreparation.reason;
-        throw new Error(
-          `Japanese locale setup did not produce safe language-pack metadata after the preparation window closed: ${reason}. ` +
-          `The isolated profile is retained at ${profile.isolatedRoot}; verify its Japanese language-pack installation before trying again.`
+      if (beforeLaunch.kind === "absent") {
+        dependencies.print(
+          "Japanese locale preparation only: the first Extension Development Host may display English. Close only that preparation window; the launcher will continue after it exits."
         );
-      }
+        const preparationExit = await launchDogfoodHost(command, args, environment, dependencies);
+        if (preparationExit.signal !== null || preparationExit.code !== 0) {
+          const outcome = preparationExit.signal !== null
+            ? `signal ${preparationExit.signal}`
+            : `exit code ${preparationExit.code ?? "unknown"}`;
+          throw new Error(`Japanese locale preparation window did not exit successfully (${outcome}); the final Japanese host was not launched.`);
+        }
 
-      if (parsed.testedSha === undefined) throw new Error("Japanese isolated launch requires an exact tested SHA");
-      const revalidated = selectedSnapshot(root, dependencies, parsed.testedSha);
-      if (revalidated.snapshotPath !== selected.snapshotPath || revalidated.metadata.identity !== selected.metadata.identity) {
-        throw new Error("The exact selected dogfood snapshot changed during Japanese locale preparation; refusing to relaunch.");
+        const afterPreparation = inspectJapaneseLanguagePackMetadata(profile, dependencies.fileSystem);
+        if (afterPreparation.kind !== "valid") {
+          const reason = afterPreparation.kind === "absent"
+            ? `languagepacks.json was not created at ${posix.join(profile.userDataPath, "languagepacks.json")}`
+            : afterPreparation.reason;
+          throw new Error(
+            `Japanese locale setup did not produce safe language-pack metadata after the preparation window closed: ${reason}. ` +
+            `Verify the retained isolated profile before trying again.`
+          );
+        }
+
+        if (parsed.testedSha === undefined) throw new Error("Japanese isolated launch requires an exact tested SHA");
+        const revalidated = selectedSnapshot(root, dependencies, parsed.testedSha);
+        if (revalidated.snapshotPath !== selected.snapshotPath || revalidated.metadata.identity !== selected.metadata.identity) {
+          throw new Error("The exact selected dogfood snapshot changed during Japanese locale preparation; refusing to relaunch.");
+        }
       }
     }
-  }
 
-  const finalExit = await launchDogfoodHost(command, args, environment, dependencies);
-  return finalExit.code ?? 1;
+    const finalExit = await launchDogfoodHost(command, args, environment, dependencies);
+    return finalExit.code ?? 1;
+  } catch (error) {
+    if (profile !== undefined && !errorMessage(error).includes(profile.isolatedRoot)) {
+      throw new Error(`${errorMessage(error)} The isolated profile is retained at ${profile.isolatedRoot}.`, { cause: error });
+    }
+    throw error;
+  }
 };
 
 export const getDogfoodRepositoryRoot = (): string => sourceRepositoryRoot;

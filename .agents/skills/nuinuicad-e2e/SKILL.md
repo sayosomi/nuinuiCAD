@@ -44,13 +44,13 @@ Retry the exact tested-SHA launch after a successful build. Stop for any snapsho
 
 ## 3. Confirm the real host with the Human
 
-Before testing, show the Human the printed SHA, absolute snapshot path, and isolated profile root. The Human confirms that the window is an Extension Development Host with the intended fixture open, and confirms Japanese UI text when `--locale ja` was requested. The isolated profile is fresh and does not use the daily VS Code profile.
+Before testing, show the Human the printed SHA, absolute snapshot path, and isolated profile root. On macOS, the fresh session root is allocated under `/private/tmp/nui-*`; its `u`, `e`, and `t` children hold user data, extensions, and temporary IPC files. The immutable snapshot remains under the requested dogfood root, and external fixture paths stay where they were prepared. The Human confirms that the window is an Extension Development Host with the intended fixture open, and confirms Japanese UI text when `--locale ja` was requested. The isolated profile is fresh and does not use the daily VS Code profile.
 
 For `--locale ja`, the launcher may identify the first window as preparation only because VS Code has not created its language metadata yet. The Human closes only that preparation window when instructed. After the launcher opens the final host, the Human confirms Japanese UI text there.
 
 Give the Human the concrete actions and expected results from the Issue. Record the Human's actual observation for each Issue, test case, fixture, action, and oracle as `PASS`, `FAIL`, `BLOCKED`, or `unexecuted`. Keep environment/setup problems separate from product results. Do not infer a pass from a successful build, spawn, or printed SHA.
 
-The Human closes only the test VS Code window. If it is unclear whether an isolated profile is still in use, leave that exact directory in place and report it for follow-up.
+The Human closes only the test VS Code window. Setup failures after session allocation print the exact session root; the launcher retains that profile. If it is unclear whether an isolated profile is still in use, leave that exact directory in place and report it for follow-up. Do not clean up potentially active profiles automatically.
 
 ## Troubleshooting
 
