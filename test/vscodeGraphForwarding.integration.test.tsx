@@ -14,6 +14,9 @@ import {
 } from "@nuinuicad/nui-language/workspace";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { worldToScreen } from "../src/geometry/viewport";
+import {
+  canvasPresentationEligibleElementIds, effectiveCanvasVisibleElementIds, visibleCanvasDrawingBounds
+} from "../src/geometry/canvasDrawingBounds";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import * as evaluationEngine from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
@@ -381,7 +384,7 @@ const publishInitialHostSource = async (documentVersion = 1) => {
   });
 };
 
-const installActualCanvasPipeline = async (): Promise<() => void> => {
+const installActualCanvasPipeline = async (recordDraw?: (key: PropertyKey, args: unknown[]) => void): Promise<() => void> => {
   const vscodeCanvas = await vi.importActual<typeof import("../src/vscode/VSCodeDrawingCanvas")>(
     "../src/vscode/VSCodeDrawingCanvas"
   );
@@ -398,7 +401,7 @@ const installActualCanvasPipeline = async (): Promise<() => void> => {
       if (!call) {
         call = key === "measureText"
           ? vi.fn((value: string) => ({ width: value.length * 6 }))
-          : vi.fn();
+          : vi.fn((...args: unknown[]) => recordDraw?.(key, args));
         calls.set(key, call);
       }
       return call;
@@ -4302,6 +4305,166 @@ line Joined = join(paths: ${paths}, closed: false)`;
       }
     }
   );
+
+  it("#1952 fits normal Rust-generated geometry without changing ordinary selection", async () => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const drawnSegments: Array<[number, number, number, number]> = [];
+    let pathStart: [number, number] | undefined;
+    const restore = await installActualCanvasPipeline((key, args) => {
+      if (key === "clearRect") drawnSegments.length = 0;
+      if (key === "beginPath") pathStart = undefined;
+      if (key === "moveTo") pathStart = [Number(args[0]), Number(args[1])];
+      if (key === "lineTo" && pathStart) {
+        const end: [number, number] = [Number(args[0]), Number(args[1])];
+        drawnSegments.push([...pathStart, ...end]);
+        pathStart = end;
+      }
+    });
+    const requests: Array<{ id: number; input: EvaluateDocumentInput }> = [];
+    const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
+      if (message.type === "rustEvaluationRequest") requests.push({ id: message.id, input: message.input });
+    }) };
+    setVscodeWebviewApi(api);
+    const send = async (data: unknown) => {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    const f1 = [
+      "nui 1", "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
+      "  line Mark = segment(start: (i, 0), end: (i, 10))", "}"
+    ].join("\n");
+    const rootOnly = ["nui 1", ...[10, 20, 30].map(x => `line Root${x} = segment(start: (${x}, 0), end: (${x}, 10))`)].join("\n");
+    const f2 = [
+      "nui 1", "layer draft", "layer finished", "group G {",
+      "  for outer in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "    line Base in draft = segment(start: (10,10), end: (110,10))",
+      "    point Cut = coordinate(x: 50, y: 10)",
+      "    for inner in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "      point Bound = coordinate(x: 70, y: 10 + 10*inner)",
+      "      extract E in finished(source: Base, parts: [lower: start..Cut, upper in draft: Bound..end])",
+      "      move E::lower(from: (0,0), to: (0,50*outer + 20*inner))",
+      "    }", "  }", "}", "layout Layout {", "  place G(at: (0,0))", "}",
+      "svg FinishedSVG(layout: Layout, layers: [finished])",
+      "svg DraftSVG(layout: Layout, layers: [draft])"
+    ].join("\n");
+    const displaced = { zoom: 1, panX: 100, panY: -50 };
+    // At zoom 1, screen center (250, 200) plus pan (100, -50) maps world
+    // (x, y) to (350 + x, 150 - y). The draw oracle does not use the renderer's transform.
+    const verticalStrokes = [360, 370, 380].map(x => [x, 150, x, 140]);
+    const lowerStrokes = [140, 120, 90, 70].map(y => [360, y, 400, y]);
+    const cases = [
+      { name: "F1", source: f1, probe: "Mark", count: 3, expected: { zoom: 21.8, panX: -436, panY: 109 } },
+      { name: "root only", source: rootOnly, probe: "Root10", count: 3, expected: { zoom: 21.8, panX: -436, panY: 109 } },
+      { name: "mixed", source: f1 + "\nline Control = segment(start: (200,0), end: (200,10))", probe: "Control", count: 4, expected: { zoom: 436 / 190, panX: -105 * 436 / 190, panY: 5 * 436 / 190 } },
+      { name: "generated hidden", source: f1.replace("showGenerated: true", "showGenerated: false"), probe: "Mark", count: 0, expected: displaced },
+      { name: "F2 error", source: f2, probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 2 },
+      { name: "F2 repaired", source: f2.replace("10 + 10*inner", "10"), probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 0, edit: true },
+      { name: "F2 reintroduced error", source: f2, probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 2, edit: true },
+      { name: "F2 recovered again", source: f2.replace("10 + 10*inner", "10"), probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 0, edit: true }
+    ];
+    const rootUri = "file:///tmp/issue-1952/root.nui";
+    const view = render(<VSCodeApp api={api} />);
+    try {
+      for (const [index, fixture] of cases.entries()) {
+        const version = index + 1;
+        const requestStart = requests.length;
+        const frameStart = canvas.productionFrames.length;
+        await send({
+          type: fixture.edit ? "commitText" : "replaceTextDocument",
+          sourceText: fixture.source, reason: "edit", documentVersion: version, hostDocumentUri: rootUri
+        });
+        const matching = () => requests.slice(requestStart).find(request =>
+          request.input.elements.some(element => element.name === fixture.probe));
+        await waitFor(() => expect(matching(), fixture.name).toBeDefined());
+        const request = matching()!;
+        const payload = await rust.evaluateInput(request.input);
+        await send({ type: "rustEvaluationResponse", id: request.id, payload });
+        await waitFor(() => expect(canvas.productionFrames.slice(frameStart).some(frame =>
+          frame.documentVersion === version && frame.hostRootDocumentId === rootUri && frame.isCurrentDraw && !frame.isProjectedDraw
+        ), fixture.name).toBe(true));
+        if (fixture.finished) {
+          const layers = drawingSurface.props!.hostAdapter.canvasLayerPresentation!.layers;
+          const draft = layers.find(layer => layer.name === "draft");
+          if (!draft) throw new Error("F2 missing draft layer");
+          act(() => {
+            useCadUiStore.getState().setShowCanvasPoints(false);
+            if (!useCadUiStore.getState().hiddenCanvasLayerIds.has(draft.id)) {
+              useCadUiStore.getState().toggleCanvasLayerVisibility(draft.id);
+            }
+          });
+        }
+        act(() => useCadUiStore.getState().setCanvasViewport(displaced));
+        const { hostAdapter, evaluation } = drawingSurface.props!;
+        const input = {
+          elements: hostAdapter.elements, evaluation,
+          visibilityProfiles: hostAdapter.visibilityProfiles, activeVisibilityProfileId: hostAdapter.activeVisibilityProfileId,
+          canvasLayerPresentation: hostAdapter.canvasLayerPresentation
+        };
+        const visible = effectiveCanvasVisibleElementIds(input);
+        const selection = canvasPresentationEligibleElementIds({ ...input, showCanvasPoints: useCadUiStore.getState().showCanvasPoints });
+        const generatedVisible = (evaluation.forGroupGeneratedRows ?? []).filter(row => visible.has(row.generatedElementId));
+        const before = useCadUiStore.getState().canvasViewport;
+        const drawn = [...drawnSegments];
+        const requestsBeforeFit = requests.length;
+        const selectionBeforeFit = useCadUiStore.getState().selectedElementIds;
+        await send({ type: "canvasCommand", commandId: "fitDrawing" });
+        const after = useCadUiStore.getState().canvasViewport;
+        expect(requests).toHaveLength(requestsBeforeFit);
+        expect(useCadUiStore.getState().selectedElementIds).toEqual(selectionBeforeFit);
+        console.info("#1952", fixture.name, JSON.stringify({
+          version, request: request.id, before, after,
+          generated: generatedVisible.map(row => [
+            row.generatedElementId, row.elementType, row.elementName,
+            hostAdapter.elements.find(element => element.id === row.templateElementId)?.type,
+            evaluation.evaluatedElementIds?.has(row.generatedElementId),
+            evaluation.effectiveEnabledElementIds?.has(row.generatedElementId),
+            evaluation.conditionInactiveElementIds?.has(row.generatedElementId),
+            evaluation.computedGeometry.get(row.generatedElementId)?.kind
+          ]),
+          selection: [...selection], bounds: visibleCanvasDrawingBounds(input),
+          narrowedBounds: visibleCanvasDrawingBounds({ ...input, evaluation: { ...evaluation, effectiveVisibleElementIds: selection } }),
+          primitives: canvas.productionFrames.at(-1)?.drawablePrimitiveCount,
+          errors: evaluation.errors.map(error => [error.elementName, error.message]),
+          lines: drawn.filter(([x, y, xx, yy]) => (x === xx ? Math.abs(y - yy) < 50 : y === yy && Math.abs(x - xx) < 120))
+        }));
+        expect(generatedVisible.every(row => !selection.has(row.generatedElementId))).toBe(true);
+        const expectedStrokes = fixture.finished ? lowerStrokes : fixture.name === "mixed"
+          ? [...verticalStrokes, [550, 150, 550, 140]]
+          : fixture.count ? verticalStrokes : [];
+        expect(drawn.filter(([x, y, xx, yy]) => (x === xx ? Math.abs(y - yy) < 50 : y === yy && Math.abs(x - xx) < 120))
+          .sort((a, b) => a[0] - b[0] || a[1] - b[1]), fixture.name)
+          .toEqual([...expectedStrokes].sort((a, b) => a[0] - b[0] || a[1] - b[1]));
+        expect(evaluation.errors, fixture.name).toHaveLength(fixture.errors ?? 0);
+        if (fixture.finished) {
+          expect(generatedVisible.filter(row => row.elementType === "materializedPath"), fixture.name).toHaveLength(4);
+          expect(evaluation.errors.every(error => error.elementName.endsWith(" upper")), fixture.name).toBe(true);
+        } else {
+          expect(canvas.productionFrames.at(-1)?.drawablePrimitiveCount, fixture.name).toBe(fixture.count);
+        }
+        expect.soft(after.zoom, fixture.name).toBeCloseTo(fixture.expected.zoom, 8);
+        expect.soft(after.panX, fixture.name).toBeCloseTo(fixture.expected.panX, 8);
+        expect.soft(after.panY, fixture.name).toBeCloseTo(fixture.expected.panY, 8);
+        if (fixture.name === "F2 recovered again") {
+          // The same document with draft visible includes Base/upper, not just lower.
+          const draft = hostAdapter.canvasLayerPresentation?.layers.find(layer => layer.name === "draft");
+          if (!draft) throw new Error("F2 missing draft layer");
+          act(() => {
+            useCadUiStore.getState().toggleCanvasLayerVisibility(draft.id);
+            useCadUiStore.getState().setCanvasViewport(displaced);
+          });
+          await send({ type: "canvasCommand", commandId: "fitDrawing" });
+          const full = useCadUiStore.getState().canvasViewport;
+          expect.soft(full.zoom).toBeCloseTo(4.36, 8);
+          expect.soft(full.panX).toBeCloseTo(-261.6, 8);
+          expect.soft(full.panY).toBeCloseTo(196.2, 8);
+        }
+      }
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }, 30000);
 
   it("#1829 A1 draws only the held Rust evaluation of the newly delivered Host Source", async () => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
