@@ -2228,11 +2228,50 @@ describe("SAY-64 output core", () => {
     expect(layout).toEqual({ lineWidthsMm: text.lineWidthsMm, lineAdvancesMm: text.lineAdvancesMm, widthMm: text.widthMm });
     const ascent = text.fontSizeMm * OUTPUT_TEXT_ASCENT;
     const descent = text.fontSizeMm * OUTPUT_TEXT_DESCENT;
-    expect(outputDrawableBounds(text)).toEqual(plan.renderedBounds);
+    const logical = outputDrawableBounds(text);
+    expect(plan.renderedBounds.minX).toBeLessThan(logical.minX);
+    expect(plan.renderedBounds.minY).toBeLessThan(logical.minY);
+    expect(plan.renderedBounds.maxX).toBeGreaterThan(logical.maxX);
+    expect(plan.renderedBounds.maxY).toBeGreaterThan(logical.maxY);
     expect(plan.renderedBounds.width).toBeGreaterThan(Math.max(...text.lineWidthsMm));
     expect(plan.renderedBounds.height).toBeGreaterThan(text.lineHeightMm + ascent - descent);
     expect(ascent + descent).toBe(text.fontSizeMm);
   });
+});
+
+it.each([
+  { suffix: "", rawMinY: 25, protectedMinY: 23.75 },
+  { suffix: "\\n", rawMinY: 19, protectedMinY: 19 }
+])("#1823 pads nonempty SVG rows only, before authored margin ($suffix)", ({ suffix, rawMinY, protectedMinY }) => {
+  const doc = sourceFor([
+    "nui 1",
+    "group G {",
+    `  text Broad = label(text: "WWWWWWWWWW${suffix}", anchor: (20, 30), size: 5)`,
+    "}",
+    "layout L {",
+    "  place G(at: (0, 0))",
+    "}",
+    "svg S(layout: L, layers: [default], margin: 0)",
+    "svg Padded(layout: L, layers: [default], margin: 3)",
+    "print Paper(layout: L, layers: [default], paper: a4, overlap: 10)"
+  ]);
+  const evaluation = evaluationFor(doc);
+  const make = (output: Parameters<typeof buildOutputPlan>[0]["output"]) =>
+    buildOutputPlan({ compiledDocument: doc, output, evaluation });
+  const plain = make(doc.document.svgOutputs[0]!);
+  const padded = make(doc.document.svgOutputs[1]!);
+  const pdf = make(doc.document.printOutputs[0]!);
+  // Ten nonzero advances allow 50 mm, from the 20 mm authored left edge.
+  // The 5 mm label gets exactly 1.25 mm around the natural-flow estimate.
+  // The terminal empty row extends old logical bounds, but not with a
+  // 1.25 mm guard: its bottom must be 19, not 17.75.
+  expect(plain.renderedBounds).toEqual({ minX: 18.75, minY: protectedMinY, maxX: 71.25, maxY: 31.25,
+    width: 52.5, height: 31.25 - protectedMinY });
+  expect(padded.renderedBounds).toEqual(plain.renderedBounds);
+  expect(padded.bounds).toEqual({ minX: 15.75, minY: protectedMinY - 3, maxX: 74.25, maxY: 34.25,
+    width: 58.5, height: 37.25 - protectedMinY });
+  expect(pdf.renderedBounds).toEqual({ minX: 20, minY: rawMinY, maxX: 51, maxY: 30, width: 31, height: 30 - rawMinY });
+  expect(plain.drawables).toEqual(pdf.drawables);
 });
 
 describe("Issue 1766 ordinary-then-mirrored placement plans", () => {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -1687,7 +1687,7 @@ describe("Output Preview application", () => {
       "nui 1",
       "group G {",
       "  line Overlap = segment(start: (-10, 0), end: (10, 0))",
-      "  text Label = label(text: \"ordinary side\", anchor: (0, 5), size: 4)",
+      "  text Label = label(text: \"ordinary  side\\n日本語 \", anchor: (0, 5), size: 4)",
       "}",
       "layout L {",
       "  place G(at: (20, 30), mirror: both)",
@@ -1721,12 +1721,31 @@ describe("Output Preview application", () => {
     expect(handles[0]?.dataset.placeId).toBe(placeId);
     const originalPaths = geometryPathData();
     expect(originalPaths).toHaveLength(2);
-    expect(svg.querySelectorAll('text[data-output-preview-layer="geometry"]')).toHaveLength(1);
+    const expectNaturalLabel = (layer: "geometry" | "place-highlight") => {
+      const labels = svg.querySelectorAll(`text[data-output-preview-layer="${layer}"]`);
+      expect(labels).toHaveLength(1);
+      const label = labels[0]!;
+      const probeDir = process.env.ISSUE1823_PREVIEW_PROBE;
+      if (probeDir) {
+        // Capture the real normal/hover layer's SVG text, not a separately
+        // rendered component. Normalize viewport placement for mm calibration.
+        const measured = label.cloneNode(true) as Element;
+        measured.setAttribute("transform", "translate(3 8)");
+        writeFileSync(resolve(probeDir, `natural-preview-${layer}.svg`),
+          `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 30" style="--canvas-selection:#000">${measured.outerHTML}</svg>`);
+      }
+      expect(label).toHaveAttribute("font-family", "HeiseiKakuGo-W5, sans-serif");
+      expect(label).toHaveAttribute("xml:space", "preserve");
+      expect([...label.querySelectorAll("tspan")].map(row => [row.textContent, row.getAttribute("x"), row.getAttribute("y")]))
+        .toEqual([["ordinary  side", "0", "0"], ["日本語 ", "0", "4.8"]]);
+      expect(label.querySelector("[textLength], [lengthAdjust]")).toBeNull();
+    };
+    expectNaturalLabel("geometry");
 
     fireEvent.pointerEnter(handles[0]!);
     await waitFor(() => expect(svg.querySelectorAll('[data-output-preview-layer="place-highlight"]')).toHaveLength(3));
     expect(svg.querySelectorAll('path[data-output-preview-layer="place-highlight"]')).toHaveLength(2);
-    expect(svg.querySelectorAll('text[data-output-preview-layer="place-highlight"]')).toHaveLength(1);
+    expectNaturalLabel("place-highlight");
 
     const currentHandle = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")].find((candidate) => candidate.dataset.placeId === placeId);
     if (!currentHandle) throw new Error("missing source place handle");

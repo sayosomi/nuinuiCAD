@@ -1,4 +1,4 @@
-import { resolveLogicalTextLayout } from "../geometry/textLayout";
+import { TEXT_LAYOUT_ASCENT_EM, TEXT_LAYOUT_LINE_HEIGHT_EM } from "../geometry/textLayout";
 
 const stableCoordinate = (value: number) => Math.round(value * 1e12) / 1e12;
 
@@ -17,7 +17,7 @@ type LabelTextRunsProps = {
   dataOutputPreviewLayer?: string;
 };
 
-/** Draws the shared logical grapheme runs with explicit starts and baselines. */
+/** Positions complete lines while leaving glyph shaping and spacing to SVG. */
 export const LabelTextRuns = ({
   text,
   fontSize,
@@ -32,8 +32,8 @@ export const LabelTextRuns = ({
   transform,
   dataOutputPreviewLayer
 }: LabelTextRunsProps) => {
-  const layout = resolveLogicalTextLayout(text, fontSize);
-  const firstBaselineY = layout.lines[0]?.baselineY ?? -0.8 * fontSize;
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const firstBaselineY = anchor === "top-left" ? y + TEXT_LAYOUT_ASCENT_EM * fontSize : y;
 
   return (
     <text
@@ -51,25 +51,11 @@ export const LabelTextRuns = ({
       transform={transform}
       data-output-preview-layer={dataOutputPreviewLayer}
     >
-      {layout.lines.map((line, lineIndex) => {
-        const baselineY = anchor === "top-left"
-          ? y - line.baselineY
-          : y + firstBaselineY - line.baselineY;
-        if (line.graphemeRuns.length === 0) {
-          return <tspan key={`line-${lineIndex}`} x={stableCoordinate(x)} y={stableCoordinate(baselineY)} />;
-        }
-        return line.graphemeRuns.map((run, runIndex) => (
-          <tspan
-            key={`line-${lineIndex}-run-${runIndex}`}
-            x={stableCoordinate(x + run.startX)}
-            y={stableCoordinate(baselineY)}
-            textLength={run.advance > 0 ? run.advance : undefined}
-            lengthAdjust={run.advance > 0 ? "spacingAndGlyphs" : undefined}
-          >
-            {run.text}
-          </tspan>
-        ));
-      })}
+      {lines.map((line, index) => (
+        <tspan key={index} x={stableCoordinate(x)} y={stableCoordinate(firstBaselineY + index * TEXT_LAYOUT_LINE_HEIGHT_EM * fontSize)}>
+          {line}
+        </tspan>
+      ))}
     </text>
   );
 };

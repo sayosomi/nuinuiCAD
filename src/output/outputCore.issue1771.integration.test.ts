@@ -368,6 +368,17 @@ const verifyPdf = (bytes: Buffer, label: string) => {
   return { pages: pdf.pages.length, pageBoxes: pdf.pages.map((page) => page.box), fontObjects: fontObjects.match(/\/Type \/Font[^\n]*/g) ?? [] };
 };
 
+const verifySvgProtectsPdfBounds = (svgPlan: OutputPlan, pdfPlan: OutputPlan) => {
+  // SVG natural text can gain protection; print extents still belong to the
+  // deterministic PDF page/coverage oracle below.
+  const svg = svgPlan.renderedBounds;
+  const pdf = pdfPlan.renderedBounds;
+  expect(svg.minX).toBeLessThanOrEqual(pdf.minX);
+  expect(svg.minY).toBeLessThanOrEqual(pdf.minY);
+  expect(svg.maxX).toBeGreaterThanOrEqual(pdf.maxX);
+  expect(svg.maxY).toBeGreaterThanOrEqual(pdf.maxY);
+};
+
 const verifySvg = (bytes: Buffer, plan: OutputPlan, label: string) => {
   const document = new DOMParser().parseFromString(bytes.toString("utf8"), "image/svg+xml");
   expect(document.querySelector("parsererror")).toBeNull();
@@ -381,34 +392,13 @@ const verifySvg = (bytes: Buffer, plan: OutputPlan, label: string) => {
     expect(node.getAttribute("xml:space")).toBe("preserve");
     const plannedText = plannedTexts[textIndex]!;
     const spans = [...node.querySelectorAll("tspan")];
-    const baselines = [...new Set(spans.map((span) => Number(span.getAttribute("y"))))];
-    expect(baselines).toHaveLength(label.split("\n").length);
-    const lines = baselines.map((baseline) => spans.filter((span) => Number(span.getAttribute("y")) === baseline));
-    expect(lines.map((runs) => runs.map((run) => run.textContent).join(""))).toEqual(label.split("\n"));
-    for (const [lineIndex, runs] of lines.entries()) {
-      expect(Math.abs(baselines[lineIndex]! - lineIndex * plannedText.lineHeightMm)).toBeLessThanOrEqual(0.001);
-      const clusterLengths = plannedText.lineClusterLengths[lineIndex]!;
-      const lineAdvances = plannedText.lineAdvancesMm[lineIndex]!;
-      if (clusterLengths.length === 0) {
-        expect(runs).toHaveLength(1);
-        expect(runs[0]!.textContent).toBe("");
-        expect(runs[0]!.hasAttribute("textLength")).toBe(false);
-        continue;
-      }
-      expect(runs).toHaveLength(clusterLengths.length);
-      let codepointOffset = 0;
-      let startX = 0;
-      for (const [runIndex, span] of runs.entries()) {
-        const clusterLength = clusterLengths[runIndex]!;
-        const runAdvance = lineAdvances.slice(codepointOffset, codepointOffset + clusterLength).reduce((sum, advance) => sum + advance, 0);
-        expect(Math.abs(Number(span.getAttribute("x")) - startX)).toBeLessThanOrEqual(0.001);
-        expect(span.textContent).toBe(Array.from(plannedText.text.replace(/\r\n?/g, "\n").split("\n")[lineIndex]!).slice(codepointOffset, codepointOffset + clusterLength).join(""));
-        if (runAdvance > 0) expect(Math.abs(Number(span.getAttribute("textLength")) - runAdvance)).toBeLessThanOrEqual(0.001);
-        else expect(span.hasAttribute("textLength")).toBe(false);
-        startX += runAdvance;
-        codepointOffset += clusterLength;
-      }
-      expect(codepointOffset).toBe(lineAdvances.length);
+    const lines = label.split("\n");
+    expect(spans.map(span => span.textContent)).toEqual(lines);
+    for (const [lineIndex, span] of spans.entries()) {
+      near(Number(span.getAttribute("y")), lineIndex * plannedText.lineHeightMm);
+      near(Number(span.getAttribute("x")), 0);
+      expect(span.hasAttribute("textLength")).toBe(false);
+      expect(span.hasAttribute("lengthAdjust")).toBe(false);
     }
   }
   expect(plan.placements).toHaveLength(2);
@@ -550,7 +540,7 @@ describe("Issue 1771 Adobe Japanese PDF text support", () => {
         const svgPlan = await outputPlan(doc, "svg", entry.id);
         validatePlan(svgPlan, entry.label);
         expect(svgPlan.drawables).toEqual(pdfPlan.drawables);
-        expect(svgPlan.renderedBounds).toEqual(pdfPlan.renderedBounds);
+        verifySvgProtectsPdfBounds(svgPlan, pdfPlan);
         const svgPath = join(artifactDirectory, `${entry.id}.svg`);
         const response = await bounded(rust!.exportOutput({ path: svgPath, payload: svgPlan.rustPayload }), `${entry.id} SVG export`);
         expect(response).toEqual({ exported: true });
@@ -572,7 +562,7 @@ describe("Issue 1771 Adobe Japanese PDF text support", () => {
     validatePlan(pdfPlan, label);
     validatePlan(svgPlan, label);
     expect(pdfPlan.drawables).toEqual(svgPlan.drawables);
-    expect(pdfPlan.renderedBounds).toEqual(svgPlan.renderedBounds);
+    verifySvgProtectsPdfBounds(svgPlan, pdfPlan);
 
     const firstText = pdfPlan.drawables.find((drawable): drawable is OutputText => drawable.kind === "text")!;
     validateJapanesePlanAdvances(pdfPlan, label);

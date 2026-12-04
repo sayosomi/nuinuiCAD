@@ -996,7 +996,8 @@ line Mirror = mirrorCopy(axis1: A, axis2: D, baseLines: [@HalfPattern])
 **Description:** `label` creates a text element. Its `text` may be a literal
 or a template using `${...}` holes. `anchor` has the optional `point?` type, so
 it may be an available point or the ordinary absence value `none`; `size` is
-the font size used for drawing.
+the font size used for drawing. Canvas, previews, and SVG draw each line with
+natural glyph shapes and spacing at its authored baseline.
 
 **Notes:** A template hole accepts a string, number, or boolean. Choices must
 be made explicit with `string(...)`; see [Expressions](expressions.md).

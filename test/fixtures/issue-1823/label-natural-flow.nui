@@ -1,0 +1,10 @@
+nui 1
+group Pattern {
+  line Baseline = segment(start: (4, 10), end: (18, 10))
+  text Caption = label(text: "iiii llll 1111 mmmm wwww\n日本語の型紙 ABC123\n縫い代 10mm\nWWWWWWWWWW\n\n  A  B & < \r\né が\r  end  ", anchor: (20, 52), size: 5)
+  text Second = label(text: " l1 ", anchor: (8, 20), size: 5)
+}
+layout Sheet {
+  place Pattern(at: (10, 20), scale: 1, angle: 0, mirror: false)
+}
+svg Vector(layout: Sheet, layers: [default], margin: 0)

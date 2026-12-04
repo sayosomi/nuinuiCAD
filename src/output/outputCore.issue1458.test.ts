@@ -99,6 +99,34 @@ const eqTokens = (actual: (number | string)[], expected: (number | string)[]) =>
   expect(actual).toHaveLength(expected.length);
   actual.forEach((x, i) => typeof x === "number" && typeof expected[i] === "number" ? near(x, expected[i] as number) : expect(x).toBe(expected[i]));
 };
+// The frozen bounds and the original PDF oracle stay unchanged. For SVG,
+// independently extend them by the specified local safety rectangles.
+const naturalSvgOracle = (c: Frozen): Frozen => {
+  const bounds = [...c.bounds] as Frozen["bounds"];
+  for (const shape of c.shapes.filter(shape => shape.type === "text")) {
+    const size = shape.size!;
+    const [ax, ay] = shape.points[0]!;
+    const angle = shape.angle! * Math.PI / 180;
+    const pad = size / 4;
+    for (const [index, line] of shape.value!.replace(/\r\n?/g, "\n").split("\n").entries()) {
+      if (!line) continue;
+      const count = [...line].filter(character => !/\p{Mark}/u.test(character)).length;
+      const width = Math.max(size, shape.widths![index]!, count * size);
+      for (const x of [-pad, width + pad]) {
+        for (const y of [(-index * 1.2 - 0.2) * size - pad, (-index * 1.2 + 0.8) * size + pad]) {
+          const mx = shape.mirror ? -x : x;
+          const worldX = ax + mx * Math.cos(angle) - y * Math.sin(angle);
+          const worldY = ay + mx * Math.sin(angle) + y * Math.cos(angle);
+          bounds[0] = Math.min(bounds[0], worldX);
+          bounds[1] = Math.min(bounds[1], worldY);
+          bounds[2] = Math.max(bounds[2], worldX);
+          bounds[3] = Math.max(bounds[3], worldY);
+        }
+      }
+    }
+  }
+  return { ...c, bounds };
+};
 const localSvg = (c: Frozen, p: Point): Point => [p[0] - c.bounds[0] + c.margin, c.bounds[3] + c.margin - p[1]];
 const pathFor = (s: Shape, map: (p: Point) => Point): (string | number)[] => {
   if (s.type === "mixed") return [...s.segments!.flatMap((part, i) => pathFor(part, map).slice(i ? 3 : 0)), "Z"];
@@ -163,24 +191,15 @@ const checkSvg = (bytes: Buffer, c: Frozen) => {
       eqNumbers(svgTextPoint(transform, [0, -ascent]), [anchor[0] + ascent * Math.sin(angle), anchor[1] - ascent * Math.cos(angle)]);
       expect(node.getAttribute("xml:space")).toBe("preserve");
       const layout = resolveLogicalTextLayout(s.value!, s.size!);
-      const expectedRuns: Array<{
-        run: (typeof layout.lines)[number]["graphemeRuns"][number] | null;
-        lineIndex: number;
-      }> = [];
-      layout.lines.forEach((line, lineIndex) => {
-        if (line.graphemeRuns.length === 0) expectedRuns.push({ run: null, lineIndex });
-        else line.graphemeRuns.forEach((run) => expectedRuns.push({ run, lineIndex }));
-      });
+      const expectedLines = s.value!.replace(/\r\n?/g, "\n").split("\n");
       const spans = [...node.children];
-      expect(spans).toHaveLength(expectedRuns.length);
-      spans.forEach((span, index) => {
-        const { run, lineIndex } = expectedRuns[index]!;
+      expect(spans.map(span => span.textContent)).toEqual(expectedLines);
+      spans.forEach((span, lineIndex) => {
         expect(span.tagName).toBe("tspan");
-        expect(Number(span.getAttribute("x"))).toBeCloseTo(run?.startX ?? 0, 3);
-        expect(Number(span.getAttribute("y"))).toBeCloseTo(lineIndex * s.size! * 1.2, 3);
-        expect(span.textContent).toBe(run?.text ?? "");
-        if (run && run.advance > 0) near(Number(span.getAttribute("textLength")), run.advance);
-        else expect(span.hasAttribute("textLength")).toBe(false);
+        near(Number(span.getAttribute("x")), 0);
+        near(Number(span.getAttribute("y")), lineIndex * s.size! * 1.2);
+        expect(span.hasAttribute("textLength")).toBe(false);
+        expect(span.hasAttribute("lengthAdjust")).toBe(false);
       });
       expect(layout.lines.map((line) => line.width)).toEqual(s.widths);
       return;
@@ -424,7 +443,8 @@ const run = async (c: Frozen, kind: "svg" | "pdf", target?: string) => {
     expect(evaluation.effectiveVisibleElementIds).toEqual(reference.effectiveVisibleElementIds);
     return evaluation;
   } });
-  eqNumbers([plan.renderedBounds.minX, plan.renderedBounds.minY, plan.renderedBounds.maxX, plan.renderedBounds.maxY], c.bounds, 1e-8);
+  const artifactOracle = kind === "svg" ? naturalSvgOracle(c) : c;
+  eqNumbers([plan.renderedBounds.minX, plan.renderedBounds.minY, plan.renderedBounds.maxX, plan.renderedBounds.maxY], artifactOracle.bounds, 1e-8);
   expect(plan.rustPayload.drawables).toEqual(plan.drawables);
   // Placement occurrence identity is (placement id, canonical drawable id).
   expect(new Set(plan.placements.flatMap(p => p.drawables.map(d => `${p.id}/${d.elementId}`))).size).toBe(plan.drawables.length);
@@ -442,12 +462,12 @@ const run = async (c: Frozen, kind: "svg" | "pdf", target?: string) => {
   const record = { id: c.id, variant: c.variant, kind, sourceSha256: c.sha256, payloadSha256: hash(JSON.stringify(plan.rustPayload)), artifactSha256: hash(bytes), bytes: bytes.length, result: "OBSERVED" };
   observations.push(record);
   let artifact;
-  try { artifact = kind === "svg" ? checkSvg(bytes, c) : checkPdf(bytes, c); }
+  try { artifact = kind === "svg" ? checkSvg(bytes, artifactOracle) : checkPdf(bytes, c); }
   catch (error) {
     Object.assign(record, { result: "FAIL", error: String(error), ...(kind === "svg" ? { xml: bytes.toString("utf8") } : {}) });
     throw error;
   }
-  const detected = sensitivity(bytes, c, kind);
+  const detected = sensitivity(bytes, artifactOracle, kind);
   Object.assign(record, { result: "PASS", artifact, detected, ...(c.id === "R3" || c.id === "S1" ? { evaluationOrder } : {}) });
   return { bytes, plan, artifact, evaluationOrder };
 };
