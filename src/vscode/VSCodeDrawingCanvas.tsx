@@ -966,6 +966,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const {
       session: referencePickSession,
       candidateSnapshot: referencePickCandidateSnapshot,
+      rankPointHits: rankReferencePickPointHits,
       setHover: setReferencePickHover,
       select: selectReferencePick,
       selectNumericProperty: selectReferencePickNumericProperty,
@@ -980,6 +981,19 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       api: vscodeWebviewApi(),
       currentContextFor: currentReferencePickContext,
       currentReferencePickAuthorityFor,
+      pointRankingIsCurrent: (request, compiled) => {
+        const state = useCadDocumentStore.getState();
+        if (request.documentVersion !== documentVersion ||
+          state.compiledDocumentRevision !== compiledDocumentRevision ||
+          state.currentSourceRevision !== compiled.spans.sourceMap.sourceRevision ||
+          (state.currentCompiled !== compiled && effectiveCompiledDocument(state) !== compiled)) return false;
+        const snapshot = request.graphSnapshot;
+        return !snapshot || Boolean(multiDocumentRuntimePresentation &&
+          multiDocumentRuntimePresentation.rootDocumentId === snapshot.rootDocumentId &&
+          multiDocumentRuntimePresentation.rootSourceRevision === snapshot.source.sourceRevision &&
+          multiDocumentRuntimePresentation.graphRevision === snapshot.graphRevision &&
+          evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, snapshot.graphRevision));
+      },
       canvasLayerPresentation,
       ...(evaluateReferencePickCandidate ? { prepareCandidateSnapshot } : {}),
       onBeforeSessionStart: () => {
@@ -1766,6 +1780,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           activeVisibilityProfileId={referencePickCandidateSnapshot?.compiled.document?.activeVisibilityProfileId ?? canvasPresentation.activeVisibilityProfileId}
           canvasLayerPresentation={canvasLayerPresentation}
           session={referencePickSession}
+          rankPointHits={rankReferencePickPointHits}
           showCanvasGeometryNames={showCanvasGeometryNames}
           onHover={setReferencePickHover}
           onSelect={selectReferencePick}
@@ -1855,6 +1870,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       creationCommandContext,
       referencePickPresentationContext,
       referencePickSession,
+      rankReferencePickPointHits,
       setReferencePickHover,
       referencePickCandidateSnapshot,
       selectReferencePick,

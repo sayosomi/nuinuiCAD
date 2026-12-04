@@ -885,3 +885,158 @@ it("#1621 filters numeric-property candidates and invalidates a hidden numeric d
   expect(hook.result.current.session?.draft.numericProperty?.draft).toBeNull();
   hook.unmount();
 });
+
+it.each(["current", "stale", "wrong-range", "no-namespace", "different-compiler"] as const)(
+  "#1839 uses only the request-coherent local point ranking index (%s)",
+  async variant => {
+    const { projectReferencePickGraphSnapshot } = await import("./referencePickGraphSnapshot");
+    const { hitTestReferencePickPoints } = await import("../model/referencePickHitTest");
+    const normalizedSource = `nui 1
+point RootPoint = coordinate(x: 0, y: 0)
+group Local {
+  point NearPoint = coordinate(x: 0, y: 0)
+  point Probe = from(source: NearPoint)
+}
+group Far {
+  point FarPoint = coordinate(x: 0, y: 0)
+}`;
+    const source = { normalizedSource, sourceRevision: HOST_REVISION };
+    const host = compile(normalizedSource, HOST_REVISION, "rank-host");
+    const local = compile(normalizedSource, HOST_REVISION, "rank-webview");
+    const offset = normalizedSource.indexOf("source: NearPoint") + "source: ".length;
+    const target = queryDslReferencePickTarget({ source, position: offset, semantic: { sourceRevision: HOST_REVISION, compiled: host } })!;
+    expect(target.expectedGeometryInterface).toBe("point");
+    expect(local.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(target.sourceAnchor.statementIndex))
+      .not.toBe(target.sourceAnchor.scopeId);
+    const request: VscodeReferencePickStartRequest = {
+      type: "referencePickStartRequest", requestId: 1839, documentUri: DOCUMENT_URI,
+      documentVersion: DOCUMENT_VERSION, normalizedSourceOffset: offset,
+      targetProof: referencePickTargetProofFor(normalizedSource, target)
+    };
+    const evaluation = evaluationFor(host);
+    const graph = { rootDocumentId: DOCUMENT_URI, sourceRevision: HOST_REVISION, graphRevision: 43, ready: true };
+    const graphSnapshot = projectReferencePickGraphSnapshot({ request, evaluation, semantic: {
+      ...graph, sourceDocumentUri: DOCUMENT_URI, documentVersion: DOCUMENT_VERSION, sourceText: normalizedSource, compiled: host
+    } })!;
+    expect(graphSnapshot).toBeTruthy();
+    const compiled = variant === "wrong-range"
+      ? { ...local, statements: local.statements.map((statement, index) => index === target.sourceAnchor.statementIndex
+        ? { ...statement, documentRange: { ...statement.documentRange, from: statement.documentRange.from + 1 } }
+        : statement) }
+      : variant === "no-namespace" ? { ...local, sourceLexicalNamespace: undefined } : local;
+    const authority = { documentVersion: DOCUMENT_VERSION, normalizedSource };
+    const api = createApi();
+    let current = true;
+    const context: VscodeReferencePickCurrentContext = { source, compiled, evaluation, evaluationIsCurrent: false, graph };
+    const hook = renderHook(() => useVSCodeReferencePickSession({ api, currentContextFor: () => context,
+      currentReferencePickAuthorityFor: () => authority, pointRankingIsCurrent: (_request, active) => current && active === compiled }));
+    dispatch(JSON.parse(JSON.stringify({ ...request, graphSnapshot })));
+    const candidates = hook.result.current.session!.candidates;
+    const hits = hitTestReferencePickPoints({
+      screen: { x: 0, y: 0 }, candidates, worldToScreen: point => point
+    }).filter(hit => /(?:Root|Near|Far)Point$/.test(hit.option.reference.base));
+    const references = (list: typeof hits) => list.map(hit => hit.option.reference.base.split("::").at(-1));
+    expect(references(hits)).toEqual(["FarPoint", "NearPoint", "RootPoint"]);
+    if (variant === "stale") current = false;
+    if (variant === "different-compiler") {
+      context.compiled = compile(normalizedSource, HOST_REVISION, "replacement-webview");
+      hook.rerender();
+      expect(hook.result.current.session).toBeNull();
+    }
+    const ranked = hook.result.current.rankPointHits(hits);
+    if (variant === "current") {
+      expect(references(ranked)).toEqual(["NearPoint", "RootPoint", "FarPoint"]);
+      expect(hook.result.current.session!.candidates).toBe(candidates);
+      const previousCallback = hook.result.current.rankPointHits;
+      const requestId = request.requestId + 1;
+      dispatch(JSON.parse(JSON.stringify({
+        ...request, requestId, graphSnapshot: { ...graphSnapshot, result: { ...graphSnapshot.result, requestId } }
+      })));
+      expect(hook.result.current.session?.request.requestId).toBe(requestId);
+      expect(previousCallback(hits)).toBe(hits);
+      expect(references(hook.result.current.rankPointHits(hits))).toEqual(["NearPoint", "RootPoint", "FarPoint"]);
+    } else {
+      expect(ranked).toBe(hits);
+    }
+    act(() => hook.result.current.cancel());
+    expect(hook.result.current.rankPointHits(hits)).toBe(hits);
+    hook.unmount();
+  }
+);
+
+it.each(["pinned", "unproved-pinned", "temporary-extract", "unproved-temporary"] as const)(
+  "#1839 ranks only a reanchored point target in a fallback Canvas snapshot (%s)",
+  async variant => {
+    const { hitTestReferencePickPoints } = await import("../model/referencePickHitTest");
+    const temp = variant === "temporary-extract" || variant === "unproved-temporary";
+    const valid = `nui 1
+point Far = coordinate(x: 40, y: 0)
+group Nearby {
+  line Base = segment(start: (0, 0), end: (100, 0))
+  point Local = coordinate(x: 40, y: 0)
+  ${temp ? "extract E(source: Base, parts: [part: start..end])" : "point Probe = from(source: Local)"}
+}`;
+    const normalizedSource = temp ? valid.replace("start..end", "start..") : valid.replace("source: Local", "source: Far");
+    const baseline = compileFreshCanonicalText(valid);
+    const compiled = compileCanonicalText(baseline, normalizedSource).currentCompiled;
+    const source = { normalizedSource, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+    const offset = temp ? normalizedSource.indexOf("start..]") + "start..".length
+      : normalizedSource.indexOf("source: Far") + "source: ".length;
+    const target = queryDslReferencePickTarget({ source, position: offset,
+      semantic: { sourceText: normalizedSource, sourceRevision: source.sourceRevision, compiled } })!;
+    expect(target?.expectedGeometryInterface).toBe("point");
+    const request: VscodeReferencePickStartRequest = {
+      type: "referencePickStartRequest", requestId: 1839, documentUri: DOCUMENT_URI,
+      documentVersion: DOCUMENT_VERSION, normalizedSourceOffset: offset,
+      targetProof: referencePickTargetProofFor(normalizedSource, target)
+    };
+    const pinnedCompiled = variant === "unproved-pinned"
+      ? compileCanonicalText(baseline, valid.replace("(100, 0)", "(110, 0)")).currentCompiled
+      : baseline.doc;
+    const evaluation = evaluationFor(pinnedCompiled);
+    const context: VscodeReferencePickCurrentContext = { source, compiled, evaluation, evaluationIsCurrent: false,
+      ...(temp ? {} : { canvasSnapshot: {
+        source: { normalizedSource: pinnedCompiled.spans.sourceMap.source, sourceRevision: pinnedCompiled.spans.sourceMap.sourceRevision },
+        compiled: pinnedCompiled, evaluation
+      } })
+    };
+    const projected = temp ? projectIncompleteReferencePickCandidate({ ...context, request }) : null;
+    if (temp) expect(projected).not.toBeNull();
+    const prepareCandidateSnapshot = vi.fn(async () => projected ? {
+      compiled: projected,
+      evaluation: evaluationFor(projected),
+      source: { normalizedSource: projected.spans.sourceMap.source,
+        sourceRevision: projected.spans.sourceMap.sourceRevision + (variant === "unproved-temporary" ? 1 : 0) },
+      temporaryExtract: true as const
+    } : null);
+    const api = createApi();
+    const hook = renderHook(() => useVSCodeReferencePickSession({ api,
+      currentContextFor: () => context,
+      currentReferencePickAuthorityFor: () => ({ documentVersion: DOCUMENT_VERSION, normalizedSource }),
+      ...(temp ? { prepareCandidateSnapshot } : {})
+    }));
+    try {
+      await act(async () => dispatch(request));
+      const session = hook.result.current.session;
+      if (variant.startsWith("unproved-")) {
+        expect(session?.mode).not.toBe("target-bound");
+        const controls = hitTestReferencePickPoints({
+          candidates: session?.candidates ?? [], screen: { x: 40, y: 0 }, worldToScreen: point => point
+        });
+        expect(hook.result.current.rankPointHits(controls)).toBe(controls);
+        return;
+      }
+      expect(session?.mode).toBe("target-bound");
+      expect(session?.snapshot?.origin).toBe(temp ? "temporary-extract" : "pinned");
+      expect(prepareCandidateSnapshot).toHaveBeenCalledTimes(temp ? 1 : 0);
+      const controls = hitTestReferencePickPoints({
+        candidates: session!.candidates, screen: { x: 40, y: 0 }, worldToScreen: point => point
+      }).filter(hit => ["Local", "Far"].includes(hit.option.reference.base))
+        .sort((a, b) => a.option.reference.base.localeCompare(b.option.reference.base));
+      expect(controls.map(hit => hit.option.reference.base)).toEqual(["Far", "Local"]);
+      expect(hook.result.current.rankPointHits(controls)).toEqual([controls[1], controls[0]]);
+    } finally {
+      hook.unmount();
+    }
+  }
+);

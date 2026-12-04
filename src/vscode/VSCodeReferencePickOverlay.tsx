@@ -65,6 +65,7 @@ type VSCodeReferencePickOverlayProps = {
   canvasLayerPresentation?: CanvasLayerPresentation;
   session: VscodeReferencePickCanvasSessionLike;
   showCanvasGeometryNames?: boolean;
+  rankPointHits?: (hits: ReferencePickPointHit[]) => ReferencePickPointHit[];
   onHover: (hover: ReferencePickHover | null) => void;
   onSelect: (selection: ReferencePickHover | null) => void;
   onSelectNumericProperty?: (property: NumericComputedGeometryProperty) => void;
@@ -234,6 +235,7 @@ export const VSCodeReferencePickOverlay = ({
   canvasLayerPresentation,
   session,
   showCanvasGeometryNames = false,
+  rankPointHits,
   onHover,
   onSelect,
   onSelectNumericProperty,
@@ -591,7 +593,7 @@ export const VSCodeReferencePickOverlay = ({
         const hits = pointHitsAt(screen);
         if (hits.length > 1) {
           setCandidateMenu({
-            anchor: screen, hits, detailHits: [], detailsExpanded: false,
+            anchor: screen, hits: session.target.syntax === "transformationTarget" ? hits : rankPointHits?.(hits) ?? hits, detailHits: [], detailsExpanded: false,
             activeIndex: 0, requestId: session.request.requestId
           });
         } else {
@@ -801,6 +803,7 @@ export const VSCodeReferencePickOverlay = ({
     onHover,
     onSelect,
     pointHitsAt,
+    rankPointHits,
     selectCandidateHit,
     canvasVisibleCandidates,
     session.draft,

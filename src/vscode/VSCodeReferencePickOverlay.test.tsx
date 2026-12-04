@@ -10,7 +10,8 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { LEGACY_CANVAS_THEME } from "../components/canvasTheme";
 import { candidateWheelDeltaFor } from "../components/canvasCandidateWheel";
-import type { ReferencePickCandidate } from "../model/referencePickCandidates";
+import { referencePickCandidates, type ReferencePickCandidate } from "../model/referencePickCandidates";
+import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { ReferencePickHover, ReferencePickNumericPropertySession } from "../model/referencePickSession";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import type { CadElement, ComputedJoinedPath, ComputedLine, EvaluationResult } from "../types/geometry";
@@ -19,6 +20,7 @@ import { webviewPresentationFor } from "../../vscode-extension/src/webviewPresen
 import type { VscodeReferencePickCanvasSession } from "./referencePickCanvasSession";
 import { webviewCanvasPresentationFor } from "./webviewCanvasPresentation";
 import { VSCodeReferencePickOverlay } from "./VSCodeReferencePickOverlay";
+import { rankReferencePickPointHits } from "./referencePickPointRanking";
 import {
   compositeCssColorOver,
   contrastRatio,
@@ -138,6 +140,7 @@ const renderOverlay = (
     showCanvasGeometryNames?: boolean;
     viewportSize?: { width: number; height: number };
     visibleTopInset?: number;
+    rankPointHits?: Parameters<typeof VSCodeReferencePickOverlay>[0]["rankPointHits"];
   } = {},
   presentation?: ReturnType<typeof webviewCanvasPresentationFor>
 ) => {
@@ -156,6 +159,7 @@ const renderOverlay = (
       canvasFocusRef: { current: viewport },
       viewportSize: nextSurface.viewportSize ?? { width: 640, height: 480 },
       visibleTopInset: nextSurface.visibleTopInset,
+      rankPointHits: nextSurface.rankPointHits,
       canvasViewport: { panX: 0, panY: 0, zoom: 1 },
       canvasTheme: nextSurface.canvasTheme ?? LEGACY_CANVAS_THEME,
       elements: nextSurface.elements ?? [],
@@ -1170,6 +1174,163 @@ describe("VSCodeReferencePickOverlay", () => {
     second.view.unmount();
     second.viewport.remove();
   });
+
+  it("#1839 ranks exact overlaps by source scope, then point kind, not reverse hit order", () => {
+    const source = `nui 1
+point RootPoint = coordinate(x: 0, y: 0)
+group Parent {
+  point ParentPoint = coordinate(x: 0, y: 0)
+  group Local {
+    point LocalPoint = coordinate(x: 0, y: 0)
+    line LocalEdge = segment(start: (0, 0), end: (50, 0))
+    group Child {
+      point ChildPoint = coordinate(x: 0, y: 0)
+    }
+    point Probe = from(source: LocalPoint)
+  }
+  group Sibling {
+    point SiblingPoint = coordinate(x: 0, y: 0)
+  }
+}
+group Far {
+  point FarPoint = coordinate(x: 0, y: 0)
+}`;
+    const compiled = compileFreshCanonicalText(source).currentCompiled;
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const target = queryDslReferencePickTarget({
+      source: { normalizedSource: source, sourceRevision },
+      position: source.indexOf("source: LocalPoint") + "source: ".length,
+      semantic: { sourceRevision, sourceText: source, compiled }
+    });
+    expect(target?.expectedGeometryInterface).toBe("point");
+    const elements = compiled.document!.elements;
+    const evaluation = evaluateElements(elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const matches = ["LocalPoint", "LocalEdge.start", "ParentPoint", "ChildPoint", "RootPoint", "SiblingPoint", "FarPoint"];
+    const candidates = referencePickCandidates({ compiled, evaluation, target }).flatMap(candidate => {
+      const options = candidate.options.filter(option => {
+        const reference = option.reference;
+        return matches.some(name => name === `${reference.base.split("::").at(-1)}${reference.pointKey ? `.${reference.pointKey}` : ""}`);
+      });
+      return options.length ? [{ ...candidate, options }] : [];
+    });
+    const rankPointHits = vi.fn<NonNullable<Parameters<typeof VSCodeReferencePickOverlay>[0]["rankPointHits"]>>(hits =>
+      rankReferencePickPointHits(hits, { namespace: compiled.sourceLexicalNamespace!, statementIndex: target!.sourceAnchor.statementIndex })
+    );
+    const session = sessionFor({ expectedGeometryInterface: "point", candidates });
+    const rankedOptions = () => screen.getAllByRole("option");
+    const selectionFor = (label: string) => {
+      const candidate = candidates.find(entry => entry.options.some(o =>
+        label === `${o.reference.base.split("::").at(-1)}${o.reference.pointKey ? `.${o.reference.pointKey}` : ""}`))!;
+      return { candidateElementId: candidate.elementId, reference: candidate.options[0]!.reference };
+    };
+    const firstId = selectionFor(matches[0]!).candidateElementId;
+    const canvasLayerPresentation: CanvasLayerPresentation = {
+      layers: [
+        { id: "ordinary", name: "ordinary", label: "ordinary", isDefault: true },
+        { id: "first", name: "first", label: "first", isDefault: false }
+      ],
+      hiddenLayerIds: new Set(),
+      layerIdByElementId: new Map(elements.map(element => [element.id, element.id === firstId ? "first" : "ordinary"])),
+      unmappedModuleDrawableIds: new Set()
+    };
+    const surface = { elements, evaluation, rankPointHits, canvasLayerPresentation };
+    const { viewport, view, callbacks, rerender } = renderOverlay(session, {}, surface);
+    const open = () => fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+    try {
+      expect(rankPointHits).not.toHaveBeenCalled();
+      fireEvent.pointerMove(viewport, { clientX: 320, clientY: 240 });
+      expect(rankPointHits).not.toHaveBeenCalled();
+      fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+      expect(rankPointHits).toHaveBeenCalledTimes(1);
+      const options = screen.getAllByRole("option").map(option => option.textContent ?? "");
+      expect(options.map(option => matches.find(name => option.includes(name)))).toEqual(matches);
+      expect(rankedOptions()[0]).toHaveAttribute("aria-selected", "true");
+      expect(callbacks.onSelect).not.toHaveBeenCalled();
+      expect(callbacks.onConfirm).not.toHaveBeenCalled();
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      expect(rankedOptions()[1]).toHaveAttribute("aria-selected", "true");
+      fireEvent.keyDown(window, { key: "ArrowUp" });
+      expect(rankedOptions()[0]).toHaveAttribute("aria-selected", "true");
+      const menu = viewport.querySelector(".canvas-overlap-candidate-menu")!;
+      const wheel = new WheelEvent("wheel", { deltaY: 24, deltaMode: 0, cancelable: true, bubbles: true });
+      act(() => menu.dispatchEvent(wheel));
+      expect(wheel.defaultPrevented).toBe(true);
+      expect(rankedOptions()[1]).toHaveAttribute("aria-selected", "true");
+      fireEvent.keyDown(window, { key: "Enter" });
+      expect(callbacks.onSelect).toHaveBeenLastCalledWith(selectionFor(matches[1]!));
+      expect(callbacks.onConfirm).not.toHaveBeenCalled();
+      rerender({ ...session, draft: { ...session.draft, draftReferences: [selectionFor(matches[1]!).reference] } }, surface);
+      fireEvent.keyDown(window, { key: "Enter" });
+      expect(callbacks.onConfirm).toHaveBeenCalledTimes(1);
+      rerender(session, surface);
+
+      open();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(callbacks.onCancel).not.toHaveBeenCalled();
+      expect(callbacks.onSelect).toHaveBeenCalledTimes(1);
+      for (const [index, name] of matches.entries()) {
+        open();
+        const option = rankedOptions()[index]!;
+        fireEvent.pointerDown(option, { button: 0 });
+        fireEvent.click(option);
+        expect(callbacks.onSelect).toHaveBeenLastCalledWith(selectionFor(name));
+      }
+      open();
+      const hiddenRow = rankedOptions()[0]!;
+      rerender(session, { ...surface, canvasLayerPresentation: { ...canvasLayerPresentation, hiddenLayerIds: new Set(["first"]) } });
+      expect(rankedOptions()).toHaveLength(matches.length - 1);
+      expect(rankedOptions()[0]).toHaveTextContent(matches[1]!);
+      fireEvent.click(hiddenRow);
+      expect(callbacks.onSelect).toHaveBeenCalledTimes(matches.length + 1);
+      fireEvent.keyDown(window, { key: "Enter" });
+      expect(callbacks.onSelect).toHaveBeenLastCalledWith(selectionFor(matches[1]!));
+      expect(callbacks.onConfirm).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      viewport.remove();
+    }
+  });
+
+  it.each(["zero", "one", "browse", "numeric", "geometry"] as const)(
+    "#1839 never ranks clicks outside the target-bound multi-point popup (%s)", scenario => {
+      const rankPointHits = vi.fn<NonNullable<Parameters<typeof VSCodeReferencePickOverlay>[0]["rankPointHits"]>>(hits => hits);
+      const point = pointCandidate({ elementId: "A", reference: { base: "A" } });
+      const other = pointCandidate({ elementId: "B", reference: { base: "B" } });
+      const numeric = scenario === "numeric";
+      const geometry = scenario === "geometry";
+      const session = sessionFor({
+        expectedGeometryInterface: numeric ? "path" : geometry ? "line" : "point",
+        role: numeric ? "numericPropertyBase" : "geometry",
+        candidates: scenario === "zero" ? [] : scenario === "one" ? [point] :
+          numeric ? [numericLineCandidate] : geometry ? [{
+            ...numericLineCandidate,
+            options: [{ kind: "geometry", label: "Base", reference: { base: "Base" } }]
+          }] : [point, other]
+      });
+      const { viewport, view, callbacks } = renderOverlay(
+        scenario === "browse" ? { ...session, target: null, mode: "browse" } : session, {},
+        { rankPointHits, ...(numeric || geometry ? { elements: [numericLineElement], evaluation: numericLineEvaluation } : {}) }
+      );
+      try {
+        fireEvent.pointerMove(viewport, { clientX: 320, clientY: 240 });
+        fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+        expect(rankPointHits).not.toHaveBeenCalled();
+        if (scenario === "zero") expect(callbacks.onSelect).toHaveBeenCalledWith(null);
+        if (scenario === "one") expect(callbacks.onSelect).toHaveBeenCalledWith({ candidateElementId: "A", reference: { base: "A" } });
+        if (scenario === "browse") expect(screen.getByRole("tree")).toBeInTheDocument();
+        if (numeric) expect(screen.getByRole("listbox", { name: "Reference Pick numeric properties" })).toBeInTheDocument();
+        if (geometry) expect(callbacks.onSelect).toHaveBeenCalledWith(expect.objectContaining({ candidateElementId: "Base" }));
+      } finally {
+        view.unmount();
+        viewport.remove();
+      }
+    }
+  );
 
   it("opens an exact-reference popup for overlapping point hits without changing the draft", () => {
     const onSelect = vi.fn<(hover: ReferencePickHover | null) => void>();
