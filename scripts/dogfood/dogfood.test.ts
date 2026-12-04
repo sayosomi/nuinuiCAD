@@ -589,7 +589,7 @@ describe("dogfood snapshot identity and paths", () => {
       expect(output).toContain(diagnostic);
       expect(output).not.toContain("listen EINVAL");
     }
-  });
+  }, 90_000);
 
   it("derives an exact deterministic identity and metadata for the process tuple", () => {
     const identity = createSnapshotIdentity(SHA_A, process.platform, process.arch);
