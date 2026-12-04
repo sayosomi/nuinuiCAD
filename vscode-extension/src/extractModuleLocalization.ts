@@ -51,6 +51,10 @@ export const extractModuleTranslationCatalog = {
     en: "nuinuiCAD: Source or Canvas state changed. No changes were made; run Extract Module again.",
     ja: "nuinuiCAD: Source または Canvas の状態が変更されたため、変更しませんでした。Extract Module をもう一度実行してください。"
   },
+  "extractModule.sourceEditNotVerified": {
+    en: "nuinuiCAD: The planned Source change could not be verified. Check that the editor is writable and try again.",
+    ja: "nuinuiCAD: 予定した Source の変更を確認できませんでした。エディターが書き込み可能か確認してから再実行してください。"
+  },
   "extractModule.sourceChangedBeforeApply": {
     en: "nuinuiCAD: Source changed before Extract Module could be applied. No changes were made.",
     ja: "nuinuiCAD: Extract Module を適用する前に Source が変更されたため、変更しませんでした。"

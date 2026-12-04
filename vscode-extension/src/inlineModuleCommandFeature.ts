@@ -571,6 +571,17 @@ export const registerVscodeInlineModuleCommandFeature = ({
       return;
     }
 
+    if (origin === "source") {
+      // VS Code can report success even when its read-only editor rejected the edit.
+      const actualSource = capturedDocument.getText();
+      if (actualSource === capturedRawSource || actualSource !== applyLineSplices(capturedRawSource, result.splices)) {
+        void vscode.window.showErrorMessage(
+          inlineModuleTranslatorFor(displayLanguage)("inlineModule.sourceEditNotVerified")
+        );
+        return;
+      }
+    }
+
     if (origin === "canvas" && canvasEndpoint) {
       pendingCanvasSelection = {
         endpoint: canvasEndpoint,

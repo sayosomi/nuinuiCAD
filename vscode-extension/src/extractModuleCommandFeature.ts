@@ -5,7 +5,7 @@ import {
   type ExtractModulePlan,
   type ExtractModulePlanResult
 } from "@nuinuicad/nui-language/document";
-import type { LineSplice } from "@nuinuicad/nui-language/document";
+import { applyLineSplices, type LineSplice } from "@nuinuicad/nui-language/document";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { SourceSnapshot } from "@nuinuicad/nui-language";
 import type { StatementIdentity } from "@nuinuicad/nui-language/document";
@@ -609,7 +609,14 @@ export const registerVscodeExtractModuleCommandFeature = ({
       : moduleCandidate;
     if (moduleName === undefined) return;
 
-    const currentExact = exactSourceStateFor(capturedDocument, languageAnalysisSessionFor);
+    let currentExact: ExactSourceState | null;
+    try {
+      currentExact = exactSourceStateFor(capturedDocument, languageAnalysisSessionFor);
+    } catch (error) {
+      if (origin !== "source") throw error;
+      // A compiler failure may retire the Source session while naming is open.
+      currentExact = null;
+    }
     if (!currentExact) {
       void vscode.window.showErrorMessage(
         extractModuleTranslatorFor(displayLanguage)("extractModule.exactCurrent")
@@ -680,6 +687,17 @@ export const registerVscodeExtractModuleCommandFeature = ({
       );
       refreshContext();
       return;
+    }
+
+    if (origin === "source") {
+      // VS Code can report success even when its read-only editor rejected the edit.
+      const actualSource = capturedDocument.getText();
+      if (actualSource === capturedRawSource || actualSource !== applyLineSplices(capturedRawSource, result.splices)) {
+        void vscode.window.showErrorMessage(
+          extractModuleTranslatorFor(displayLanguage)("extractModule.sourceEditNotVerified")
+        );
+        return;
+      }
     }
 
     if (origin === "canvas" && canvasEndpoint) {

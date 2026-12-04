@@ -920,6 +920,49 @@ describe("VS Code Extract Module command feature", () => {
     feature.dispose();
   });
 
+  it("notifies without editing when Source semantic acquisition throws after naming", async () => {
+    const offset = source.indexOf("const first") + 1;
+    const editor = editorFor(() => source, { start: offset, end: offset, active: offset });
+    const { session } = compiledFor(source);
+    const apply = vi.fn(async () => true);
+    const canvas = vi.fn(() => null);
+    let releaseNaming!: (choice: { label: string }) => void;
+    let failureVersion: number | undefined;
+    const acquire = vi.fn(() => {
+      if (failureVersion === editor.document.version) throw new Error("current compiler failure");
+      return session;
+    });
+    mocks.showInputBox.mockResolvedValue("Part");
+    mocks.showQuickPick.mockImplementation(() => new Promise<{ label: string }>(resolve => { releaseNaming = resolve; }));
+    mocks.registerCommand.mockImplementation((id: string, handler: () => unknown) => {
+      if (id === VSCODE_EXTRACT_MODULE_COMMAND_ID) mocks.commandHandler = handler;
+      return { dispose: vi.fn() };
+    });
+    const feature = registerVscodeExtractModuleCommandFeature({
+      languageAnalysisSessionFor: acquire,
+      activeSourceEditor: () => editor as never,
+      sourceEditorForDocument: () => editor as never,
+      activeCanvasEndpoint: canvas,
+      navigateCanvasToSourceOffset: vi.fn(() => ({ accepted: true as const })),
+      applySourceLineSplices: apply
+    });
+    try {
+      mocks.commandHandler?.();
+      await vi.waitFor(() => expect(mocks.showQuickPick).toHaveBeenCalledOnce());
+      expect(acquire).toHaveBeenCalledOnce();
+      failureVersion = ++editor.document.version;
+      releaseNaming({ label: "Use module name: PartModule" });
+      await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+        "nuinuiCAD: Extract Module requires a current Source semantic snapshot."
+      ));
+      expect(acquire).toHaveBeenCalledTimes(2);
+      expect(canvas).not.toHaveBeenCalled();
+      expect(apply).not.toHaveBeenCalled();
+    } finally {
+      feature.dispose();
+    }
+  });
+
   it("refreshes a retained Canvas observation when Canvas becomes active", async () => {
     const initial = compiledFor(moduleSource);
     const sourceEditor = editorFor(

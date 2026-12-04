@@ -217,6 +217,7 @@ const mocks = vi.hoisted(() => ({
   showWarningMessage: vi.fn(),
   showInformationMessage: vi.fn(),
   showQuickPick: vi.fn(),
+  showInputBox: vi.fn(),
   showSaveDialog: vi.fn(),
   createOutputChannel: vi.fn(),
   showTextDocument: vi.fn(),
@@ -402,6 +403,7 @@ vi.mock("vscode", () => {
       showWarningMessage: mocks.showWarningMessage,
       showInformationMessage: mocks.showInformationMessage,
       showQuickPick: mocks.showQuickPick,
+      showInputBox: mocks.showInputBox,
       showSaveDialog: mocks.showSaveDialog,
       createOutputChannel: mocks.createOutputChannel,
       showTextDocument: mocks.showTextDocument,
@@ -1428,6 +1430,7 @@ afterEach(() => {
   mocks.showWarningMessage.mockReset();
   mocks.showInformationMessage.mockReset();
   mocks.showQuickPick.mockReset();
+  mocks.showInputBox.mockReset();
   mocks.showSaveDialog.mockReset();
   mocks.createOutputChannel.mockReset();
   mocks.showTextDocument.mockReset();
@@ -3124,6 +3127,75 @@ describe("VS Code production document lifecycle", () => {
     mocks.textDocuments = [];
     emitDocumentClose(document);
     record("close");
+  });
+
+  it.each([
+    ["extractModule", "unchanged"], ["extractModule", "applied"], ["extractModule", "different"],
+    ["inlineModuleInstance", "unchanged"], ["inlineModuleInstance", "applied"], ["inlineModuleInstance", "different"]
+  ] as const)("#1915 checks the actual Source after native %s reports success (%s)", async (command, outcome) => {
+    const extract = command === "extractModule";
+    const newline = extract ? "\r\n" : "\n";
+    const source = (extract ? [
+      "nui 1", "point Base = coordinate(x: 10, y: 20)",
+      "point Inside = offset(from: Base, dx: 1, dy: 2)",
+      "point After = offset(from: Inside, dx: 3, dy: 4)"
+    ] : [
+      "nui 1", "module Stamp() {", "  export point Anchor = coordinate(x: 0, y: 0)", "}",
+      "instance Copy = Stamp()", "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
+    ]).join(newline);
+    const expected = (extract ? [
+      "nui 1", "point Base = coordinate(x: 10, y: 20)", "module PartModule(Base: point) {",
+      "  export point Inside = offset(from: Base, dx: 1, dy: 2)", "}",
+      "instance Part = PartModule(Base: Base)", "point After = offset(from: Part::Inside, dx: 3, dy: 4)"
+    ] : [
+      "nui 1", "module Stamp() {", "  export point Anchor = coordinate(x: 0, y: 0)", "}",
+      "group Copy {", "  point Anchor = coordinate(x: 0, y: 0)", "}",
+      "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
+    ]).join(newline);
+
+    const document = documentFor("/tmp/module-edit-readback.nui", "file:///tmp/module-edit-readback.nui", source);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const caret = document.positionAt(source.indexOf(extract ? "point Inside" : "instance Copy") + 2);
+    editor.selection = { start: caret, end: caret, active: caret, anchor: caret };
+    setup(false, editor, [document]);
+    mocks.showInputBox.mockResolvedValue("Part");
+    mocks.showQuickPick.mockResolvedValue({ label: "Use module name: PartModule" });
+    editor.edit.mockImplementationOnce(async (run: (builder: TestEditor["editBuilder"]) => void) => {
+      run(editor.editBuilder);
+      if (outcome === "unchanged") return true; // VS Code can report true without altering a locked editor.
+      let next = source;
+      const edits = editor.editBuilder.replace.mock.calls.map(([range, value]: [vscode.Range, string]) => ({
+        from: document.offsetAt(range.start), to: document.offsetAt(range.end), value
+      }));
+      for (const { from, to, value } of edits.sort((a, b) => b.from - a.from)) {
+        next = next.slice(0, from) + value + next.slice(to);
+      }
+      expect(next).toBe(expected);
+      document.setSourceText(outcome === "different" ? source + newline + "// competing edit" : next);
+      document.version += 1;
+      return true;
+    });
+
+    const handler = commandHandlerFor(`nuinuiCAD.${command}`);
+    expect(handler).toBeDefined();
+    handler?.();
+    if (outcome === "applied") {
+      await vi.waitFor(() => expect(mocks.showInformationMessage).toHaveBeenCalledOnce());
+      expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(expected);
+    } else {
+      await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+        "nuinuiCAD: The planned Source change could not be verified. Check that the editor is writable and try again."
+      ));
+      expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(outcome === "unchanged" ? source : source + newline + "// competing edit");
+    }
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+      undoStopBefore: true, undoStopAfter: true
+    });
+    expect(editor.editBuilder.replace).toHaveBeenCalled();
+    expect(mocks.applyEdit).not.toHaveBeenCalled();
   });
 
   it("#1915 preserves imported Module refusal and leaves the saved library and same-name Source untouched", async () => {
