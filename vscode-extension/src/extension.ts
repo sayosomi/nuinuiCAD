@@ -3,6 +3,7 @@ import { canvasReferenceCopyLeavesForCandidate } from "../../src/vscode/canvasRe
 import type { CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { referencePickCandidateForSelectedElement } from "../../src/model/referencePickCandidates";
 import { createCanvasReferenceCopyFeature } from "./canvasReferenceCopyFeature";
+import { ReferencePickGraphEvaluationReuse, referencePickEvaluationWire } from "./referencePickGraphEvaluationReuse";
 import {
   CANVAS_OPEN_CAPTURE_SCHEMA_VERSION,
   type CanvasOpenFrameRejectReason,
@@ -245,6 +246,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
   canvasGraphUpdateDocumentVersion?: number;
   canvasCurrentGraphIdentityKey?: string;
   graphDiagnosticRequest?: CanvasGraphDiagnosticRequest;
+  referencePickGraphReuse?: ReferencePickGraphEvaluationReuse;
   referenceCopy?: ReturnType<typeof createCanvasReferenceCopyFeature>;
   disposables: vscode.Disposable[];
   inFlightCanvasHistory: {
@@ -599,7 +601,15 @@ export const activate = (
   const surfaceFeedbackDiagnostics = new SurfaceFeedbackDiagnostics((key, parameters) =>
     webviewPresentationTextFor(key, extensionDisplayLanguage(), parameters));
   const operationFailureEventsBySession = new WeakMap<DocumentSession, Set<string>>();
-  const rustProcessOwner = new RustEvaluationProcessOwner((onTerminated) => new RustEvaluationProcess(rustBinaryPath(context), { onTerminated }));
+  const rustProcessOwner = new RustEvaluationProcessOwner(onTerminated => {
+    const process = new RustEvaluationProcess(rustBinaryPath(context), { onTerminated: () => {
+      onTerminated();
+      for (const session of sessions.values()) {
+        if (session.surfaceKind === "canvas") session.referencePickGraphReuse?.retireProcess(process);
+      }
+    } });
+    return process;
+  });
   const benchmarkConfig = benchmarkConfigFromEnvironment();
   const canvasOpenConfig = canvasOpenCaptureConfigFromEnvironment();
   if (benchmarkConfig && canvasOpenConfig) throw new Error("Only one VS Code benchmark capture protocol can be active");
@@ -709,12 +719,13 @@ export const activate = (
     const identity = message.canvasGraphIdentity;
     const graphPublication = session.surfaceKind === "canvas" && identity
       ? currentCanvasGraphRuntimePublicationFor(session.document) : null;
+    const inputWire = graphPublication?.canvasRuntime ? referencePickEvaluationWire(message.input) : null;
     const graphRequest: CanvasGraphDiagnosticRequest | null = graphPublication?.canvasRuntime &&
       identity?.documentVersion === graphPublication.documentVersion &&
       identity.hostDocumentUri === graphPublication.hostDocumentUri &&
       identity.graphRevision === graphPublication.graph.revision &&
       identity.sourceRevision === graphPublication.graph.rootSource.sourceRevision &&
-      JSON.stringify(graphPublication.canvasRuntime.preparedRustEvaluation.input) === JSON.stringify(message.input)
+      inputWire !== null && referencePickEvaluationWire(graphPublication.canvasRuntime.preparedRustEvaluation.input) === inputWire
       ? { id: message.id, publication: graphPublication, resultFingerprint: null }
       : null;
     if (session.surfaceKind === "canvas" && graphRequest) {
@@ -734,7 +745,15 @@ export const activate = (
       recordCanvasOpenHostPhase(session as DocumentSession, "rustRequestReceived", rustIdentity, requestStartedAt);
     }
     try {
-      const payload = await rustProcessOwner.get().request(message.input) as EvaluationPayload;
+      const process = rustProcessOwner.get();
+      const send = () => process.request(message.input) as Promise<EvaluationPayload>;
+      const reusable = !benchmarkConfig && !canvasOpenConfig && session.surfaceKind === "canvas" && graphRequest && inputWire !== null &&
+        isReusableReferencePickGraphPublication(graphRequest.publication) &&
+        sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document);
+      const payload = await (reusable
+        ? (session.referencePickGraphReuse ??= new ReferencePickGraphEvaluationReuse())
+          .request(graphRequest.publication, process, inputWire, send).payload
+        : send());
       let retainedErrorGeometry: ReturnType<VscodeMultiDocumentHost["recordCanvasEvaluationShapes"]> | undefined;
       if (session.surfaceKind === "canvas" && graphRequest && session.graphDiagnosticRequest === graphRequest &&
         sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document) &&
@@ -1532,6 +1551,15 @@ export const activate = (
     return publication;
   };
 
+  const isReusableReferencePickGraphPublication = (
+    publication: NonNullable<ReturnType<typeof currentCanvasGraphRuntimePublicationFor>>
+  ): boolean => {
+    const runtime = publication.canvasRuntime;
+    return publication.graph.valid && publication.graph.dependencyFingerprints.length > 0 &&
+      !!runtime?.preparedRustEvaluation.rustEligible &&
+      !runtime.rootOnly && !runtime.identityOnly && !runtime.evaluationOnly && !runtime.partialEvaluation && !runtime.staleForCurrent;
+  };
+
   const currentCanvasReferenceCopyGraph = (session: DocumentSession, identity: CanvasReferenceCopyIdentity) => {
     const state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(session.document);
     const publication = currentCanvasGraphRuntimePublicationFor(session.document, state);
@@ -2115,6 +2143,7 @@ export const activate = (
     publication: VscodeMultiDocumentGraphPublication
   ): void => {
     if (publication.hostDocumentUri !== session.hostDocumentUri) return;
+    session.referencePickGraphReuse?.observe(publication);
     const observationKey = JSON.stringify({
       documentVersion: publication.documentVersion,
       status: publication.status,
@@ -2900,6 +2929,7 @@ export const activate = (
 
   const disposeCanvasSession = (session: DocumentSession): void => {
     if (sessions.get(session.documentUri, "canvas") !== session) return;
+    session.referencePickGraphReuse?.retire();
     clearCanvasReferenceCopy(session);
     surfaceFeedbackDiagnostics.disposeSession(session.surfaceFeedbackSession);
     coordinatePointCreationModeRuns.delete(session);
@@ -3063,6 +3093,7 @@ export const activate = (
       session.disposables.push(vscode.workspace.onDidChangeTextDocument((event) => {
         if (sameDocument(event.document, session.document)) {
           if (event.contentChanges.length === 0) return;
+          session.referencePickGraphReuse?.retire();
           clearCanvasReferenceCopy(session);
 
           const compilerFailure = compilerFailuresByUri.get(session.documentUri);
@@ -3176,6 +3207,7 @@ export const activate = (
       if (isVscodeSurfaceFeedbackIncarnationAcknowledgement(message)) {
         if (sessions.get(session.documentUri, "canvas") !== session || !isOpenDocument(session.document) || !panel.visible ||
             !surfaceFeedbackDiagnostics.confirmIncarnation(session.surfaceFeedbackSession, message)) return;
+        session.referencePickGraphReuse?.retire();
         clearCanvasReferenceCopy(session);
         session.referenceCopy?.reset();
         const webviewReadyAt = session.canvasOpenCapture ? performance.now() : null;
@@ -3952,6 +3984,33 @@ export const activate = (
       return {
         document: matchingSession.document,
         panel: matchingSession.panel,
+        evaluatePreparedGraph: (semantic, prepared) => {
+          const doc = matchingSession.document;
+          if (benchmarkConfig || canvasOpenConfig || doc !== document || sessions.get(key, "canvas") !== matchingSession || !isOpenDocument(doc) ||
+              !prepared.rustEligible || semantic.documentVersion !== doc.version ||
+              semantic.sourceDocumentUri !== doc.uri.toString()) return undefined;
+          const state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(doc);
+          const publication = currentCanvasGraphRuntimePublicationFor(doc, state);
+          const runtime = publication?.canvasRuntime;
+          if (!publication || !runtime || !isReusableReferencePickGraphPublication(publication) ||
+              state?.status !== "current" || state.owner !== "multi-document") return undefined;
+          const graph = state.snapshot.graph;
+          if (state.snapshot.compiled !== semantic.compiled || semantic.compiled.moduleRuntimeContext?.graph !== graph ||
+              publication.graph.rootDocumentId !== semantic.rootDocumentId || publication.graph.revision !== semantic.graphRevision ||
+              publication.graph.rootSource.sourceRevision !== semantic.sourceRevision ||
+              publication.graph.rootSource.normalizedSource !== semantic.sourceText ||
+              graph.dependencyFingerprints.size !== publication.graph.dependencyFingerprints.length) return undefined;
+          const fingerprints = new Map([...graph.dependencyFingerprints].map(([id, value]) => [String(id), String(value)]));
+          if (!publication.graph.dependencyFingerprints.every(({ documentId, savedSourceFingerprint }) =>
+            fingerprints.get(documentId) === savedSourceFingerprint
+          )) return undefined;
+          const wire = referencePickEvaluationWire(prepared.input);
+          if (wire === null || wire !== referencePickEvaluationWire(runtime.preparedRustEvaluation.input)) return undefined;
+          const process = rustProcessOwner.get();
+          const reuse = matchingSession.referencePickGraphReuse ??= new ReferencePickGraphEvaluationReuse();
+          const entry = reuse.request(publication, process, wire, () => process.request(prepared.input) as Promise<EvaluationPayload>);
+          return reuse.decoded(entry);
+        },
         isAuthoritativeReady: () =>
           canvasHistoryHandoffSession === null &&
           sessions.get(key, "canvas") === matchingSession &&

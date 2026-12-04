@@ -2717,6 +2717,103 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
+  it("#1849 shares exact Canvas and Pick Rust work, but not across a saved dependency edit", async () => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1849-eval-")));
+    const rootPath = join(directory, "root.nui");
+    const libraryPath = join(directory, "library.nui");
+    const source = 'nui 1\nimport "./library.nui" as lib\ninstance Root = lib::M()\n\n';
+    const library = "nui 1\nexport module M() {\n  export line Out = segment(start: (0, 0), end: (10, 0))\n}\n";
+    const host = createVscodeModuleMultiDocumentHost();
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const evaluate = vi.fn(rust.evaluateInput);
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, source);
+      await writeFile(libraryPath, library);
+      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      document.languageId = "nui";
+      const editor = editorFor(document);
+      const position = { line: 3, character: 0 };
+      Object.assign(editor.selection, { anchor: position, active: position, start: position, end: position, isEmpty: true });
+      mocks.evaluateRust = evaluate;
+      setup(false, editor, [document], undefined, () => host.start());
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const primary = rawMessageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const mainHandle = messageHandlerFor(canvas);
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+      const waitForPublication = (differentFrom?: number) => vi.waitFor(() => {
+        const current = messages().findLast(m => m.type === "multiDocumentGraphPublication" &&
+          m.status === "current" && m.graph.revision !== differentFrom);
+        if (!current || current.status !== "current" || !current.canvasRuntime) throw new Error("Missing imported graph");
+        return { publication: current, input: current.canvasRuntime.preparedRustEvaluation.input };
+      });
+      const requestCanvas = async (id: number, { publication, input }: Awaited<ReturnType<typeof waitForPublication>>) => {
+        await primary(JSON.parse(JSON.stringify({
+          type: "rustEvaluationRequest", id, input,
+          canvasGraphIdentity: {
+            documentVersion: publication.documentVersion, hostDocumentUri: publication.hostDocumentUri,
+            graphRevision: publication.graph.revision, sourceRevision: publication.graph.rootSource.sourceRevision
+          }
+        })));
+        const response = messages().findLast(m => m.type === "rustEvaluationResponse" && m.id === id);
+        if (response?.type !== "rustEvaluationResponse") throw new Error("Missing Canvas Rust response");
+        return response.payload as EvaluationPayload;
+      };
+      const pick = async (expectedRevision: number) => {
+        const from = messages().length;
+        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+        const request = await vi.waitFor(() => {
+          const start = messages().slice(from).find(m => m.type === "referencePickStartRequest");
+          if (!start || !start.graphSnapshot) throw new Error("Missing Host Pick projection");
+          return start;
+        });
+        expect(request.mode).toBe("browse");
+        expect(request.graphSnapshot?.graphRevision).toBe(expectedRevision);
+        expect(request.graphSnapshot?.result.browseReferences).toContainEqual({ base: "Root::Out" });
+        for (const listener of listeners) {
+          listener({ ...request.graphSnapshot?.result, status: "canceled" });
+        }
+        return request;
+      };
+      await mainHandle({ type: "webviewReady" });
+      const first = await waitForPublication();
+      await mainHandle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      const initial = await requestCanvas(41, first);
+      expect(initial.computedGeometry).toContainEqual(expect.objectContaining({ kind: "line", end: expect.objectContaining({ x: 10, y: 0 }) }));
+      const started = await pick(first.publication.graph.revision);
+      const repeated = await pick(first.publication.graph.revision);
+      expect(repeated.requestId).not.toBe(started.requestId);
+      expect(evaluate).toHaveBeenCalledTimes(1);
+
+      await writeFile(libraryPath, library.replace("(10, 0)", "(15, 0)"));
+      const observedHost = host as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> };
+      await observedHost.savedFileChanged(vscode.Uri.file(libraryPath), "change");
+      const changed = await waitForPublication(first.publication.graph.revision);
+      expect(changed.publication.documentVersion).toBe(first.publication.documentVersion);
+      await mainHandle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      await pick(changed.publication.graph.revision); // Pick first for the new publication.
+      expect(evaluate).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(evaluate.mock.calls[1]?.[0])).not.toBe(JSON.stringify(evaluate.mock.calls[0]?.[0]));
+      const latest = await requestCanvas(42, changed);
+      expect(latest.computedGeometry).toContainEqual(expect.objectContaining({ kind: "line", end: expect.objectContaining({ x: 15, y: 0 }) }));
+      expect(evaluate).toHaveBeenCalledTimes(2);
+    } finally {
+      panel?.dispose();
+      host.dispose();
+      rust.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   it("#1761 copies the selected imported reference through the registered normal Canvas Rust result", async () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1761-copy-")));
     const rootPath = join(directory, "root.nui");

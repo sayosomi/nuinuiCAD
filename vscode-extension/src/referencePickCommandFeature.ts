@@ -6,7 +6,7 @@ import {
   sameOutputPreviewGraphAuthority,
   type VscodeOutputPreviewGraphAuthority
 } from "../../src/vscode/multiDocumentGraphTransport";
-import { evaluatePreparedRust, type RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
+import { evaluatePreparedRust, type PreparedRustEvaluation, type RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import * as vscode from "vscode";
 import {
   projectDslRevealRuntimeStatementOwner,
@@ -80,6 +80,10 @@ export type VscodeReferencePickCanvasEndpoint = {
   document: vscode.TextDocument;
   panel: vscode.WebviewPanel;
   isAuthoritativeReady: () => boolean;
+  evaluatePreparedGraph?: (
+    semantic: VscodeMultiDocumentLanguageSemanticSnapshot,
+    prepared: PreparedRustEvaluation
+  ) => ReturnType<typeof evaluatePreparedRust> | undefined;
 };
 
 type ReferencePickTargetQuickPickItem = vscode.QuickPickItem & {
@@ -1128,7 +1132,8 @@ export const registerVscodeReferencePickFeature = ({
         if (!runtime) return current.endpoint.panel.webview.postMessage(message);
         void (async () => {
           if (!rustTransport) throw new Error("Graph runtime transport unavailable");
-          const evaluation = await evaluatePreparedRust(runtime.preparedRustEvaluation, rustTransport);
+          const evaluation = await (current.endpoint.evaluatePreparedGraph?.(graphSemantic, runtime.preparedRustEvaluation) ??
+            evaluatePreparedRust(runtime.preparedRustEvaluation, rustTransport));
           const latest = await graphSemanticSnapshotFor(current.editor.document);
           if (active !== current) return;
           if (!latest || latest.compiled !== graphSemantic.compiled || latest.sourceDocumentUri !== graphSemantic.sourceDocumentUri ||

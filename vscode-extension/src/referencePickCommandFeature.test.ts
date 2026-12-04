@@ -1838,7 +1838,8 @@ group Outer {
   });
 });
 
-it.each(["C", "F"] as const)("#1623 %s sends a request-bound graph projection through the production host command", async relation => {
+it.each((["C", "F"] as const).flatMap(relation => [false, true].map(reuse => ({ relation, reuse }))))(
+  "#1623 $relation sends a request-bound graph projection with graph reuse=$reuse", async ({ relation, reuse }) => {
   const { importedPickFixture } = await import("../../src/vscode/importedReferencePickFixture");
   const { evaluationResultToPayload } = await import("../../src/geometry/evaluationPayload");
   const f = await importedPickFixture(relation);
@@ -1860,12 +1861,16 @@ it.each(["C", "F"] as const)("#1623 %s sends a request-bound graph projection th
     return bridge;
   });
   const transport = vi.fn(async () => evaluationResultToPayload(f.evaluation));
+  const evaluatePreparedGraph = vi.fn(() => reuse ? Promise.resolve(f.evaluation) : undefined);
   const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor: () => session,
-    ensureCanvas: async () => ({ document: editor.document, panel, isAuthoritativeReady: () => true }) as never,
+    ensureCanvas: async () => ({ document: editor.document, panel, isAuthoritativeReady: () => true, evaluatePreparedGraph }) as never,
     rustTransport: transport });
   await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
   await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ graphSnapshot: expect.any(Object) })));
-  expect(transport).toHaveBeenCalledTimes(1);
+  expect(evaluatePreparedGraph).toHaveBeenCalledExactlyOnceWith(semantic, expect.objectContaining({
+    rustEligible: true, input: expect.objectContaining({ elements: expect.any(Array) })
+  }));
+  expect(transport).toHaveBeenCalledTimes(reuse ? 0 : 1);
   expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({ semanticSnapshot: semantic }));
   const message = panel.webview.postMessage.mock.calls.map(([m]) => m).find(m => m.graphSnapshot);
   const roundTrip = JSON.parse(JSON.stringify(message));
