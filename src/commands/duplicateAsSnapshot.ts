@@ -244,6 +244,15 @@ const rootSnapshotSplice = (
   if (!cursor || cursorLine === undefined || !Number.isInteger(cursor.line) || !Number.isInteger(cursor.character) ||
       cursor.character < 0 || cursor.character > cursorLine.length) return null;
 
+  const lexicalLines = compiled.spans.sourceMap.lexicalLines;
+  const lexical = lexicalLines[cursor.line];
+  if (!lexical || lexical.text !== cursorLine) return null;
+  const blockComments = lexical.comments.filter(comment => comment.kind === "block");
+  // Root comments may have a valid boundary before their opener or on a
+  // following row, but never within a block comment spanning physical rows.
+  if ((lexical.startsInBlockComment && cursor.character < (blockComments[0]?.end ?? cursorLine.length)) ||
+      (lexical.endsInBlockComment && cursor.character > (blockComments.at(-1)?.start ?? 0))) return null;
+
   const line = cursor.line + 1;
   const offset = sourceLines.slice(0, cursor.line).reduce((n, row) => n + row.length + 1, cursor.character);
   const version = compiled.statementMap.byKey.get("version");
@@ -258,31 +267,34 @@ const rootSnapshotSplice = (
     const statement = compiled.statements[owner.statementIndex];
     if (!statement || statement.sourceRevision !== compiled.statementMap.sourceRevision ||
         statement.documentRange.sourceRevision !== compiled.statementMap.sourceRevision) return null;
-    if (line === owner.line && offset <= statement.documentRange.from) {
-      // At the start of a root declaration the caret is at the preceding
-      // boundary, not inside the declaration.
-      return { startLine: insertionLine, endLine: insertionLine - 1, replacementLines: lines };
-    }
-    if (statement.opensBlock) {
-      if (!owner.closeBraceLine) return null;
-      const opener = owner.openBraceLine ?? owner.endLine;
-      // A root header has an unambiguous whole-statement boundary. Inside
-      // the body (including its blank/comment rows) must never target that
-      // boundary. The parser gives the document offset of the inline opener.
-      if (line >= opener && line < owner.closeBraceLine &&
-          (line > opener || owner.openBraceLine !== undefined || offset >= statement.documentRange.to)) return null;
-      if (line === owner.closeBraceLine) {
-        const closer = compiled.statements.find(candidate => candidate.kind === "blockEnd" && candidate.line === line &&
-          candidate.sourceRevision === statement.sourceRevision);
-        if (!closer || offset < closer.documentRange.to) return null;
+    const atRootStart = line === owner.line && offset <= statement.documentRange.from;
+    if (!atRootStart) {
+      if (statement.opensBlock) {
+        if (!owner.closeBraceLine) return null;
+        const opener = owner.openBraceLine ?? owner.endLine;
+        if (line > opener && line < owner.closeBraceLine) return null;
+        // These structural rows are parser-owned. In the length-preserving
+        // code view, comments are spaces, so their braces cannot be mistaken
+        // for the opener or closer and columns still match the caret.
+        if (line === opener) {
+          const code = lexical.code.trimEnd();
+          if (!code.endsWith("{") || cursor.character >= code.length) return null;
+        }
+        if (line === owner.closeBraceLine) {
+          const code = lexical.code.trimStart();
+          if (!code.startsWith("}") || cursor.character <= lexical.code.length - code.length) return null;
+        }
       }
+      insertionLine = Math.max(insertionLine, owner.endLine + 1, owner.range.endLine + 1);
     }
-    insertionLine = Math.max(insertionLine, owner.endLine + 1, owner.range.endLine + 1);
   }
   const eof = sourceText.endsWith("\n") ? sourceLines.length : sourceLines.length + 1;
   insertionLine = cursor.line === sourceLines.length - 1 && cursor.character === cursorLine.length
     ? eof
     : Math.min(insertionLine, eof);
+  const boundary = lexicalLines[insertionLine - 1];
+  if (boundary ? boundary.startsInBlockComment : lexicalLines.at(-1)?.endsInBlockComment) return null;
+
   return { startLine: insertionLine, endLine: insertionLine - 1, replacementLines: insertionLine === eof ? ["", ...lines] : lines };
 };
 

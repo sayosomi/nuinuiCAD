@@ -182,6 +182,85 @@ describe("Duplicate as Snapshot planner and command", () => {
     }
   });
 
+  it.each([
+    { name: "multiline comment body", line: 3, character: 3 },
+    { name: "after comment opener", line: 2, character: 2 },
+    { name: "before comment closer", line: 4, character: 0 },
+    { name: "after inline group opener", line: 6, character: 9 },
+    { name: "before group closer", line: 8, character: 0 }
+  ])("refuses a cursor at $name without mutating Source or history (#1716)", ({ line, character }) => {
+    const source = [
+      "nui 1",
+      "point P = coordinate(x: 1, y: 2)",
+      "/* note",
+      "   caret here",
+      "*/",
+      "// outside",
+      "group G { // trailing comment includes } and {",
+      "  point A = coordinate(x: 5, y: 6)",
+      "}   // trailing comment includes }",
+      "point Q = coordinate(x: 3, y: 4)"
+    ].join("\n");
+    const { state, selectedElementIds } = setupSelectedDocument(source, ["point P"]);
+    const ui = useCadUiStore.getState();
+    const result = dispatchCommand("duplicateAsSnapshot", {
+      evaluation: evaluateElements(state.elements),
+      evaluationIsCurrent: true,
+      duplicateSnapshotSelectedElementIds: selectedElementIds,
+      duplicateSnapshotSourceCursor: { line, character },
+      duplicateSnapshotAuthorityIsCurrent: () => true,
+      duplicateSnapshotCanvasPresentation: presentation
+    });
+    expect(result).toMatchObject({ status: "rejected" });
+    const after = useCadDocumentStore.getState();
+    expect(after.sourceText).toBe(state.sourceText);
+    expect(after.past).toBe(state.past);
+    expect(after.future).toBe(state.future);
+    expect(after.selectionPast).toBe(state.selectionPast);
+    expect(after.selectionFuture).toBe(state.selectionFuture);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual(ui.selectedElementIds);
+  });
+
+  it.each([
+    { name: "before the multiline comment", line: 2, character: 0, insertionLine: 3 },
+    { name: "the root comment after the multiline comment", line: 5, character: 3, insertionLine: 6 },
+    { name: "before the opening brace", line: 6, character: 8, insertionLine: 10 },
+    { name: "after the closing brace", line: 8, character: 1, insertionLine: 10 }
+  ])("creates a real root snapshot at $name (#1716)", ({ line, character, insertionLine }) => {
+    const rows = [
+      "nui 1",
+      "point P = coordinate(x: 1, y: 2)",
+      "/* note",
+      "   caret here",
+      "*/",
+      "// outside",
+      "group G { // trailing comment includes } and {",
+      "  point A = coordinate(x: 5, y: 6)",
+      "}   // trailing comment includes }",
+      "point Q = coordinate(x: 3, y: 4)"
+    ];
+    const { state, selectedElementIds } = setupSelectedDocument(rows.join("\n"), ["point P"]);
+    const result = dispatchCommand("duplicateAsSnapshot", {
+      evaluation: evaluateElements(state.elements),
+      evaluationIsCurrent: true,
+      duplicateSnapshotSelectedElementIds: selectedElementIds,
+      duplicateSnapshotSourceCursor: { line, character },
+      duplicateSnapshotAuthorityIsCurrent: () => true,
+      duplicateSnapshotCanvasPresentation: presentation
+    });
+    expect(result).toMatchObject({ status: "applied" });
+    const after = useCadDocumentStore.getState();
+    const patchedRows = after.sourceText.split("\n");
+    expect(patchedRows.splice(insertionLine - 1, 3)).toEqual(["group {", "  point = coordinate(x: 1, y: 2)", "}"]);
+    expect(patchedRows).toEqual(rows);
+    const snapshot = after.elements.find(element => element.type === "group" && element.name === "" &&
+      !element.parentGroupId);
+    expect(snapshot).toBeDefined();
+    expect(after.elements.filter(element => element.parentGroupId === snapshot!.id))
+      .toMatchObject([{ type: "freePoint", x: 1, y: 2 }]);
+    expect(after.past).toHaveLength(state.past.length + 1);
+  });
+
   it("snapshots mixed unconnected geometry across groups with independent world-coordinate oracles", async () => {
     const original = compile(sourceFixture);
     const originalElements = original.doc.document.elements;
