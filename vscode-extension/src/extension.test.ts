@@ -12367,7 +12367,30 @@ it.each([
     expect(document.getText()).toBe(expectedSource);
     expect(editor.edit).not.toHaveBeenCalled();
     expect(mocks.rustProcesses.every(process => !process.dispose.mock.calls.length)).toBe(true);
-    if (traffic) return;
+    if (traffic) {
+      // Negative control on the same 1,200-padding Source and current local
+      // Host. Moving to a comment does not require an import or a rebuild.
+      setCaret(expectedSource.lastIndexOf("routine edit"));
+      expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
+        owner: "local", status: "current", documentVersion: document.version
+      });
+      const beforeUnsupported = trace.length;
+      await commandContext.run(true, () => run());
+      expect(pickers[1]?.items[0]).toMatchObject({
+        label: "Close", detail: expect.stringContaining("Place the cursor on a supported const")
+      });
+      const rejected = trace.slice(beforeUnsupported).filter(call => call.fromFeature);
+      expect(rejected.filter(call => call.operation === "target query")).toHaveLength(1);
+      expect(rejected.filter(call => [
+        "result read", "Rust request", "runtime factory", "compile/update", "graph"
+      ].includes(call.operation))).toEqual([]);
+      expect(runtimeCalls).toEqual([document.uri.toString()]);
+      expect(runtimeDisposals.map(spy => spy.mock.calls.length)).toEqual([1]);
+      expect(observationInstrumentation.languageSessions).toEqual(sessions);
+      expect(document.getText()).toBe(expectedSource);
+      expect(editor.edit).not.toHaveBeenCalled();
+      return;
+    }
 
     // A minimal but real compiled Source is sufficient for these authority
     // states; all guards still run through actual VS Code extension activation.
