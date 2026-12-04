@@ -6,6 +6,14 @@ const REPOSITORY = /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+$/u;
 const WEBHOOK_HOSTS = new Set(["discord.com", "discordapp.com"]);
 const BOT_LOGIN = "github-actions[bot]";
 
+// Report only messages constructed here from static labels and numeric HTTP
+// statuses. Client errors, response bodies and causes may include secrets.
+class NotificationFailure extends Error {}
+const httpDetail = status => Number.isInteger(status) && status >= 100 && status <= 599
+  ? `HTTP ${status}` : "invalid-status";
+const githubFailure = (stage, detail) =>
+  new NotificationFailure(`GitHub review notification request failed (${stage}, ${detail})`);
+
 const eventRequest = (event, repo) => {
   const repository = event?.repository;
   const owner = repository?.owner;
@@ -24,16 +32,18 @@ const eventRequest = (event, repo) => {
 const marker = (head, state) => `<!-- discord-review-ready:${head}:${state} -->`;
 
 const discordEndpoint = (secret) => {
+  const configured = typeof secret === "string" ? secret.trim() : "";
+  if (!configured) throw new NotificationFailure("Discord review notification webhook is not configured");
   let url;
   try {
-    url = new URL(secret?.trim());
+    url = new URL(configured);
   } catch {
-    throw new Error("Discord review notification webhook is not configured");
+    throw new NotificationFailure("Discord review notification webhook is invalid");
   }
   if (url.protocol !== "https:" || !WEBHOOK_HOSTS.has(url.hostname) ||
       url.username || url.password || url.port || url.hash ||
       !/^\/api\/(?:v[0-9]+\/)?webhooks\/[0-9]+\/[A-Za-z0-9_-]+$/u.test(url.pathname)) {
-    throw new Error("Discord review notification webhook is invalid");
+    throw new NotificationFailure("Discord review notification webhook is invalid");
   }
   url.searchParams.set("wait", "true");
   return url.href;
@@ -44,32 +54,41 @@ export const notifyDiscordReviewReady = async ({ event, environment = process.en
   const request = eventRequest(event, repo);
   if (!request) return "ignored";
   const token = environment.GITHUB_TOKEN;
-  if (!token) throw new Error("GitHub notification token is not configured");
+  if (!token) throw new NotificationFailure("GitHub notification token is not configured");
   const discordUrl = discordEndpoint(environment.DISCORD_WEBHOOK_URL);
   const { number, head, base } = request;
 
-  const api = async (path, method = "GET", body) => {
-    const response = await fetchImpl(`https://api.github.com/repos/${repo}${path}`, {
-      method,
-      redirect: "error",
-      signal: AbortSignal.timeout(20_000),
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
-        "X-GitHub-Api-Version": "2022-11-28",
-        ...(body ? { "Content-Type": "application/json" } : {})
-      },
-      ...(body ? { body: JSON.stringify(body) } : {})
-    });
-    if (!response.ok) throw new Error(`GitHub review notification request failed (${response.status})`);
-    return response.json();
+  const api = async (stage, path, method = "GET", body) => {
+    let response;
+    try {
+      response = await fetchImpl(`https://api.github.com/repos/${repo}${path}`, {
+        method,
+        redirect: "error",
+        signal: AbortSignal.timeout(20_000),
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+          ...(body ? { "Content-Type": "application/json" } : {})
+        },
+        ...(body ? { body: JSON.stringify(body) } : {})
+      });
+    } catch {
+      throw githubFailure(stage, "transport");
+    }
+    if (!response.ok) throw githubFailure(stage, httpDetail(response.status));
+    try {
+      return await response.json();
+    } catch {
+      throw githubFailure(stage, "invalid-json");
+    }
   };
-  const current = async () => {
-    const pr = await api(`/pulls/${number}`);
+  const current = async stage => {
+    const pr = await api(stage, `/pulls/${number}`);
     return pr?.number === number && pr.state === "open" && pr.draft === false &&
       pr.base?.ref === base && pr.base.repo?.full_name === repo && pr.head?.sha === head;
   };
-  if (!await current()) return "stale";
+  if (!await current("pr-read")) return "stale";
 
   const commentsPath = `/issues/${number}/comments`;
   const statuses = ["sending", "sent", "stale", "unknown"].map(state => marker(head, state));
@@ -77,21 +96,21 @@ export const notifyDiscordReviewReady = async ({ event, environment = process.en
   // per PR; persist a claim before calling Discord and never replay a claim
   // whose delivery may have happened (including a cancelled runner).
   for (let page = 1; ; page++) {
-    if (page > 50) throw new Error("Review notification history exceeds the checked page limit");
-    const comments = await api(`${commentsPath}?per_page=100&page=${page}`);
-    if (!Array.isArray(comments)) throw new Error("Invalid GitHub comments response");
+    if (page > 50) throw new NotificationFailure("Review notification history exceeds the checked page limit");
+    const comments = await api("comments-read", `${commentsPath}?per_page=100&page=${page}`);
+    if (!Array.isArray(comments)) throw new NotificationFailure("Invalid GitHub comments response");
     if (comments.some(comment => comment.user?.login === BOT_LOGIN &&
         comment.user.type === "Bot" && statuses.includes(comment.body))) return "duplicate";
     if (comments.length < 100) break;
   }
 
-  const claim = await api(commentsPath, "POST", { body: marker(head, "sending") });
+  const claim = await api("claim-create", commentsPath, "POST", { body: marker(head, "sending") });
   if (!Number.isSafeInteger(claim?.id) || claim.id < 1 ||
       claim.user?.login !== BOT_LOGIN || claim.user.type !== "Bot") {
-    throw new Error("Discord review notification claim could not be verified");
+    throw new NotificationFailure("Discord review notification claim could not be verified");
   }
-  const finish = state => api(`/issues/comments/${claim.id}`, "PATCH", { body: marker(head, state) });
-  if (!await current()) {
+  const finish = state => api("claim-finalize", `/issues/comments/${claim.id}`, "PATCH", { body: marker(head, state) });
+  if (!await current("pr-recheck")) {
     await finish("stale");
     return "stale";
   }
@@ -107,15 +126,18 @@ export const notifyDiscordReviewReady = async ({ event, environment = process.en
         allowed_mentions: { parse: [] }
       })
     });
-    if (!response.ok) throw new Error("Discord rejected the notification");
+    if (!response.ok) throw new NotificationFailure(httpDetail(response.status));
     const message = await response.json();
     if (typeof message?.id !== "string" || !/^[0-9]+$/u.test(message.id)) {
-      throw new Error("Discord did not confirm a message ID");
+      throw new NotificationFailure("missing-message-id");
     }
-  } catch {
-    // Never print errors from the Discord client: they could contain the URL.
-    try { await finish("unknown"); } catch { /* The existing claim still prevents replay. */ }
-    throw new Error("Discord review notification unconfirmed; not safe to resend automatically");
+  } catch (error) {
+    const detail = error instanceof NotificationFailure ? error.message : "transport-or-invalid-json";
+    let receipt = "unknown";
+    try { await finish("unknown"); } catch { receipt = "claim-finalize-failed"; }
+    throw new NotificationFailure(
+      `Discord review notification unconfirmed (discord-send, ${detail}, ${receipt}); do not resend automatically`
+    );
   }
   await finish("sent");
   return "sent";
@@ -123,12 +145,18 @@ export const notifyDiscordReviewReady = async ({ event, environment = process.en
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, "utf8"));
+    let event;
+    try {
+      event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, "utf8"));
+    } catch {
+      throw new NotificationFailure("GitHub notification event could not be read");
+    }
     const result = await notifyDiscordReviewReady({ event });
     console.log(`Discord review notification: ${result}`);
-  } catch {
-    // Keep even unexpected HTTP/client details out of this secret-bearing job.
-    console.error("Discord review notification failed; check the PR delivery marker before retrying");
+  } catch (error) {
+    console.error(error instanceof NotificationFailure
+      ? error.message
+      : "Discord review notification failed unexpectedly; check the PR delivery marker before retrying");
     process.exitCode = 1;
   }
 }
