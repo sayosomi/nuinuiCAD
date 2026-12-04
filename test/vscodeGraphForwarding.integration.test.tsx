@@ -4348,11 +4348,33 @@ line Joined = join(paths: ${paths}, closed: false)`;
       "svg FinishedSVG(layout: Layout, layers: [finished])",
       "svg DraftSVG(layout: Layout, layers: [draft])"
     ].join("\n");
+    const single = [
+      "nui 1", "layer draft", "layer finished", "group G {",
+      "  line Base in draft = segment(start: (10,10), end: (110,10))",
+      "  point Cut = coordinate(x: 50, y: 10)",
+      "  for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "    point Bound = coordinate(x: 70, y: 10 + 10*i)",
+      "    extract E in finished(source: Base, parts: [lower: start..Cut, upper in draft: Bound..end])",
+      "    move E::lower(from: (0,0), to: (0,20*i))",
+      "  }", "}", "layout Layout {", "  place G(at: (0,0))", "}",
+      "svg FinishedSVG(layout: Layout, layers: [finished])",
+      "svg DraftSVG(layout: Layout, layers: [draft])"
+    ].join("\n");
     const displaced = { zoom: 1, panX: 100, panY: -50 };
     // At zoom 1, screen center (250, 200) plus pan (100, -50) maps world
     // (x, y) to (350 + x, 150 - y). The draw oracle does not use the renderer's transform.
     const verticalStrokes = [360, 370, 380].map(x => [x, 150, x, 140]);
     const lowerStrokes = [140, 120, 90, 70].map(y => [360, y, 400, y]);
+    const baseStroke = [360, 140, 460, 140];
+    const upperStroke = [420, 140, 460, 140];
+    const ordered = (strokes: number[][]) => [...strokes].sort((a, b) =>
+      a[0]! - b[0]! || a[1]! - b[1]! || a[2]! - b[2]! || a[3]! - b[3]!);
+    const expectViewport = (viewport: typeof displaced, expected: typeof displaced, label: string) => {
+      expect.soft(viewport.zoom, label).toBeCloseTo(expected.zoom, 8);
+      expect.soft(viewport.panX, label).toBeCloseTo(expected.panX, 8);
+      expect.soft(viewport.panY, label).toBeCloseTo(expected.panY, 8);
+    };
+    const singleFit = { zoom: 4.36, panX: -261.6, panY: 87.2 };
     const cases = [
       { name: "F1", source: f1, probe: "Mark", count: 3, expected: { zoom: 21.8, panX: -436, panY: 109 } },
       { name: "root only", source: rootOnly, probe: "Root10", count: 3, expected: { zoom: 21.8, panX: -436, panY: 109 } },
@@ -4361,7 +4383,9 @@ line Joined = join(paths: ${paths}, closed: false)`;
       { name: "F2 error", source: f2, probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 2 },
       { name: "F2 repaired", source: f2.replace("10 + 10*inner", "10"), probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 0, edit: true },
       { name: "F2 reintroduced error", source: f2, probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 2, edit: true },
-      { name: "F2 recovered again", source: f2.replace("10 + 10*inner", "10"), probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 0, edit: true }
+      { name: "F2 recovered again", source: f2.replace("10 + 10*inner", "10"), probe: "G", count: 4, expected: { zoom: 4.8, panX: -144, panY: 216 }, finished: true, errors: 0, edit: true },
+      { name: "D1 single-for error", source: single, probe: "G", count: 2, expected: singleFit, errors: 1, single: true },
+      { name: "D3 single-for repaired", source: single.replace("10 + 10*i", "10"), probe: "G", count: 2, expected: singleFit, errors: 0, single: true, edit: true }
     ];
     const rootUri = "file:///tmp/issue-1952/root.nui";
     const view = render(<VSCodeApp api={api} />);
@@ -4383,12 +4407,81 @@ line Joined = join(paths: ${paths}, closed: false)`;
         await waitFor(() => expect(canvas.productionFrames.slice(frameStart).some(frame =>
           frame.documentVersion === version && frame.hostRootDocumentId === rootUri && frame.isCurrentDraw && !frame.isProjectedDraw
         ), fixture.name).toBe(true));
-        if (fixture.finished) {
+        const requestsBeforeFit = requests.length;
+        const selectionBeforeFit = useCadUiStore.getState().selectedElementIds;
+        if (fixture.finished || fixture.single) {
           const layers = drawingSurface.props!.hostAdapter.canvasLayerPresentation!.layers;
           const draft = layers.find(layer => layer.name === "draft");
           if (!draft) throw new Error("F2 missing draft layer");
           act(() => {
             useCadUiStore.getState().setShowCanvasPoints(false);
+            if (useCadUiStore.getState().hiddenCanvasLayerIds.has(draft.id)) {
+              useCadUiStore.getState().toggleCanvasLayerVisibility(draft.id);
+            }
+            useCadUiStore.getState().setCanvasViewport(displaced);
+          });
+          const fullDrawn = drawnSegments.filter(([x,y,xx,yy]) =>
+            y === yy && Math.abs(x - xx) <= 100 && x >= 360 && xx <= 460);
+          const fullEvaluation = drawingSurface.props!.evaluation;
+          const expectedOwnerPaths = fixture.single ? [[0], [1]] : [[0, 0], [0, 1], [1, 0], [1, 1]];
+          const failed = fixture.errors ?? 0;
+          const upper = (fullEvaluation.forGroupGeneratedRows ?? []).filter(row => row.elementName.endsWith(" upper"));
+          const failedIds = new Set(fullEvaluation.errors.map(error => error.elementId));
+          const upperEvidence = upper.map(row => ({
+            id: row.generatedElementId,
+            template: row.templateElementId,
+            path: row.occurrencePath.map(step => step.iterationIndex),
+            computed: fullEvaluation.computedGeometry.has(row.generatedElementId),
+            failed: failedIds.has(row.generatedElementId)
+          })).sort((left, right) => left.path.join(".").localeCompare(right.path.join(".")));
+          expect(upperEvidence.map(({ path, computed, failed: isFailed }) => [path, computed, isFailed]), fixture.name)
+            .toEqual(expectedOwnerPaths.map(path => {
+              const offSource = failed > 0 && path.at(-1) === 1;
+              return [path, !offSource, offSource];
+            }));
+          expect(failedIds.size, fixture.name).toBe(failed);
+          const runtimePublication = () => api.postMessage.mock.calls.map(([message]) => message).findLast(message =>
+            message.type === "runtimeDiagnosticsPublication" && message.documentVersion === version);
+          const boundFrom = fixture.source.indexOf("Bound..end");
+          expect(boundFrom).toBeGreaterThan(0);
+          const boundSegment = { from: boundFrom, to: boundFrom + "Bound".length };
+          await waitFor(() => {
+            const publication = runtimePublication();
+            expect(publication?.type, fixture.name).toBe("runtimeDiagnosticsPublication");
+            if (publication?.type !== "runtimeDiagnosticsPublication" || !publication.diagnostics) {
+              throw new Error("Expected a current standalone Source publication");
+            }
+            expect(publication.diagnostics, fixture.name).toEqual(Array.from({ length: failed }, () =>
+              expect.objectContaining({
+                severity: "error",
+                origin: "runtime",
+                message: "Extract interval failed: off-source.",
+                physicalSpan: expect.objectContaining({ segments: [boundSegment] })
+              })));
+          });
+          const expectedBase = fixture.single ? [baseStroke] : [baseStroke, baseStroke];
+          const expectedLower = fixture.single ? lowerStrokes.slice(0, 2) : lowerStrokes;
+          const expectedFullStrokes = [...expectedBase, ...expectedLower,
+            ...Array.from({ length: expectedOwnerPaths.length - failed }, () => upperStroke)];
+          // Failed upper occurrences share a stroke with valid ones when repaired.
+          // Compare the full stroke multiset, not a set or only the outer bounds:
+          // counting a retained upper as current would add a duplicate stroke.
+          expect(ordered(fullDrawn), fixture.name).toEqual(ordered(expectedFullStrokes));
+          if (fixture.finished) {
+            const before = useCadUiStore.getState().canvasViewport;
+            await send({ type: "canvasCommand", commandId: "fitDrawing" });
+            const after = useCadUiStore.getState().canvasViewport;
+            const expected = { zoom: 4.36, panX: -261.6, panY: 196.2 };
+            expectViewport(after, expected, fixture.name + " all layers");
+            console.info("#1952 all layers", fixture.name, JSON.stringify({
+              before, after, expected, upperEvidence, strokes: fullDrawn, diagnostics: runtimePublication()
+            }));
+          } else {
+            console.info("#1952 all layers", fixture.name, JSON.stringify({
+              upperEvidence, strokes: fullDrawn, diagnostics: runtimePublication()
+            }));
+          }
+          if (fixture.finished) act(() => {
             if (!useCadUiStore.getState().hiddenCanvasLayerIds.has(draft.id)) {
               useCadUiStore.getState().toggleCanvasLayerVisibility(draft.id);
             }
@@ -4406,16 +4499,20 @@ line Joined = join(paths: ${paths}, closed: false)`;
         const generatedVisible = (evaluation.forGroupGeneratedRows ?? []).filter(row => visible.has(row.generatedElementId));
         const before = useCadUiStore.getState().canvasViewport;
         const drawn = [...drawnSegments];
-        const requestsBeforeFit = requests.length;
-        const selectionBeforeFit = useCadUiStore.getState().selectedElementIds;
         await send({ type: "canvasCommand", commandId: "fitDrawing" });
         const after = useCadUiStore.getState().canvasViewport;
         expect(requests).toHaveLength(requestsBeforeFit);
         expect(useCadUiStore.getState().selectedElementIds).toEqual(selectionBeforeFit);
         console.info("#1952", fixture.name, JSON.stringify({
-          version, request: request.id, before, after,
+          version, request: request.id, rect: { width: 500, height: 400 }, before, after, expected: fixture.expected,
+          revision: [canvas.productionFrames.at(-1)?.hostRootDocumentId, canvas.productionFrames.at(-1)?.hostDocumentEpoch,
+            canvas.productionFrames.at(-1)?.documentVersion, canvas.productionFrames.at(-1)?.isCurrentDraw,
+            canvas.productionFrames.at(-1)?.isProjectedDraw, useCadDocumentStore.getState().compiledDocumentRevision],
+          visible: [...visible],
+          enabled: [...(evaluation.effectiveEnabledElementIds ?? [])],
+          evaluated: [...(evaluation.evaluatedElementIds ?? [])],
           generated: generatedVisible.map(row => [
-            row.generatedElementId, row.elementType, row.elementName,
+            row.generatedElementId, row.templateElementId, row.occurrencePath.map(step => step.iterationIndex), row.elementType, row.elementName,
             hostAdapter.elements.find(element => element.id === row.templateElementId)?.type,
             evaluation.evaluatedElementIds?.has(row.generatedElementId),
             evaluation.effectiveEnabledElementIds?.has(row.generatedElementId),
@@ -4429,35 +4526,24 @@ line Joined = join(paths: ${paths}, closed: false)`;
           lines: drawn.filter(([x, y, xx, yy]) => (x === xx ? Math.abs(y - yy) < 50 : y === yy && Math.abs(x - xx) < 120))
         }));
         expect(generatedVisible.every(row => !selection.has(row.generatedElementId))).toBe(true);
-        const expectedStrokes = fixture.finished ? lowerStrokes : fixture.name === "mixed"
+        const expectedStrokes = fixture.single ? drawn : fixture.finished ? lowerStrokes : fixture.name === "mixed"
           ? [...verticalStrokes, [550, 150, 550, 140]]
           : fixture.count ? verticalStrokes : [];
-        expect(drawn.filter(([x, y, xx, yy]) => (x === xx ? Math.abs(y - yy) < 50 : y === yy && Math.abs(x - xx) < 120))
+        if (!fixture.single) expect(drawn.filter(([x, y, xx, yy]) => (x === xx ? Math.abs(y - yy) < 50 : y === yy && Math.abs(x - xx) < 120))
           .sort((a, b) => a[0] - b[0] || a[1] - b[1]), fixture.name)
           .toEqual([...expectedStrokes].sort((a, b) => a[0] - b[0] || a[1] - b[1]));
         expect(evaluation.errors, fixture.name).toHaveLength(fixture.errors ?? 0);
         if (fixture.finished) {
           expect(generatedVisible.filter(row => row.elementType === "materializedPath"), fixture.name).toHaveLength(4);
           expect(evaluation.errors.every(error => error.elementName.endsWith(" upper")), fixture.name).toBe(true);
-        } else {
+        } else if (!fixture.single) {
           expect(canvas.productionFrames.at(-1)?.drawablePrimitiveCount, fixture.name).toBe(fixture.count);
         }
-        expect.soft(after.zoom, fixture.name).toBeCloseTo(fixture.expected.zoom, 8);
-        expect.soft(after.panX, fixture.name).toBeCloseTo(fixture.expected.panX, 8);
-        expect.soft(after.panY, fixture.name).toBeCloseTo(fixture.expected.panY, 8);
-        if (fixture.name === "F2 recovered again") {
-          // The same document with draft visible includes Base/upper, not just lower.
+        expectViewport(after, fixture.expected, fixture.name);
+        if (fixture.finished) {
           const draft = hostAdapter.canvasLayerPresentation?.layers.find(layer => layer.name === "draft");
           if (!draft) throw new Error("F2 missing draft layer");
-          act(() => {
-            useCadUiStore.getState().toggleCanvasLayerVisibility(draft.id);
-            useCadUiStore.getState().setCanvasViewport(displaced);
-          });
-          await send({ type: "canvasCommand", commandId: "fitDrawing" });
-          const full = useCadUiStore.getState().canvasViewport;
-          expect.soft(full.zoom).toBeCloseTo(4.36, 8);
-          expect.soft(full.panX).toBeCloseTo(-261.6, 8);
-          expect.soft(full.panY).toBeCloseTo(196.2, 8);
+          act(() => useCadUiStore.getState().toggleCanvasLayerVisibility(draft.id));
         }
       }
     } finally {
