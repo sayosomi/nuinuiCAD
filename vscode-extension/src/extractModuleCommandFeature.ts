@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { isWritableNuiSourceEditor } from "./sourceEditorAvailability";
 import {
   planExtractModule,
   type ExtractModulePlan,
@@ -481,19 +482,27 @@ export const registerVscodeExtractModuleCommandFeature = ({
   const refreshContext = (): void => {
     if (disposed) return;
     const sourceEditor = activeSourceEditor();
-    const sourceInvocation = collectExtractModuleSourceTargets(sourceEditor, languageAnalysisSessionFor);
-    if (sourceInvocation) {
-      setContexts(sourceInvocation.targets.length > 0, false);
+    if (sourceEditor) {
+      setContexts(isWritableNuiSourceEditor(sourceEditor), false);
       return;
     }
     const endpoint = activeCanvasEndpoint();
     setContexts(false, endpoint ? canvasTargetsFor(endpoint).length > 0 : false);
   };
 
+  const sourceInvocationFor = (editor: vscode.TextEditor | undefined) => {
+    if (!isWritableNuiSourceEditor(editor)) return null;
+    try {
+      return collectExtractModuleSourceTargets(editor, languageAnalysisSessionFor);
+    } catch {
+      return null;
+    }
+  };
+
   const execute = async (): Promise<void> => {
     if (disposed) return;
     const displayLanguage = displayLanguageFor();
-    const sourceInvocation = collectExtractModuleSourceTargets(activeSourceEditor(), languageAnalysisSessionFor);
+    const sourceEditor = activeSourceEditor();
     let origin: "source" | "canvas";
     let editor: vscode.TextEditor;
     let exact: ExactSourceState;
@@ -501,7 +510,20 @@ export const registerVscodeExtractModuleCommandFeature = ({
     let capturedCanvasFingerprint: string | null = null;
     let targets: readonly StatementIdentity[];
 
-    if (sourceInvocation) {
+    if (sourceEditor) {
+      if (!isWritableNuiSourceEditor(sourceEditor)) {
+        void vscode.window.showErrorMessage(
+          extractModuleTranslatorFor(displayLanguage)("extractModule.source.writable")
+        );
+        return;
+      }
+      const sourceInvocation = sourceInvocationFor(sourceEditor);
+      if (!sourceInvocation) {
+        void vscode.window.showErrorMessage(
+          extractModuleTranslatorFor(displayLanguage)("extractModule.exactCurrent")
+        );
+        return;
+      }
       if (sourceInvocation.targets.length === 0) {
         void vscode.window.showErrorMessage(
           extractModuleTranslatorFor(displayLanguage)("extractModule.source.noTarget")
@@ -601,7 +623,7 @@ export const registerVscodeExtractModuleCommandFeature = ({
     }
 
     const currentSourceInvocation = origin === "source"
-      ? collectExtractModuleSourceTargets(activeSourceEditor(), languageAnalysisSessionFor)
+      ? sourceInvocationFor(activeSourceEditor())
       : null;
     const currentEndpoint = origin === "canvas" ? activeCanvasEndpoint() : null;
     const currentCanvasSnapshot = currentEndpoint ? canvasObservationFor(currentEndpoint) : null;
@@ -742,9 +764,6 @@ export const registerVscodeExtractModuleCommandFeature = ({
     void execute();
   });
   const activeEditorListener = vscode.window.onDidChangeActiveTextEditor(() => refreshContext());
-  const selectionListener = vscode.window.onDidChangeTextEditorSelection((event) => {
-    if (event.textEditor === activeSourceEditor()) refreshContext();
-  });
   const tabGroups = vscode.window.tabGroups as typeof vscode.window.tabGroups & {
     onDidChangeTabs?: (listener: () => void) => vscode.Disposable;
     onDidChangeTabGroups?: (listener: () => void) => vscode.Disposable;
@@ -756,7 +775,6 @@ export const registerVscodeExtractModuleCommandFeature = ({
   const disposable = vscode.Disposable.from(
     command,
     activeEditorListener,
-    selectionListener,
     ...tabListeners,
     { dispose: () => {
       disposed = true;

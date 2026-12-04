@@ -27,6 +27,10 @@ export const extractModuleTranslationCatalog = {
     en: "Rename module...",
     ja: "Module 名を変更..."
   },
+  "extractModule.source.writable": {
+    en: "nuinuiCAD: This command requires a writable .nui Source editor.",
+    ja: "nuinuiCAD: このコマンドには書き込み可能な .nui の Source エディターが必要です。"
+  },
   "extractModule.source.noTarget": {
     en: "nuinuiCAD: No authored Extract target is selected at the current Source position.",
     ja: "nuinuiCAD: 現在の Source 位置に、抽出する authored 対象が選択されていません。"

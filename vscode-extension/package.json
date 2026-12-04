@@ -129,13 +129,13 @@
         "command": "nuinuiCAD.inlineModuleInstance",
         "key": "ctrl+shift+alt+l",
         "mac": "ctrl+shift+l",
-        "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.inlineModuleSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.inlineModuleCanvasTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
+        "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.inlineModuleCanvasTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
       },
       {
         "command": "nuinuiCAD.extractModule",
         "key": "ctrl+shift+alt+x",
         "mac": "ctrl+shift+x",
-        "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.extractModuleSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.extractModuleCanvasTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
+        "when": "(editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.extractModuleCanvasTarget && !inputFocus && !nuinuiCAD.webviewEditableFocus)"
       },
       {
         "command": "nuinuiCAD.selectInstance",
@@ -728,14 +728,14 @@
         "title": "%command.inlineModuleInstance.title%",
         "shortTitle": "%command.inlineModuleInstance.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.inlineModuleSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.inlineModuleCanvasTarget)"
+        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.inlineModuleCanvasTarget)"
       },
       {
         "command": "nuinuiCAD.extractModule",
         "title": "%command.extractModule.title%",
         "shortTitle": "%command.extractModule.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.extractModuleSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.extractModuleCanvasTarget)"
+        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.extractModuleCanvasTarget)"
       },
       {
         "command": "nuinuiCAD.goToSourceDefinition",

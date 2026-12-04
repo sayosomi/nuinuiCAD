@@ -11,6 +11,14 @@ import {
 } from "./localization";
 
 export const inlineModuleTranslationCatalog = {
+  "inlineModule.source.writable": {
+    en: "nuinuiCAD: This command requires a writable .nui Source editor.",
+    ja: "nuinuiCAD: このコマンドには書き込み可能な .nui の Source エディターが必要です。"
+  },
+  "inlineModule.source.exactCurrent": {
+    en: "nuinuiCAD: Inline Module requires a current Source semantic snapshot.",
+    ja: "nuinuiCAD: Inline Module には現在の Source の意味解析スナップショットが必要です。"
+  },
   "inlineModule.source.noTarget": {
     en: "nuinuiCAD: No authored Module instance is selected at the current Source position.",
     ja: "nuinuiCAD: 現在の Source 位置に、インライン化する authored Module instance が選択されていません。"
