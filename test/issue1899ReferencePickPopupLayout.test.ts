@@ -56,7 +56,8 @@ import { VSCodeReferencePickOverlay } from "./src/vscode/VSCodeReferencePickOver
 import { CanvasCandidateMenus } from "./src/components/CanvasCandidateMenus";
 import { CanvasLayerPanel } from "./src/components/CanvasLayerPanel";
 import { VSCodeCanvasRibbonOverlay } from "./src/vscode/VSCodeCanvasRibbonOverlay";
-import { CanvasModeStatus } from "./src/components/CanvasModeStatus";
+import { PickModeStatusView } from "./src/components/PickModeStatus";
+import { VSCodeReferencePickModeStatus } from "./src/vscode/VSCodeReferencePickModeStatus";
 
 const h = React.createElement;
 const numericLineElement = {
@@ -181,11 +182,23 @@ const canvasFocusRef = createRef();
 const root = createRoot(document.getElementById("canvas-root"));
 let chromeHeight = 56;
 let activeScenario = "browse";
+let activeStatusProfile = "fixture";
+let activeStatusContext = null;
 const pointerHoverEvents = [];
 const canonicalFixtureRibbonPositions = {
   viewport: { x: 8, y: 120 },
   display: { x: 8, y: 160 },
   grid: { x: 8, y: 200 }
+};
+const tallCanonicalFixtureRibbonPositions = {
+  viewport: { x: 8, y: 160 },
+  display: { x: 8, y: 200 },
+  grid: { x: 8, y: 240 }
+};
+const productionStatusRibbonPositions = {
+  viewport: { x: 8, y: 210 },
+  display: { x: 8, y: 250 },
+  grid: { x: 8, y: 290 }
 };
 const selected = [];
 const selectedProperties = [];
@@ -242,28 +255,57 @@ const hostAdapter = {
   resolveImageSourceUrl: (path) => path,
   renderCanvasModeChrome: () => {
     if (chromeHeight <= 0 || activeScenario === "cancelled" || activeScenario === "ordinaryOverlap") return null;
+    const canonicalScenario = activeScenario === "legalBrowse" || activeScenario === "legalTargetBound";
+    const contentHeight = Math.max(0, chromeHeight - 12);
+    const cancelPick = () => {
+      modeBarActivations.push("cancel");
+      canceled.push(activeSessions[activeScenario].request.requestId);
+      activeScenario = "cancelled";
+      render();
+    };
+    const status = canonicalScenario && activeStatusProfile === "production"
+      ? h(VSCodeReferencePickModeStatus, {
+          session: activeSessions[activeScenario],
+          context: activeStatusContext,
+          onFinish: () => modeBarActivations.push("finish"),
+          onCopy: () => modeBarActivations.push("copy"),
+          onInsert: () => modeBarActivations.push("insert"),
+          onCancel: cancelPick
+        })
+      : canonicalScenario
+        ? h("div", { "data-reference-pick-ui": "true", style: { display: "contents" } },
+          h(PickModeStatusView, { model: {
+              targetLabel: activeScenario === "legalBrowse" ? "Browse" : "Target",
+              instruction: "Pick.",
+            finishLabel: "Insert",
+            finishDisabled: true,
+            compactReferencePick: true,
+            actions: [{ label: "Cancel", onClick: cancelPick }],
+            onFinish: () => modeBarActivations.push("finish")
+          } }))
+      : h("aside", {
+          className: "canvas-mode-status",
+          role: "status",
+          "data-canvas-mode-status": "true",
+          style: {
+            height: "100%",
+            minHeight: 0,
+            boxSizing: "border-box",
+            flexWrap: "nowrap",
+            alignItems: "center",
+            overflow: "hidden"
+          }
+        }, contentHeight >= 26 ? [
+          h("span", { key: "label" }, "Pick"),
+          h("button", { key: "cancel", type: "button", onClick: cancelPick }, "Cancel")
+        ] : null);
     return h("div", {
       "data-issue1899-chrome-content": "true",
-      style: { height: String(Math.max(0, chromeHeight - 12)) + "px", width: "100%" }
-    }, h(CanvasModeStatus, {
-      model: {
-        title: "PICK MODE",
-        instruction: "Reference Pick active",
-        finishLabel: "Finish",
-        finishHint: "Press Enter to finish",
-        finishDisabled: true,
-        onFinish: () => modeBarActivations.push("finish"),
-        actions: [{
-          label: "Cancel",
-          onClick: () => {
-            modeBarActivations.push("cancel");
-            canceled.push(activeSessions[activeScenario].request.requestId);
-            activeScenario = "cancelled";
-            render();
-          }
-        }]
-      },
-    }));
+      style: {
+        ...(canonicalScenario ? { minHeight: String(contentHeight) + "px" } : { height: String(contentHeight) + "px" }),
+        width: "100%"
+      }
+    }, status);
   },
   renderHostDrawingOverlay: (viewportSize, layout) => {
     if (activeScenario === "cancelled") return null;
@@ -335,7 +377,9 @@ const hostAdapter = {
       canvasFocusRef,
       canvasViewport: viewport,
       canvasRibbonPositions: activeScenario === "legalBrowse" || activeScenario === "legalTargetBound"
-        ? canonicalFixtureRibbonPositions
+        ? activeStatusProfile === "production"
+          ? productionStatusRibbonPositions
+          : viewportSize.height >= 400 ? tallCanonicalFixtureRibbonPositions : canonicalFixtureRibbonPositions
         : {},
       viewportSize,
       canvasModeChromeHeight: layout?.canvasModeChromeHeight,
@@ -368,6 +412,7 @@ render();
 window.issue1899Fixture = {
   render,
   setScenario: (scenario) => { activeScenario = scenario; render(); },
+  setStatusProfile: (profile) => { activeStatusProfile = profile; render(); },
   setChromeHeight: (height) => { chromeHeight = height; render(); },
   installLegalFixture: (payload) => {
     activeElements = payload.elements;
@@ -384,6 +429,7 @@ window.issue1899Fixture = {
       forGroupGeneratedRows: payload.forGroupGeneratedRows
     };
     activeSessions = { legalBrowse: payload.browseSession, legalTargetBound: payload.targetBoundSession };
+    activeStatusContext = payload.statusContext;
     activeLayerPresentation = {
       layers: payload.layers,
       hiddenLayerIds: new Set(payload.hiddenLayerIds)
@@ -496,6 +542,7 @@ const compileCombinedFixture = () => {
   const targetBoundSession = startSession(1900, "target-bound");
   return {
     compiled,
+    source,
     evaluation,
     browseCandidates,
     layerPresentation,
@@ -512,6 +559,10 @@ const browserPayloadFor = (fixture: ReturnType<typeof compileCombinedFixture>) =
   effectiveVisibleElementIds: [...fixture.evaluation.effectiveVisibleElementIds],
   effectiveEnabledElementIds: [...fixture.evaluation.effectiveEnabledElementIds],
   forGroupGeneratedRows: [...(fixture.evaluation.forGroupGeneratedRows ?? [])],
+  statusContext: {
+    source: fixture.source,
+    compiled: { statements: fixture.compiled.statements }
+  },
   layers: fixture.layerPresentation.layers,
   hiddenLayerIds: [...fixture.layerPresentation.hiddenLayerIds],
   browseSession: fixture.browseSession,
@@ -548,6 +599,7 @@ const independentVisibleBounds = (width: number, height: number, topInset: numbe
 type Issue1899FixtureApi = {
   render: () => void;
   setScenario: (scenario: "browse" | "targetBound" | "targetBoundDisclosure" | "numericProperty" | "legalBrowse" | "legalTargetBound" | "ordinaryOverlap") => void;
+  setStatusProfile: (profile: "fixture" | "production") => void;
   setChromeHeight: (height: number) => void;
   installLegalFixture: (payload: {
     elements: unknown[];
@@ -556,6 +608,10 @@ type Issue1899FixtureApi = {
     effectiveVisibleElementIds: string[];
     effectiveEnabledElementIds: string[];
     forGroupGeneratedRows: unknown[];
+    statusContext: {
+      source: { normalizedSource: string; sourceRevision: number };
+      compiled: { statements: unknown[] };
+    };
     layers: { id: string; name: string; label: string; isDefault: boolean }[];
     hiddenLayerIds: string[];
     browseSession: VscodeReferencePickCanvasSession;
@@ -670,6 +726,93 @@ const popupMetrics = async (page: import("playwright").Page, selector: string) =
     };
   });
 
+const canonicalChromeGeometry = async (page: import("playwright").Page) =>
+  page.evaluate(() => {
+    const viewport = document.querySelector<HTMLElement>(".canvas-viewport")!;
+    const viewportRect = viewport.getBoundingClientRect();
+    const chrome = viewport.querySelector<HTMLElement>(".canvas-mode-chrome");
+    const content = viewport.querySelector<HTMLElement>("[data-issue1899-chrome-content]");
+    const status = viewport.querySelector<HTMLElement>(".canvas-mode-status");
+    const rect = (element: Element | null) => {
+      if (!element) return null;
+      const bounds = element.getBoundingClientRect();
+      return {
+        left: bounds.left - viewportRect.left,
+        right: bounds.right - viewportRect.left,
+        top: bounds.top - viewportRect.top,
+        bottom: bounds.bottom - viewportRect.top,
+        width: bounds.width,
+        height: bounds.height
+      };
+    };
+    const chromeRect = rect(chrome);
+    const statusRect = rect(status);
+    return {
+      viewport: { width: viewport.clientWidth, height: viewport.clientHeight },
+      chrome: chromeRect,
+      content: rect(content),
+      status: statusRect,
+      statusContained: Boolean(chromeRect && statusRect &&
+        statusRect.left >= chromeRect.left - 0.5 && statusRect.right <= chromeRect.right + 0.5 &&
+        statusRect.top >= chromeRect.top - 0.5 && statusRect.bottom <= chromeRect.bottom + 0.5),
+      measuredInset: Number(viewport.querySelector<HTMLElement>(".canvas-drawing-layer")?.dataset.canvasModeCropHeight ?? "NaN")
+    };
+  });
+
+const pickBarLayoutMetrics = async (page: import("playwright").Page) =>
+  page.locator(".canvas-mode-chrome .canvas-mode-status").evaluate(status => {
+    const rect = status.getBoundingClientRect();
+    const textElements = Array.from(status.querySelectorAll<HTMLElement>(
+      ".canvas-mode-status-copy > strong, .canvas-mode-status-copy > small"
+    ));
+    const textLineCount = textElements.reduce((total, element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return total + Math.max(range.getClientRects().length, 1);
+    }, 0);
+    const childRows = [...new Set(Array.from(status.children).map(child =>
+      Math.round(child.getBoundingClientRect().top * 2) / 2
+    ))];
+    return {
+      rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
+      textLineCount,
+      childRows
+    };
+  });
+
+const nearChromeCanonicalSeamAnchor = async (page: import("playwright").Page) => {
+  const geometry = await canonicalChromeGeometry(page);
+  expect(geometry.chrome, JSON.stringify(geometry)).not.toBeNull();
+  expect(geometry.status, JSON.stringify(geometry)).not.toBeNull();
+  expect(geometry.statusContained, JSON.stringify(geometry)).toBe(true);
+  const seamVector = { x: 282, y: -164 };
+  const seamLength = Math.hypot(seamVector.x, seamVector.y);
+  const probeOffset = {
+    x: (-seamVector.y / seamLength) * 3,
+    y: (seamVector.x / seamLength) * 3
+  };
+  const probeStart = {
+    x: geometry.viewport.width / 2 - 140 + probeOffset.x,
+    y: geometry.viewport.height / 2 - 56 - probeOffset.y
+  };
+  const probeEnd = {
+    x: geometry.viewport.width / 2 + 142 + probeOffset.x,
+    y: geometry.viewport.height / 2 + 108 - probeOffset.y
+  };
+  const y = Math.max(probeStart.y + 4, geometry.chrome!.bottom + 4);
+  expect(y, JSON.stringify({ geometry, probeStart, probeEnd })).toBeLessThan(probeEnd.y);
+  const progress = (y - probeStart.y) / (probeEnd.y - probeStart.y);
+  return { x: probeStart.x + progress * (probeEnd.x - probeStart.x), y };
+};
+
+const canonicalMarkAnchor = async (page: import("playwright").Page) => {
+  const geometry = await canonicalChromeGeometry(page);
+  return {
+    x: geometry.viewport.width / 2 + 130,
+    y: geometry.viewport.height / 2 + 105
+  };
+};
+
 const assertContained = (
   measured: Awaited<ReturnType<typeof popupMetrics>>,
   width: number,
@@ -698,6 +841,19 @@ const assertActiveRowVisibleInPopup = async (page: import("playwright").Page, se
     return rowRect.top >= innerTop - 0.5 && rowRect.bottom <= innerBottom + 0.5;
   });
 
+const assertActiveRowHitAccess = async (page: import("playwright").Page, selector: string) =>
+  page.locator(selector).evaluate((popup) => {
+    const row = popup.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!row) return { matches: false, target: null };
+    const rect = row.getBoundingClientRect();
+    const target = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return {
+      matches: target?.closest('[role="treeitem"]') === row,
+      target: target ? { tag: target.tagName, className: target.getAttribute("class"), role: target.getAttribute("role") } : null,
+      row: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
+    };
+  });
+
 const treeRowAtLabel = async (
   page: import("playwright").Page,
   popupSelector: string,
@@ -718,6 +874,15 @@ const waitForMeasuredChrome = async (page: import("playwright").Page, height: nu
   await page.waitForFunction((expectedHeight) =>
     document.querySelector<HTMLElement>(".canvas-drawing-layer")?.dataset.canvasModeCropHeight === String(expectedHeight),
   height);
+};
+
+const waitForChromeMeasurementToMatchDom = async (page: import("playwright").Page) => {
+  await page.waitForFunction(() => {
+    const viewport = document.querySelector<HTMLElement>(".canvas-viewport");
+    const chrome = viewport?.querySelector<HTMLElement>(".canvas-mode-chrome");
+    const measured = Number(viewport?.querySelector<HTMLElement>(".canvas-drawing-layer")?.dataset.canvasModeCropHeight ?? "NaN");
+    return Number.isFinite(measured) && measured === (chrome?.getBoundingClientRect().height ?? 0);
+  });
 };
 
 const waitForCanvasSize = async (page: import("playwright").Page, width: number, height: number) => {
@@ -769,7 +934,9 @@ const hostControlSnapshot = async (page: import("playwright").Page) => {
   const pointsButton = ribbonLayer.querySelector<HTMLButtonElement>("button[data-command-id='toggleCanvasPoints']")!;
   const modeStatus = viewport.querySelector<HTMLElement>(".canvas-mode-chrome .canvas-mode-status");
   const cancelButton = modeStatus
-    ? Array.from(modeStatus.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent?.trim() === "Cancel")
+    ? Array.from(modeStatus.querySelectorAll<HTMLButtonElement>("button")).find(button =>
+        ["Cancel", "キャンセル"].includes(button.textContent?.trim() ?? "")
+      )
     : undefined;
   return {
     popupCount: viewport.querySelectorAll('[data-reference-pick-ui="true"] > .canvas-overlap-candidate-menu').length,
@@ -869,6 +1036,8 @@ const canvasInteractionDiagnostics = async (
   const clientPoint = { x: viewportRect.left + x, y: viewportRect.top + y };
   const target = document.elementFromPoint(clientPoint.x, clientPoint.y);
   const drawingSurface = viewport.querySelector<HTMLElement>(".canvas-drawing-layer");
+  const modeChrome = viewport.querySelector<HTMLElement>(".canvas-mode-chrome");
+  const modeStatus = viewport.querySelector<HTMLElement>(".canvas-mode-status");
   const describe = (element: Element | null) => {
     if (!element) return null;
     const bounds = element.getBoundingClientRect();
@@ -895,6 +1064,8 @@ const canvasInteractionDiagnostics = async (
     .map(popup => ({ selector, ...describe(popup)! })));
   const path: Element[] = [];
   for (let current = target; current; current = current.parentElement) path.push(current);
+  const chromeRect = modeChrome?.getBoundingClientRect();
+  const statusRect = modeStatus?.getBoundingClientRect();
   const session = window.issue1899Fixture.sessionIdentity();
   return {
     canvasPoint: { x, y },
@@ -906,9 +1077,14 @@ const canvasInteractionDiagnostics = async (
     targetInsideRibbon: Boolean(target?.closest(".command-ribbon-layer")),
     targetInsideLayers: Boolean(target?.closest(".canvas-layer-panel")),
     targetInsideModeChrome: Boolean(target?.closest(".canvas-mode-chrome")),
+    modeStatusContainedInChrome: Boolean(chromeRect && statusRect &&
+      statusRect.left >= chromeRect.left - 0.5 && statusRect.right <= chromeRect.right + 0.5 &&
+      statusRect.top >= chromeRect.top - 0.5 && statusRect.bottom <= chromeRect.bottom + 0.5),
     targetPath: path.slice(0, 8).map(element => ({ tag: element.tagName, className: element.getAttribute("class") })),
     controls: {
       modeChrome: describe(viewport.querySelector(".canvas-mode-chrome")),
+      modeChromeContent: describe(viewport.querySelector("[data-issue1899-chrome-content]")),
+      modeStatus: describe(modeStatus),
       ribbonLayer: describe(viewport.querySelector(".command-ribbon-layer")),
       ribbons: Array.from(viewport.querySelectorAll<HTMLElement>(".command-ribbon-layer .command-ribbon[data-ribbon-id]"))
         .map(ribbon => ({ id: ribbon.dataset.ribbonId, ...describe(ribbon)! })),
@@ -942,6 +1118,11 @@ const openCanonicalCandidatePopup = async (
   const initial = await canvasInteractionDiagnostics(page, canvasPoint);
   expect(initial.session.requestId, JSON.stringify(initial)).toBe(session.request.requestId);
   expect(initial.session.candidateElementIds, JSON.stringify(initial)).toEqual(session.candidates.map(candidate => candidate.elementId));
+  expect(initial.modeStatusContainedInChrome, JSON.stringify(initial)).toBe(true);
+  expect(initial.targetInsideDrawingSurface, JSON.stringify(initial)).toBe(true);
+  expect(initial.targetInsideRibbon, JSON.stringify(initial)).toBe(false);
+  expect(initial.targetInsideLayers, JSON.stringify(initial)).toBe(false);
+  expect(initial.targetInsideModeChrome, JSON.stringify(initial)).toBe(false);
   await page.evaluate(() => window.issue1899Fixture.clearPointerHoverEvents());
 
   await page.mouse.move(initial.clientPoint.x, initial.clientPoint.y);
@@ -977,7 +1158,11 @@ const openCanonicalCandidatePopup = async (
     const diagnostics = await canvasInteractionDiagnostics(page, canvasPoint);
     throw new Error(`Reference Pick popup did not open at ${JSON.stringify(canvasPoint)}: ${JSON.stringify(diagnostics)}`, { cause });
   }
-  return { controlsBefore, diagnostics: await canvasInteractionDiagnostics(page, canvasPoint) };
+  return {
+    controlsBefore,
+    inputDiagnostics: ready,
+    diagnostics: await canvasInteractionDiagnostics(page, canvasPoint)
+  };
 };
 
 const assertPopupControlsSuppressed = async (page: import("playwright").Page) => {
@@ -1043,12 +1228,133 @@ describe("Issue #1899 actual-browser popup layout", () => {
     expect(fixture.browseSession.target).toBeNull();
   });
 
-  it("renders canonical combined.nui candidates at chrome and viewport edges without changing Canvas selection", async () => {
+  it("tracks the production Pick bar's natural wrapping height while a candidate popup is open", async () => {
     const fixture = compileCombinedFixture();
-    const { page } = await mountCanvas();
+    const { page } = await mountCanvas(560, 400);
     try {
+      await page.setViewportSize({ width: 600, height: 400 });
       await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
       await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalBrowse']") !== null);
+      await page.evaluate(() => window.issue1899Fixture.setStatusProfile("production"));
+      await waitForChromeMeasurementToMatchDom(page);
+
+      const wideChrome = await canonicalChromeGeometry(page);
+      const wideBar = await pickBarLayoutMetrics(page);
+      expect(wideChrome.statusContained, JSON.stringify(wideChrome)).toBe(true);
+      expect(await page.locator(".canvas-mode-chrome [data-reference-pick-ui='true'] .canvas-mode-status").count()).toBe(1);
+      const sessionBefore = await page.evaluate(() => window.issue1899Fixture.sessionIdentity());
+      const controlsBeforePopup = await hostControlSnapshot(page);
+      await assertCanonicalHostControlsUsable(page);
+      const opening = await openCanonicalCandidatePopup(
+        page,
+        fixture.browseSession,
+        ".reference-pick-candidate-tree",
+        await nearChromeCanonicalSeamAnchor(page),
+        "Probe"
+      );
+      expect(opening.inputDiagnostics.target.tag).toBe("polyline");
+      expect(opening.inputDiagnostics.targetInsideDrawingSurface).toBe(true);
+
+      const activeRowSelector = ".reference-pick-candidate-tree [role='treeitem'][aria-selected='true']";
+      const activeCandidateBefore = await page.locator(activeRowSelector).evaluate(row => ({
+        text: row.textContent?.trim() ?? "",
+        level: row.getAttribute("aria-level"),
+        attributes: Array.from(row.attributes).map(attribute => [attribute.name, attribute.value])
+      }));
+      const pickBarCancel = page.getByRole("button", { name: "キャンセル" });
+      expect(await pickBarCancel.isVisible()).toBe(true);
+      expect(await pickBarCancel.isEnabled()).toBe(true);
+      expect(await pickBarCancel.evaluate(control => {
+        const rect = control.getBoundingClientRect();
+        return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest("button") === control;
+      })).toBe(true);
+
+      await page.evaluate(() => {
+        (document.getElementById("canvas-root") as HTMLElement).style.width = "320px";
+      });
+      await page.waitForFunction(() => document.querySelector<HTMLElement>(".canvas-viewport")?.clientWidth === 320);
+      await waitForCanvasSize(page, 320, 400);
+      await waitForChromeMeasurementToMatchDom(page);
+      const narrowChrome = await canonicalChromeGeometry(page);
+      const narrowBar = await pickBarLayoutMetrics(page);
+      expect(narrowChrome.statusContained, JSON.stringify(narrowChrome)).toBe(true);
+      expect(narrowBar.rect.height, JSON.stringify({ wideBar, narrowBar, wideChrome, narrowChrome }))
+        .toBeGreaterThan(wideBar.rect.height);
+      expect(narrowBar.childRows.length, JSON.stringify({ wideBar, narrowBar }))
+        .toBeGreaterThan(wideBar.childRows.length);
+
+      const narrowPopup = await popupMetrics(page, ".reference-pick-candidate-tree");
+      expect(narrowPopup.topInset).toBe(narrowChrome.chrome!.height);
+      expect(narrowPopup.topInset).toBeGreaterThan(wideChrome.chrome!.height);
+      assertContained(narrowPopup, 320, 400, narrowChrome.chrome!.height);
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-tree")).toBe(true);
+      const narrowActiveRowHit = await assertActiveRowHitAccess(page, ".reference-pick-candidate-tree");
+      expect(narrowActiveRowHit.matches, JSON.stringify(narrowActiveRowHit)).toBe(true);
+      expect(await page.locator(activeRowSelector).evaluate(row => ({
+        text: row.textContent?.trim() ?? "",
+        level: row.getAttribute("aria-level"),
+        attributes: Array.from(row.attributes).map(attribute => [attribute.name, attribute.value])
+      }))).toEqual(activeCandidateBefore);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionIdentity())).toEqual(sessionBefore);
+      const suppressedAtNarrowWidth = await assertPopupControlsSuppressed(page);
+      expect(suppressedAtNarrowWidth.modeStatusVisibility).toBe("visible");
+
+      await page.evaluate(() => {
+        (document.getElementById("canvas-root") as HTMLElement).style.width = "560px";
+      });
+      await page.waitForFunction(() => document.querySelector<HTMLElement>(".canvas-viewport")?.clientWidth === 560);
+      await waitForCanvasSize(page, 560, 400);
+      await waitForChromeMeasurementToMatchDom(page);
+      const recoveredChrome = await canonicalChromeGeometry(page);
+      const recoveredBar = await pickBarLayoutMetrics(page);
+      expect(recoveredChrome.statusContained, JSON.stringify(recoveredChrome)).toBe(true);
+      expect(recoveredBar.rect.height).toBeCloseTo(wideBar.rect.height, 1);
+      expect(recoveredChrome.chrome!.height).toBeCloseTo(wideChrome.chrome!.height, 1);
+
+      const recoveredPopup = await popupMetrics(page, ".reference-pick-candidate-tree");
+      expect(recoveredPopup.topInset).toBe(recoveredChrome.chrome!.height);
+      assertContained(recoveredPopup, 560, 400, recoveredChrome.chrome!.height);
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-tree")).toBe(true);
+      const recoveredActiveRowHit = await assertActiveRowHitAccess(page, ".reference-pick-candidate-tree");
+      expect(recoveredActiveRowHit.matches, JSON.stringify(recoveredActiveRowHit)).toBe(true);
+      expect(await page.locator(activeRowSelector).evaluate(row => ({
+        text: row.textContent?.trim() ?? "",
+        level: row.getAttribute("aria-level"),
+        attributes: Array.from(row.attributes).map(attribute => [attribute.name, attribute.value])
+      }))).toEqual(activeCandidateBefore);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionIdentity())).toEqual(sessionBefore);
+      await assertPopupControlsSuppressed(page);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-tree"));
+      await assertPopupControlsRestored(page, controlsBeforePopup);
+      expect(await page.evaluate(() => window.issue1899Fixture.sessionIdentity())).toEqual(sessionBefore);
+      expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
+      console.info(`[Issue #1899] natural Pick bar geometry: ${JSON.stringify({
+        sessionRequestId: opening.diagnostics.session.requestId,
+        openingClientPoint: opening.inputDiagnostics.clientPoint,
+        openingTarget: {
+          tag: opening.inputDiagnostics.target.tag,
+          className: opening.inputDiagnostics.target.className,
+          rect: opening.inputDiagnostics.target.rect
+        },
+        observedHover: opening.inputDiagnostics.hoverEvents.at(-1),
+        wide: { chrome: wideChrome.chrome, content: wideChrome.content, status: wideChrome.status, bar: wideBar },
+        narrow: { chrome: narrowChrome.chrome, content: narrowChrome.content, status: narrowChrome.status, bar: narrowBar },
+        recovered: { chrome: recoveredChrome.chrome, content: recoveredChrome.content, status: recoveredChrome.status, bar: recoveredBar }
+      })}`);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it("renders canonical combined.nui candidates at chrome and viewport edges without changing Canvas selection", async () => {
+    const fixture = compileCombinedFixture();
+    const { page } = await mountCanvas(320, 400);
+    try {
+      await page.setViewportSize({ width: 320, height: 400 });
+      await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
+      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalBrowse']") !== null);
+      await waitForChromeMeasurementToMatchDom(page);
       expect(await page.locator(".canvas-display-controls").count()).toBe(0);
       const layerControl = page.getByRole("checkbox", { name: "Show layer default" });
       const ribbonControl = page.locator(".command-ribbon[data-ribbon-id='display'] button[data-command-id='toggleCanvasPoints']");
@@ -1056,8 +1362,13 @@ describe("Issue #1899 actual-browser popup layout", () => {
       await ribbonControl.waitFor();
       const hostControlBoxes = await Promise.all([layerControl.boundingBox(), ribbonControl.boundingBox()]);
       expect(hostControlBoxes.every(Boolean)).toBe(true);
-      expect(hostControlBoxes[0]!.y).toBeGreaterThanOrEqual(64);
-      expect(hostControlBoxes[1]!.y).toBeGreaterThanOrEqual(64);
+      const initialChrome = await canonicalChromeGeometry(page);
+      expect(initialChrome.statusContained, JSON.stringify(initialChrome)).toBe(true);
+      const controlsAtNaturalChromeHeight = await canonicalHostControlsSnapshot(page);
+      expect(controlsAtNaturalChromeHeight.layers.checkboxRect!.top)
+        .toBeGreaterThanOrEqual(initialChrome.chrome!.bottom);
+      expect(controlsAtNaturalChromeHeight.ribbons.find(ribbon => ribbon.id === "display")!.rect!.top)
+        .toBeGreaterThanOrEqual(initialChrome.chrome!.bottom);
       const hostControlHitAccess = await Promise.all([
         layerControl.evaluate((control) => {
           const rect = control.getBoundingClientRect();
@@ -1076,7 +1387,11 @@ describe("Issue #1899 actual-browser popup layout", () => {
         })
       ]);
       expect(hostControlHitAccess[0]).toBe(true);
-      expect(hostControlHitAccess[1], JSON.stringify(hostControlHitAccess[1])).toMatchObject({ matches: true });
+      expect(hostControlHitAccess[1], JSON.stringify({
+        hitAccess: hostControlHitAccess[1],
+        measuredControls: controlsAtNaturalChromeHeight,
+        chrome: initialChrome
+      })).toMatchObject({ matches: true });
       await layerControl.click();
       expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([null]);
       await ribbonControl.click();
@@ -1096,7 +1411,9 @@ describe("Issue #1899 actual-browser popup layout", () => {
       const activePopup = ".reference-pick-candidate-tree";
       const activePopupLocator = page.locator(activePopup);
 
-      await openCanonicalCandidatePopup(page, fixture.browseSession, activePopup, { x: 30, y: 70 }, "Probe");
+      await openCanonicalCandidatePopup(
+        page, fixture.browseSession, activePopup, await nearChromeCanonicalSeamAnchor(page), "Probe"
+      );
       const seamTree = page.locator(activePopup);
       const browsePopupControls = await assertPopupControlsSuppressed(page);
       expect(browsePopupControls.layerPosition).toEqual(controlsBeforePopup.layerPosition);
@@ -1125,9 +1442,9 @@ describe("Issue #1899 actual-browser popup layout", () => {
         return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest("button") === control;
       })).toBe(true);
       let measured = await popupMetrics(page, activePopup);
-      assertContained(measured, 320, 240, 56);
+      assertContained(measured, 320, 400, measured.topInset);
       expect(measured.left).toBeGreaterThanOrEqual(8);
-      expect(measured.top).toBeGreaterThanOrEqual(64);
+      expect(measured.top).toBeGreaterThanOrEqual(measured.topInset + 8 - 0.01);
       const seamRootLabels = await seamTree.locator("[role='treeitem'][aria-level='1'] strong").allTextContents();
       expect(seamRootLabels.some(label => label.includes("Front::Seam"))).toBe(true);
       expect(seamRootLabels.some(label => label.includes("Back::Seam"))).toBe(true);
@@ -1163,11 +1480,11 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(await page.locator("[id^='canvas-overlap-candidate-']").count()).toBe(0);
 
       const edgeOpening = await openCanonicalCandidatePopup(
-        page, fixture.browseSession, activePopup, { x: 298, y: 226 }
+        page, fixture.browseSession, activePopup, { x: 298, y: 306 }
       );
       const edgePopupControls = await assertPopupControlsSuppressed(page);
       measured = await popupMetrics(page, activePopup);
-      assertContained(measured, 320, 240, 56);
+      assertContained(measured, 320, 400, measured.topInset);
       const viewportRibbonRect = edgeOpening.controlsBefore.ribbons.find(ribbon => ribbon.id === "viewport")?.rect;
       if (!viewportRibbonRect) throw new Error(`Missing measured viewport ribbon rectangle: ${JSON.stringify(edgeOpening.controlsBefore)}`);
       const overlapWidth = Math.max(0, Math.min(measured.right, viewportRibbonRect.right) - Math.max(measured.left, viewportRibbonRect.left));
@@ -1175,7 +1492,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(overlapWidth * overlapHeight, JSON.stringify({ popup: measured, viewportRibbonRect, edgeOpening: edgeOpening.diagnostics }))
         .toBeGreaterThan(0);
       expect(measured.left).toBeLessThan(298);
-      expect(measured.top).toBeLessThan(226);
+      expect(measured.top).toBeLessThan(306);
       expect(await assertActiveRowVisibleInPopup(page, activePopup)).toBe(true);
       const bottomRightHitAccess = await seamTree.locator('[aria-selected="true"]').evaluate((row) => {
         const rect = row.getBoundingClientRect();
@@ -1222,10 +1539,12 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(await page.evaluate(() => window.issue1899Fixture.sessionRequestId())).toBe(1899);
       expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
 
-      await openCanonicalCandidatePopup(page, fixture.browseSession, activePopup, { x: 290, y: 225 });
+      await openCanonicalCandidatePopup(
+        page, fixture.browseSession, activePopup, await canonicalMarkAnchor(page)
+      );
       await assertPopupControlsSuppressed(page);
       measured = await popupMetrics(page, activePopup);
-      assertContained(measured, 320, 240, 56);
+      assertContained(measured, 320, 400, measured.topInset);
       const markRoots = seamTree.locator("[role='treeitem'][aria-level='1']");
       const markRootLabels = await markRoots.locator("strong").allTextContents();
       expect(markRootLabels).toEqual([
@@ -1250,7 +1569,9 @@ describe("Issue #1899 actual-browser popup layout", () => {
         if (occurrenceIndex === 2) {
           expect(await page.locator(".reference-pick-candidate-tree").count()).toBe(0);
           expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
-          await openCanonicalCandidatePopup(page, fixture.browseSession, activePopup, { x: 290, y: 225 });
+          await openCanonicalCandidatePopup(
+            page, fixture.browseSession, activePopup, await canonicalMarkAnchor(page)
+          );
           await assertPopupControlsSuppressed(page);
         }
         const rootRow = await treeRowAtLabel(page, activePopup, 1, `Mark[${occurrenceIndex}]`);
@@ -1335,14 +1656,15 @@ describe("Issue #1899 actual-browser popup layout", () => {
 
       await page.evaluate(() => window.issue1899Fixture.setScenario("legalTargetBound"));
       await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalTargetBound']") !== null);
+      await waitForChromeMeasurementToMatchDom(page);
       const selectedCountBeforeTargetBound = await page.evaluate(() => window.issue1899Fixture.selected.length);
       await openCanonicalCandidatePopup(
-        page, fixture.targetBoundSession, ".reference-pick-candidate-menu", { x: 30, y: 70 }, "Probe"
+        page, fixture.targetBoundSession, ".reference-pick-candidate-menu", await nearChromeCanonicalSeamAnchor(page), "Probe"
       );
       const targetPopup = page.locator(".reference-pick-candidate-menu");
       const targetPopupControls = await assertPopupControlsSuppressed(page);
       measured = await popupMetrics(page, ".reference-pick-candidate-menu");
-      assertContained(measured, 320, 240, 56);
+      assertContained(measured, 320, 400, measured.topInset);
       const targetLabels = await targetPopup.locator("[role='option'] strong").allTextContents();
       expect(targetLabels).toEqual(expect.arrayContaining(["Front::Seam", "Back::Seam"]));
       expect(await page.evaluate(() => window.issue1899Fixture.selected)).toHaveLength(selectedCountBeforeTargetBound);
@@ -1665,11 +1987,13 @@ describe("Issue #1899 actual-browser popup layout", () => {
     const fixture = compileCombinedFixture();
     const { page } = await mountCanvas();
     try {
+      await page.setViewportSize({ width: 320, height: 240 });
       await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
       await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalBrowse']") !== null);
+      await waitForChromeMeasurementToMatchDom(page);
       const controlsBeforePopup = await assertPopupControlsRestored(page);
       await openCanonicalCandidatePopup(
-        page, fixture.browseSession, ".reference-pick-candidate-tree", { x: 30, y: 70 }, "Probe"
+        page, fixture.browseSession, ".reference-pick-candidate-tree", await nearChromeCanonicalSeamAnchor(page), "Probe"
       );
       await assertPopupControlsSuppressed(page);
 
