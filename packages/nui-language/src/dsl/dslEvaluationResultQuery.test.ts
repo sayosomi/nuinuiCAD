@@ -76,3 +76,31 @@ it("keeps lookup bounded to logarithmic indexes and the selected statement", () 
   });
   expect(accesses).toBeLessThan(50);
 });
+
+it("accepts an exact UTF-16 multiline declaration, but refuses a duplicate declaration at the same source range", () => {
+  const lines = [
+    "nui 1",
+    "const width: number = (",
+    "  10 + 5",
+    ")",
+    '// emoji offsets 😀',
+    "const copy: number = width",
+    "line Line = segment(start: (0, 0), end: (2, 0))",
+    "extract Edge(source: Line, parts: [all: start..end])"
+  ];
+  const doc = compiled(lines.join("\r\n"));
+  expect(doc.statements.map(x => x.documentRange.from)).toEqual(
+    [...doc.statements].map(x => x.documentRange.from).sort((a, b) => a - b)
+  );
+  const width = queryDslEvaluationResult(doc, { line: 1, character: 7 });
+  expect(width?.expression).toBe("( 10 + 5 )");
+  expect(queryDslEvaluationResult(doc, { line: 2, character: 2 })).toBeNull();
+  expect(queryDslEvaluationResult(doc, { line: 4, character: 17 })).toBeNull();
+  const ref = queryDslEvaluationResult(doc, { line: 5, character: 22 });
+  expect(ref?.reference).toEqual(width?.owner);
+  expect(doc.spans.sourceMap.source.slice(ref?.token.from, ref?.token.to)).toBe("width");
+  const index = doc.statements.findIndex(x => x.name === "copy");
+  const collision = [...doc.statements];
+  collision.splice(index + 1, 0, { ...collision[index]!, name: "synthetic" });
+  expect(queryDslEvaluationResult({ ...doc, statements: collision }, { line: 5, character: 22 })).toBeNull();
+});

@@ -2,6 +2,7 @@ import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurr
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
+import { evaluatePreparedRust, prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { realpathSync } from "node:fs";
@@ -17,6 +18,8 @@ import {
   createModuleRuntimeContext,
   isDslOutputPreviewRevealSourceTargetStructurallyAvailable,
   queryDslOutputPreviewRevealSourceTarget,
+  queryDslEvaluationResult,
+  readDslEvaluationResult,
   sourceOwnerForRuntimeElementId,
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
@@ -67,6 +70,7 @@ import {
 import type { NuiElementsTreeNode } from "./elementsTreeProvider";
 import {
   canonicalVscodeDocumentId,
+  VscodeMultiDocumentHost,
   observeVscodeMultiDocumentGraphPhases,
   type VscodeMultiDocumentDiagnosticsState,
   type VscodeMultiDocumentGraphPhaseEvent
@@ -276,8 +280,24 @@ const mocks = vi.hoisted(() => ({
 
 const observationInstrumentation = vi.hoisted(() => ({
   diagnosticCallSites: [] as string[],
-  languageSessions: [] as unknown[]
+  languageSessions: [] as unknown[],
+  evaluationInspection: undefined as undefined | ((operation: "target query" | "result read") => void)
 }));
+
+vi.mock("@nuinuicad/nui-language", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@nuinuicad/nui-language")>();
+  return {
+    ...actual,
+    queryDslEvaluationResult: (...args: Parameters<typeof actual.queryDslEvaluationResult>) => {
+      observationInstrumentation.evaluationInspection?.("target query");
+      return actual.queryDslEvaluationResult(...args);
+    },
+    readDslEvaluationResult: (...args: Parameters<typeof actual.readDslEvaluationResult>) => {
+      observationInstrumentation.evaluationInspection?.("result read");
+      return actual.readDslEvaluationResult(...args);
+    }
+  };
+});
 
 vi.mock("./languageAnalysisSession", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./languageAnalysisSession")>();
@@ -12199,10 +12219,65 @@ it("#1950 uses the real local Host authority and canonical Rust result only on c
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   const evaluation = vi.fn(rust.evaluateInput);
   const commandContext = new AsyncLocalStorage<boolean>();
+  // Counts cover the whole production event surface, not just command-origin
+  // traffic. Attribute synchronous reads and async transport separately.
+  const feature = /showEvaluationResultCommandFeature/;
+  const provenance = (site = new Error().stack ?? "") => commandContext.getStore() === true || feature.test(site);
+  const trace: Array<{ operation: string; fromFeature: boolean }> = [];
+  const count = (operation: string, fromFeature = provenance()) => trace.push({ operation, fromFeature });
+  observationInstrumentation.evaluationInspection = operation => count(operation, true);
+  const graph = observeVscodeMultiDocumentGraphPhases(() => count("graph"));
+  const diagnosticsStateFor = VscodeMultiDocumentHost.prototype.diagnosticsStateFor;
+  const stateSpy = vi.spyOn(VscodeMultiDocumentHost.prototype, "diagnosticsStateFor")
+    .mockImplementation(function (this: VscodeMultiDocumentHost, candidate) {
+      count("Host peek");
+      return diagnosticsStateFor.call(this, candidate);
+    });
+  const ambientRuntimeCalls: string[] = [];
+  const runtimeCalls: string[] = [];
+  const runtimeDisposals: Array<ReturnType<typeof vi.fn>> = [];
+  const observations = new Set<unknown>();
+  const recordSessionWork = () => {
+    for (const entry of observationInstrumentation.languageSessions) {
+      if (observations.has(entry)) continue;
+      observations.add(entry);
+      const active = entry as ReturnType<typeof createLanguageAnalysisSession>;
+      const snapshot = active.runtimeEvaluationSnapshot.bind(active);
+      const replace = active.replaceSource.bind(active);
+      vi.spyOn(active, "runtimeEvaluationSnapshot").mockImplementation(() => {
+        count("compiler snapshot");
+        return snapshot();
+      });
+      vi.spyOn(active, "replaceSource").mockImplementation((text) => {
+        count("compile/update");
+        return replace(text);
+      });
+    }
+  };
+  let hover: vscode.HoverProvider | undefined;
+  mocks.registerHoverProvider = (_selector, provider) => { hover = provider; return disposable(); };
+  document.onGetText = () => count("Source read");
+  mocks.sourceActivityTest = {
+    createDecoration: () => disposable(),
+    onVisibleEditors: () => disposable(),
+    observeRuntime: (service, site) => {
+      const fromFeature = provenance(site);
+      count("runtime factory", fromFeature);
+      if (fromFeature) runtimeDisposals.push(vi.spyOn(service, "dispose"));
+      const evaluate = service.evaluateCurrent.bind(service);
+      vi.spyOn(service, "evaluateCurrent").mockImplementation(request => {
+        (fromFeature ? runtimeCalls : ambientRuntimeCalls).push(request.documentKey);
+        return evaluate(request);
+      });
+    }
+  };
   const pickers: Array<{ items: readonly vscode.QuickPickItem[]; dispose: () => void }> = [];
   const disposableListener = () => disposable();
   try {
-    mocks.evaluateRust = (input) => commandContext.getStore() ? evaluation(input) : rust.evaluateInput(input);
+    mocks.evaluateRust = (input) => {
+      count("Rust request");
+      return evaluation(input);
+    };
     mocks.createEvaluationResultPicker = () => {
       const picker = {
         items: [] as readonly vscode.QuickPickItem[], show: vi.fn(), hide: vi.fn(), dispose: vi.fn(),
@@ -12227,37 +12302,183 @@ it("#1950 uses the real local Host authority and canonical Rust result only on c
     expect(run).toBeDefined();
     setCaret(source.lastIndexOf("width"));
     const sessions = [...observationInstrumentation.languageSessions];
-    const featureHostPeeks: string[] = [];
-    const diagnosticsStateFor = host!.diagnosticsStateFor.bind(host);
-    vi.spyOn(host!, "diagnosticsStateFor").mockImplementation((candidate) => {
-      const site = new Error().stack ?? "";
-      if (site.includes("showEvaluationResultCommandFeature")) featureHostPeeks.push(site);
-      return diagnosticsStateFor(candidate);
-    });
-    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
-    expect(featureHostPeeks).toHaveLength(0);
-    expect(evaluation).not.toHaveBeenCalled();
+    recordSessionWork();
+    emitDocumentOpen(document);
+    for (const listener of mocks.documentSaveListeners) listener(document);
+    document.version++;
+    document.setSourceText(`${source}\n// routine edit`);
+    emitDocumentChange(document);
+    await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
+      status: "current", owner: "local", documentVersion: document.version
+    }));
+    setCaret(source.lastIndexOf("width"));
+    emitActiveEditorChange(editor);
+    emitTabsChange();
+    emitTabGroupsChange();
+    expect(hover).toBeDefined();
+    await hover!.provideHover(nativeDoc, new vscode.Position(0, 0), { isCancellationRequested: false } as vscode.CancellationToken);
+    const diagnostics = mocks.diagnosticCollections.find(x => x.name === "nuinuiCAD")!;
+    expect(diagnostics.entries.has(document.uri.toString())).toBe(true);
+    for (const triggerKind of [1, 2]) {
+      for (const registration of mocks.codeActionRegistrations) {
+        const provider = registration.provider as vscode.CodeActionProvider;
+        await provider.provideCodeActions(nativeDoc, new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 0)),
+          { diagnostics: [], triggerKind }, { isCancellationRequested: false } as vscode.CancellationToken);
+      }
+    }
+    // Palette/menu expose a manifest condition, not a command call. Native
+    // context refresh and a real Canvas open must not activate this feature.
+    const panel = openPanelFor(editor);
+    expect(panel).toBeDefined();
+    panel.dispose();
+    mocks.activeTabInput = new mocks.TabInputText(document.uri);
+    emitActiveEditorChange(editor);
+    emitTabsChange();
+    expect(trace.some(call => call.operation === "Rust request")).toBe(true);
+    expect(trace.some(call => call.operation === "compile/update")).toBe(true);
+    expect(trace.some(call => call.operation === "graph")).toBe(true);
+    expect(trace.filter(call => call.fromFeature)).toEqual([]);
+    expect(runtimeCalls).toEqual([]);
     expect(pickers).toHaveLength(0);
+
+    const beforeExplicit = trace.length;
     await commandContext.run(true, () => run());
     expect(pickers[0]?.items[0]).toMatchObject({ label: "15", description: "width" });
-    expect(featureHostPeeks.length).toBeGreaterThan(0);
-    expect(evaluation).toHaveBeenCalledTimes(1);
+    const explicit = trace.slice(beforeExplicit).filter(call => call.fromFeature);
+    expect(explicit.filter(call => call.operation === "Rust request")).toHaveLength(1);
+    expect(explicit.filter(call => call.operation === "runtime factory")).toHaveLength(1);
+    expect(explicit.filter(call => call.operation === "target query")).toHaveLength(1);
+    expect(explicit.filter(call => call.operation === "result read")).toHaveLength(1);
+    expect(explicit.some(call => call.operation === "compiler snapshot")).toBe(true);
+    expect(explicit.some(call => call.operation === "Host peek")).toBe(true);
+    expect(explicit.filter(call => call.operation === "compile/update" || call.operation === "graph")).toEqual([]);
+    expect(runtimeCalls).toEqual([document.uri.toString()]);
+    expect(runtimeDisposals.map(spy => spy.mock.calls.length)).toEqual([1]);
     expect(observationInstrumentation.languageSessions).toEqual(sessions);
-    expect(document.getText()).toBe(source);
+    expect(document.getText()).toBe(`${source}\n// routine edit`);
     expect(editor.edit).not.toHaveBeenCalled();
-    document.version++;
+    const nextVersion = ++document.version;
     document.setSourceText(imported);
     emitDocumentChange(document);
+    expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({ status: "building", documentVersion: nextVersion });
+    await commandContext.run(true, () => run());
+    expect(pickers[1]?.items[0]).toMatchObject({ label: "Close" });
+    expect(runtimeCalls).toHaveLength(1);
     await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
       owner: "multi-document", status: "current", documentVersion: document.version
     }));
     setCaret(imported.lastIndexOf("width"));
     await commandContext.run(true, () => run());
-    expect(pickers[1]?.items[0]?.label).not.toBe("15");
-    expect(evaluation).toHaveBeenCalledTimes(1);
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(pickers[2]?.items[0]).toMatchObject({ label: "Close" });
+    expect(runtimeCalls).toHaveLength(1);
+    expect(runtimeDisposals).toHaveLength(1);
+    expect(mocks.rustProcesses.every(process => !process.dispose.mock.calls.length)).toBe(true);
+    // Drive the production exception containment while the independent
+    // multi-document host still successfully publishes local authority.
+    // Keep the document open but not active while injecting the failure;
+    // other Source actions are not under test and must not run on it.
+    mocks.activeTextEditor = null;
+    mocks.activeTabInput = null;
+    mocks.visibleTextEditors = [];
+    const failedVersion = ++document.version;
+    document.setSourceText(source);
+    let exceptionObserved = false;
+    document.onGetText = () => {
+      const site = new Error().stack ?? "";
+      if (!exceptionObserved && site.includes("publishCompilerDiagnostics")) {
+        exceptionObserved = true;
+        throw new Error("synthetic Source compiler exception");
+      }
+    };
+    emitDocumentChange(document);
+    await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
+      owner: "local", status: "current", documentVersion: failedVersion
+    }));
+    mocks.activeTextEditor = editor;
+    mocks.activeTabInput = new mocks.TabInputText(document.uri);
+    const failedCaret = document.positionAt(source.lastIndexOf("width"));
+    editor.selection = { active: failedCaret, anchor: failedCaret, start: failedCaret, end: failedCaret };
+    expect(exceptionObserved).toBe(true);
+    expect(diagnostics.entries.get(document.uri.toString())).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: expect.stringContaining("Unexpected internal compiler failure") })
+    ]));
+    await commandContext.run(true, () => run());
+    expect(pickers[3]?.items[0]).toMatchObject({ label: "Close" });
+    expect(runtimeCalls).toHaveLength(1);
+    mocks.textDocuments = [];
+    emitDocumentClose(document);
+    expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({ status: "unavailable" });
+    await commandContext.run(true, () => run());
+    expect(pickers[4]?.items[0]).toMatchObject({ label: "Close" });
+    expect(runtimeCalls).toHaveLength(1);
   } finally {
+    observationInstrumentation.evaluationInspection = undefined;
+    stateSpy.mockRestore();
+    graph.dispose();
     await rust.dispose();
     await rm(folder, { recursive: true, force: true });
   }
+});
+
+it("#1950 consumes real ordered Rust execution histories and preserves nested shadowing", async () => {
+  const lines = [
+    "nui 1",
+    "const width: number = 3",
+    "group Inner {",
+    "  const width: number = 23",
+    "  const chosen: number = width",
+    "}",
+    "for i in range(min: 0, max: 0, step: 1) carry tally: number = 1 {",
+    "  const inside: number = tally",
+    "  next tally = i + tally",
+    "}",
+    "const bad: number = 1 / 0",
+    "const cannotRead: number = bad"
+  ];
+  const session = createLanguageAnalysisSession(lines.join("\n"));
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  expect(compiled.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  expect(compiled.moduleRuntimeContext).toBeUndefined();
+  const target = (line: number, token: string) => queryDslEvaluationResult(compiled, { line, character: lines[line]!.lastIndexOf(token) });
+  const outer = target(1, "width")!;
+  const inner = target(3, "width")!;
+  const chosen = target(4, "width")!;
+  const failed = target(11, "bad")!;
+  expect(chosen.reference).toEqual(inner.owner);
+  expect(target(7, "inside")).toBeNull();
+  const input = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+  }));
+  expect(input.rustEligible).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const client = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const transport = vi.fn(client.evaluateInput);
+  try {
+    const result = await evaluatePreparedRust(input, transport);
+    expect(transport).toHaveBeenCalledTimes(1);
+    for (const proof of [outer.owner, inner.owner, chosen.owner, chosen.reference!]) {
+      expect(result.computedScalarBindingVersions?.get(proof.versionId)).toMatchObject({
+        bindingId: proof.bindingId, statementId: proof.statementId, status: "executed",
+        evaluation: { status: "ok", value: { kind: "number", value: proof === outer.owner ? 3 : 23 } }
+      });
+    }
+    expect(readDslEvaluationResult(outer, result)?.value).toBe(3);
+    expect(readDslEvaluationResult(inner, result)?.value).toBe(23);
+    expect(readDslEvaluationResult(chosen, result)?.value).toBe(23);
+    expect(result.computedScalarBindings?.get(failed.owner.bindingId)?.status).toBe("error");
+    expect(readDslEvaluationResult(failed, result)).toBeNull();
+    const observed = result.computedScalarBindingVersions!.get(chosen.owner.versionId)!;
+    const corruptions = [
+      { status: "skipped-control" },
+      { status: "inactive-control" },
+      { bindingId: outer.owner.bindingId },
+      { evaluation: { status: "ok", type: { kind: "boolean" }, value: { kind: "boolean", value: false } } },
+      { evaluation: { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 3 } } }
+    ] as const;
+    for (const change of corruptions) {
+      const history = new Map(result.computedScalarBindingVersions);
+      history.set(chosen.owner.versionId, { ...observed, ...change });
+      expect(readDslEvaluationResult(chosen, { ...result, computedScalarBindingVersions: history })).toBeNull();
+    }
+  } finally { await client.dispose(); }
 });

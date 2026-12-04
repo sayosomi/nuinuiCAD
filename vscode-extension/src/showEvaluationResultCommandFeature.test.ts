@@ -27,7 +27,8 @@ const mocks = vi.hoisted(() => {
     selection: event<void>(),
     register: vi.fn(),
     quickPick: vi.fn(),
-    clipboard: vi.fn().mockResolvedValue(undefined)
+    clipboard: vi.fn().mockResolvedValue(undefined),
+    serviceDisposals: [] as Array<ReturnType<typeof vi.fn>>
   };
 });
 
@@ -46,10 +47,23 @@ vi.mock("vscode", () => ({
   env: { clipboard: { writeText: mocks.clipboard } }
 }));
 
+vi.mock("./runtimeEvaluationService", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./runtimeEvaluationService")>();
+  return {
+    ...actual,
+    createNuiRuntimeEvaluationService: (...args: Parameters<typeof actual.createNuiRuntimeEvaluationService>) => {
+      const service = actual.createNuiRuntimeEvaluationService(...args);
+      mocks.serviceDisposals.push(vi.spyOn(service, "dispose"));
+      return service;
+    }
+  };
+});
+
 const featureDisposables: vscode.Disposable[] = [];
 afterEach(() => {
   for (const item of featureDisposables.splice(0)) item.dispose();
   mocks.documents = [];
+  mocks.serviceDisposals.length = 0;
   vi.clearAllMocks();
 });
 
@@ -62,17 +76,21 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   });
   const doc = createDocument(text);
   const session = createNuiLanguageSession(text);
-  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  let liveSession = session;
   const fixture = { doc, editor: { document: doc, selection: { active: { line: 1, character: 7 } } }, active: true, generation: 1 };
   mocks.documents = [doc as unknown as vscode.TextDocument];
-  const payload = () => evaluationResultToPayload(evaluateElementsReference(
-    compiled.document.elements,
-    buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex })
-  ));
+  const payload = () => {
+    const compiled = liveSession.runtimeEvaluationSnapshot()!.compiled;
+    return evaluationResultToPayload(evaluateElementsReference(
+      compiled.document.elements,
+      buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex })
+    ));
+  };
   const request = vi.fn<() => Promise<EvaluationPayload>>().mockImplementation(async () => payload());
-  const rust = { get: vi.fn(() => ({ request })) };
+  const sharedProcess = { request, dispose: vi.fn() };
+  const rust = { get: vi.fn(() => sharedProcess) };
   const authority = vi.fn((): { host: object; rootGeneration: number; session: typeof session } | null =>
-    ({ host, rootGeneration: fixture.generation, session }));
+    ({ host, rootGeneration: fixture.generation, session: liveSession }));
   const pickers: Array<ReturnType<typeof pickerFor>> = [];
   function pickerFor() {
     const hide = mocks.event<void>();
@@ -100,7 +118,10 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   featureDisposables.push(feature);
   expect(mocks.register.mock.lastCall?.[0]).toBe(VSCODE_SHOW_EVALUATION_RESULT);
   const run = mocks.register.mock.lastCall?.[1] as () => Promise<void>;
-  return { fixture, feature, request, rust, authority, payload, pickers, run, createDocument };
+  return {
+    fixture, feature, request, rust, authority, payload, pickers, run, createDocument, sharedProcess,
+    replaceSession: (newSession: typeof session) => { liveSession = newSession; }
+  };
 }
 
 describe("Show Evaluation Result Source command (#1950)", () => {
@@ -209,3 +230,54 @@ describe("Show Evaluation Result Source command (#1950)", () => {
     expect(mocks.clipboard).not.toHaveBeenCalled();
   });
 });
+
+it.each(["document edit", "editor switch", "close/reopen", "compiled identity"] as const)(
+  "invalidates a pending old picker and runs only the current request after %s", async cause => {
+    const { fixture, request, payload, pickers, run, createDocument, sharedProcess, replaceSession } = setup();
+    let finish!: (payload: EvaluationPayload) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const old = run();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    const previous = pickers[0]!;
+    const previousPayload = payload();
+    const source = fixture.doc.getText();
+    if (cause === "document edit") {
+      fixture.doc.version++;
+      fixture.doc.getText = () => `${source}\n// edited`;
+      replaceSession(createNuiLanguageSession(fixture.doc.getText()));
+      mocks.changed.emit({ document: fixture.doc as unknown as vscode.TextDocument });
+    } else if (cause === "editor switch") {
+      fixture.active = false;
+      mocks.changedEditor.emit();
+      const another = createDocument(source);
+      another.uri = { scheme: "file", toString: () => "file:///tmp/another.nui" };
+      fixture.editor.document = another;
+      mocks.documents = [another as unknown as vscode.TextDocument];
+      fixture.active = true;
+      mocks.changedEditor.emit();
+    } else if (cause === "close/reopen") {
+      mocks.closed.emit(fixture.doc as unknown as vscode.TextDocument);
+      const reopened = createDocument(source);
+      fixture.editor.document = reopened;
+      mocks.documents = [reopened as unknown as vscode.TextDocument];
+      replaceSession(createNuiLanguageSession(source));
+    } else {
+      replaceSession(createNuiLanguageSession(source));
+    }
+    const current = run();
+    expect(previous.dispose).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+    previous.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    finish(previousPayload);
+    await Promise.all([old, current]);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(mocks.serviceDisposals.map(spy => spy.mock.calls.length)).toEqual([1, 1]);
+    expect(sharedProcess.dispose).not.toHaveBeenCalled();
+    expect(previous.items).toEqual([]);
+    expect(pickers[1]?.items[0]?.label).toBe("15");
+    pickers[1]!.accept();
+    expect(mocks.clipboard.mock.calls).toEqual([["15"]]);
+    expect(mocks.changed.listeners.size + mocks.closed.listeners.size + mocks.changedEditor.listeners.size).toBe(0);
+  }
+);
