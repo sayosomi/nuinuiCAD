@@ -347,7 +347,14 @@ const ordinarySourceReference = (
       return { base: formatDslReferencePath({ absolute: false, segments }) };
     }
   }
-  return null;
+  // Browse keeps its root-context spelling. For a specific Source target,
+  // a nearer declaration may shadow even the fully qualified relative path.
+  if (!context.target) return null;
+  const absolutePath = { absolute: true, segments: lexicalPath };
+  const resolved = resolveSourceLexicalPath(context.namespace, context.target.sourceAnchor.statementIndex, absolutePath);
+  return resolved.kind === "resolved" && resolved.declaration.statementId === declaration.statementId
+    ? { base: formatDslReferencePath(absolutePath) }
+    : null;
 };
 
 const canonicalReferenceForEntry = (
