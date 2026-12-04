@@ -4205,7 +4205,14 @@ export const activate = (
       void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noActiveCanvas", extensionDisplayLanguage()));
       return;
     }
-    void session.panel.webview.postMessage({ type: "canvasCommand", commandId } satisfies ExtensionToVscodeMessage);
+    void session.panel.webview.postMessage({
+      type: "canvasCommand",
+      commandId,
+      ...(commandId === "duplicateAsSnapshot" ? {
+        hostDocumentUri: session.documentUri,
+        sourcePosition: sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document)
+      } : {})
+    } satisfies ExtensionToVscodeMessage);
   };
 
   const goToSourceDefinition = (): void => {

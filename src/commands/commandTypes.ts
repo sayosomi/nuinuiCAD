@@ -226,6 +226,7 @@ export type CommandContext = {
   sourceStatementIndex?: number;
   /** Exact Canvas selection captured with the source/evaluation authority for Duplicate as Snapshot. */
   duplicateSnapshotSelectedElementIds?: readonly ElementId[];
+  duplicateSnapshotSourceCursor?: { line: number; character: number };
   /** Prevents a failed graph authority from falling back to local Canvas ownership. */
   duplicateSnapshotGraphBacked?: boolean;
   /** Exact compiled root Source used by a graph-backed Canvas runtime. */

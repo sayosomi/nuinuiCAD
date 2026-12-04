@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElementsWithEngine } from "../geometry/evaluationEngineRouting";
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
-import type { RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
+import { useCanvasOpenPhaseAwareRustTransport } from "./useCanvasOpenPhaseAwareRustTransport";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluationStateIsCurrentFor, useEvaluationEngine } from "../geometry/useEvaluationEngine";
@@ -112,22 +112,6 @@ import {
 
 type CanvasHistoryDirection = "undo" | "redo";
 type CanvasHistoryEntry = "selection" | "source";
-
-// eslint-disable-next-line react-refresh/only-export-components -- Exported for focused transport identity coverage.
-export const useCanvasOpenPhaseAwareRustTransport = (
-  selectedTransport: RustEvaluationTransport,
-  captureConfigRef: { readonly current: CanvasOpenPanelConfig | null },
-  observeRequest: (input: EvaluateDocumentInput) => void
-): RustEvaluationTransport => useMemo(() => (input) => {
-  if (captureConfigRef.current) {
-    try {
-      observeRequest(input);
-    } catch {
-      // Optional phase attribution must not affect production evaluation requests.
-    }
-  }
-  return selectedTransport(input);
-}, [captureConfigRef, observeRequest, selectedTransport]);
 
 type CanvasHistoryInFlight = {
   direction: CanvasHistoryDirection;
@@ -1933,6 +1917,15 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     ) => {
       if (message.commandId !== "duplicateAsSnapshot") return;
       const expectedDocumentVersion = latestHostDocumentVersionRef.current;
+      const sourceCursor = message.sourcePosition;
+      const hostUri = lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri;
+      if (!sourceCursor || sourceCursor.documentVersion !== expectedDocumentVersion ||
+          !hostUri || message.hostDocumentUri !== hostUri) {
+        useCadUiStore.getState().setCommandErrorMessage(
+          "現在のSourceで挿入位置を指定してから、スナップショットとして複製してください。"
+        );
+        return;
+      }
       const initialState = useCadDocumentStore.getState();
       const initialCompiled = effectiveCompiledDocument(initialState);
       const initialElements = effectiveElements(initialState);
@@ -1995,7 +1988,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         if (expectedDocumentVersion === null) return false;
         const currentHost = currentHostSourceAuthorityFor(expectedDocumentVersion);
         const currentState = useCadDocumentStore.getState();
-        if (!currentHost || !initialSourceText || currentState.sourceText !== initialSourceText ||
+        if (!currentHost || currentHost.source.hostDocumentUri !== message.hostDocumentUri ||
+            !initialSourceText || currentState.sourceText !== initialSourceText ||
             (!graphBacked && currentState.docText !== initialSourceText) || !selectionIsCurrent() ||
             evaluationRef.current !== capturedEvaluation ||
             evaluationStateRef.current.evaluation !== capturedEvaluation) return false;
@@ -2054,6 +2048,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         baseEvaluation: capturedEvaluation,
         evaluationIsCurrent: authorityIsCurrent(),
         duplicateSnapshotSelectedElementIds: selectedElementIds,
+        duplicateSnapshotSourceCursor: sourceCursor,
         duplicateSnapshotGraphBacked: graphBacked,
         duplicateSnapshotCompiledDocument: graphBacked ? graphCompiled : undefined,
         duplicateSnapshotSourceText: graphBacked ? graphSourceText : undefined,

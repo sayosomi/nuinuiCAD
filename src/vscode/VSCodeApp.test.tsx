@@ -27,10 +27,8 @@ import type { CadElement, ComputedGeometry, EvaluationResult } from "../types/ge
 import type { CanvasGridSettings } from "../components/canvasGrid";
 import { effectiveCompiledDocument, initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
-import {
-  useCanvasOpenPhaseAwareRustTransport,
-  VSCodeApp as VSCodeAppForTest
-} from "./VSCodeApp";
+import { VSCodeApp as VSCodeAppForTest } from "./VSCodeApp";
+import { useCanvasOpenPhaseAwareRustTransport } from "./useCanvasOpenPhaseAwareRustTransport";
 import { coordinatePointCreationOffDocumentVersionFor } from "./coordinatePointCreationModeVersion";
 import type { VscodeMultiDocumentGraphPublication } from "./multiDocumentGraphTransport";
 import { vscodeMultiDocumentGraphSnapshot } from "./multiDocumentGraphTransport";
@@ -5139,7 +5137,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 41 }
+        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 41, hostDocumentUri: "file:///tmp/snapshot-selection.nui" }
       }));
     });
     const state = useCadDocumentStore.getState();
@@ -5171,7 +5169,8 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasCommand", commandId: "duplicateAsSnapshot" }
+        data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-selection.nui",
+          sourcePosition: { documentVersion: 41, line: source.split("\n").length - 1, character: source.split("\n").at(-1)!.length } }
       }));
     });
 
@@ -5201,7 +5200,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     const view = render(<VSCodeAppForTest api={api} />);
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 51 }
+        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 51, hostDocumentUri: "file:///tmp/snapshot-reject.nui" }
       }));
     });
 
@@ -5254,7 +5253,8 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasCommand", commandId: "duplicateAsSnapshot" }
+        data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-reject.nui",
+          sourcePosition: { documentVersion: 51, line: source.split("\n").length - 1, character: source.split("\n").at(-1)!.length } }
       }));
     });
 
@@ -5347,7 +5347,8 @@ describe("VSCodeApp Canvas history coordinator", () => {
     evaluationRevisionCapture.revisions = [];
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasCommand", commandId: "duplicateAsSnapshot" }
+        data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: issue1651RootDocumentUri,
+          sourcePosition: { documentVersion: issue1651DocumentVersion, line: fixture.source.split("\n").length - 1, character: fixture.source.split("\n").at(-1)!.length } }
       }));
     });
 
@@ -5497,7 +5498,8 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasCommand", commandId: "duplicateAsSnapshot" }
+        data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: issue1651RootDocumentUri,
+          sourcePosition: { documentVersion: issue1651DocumentVersion, line: fixture.source.split("\n").length - 1, character: fixture.source.split("\n").at(-1)!.length } }
       }));
     });
 
