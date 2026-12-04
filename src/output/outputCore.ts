@@ -494,6 +494,28 @@ const textBoundsFor = ({
 
 const textBounds = (text: OutputText): OutputBounds => textBoundsFor(text);
 
+/** Extra local breathing room for natural SVG glyphs; PDF and the shared
+ * logical label bounds still use the existing deterministic metrics. */
+const svgLabelProtectionBounds = (text: OutputText): OutputBounds => {
+  const { fontSizeMm, lineWidthsMm, lineAdvancesMm, lineHeightMm, anchor, rotationDeg, mirrorX } = text;
+  const pad = 0.25 * fontSizeMm;
+  const corners = text.text.replace(/\r\n?/g, "\n").split("\n").flatMap((line, index) => {
+    if (line.length === 0) return [];
+    const positiveAdvances = lineAdvancesMm[index]?.filter(advance => advance > 0).length ?? 0;
+    const width = Math.max(fontSizeMm, (lineWidthsMm[index] ?? 0), positiveAdvances * fontSizeMm);
+    const baselineY = -index * lineHeightMm;
+    const top = baselineY + fontSizeMm * OUTPUT_TEXT_ASCENT + pad;
+    const bottom = baselineY - fontSizeMm * OUTPUT_TEXT_DESCENT - pad;
+    return [
+      { x: -pad, y: bottom }, { x: width + pad, y: bottom },
+      { x: -pad, y: top }, { x: width + pad, y: top }
+    ];
+  });
+  return boundsFromPoints(corners.map(point =>
+    transformPoint(point, { x: 0, y: 0 }, anchor, 1, rotationDeg, mirrorX)
+  ));
+};
+
 const emptyBounds = (): OutputBounds => ({ minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, width: 0, height: 0 });
 
 const boundsFromPoints = (points: readonly OutputPoint[]): OutputBounds => {
@@ -1318,6 +1340,11 @@ const outputPlanFromResolvedPlacements = (
   }
 
   if (metadata.kind === "svg") {
+    for (const drawable of drawables) {
+      if (drawable.kind !== "text") continue;
+      const protection = svgLabelProtectionBounds(drawable);
+      if (Number.isFinite(protection.minX)) renderedBounds = mergeBounds(renderedBounds, protection);
+    }
     const marginMm = finiteNonNegative(metadata.marginMm, "svg margin");
     const bounds = empty ? renderedBounds : expandBounds(renderedBounds, marginMm);
     const rustPayload: RustSvgOutputPayload = {

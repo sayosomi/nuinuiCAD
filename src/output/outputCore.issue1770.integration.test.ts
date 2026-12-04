@@ -447,6 +447,58 @@ describe("Issue 1770 Base contract reproduction", () => {
     expect(closeResult).toEqual({ code: null, signal: "SIGTERM" });
   }, 10_000);
 
+  it("exports the #1823 label matrix for an independent Chrome reader", async () => {
+    if (!process.env.ISSUE1823_PROBE) return;
+    const naturalFixture = readFileSync("test/fixtures/issue-1823/label-natural-flow.nui", "utf8");
+    const cases = [
+      { name: "plain", source: naturalFixture, scale: 1, angle: 0, mirror: false },
+      { name: "transformed", source: naturalFixture.replace(
+        "scale: 1, angle: 0, mirror: false", "scale: 2, angle: 30, mirror: true"
+      ).replace("margin: 0", "margin: 3"), scale: 2, angle: 30, mirror: true }
+    ];
+    const expectedLines = [
+      ["iiii llll 1111 mmmm wwww", "日本語の型紙 ABC123", "縫い代 10mm", "WWWWWWWWWW", "", "  A  B & < ", "é が", "  end  "],
+      [" l1 "]
+    ];
+    const artifacts: {
+      name: string; svgFile: string; canvasFile: string; lines: string[][];
+      anchorPoints: { x: number; y: number }[]; contentOrigin: { x: number; y: number };
+      size: number; angle: number; mirror: boolean;
+    }[] = [];
+    for (const { name, source, scale, angle, mirror } of cases) {
+      const plan = await planForSource(source, "svg", `#1823 ${name}`);
+      const svgFile = `natural-${name}.svg`;
+      const canvasFile = `natural-${name}-canvas.svg`;
+      await exportArtifact(svgFile, plan);
+      const labels = plan.drawables.filter((drawable): drawable is OutputText => drawable.kind === "text");
+      expect(labels).toHaveLength(2);
+      expect(labels.map(label => label.text.replace(/\r\n?/g, "\n").split("\n"))).toEqual(expectedLines);
+      const theta = angle * Math.PI / 180;
+      const anchorPoints = [[20, 52], [8, 20]].map(([x, y]) => {
+        const mx = x! * scale * (mirror ? -1 : 1);
+        const baseline = (y! - 4) * scale;
+        return { x: 10 + mx * Math.cos(theta) - baseline * Math.sin(theta),
+          y: 20 + mx * Math.sin(theta) + baseline * Math.cos(theta) };
+      });
+      labels.forEach((label, index) => {
+        expect(label.anchor.x).toBeCloseTo(anchorPoints[index]!.x, 8);
+        expect(label.anchor.y).toBeCloseTo(anchorPoints[index]!.y, 8);
+      });
+      const markup = renderToStaticMarkup(createElement("svg", {
+        xmlns: "http://www.w3.org/2000/svg", width: 180, height: 180, viewBox: "0 0 180 180"
+      }, labels.map((label, index) => createElement(LabelTextRuns, {
+        key: index, text: label.text, fontSize: label.fontSizeMm,
+        x: 20, y: index === 0 ? 8 : 122, anchor: "top-left"
+      }))));
+      writeFileSync(join(artifactDirectory, canvasFile), markup);
+      const payload = plan.rustPayload;
+      if (payload.kind !== "svg") throw new Error("expected SVG payload");
+      artifacts.push({ name, svgFile, canvasFile, lines: expectedLines, anchorPoints, contentOrigin: payload.contentOrigin,
+        size: 5 * scale, angle, mirror });
+    }
+    writeFileSync(join(artifactDirectory, "natural-observation.json"), JSON.stringify(artifacts));
+  });
+
   it("uses the authored top-left anchor while keeping OutputText.anchor on the first baseline", () => {
     const text = basePrintPlan.drawables.find((drawable): drawable is OutputText => drawable.kind === "text")!;
     expect(text.anchor).toEqual({ x: 20, y: 26.8 });
@@ -502,7 +554,8 @@ describe("Issue 1770 Base contract reproduction", () => {
       y: 30,
       anchor: "top-left"
     }));
-    expect(markup).toContain(`textLength="4" lengthAdjust="spacingAndGlyphs">${text}</tspan>`);
+    expect(markup).toContain(`>${text}</tspan>`);
+    expect(markup).not.toMatch(/textLength|lengthAdjust/);
     expect(markup.match(/<tspan\b/g)).toHaveLength(1);
   });
 

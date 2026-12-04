@@ -469,10 +469,13 @@ active preview UI state.
 Rust owns final SVG/PDF payload validation and encoding. The Rust encoder does
 not parse source or resolve source names.
 
-`geometry/textLayout.ts` owns host-neutral logical label metrics, line bounds,
-baselines, codepoint advances, and grapheme-run boundaries. Canvas, previews,
-output planning, and the Rust SVG encoder consume that shared layout contract;
-browser font measurement does not define label geometry.
+`geometry/textLayout.ts` owns logical label baselines, approximate Canvas
+selection and fitting bounds, and the deterministic advances retained for PDF.
+Canvas, Module Preview, Output Preview, and the SVG encoder position one row
+at a time and let the existing renderer and font shape the intact line.
+SVG output planning unions a local size-based safety margin for natural glyphs
+before applying the authored margin; this does not change the PDF plan or
+Canvas selection geometry.
 
 Output Preview presents a physical output plan. For a standalone document, the
 Webview builds the plan from its compiled Source mirror. For a document with

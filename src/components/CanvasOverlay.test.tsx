@@ -95,7 +95,9 @@ describe("CanvasOverlay text rendering", () => {
     expect(textNodes[1]).toHaveStyle({ fontSize: "30px" });
     expect(textNodes[0]).toHaveAttribute("x", "20");
     expect(textNodes[0]).toHaveAttribute("y", "30");
-    expect(textNodes[1].querySelectorAll('tspan[y="90"]')).toHaveLength(11);
+    expect(textNodes[1].querySelectorAll('tspan[y="90"]')).toHaveLength(1);
+    expect(textNodes[1].querySelector('tspan[y="90"]')).toHaveTextContent("second line");
+    expect(textNodes[1].querySelector("[textLength], [lengthAdjust]")).toBeNull();
   });
 
   it("resolves fixed and theme-role Drawing Modifier colors per text", () => {
@@ -217,7 +219,7 @@ describe("CanvasOverlay text rendering", () => {
         }
         expect.soft(observed["前身頃見返し"], stage.name).toMatchObject({
           fill: stage.note, stroke: "rgb(250, 240, 234)", paintOrder: "stroke", strokeWidth: "3px",
-          runs: Array(6).fill(stage.note)
+          runs: [stage.note, stage.note]
         });
         expect.soft(observed["Plain"]?.fill, stage.name).toBe("rgb(17, 34, 51)");
         expect.soft(observed["Inherited"]?.fill, stage.name).toBe(stage.inherited);

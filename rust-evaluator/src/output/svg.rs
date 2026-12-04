@@ -292,9 +292,6 @@ fn push_drawable(svg: &mut String, drawable: &OutputDrawable, payload: &Resolved
             text,
             anchor,
             font_size_mm,
-            line_widths_mm,
-            line_advances_mm,
-            line_cluster_lengths,
             line_height_mm,
             rotation_deg,
             mirror_x,
@@ -313,48 +310,12 @@ fn push_drawable(svg: &mut String, drawable: &OutputDrawable, payload: &Resolved
                 svg_number(-*rotation_deg)
             ));
             let normalized_text = text.replace("\r\n", "\n").replace('\r', "\n");
-            for (index, (((line, advances), cluster_lengths), _width)) in normalized_text
-                .split('\n')
-                .zip(line_advances_mm)
-                .zip(line_cluster_lengths)
-                .zip(line_widths_mm)
-                .enumerate()
-            {
-                let baseline_y = index as f64 * *line_height_mm;
-                if cluster_lengths.is_empty() {
-                    svg.push_str(&format!(
-                        r#"<tspan x="0" y="{}"></tspan>"#,
-                        svg_number(baseline_y)
-                    ));
-                    continue;
-                }
-                let codepoints = line.chars().collect::<Vec<_>>();
-                let mut codepoint_offset = 0;
-                let mut start_x = 0.0;
-                for cluster_length in cluster_lengths {
-                    let cluster_end = codepoint_offset + *cluster_length;
-                    let cluster = codepoints[codepoint_offset..cluster_end]
-                        .iter()
-                        .collect::<String>();
-                    let advance = advances[codepoint_offset..cluster_end].iter().sum::<f64>();
-                    let fixed_advance = if advance > 0.0 {
-                        format!(
-                            r#" textLength="{}" lengthAdjust="spacingAndGlyphs""#,
-                            svg_number(advance)
-                        )
-                    } else {
-                        String::new()
-                    };
-                    svg.push_str(&format!(
-                        r#"<tspan x="{}" y="{}"{}>{}</tspan>"#,
-                        svg_number(start_x),
-                        svg_number(baseline_y),
-                        fixed_advance,
-                        escape_xml(&cluster)
-                    ));
-                    start_x += advance;
-                    codepoint_offset = cluster_end;
-                }
+            for (index, line) in normalized_text.split('\n').enumerate() {
+                svg.push_str(&format!(
+                    r#"<tspan x="0" y="{}">{}</tspan>"#,
+                    svg_number(index as f64 * *line_height_mm),
+                    escape_xml(line)
+                ));
             }
             svg.push_str("</text>\n");
         }
@@ -817,18 +778,10 @@ mod tests {
         assert!(svg.contains(
             r##"font-family="HeiseiKakuGo-W5" dominant-baseline="alphabetic" xml:space="preserve" transform="translate(20 50) rotate(-30 0 0) scale(-1 1)""##
         ));
-        assert!(svg.contains(
-            r#"<tspan x="0" y="0" textLength="2.48" lengthAdjust="spacingAndGlyphs">A</tspan>"#
-        ));
-        assert!(svg.contains(
-            r#"<tspan x="2.48" y="0" textLength="2.48" lengthAdjust="spacingAndGlyphs">B</tspan>"#
-        ));
-        assert!(svg.contains(
-            r#"<tspan x="0" y="4.8" textLength="4" lengthAdjust="spacingAndGlyphs">日</tspan>"#
-        ));
-        assert!(svg.contains(
-            r#"<tspan x="4" y="4.8" textLength="4" lengthAdjust="spacingAndGlyphs">本</tspan>"#
-        ));
+        assert!(svg.contains(r#"<tspan x="0" y="0">AB</tspan>"#));
+        assert!(svg.contains(r#"<tspan x="0" y="4.8">日本</tspan>"#));
+        assert!(!svg.contains("textLength"));
+        assert!(!svg.contains("lengthAdjust"));
         assert!((text_payload.bounds.width - relative.width).abs() < 1e-9);
         assert!((text_payload.bounds.height - relative.height).abs() < 1e-9);
     }

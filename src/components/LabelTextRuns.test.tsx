@@ -3,23 +3,18 @@ import { describe, expect, it } from "vitest";
 import { LabelTextRuns } from "./LabelTextRuns";
 
 describe("LabelTextRuns", () => {
-  it("uses explicit grapheme starts, absolute baselines, whitespace, and empty lines", () => {
+  it.each([
+    ["top-left", [23.2, 28, 32.8]], ["first-baseline", [20, 24.8, 29.6]]
+  ] as const)("draws intact text lines from %s with preserved whitespace and no forced glyph widths", (anchor, baselines) => {
     const markup = renderToStaticMarkup(
-      <LabelTextRuns text={"A  日本\n\nB "} fontSize={4} x={10} y={20} anchor="top-left" />
+      <LabelTextRuns text={"A  日本\r\n\rB "} fontSize={4} x={10} y={20} anchor={anchor} />
     );
     expect(markup).toContain('xml:space="preserve"');
-    expect(markup).toContain('x="10" y="23.2" textLength="2.48"');
-    expect(markup).toContain('x="12.48" y="23.2" textLength="2.48"');
-    expect(markup).toContain('x="14.96" y="23.2" textLength="2.48"');
-    expect(markup).toContain('x="17.44" y="23.2" textLength="4"');
-    expect(markup).toContain('x="21.44" y="23.2" textLength="4"');
-    expect(markup).toContain('x="10" y="28"');
-    expect(markup).toContain('x="10" y="32.8" textLength="2.48"');
-    expect(markup).toContain('x="12.48" y="32.8" textLength="2.48"');
     const document = new DOMParser().parseFromString(markup, "image/svg+xml");
     const runs = [...document.querySelectorAll("tspan")];
-    const baselines = [...new Set(runs.map((run) => run.getAttribute("y")))];
-    expect(baselines.map((baseline) => runs.filter((run) => run.getAttribute("y") === baseline)
-      .map((run) => run.textContent).join(""))).toEqual(["A  日本", "", "B "]);
+    expect(runs.map(run => run.textContent)).toEqual(["A  日本", "", "B "]);
+    expect(runs.map(run => Number(run.getAttribute("x")))).toEqual([10, 10, 10]);
+    expect(runs.map(run => Number(run.getAttribute("y")))).toEqual(baselines);
+    expect(document.querySelector("[textLength], [lengthAdjust]")).toBeNull();
   });
 });

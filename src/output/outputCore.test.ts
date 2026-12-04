@@ -2228,11 +2228,43 @@ describe("SAY-64 output core", () => {
     expect(layout).toEqual({ lineWidthsMm: text.lineWidthsMm, lineAdvancesMm: text.lineAdvancesMm, widthMm: text.widthMm });
     const ascent = text.fontSizeMm * OUTPUT_TEXT_ASCENT;
     const descent = text.fontSizeMm * OUTPUT_TEXT_DESCENT;
-    expect(outputDrawableBounds(text)).toEqual(plan.renderedBounds);
+    const logical = outputDrawableBounds(text);
+    expect(plan.renderedBounds.minX).toBeLessThan(logical.minX);
+    expect(plan.renderedBounds.minY).toBeLessThan(logical.minY);
+    expect(plan.renderedBounds.maxX).toBeGreaterThan(logical.maxX);
+    expect(plan.renderedBounds.maxY).toBeGreaterThan(logical.maxY);
     expect(plan.renderedBounds.width).toBeGreaterThan(Math.max(...text.lineWidthsMm));
     expect(plan.renderedBounds.height).toBeGreaterThan(text.lineHeightMm + ascent - descent);
     expect(ascent + descent).toBe(text.fontSizeMm);
   });
+});
+
+it("#1823 adds only SVG glyph padding outside the logical bounds and inside the authored margin", () => {
+  const doc = sourceFor([
+    "nui 1",
+    "group G {",
+    '  text Broad = label(text: "WWWWWWWWWW", anchor: (20, 30), size: 5)',
+    "}",
+    "layout L {",
+    "  place G(at: (0, 0))",
+    "}",
+    "svg S(layout: L, layers: [default], margin: 0)",
+    "svg Padded(layout: L, layers: [default], margin: 3)",
+    "print Paper(layout: L, layers: [default], paper: a4, overlap: 10)"
+  ]);
+  const evaluation = evaluationFor(doc);
+  const make = (output: Parameters<typeof buildOutputPlan>[0]["output"]) =>
+    buildOutputPlan({ compiledDocument: doc, output, evaluation });
+  const plain = make(doc.document.svgOutputs[0]!);
+  const padded = make(doc.document.svgOutputs[1]!);
+  const pdf = make(doc.document.printOutputs[0]!);
+  // Ten nonzero advances allow 50 mm, from the 20 mm authored left edge.
+  // The 5 mm label gets exactly 1.25 mm around the natural-flow estimate.
+  expect(plain.renderedBounds).toEqual({ minX: 18.75, minY: 23.75, maxX: 71.25, maxY: 31.25, width: 52.5, height: 7.5 });
+  expect(padded.renderedBounds).toEqual(plain.renderedBounds);
+  expect(padded.bounds).toEqual({ minX: 15.75, minY: 20.75, maxX: 74.25, maxY: 34.25, width: 58.5, height: 13.5 });
+  expect(pdf.renderedBounds).toEqual({ minX: 20, minY: 25, maxX: 51, maxY: 30, width: 31, height: 5 });
+  expect(plain.drawables).toEqual(pdf.drawables);
 });
 
 describe("Issue 1766 ordinary-then-mirrored placement plans", () => {
