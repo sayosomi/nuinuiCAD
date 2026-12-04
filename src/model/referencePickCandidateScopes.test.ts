@@ -2,7 +2,11 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { evaluationStateIsCurrentFor, useEvaluationEngine } from "../geometry/useEvaluationEngine";
 import type { RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
-import { startVscodeReferencePickCanvasSession } from "../vscode/referencePickCanvasSession";
+import {
+  confirmVscodeReferencePickCanvasSession, referencePickHoverForCanvasOption,
+  selectVscodeReferencePickCanvasDraft, startVscodeReferencePickCanvasSession
+} from "../vscode/referencePickCanvasSession";
+import { planVscodeReferencePickSourceEdit } from "../vscode/referencePickSourceEdit";
 import { referencePickTargetProofFor } from "../vscode/referencePickProtocol";
 import { compileDslDocument, resolveSourceLexicalPath, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
@@ -78,6 +82,124 @@ describe("referencePickCandidates source scope", () => {
 
     expect(bases(source, compiled, "sources: [In]")).toContain("In");
     expect(bases(source, compiled, "sources: [G::In]")).toContain("G::In");
+  });
+
+  it("#1789 resolves nested groups by shortest spelling and escapes a shadow at the root", () => {
+    const source = [
+      "nui 1",
+      "module M(width: number) {",
+      "  export line Out = segment(start: (0, 0), end: (width, 0))",
+      "  line Private = segment(start: (0, 5), end: (width, 5))",
+      "}",
+      "group G {",
+      "  group Nested {",
+      "    instance I = M(width: 10)",
+      "  }",
+      "  line OuterBase = segment(start: (0, 20), end: (10, 20))",
+      "  line OuterTarget = offset(sources: [OuterBase], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+      "}",
+      "group H {",
+      "  group G {",
+      "    group Nested {",
+      "      instance I = M(width: 30)",
+      "    }",
+      "  }",
+      "  line InnerBase = segment(start: (0, 40), end: (10, 40))",
+      "  line InnerTarget = offset(sources: [InnerBase], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+      "}"
+    ].join("\n");
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const evaluation = evaluate(compiled);
+    expect(evaluation.errors).toEqual([]);
+    expect(bases(source, compiled, "sources: [OuterBase]")).toContain("Nested::I::Out");
+    const target = targetAt(source, compiled, "sources: [InnerBase]");
+    const candidates = referencePickCandidates({ compiled, evaluation, target });
+    for (const [base, absolute] of [["G::Nested::I::Out", false], ["::G::Nested::I::Out", true]] as const) {
+      const matching = candidates.filter(c => c.options.some(o => o.reference.base === base));
+      expect(matching).toHaveLength(1);
+      const name = resolveSourceLexicalPath(compiled.sourceLexicalNamespace!, target.sourceAnchor.statementIndex,
+        { absolute, segments: ["G", "Nested", "I"] });
+      if (name.kind !== "resolved") throw new Error("test fixture must resolve both spellings");
+      expect(compiled.moduleMaterialization?.originByRuntimeElementId.get(matching[0]!.elementId)?.instancePath.at(-1))
+        .toBe(name.declaration.statementId);
+      expect(evaluation.computedGeometry.get(matching[0]!.elementId)).toMatchObject({
+        end: { x: absolute ? 10 : 30, y: 0 }
+      });
+      const position = source.indexOf("sources: [InnerBase]") + "sources: [".length;
+      const sourceSnapshot = { normalizedSource: source, sourceRevision: REVISION };
+      const proof = referencePickTargetProofFor(source, target)!;
+      const uri = "file:///issue-1789-shadow.nui";
+      const opened = startVscodeReferencePickCanvasSession({
+        request: { type: "referencePickStartRequest", requestId: 1789, documentUri: uri, documentVersion: 1,
+          normalizedSourceOffset: position, targetProof: proof },
+        authoritativeDocumentUri: uri, authoritativeDocumentVersion: 1, source: sourceSnapshot,
+        compiled, evaluation, evaluationIsCurrent: true
+      });
+      if (!opened.session || opened.result.status !== "started") throw new Error("shadowed Pick did not start");
+      const hit = opened.session.candidates.find(c => c.elementId === matching[0]!.elementId)!;
+      const option = hit.options.find(o => o.kind === "geometry" && o.reference.base === base)!;
+      // This slot accepts multiple paths: deselect its seed then choose the
+      // exact candidate, as the Canvas UI would.
+      const seedOwner = opened.session.candidates.find(c => c.options.some(o => o.reference.base === "InnerBase"))!;
+      const seed = seedOwner.options.find(o => o.kind === "geometry" && o.reference.base === "InnerBase")!;
+      const cleared = selectVscodeReferencePickCanvasDraft(opened.session, referencePickHoverForCanvasOption(seedOwner, seed));
+      const chosen = selectVscodeReferencePickCanvasDraft(cleared, referencePickHoverForCanvasOption(hit, option));
+      const { result } = confirmVscodeReferencePickCanvasSession(chosen);
+      if (result?.resultKind !== "geometry") throw new Error("shadowed Pick did not confirm");
+      expect(result.references).toEqual([{ base }]);
+      const edit = planVscodeReferencePickSourceEdit({
+        source: sourceSnapshot, compiled, normalizedSourceOffset: position, targetProof: proof,
+        references: result.references, allowedCandidateReferences: opened.result.candidateReferences
+      });
+      expect(edit).not.toBeNull();
+      const changed = source.slice(0, edit!.range.from) + edit!.replacement + source.slice(edit!.range.to);
+      expect(changed).toBe(source.replace("[InnerBase]", `[${base}]`));
+      const recompiled = compileSource(changed);
+      expect(recompiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const updated = evaluate(recompiled);
+      expect(updated.errors).toEqual([]);
+      const actual = recompiled.document!.elements.find(e => e.name === "InnerTarget")!;
+      expect(updated.computedGeometry.get(actual.id)).toMatchObject({ end: { x: absolute ? 10 : 30 } });
+    }
+    expect(candidates.some(c => c.options.some(o => o.reference.base.includes("Private")))).toBe(false);
+  });
+
+  it.each([
+    "  instance G = M(width: 30)",
+    "  line G = segment(start: (0, 60), end: (30, 60))"
+  ])("#1789 refuses an absolute export when a non-group shadows the compiler's head lookup (%s)", shadow => {
+    const source = [
+      "nui 1",
+      "module M(width: number) {",
+      "  export line Out = segment(start: (0, 0), end: (width, 0))",
+      "}",
+      "group G {",
+      "  instance I = M(width: 10)",
+      "}",
+      "group H {",
+      shadow,
+      "  line InnerBase = segment(start: (0, 40), end: (10, 40))",
+      "  line InnerTarget = offset(sources: [InnerBase], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+      "}"
+    ].join("\n");
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const evaluation = evaluate(compiled);
+    expect(evaluation.errors).toEqual([]);
+    const target = targetAt(source, compiled, "sources: [InnerBase]");
+    const lexical = resolveSourceLexicalPath(compiled.sourceLexicalNamespace!, target.sourceAnchor.statementIndex,
+      { absolute: true, segments: ["G", "I"] });
+    expect(lexical.kind).toBe("resolved");
+    const candidates = referencePickCandidates({ compiled, evaluation, target });
+    const references = candidates.flatMap(candidate => candidate.options.map(o => o.reference));
+    expect(references.some(reference => reference.base === "::G::I::Out" || reference.base === "G::I::Out")).toBe(false);
+    expect(references.some(reference => reference.base === "InnerBase")).toBe(true);
+    expect(planVscodeReferencePickSourceEdit({
+      source: { normalizedSource: source, sourceRevision: REVISION }, compiled,
+      normalizedSourceOffset: target.range.from, targetProof: referencePickTargetProofFor(source, target),
+      references: [{ base: "::G::I::Out" }], allowedCandidateReferences: references
+    })).toBeNull();
   });
 
   it("projects a Source target onto each concrete parent instance for direct nested exports", () => {
