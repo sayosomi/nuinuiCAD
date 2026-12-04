@@ -9811,6 +9811,139 @@ describe("VS Code activation command ownership", () => {
 });
 
 describe("VS Code explicit Canvas navigation lifecycle", () => {
+  it.each([
+    ["LF", "\n", "current"], ["CRLF", "\r\n", "current"],
+    ["original editor hidden", "\n", "hidden"], ["source version changed", "\n", "drift"],
+    ["occupied default name, comment and EOF caret", "\r\n", "current", true]
+  ] as const)("#1956 handles the Source caret after actual Canvas extraction (%s)", async (_, newline, state, collision = false) => {
+    const expectedInstance = collision ? "Extracted2" : "Extracted";
+    const expectedModule = collision ? "Extracted2Module" : "ExtractedModule";
+    const declaration = `instance ${expectedInstance} = ${expectedModule}()`;
+    const comment = "// Keep this example: instance Extracted2 = Extracted2Module()";
+    const source = [
+      "nui 1", "", "module Stamp() {", "  group Body {",
+      "    point Anchor = coordinate(x: 0, y: 0)", "  }", "}", "",
+      "instance First = Stamp()", "instance Second = Stamp()", "",
+      ...(collision ? ["instance Extracted = Stamp()", comment, ""] : []),
+      "point Ordinary = coordinate(x: 40, y: 20)"
+    ].join(newline);
+    const document = documentFor("/tmp/extract-caret.nui", "file:///tmp/extract-caret.nui", source);
+    const editor = editorFor(document);
+    setup(false, editor, [document]);
+    const panel = openPanelFor(editor);
+    const receive = messageHandlerFor(panel);
+    await receive({ type: "webviewReady" });
+    await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+
+    const sessionHost = mocks.registerElementsTreeFeature.mock.calls[0]?.[0] as {
+      languageAnalysisSessionFor: (candidate: TestDocument) => {
+        runtimeEvaluationSnapshot: () => { compiled: CompiledDslDocument } | undefined;
+      };
+    };
+    const compiled = sessionHost.languageAnalysisSessionFor(document).runtimeEvaluationSnapshot()?.compiled;
+    if (!compiled) throw new Error("expected an exact runtime compilation");
+    const elements = compiled.document?.elements ?? [];
+    const target = elements.find(element => element.name === "Ordinary");
+    if (!target) throw new Error("fixture must have an ordinary point");
+    await receive({
+      type: "canvasObservationPublication",
+      snapshot: {
+        ...canvasObservationSnapshotFor(document.version),
+        selectedElementIds: [target.id],
+        selectedElementSources: selectedElementSourcesForCanvasObservation([target.id], compiled, elements)
+      }
+    });
+    await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.extractModuleCanvasTarget")).toBe(true));
+    mocks.showInputBox.mockImplementation(async (options: { value: string }) => {
+      expect(options.value).toBe(expectedInstance);
+      return options.value;
+    });
+    mocks.showQuickPick.mockImplementation(async (items: readonly { label: string }[]) => {
+      const choice = items.find(item => item.label === `Use module name: ${expectedModule}`);
+      if (!choice) throw new Error("expected to accept the generated default module name");
+      return choice;
+    });
+    editor.edit.mockImplementationOnce(async (apply: (builder: TestEditor["editBuilder"]) => void) => {
+      apply(editor.editBuilder);
+      const replacements = editor.editBuilder.replace.mock.calls.map(([range, value]: [vscode.Range, string]) => ({
+        from: document.offsetAt(range.start), to: document.offsetAt(range.end), value
+      }));
+      let next = source;
+      for (const change of replacements.sort((a, b) => b.from - a.from)) {
+        next = next.slice(0, change.from) + change.value + next.slice(change.to);
+      }
+      document.setSourceText(next);
+      document.version += 1;
+      const adjusted = document.positionAt(collision ? next.length : next.indexOf(`module ${expectedModule}`));
+      editor.selection = { start: adjusted, end: adjusted, anchor: adjusted, active: adjusted };
+      emitDocumentChange(document);
+      return true;
+    });
+    const command = commandHandlerFor("nuinuiCAD.extractModule");
+    expect(command).toBeDefined();
+    command?.();
+    await vi.waitFor(() => expect(mocks.showInformationMessage).toHaveBeenCalledOnce());
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+      undoStopBefore: true, undoStopAfter: true
+    });
+    const applied = document.getText();
+    const lines = applied.split(newline);
+    const declarationLine = lines.indexOf(declaration);
+    expect(declarationLine).toBeGreaterThan(lines.indexOf(`module ${expectedModule}() {`));
+    expect(lines.filter(line => line === declaration)).toHaveLength(1);
+    const rawOffset = document.offsetAt(new vscode.Position(declarationLine, 0));
+    const normalizedSourceOffset = applied.slice(0, rawOffset).replace(/\r\n/g, "\n").length;
+    const oldCaret = editor.selection;
+    if (collision) {
+      expect(oldCaret.active).toEqual(document.positionAt(applied.length));
+      expect(lines).toContain(comment);
+      expect(lines).toContain("instance Extracted = Stamp()");
+      expect(applied.indexOf(declaration)).toBeLessThan(rawOffset); // The comment is not the declaration.
+    }
+    const otherEditor = editorFor(documentFor("/tmp/other-caret.nui"));
+    const otherCaret = otherEditor.selection;
+    if (state === "hidden") {
+      mocks.visibleTextEditors = [otherEditor];
+      mocks.textDocuments = [document, otherEditor.document];
+    } else if (state === "drift") {
+      document.setSourceText(applied + newline + "// subsequent edit");
+      document.version += 1;
+      emitDocumentChange(document);
+    }
+    await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+    await receive({ type: "canvasObservationPublication", snapshot: canvasObservationSnapshotFor(document.version) });
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    const navigation = panel.webview.postMessage.mock.calls.map(([message]) => message)
+      .filter((message) => message.type === "canvasNavigationRequest");
+    if (state === "drift") {
+      expect(navigation).toHaveLength(0);
+      expect(editor.selection).toBe(oldCaret);
+      return;
+    }
+    expect(navigation).toEqual([{
+      type: "canvasNavigationRequest", requestId: expect.any(Number),
+      documentVersion: document.version, normalizedSourceOffset
+    }]);
+    if (state === "hidden") {
+      expect(editor.selection).toBe(oldCaret);
+      expect(otherEditor.selection).toBe(otherCaret);
+    } else {
+      const expected = document.positionAt(rawOffset);
+      expect(editor.selection.anchor).toEqual(expected);
+      expect(editor.selection.active).toEqual(expected);
+      expect(applied).toContain("point Ordinary = coordinate(x: 40, y: 20)");
+      expect(applied).toContain("instance First = Stamp()");
+      expect(applied).toContain("instance Second = Stamp()");
+    }
+    const { requestId } = navigation[0]!;
+    const selection = editor.selection;
+    await receive({ type: "canvasNavigationResult", requestId: requestId + 100, status: "resolved", degradations: [] });
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "focusCanvas" }));
+    await receive({ type: "canvasNavigationResult", requestId, status: "resolved", degradations: [] });
+    expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "focusCanvas", requestId });
+    expect(editor.selection).toBe(selection);
+  });
+
   const prepareExtractCanvasHost = async () => {
     const source = [
       "nui 1",
