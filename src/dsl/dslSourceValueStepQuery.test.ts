@@ -171,7 +171,9 @@ describe("#1830 Source Value Step intent", () => {
       'import "./lib.nui" as lib',
       "const Plain: number = 33",
       "instance Item = lib::M(width: 41)",
-      "const S: lib::R = lib::R(width: 42)"
+      "const S: lib::R = lib::R(width: 42)",
+      "record Outer(nested: lib::R)",
+      "const Wrapped: Outer = Outer(nested: lib::R(width: 43))"
     ].join("\n");
     const dependency = `nui 1\nexport module M(width: ${annotation}) {\n}\nexport record R(width: ${annotation})`;
     const rootDocumentId = documentIdFromHost("file:///value-step/root.nui");
@@ -202,11 +204,17 @@ describe("#1830 Source Value Step intent", () => {
     expect(at("33", standalone).kind).toBe("native");
     expect(at("41", standalone)).toEqual({ kind: "none", needsGraph: true });
     expect(at("42", standalone)).toEqual({ kind: "none", needsGraph: true });
+    expect(at("43", standalone)).toEqual({ kind: "none", needsGraph: true });
     expect(at("41", compiled).kind).toBe(explicit ? "noop" : "native");
     expect(at("42", compiled).kind).toBe(explicit ? "noop" : "native");
+    expect(at("43", compiled).kind).toBe(explicit ? "noop" : "native");
   });
 
   const matrix = [
+    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11, steps: [fontSize: 0.1])', "}"], token: "42", kind: "none" },
+    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11, steps: [fontSize: 0.1])', "}"], token: "11", kind: "noop" },
+    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11)', "}"], token: "42", kind: "none" },
+    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11)', "}"], token: "11", kind: "native" },
     { lines: ["const N: number? = 42"], token: "42", kind: "native" },
     { lines: ["record R(width: number?)", "const N: R = R(width: 42)"], token: "42", kind: "native" },
     { lines: ["module M(width: number?) {", "}", "instance N = M(width: 42)"], token: "42", kind: "native" },

@@ -20,6 +20,8 @@ import { parseDslNumericParameterSteps } from "./dslApplyArgs";
 import { argNameForParameter, parameterKeyForArg } from "./dslConstructions";
 import { dslRequiredValueTypeOf } from "./dslValueTypes";
 import { parseRecordConstructorFields, type RecordConstructorFieldSemantic } from "./recordSemanticAnalysis";
+import { dslCompletionMetadataForType } from "./dslCompletionMetadata";
+import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { resolveParameterTargetAt } from "./dslParameterSpans";
 import { findParameterDefinition } from "../parameters/parameterDefinitions";
 import { findNumericExpressionLiteralSpanAt } from "../geometry/numericExpressionLiteralSpan";
@@ -236,9 +238,19 @@ export const queryDslSourceValueStepIntent = (
     const literal = findNumericExpressionLiteralSpanAt(expression, {
       start: caret.start - span.start, end: caret.end - span.start
     });
-    return literal ? physicalEditRange(compiled, statement, {
+    if (!literal) return null;
+    // The numeric geometry lexer can report digit spans inside a quoted
+    // operand. Check those spans against the Source scalar lexer, which
+    // treats the whole quoted value (including escapes) as one token.
+    if (expression.includes('"') || expression.includes("'")) {
+      const lexical = tokenizeScalarExpression(expression, { start: 0, end: expression.length });
+      if (lexical.error || lexical.tokens.some(token => token.kind === "literal" &&
+          token.literal.kind === "string" && literal.start < token.literal.span.end &&
+          literal.end > token.literal.span.start)) return null;
+    }
+    return physicalEditRange(compiled, statement, {
       start: span.start + literal.start, end: span.start + literal.end
-    }) : null;
+    });
   };
   const hasStatementError = () => compiled.diagnostics.some(diagnostic =>
     diagnostic.severity === "error" && (
@@ -289,7 +301,10 @@ export const queryDslSourceValueStepIntent = (
       if (requiredType?.kind === "number") {
         return field.numericTypeOptions ? { kind: "noop" } : nativeAt(selected.valueSpan);
       }
-      if (requiredType?.kind !== "record" || !requiredType.identity) return { kind: "none" };
+      if (requiredType?.kind !== "record") return { kind: "none" };
+      if (!requiredType.identity) return requiredType.name.includes("::")
+        ? { kind: "none", needsGraph: true }
+        : { kind: "none" };
       const nested = records?.definitionsByStatementId.get(requiredType.identity);
       if (!nested) return { kind: "none", needsGraph: true };
       const parsed = parseRecordConstructorFields({
@@ -350,14 +365,19 @@ export const queryDslSourceValueStepIntent = (
     const element = compiled.sourceElementsByStatementIndex.get(index);
     const target = element ? resolveParameterTargetAt(logical.logicalText, element, caret) : null;
     if (!target && statement.payloadSpans.steps) {
-      const candidates = Object.entries(statement.payloadSpans)
-        .filter(([key, span]) => key !== "steps" && numericAt(span) !== null);
-      if (candidates.length !== 1 || !statement.type) return { kind: "none" };
+      const type = statement.type;
+      if (!type) return { kind: "none" };
+      const parameters = dslCompletionMetadataForType(type).attributes;
+      const candidates = Object.entries(statement.payloadSpans).filter(([key, span]) =>
+        parameters.some(parameter => parameter.key === key &&
+          (parameter.definition.kind === "number" || parameter.definition.allowCoordinate === true)) &&
+        numericAt(span) !== null
+      );
+      if (candidates.length !== 1) return { kind: "none" };
       const [argName, span] = candidates[0]!;
       const stepsSpan = statement.payloadSpans.steps;
       const { steps, invalidCount } = parseDslNumericParameterSteps(logical.logicalText.slice(stepsSpan.start, stepsSpan.end));
       if (invalidCount) return { kind: "noop" };
-      const type = statement.type;
       const targetKey = parameterKeyForArg(type, argName);
       const explicitForTarget = Object.keys(steps).some(key => key === targetKey ||
         argNameForParameter(type, key.replace(/:(?:x|y)$/, "")) === argName);

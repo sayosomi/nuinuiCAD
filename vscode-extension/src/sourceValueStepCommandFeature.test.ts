@@ -232,6 +232,19 @@ describe("VS Code Source Value Step feature", () => {
     }
   );
 
+  it("#1830 does not dispatch native numeric stepping within a Module label string", async () => {
+    const source = 'nui 1\nmodule M() {\n  text Label = label(text: "Size + 42 + cm", size: 11, steps: [fontSize: 0.1])\n}';
+    const { editor, source: currentSource } = createEditor(source, source.indexOf("42"));
+    const session = createLanguageAnalysisSession(source);
+    mocks.activeTextEditor = editor;
+    const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session });
+    await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)?.();
+    expect(currentSource()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
+    feature.dispose();
+  });
+
   it("#1830 never falls through from an explicit bound to VS Code's standard command", async () => {
     const source = "nui 1\nconst Size: number(max: 4) = 4";
     const { editor, source: currentSource } = createEditor(source, source.lastIndexOf("4"));
