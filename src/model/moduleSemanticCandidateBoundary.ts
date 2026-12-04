@@ -1,5 +1,5 @@
 import type { StatementInfo } from "@nuinuicad/nui-language";
-import { formatDslReferencePath, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
 import type { ModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -209,6 +209,14 @@ const rootInstanceReferenceAtTarget = (
     const relative = { absolute: false, segments: segments.slice(start) };
     if (resolves(relative)) return relative;
   }
+  // The Module export compiler first resolves the head relatively. It
+  // traverses a qualified instance prefix (and honors its absolute flag)
+  // only if that first declaration is a group. A shadowing instance or
+  // ordinary drawable must not turn this spelling into another export or
+  // an invalid reference. Do not change compiler lookup here.
+  if (segments.length < 2) return null;
+  const head = resolveSourceLexicalDeclaration(namespace, target.statementIndex, segments[0]!);
+  if (head.kind !== "resolved" || head.declaration.kind !== "group") return null;
   const absolute = { absolute: true, segments };
   return resolves(absolute) ? absolute : null;
 };
