@@ -10034,6 +10034,130 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     }
   });
 
+  it.each([
+    { surface: "another Canvas", notify: "during Reveal", incarnation: "new" },
+    { surface: "another Canvas", notify: "after Reveal", incarnation: "new" },
+    { surface: "same-document Output Preview", notify: "during Reveal", incarnation: "same" },
+    { surface: "same-document Output Preview", notify: "after Reveal", incarnation: "new" }
+  ])("#1809 waits for the current Canvas Source ACK: $surface / $notify / $incarnation", async ({ surface, notify, incarnation }) => {
+    const doc = documentFor("/tmp/issue1809-a.nui", "file:///tmp/issue1809-a.nui",
+      "nui 1\nline L = segment(start: (0, 40), end: (20, 40))");
+    const editor = editorFor(doc);
+    editor.selection.active = doc.positionAt(doc.getText().indexOf("L ="));
+    const otherDocument = documentFor("/tmp/issue1809-e.nui", "file:///tmp/issue1809-e.nui",
+      "nui 1\nline M = segment(start: (0, 0), end: (0, 30))");
+    const otherEditor = editorFor(otherDocument);
+    setup(false, editor, [doc, otherDocument]);
+    const canvas = openPanelFor(editor);
+    const raw = rawMessageHandlerFor(canvas);
+    const oldId = await confirmRawCanvasIncarnation(canvas, raw);
+    const sourceAck = (id: string) => ({ type: "webviewAuthoritativeDocumentReady", incarnationId: id, documentVersion: doc.version });
+    await raw(sourceAck(oldId));
+
+    const preview = surface.includes("Output Preview");
+    const competing = preview ? openOutputPreviewPanelFor(editor) : openPanelFor(otherEditor);
+    const otherRaw = rawMessageHandlerFor(competing);
+    const otherId = await confirmRawCanvasIncarnation(competing, otherRaw);
+    if (preview) await otherRaw({ ...sourceAck(otherId), sourceRevision: 1 });
+    else await otherRaw({ ...sourceAck(otherId), documentVersion: otherDocument.version });
+    mocks.textDocuments = [doc, otherDocument];
+    mocks.visibleTextEditors = [editor, otherEditor];
+    mocks.activeTextEditor = editor;
+    mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+
+    const posted = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+    const requests = () => posted().filter(message => message.type === "canvasNavigationRequest");
+    const challenges = () => posted().filter(message => message.type === "surfaceFeedbackIncarnationChallenge");
+    const before = challenges().length;
+    canvas.visible = false;
+    canvas.active = false;
+    if (notify === "during Reveal") emitPanelViewState(canvas);
+    canvas.reveal.mockImplementation((_column: unknown, preserveFocus: boolean) => {
+      canvas.visible = true;
+      canvas.active = !preserveFocus;
+      if (notify === "during Reveal") emitPanelViewState(canvas);
+    });
+    commandHandlerFor("nuinuiCAD.revealInCanvas")?.();
+    expect(canvas.reveal).toHaveBeenCalledWith(vscode.ViewColumn.Beside, true);
+    expect.soft(requests(), "old Source ACK cannot dispatch after panel.reveal").toHaveLength(0);
+    if (notify === "after Reveal") emitPanelViewState(canvas);
+    expect(challenges().length).toBeGreaterThan(before);
+    const newId = incarnation === "same" ? oldId : "issue1809-restored-canvas";
+    if (incarnation === "new") await raw({ type: "webviewReady", incarnationId: newId });
+    if (preview) await otherRaw({ ...sourceAck(otherId), sourceRevision: 1 });
+    await raw(sourceAck(oldId));
+    expect.soft(requests(), "neither old Canvas nor other surface ACK is sufficient").toHaveLength(0);
+    await raw({ type: "surfaceFeedbackIncarnationAcknowledgement", challengeId: challenges().at(-1)!.challengeId, incarnationId: newId });
+    if (incarnation === "new") await raw(sourceAck(oldId));
+    expect.soft(requests(), "challenge ACK alone is not Source ACK").toHaveLength(0);
+    await raw(sourceAck(newId));
+    await raw(sourceAck(newId));
+    expect(requests()).toMatchObject([{
+      documentVersion: doc.version,
+      normalizedSourceOffset: doc.getText().indexOf("L =")
+    }]);
+    expect(competing.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasNavigationRequest" }));
+    const requestId = requests()[0]!.requestId;
+    await raw({ type: "canvasNavigationResult", requestId, status: "resolved", degradations: [] });
+    expect(posted().filter(message => message.type === "focusCanvas")).toMatchObject([{ requestId }]);
+    expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();
+  });
+
+  it.each(["superseded", "caret moved", "Source edited"] as const)("#1809 ignores stale navigation while Canvas rehydrates: %s", async outcome => {
+    const source = "nui 1\npoint A = coordinate(x: 0, y: 0)\npoint B = coordinate(x: 20, y: 0)";
+    const doc = documentFor("/tmp/issue1809-pending.nui", "file:///tmp/issue1809-pending.nui", source);
+    const editor = editorFor(doc);
+    const moveCaret = (name: string) => {
+      editor.selection.active = doc.positionAt(doc.getText().indexOf(`${name} =`));
+    };
+    moveCaret("A");
+    setup(false, editor);
+    const canvas = openPanelFor(editor);
+    const raw = rawMessageHandlerFor(canvas);
+    const old = await confirmRawCanvasIncarnation(canvas, raw);
+    await raw({ type: "webviewAuthoritativeDocumentReady", incarnationId: old, documentVersion: doc.version });
+    const posted = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+    const requests = () => posted().filter(message => message.type === "canvasNavigationRequest");
+    const reveal = () => commandHandlerFor("nuinuiCAD.revealInCanvas")?.();
+    const countChallenges = () => posted().filter(message => message.type === "surfaceFeedbackIncarnationChallenge").length;
+    const before = countChallenges();
+    reveal();
+    const oldRequestId = requests()[0]!.requestId;
+    expect(countChallenges()).toBe(before); // An already visible current Canvas does not resync.
+    canvas.visible = false;
+    canvas.active = false;
+    emitPanelViewState(canvas);
+    canvas.reveal.mockImplementation((_column: unknown, preserveFocus: boolean) => {
+      canvas.visible = true;
+      canvas.active = !preserveFocus;
+    });
+    reveal();
+    expect(requests()).toHaveLength(1);
+    // A late response from the old visible Canvas cannot regain focus.
+    await raw({ type: "canvasNavigationResult", requestId: oldRequestId, status: "resolved", degradations: [] });
+    expect(posted().filter(message => message.type === "focusCanvas")).toHaveLength(0);
+    moveCaret("B");
+    if (outcome === "superseded") reveal();
+    if (outcome === "Source edited") {
+      doc.setSourceText(source + "\npoint C = coordinate(x: 5, y: 5)");
+      doc.version++;
+      emitDocumentChange(doc);
+    }
+    const current = "issue1809-next";
+    await raw({ type: "webviewReady", incarnationId: current });
+    const challenge = posted().filter(message => message.type === "surfaceFeedbackIncarnationChallenge").at(-1)!;
+    await raw({ type: "surfaceFeedbackIncarnationAcknowledgement", challengeId: challenge.challengeId, incarnationId: current });
+    await raw({ type: "webviewAuthoritativeDocumentReady", incarnationId: current, documentVersion: doc.version });
+    if (outcome === "superseded") {
+      expect(requests()).toHaveLength(2);
+      expect(requests()[1]).toMatchObject({ normalizedSourceOffset: source.indexOf("B =") });
+      expect(requests()[1]!.requestId).not.toBe(oldRequestId);
+    } else {
+      expect(requests()).toHaveLength(1);
+    }
+  });
+
   const prepareNavigation = async () => {
     const source = [
       "nui 1",
