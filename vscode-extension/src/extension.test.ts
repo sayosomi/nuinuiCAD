@@ -5,6 +5,7 @@ import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationC
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { realpathSync } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as vscode from "vscode";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -227,6 +228,7 @@ const mocks = vi.hoisted(() => ({
   workspaceEdits: [] as Array<{ replacements: Array<{ uri: unknown; range: unknown; replacement: string }> }>,
   executeCommand: vi.fn(),
   createWebviewPanel: vi.fn(),
+  createEvaluationResultPicker: undefined as (() => vscode.QuickPick<vscode.QuickPickItem>) | undefined,
   createStatusBarItem: vi.fn(),
   createDiagnosticCollection: vi.fn(),
   registerTextDocumentContentProvider: vi.fn(),
@@ -401,6 +403,7 @@ vi.mock("vscode", () => {
         return mocks.visibleTextEditors;
       },
       createWebviewPanel: mocks.createWebviewPanel,
+      get createQuickPick() { return mocks.createEvaluationResultPicker; },
       createStatusBarItem: mocks.createStatusBarItem,
       onDidChangeActiveTextEditor: mocks.onDidChangeActiveTextEditor,
       get createTextEditorDecorationType() { return mocks.sourceActivityTest?.createDecoration; },
@@ -1430,6 +1433,7 @@ afterEach(() => {
   mocks.panels.length = 0;
   mocks.rustProcesses.length = 0;
   mocks.evaluateRust = undefined;
+  mocks.createEvaluationResultPicker = undefined;
   mocks.diagnosticCollections.length = 0;
   mocks.statusBarItems.length = 0;
   mocks.textDocumentContentProviders.length = 0;
@@ -12179,4 +12183,81 @@ it("#1760 production activation and Source events reuse the ordinary analysis se
   mocks.activeTextEditor = null;
   emitDocumentClose(document);
   expect(observationInstrumentation.languageSessions).toEqual(sessions);
+});
+
+it("#1950 uses the real local Host authority and canonical Rust result only on command", async () => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1950-")));
+  const path = join(folder, "pattern.nui");
+  const library = join(folder, "library.nui");
+  const source = ["nui 1", ...Array.from({ length: 1200 }, (_, i) => `const size${i}: number = ${i}`),
+    "const width: number = 10 + 5", "const copy: number = width"].join("\n");
+  const imported = source.replace("nui 1", 'nui 1\nimport "./library.nui" as lib');
+  const document = documentFor(path, `file://${path}`, source);
+  document.languageId = "nui";
+  const editor = editorFor(document);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const evaluation = vi.fn(rust.evaluateInput);
+  const commandContext = new AsyncLocalStorage<boolean>();
+  const pickers: Array<{ items: readonly vscode.QuickPickItem[]; dispose: () => void }> = [];
+  const disposableListener = () => disposable();
+  try {
+    mocks.evaluateRust = (input) => commandContext.getStore() ? evaluation(input) : rust.evaluateInput(input);
+    mocks.createEvaluationResultPicker = () => {
+      const picker = {
+        items: [] as readonly vscode.QuickPickItem[], show: vi.fn(), hide: vi.fn(), dispose: vi.fn(),
+        onDidAccept: disposableListener, onDidHide: disposableListener
+      };
+      pickers.push(picker);
+      return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
+    };
+    await writeFile(path, source);
+    await writeFile(library, "nui 1\nexport module Marker() {\n  export point Tip = coordinate(x: 0, y: 0)\n}\n");
+    setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+    const nativeDoc = document as unknown as vscode.TextDocument;
+    expect(host).toBeDefined();
+    await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({ status: "current", owner: "local" }));
+    const setCaret = (offset: number) => {
+      const position = document.positionAt(offset);
+      editor.selection = { active: position, anchor: position, start: position, end: position };
+      for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+    };
+    const run = commandHandlerFor("nuinuiCAD.showEvaluationResult")!;
+    expect(run).toBeDefined();
+    setCaret(source.lastIndexOf("width"));
+    const sessions = [...observationInstrumentation.languageSessions];
+    const featureHostPeeks: string[] = [];
+    const diagnosticsStateFor = host!.diagnosticsStateFor.bind(host);
+    vi.spyOn(host!, "diagnosticsStateFor").mockImplementation((candidate) => {
+      const site = new Error().stack ?? "";
+      if (site.includes("showEvaluationResultCommandFeature")) featureHostPeeks.push(site);
+      return diagnosticsStateFor(candidate);
+    });
+    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+    expect(featureHostPeeks).toHaveLength(0);
+    expect(evaluation).not.toHaveBeenCalled();
+    expect(pickers).toHaveLength(0);
+    await commandContext.run(true, () => run());
+    expect(pickers[0]?.items[0]).toMatchObject({ label: "15", description: "width" });
+    expect(featureHostPeeks.length).toBeGreaterThan(0);
+    expect(evaluation).toHaveBeenCalledTimes(1);
+    expect(observationInstrumentation.languageSessions).toEqual(sessions);
+    expect(document.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+    document.version++;
+    document.setSourceText(imported);
+    emitDocumentChange(document);
+    await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
+      owner: "multi-document", status: "current", documentVersion: document.version
+    }));
+    setCaret(imported.lastIndexOf("width"));
+    await commandContext.run(true, () => run());
+    expect(pickers[1]?.items[0]?.label).not.toBe("15");
+    expect(evaluation).toHaveBeenCalledTimes(1);
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+  } finally {
+    await rust.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
 });

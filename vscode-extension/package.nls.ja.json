@@ -36,6 +36,7 @@
   "command.webview.showCanvasGrid.title": "グリッドを表示",
   "command.webview.hideCanvasGrid.title": "グリッドを非表示",
   "command.webview.canvasGridSettings.title": "グリッド設定…",
+  "command.showEvaluationResult.title": "計算結果を表示",
   "command.generateRandomNumber.title": "ランダムな数値を生成",
   "command.canvasUndo.title": "nuinuiCAD: Canvasの遷移を元に戻す",
   "command.canvasRedo.title": "nuinuiCAD: Canvasの遷移をやり直す",

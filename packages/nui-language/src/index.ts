@@ -189,3 +189,5 @@ export * from "./scalars/typedValueCandidates";
 export * from "./scalars/typedVariableQuickFixes";
 export * as dslDocument from "./dsl/dslDocument";
 export * as builtinFunctions from "./scalars/builtinFunctions";
+
+export * from "./dsl/dslEvaluationResultQuery";
