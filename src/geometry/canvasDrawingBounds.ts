@@ -189,47 +189,38 @@ export const evaluationWithCanvasPresentationVisibility = ({
     }
   : evaluation;
 
-/**
- * Resolves which elements have a normal, current Canvas presentation. This is
- * intentionally independent of viewport bounds: offscreen geometry is still
- * a valid presentation and remains selectable. Transient reference-pick
- * overlays have their own candidate path and do not use this set.
- */
-export const canvasPresentationEligibleElementIds = ({
-  elements,
-  evaluation,
-  visibilityProfiles,
-  activeVisibilityProfileId,
-  showCanvasPoints,
-  canvasLayerPresentation
-}: {
-  elements: readonly CadElement[];
-  evaluation: EvaluationResult;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
+type CanvasPresentationEligibilityInput = Parameters<typeof effectiveCanvasVisibleElementIds>[0] & {
   showCanvasPoints: boolean;
-  canvasLayerPresentation?: CanvasLayerPresentation;
+};
+
+const currentDrawableIds = ({
+  visibleIds,
+  drawableElementFor,
+  isProvenGeneratedOccurrence,
+  evaluation,
+  showCanvasPoints
+}: {
+  visibleIds: ReadonlySet<ElementId>;
+  drawableElementFor: (elementId: ElementId) => CadElement | undefined;
+  isProvenGeneratedOccurrence?: (elementId: ElementId) => boolean;
+  evaluation: EvaluationResult;
+  showCanvasPoints: boolean;
 }): Set<ElementId> => {
-  const visibleIds = effectiveCanvasVisibleElementIds({
-    elements,
-    evaluation,
-    visibilityProfiles,
-    activeVisibilityProfileId,
-    canvasLayerPresentation
-  });
   const evaluatedIds = evaluation.evaluatedElementIds ?? new Set(evaluation.computedGeometry.keys());
   const enabledIds = evaluation.effectiveEnabledElementIds ?? new Set(evaluation.computedGeometry.keys());
   const conditionInactiveIds = evaluation.conditionInactiveElementIds ?? new Set<ElementId>();
-  const elementById = new Map(elements.map((element) => [element.id, element]));
 
   return new Set(
     [...visibleIds].filter((elementId) => {
-      const element = elementById.get(elementId);
+      const element = drawableElementFor(elementId);
       const geometry = evaluation.computedGeometry.get(elementId);
       if (!element) return false;
       if (isContainerElement(element)) return false;
       if (runtimeOnlyElementTypes.has(element.type) || !geometry) return false;
-      if (!evaluatedIds.has(elementId) || !enabledIds.has(elementId) || conditionInactiveIds.has(elementId)) {
+      if (
+        (!evaluatedIds.has(elementId) && !isProvenGeneratedOccurrence?.(elementId)) ||
+        !enabledIds.has(elementId) || conditionInactiveIds.has(elementId)
+      ) {
         return false;
       }
       if (geometry.kind === "text" && !geometry.anchor) return false;
@@ -237,6 +228,42 @@ export const canvasPresentationEligibleElementIds = ({
       return true;
     })
   );
+};
+
+/**
+ * Resolves which authored elements have a normal, current Canvas presentation
+ * for selection, including offscreen geometry. Reference Pick and generated
+ * for-group occurrences do not use this selection path.
+ */
+export const canvasPresentationEligibleElementIds = (input: CanvasPresentationEligibilityInput): Set<ElementId> => {
+  const elementById = new Map(input.elements.map((element) => [element.id, element]));
+  return currentDrawableIds({
+    ...input,
+    visibleIds: effectiveCanvasVisibleElementIds(input),
+    drawableElementFor: (id) => elementById.get(id)
+  });
+};
+
+/** Normal Canvas Fit includes rendered occurrences without making them selectable. */
+export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibilityInput): CanvasDrawingBounds | null => {
+  const elementById = new Map(input.elements.map((element) => [element.id, element]));
+  const templateByGeneratedId = new Map<ElementId, CadElement | undefined>();
+  for (const { generatedElementId, templateElementId, elementType } of input.evaluation.forGroupGeneratedRows ?? []) {
+    const template = elementById.get(templateElementId);
+    const resolved = template?.type === elementType ? template : undefined;
+    if (!templateByGeneratedId.has(generatedElementId)) templateByGeneratedId.set(generatedElementId, resolved);
+    // An ambiguous or unproved origin never makes a runtime ID eligible.
+    else if (templateByGeneratedId.get(generatedElementId) !== resolved) templateByGeneratedId.set(generatedElementId, undefined);
+  }
+  const visibleIds = currentDrawableIds({
+    ...input,
+    visibleIds: effectiveCanvasVisibleElementIds(input),
+    drawableElementFor: (id) => elementById.get(id) ?? templateByGeneratedId.get(id),
+    // Rust lists evaluated authored elements only. A proved occurrence must
+    // still have current computed geometry, visibility and activity at its own ID.
+    isProvenGeneratedOccurrence: (id) => !elementById.has(id) && templateByGeneratedId.get(id) !== undefined
+  });
+  return canvasDrawingBoundsForVisibleIds({ evaluation: input.evaluation, visibleIds, elementById });
 };
 
 export const visibleCanvasDrawingBounds = ({
