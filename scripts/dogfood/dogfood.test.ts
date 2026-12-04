@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -25,9 +26,14 @@ import {
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
 const createdDirectories: string[] = [];
+const virtualSessionMappings = new Map<string, string>();
+const shortSessionFileSystems = new WeakSet<object>();
+const allocatedSessionRoots: string[] = [];
 
 afterEach(() => {
   for (const directory of createdDirectories.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
+  virtualSessionMappings.clear();
+  allocatedSessionRoots.length = 0;
 });
 
 type BuildContext = {
@@ -51,9 +57,230 @@ const temporaryDirectory = (): string => {
   return directory;
 };
 
+const resolveTestSessionPath = (path: string): string => {
+  const normalizedPath = path.replaceAll("\\", "/");
+  const mappings = [...virtualSessionMappings.entries()].sort(([left], [right]) => right.length - left.length);
+  for (const [virtualPath, actualPath] of mappings) {
+    if (normalizedPath === virtualPath || normalizedPath.startsWith(`${virtualPath}/`)) {
+      return join(actualPath, normalizedPath.slice(virtualPath.length + 1));
+    }
+  }
+  return path;
+};
+
+type ShortSessionFileSystemHooks = {
+  parentStat?: (stat: fs.Stats) => fs.Stats;
+  sessionStat?: (path: string, stat: fs.Stats) => fs.Stats;
+  virtualSessionName?: string;
+};
+
+const createShortSessionTestFileSystem = (
+  context: BuildContext,
+  underlying: DogfoodFileSystem = fs as unknown as DogfoodFileSystem,
+  hooks: ShortSessionFileSystemHooks = {}
+): DogfoodFileSystem => {
+  const virtualParent = "/private/tmp";
+  const actualParentPath = join(context.parent, "short-session-parent");
+  fs.mkdirSync(actualParentPath, { recursive: true, mode: 0o700 });
+  const actualParent = fs.realpathSync(actualParentPath);
+  const mapPath = (path: string): string => {
+    const normalizedPath = path.replaceAll("\\", "/");
+    const mappings = [...virtualSessionMappings.entries()].sort(([left], [right]) => right.length - left.length);
+    for (const [virtualPath, actualPath] of mappings) {
+      if (normalizedPath === virtualPath || normalizedPath.startsWith(`${virtualPath}/`)) {
+        return join(actualPath, normalizedPath.slice(virtualPath.length + 1));
+      }
+    }
+    if (normalizedPath === virtualParent) return actualParent;
+    if (normalizedPath.startsWith(`${virtualParent}/`)) return join(actualParent, normalizedPath.slice(virtualParent.length + 1));
+    return path;
+  };
+  const unmapPath = (path: string): string => {
+    const normalizedPath = path.replaceAll("\\", "/");
+    const mappings = [...virtualSessionMappings.entries()].sort(([, left], [, right]) => right.length - left.length);
+    for (const [virtualPath, actualPath] of mappings) {
+      const normalizedActualPath = actualPath.replaceAll("\\", "/");
+      if (normalizedPath === normalizedActualPath || normalizedPath.startsWith(`${normalizedActualPath}/`)) {
+        const suffix = normalizedPath.slice(normalizedActualPath.length).replace(/^\/+/, "");
+        return suffix === "" ? virtualPath : posix.join(virtualPath, suffix);
+      }
+    }
+    const pathFromParent = relative(actualParent, path);
+    if (pathFromParent === "" || (pathFromParent !== ".." && !pathFromParent.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`))) {
+      return pathFromParent === "" ? virtualParent : posix.join(virtualParent, pathFromParent.replaceAll("\\", "/"));
+    }
+    return path;
+  };
+
+  const fileSystem = new Proxy(underlying, {
+    get(target, property) {
+      if (property === "mkdtempSync") {
+        return (prefix: string): string => {
+          if (prefix !== posix.join(virtualParent, "nui-")) {
+            throw new Error(`Unexpected isolated session prefix: ${prefix}`);
+          }
+          const actualPath = target.mkdtempSync(join(actualParent, "nui-"));
+          const virtualPath = posix.join(virtualParent, hooks.virtualSessionName ?? basename(actualPath));
+          virtualSessionMappings.set(virtualPath, actualPath);
+          allocatedSessionRoots.push(virtualPath);
+          return virtualPath;
+        };
+      }
+      if (property === "lstatSync") {
+        return (path: string): fs.Stats => {
+          const actualPath = mapPath(path);
+          const stat = target.lstatSync(actualPath);
+          const normalizedPath = path.replaceAll("\\", "/");
+          if (normalizedPath === virtualParent) return hooks.parentStat?.(stat) ?? stat;
+          if (virtualSessionMappings.has(normalizedPath)) return hooks.sessionStat?.(normalizedPath, stat) ?? stat;
+          return stat;
+        };
+      }
+      if (property === "realpathSync") {
+        return (path: string): string => {
+          if (path.replaceAll("\\", "/") === virtualParent) return virtualParent;
+          const actualPath = target.realpathSync(mapPath(path));
+          return unmapPath(String(actualPath));
+        };
+      }
+
+      const value = Reflect.get(target, property) as unknown;
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]): unknown => {
+        const pathIndexes = property === "renameSync" || property === "copyFileSync" ? [0, 1] : [0];
+        const mappedArgs = args.map((argument, index) =>
+          pathIndexes.includes(index) && typeof argument === "string" ? mapPath(argument) : argument
+        );
+        return value.apply(target, mappedArgs);
+      };
+    }
+  }) as DogfoodFileSystem;
+  shortSessionFileSystems.add(fileSystem);
+  return fileSystem;
+};
+
+type BoundedSubprocessResult = {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  error: Error | undefined;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+};
+
+const realNpmSubprocessTimeoutMs = 30_000;
+
+const processGroupExists = (processGroupId: number): boolean => {
+  try {
+    process.kill(-processGroupId, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return false;
+    if (code === "EPERM") return true;
+    throw error;
+  }
+};
+
+const signalOwnedProcessGroup = (processGroupId: number, signal: NodeJS.Signals): void => {
+  try {
+    process.kill(-processGroupId, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+};
+
+const waitForProcessGroupExit = async (processGroupId: number, timeoutMs: number): Promise<boolean> => {
+  const deadline = Date.now() + timeoutMs;
+  while (processGroupExists(processGroupId)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise<void>((resolveWait) => setTimeout(resolveWait, 25));
+  }
+  return true;
+};
+
+const stopOwnedProcessGroup = async (processGroupId: number): Promise<void> => {
+  if (!processGroupExists(processGroupId)) return;
+  signalOwnedProcessGroup(processGroupId, "SIGTERM");
+  if (await waitForProcessGroupExit(processGroupId, 1_000)) return;
+  signalOwnedProcessGroup(processGroupId, "SIGKILL");
+  if (await waitForProcessGroupExit(processGroupId, 5_000)) return;
+  throw new Error(`Owned npm subprocess group ${processGroupId} remained alive after SIGTERM and SIGKILL`);
+};
+
+const waitForCloseWithin = async <T>(closePromise: Promise<T>, timeoutMs: number): Promise<T | undefined> => {
+  let timeoutHandle: NodeJS.Timeout | undefined;
+  const outcome = await Promise.race([
+    closePromise.then((result) => ({ kind: "closed" as const, result })),
+    new Promise<{ kind: "timeout" }>((resolveTimeout) => {
+      timeoutHandle = setTimeout(() => resolveTimeout({ kind: "timeout" }), timeoutMs);
+    })
+  ]);
+  if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+  return outcome.kind === "closed" ? outcome.result : undefined;
+};
+
+const runBoundedDogfoodNpm = async (
+  script: "build" | "launch",
+  invalidArgument: string,
+  longTemporaryPath: string
+): Promise<BoundedSubprocessResult> => {
+  const child = spawn("npm", ["run", `dogfood:${script}`, "--", invalidArgument], {
+    cwd: process.cwd(),
+    detached: true,
+    env: {
+      ...process.env,
+      TMPDIR: longTemporaryPath,
+      XDG_RUNTIME_DIR: longTemporaryPath
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  let stdout = "";
+  let stderr = "";
+  let error: Error | undefined;
+  child.stdout?.on("data", (chunk: Buffer) => { stdout += String(chunk); });
+  child.stderr?.on("data", (chunk: Buffer) => { stderr += String(chunk); });
+  child.stdout?.once("error", (streamError) => { error ??= streamError; });
+  child.stderr?.once("error", (streamError) => { error ??= streamError; });
+
+  let resolveClose!: (result: { status: number | null; signal: NodeJS.Signals | null }) => void;
+  const closed = new Promise<{ status: number | null; signal: NodeJS.Signals | null }>((resolveClosePromise) => {
+    resolveClose = resolveClosePromise;
+  });
+  child.once("error", (spawnError) => { error = spawnError; });
+  child.once("close", (status, signal) => resolveClose({ status, signal: signal ?? null }));
+
+  let timeoutHandle: NodeJS.Timeout | undefined;
+  const timeout = new Promise<void>((resolveTimeout) => {
+    timeoutHandle = setTimeout(resolveTimeout, realNpmSubprocessTimeoutMs);
+  });
+  const firstResult = await Promise.race([
+    closed.then((result) => ({ kind: "closed" as const, result })),
+    timeout.then(() => ({ kind: "timeout" as const }))
+  ]);
+  if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+
+  const timedOut = firstResult.kind === "timeout";
+  let result: { status: number | null; signal: NodeJS.Signals | null };
+  if (timedOut) {
+    if (child.pid !== undefined) await stopOwnedProcessGroup(child.pid);
+    const afterTermination = await waitForCloseWithin(closed, 5_000);
+    if (afterTermination === undefined) {
+      throw new Error(`dogfood:${script} npm subprocess timed out and did not close after owned-process cleanup`);
+    }
+    result = afterTermination;
+  } else {
+    result = firstResult.result;
+    if (child.pid !== undefined) await stopOwnedProcessGroup(child.pid);
+  }
+
+  return { ...result, error, stdout, stderr, timedOut };
+};
+
 const writeText = (path: string, content: string): void => {
-  fs.mkdirSync(join(path, ".."), { recursive: true });
-  fs.writeFileSync(path, content, "utf8");
+  const actualPath = resolveTestSessionPath(path);
+  fs.mkdirSync(join(actualPath, ".."), { recursive: true });
+  fs.writeFileSync(actualPath, content, "utf8");
 };
 
 const makeBuildContext = (): BuildContext => {
@@ -173,22 +400,19 @@ const gcFixtureFileSystem = (
 });
 
 const gcProcessList = (...commands: string[]): string => [
-  `${process.pid} 1 node scripts/dogfood/build.ts`,
+  `${process.pid} 1 node --import tsx scripts/dogfood/build.ts`,
   `1 0 /sbin/launchd`,
   ...commands.map((command, index) => `${process.pid + 100 + index} 1 ${command}`)
 ].join("\n");
 
 const gcBuildInvocationProcessList = (ancestorSnapshotPath?: string): string => {
-  const firstWrapperPid = Math.max(process.pid + 10_000, 50_000);
-  const tsxPid = firstWrapperPid;
-  const npmShellPid = firstWrapperPid + 1;
-  const npmPid = firstWrapperPid + 2;
-  const callerShellPid = firstWrapperPid + 3;
+  const shellPid = Math.max(process.pid + 10_000, 50_000);
+  const npmPid = shellPid + 1;
+  const callerShellPid = shellPid + 2;
   const snapshotArgument = ancestorSnapshotPath === undefined ? "" : ` --extensionDevelopmentPath=${ancestorSnapshotPath}/extension`;
   return [
-    `${process.pid} ${tsxPid} ${process.execPath} /checkout/node_modules/tsx/dist/cli.mjs scripts/dogfood/build.ts --root /tmp/dogfood`,
-    `${tsxPid} ${npmShellPid} node /checkout/node_modules/tsx/dist/cli.mjs scripts/dogfood/build.ts --root /tmp/dogfood`,
-    `${npmShellPid} ${npmPid} /bin/sh -c 'tsx scripts/dogfood/build.ts --root /tmp/dogfood${snapshotArgument}'`,
+    `${process.pid} ${shellPid} ${process.execPath} --import tsx scripts/dogfood/build.ts --root /tmp/dogfood`,
+    `${shellPid} ${npmPid} /bin/sh -c 'node --import tsx scripts/dogfood/build.ts --root /tmp/dogfood${snapshotArgument}'`,
     `${npmPid} ${callerShellPid} node /checkout/node_modules/npm/bin/npm-cli.js run dogfood:build -- --root /tmp/dogfood`,
     `${callerShellPid} 1 /bin/zsh -c 'npm run dogfood:build -- --root /tmp/dogfood'`,
     `1 0 /sbin/launchd`
@@ -230,16 +454,22 @@ const currentSelectionText = (context: BuildContext): string =>
 const launchOverrides = (
   context: BuildContext,
   overrides: DogfoodDependencyOverrides = {}
-): DogfoodDependencyOverrides => ({
-  repositoryPath: context.repositoryPath,
-  homeDirectory: () => context.parent,
-  workingDirectory: () => context.parent,
-  environment: {},
-  platform: process.platform,
-  architecture: process.arch,
-  print: () => undefined,
-  ...overrides
-});
+): DogfoodDependencyOverrides => {
+  const { fileSystem: underlyingFileSystem, ...otherOverrides } = overrides;
+  return {
+    repositoryPath: context.repositoryPath,
+    homeDirectory: () => context.parent,
+    workingDirectory: () => context.parent,
+    environment: {},
+    platform: process.platform,
+    architecture: process.arch,
+    fileSystem: underlyingFileSystem !== undefined && shortSessionFileSystems.has(underlyingFileSystem)
+      ? underlyingFileSystem
+      : createShortSessionTestFileSystem(context, underlyingFileSystem ?? fs as unknown as DogfoodFileSystem),
+    print: () => undefined,
+    ...otherOverrides
+  };
+};
 
 const makeMacApplicationFixture = (parent: string): ValidatedMacApplication => {
   const appPath = join(parent, "Visual Studio Code.app");
@@ -286,12 +516,12 @@ const writeJapaneseLanguagePackMetadata = (
   extensionsPath: string,
   options: JapaneseMetadataFixtureOptions = {}
 ): string => {
-  const metadataPath = join(userDataPath, "languagepacks.json");
+  const metadataPath = posix.join(userDataPath, "languagepacks.json");
   if (options.malformed) {
     writeText(metadataPath, "{\"ja\":\n");
-    return metadataPath;
+    return resolveTestSessionPath(metadataPath);
   }
-  const translationPath = options.translationPath ?? join(
+  const translationPath = options.translationPath ?? posix.join(
     extensionsPath,
     "ms-ceintl.vscode-language-pack-ja-1.0.0",
     "translations",
@@ -310,7 +540,7 @@ const writeJapaneseLanguagePackMetadata = (
     translations: { vscode: translationPath }
   };
   writeText(metadataPath, `${JSON.stringify({ ja: japaneseEntry }, null, 2)}\n`);
-  return metadataPath;
+  return resolveTestSessionPath(metadataPath);
 };
 
 const createControlledSpawn = () => {
@@ -339,6 +569,28 @@ const createControlledSpawn = () => {
 };
 
 describe("dogfood snapshot identity and paths", () => {
+  it.skipIf(process.platform !== "darwin")("runs both npm dogfood scripts through the installed Node tsx preload with long temp paths", async () => {
+    const parent = temporaryDirectory();
+    const longTemporaryPath = join(parent, "a".repeat(55), "長い作業用一時ディレクトリ".repeat(5), `runtime-${"b".repeat(45)}`);
+    fs.mkdirSync(longTemporaryPath, { recursive: true });
+    expect(fs.statSync(longTemporaryPath).isDirectory()).toBe(true);
+    expect(Buffer.byteLength(longTemporaryPath, "utf8")).toBeGreaterThan(103);
+
+    for (const [script, diagnostic] of [
+      ["build", "Unknown dogfood:build option"],
+      ["launch", "Unknown dogfood:launch option"]
+    ] as const) {
+      const result = await runBoundedDogfoodNpm(script, "--__nui1954_invalid", longTemporaryPath);
+      const output = `${result.stdout}${result.stderr}`;
+      expect(result.timedOut, `npm run dogfood:${script} exceeded ${realNpmSubprocessTimeoutMs}ms`).toBe(false);
+      expect(result.error).toBeUndefined();
+      expect(result.signal).toBeNull();
+      expect(result.status).toBe(1);
+      expect(output).toContain(diagnostic);
+      expect(output).not.toContain("listen EINVAL");
+    }
+  }, 90_000);
+
   it("derives an exact deterministic identity and metadata for the process tuple", () => {
     const identity = createSnapshotIdentity(SHA_A, process.platform, process.arch);
     expect(identity).toBe(`${SHA_A}-${process.platform}-${process.arch}`);
@@ -930,14 +1182,14 @@ describe("dogfood sequential snapshot garbage collection", () => {
 
     buildGcSnapshot(context, numberedSha(4), {
       print: (message) => reports.push(message),
-      readProcessList: () => gcProcessList(`/checkout/scripts/dogfood/${operation}.ts --root /tmp/dogfood`)
+      readProcessList: () => gcProcessList(`node --import tsx /checkout/scripts/dogfood/${operation}.ts --root /tmp/dogfood`)
     });
 
     expect(snapshotEntries(context)).toHaveLength(4);
     expect(reports.at(-1)).toContain("another dogfood build or launch process");
   });
 
-  it("T4 allows GC with the current npm, shell, and tsx build ancestry", () => {
+  it("T4 allows GC with the current npm, shell, and Node preload build ancestry", () => {
     const context = makeBuildContext();
     prepareSkippedGcSnapshots(context, 4);
     const reports: string[] = [];
@@ -1450,13 +1702,27 @@ describe("dogfood launcher validation and runtime boundary", () => {
 
   it("launches exact tested snapshots in fresh isolated macOS profiles", async () => {
     const context = makeBuildContext();
+    context.dogfoodRoot = join(context.parent, `${"裁断パターン".repeat(12)}-dogfood`);
     const metadata = buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
     const application = makeMacApplicationFixture(context.parent);
-    const fixture = join(context.parent, "fixtures", "bodice.nui");
+    const fixture = join(context.parent, "外部 fixtures with spaces", "身頃.nui");
     writeText(fixture, "nui 1\n");
+    const inheritedLongPath = join(context.parent, `tmp-${"a".repeat(60)}`, `runtime-${"b".repeat(60)}`);
+    fs.mkdirSync(inheritedLongPath, { recursive: true });
+    expect(Buffer.byteLength(context.dogfoodRoot, "utf8")).toBeGreaterThan(103);
+    expect(Buffer.byteLength(inheritedLongPath, "utf8")).toBeGreaterThan(103);
     const currentBefore = currentSelectionText(context);
     const snapshotMetadataPath = join(snapshotPathFor(context, metadata.identity), "snapshot.json");
     const originalSnapshotMetadata = fs.readFileSync(snapshotMetadataPath, "utf8");
+    const fileSystem = createShortSessionTestFileSystem(context);
+    const environment: NodeJS.ProcessEnv = {
+      NUINUICAD_VSCODE_CLI: "/ignored/daily-code",
+      KEEP_ME: "yes",
+      TMPDIR: inheritedLongPath,
+      XDG_RUNTIME_DIR: inheritedLongPath
+    };
+    const originalEnvironment = { ...environment };
+    const originalProcessEnvironment = { ...process.env };
     const validations = vi.fn(async (appPath: string) => {
       expect(appPath).toBe("/Applications/Visual Studio Code.app");
       return application;
@@ -1471,8 +1737,9 @@ describe("dogfood launcher validation and runtime boundary", () => {
       await launchDogfood([
         "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", fixture
       ], launchOverrides(context, {
+        fileSystem,
         platform: "darwin",
-        environment: { NUINUICAD_VSCODE_CLI: "/ignored/daily-code", KEEP_ME: "yes" },
+        environment,
         validateMacApplication: validations,
         executeFile,
         spawn: failingOrSuccessfulSpawn(capture),
@@ -1489,17 +1756,30 @@ describe("dogfood launcher validation and runtime boundary", () => {
       const extensions = args.find((argument) => argument.startsWith("--extensions-dir="))?.slice("--extensions-dir=".length);
       expect(userData).toBeDefined();
       expect(extensions).toBeDefined();
-      const isolatedRoot = dirname(userData!);
-      expect(isolatedRoot).toContain(join(context.dogfoodRoot, "human-e2e-sessions"));
-      expect(fs.statSync(isolatedRoot).mode & 0o777).toBe(0o700);
-      expect(fs.existsSync(userData!)).toBe(true);
-      expect(fs.existsSync(extensions!)).toBe(true);
-      expect(JSON.parse(fs.readFileSync(join(userData!, "User", "settings.json"), "utf8"))).toEqual({
+      const isolatedRoot = posix.dirname(userData!);
+      expect(isolatedRoot.startsWith("/private/tmp/nui-")).toBe(true);
+      expect(fs.statSync(resolveTestSessionPath(isolatedRoot)).mode & 0o7777).toBe(0o700);
+      expect(fs.existsSync(resolveTestSessionPath(userData!))).toBe(true);
+      expect(fs.existsSync(resolveTestSessionPath(extensions!))).toBe(true);
+      const temporaryPath = posix.join(isolatedRoot, "t");
+      expect(userData).toBe(posix.join(isolatedRoot, "u"));
+      expect(extensions).toBe(posix.join(isolatedRoot, "e"));
+      expect(fs.existsSync(resolveTestSessionPath(temporaryPath))).toBe(true);
+      expect(JSON.parse(fs.readFileSync(resolveTestSessionPath(posix.join(userData!, "User", "settings.json")), "utf8"))).toEqual({
         "editor.wordBasedSuggestions": "off",
         "editor.inlineSuggest.enabled": false,
         "editor.quickSuggestions": false,
         "editor.snippetSuggestions": "none"
       });
+      const resolvedUserData = fileSystem.realpathSync(userData!);
+      const resolvedTemporary = fileSystem.realpathSync(temporaryPath);
+      const representativeSockets = [
+        posix.resolve(userData!, "1.14-main.sock"),
+        posix.resolve(temporaryPath, "vscode-ipc-00000000-0000-4000-8000-000000000000.sock"),
+        posix.resolve(resolvedUserData, "1.14-main.sock"),
+        posix.resolve(resolvedTemporary, "vscode-ipc-00000000-0000-4000-8000-000000000000.sock")
+      ];
+      expect(representativeSockets.map((path) => Buffer.byteLength(path, "utf8")).every((length) => length <= 103)).toBe(true);
       expect(args).toEqual([
         "--new-window",
         `--extensionDevelopmentPath=${resolve(snapshotPathFor(context, metadata.identity), "extension")}`,
@@ -1510,8 +1790,11 @@ describe("dogfood launcher validation and runtime boundary", () => {
         "--disable-workspace-trust",
         fixture
       ]);
-      expect(capture.options?.env).toMatchObject({
+      expect(capture.options?.env).toEqual({
+        NUINUICAD_VSCODE_CLI: "/ignored/daily-code",
         KEEP_ME: "yes",
+        TMPDIR: temporaryPath,
+        XDG_RUNTIME_DIR: temporaryPath,
         NUINUICAD_RUST_EVALUATION_BINARY: resolve(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/"))
       });
       expect(capture.options?.stdio).toBe("inherit");
@@ -1521,16 +1804,164 @@ describe("dogfood launcher validation and runtime boundary", () => {
     expect(new Set(isolatedRoots).size).toBe(2);
     expect(validations).toHaveBeenCalledTimes(2);
     expect(executeFile).not.toHaveBeenCalled();
-    expect(messages.map((output) => output.slice(0, 2))).toEqual(captures.map(() => [
-      `Dogfood SHA: ${SHA_A}`,
-      `Snapshot: ${resolve(snapshotPathFor(context, metadata.identity))}`
-    ]));
     for (let index = 0; index < captures.length; index += 1) {
-      expect(messages[index]).toContain(`Isolated root: ${isolatedRoots[index]}`);
+      expect(messages[index]).toEqual(expect.arrayContaining([
+        `Dogfood SHA: ${SHA_A}`,
+        `Snapshot: ${resolve(snapshotPathFor(context, metadata.identity))}`,
+        `Isolated root: ${isolatedRoots[index]}`
+      ]));
     }
     expect(currentSelectionText(context)).toBe(currentBefore);
     expect(fs.readFileSync(snapshotMetadataPath, "utf8")).toBe(originalSnapshotMetadata);
+    expect(environment).toEqual(originalEnvironment);
+    expect(process.env).toEqual(originalProcessEnvironment);
   });
+
+  it.skipIf(process.platform !== "darwin")("rejects an over-budget multibyte short session before Japanese CLI or GUI launch", async () => {
+    const context = makeBuildContext();
+    context.dogfoodRoot = join(context.parent, `${"裁断パターン".repeat(12)}-dogfood`);
+    buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+    const application = makeMacApplicationFixture(context.parent);
+    const fixture = join(context.parent, "external fixture.nui");
+    writeText(fixture, "nui 1\n");
+    const virtualSessionName = `nui-${"長".repeat(40)}`;
+    const fileSystem = createShortSessionTestFileSystem(context, fs as unknown as DogfoodFileSystem, { virtualSessionName });
+    const messages: string[] = [];
+    const allocationsBefore = allocatedSessionRoots.length;
+    const executeFile = vi.fn(async (_command: string, args: string[]) => {
+      if (args.includes("--list-extensions")) {
+        writeJapaneseLanguagePackMetadata(
+          launchDirectoryArgument(args, "--user-data-dir"),
+          launchDirectoryArgument(args, "--extensions-dir")
+        );
+        return { stdout: "MS-CEINTL.vscode-language-pack-ja@1.0.0\n", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    });
+    const spawn = vi.fn(() => { throw new Error("GUI spawn reached after over-budget profile allocation"); });
+
+    const outcome = await launchDogfood([
+      "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
+    ], launchOverrides(context, {
+      fileSystem,
+      platform: "darwin",
+      validateMacApplication: async () => application,
+      executeFile,
+      spawn: spawn as unknown as DogfoodDependencies["spawn"],
+      print: (message) => messages.push(message)
+    })).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    const allocatedRoot = allocatedSessionRoots[allocationsBefore];
+    expect(allocatedRoot).toBeDefined();
+    expect(allocatedRoot).toContain("長".repeat(40));
+    const representativeSocketPath = posix.resolve(posix.join(allocatedRoot!, "u"), "1.14-main.sock");
+    expect(Buffer.byteLength(representativeSocketPath, "utf8")).toBeGreaterThan(103);
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toMatch(/socket path exceeds the macOS 103-byte limit \(lexical path is \d+ bytes\)/);
+    expect((outcome as Error).message).toContain(allocatedRoot!);
+    expect(messages).toContain(`Isolated root: ${allocatedRoot}`);
+    expect(fs.existsSync(resolveTestSessionPath(allocatedRoot!))).toBe(true);
+    expect(executeFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(["symlink", "insecure permissions", "wrong owner"] as const)(
+    "rejects an unsafe short session parent (%s) before allocating a profile or launching setup",
+    async (failure) => {
+      const context = makeBuildContext();
+      buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+      const application = makeMacApplicationFixture(context.parent);
+      const fixture = join(context.parent, "external.nui");
+      writeText(fixture, "nui 1\n");
+      const symlink = join(context.parent, "unsafe-short-session-parent");
+      fs.symlinkSync(context.parent, symlink, "dir");
+      const symlinkStat = fs.lstatSync(symlink);
+      const fileSystem = createShortSessionTestFileSystem(context, fs as unknown as DogfoodFileSystem, {
+        parentStat: (stat) => new Proxy(stat, {
+          get(target, property, receiver) {
+            if (failure === "symlink" && property === "isSymbolicLink") return () => true;
+            if (failure === "insecure permissions" && property === "mode") {
+              return ((Reflect.get(target, "mode", target) as number) & ~0o7777) | 0o777;
+            }
+            if (failure === "wrong owner" && property === "uid") return (process.getuid?.() ?? 1) + 1;
+            if (failure === "symlink" && property === "isDirectory") return symlinkStat.isDirectory.bind(symlinkStat);
+            return Reflect.get(target, property, receiver) as unknown;
+          }
+        })
+      });
+      const executeFile = vi.fn(async () => ({ stdout: "", stderr: "" }));
+      const spawn = vi.fn();
+      const allocationsBefore = allocatedSessionRoots.length;
+
+      await expect(launchDogfood([
+        "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
+      ], launchOverrides(context, {
+        fileSystem,
+        platform: "darwin",
+        validateMacApplication: async () => application,
+        executeFile,
+        spawn: spawn as unknown as DogfoodDependencies["spawn"]
+      }))).rejects.toThrow(/safe short macOS session under \/private\/tmp/);
+
+      expect(allocatedSessionRoots).toHaveLength(allocationsBefore);
+      expect(executeFile).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(["symlink", "insecure permissions", "wrong owner"] as const)(
+    "reports and retains an allocated profile after unsafe session validation (%s)",
+    async (failure) => {
+      const context = makeBuildContext();
+      buildSelectedSnapshotForPlatform(context, SHA_A, "darwin");
+      const application = makeMacApplicationFixture(context.parent);
+      const fixture = join(context.parent, "external.nui");
+      writeText(fixture, "nui 1\n");
+      const fileSystem = createShortSessionTestFileSystem(context, fs as unknown as DogfoodFileSystem, {
+        sessionStat: (_path, stat) => new Proxy(stat, {
+          get(target, property, receiver) {
+            if (failure === "symlink" && property === "isSymbolicLink") return () => true;
+            if (failure === "insecure permissions" && property === "mode") {
+              return ((Reflect.get(target, "mode", target) as number) & ~0o7777) | 0o755;
+            }
+            if (failure === "wrong owner" && property === "uid") return (process.getuid?.() ?? 1) + 1;
+            return Reflect.get(target, property, receiver) as unknown;
+          }
+        })
+      });
+      const messages: string[] = [];
+      const executeFile = vi.fn(async () => ({ stdout: "", stderr: "" }));
+      const spawn = vi.fn();
+      const allocationsBefore = allocatedSessionRoots.length;
+
+      const launch = launchDogfood([
+        "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
+      ], launchOverrides(context, {
+        fileSystem,
+        platform: "darwin",
+        validateMacApplication: async () => application,
+        executeFile,
+        spawn: spawn as unknown as DogfoodDependencies["spawn"],
+        print: (message) => messages.push(message)
+      }));
+      const outcome = await launch.then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+      const allocatedRoot = allocatedSessionRoots[allocationsBefore];
+      expect(outcome).toBeInstanceOf(Error);
+      expect(allocatedRoot).toBeDefined();
+      expect(messages).toContain(`Isolated root: ${allocatedRoot}`);
+      expect((outcome as Error).message).toContain(allocatedRoot);
+      expect(fs.existsSync(resolveTestSessionPath(allocatedRoot!))).toBe(true);
+      expect(executeFile).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    }
+  );
 
   it("installs and verifies Japanese language support in the same isolated profile", async () => {
     const context = makeBuildContext();
@@ -1538,6 +1969,9 @@ describe("dogfood launcher validation and runtime boundary", () => {
     const application = makeMacApplicationFixture(context.parent);
     const fixture = join(context.parent, "fixtures", "sleeve.nui");
     writeText(fixture, "nui 1\n");
+    const inheritedLongPath = join(context.parent, `tmp-${"c".repeat(60)}`, `runtime-${"d".repeat(60)}`);
+    fs.mkdirSync(inheritedLongPath, { recursive: true });
+    expect(Buffer.byteLength(inheritedLongPath, "utf8")).toBeGreaterThan(103);
     const calls: Array<{ command: string; args: string[]; options?: DogfoodExecFileOptions }> = [];
     let languagePackMetadataPath = "";
     const executeFile = vi.fn(async (command: string, args: string[], options?: DogfoodExecFileOptions) => {
@@ -1562,6 +1996,8 @@ describe("dogfood launcher validation and runtime boundary", () => {
       VSCODE_PORTABLE: "/inherited/portable",
       VSCODE_DEV: "/inherited/dev",
       KEEP_ME: "yes",
+      TMPDIR: inheritedLongPath,
+      XDG_RUNTIME_DIR: inheritedLongPath,
       PATH: "/usr/bin:/bin"
     };
     const originalEnvironment = { ...environment };
@@ -1593,18 +2029,23 @@ describe("dogfood launcher validation and runtime boundary", () => {
     expect(calls[1]?.args).toEqual([...(userDataArguments ?? []), "--list-extensions", "--show-versions"]);
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(fs.existsSync(languagePackMetadataPath)).toBe(true);
+    const userDataPath = launchDirectoryArgument(calls[0]?.args ?? [], "--user-data-dir");
+    const temporaryPath = posix.join(posix.dirname(userDataPath), "t");
+    const expectedChildEnvironment = {
+      ...sanitizedEnvironment,
+      TMPDIR: temporaryPath,
+      XDG_RUNTIME_DIR: temporaryPath,
+      NUINUICAD_RUST_EVALUATION_BINARY: resolve(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/"))
+    };
     expect(calls.map(({ options }) => options?.env)).toEqual([
-      sanitizedEnvironment,
-      sanitizedEnvironment
+      expectedChildEnvironment,
+      expectedChildEnvironment
     ]);
     expect(capture.command).toBe(application.executablePath);
     expect(capture.args).toContain("--locale=ja");
     expect(capture.args?.at(-1)).toBe(fixture);
     expect(capture.args?.[0]).toBe("--new-window");
-    expect(capture.options?.env).toEqual({
-      ...sanitizedEnvironment,
-      NUINUICAD_RUST_EVALUATION_BINARY: resolve(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/"))
-    });
+    expect(capture.options?.env).toEqual(expectedChildEnvironment);
     for (const variable of [
       "ELECTRON_RUN_AS_NODE",
       "VSCODE_IPC_HOOK_CLI",
@@ -1625,13 +2066,27 @@ describe("dogfood launcher validation and runtime boundary", () => {
     const application = makeMacApplicationFixture(context.parent);
     const fixture = join(context.parent, "fixture.nui");
     writeText(fixture, "nui 1\n");
+    const inheritedLongPath = join(context.parent, `tmp-${"e".repeat(60)}`, `runtime-${"f".repeat(60)}`);
+    fs.mkdirSync(inheritedLongPath, { recursive: true });
     const currentPath = join(context.dogfoodRoot, "current.json");
     fs.writeFileSync(currentPath, "not-json\n", "utf8");
     const unchangedCurrent = fs.readFileSync(currentPath, "utf8");
-    const executeFile = vi.fn(async () => ({ stdout: "MS-CEINTL.vscode-language-pack-ja@1.0.0\n", stderr: "" }));
+    const cliCalls: Array<{ args: string[]; options?: DogfoodExecFileOptions }> = [];
+    const executeFile = vi.fn(async (_command: string, args: string[], options?: DogfoodExecFileOptions) => {
+      cliCalls.push({ args, options });
+      return { stdout: "MS-CEINTL.vscode-language-pack-ja@1.0.0\n", stderr: "" };
+    });
     const controlled = createControlledSpawn();
     const messages: string[] = [];
     const forbiddenWrites: string[] = [];
+    const environment: NodeJS.ProcessEnv = {
+      KEEP_ME: "yes",
+      TMPDIR: inheritedLongPath,
+      XDG_RUNTIME_DIR: inheritedLongPath,
+      ELECTRON_RUN_AS_NODE: "remove-me"
+    };
+    const originalEnvironment = { ...environment };
+    const originalProcessEnvironment = { ...process.env };
     const fileSystem = new Proxy(fs as unknown as DogfoodFileSystem, {
       get(target, property) {
         const value = Reflect.get(target, property) as unknown;
@@ -1651,6 +2106,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
     ], launchOverrides(context, {
       fileSystem,
       platform: "darwin",
+      environment,
       validateMacApplication: async () => application,
       executeFile,
       spawn: controlled.spawn,
@@ -1677,6 +2133,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
 
     expect(controlled.calls).toHaveLength(2);
     expect(controlled.calls[1]).toEqual(firstCall);
+    expect(cliCalls).toHaveLength(2);
     expect(executeFile).toHaveBeenCalledTimes(2);
     controlled.children[1]?.emit("exit", 23, null);
     controlled.children[1]?.emit("close", 23, null);
@@ -1687,8 +2144,26 @@ describe("dogfood launcher validation and runtime boundary", () => {
     expect(controlled.calls[0]?.args.at(-1)).toBe(fixture);
     expect(controlled.calls[0]?.options.env.NUINUICAD_RUST_EVALUATION_BINARY)
       .toBe(resolve(snapshotPathFor(context, metadata.identity), ...metadata.evaluatorPath.split("/")));
+    const userDataPath = launchDirectoryArgument(cliCalls[0]!.args, "--user-data-dir");
+    const extensionsPath = launchDirectoryArgument(cliCalls[0]!.args, "--extensions-dir");
+    const temporaryPath = posix.join(posix.dirname(userDataPath), "t");
+    const environmentForAllChildren = controlled.calls[0]!.options.env;
+    expect(cliCalls.map(({ args }) => args.slice(0, 2))).toEqual([
+      [`--user-data-dir=${userDataPath}`, `--extensions-dir=${extensionsPath}`],
+      [`--user-data-dir=${userDataPath}`, `--extensions-dir=${extensionsPath}`]
+    ]);
+    expect(cliCalls.map(({ options }) => options?.env)).toEqual([environmentForAllChildren, environmentForAllChildren]);
+    expect(controlled.calls[1]?.options.env).toBe(environmentForAllChildren);
+    expect(environmentForAllChildren).toMatchObject({
+      KEEP_ME: "yes",
+      TMPDIR: temporaryPath,
+      XDG_RUNTIME_DIR: temporaryPath
+    });
+    expect(environmentForAllChildren).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
     expect(forbiddenWrites).toEqual([]);
     expect(fs.readFileSync(currentPath, "utf8")).toBe(unchangedCurrent);
+    expect(environment).toEqual(originalEnvironment);
+    expect(process.env).toEqual(originalProcessEnvironment);
   });
 
   it.each([
@@ -1881,6 +2356,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
       const fixture = join(context.parent, "fixture.nui");
       writeText(fixture, "nui 1\n");
       const spawn = vi.fn();
+      const messages: string[] = [];
       const executeFile = async (_command: string, args: string[]): Promise<{ stdout: string; stderr: string }> => {
         if (failure === "install" && args.includes("--install-extension")) throw new Error("install failed");
         if (failure === "list" && args.includes("--list-extensions")) throw new Error("list failed");
@@ -1888,14 +2364,25 @@ describe("dogfood launcher validation and runtime boundary", () => {
         return { stdout: "", stderr: "" };
       };
 
-      await expect(launchDogfood([
+      const launch = launchDogfood([
         "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", "--locale", "ja", fixture
       ], launchOverrides(context, {
         platform: "darwin",
         validateMacApplication: async () => application,
         executeFile,
-        spawn: spawn as unknown as DogfoodDependencies["spawn"]
-      }))).rejects.toThrow(/Japanese VS Code language pack/);
+        spawn: spawn as unknown as DogfoodDependencies["spawn"],
+        print: (message) => messages.push(message)
+      }));
+      const outcome = await launch.then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      const allocatedRoot = allocatedSessionRoots.at(-1);
+      expect(outcome).toBeInstanceOf(Error);
+      expect((outcome as Error).message).toMatch(/Japanese VS Code language pack/);
+      expect((outcome as Error).message).toContain(allocatedRoot);
+      expect(messages).toContain(`Isolated root: ${allocatedRoot}`);
+      expect(fs.existsSync(resolveTestSessionPath(allocatedRoot!))).toBe(true);
       expect(spawn).not.toHaveBeenCalled();
     }
   );
@@ -1907,6 +2394,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
     writeText(fixture, "nui 1\n");
     const validateMacApplication = vi.fn(async () => makeMacApplicationFixture(context.parent));
     const spawn = vi.fn();
+    const allocationsBefore = allocatedSessionRoots.length;
 
     await expect(launchDogfood([
       "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", fixture
@@ -1916,7 +2404,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
       spawn: spawn as unknown as DogfoodDependencies["spawn"]
     }))).rejects.toThrow("requires macOS");
     expect(validateMacApplication).not.toHaveBeenCalled();
-    expect(fs.existsSync(join(context.dogfoodRoot, "human-e2e-sessions"))).toBe(false);
+    expect(allocatedSessionRoots).toHaveLength(allocationsBefore);
 
     const macMetadata = buildSelectedSnapshotForPlatform(context, SHA_B, "darwin");
     const inRepositoryFixture = join(context.repositoryPath, "inside.nui");
@@ -1929,7 +2417,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
       spawn: spawn as unknown as DogfoodDependencies["spawn"]
     }))).rejects.toThrow("outside the source checkout");
     expect(validateMacApplication).not.toHaveBeenCalled();
-    expect(fs.existsSync(join(context.dogfoodRoot, "human-e2e-sessions"))).toBe(false);
+    expect(allocatedSessionRoots).toHaveLength(allocationsBefore);
     expect(fs.existsSync(snapshotPathFor(context, macMetadata.identity))).toBe(true);
     expect(spawn).not.toHaveBeenCalled();
   });
@@ -1966,6 +2454,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
     writeText(fixture, "nui 1\n");
     const validateMacApplication = vi.fn(async () => makeMacApplicationFixture(context.parent));
     const spawn = vi.fn();
+    const allocationsBefore = allocatedSessionRoots.length;
 
     await expect(launchDogfood([
       "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", fixture
@@ -1976,7 +2465,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
     }))).rejects.toThrow(expectedMessage);
     expect(validateMacApplication).not.toHaveBeenCalled();
     expect(spawn).not.toHaveBeenCalled();
-    expect(fs.existsSync(join(context.dogfoodRoot, "human-e2e-sessions"))).toBe(false);
+    expect(allocatedSessionRoots).toHaveLength(allocationsBefore);
   });
 
   it("validates the fixed Microsoft app signature, TeamIdentifier, bundle executable, and CLI", async () => {
@@ -2019,6 +2508,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
       });
     });
     const spawn = vi.fn();
+    const allocationsBefore = allocatedSessionRoots.length;
 
     await expect(launchDogfood([
       "--root", context.dogfoodRoot, "--tested-sha", SHA_A, "--isolated", fixture
@@ -2030,7 +2520,7 @@ describe("dogfood launcher validation and runtime boundary", () => {
     }))).rejects.toThrow("signature stderr: invalid seal");
     expect(validateMacApplication).toHaveBeenCalledWith("/Applications/Visual Studio Code.app");
     expect(spawn).not.toHaveBeenCalled();
-    expect(fs.existsSync(join(context.dogfoodRoot, "human-e2e-sessions"))).toBe(false);
+    expect(allocatedSessionRoots).toHaveLength(allocationsBefore);
     expect(application.executablePath).toContain("Visual Studio Code.app");
   });
 

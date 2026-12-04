@@ -15,6 +15,13 @@ Use these notes only for the matching problem. They are diagnostics, not routine
 - If the launcher identifies the first Japanese window as preparation only, it may display English. The Human closes only that window when instructed. The launcher waits for it to exit before opening the final host; the Human confirms Japanese UI text in that final window.
 - If locale setup stops with an error, keep the isolated profile for diagnosis. Do not modify VS Code's language metadata. A mismatch in the final host is setup `BLOCKED`, not a product `FAIL`.
 
+## Short macOS session path setup
+
+- Isolated macOS session storage is allocated in a fresh private directory under `/private/tmp/nui-*`. The `u`, `e`, and `t` children hold user data, extensions, and temporary IPC files. Snapshot storage stays under the selected dogfood root, and external fixture paths are not moved.
+- The launcher checks the real parent, session ownership and permissions, and representative VS Code socket paths against the 103-byte macOS limit. It reports an actionable setup error before Japanese language-pack CLI commands or GUI launch when a safe short session cannot be prepared.
+- The exact allocated session root is printed before profile setup continues. Profiles are retained after later setup failures and are never automatically deleted because a launched VS Code process may still use them. Leave the reported directory in place whenever activity is uncertain.
+- Isolated child processes receive the session's short `t` directory as both `TMPDIR` and `XDG_RUNTIME_DIR`. The launcher's parent environment is not changed.
+
 ## Canvas pointer input appears stuck
 
 A recorded 2026-09-24 incident showed idle `MouseEvent.buttons === 16` in both the nuinuiCAD Webview and VS Code workbench, with no button pressed. Pointer operations failed while wheel zoom could still work. Restarting macOS restored interaction at the same tested commit, but the root cause was not established. This observation does not prove a physically stuck button or a mouse-driver defect.
