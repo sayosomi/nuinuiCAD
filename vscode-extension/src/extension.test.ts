@@ -30,6 +30,7 @@ import {
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
+import type { NuiRuntimeEvaluationService } from "./runtimeEvaluationService";
 import { LEGACY_CANVAS_THEME } from "../../src/components/canvasTheme";
 import {
   CANVAS_GRID_ENABLED_SETTING,
@@ -217,6 +218,7 @@ const mocks = vi.hoisted(() => ({
   showWarningMessage: vi.fn(),
   showInformationMessage: vi.fn(),
   showQuickPick: vi.fn(),
+  showInputBox: vi.fn(),
   showSaveDialog: vi.fn(),
   createOutputChannel: vi.fn(),
   showTextDocument: vi.fn(),
@@ -234,6 +236,8 @@ const mocks = vi.hoisted(() => ({
   registerRenameProvider: vi.fn(),
   registerReferenceProvider: vi.fn(),
   registerCodeActionsProvider: vi.fn(),
+  registerHoverProvider: undefined as ((selector: unknown, provider: vscode.HoverProvider) =>
+    { dispose: () => void }) | undefined,
   registerFoldingRangeProvider: vi.fn(),
   registerDocumentSymbolProvider: vi.fn(),
   registerColorProvider: vi.fn(),
@@ -241,6 +245,11 @@ const mocks = vi.hoisted(() => ({
   elementsTreeFeatures: [] as Array<{ dispose: () => void }>,
   registerCommand: vi.fn(),
   onDidChangeActiveTextEditor: vi.fn(),
+  sourceActivityTest: undefined as {
+    observeRuntime: (runtime: NuiRuntimeEvaluationService, creationSite: string) => void;
+    createDecoration: (options: vscode.DecorationRenderOptions) => { dispose: () => void };
+    onVisibleEditors: (listener: () => void) => { dispose: () => void };
+  } | undefined,
   onDidChangeTextEditorSelection: vi.fn(),
   onDidChangeActiveColorTheme: vi.fn(),
   onDidOpenTextDocument: vi.fn(),
@@ -394,12 +403,15 @@ vi.mock("vscode", () => {
       createWebviewPanel: mocks.createWebviewPanel,
       createStatusBarItem: mocks.createStatusBarItem,
       onDidChangeActiveTextEditor: mocks.onDidChangeActiveTextEditor,
+      get createTextEditorDecorationType() { return mocks.sourceActivityTest?.createDecoration; },
+      get onDidChangeVisibleTextEditors() { return mocks.sourceActivityTest?.onVisibleEditors; },
       onDidChangeTextEditorSelection: mocks.onDidChangeTextEditorSelection,
       onDidChangeActiveColorTheme: mocks.onDidChangeActiveColorTheme,
       showErrorMessage: mocks.showErrorMessage,
       showWarningMessage: mocks.showWarningMessage,
       showInformationMessage: mocks.showInformationMessage,
       showQuickPick: mocks.showQuickPick,
+      showInputBox: mocks.showInputBox,
       showSaveDialog: mocks.showSaveDialog,
       createOutputChannel: mocks.createOutputChannel,
       showTextDocument: mocks.showTextDocument,
@@ -470,6 +482,7 @@ vi.mock("vscode", () => {
       registerRenameProvider: mocks.registerRenameProvider,
       registerReferenceProvider: mocks.registerReferenceProvider,
       registerCodeActionsProvider: mocks.registerCodeActionsProvider,
+      get registerHoverProvider() { return mocks.registerHoverProvider; },
       registerFoldingRangeProvider: mocks.registerFoldingRangeProvider,
       registerDocumentSymbolProvider: mocks.registerDocumentSymbolProvider,
       registerColorProvider: mocks.registerColorProvider
@@ -510,6 +523,9 @@ vi.mock("vscode", () => {
       Value: 7,
       Operator: 8
     },
+    CodeAction: class {
+      constructor(readonly title: string, readonly kind: string) {}
+    },
     CodeActionKind: {
       QuickFix: "quickfix",
       RefactorExtract: "refactor.extract",
@@ -538,6 +554,18 @@ vi.mock("vscode", () => {
   };
 // @ts-expect-error Vitest's runtime supports the virtual-module options used here.
 }, { virtual: true });
+
+vi.mock("./runtimeEvaluationService", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./runtimeEvaluationService")>();
+  return {
+    ...actual,
+    createNuiRuntimeEvaluationService: (...args: Parameters<typeof actual.createNuiRuntimeEvaluationService>) => {
+      const runtime = actual.createNuiRuntimeEvaluationService(...args);
+      if (mocks.sourceActivityTest) mocks.sourceActivityTest.observeRuntime(runtime, new Error().stack ?? "");
+      return runtime;
+    }
+  };
+});
 
 vi.mock("./rustEvaluationProcess", () => ({
   RustEvaluationProcess: class {
@@ -1422,6 +1450,7 @@ afterEach(() => {
   mocks.showWarningMessage.mockReset();
   mocks.showInformationMessage.mockReset();
   mocks.showQuickPick.mockReset();
+  mocks.showInputBox.mockReset();
   mocks.showSaveDialog.mockReset();
   mocks.createOutputChannel.mockReset();
   mocks.showTextDocument.mockReset();
@@ -1439,12 +1468,14 @@ afterEach(() => {
   mocks.registerRenameProvider.mockReset();
   mocks.registerReferenceProvider.mockReset();
   mocks.registerCodeActionsProvider.mockReset();
+  mocks.registerHoverProvider = undefined;
   mocks.registerFoldingRangeProvider.mockReset();
   mocks.registerDocumentSymbolProvider.mockReset();
   mocks.registerColorProvider.mockReset();
   mocks.registerElementsTreeFeature.mockReset();
   mocks.registerCommand.mockReset();
   mocks.onDidChangeActiveTextEditor.mockReset();
+  mocks.sourceActivityTest = undefined;
   mocks.onDidChangeTextEditorSelection.mockReset();
   mocks.onDidChangeActiveColorTheme.mockReset();
   mocks.onDidOpenTextDocument.mockReset();
@@ -2945,7 +2976,8 @@ describe("VS Code production document lifecycle", () => {
     setup(false, editorA, [documentA, documentB]);
     const isObservationCall = (site: string): boolean =>
       site.includes("observationHostDocuments") || site.includes("observationHostFacts");
-    const isExtractSourceRead = (site: string): boolean => site.includes("exactSourceStateFor");
+    const isExtractCanvasRead = (site: string): boolean =>
+      site.includes("exactSourceStateFor") && site.includes("canvasTargetsFor") && site.includes("extractModuleCommandFeature");
     const observationTextReadCount = (): number => [...textReadSites.values()]
       .flat()
       .filter(isObservationCall)
@@ -2987,8 +3019,8 @@ describe("VS Code production document lifecycle", () => {
       observationTextReads: number;
       observationDiagnosticReads: number;
       allDiagnosticReads: number;
-      extractModuleSourceReads: number;
-      secondDocumentExtractSourceReads: number;
+      extractModuleCanvasReads: number;
+      secondDocumentExtractCanvasReads: number;
     }> = {};
 
     for (const event of events) {
@@ -3012,8 +3044,8 @@ describe("VS Code production document lifecycle", () => {
         observationTextReads: observationTextReadCount(),
         observationDiagnosticReads: observationDiagnosticReadCount(),
         allDiagnosticReads: observationInstrumentation.diagnosticCallSites.length,
-        extractModuleSourceReads: documentASites.filter(isExtractSourceRead).length,
-        secondDocumentExtractSourceReads: documentBSites.filter(isExtractSourceRead).length
+        extractModuleCanvasReads: documentASites.filter(isExtractCanvasRead).length,
+        secondDocumentExtractCanvasReads: documentBSites.filter(isExtractCanvasRead).length
       };
     }
 
@@ -3026,8 +3058,319 @@ describe("VS Code production document lifecycle", () => {
       expect.soft(metrics.observationTextReads).toBe(0);
       expect.soft(metrics.observationDiagnosticReads).toBe(0);
       expect.soft(metrics.allDiagnosticReads).toBe(0);
-      expect.soft(metrics.extractModuleSourceReads).toBeGreaterThan(0);
-      expect.soft(metrics.secondDocumentExtractSourceReads).toBe(0);
+      expect.soft(metrics.extractModuleCanvasReads).toBeGreaterThan(0);
+      expect.soft(metrics.secondDocumentExtractCanvasReads).toBe(0);
+    }
+  });
+
+  it("#1840 does not create Source activity fades or ask their runtime to evaluate", async () => {
+    const source = [
+      "nui 1",
+      "point Visible = coordinate(x: 1, y: 2)",
+      "point Hidden = coordinate(x: 2, y: 3, visible: false)",
+      "point Disabled = coordinate(x: 3, y: 4, enabled: false)",
+      "if (false) {",
+      "  point Inactive = coordinate(x: 4, y: 5)",
+      "}"
+    ].join("\n");
+    const a = documentFor("/tmp/activity-a.nui", "file:///tmp/activity-a.nui", source);
+    const b = documentFor("/tmp/activity-b.nui", "file:///tmp/activity-b.nui", source);
+    a.languageId = b.languageId = "nui";
+    const first = Object.assign(editorFor(a), { setDecorations: vi.fn() });
+    const second = Object.assign(editorFor(b), { setDecorations: vi.fn() });
+    const visibleListeners: Array<() => void> = [];
+    const registrations: string[] = [];
+    const activityRequests: Array<{ documentVersion: number; promise: Promise<unknown> }> = [];
+    const createDecoration = vi.fn<(options: vscode.DecorationRenderOptions) => { dispose: () => void }>(disposable);
+    // Keep the real runtime owner and activation path. Attribute requests only
+    // to the decoration service, not to diagnostics, Hover or Canvas.
+    mocks.sourceActivityTest = {
+      createDecoration,
+      onVisibleEditors: listener => {
+        visibleListeners.push(listener);
+        return disposable();
+      },
+      observeRuntime: (runtime, site) => {
+        if (!site.includes("registerNuiSourceActivityDecorationFeature")) return;
+        registrations.push(site);
+        const evaluate = runtime.evaluateCurrent.bind(runtime);
+        vi.spyOn(runtime, "evaluateCurrent").mockImplementation(request => {
+          const promise = evaluate(request);
+          activityRequests.push({ documentVersion: request.documentVersion, promise });
+          return promise;
+        });
+      }
+    };
+    let observed = 0;
+    const record = async (label: string) => {
+      const current = activityRequests.slice(observed);
+      observed = activityRequests.length;
+      await Promise.allSettled(current.map(entry => entry.promise));
+      expect.soft(current.map(row => row.documentVersion), label).toEqual([]);
+    };
+    const selection = first.selection;
+    setup(false, first, [a, b]);
+    await record("production activation");
+    expect.soft(registrations, "decoration owner registration").toHaveLength(0);
+
+    mocks.visibleTextEditors = [first, second];
+    emitDocumentOpen(b);
+    await record("open");
+    a.setSourceText(source + "\n// valid content edit");
+    a.version += 1;
+    emitDocumentChange(a);
+    await record("edit");
+    mocks.activeTextEditor = second;
+    mocks.activeTabInput = new mocks.TabInputText(b.uri);
+    emitActiveEditorChange(second);
+    await record("active editor switch");
+    mocks.visibleTextEditors = [second];
+    for (const listener of visibleListeners) listener();
+    await record("visible editor switch");
+
+    const wholeLineOpacity = createDecoration.mock.calls
+      .map(([options]) => options)
+      .filter(options => options.isWholeLine && options.opacity !== undefined);
+    expect.soft(wholeLineOpacity).toEqual([]);
+    expect.soft(first.setDecorations).not.toHaveBeenCalled();
+    expect.soft(second.setDecorations).not.toHaveBeenCalled();
+    expect(first.selection).toEqual(selection);
+    expect(first.edit).not.toHaveBeenCalled();
+    expect(second.edit).not.toHaveBeenCalled();
+
+    b.setSourceText(source + "\npoint Broken = missingConstruction()");
+    b.version += 1;
+    emitDocumentChange(b);
+    await record("invalid edit");
+    const diagnostics = mocks.diagnosticCollections.find(c => c.name === "nuinuiCAD")!;
+    await vi.waitFor(() => expect(diagnostics.set).toHaveBeenCalledWith(b.uri, expect.arrayContaining([
+      expect.objectContaining({ code: "unknown-construction" })
+    ])));
+  });
+
+  it.each([0, 200])("#1915 does no Source target reads outside Module commands (%i extra statements)", async padding => {
+    const source = [
+      "nui 1", "module Stamp() {", "  point Anchor = coordinate(x: 0, y: 0)", "}",
+      "instance Top = Stamp()", "point Ordinary = coordinate(x: 1, y: 0)", "// no target", "",
+      ...Array.from({ length: padding }, (_, i) => `point Unrelated${i} = coordinate(x: 0, y: 0)`)
+    ].join("\n");
+    const document = documentFor("/tmp/issue-1915.nui", "file:///tmp/issue-1915.nui", source);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const counts = { extract: 0, inline: 0 };
+    document.onGetText = () => {
+      const stack = new Error().stack ?? "";
+      if (stack.includes("collectExtractModuleSourceTargets")) counts.extract += 1;
+      if (stack.includes("collectInlineModuleSourceTargets")) counts.inline += 1;
+    };
+    const record = (name: string) => {
+      expect.soft({ ...counts }, name).toEqual({ extract: 0, inline: 0 });
+      counts.extract = counts.inline = 0;
+    };
+    let hover: vscode.HoverProvider | undefined;
+    mocks.registerHoverProvider = (_selector, provider) => {
+      hover = provider;
+      return disposable();
+    };
+    setup(false, editor, [document]);
+    record("activation");
+    emitDocumentOpen(document);
+    for (const listener of mocks.documentSaveListeners) listener(document);
+    document.setSourceText(`${source}\n// ordinary edit`);
+    document.version += 1;
+    emitDocumentChange(document);
+    record("open/save/edit");
+    if (!hover) throw new Error("Expected the production Hover provider");
+    await hover.provideHover(document as unknown as vscode.TextDocument, document.positionAt(source.indexOf("// no target") + 3) as vscode.Position, {
+      isCancellationRequested: false
+    } as vscode.CancellationToken);
+    record("Hover");
+
+    for (const [start, end] of [[4, 4], [5, 6], [6, 6]]) {
+      editor.selection = {
+        start: { line: start!, character: 0 }, end: { line: end!, character: 0 },
+        active: { line: end!, character: 0 }, anchor: { line: start!, character: 0 }
+      };
+      for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+    }
+    emitActiveEditorChange(editor);
+    emitTabsChange();
+    emitTabGroupsChange();
+    record("caret/range/editor/tab");
+
+    const panel = openPanelFor(editor);
+    panel.active = false;
+    mocks.activeTabInput = new mocks.TabInputText(document.uri);
+    (panel as TestPanel & { viewStateHandler: () => void }).viewStateHandler();
+    record("Canvas to Source");
+
+    const provider = mocks.codeActionRegistrations.find(reg => reg.providedCodeActionKinds.includes("refactor.extract"))
+      ?.provider as { provideCodeActions: (doc: TestDocument, range: undefined, context: unknown) =>
+        Promise<readonly { command?: { command: string } }[]> };
+    for (const triggerKind of [1, 2]) {
+      for (const only of ["refactor.extract", "refactor.inline", "refactor", undefined]) {
+        const actions = await provider.provideCodeActions(document, undefined, { only, triggerKind });
+        const moduleActions = actions.map(action => action.command?.command)
+          .filter(command => command === "nuinuiCAD.extractModule" || command === "nuinuiCAD.inlineModuleInstance");
+        expect.soft(moduleActions, `listing ${triggerKind}/${only}`).toEqual([
+          ...(only !== "refactor.inline" ? ["nuinuiCAD.extractModule"] : []),
+          ...(only !== "refactor.extract" ? ["nuinuiCAD.inlineModuleInstance"] : [])
+        ]);
+      }
+    }
+    record("automatic/explicit and unrestricted listing");
+
+    // No target at the comment, but both exact collectors run on explicit command.
+    commandHandlerFor("nuinuiCAD.inlineModuleInstance")?.();
+    commandHandlerFor("nuinuiCAD.extractModule")?.();
+    expect(counts.extract).toBeGreaterThan(0);
+    expect(counts.inline).toBeGreaterThan(0);
+    expect(editor.edit).not.toHaveBeenCalled();
+    panel.dispose();
+    counts.extract = counts.inline = 0;
+    mocks.activeTextEditor = null;
+    mocks.activeTabInput = null;
+    mocks.textDocuments = [];
+    emitDocumentClose(document);
+    record("close");
+  });
+
+  it.each([
+    ["extractModule", "unchanged"], ["extractModule", "applied"], ["extractModule", "different"],
+    ["inlineModuleInstance", "unchanged"], ["inlineModuleInstance", "applied"], ["inlineModuleInstance", "different"]
+  ] as const)("#1915 checks the actual Source after native %s reports success (%s)", async (command, outcome) => {
+    const extract = command === "extractModule";
+    const newline = extract ? "\r\n" : "\n";
+    const source = (extract ? [
+      "nui 1", "point Base = coordinate(x: 10, y: 20)",
+      "point Inside = offset(from: Base, dx: 1, dy: 2)",
+      "point After = offset(from: Inside, dx: 3, dy: 4)"
+    ] : [
+      "nui 1", "module Stamp() {", "  export point Anchor = coordinate(x: 0, y: 0)", "}",
+      "instance Copy = Stamp()", "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
+    ]).join(newline);
+    const expected = (extract ? [
+      "nui 1", "point Base = coordinate(x: 10, y: 20)", "module PartModule(Base: point) {",
+      "  export point Inside = offset(from: Base, dx: 1, dy: 2)", "}",
+      "instance Part = PartModule(Base: Base)", "point After = offset(from: Part::Inside, dx: 3, dy: 4)"
+    ] : [
+      "nui 1", "module Stamp() {", "  export point Anchor = coordinate(x: 0, y: 0)", "}",
+      "group Copy {", "  point Anchor = coordinate(x: 0, y: 0)", "}",
+      "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
+    ]).join(newline);
+
+    const document = documentFor("/tmp/module-edit-readback.nui", "file:///tmp/module-edit-readback.nui", source);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const caret = document.positionAt(source.indexOf(extract ? "point Inside" : "instance Copy") + 2);
+    editor.selection = { start: caret, end: caret, active: caret, anchor: caret };
+    setup(false, editor, [document]);
+    mocks.showInputBox.mockResolvedValue("Part");
+    mocks.showQuickPick.mockResolvedValue({ label: "Use module name: PartModule" });
+    editor.edit.mockImplementationOnce(async (run: (builder: TestEditor["editBuilder"]) => void) => {
+      run(editor.editBuilder);
+      if (outcome === "unchanged") return true; // VS Code can report true without altering a locked editor.
+      let next = source;
+      const edits = editor.editBuilder.replace.mock.calls.map(([range, value]: [vscode.Range, string]) => ({
+        from: document.offsetAt(range.start), to: document.offsetAt(range.end), value
+      }));
+      for (const { from, to, value } of edits.sort((a, b) => b.from - a.from)) {
+        next = next.slice(0, from) + value + next.slice(to);
+      }
+      expect(next).toBe(expected);
+      document.setSourceText(outcome === "different" ? source + newline + "// competing edit" : next);
+      document.version += 1;
+      return true;
+    });
+
+    const handler = commandHandlerFor(`nuinuiCAD.${command}`);
+    expect(handler).toBeDefined();
+    handler?.();
+    if (outcome === "applied") {
+      await vi.waitFor(() => expect(mocks.showInformationMessage).toHaveBeenCalledOnce());
+      expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(expected);
+    } else {
+      await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+        "nuinuiCAD: The planned Source change could not be verified. Check that the editor is writable and try again."
+      ));
+      expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(outcome === "unchanged" ? source : source + newline + "// competing edit");
+    }
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+      undoStopBefore: true, undoStopAfter: true
+    });
+    expect(editor.editBuilder.replace).toHaveBeenCalled();
+    expect(mocks.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("#1915 preserves imported Module refusal and leaves the saved library and same-name Source untouched", async () => {
+    const directory = await mkdtemp(join(realpathSync(tmpdir()), "nuinui-1915-import-"));
+    const root = join(directory, "main.nui");
+    const library = join(directory, "library.nui");
+    const marker = [
+      "nui 1", "export module Marker(base: point) {",
+      "  export point Tip = offset(from: base, dx: 10, dy: 0)", "}"
+    ].join("\n");
+    const source = [
+      "nui 1", 'import "./library.nui" as lib',
+      "point A = coordinate(x: 0, y: 0)", "instance M = lib::Marker(base: A)",
+      "point Read = offset(from: M::Tip, dx: 3, dy: 0)"
+    ].join("\n");
+    const otherSource = "nui 1\npoint Unrelated = coordinate(x: 7, y: 8)";
+    const document = documentFor(root, `file://${root}`, source);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const otherPath = join(directory, "elsewhere", "main.nui");
+    const other = documentFor(otherPath, `file://${otherPath}`, otherSource);
+    const otherEditor = editorFor(other);
+    const host = createVscodeModuleMultiDocumentHost();
+    const textDocument = document as unknown as vscode.TextDocument;
+    const runOnCurrent = async (libraryBytes: string) => {
+      for (const command of ["nuinuiCAD.inlineModuleInstance", "nuinuiCAD.extractModule"]) {
+        const caret = document.positionAt(source.indexOf("instance M") + "instance ".length);
+        editor.selection = { anchor: caret, start: caret, end: caret, active: caret };
+        mocks.showErrorMessage.mockClear();
+        const handler = commandHandlerFor(command);
+        expect(handler).toBeDefined();
+        handler?.();
+        await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1));
+        expect(mocks.showErrorMessage.mock.calls[0]?.[0]).toMatch(/^nuinuiCAD: .*?(requires|No authored)/);
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(otherEditor.edit).not.toHaveBeenCalled();
+        expect(mocks.applyEdit).not.toHaveBeenCalled();
+        expect(document.getText()).toBe(source);
+        expect(other.getText()).toBe(otherSource);
+        expect(await readFile(root, "utf8")).toBe(source);
+        expect(await readFile(library, "utf8")).toBe(libraryBytes);
+      }
+    };
+    try {
+      await writeFile(root, source);
+      await writeFile(library, marker);
+      setup(false, editor, [document, other], undefined, () => host.start());
+      mocks.visibleTextEditors = [editor, otherEditor];
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(textDocument)).toMatchObject({
+        status: "current", owner: "multi-document", snapshot: { diagnostics: [] }
+      }));
+      const tip = document.positionAt(source.indexOf("M::Tip") + "M::".length);
+      expect(await host.provideDefinition(textDocument, tip)).toMatchObject({
+        handled: true, value: [{ targetUri: { fsPath: library } }]
+      });
+      await runOnCurrent(marker);
+
+      const changed = marker.replace("module Marker", "module DifferentMarker");
+      await writeFile(library, changed);
+      expect(mocks.savedFileWatchers[0]?.change).toBeDefined();
+      mocks.savedFileWatchers[0]?.change?.({ scheme: "file", fsPath: library, toString: () => `file://${library}` });
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(textDocument)).toMatchObject({
+        status: "current", owner: "multi-document",
+        snapshot: { diagnostics: expect.arrayContaining([expect.objectContaining({ severity: "error" })]) }
+      }));
+      await runOnCurrent(changed);
+    } finally {
+      host.dispose();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -9614,6 +9957,81 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       sourceTarget: { kind: "statement-owner", sourceStatementIndex: rootDirect!.sourceStatementIndex },
       runtimeProjection: { candidates: [rootDirect!.runtimeElementId] }
     })));
+  });
+
+  it.each([false, true])("#1799 dispatches current-root Reveal on cold and warm production Canvas (reference=%s)", async reference => {
+    const directory = await mkdtemp(join(realpathSync(tmpdir()), "nuinui-1799-reveal-"));
+    const root = join(directory, "root.nui");
+    const library = join(directory, "library.nui");
+    const source = [
+      "nui 1", 'import "./library.nui" as lib', "instance I = lib::Helper(x: 10)",
+      "line L = segment(start: (0, 40), end: (20, 40))",
+      ...(reference ? ["point A = coordinate(x: 0, y: 0)", "point B = offset(from: A, dx: 1, dy: 0)"] : [])
+    ].join("\n");
+    const librarySource = [
+      "nui 1", "export module Helper(x: number) {",
+      "  export line Edge = segment(start: (x, 0), end: (x, 20))", "}"
+    ].join("\n");
+    const document = documentFor(root, `file://${root}`, source);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const caret = document.positionAt(reference ? source.indexOf("A, dx") : source.indexOf("line L") + 5);
+    editor.selection = { start: caret, end: caret, active: caret, anchor: caret };
+    const host = createVscodeModuleMultiDocumentHost();
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(root, source);
+      await writeFile(library, librarySource);
+      setup(false, editor, [document], undefined, () => host.start());
+      await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget")).toBe(true));
+      expect(mocks.panels).toHaveLength(0);
+      const semantic = await host.languageSemanticSnapshotFor(document as unknown as vscode.TextDocument);
+      const id = semantic?.compiled.document?.elements.find(element => element.name === (reference ? "A" : "L"))?.id;
+      if (!semantic || !id) throw new Error("missing current root drawable from the real compiler");
+      const binding = semantic.compiled.statementMap?.elementIdByStatementIndex.get(reference ? 4 : 3);
+      expect(binding).toBe(id);
+      const ownerId = semantic.compiled.statementMap?.elementIdByStatementIndex.get(5);
+      if (reference) expect(semantic.compiled.document?.elements.find(element => element.name === "B")?.id).toBe(ownerId);
+
+      commandHandlerFor("nuinuiCAD.revealInCanvas")?.();
+      await vi.waitFor(() => expect(mocks.panels).toHaveLength(1));
+      panel = mocks.panels[0]!;
+      const canvas = panel;
+      const handleMessage = messageHandlerFor(canvas);
+      await handleMessage({ type: "webviewReady" });
+      await handleMessage({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+
+      const requests = () => canvas.webview.postMessage.mock.calls.map(([message]) => message).filter(
+        message => message.type === "canvasNavigationRequest"
+      );
+      const expected = {
+        type: "canvasNavigationRequest", documentVersion: document.version,
+        graphRevision: semantic.graphRevision, sourceRevision: semantic.sourceRevision,
+        sourceTarget: reference
+          ? { kind: "semantic", semantic: { referenceText: "A" }, ownerSourceStatementIndex: 5 }
+          : { kind: "statement-owner", sourceStatementIndex: 3 },
+        runtimeProjection: reference
+          ? { candidates: [id], ownerCandidates: [ownerId], unresolvedCause: "unresolved" }
+          : { candidates: [id] }
+      };
+      await vi.waitFor(() => expect(requests()).toMatchObject([expected]));
+      const firstRequestId = requests()[0]!.requestId;
+      await handleMessage({ type: "canvasNavigationResult", status: "resolved", requestId: firstRequestId, degradations: [] });
+      expect(canvas.webview.postMessage).toHaveBeenCalledWith({ type: "focusCanvas", requestId: firstRequestId });
+
+      commandHandlerFor("nuinuiCAD.revealInCanvas")?.();
+      await vi.waitFor(() => expect(requests()).toMatchObject([expected, expected]));
+      expect(requests()[1]!.requestId).not.toBe(firstRequestId);
+      expect(mocks.panels).toHaveLength(1);
+      expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+      expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(source);
+    } finally {
+      if (panel) (panel.dispose as () => void)();
+      host.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   const prepareNavigation = async () => {

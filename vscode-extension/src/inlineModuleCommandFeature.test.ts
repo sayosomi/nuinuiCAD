@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   registerCommand: vi.fn(),
+  writable: true,
   executeCommand: vi.fn(() => Promise.resolve()),
   getConfiguration: vi.fn(),
   showErrorMessage: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock("vscode", () => {
       executeCommand: mocks.executeCommand
     },
     workspace: {
+      fs: { isWritableFileSystem: () => mocks.writable },
       getConfiguration: mocks.getConfiguration
     },
     window: {
@@ -60,7 +62,10 @@ import {
 } from "./languageAnalysisSession";
 import { inlineModuleCanvasTargetProofsFor } from "../../src/vscode/inlineModuleCanvas";
 import * as inlineModulePlanner from "@nuinuicad/nui-language/document";
-import { applyLineSplices, type LineSplice } from "@nuinuicad/nui-language/document";
+import { applyLineSplices, isLastGoodDslDocument, type LineSplice } from "@nuinuicad/nui-language/document";
+import { compileDslDocument } from "@nuinuicad/nui-language";
+import { evaluateElements } from "../../src/geometry/evaluate";
+import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 
 const source = [
   "nui 1",
@@ -86,6 +91,7 @@ const editorFor = (
 ) => {
   const document = {
     uri: { scheme: "file", toString: () => "file:///inline.nui" },
+    languageId: "nui",
     fileName: "/inline.nui",
     version: 1,
     getText: () => documentSource,
@@ -759,7 +765,7 @@ describe("VS Code Inline Module command feature", () => {
     feature.dispose();
   });
 
-  it("keeps targetless Source unavailable and rejects a stale Source before mutation", async () => {
+  it("offers targetless Source but refuses execution with no target or stale Source", async () => {
     mocks.showErrorMessage.mockClear();
     mocks.executeCommand.mockClear();
     const ordinaryOffset = source.indexOf("point Ordinary");
@@ -785,13 +791,14 @@ describe("VS Code Inline Module command feature", () => {
     expect(mocks.executeCommand).toHaveBeenCalledWith(
       "setContext",
       "nuinuiCAD.inlineModuleSourceTarget",
-      false
+      true
     );
     targetlessFeature.dispose();
 
     let currentSource = source;
     const staleDocument = {
       uri: { scheme: "file", toString: () => "file:///stale-inline.nui" },
+      languageId: "nui",
       fileName: "/stale-inline.nui",
       version: 1,
       getText: () => currentSource,
@@ -836,6 +843,101 @@ describe("VS Code Inline Module command feature", () => {
       "nuinuiCAD: Source or Canvas state changed. No changes were made; run Inline Module again."
     );
     staleFeature.dispose();
+  });
+
+  it.each(["readonly", "unsupported", "unavailable"] as const)("#1915 refuses %s active Source without probing Canvas", async mode => {
+    const text = "nui 1\npoint Ordinary = coordinate(x: 1, y: 1)";
+    const editor = editorFor(text, { start: 0, end: 0, active: 0 });
+    const acquire = vi.fn(() => { throw new Error("unavailable current semantics"); });
+    const canvas = vi.fn(() => null);
+    const apply = vi.fn(async () => true);
+    mocks.showErrorMessage.mockClear();
+    mocks.writable = mode !== "readonly";
+    if (mode === "unsupported") editor.document.languageId = "plaintext";
+    mocks.registerCommand.mockImplementation((id: string, handler: () => unknown) => {
+      if (id === VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID) mocks.commandHandler = handler;
+      return { dispose: vi.fn() };
+    });
+    const feature = registerVscodeInlineModuleCommandFeature({
+      languageAnalysisSessionFor: acquire,
+      activeSourceEditor: () => editor as never,
+      sourceEditorForDocument: () => editor as never,
+      activeCanvasEndpoint: canvas,
+      applySourceLineSplices: apply
+    });
+    try {
+      expect(acquire).not.toHaveBeenCalled();
+      await mocks.commandHandler?.();
+      expect(mocks.showErrorMessage).toHaveBeenCalledOnce();
+      expect(mocks.showErrorMessage.mock.calls[0]?.[0]).toContain(
+        mode === "unavailable" ? "current Source semantic snapshot" : "writable .nui Source editor"
+      );
+      expect(acquire).toHaveBeenCalledTimes(mode === "unavailable" ? 1 : 0);
+      expect(canvas).not.toHaveBeenCalled();
+      expect(apply).not.toHaveBeenCalled();
+    } finally {
+      feature.dispose();
+      mocks.writable = true;
+    }
+  });
+
+  it("#1915 inlines the execution-time range and preserves the group, comments and geometry", async () => {
+    const text = [
+      "nui 1", "module Stamp() {", "  // keep this body note",
+      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "}",
+      "instance Copy = Stamp() // keep instance note",
+      "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
+    ].join("\n");
+    const oldCaret = text.indexOf("point User");
+    const editor = editorFor(text, { start: oldCaret, end: oldCaret, active: oldCaret });
+    const session = createLanguageAnalysisSession(text);
+    const apply = vi.fn<(editor: unknown, version: number, sourceText: string, splices: readonly LineSplice[]) => Promise<boolean>>(async () => true);
+    mocks.registerCommand.mockImplementation((id: string, handler: () => unknown) => {
+      if (id === VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID) mocks.commandHandler = handler;
+      return { dispose: vi.fn() };
+    });
+    mocks.getConfiguration.mockReturnValue({ get: (_key: string, fallback: unknown) => fallback });
+    const feature = registerVscodeInlineModuleCommandFeature({
+      languageAnalysisSessionFor: () => session,
+      activeSourceEditor: () => editor as never,
+      sourceEditorForDocument: () => editor as never,
+      activeCanvasEndpoint: () => null,
+      applySourceLineSplices: apply
+    });
+    try {
+      const start = positionAtOffset(text, text.indexOf("instance Copy"));
+      const end = positionAtOffset(text, text.indexOf(" // keep instance note"));
+      editor.selection = { start, end, active: end };
+      await mocks.commandHandler?.();
+      await vi.waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+      const [targetEditor, version, original, splices] = apply.mock.calls[0]!;
+      expect([targetEditor, version, original]).toEqual([editor, 1, text]);
+      const next = applyLineSplices(original, splices);
+      expect(next).toBe([
+        "nui 1", "module Stamp() {", "  // keep this body note",
+        "  export point Anchor = coordinate(x: 0, y: 0)",
+        "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "}",
+        "group Copy { // keep instance note", "  // keep this body note",
+        "  point Anchor = coordinate(x: 0, y: 0)",
+        "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "}",
+        "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
+      ].join("\n"));
+      const compiled = compileDslDocument(next);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("expected a valid inlined document");
+      const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: undefined
+      }));
+      expect(result.errors).toEqual([]);
+      const points = [...result.computedGeometry.values()];
+      expect(points).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "Anchor", kind: "point", x: 0, y: 0 }),
+        expect.objectContaining({ name: "Other", kind: "point", x: 1, y: 0 }),
+        expect.objectContaining({ name: "User", kind: "point", x: 1, y: 0 })
+      ]));
+    } finally {
+      feature.dispose();
+    }
   });
 
   it("registers one shared target-contextual command and applies one source splice batch", async () => {

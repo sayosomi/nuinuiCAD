@@ -1,19 +1,12 @@
 import * as vscode from "vscode";
-import {
-  collectExtractModuleSourceTargets,
-  VSCODE_EXTRACT_MODULE_COMMAND_ID
-} from "./extractModuleCommandFeature";
-import {
-  collectInlineModuleSourceTargets,
-  VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID
-} from "./inlineModuleCommandFeature";
+import { VSCODE_EXTRACT_MODULE_COMMAND_ID } from "./extractModuleCommandFeature";
+import { VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID } from "./inlineModuleCommandFeature";
 import { VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID } from "./geometryReferenceRetargetCommandFeature";
 import {
   VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID,
   VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID,
   type VscodeCoordinatePointConversionFeature
 } from "./coordinatePointConversionCommandFeature";
-import type { NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 
 export const nuiRefactorCodeActionSelector: vscode.DocumentSelector = {
   language: "nui",
@@ -27,7 +20,7 @@ export const nuiRefactorCodeActionKinds: readonly vscode.CodeActionKind[] = [
 ];
 
 type RefactorCodeActionProviderHost = {
-  languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
+  activeModuleSourceEditor: () => vscode.TextEditor | undefined;
   coordinatePointConversionFeature: Pick<VscodeCoordinatePointConversionFeature, "sourceTargetAvailableForEditor">;
   displayLanguageFor?: () => string;
 };
@@ -96,7 +89,7 @@ const actionFor = (
 };
 
 export const createNuiRefactorCodeActionProvider = ({
-  languageAnalysisSessionFor,
+  activeModuleSourceEditor,
   coordinatePointConversionFeature,
   displayLanguageFor = () => vscode.env?.language ?? "en"
 }: RefactorCodeActionProviderHost): vscode.CodeActionProvider => ({
@@ -112,21 +105,17 @@ export const createNuiRefactorCodeActionProvider = ({
     const requested = (kind: vscode.CodeActionKind): boolean => kindRequestedBy(kind, context.only);
     const actions: vscode.CodeAction[] = [];
 
-    if (requested(vscode.CodeActionKind.RefactorExtract)) {
-      const invocation = collectExtractModuleSourceTargets(editor, languageAnalysisSessionFor);
-      if (invocation && invocation.targets.length > 0) {
-        actions.push(actionFor(
+    const extractRequested = requested(vscode.CodeActionKind.RefactorExtract);
+    const inlineRequested = requested(vscode.CodeActionKind.RefactorInline);
+    if (extractRequested || inlineRequested) {
+      const sourceEditor = activeModuleSourceEditor();
+      if (sourceEditor === editor && editor.document === document) {
+        if (extractRequested) actions.push(actionFor(
           titleFor("extract", displayLanguageFor()),
           vscode.CodeActionKind.RefactorExtract,
           VSCODE_EXTRACT_MODULE_COMMAND_ID
         ));
-      }
-    }
-
-    if (requested(vscode.CodeActionKind.RefactorInline)) {
-      const invocation = collectInlineModuleSourceTargets(editor, languageAnalysisSessionFor);
-      if (invocation && invocation.targets.length > 0) {
-        actions.push(actionFor(
+        if (inlineRequested) actions.push(actionFor(
           titleFor("inline", displayLanguageFor()),
           vscode.CodeActionKind.RefactorInline,
           VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID

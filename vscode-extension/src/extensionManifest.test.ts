@@ -219,8 +219,8 @@ const canvasFocusKeybindingWhen = `${canvasKeybindingWhen} && ${webviewEditableF
 const outputPreviewKeybindingWhen = `activeWebviewPanelId == 'nuinuiCAD.outputPreview' && ${webviewEditableFocusGuard}`;
 const canvasSelectionKeybindingWhen = `${canvasKeybindingWhen} && nuinuiCAD.canvasHasSelection && ${webviewEditableFocusGuard}`;
 const canvasSelectionWithoutEditableFocusKeybindingWhen = `${canvasKeybindingWhen} && nuinuiCAD.canvasHasSelection && !inputFocus`;
-const inlineModuleKeybindingWhen = `(${sourceKeybindingWhen} && nuinuiCAD.inlineModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.inlineModuleCanvasTarget && ${webviewEditableFocusGuard})`;
-const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && nuinuiCAD.extractModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.extractModuleCanvasTarget && ${webviewEditableFocusGuard})`;
+const inlineModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.inlineModuleCanvasTarget && ${webviewEditableFocusGuard})`;
+const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.extractModuleCanvasTarget && ${webviewEditableFocusGuard})`;
 const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen})`;
 const openOutputPreviewKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget) || (${canvasFocusKeybindingWhen})`;
 const coordinatePointConversionKeybindingWhen = `(${sourceKeybindingWhen} && nuinuiCAD.coordinatePointConversionSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})`;
@@ -738,10 +738,10 @@ describe("VS Code extension manifest command contributions", () => {
     expect(enablement("nuinuiCAD.duplicateAsSnapshot")).toBe(duplicateSnapshotEnablement);
     expect(enablement("nuinuiCAD.selectInstance")).toBe(`${canvasPaletteWhen} && nuinuiCAD.canvasCanSelectInstance`);
     expect(enablement("nuinuiCAD.inlineModuleInstance")).toBe(
-      `(${sourcePaletteWhen} && nuinuiCAD.inlineModuleSourceTarget) || (${canvasPaletteWhen} && nuinuiCAD.inlineModuleCanvasTarget)`
+      `(${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasPaletteWhen} && nuinuiCAD.inlineModuleCanvasTarget)`
     );
     expect(enablement("nuinuiCAD.extractModule")).toBe(
-      `(${sourcePaletteWhen} && nuinuiCAD.extractModuleSourceTarget) || (${canvasPaletteWhen} && nuinuiCAD.extractModuleCanvasTarget)`
+      `(${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasPaletteWhen} && nuinuiCAD.extractModuleCanvasTarget)`
     );
   });
 

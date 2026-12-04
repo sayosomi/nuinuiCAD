@@ -27,6 +27,23 @@ export type DslRevealRuntimeProjection = {
 /** JSON-safe raw candidates for an authored statement-owner target. */
 export type DslRevealRuntimeStatementOwnerProjection = Pick<DslRevealRuntimeProjection, "candidates">;
 
+/** Exact graph-side semantic projection; Canvas still owns live revealability. */
+export type DslRevealRuntimeSemanticProjection = DslRevealRuntimeProjection & {
+  unresolvedCause: "ambiguous" | "unresolved";
+};
+
+export type DslRevealRuntimeNavigationProjection =
+  | DslRevealRuntimeStatementOwnerProjection
+  | DslRevealRuntimeSemanticProjection;
+
+export const isDslRevealRuntimeSemanticProjection = (
+  projection: DslRevealRuntimeNavigationProjection | undefined
+): projection is DslRevealRuntimeSemanticProjection => Boolean(
+  projection && "ownerCandidates" in projection && Array.isArray(projection.ownerCandidates) &&
+  "unresolvedCause" in projection &&
+  (projection.unresolvedCause === "unresolved" || projection.unresolvedCause === "ambiguous")
+);
+
 const sameInstancePath = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length && left.every((identity, index) => identity === right[index]);
 

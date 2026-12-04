@@ -210,7 +210,6 @@ import {
   createCanvasThemeWarningFeature,
   type CanvasThemeWarning
 } from "./canvasThemeWarningFeature";
-import { registerNuiSourceActivityDecorationFeature } from "./sourceActivityDecorationFeature";
 import {
   registerOutputPreviewFeature,
   type OutputPreviewSession
@@ -2112,10 +2111,6 @@ export const activate = (
     rustProcessOwner,
     sessionFor: languageAnalysisSessionFor
   });
-  const sourceActivityDecorationFeature = registerNuiSourceActivityDecorationFeature({
-    rustProcessOwner,
-    sessionFor: languageAnalysisSessionFor
-  });
 
   const observationHostFacts = (
     documents = vscode.workspace.textDocuments.filter(isSupportedNuiDocument)
@@ -2298,7 +2293,6 @@ export const activate = (
     ...(multiDocumentDiagnosticsListener ? [multiDocumentDiagnosticsListener] : []),
     disposeCompilerDiagnosticSessions,
     hoverFeature,
-    sourceActivityDecorationFeature,
     completionProvider,
     colorProviderLifecycle,
     signatureHelpProvider,
@@ -3811,7 +3805,7 @@ export const activate = (
   const refactorCodeActionProvider = vscode.languages.registerCodeActionsProvider(
     nuiRefactorCodeActionSelector,
     createNuiRefactorCodeActionProvider({
-      languageAnalysisSessionFor,
+      activeModuleSourceEditor: activeNuiTextEditorForCommand,
       coordinatePointConversionFeature,
       displayLanguageFor: extensionDisplayLanguage
     }),
