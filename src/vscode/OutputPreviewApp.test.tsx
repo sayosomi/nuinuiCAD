@@ -4481,7 +4481,7 @@ describe("Output Preview application", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const blockReactPointerBoundary = (event: Event) => event.stopImmediatePropagation();
-    const pointerEvents = ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"];
+    const pointerEvents = ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture", "pointerleave"];
     pointerEvents.forEach((eventName) => container.addEventListener(eventName, blockReactPointerBoundary));
 
     try {
@@ -4524,6 +4524,10 @@ describe("Output Preview application", () => {
       expect(container.querySelector(".output-preview-place-popover")).not.toBeNull();
       const sourceBeforeDismiss = useCadDocumentStore.getState().sourceText;
       const commitCountBeforeDismiss = placeCommitMessages().length;
+      const expectNoSourceEdits = (expectedCommitCount = commitCountBeforeDismiss) => {
+        expect(useCadDocumentStore.getState().sourceText).toBe(sourceBeforeDismiss);
+        expect(placeCommitMessages()).toHaveLength(expectedCommitCount);
+      };
 
       await act(async () => {
         fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 19001, clientX: 790, clientY: 590 });
@@ -4543,8 +4547,25 @@ describe("Output Preview application", () => {
           await Promise.resolve();
         });
       };
-      const expectDetailOpen = () => expect(container.querySelector(".output-preview-place-popover")).not.toBeNull();
-      const acceptNativeBackgroundClick = async (pointerId: number) => {
+      const sendNativeKeyEvent = async (dispatch: () => void) => {
+        await act(async () => {
+          dispatch();
+          await Promise.resolve();
+        });
+      };
+      const sendWheelEvent = async () => {
+        await act(async () => {
+          fireEvent.wheel(viewport, { deltaY: -100, clientX: 250, clientY: 150 });
+          await Promise.resolve();
+        });
+      };
+      const expectDetailOpen = () => {
+        expect(container.querySelector(".output-preview-place-popover")).not.toBeNull();
+        expect(placeHandle).toHaveClass("is-active");
+        expect(container.querySelector('[data-output-preview-layer="place-highlight"]')).not.toBeNull();
+      };
+      let nextAcceptedClickPointerId = 19200;
+      const acceptNativeBackgroundClick = async (pointerId: number, expectedCommitCount = commitCountBeforeDismiss) => {
         await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
           button: 0, buttons: 1, pointerId, clientX: 790, clientY: 590
         }));
@@ -4552,8 +4573,20 @@ describe("Output Preview application", () => {
           button: 0, buttons: 0, pointerId, clientX: 790, clientY: 590
         }));
         await waitFor(() => expect(container.querySelector(".output-preview-place-popover")).toBeNull());
+        expect(container.querySelector('[data-output-preview-layer="place-highlight"]')).toBeNull();
+        expectNoSourceEdits(expectedCommitCount);
         fireEvent.click(placeHandle);
         await waitFor(expectDetailOpen);
+        expectNoSourceEdits(expectedCommitCount);
+      };
+      const verifyNativeGestureAndRecover = async (
+        gesture: () => Promise<void>,
+        expectedCommitCount = commitCountBeforeDismiss
+      ) => {
+        await gesture();
+        expectDetailOpen();
+        expectNoSourceEdits(expectedCommitCount);
+        await acceptNativeBackgroundClick(nextAcceptedClickPointerId++, expectedCommitCount);
       };
 
       fireEvent.click(placeHandle);
@@ -4588,6 +4621,182 @@ describe("Output Preview application", () => {
         button: 0, buttons: 0, pointerId: 19005, clientX: 790, clientY: 590
       }));
       await waitFor(() => expect(container.querySelector(".output-preview-place-popover")).toBeNull());
+      expect(container.querySelector('[data-output-preview-layer="place-highlight"]')).toBeNull();
+      expectNoSourceEdits();
+      fireEvent.click(placeHandle);
+      await waitFor(expectDetailOpen);
+
+      await verifyNativeGestureAndRecover(async () => {
+        await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
+          button: 0, buttons: 1, pointerId: 19101, clientX: 790, clientY: 590
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerMove(viewport, {
+          buttons: 1,
+          pointerId: 19101,
+          clientX: 790 + OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX,
+          clientY: 590
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerMove(viewport, {
+          buttons: 1, pointerId: 19101, clientX: 790, clientY: 590
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerUp(viewport, {
+          button: 0, buttons: 0, pointerId: 19101, clientX: 790, clientY: 590
+        }));
+      });
+
+      await verifyNativeGestureAndRecover(async () => {
+        await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
+          button: 0, buttons: 1, pointerId: 19102, clientX: 790, clientY: 590
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerCancel(viewport, {
+          pointerId: 19102, clientX: 790, clientY: 590
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerUp(viewport, {
+          button: 0, buttons: 0, pointerId: 19102, clientX: 790, clientY: 590
+        }));
+      });
+
+      await verifyNativeGestureAndRecover(async () => {
+        await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
+          button: 0, buttons: 1, pointerId: 19103, clientX: 790, clientY: 590
+        }));
+        await sendNativePointerEvent(() => fireEvent.lostPointerCapture(viewport, {
+          pointerId: 19103, clientX: 790, clientY: 590
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerUp(viewport, {
+          button: 0, buttons: 0, pointerId: 19103, clientX: 790, clientY: 590
+        }));
+      });
+
+      const pageFillX = () => Number(container.querySelector('[data-output-preview-layer="page-fill"]')?.getAttribute("x"));
+      await verifyNativeGestureAndRecover(async () => {
+        viewport.focus();
+        await sendNativeKeyEvent(() => fireEvent.keyDown(viewport, { key: " ", code: "Space" }));
+        await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
+          button: 0, buttons: 1, pointerId: 19104, clientX: 700, clientY: 500
+        }));
+        const beforeSpacePan = pageFillX();
+        await sendNativePointerEvent(() => fireEvent.pointerMove(viewport, {
+          buttons: 1, pointerId: 19104, clientX: 710, clientY: 500
+        }));
+        const afterSpacePan = pageFillX();
+        expect(afterSpacePan).toBeCloseTo(beforeSpacePan + 10);
+        await sendNativeKeyEvent(() => fireEvent.keyUp(window, { key: " ", code: "Space" }));
+        await sendNativePointerEvent(() => fireEvent.pointerMove(viewport, {
+          buttons: 1, pointerId: 19104, clientX: 720, clientY: 500
+        }));
+        expect(pageFillX()).toBeCloseTo(afterSpacePan);
+        await sendNativePointerEvent(() => fireEvent.pointerUp(viewport, {
+          button: 0, buttons: 0, pointerId: 19104, clientX: 720, clientY: 500
+        }));
+      });
+
+      await verifyNativeGestureAndRecover(async () => {
+        viewport.focus();
+        await sendNativeKeyEvent(() => fireEvent.keyDown(viewport, { key: " ", code: "Space" }));
+        await sendNativePointerEvent(() => fireEvent.pointerDown(placeHandle, {
+          button: 0, buttons: 1, pointerId: 19105, clientX: 400, clientY: 400
+        }));
+        const beforeSpacePan = pageFillX();
+        await sendNativePointerEvent(() => fireEvent.pointerMove(placeHandle, {
+          buttons: 1, pointerId: 19105, clientX: 410, clientY: 400
+        }));
+        const afterSpacePan = pageFillX();
+        expect(afterSpacePan).toBeCloseTo(beforeSpacePan + 10);
+        await sendNativeKeyEvent(() => fireEvent.keyUp(window, { key: " ", code: "Space" }));
+        await sendNativePointerEvent(() => fireEvent.pointerMove(placeHandle, {
+          buttons: 1, pointerId: 19105, clientX: 420, clientY: 400
+        }));
+        expect(pageFillX()).toBeCloseTo(afterSpacePan);
+        await sendNativePointerEvent(() => fireEvent.pointerUp(placeHandle, {
+          button: 0, buttons: 0, pointerId: 19105, clientX: 420, clientY: 400
+        }));
+        fireEvent.click(placeHandle);
+      });
+
+      await verifyNativeGestureAndRecover(async () => {
+        const beforeMiddlePan = pageFillX();
+        await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
+          button: 1, buttons: 4, pointerId: 19106, clientX: 400, clientY: 400
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerMove(viewport, {
+          buttons: 4, pointerId: 19106, clientX: 412, clientY: 400
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerUp(viewport, {
+          button: 1, buttons: 0, pointerId: 19106, clientX: 412, clientY: 400
+        }));
+        expect(pageFillX()).toBeCloseTo(beforeMiddlePan + 12);
+      });
+
+      await verifyNativeGestureAndRecover(async () => {
+        const beforeSecondary = pageFillX();
+        await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
+          button: 2, buttons: 2, pointerId: 19107, clientX: 400, clientY: 400
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerUp(viewport, {
+          button: 2, buttons: 0, pointerId: 19107, clientX: 400, clientY: 400
+        }));
+        expect(pageFillX()).toBeCloseTo(beforeSecondary);
+      });
+
+      await verifyNativeGestureAndRecover(async () => {
+        await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
+          button: 0, buttons: 1, pointerId: 19108, clientX: 790, clientY: 590
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerUp(viewport, {
+          button: 0, buttons: 0, pointerId: 19109, clientX: 790, clientY: 590
+        }));
+      });
+
+      const setPointerCapture = vi.fn();
+      const hasPointerCapture = vi.fn(() => true);
+      const releasePointerCapture = vi.fn();
+      placeHandle.setPointerCapture = setPointerCapture;
+      placeHandle.hasPointerCapture = hasPointerCapture;
+      placeHandle.releasePointerCapture = releasePointerCapture;
+      await verifyNativeGestureAndRecover(async () => {
+        await sendNativePointerEvent(() => fireEvent.pointerDown(placeHandle, {
+          button: 0, buttons: 1, pointerId: 19110, clientX: 400, clientY: 400
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerUp(placeHandle, {
+          button: 0, buttons: 0, pointerId: 19110, clientX: 400, clientY: 400
+        }));
+        expect(setPointerCapture).toHaveBeenCalledWith(19110);
+        expect(hasPointerCapture).toHaveBeenCalledWith(19110);
+        expect(releasePointerCapture).toHaveBeenCalledWith(19110);
+      });
+
+      const zoomBeforeWheel = within(container).getByRole("status", { name: /Output Preview zoom:/ }).textContent;
+      await verifyNativeGestureAndRecover(async () => {
+        await sendWheelEvent();
+        await waitFor(() => expect(
+          within(container).getByRole("status", { name: /Output Preview zoom:/ }).textContent
+        ).not.toBe(zoomBeforeWheel));
+      });
+
+      const sourceBeforeCapturedDrag = useCadDocumentStore.getState().sourceText;
+      await verifyNativeGestureAndRecover(async () => {
+        await sendNativePointerEvent(() => fireEvent.pointerDown(placeHandle, {
+          button: 0, buttons: 1, pointerId: 19111, clientX: 400, clientY: 400
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerMove(placeHandle, {
+          buttons: 1, pointerId: 19111, clientX: 412, clientY: 400
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerUp(placeHandle, {
+          button: 0, buttons: 0, pointerId: 19111, clientX: 412, clientY: 400
+        }));
+        fireEvent.click(placeHandle);
+        await waitFor(() => expect(placeCommitMessages()).toHaveLength(commitCountBeforeDismiss + 1));
+        expect(useCadDocumentStore.getState().sourceText).toBe(sourceBeforeCapturedDrag);
+        expect(placeCommitMessages().at(-1)).toMatchObject({
+          type: "outputPreviewPlaceCommit",
+          normalizedSourceSnapshot: importedTwoPlacePrintOutputRoot,
+          documentVersion: 1
+        });
+        expect(setPointerCapture).toHaveBeenCalledWith(19111);
+        expect(hasPointerCapture).toHaveBeenCalledWith(19111);
+        expect(releasePointerCapture).toHaveBeenCalledWith(19111);
+      }, commitCountBeforeDismiss + 1);
     } finally {
       pointerEvents.forEach((eventName) => container.removeEventListener(eventName, blockReactPointerBoundary));
       cleanup();
