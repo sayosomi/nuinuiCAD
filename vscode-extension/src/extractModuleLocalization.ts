@@ -27,6 +27,10 @@ export const extractModuleTranslationCatalog = {
     en: "Rename module...",
     ja: "Module 名を変更..."
   },
+  "extractModule.source.writable": {
+    en: "nuinuiCAD: This command requires a writable .nui Source editor.",
+    ja: "nuinuiCAD: このコマンドには書き込み可能な .nui の Source エディターが必要です。"
+  },
   "extractModule.source.noTarget": {
     en: "nuinuiCAD: No authored Extract target is selected at the current Source position.",
     ja: "nuinuiCAD: 現在の Source 位置に、抽出する authored 対象が選択されていません。"
@@ -46,6 +50,10 @@ export const extractModuleTranslationCatalog = {
   "extractModule.stateChanged": {
     en: "nuinuiCAD: Source or Canvas state changed. No changes were made; run Extract Module again.",
     ja: "nuinuiCAD: Source または Canvas の状態が変更されたため、変更しませんでした。Extract Module をもう一度実行してください。"
+  },
+  "extractModule.sourceEditNotVerified": {
+    en: "nuinuiCAD: The planned Source change could not be verified. Check that the editor is writable and try again.",
+    ja: "nuinuiCAD: 予定した Source の変更を確認できませんでした。エディターが書き込み可能か確認してから再実行してください。"
   },
   "extractModule.sourceChangedBeforeApply": {
     en: "nuinuiCAD: Source changed before Extract Module could be applied. No changes were made.",

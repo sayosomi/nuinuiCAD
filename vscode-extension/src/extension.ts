@@ -3811,7 +3811,7 @@ export const activate = (
   const refactorCodeActionProvider = vscode.languages.registerCodeActionsProvider(
     nuiRefactorCodeActionSelector,
     createNuiRefactorCodeActionProvider({
-      languageAnalysisSessionFor,
+      activeModuleSourceEditor: activeNuiTextEditorForCommand,
       coordinatePointConversionFeature,
       displayLanguageFor: extensionDisplayLanguage
     }),

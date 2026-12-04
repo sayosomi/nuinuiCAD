@@ -11,6 +11,14 @@ import {
 } from "./localization";
 
 export const inlineModuleTranslationCatalog = {
+  "inlineModule.source.writable": {
+    en: "nuinuiCAD: This command requires a writable .nui Source editor.",
+    ja: "nuinuiCAD: このコマンドには書き込み可能な .nui の Source エディターが必要です。"
+  },
+  "inlineModule.source.exactCurrent": {
+    en: "nuinuiCAD: Inline Module requires a current Source semantic snapshot.",
+    ja: "nuinuiCAD: Inline Module には現在の Source の意味解析スナップショットが必要です。"
+  },
   "inlineModule.source.noTarget": {
     en: "nuinuiCAD: No authored Module instance is selected at the current Source position.",
     ja: "nuinuiCAD: 現在の Source 位置に、インライン化する authored Module instance が選択されていません。"
@@ -26,6 +34,10 @@ export const inlineModuleTranslationCatalog = {
   "inlineModule.sourceOrCanvasChanged": {
     en: "nuinuiCAD: Source or Canvas state changed. No changes were made; run Inline Module again.",
     ja: "nuinuiCAD: Source または Canvas の状態が変更されたため、変更しませんでした。Inline Module をもう一度実行してください。"
+  },
+  "inlineModule.sourceEditNotVerified": {
+    en: "nuinuiCAD: The planned Source change could not be verified. Check that the editor is writable and try again.",
+    ja: "nuinuiCAD: 予定した Source の変更を確認できませんでした。エディターが書き込み可能か確認してから再実行してください。"
   },
   "inlineModule.sourceChangedBeforeApply": {
     en: "nuinuiCAD: Source changed before Inline Module could be applied. No changes were made.",

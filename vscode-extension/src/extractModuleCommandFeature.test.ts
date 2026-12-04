@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   registerCommand: vi.fn(),
+  writable: true,
   executeCommand: vi.fn(() => Promise.resolve()),
   showInputBox: vi.fn(),
   showQuickPick: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock("vscode", () => {
       registerCommand: mocks.registerCommand,
       executeCommand: mocks.executeCommand
     },
+    workspace: { fs: { isWritableFileSystem: () => mocks.writable } },
     window: {
       onDidChangeActiveTextEditor: (listener: () => void) => {
         mocks.activeEditorListeners.push(listener);
@@ -59,7 +61,10 @@ import {
   currentCompiledSemanticSnapshotFor
 } from "./languageAnalysisSession";
 import { selectedElementSourcesForCanvasObservation } from "../../src/vscode/canvasObservation";
-import { applyLineSplices, type LineSplice } from "@nuinuicad/nui-language/document";
+import { applyLineSplices, isLastGoodDslDocument, type LineSplice } from "@nuinuicad/nui-language/document";
+import { compileDslDocument } from "@nuinuicad/nui-language";
+import { evaluateElements } from "../../src/geometry/evaluate";
+import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 
 const source = [
   "nui 1",
@@ -94,6 +99,7 @@ const editorFor = (
 ) => {
   const document = {
     uri: { scheme: "file", toString: () => uri },
+    languageId: "nui",
     fileName: uri.replace("file://", ""),
     version: 1,
     getText: () => documentSource(),
@@ -561,6 +567,88 @@ describe("VS Code Extract Module command feature", () => {
     feature.dispose();
   });
 
+  it.each(["readonly", "unsupported", "unavailable"] as const)("#1915 refuses %s active Source without probing Canvas", async mode => {
+    const text = "nui 1\npoint Ordinary = coordinate(x: 1, y: 1)";
+    const editor = editorFor(() => text, { start: 0, end: 0, active: 0 });
+    const acquire = vi.fn(() => { throw new Error("unavailable current semantics"); });
+    const canvas = vi.fn(() => null);
+    const apply = vi.fn(async () => true);
+    mocks.showErrorMessage.mockClear();
+    mocks.writable = mode !== "readonly";
+    if (mode === "unsupported") editor.document.languageId = "plaintext";
+    mocks.registerCommand.mockImplementation((id: string, handler: () => unknown) => {
+      if (id === VSCODE_EXTRACT_MODULE_COMMAND_ID) mocks.commandHandler = handler;
+      return { dispose: vi.fn() };
+    });
+    const feature = registerVscodeExtractModuleCommandFeature({
+      languageAnalysisSessionFor: acquire,
+      activeSourceEditor: () => editor as never,
+      sourceEditorForDocument: () => editor as never,
+      activeCanvasEndpoint: canvas,
+      navigateCanvasToSourceOffset: vi.fn(() => ({ accepted: true as const })),
+      applySourceLineSplices: apply
+    });
+    try {
+      expect(acquire).not.toHaveBeenCalled();
+      await mocks.commandHandler?.();
+      expect(mocks.showErrorMessage).toHaveBeenCalledOnce();
+      expect(mocks.showErrorMessage.mock.calls[0]?.[0]).toContain(
+        mode === "unavailable" ? "current Source semantic snapshot" : "writable .nui Source editor"
+      );
+      expect(acquire).toHaveBeenCalledTimes(mode === "unavailable" ? 1 : 0);
+      expect(canvas).not.toHaveBeenCalled();
+      expect(apply).not.toHaveBeenCalled();
+      expect(mocks.showInputBox).not.toHaveBeenCalled();
+    } finally {
+      feature.dispose();
+      mocks.writable = true;
+    }
+  });
+
+  it("#1915 extracts the execution-time selection and preserves standalone geometry and references", async () => {
+    const text = [
+      "nui 1", "point Base = coordinate(x: 10, y: 20)", "// keep this note",
+      "point Inside = offset(from: Base, dx: 1, dy: 2)",
+      "point After = offset(from: Inside, dx: 3, dy: 4)"
+    ].join("\n");
+    const oldCaret = text.indexOf("point After");
+    const editor = editorFor(() => text, { start: oldCaret, end: oldCaret, active: oldCaret });
+    const { session } = compiledFor(text);
+    const apply = vi.fn<(editor: unknown, version: number, sourceText: string, splices: readonly LineSplice[]) => Promise<boolean>>(async () => true);
+    mocks.showInputBox.mockResolvedValue("Part");
+    mocks.showQuickPick.mockResolvedValue({ label: "Use module name: PartModule" });
+    const feature = commandFeatureFor({ editor, session, apply });
+    try {
+      const selected = positionAtOffset(text, text.indexOf("point Inside") + 2);
+      editor.selection = { start: selected, end: selected, active: selected };
+      await mocks.commandHandler?.();
+      await vi.waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+      const [targetEditor, version, original, splices] = apply.mock.calls[0]!;
+      expect([targetEditor, version, original]).toEqual([editor, 1, text]);
+      const next = applyLineSplices(original, splices);
+      expect(next).toBe([
+        "nui 1", "point Base = coordinate(x: 10, y: 20)", "// keep this note",
+        "module PartModule(Base: point) {",
+        "  export point Inside = offset(from: Base, dx: 1, dy: 2)", "}",
+        "instance Part = PartModule(Base: Base)", "point After = offset(from: Part::Inside, dx: 3, dy: 4)"
+      ].join("\n"));
+      const compiled = compileDslDocument(next);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("expected a valid extracted document");
+      const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: undefined
+      }));
+      expect(result.errors).toEqual([]);
+      const points = [...result.computedGeometry.values()];
+      expect(points).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "point", x: 10, y: 20 }),
+        expect.objectContaining({ kind: "point", x: 11, y: 22 }),
+        expect.objectContaining({ kind: "point", x: 14, y: 26 })
+      ]));
+    } finally {
+      feature.dispose();
+    }
+  });
+
   it("prefills Extracted when the preferred pair is unoccupied", async () => {
     const emptyTargetNamespaceSource = [
       "nui 1",
@@ -830,6 +918,49 @@ describe("VS Code Extract Module command feature", () => {
     expect(apply).not.toHaveBeenCalled();
     expect(mocks.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("state changed"));
     feature.dispose();
+  });
+
+  it("notifies without editing when Source semantic acquisition throws after naming", async () => {
+    const offset = source.indexOf("const first") + 1;
+    const editor = editorFor(() => source, { start: offset, end: offset, active: offset });
+    const { session } = compiledFor(source);
+    const apply = vi.fn(async () => true);
+    const canvas = vi.fn(() => null);
+    let releaseNaming!: (choice: { label: string }) => void;
+    let failureVersion: number | undefined;
+    const acquire = vi.fn(() => {
+      if (failureVersion === editor.document.version) throw new Error("current compiler failure");
+      return session;
+    });
+    mocks.showInputBox.mockResolvedValue("Part");
+    mocks.showQuickPick.mockImplementation(() => new Promise<{ label: string }>(resolve => { releaseNaming = resolve; }));
+    mocks.registerCommand.mockImplementation((id: string, handler: () => unknown) => {
+      if (id === VSCODE_EXTRACT_MODULE_COMMAND_ID) mocks.commandHandler = handler;
+      return { dispose: vi.fn() };
+    });
+    const feature = registerVscodeExtractModuleCommandFeature({
+      languageAnalysisSessionFor: acquire,
+      activeSourceEditor: () => editor as never,
+      sourceEditorForDocument: () => editor as never,
+      activeCanvasEndpoint: canvas,
+      navigateCanvasToSourceOffset: vi.fn(() => ({ accepted: true as const })),
+      applySourceLineSplices: apply
+    });
+    try {
+      mocks.commandHandler?.();
+      await vi.waitFor(() => expect(mocks.showQuickPick).toHaveBeenCalledOnce());
+      expect(acquire).toHaveBeenCalledOnce();
+      failureVersion = ++editor.document.version;
+      releaseNaming({ label: "Use module name: PartModule" });
+      await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+        "nuinuiCAD: Extract Module requires a current Source semantic snapshot."
+      ));
+      expect(acquire).toHaveBeenCalledTimes(2);
+      expect(canvas).not.toHaveBeenCalled();
+      expect(apply).not.toHaveBeenCalled();
+    } finally {
+      feature.dispose();
+    }
   });
 
   it("refreshes a retained Canvas observation when Canvas becomes active", async () => {

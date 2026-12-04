@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { isWritableNuiSourceEditor } from "./sourceEditorAvailability";
 import {
   applyLineSplices,
   type LineSplice
@@ -397,9 +398,8 @@ export const registerVscodeInlineModuleCommandFeature = ({
   const refreshContext = (): void => {
     if (disposed) return;
     const sourceEditor = activeSourceEditor();
-    const sourceInvocation = collectInlineModuleSourceTargets(sourceEditor, languageAnalysisSessionFor);
-    if (sourceInvocation) {
-      setContexts(sourceInvocation.targets.length > 0, false);
+    if (sourceEditor) {
+      setContexts(isWritableNuiSourceEditor(sourceEditor), false);
       return;
     }
     const endpoint = activeCanvasEndpoint();
@@ -419,18 +419,40 @@ export const registerVscodeInlineModuleCommandFeature = ({
       other.sourceRange.to === proof.sourceRange.to;
   });
 
+  const sourceInvocationFor = (editor: vscode.TextEditor | undefined) => {
+    if (!isWritableNuiSourceEditor(editor)) return null;
+    try {
+      return collectInlineModuleSourceTargets(editor, languageAnalysisSessionFor);
+    } catch {
+      return null;
+    }
+  };
+
   const execute = async (): Promise<void> => {
     if (disposed) return;
     const displayLanguage = displayLanguageFor();
     const sourceEditor = activeSourceEditor();
-    const sourceInvocation = collectInlineModuleSourceTargets(sourceEditor, languageAnalysisSessionFor);
+    let sourceInvocation: ReturnType<typeof collectInlineModuleSourceTargets> = null;
     let origin: "source" | "canvas";
     let editor: vscode.TextEditor;
     let exact: ExactSourceState;
     let canvasEndpoint: InlineModuleCanvasEndpoint | null = null;
     let capturedPublication: VscodeInlineModuleCanvasTargetsPublication | null = null;
 
-    if (sourceInvocation) {
+    if (sourceEditor) {
+      if (!isWritableNuiSourceEditor(sourceEditor)) {
+        void vscode.window.showErrorMessage(
+          inlineModuleTranslatorFor(displayLanguage)("inlineModule.source.writable")
+        );
+        return;
+      }
+      sourceInvocation = sourceInvocationFor(sourceEditor);
+      if (!sourceInvocation) {
+        void vscode.window.showErrorMessage(
+          inlineModuleTranslatorFor(displayLanguage)("inlineModule.source.exactCurrent")
+        );
+        return;
+      }
       if (sourceInvocation.targets.length === 0) {
         void vscode.window.showErrorMessage(
           inlineModuleTranslatorFor(displayLanguage)("inlineModule.source.noTarget")
@@ -494,7 +516,7 @@ export const registerVscodeInlineModuleCommandFeature = ({
     }
 
     const currentSourceInvocation = origin === "source"
-      ? collectInlineModuleSourceTargets(activeSourceEditor(), languageAnalysisSessionFor)
+      ? sourceInvocationFor(activeSourceEditor())
       : null;
     const currentEndpoint = origin === "canvas" ? activeCanvasEndpoint() : null;
     const currentExact = exactSourceStateFor(capturedDocument, languageAnalysisSessionFor);
@@ -547,6 +569,17 @@ export const registerVscodeInlineModuleCommandFeature = ({
       );
       refreshContext();
       return;
+    }
+
+    if (origin === "source") {
+      // VS Code can report success even when its read-only editor rejected the edit.
+      const actualSource = capturedDocument.getText();
+      if (actualSource === capturedRawSource || actualSource !== applyLineSplices(capturedRawSource, result.splices)) {
+        void vscode.window.showErrorMessage(
+          inlineModuleTranslatorFor(displayLanguage)("inlineModule.sourceEditNotVerified")
+        );
+        return;
+      }
     }
 
     if (origin === "canvas" && canvasEndpoint) {
@@ -639,9 +672,6 @@ export const registerVscodeInlineModuleCommandFeature = ({
     void execute();
   });
   const activeEditorListener = vscode.window.onDidChangeActiveTextEditor(() => refreshContext());
-  const selectionListener = vscode.window.onDidChangeTextEditorSelection((event) => {
-    if (event.textEditor === activeSourceEditor()) refreshContext();
-  });
   const tabGroups = vscode.window.tabGroups as typeof vscode.window.tabGroups & {
     onDidChangeTabs?: (listener: () => void) => vscode.Disposable;
     onDidChangeTabGroups?: (listener: () => void) => vscode.Disposable;
@@ -653,7 +683,6 @@ export const registerVscodeInlineModuleCommandFeature = ({
   const disposable = vscode.Disposable.from(
     command,
     activeEditorListener,
-    selectionListener,
     ...tabListeners,
     { dispose: () => {
       disposed = true;
