@@ -23,7 +23,7 @@ import {
   extractModuleTranslatorFor,
   type ExtractModuleCanvasExecutionRejection
 } from "./extractModuleLocalization";
-import { normalizedOffsetFromRaw, normalizedSourceFor } from "./sourceOffsetAdapter";
+import { normalizedOffsetFromRaw, normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
 import { nativeShowInputBox, nativeShowQuickPick } from "./nativeQuickInput";
 import { moduleInstanceHostProjectionFor } from "./moduleInstanceHostProjection";
 
@@ -103,6 +103,7 @@ type PendingCanvasNavigation = {
   document: vscode.TextDocument;
   documentVersion: number;
   normalizedSource: string;
+  sourceCaretEditor: vscode.TextEditor | undefined;
   plan: ExtractModulePlan;
 };
 
@@ -701,11 +702,14 @@ export const registerVscodeExtractModuleCommandFeature = ({
     }
 
     if (origin === "canvas" && canvasEndpoint) {
+      const actualSource = capturedDocument.getText();
       pendingCanvasNavigation = {
         endpoint: canvasEndpoint,
         document: capturedDocument,
         documentVersion: capturedDocument.version,
-        normalizedSource: normalizedSourceFor(capturedDocument.getText()),
+        normalizedSource: normalizedSourceFor(actualSource),
+        sourceCaretEditor: actualSource !== capturedRawSource &&
+          actualSource === applyLineSplices(capturedRawSource, result.splices) ? editor : undefined,
         plan: result
       };
       finishPendingCanvasNavigation();
@@ -744,7 +748,19 @@ export const registerVscodeExtractModuleCommandFeature = ({
       return;
     }
     const handoff = navigateCanvasToSourceOffset(endpoint, offset);
+    if (pendingCanvasNavigation !== pending) return;
     if (handoff.accepted || !handoff.retryable) pendingCanvasNavigation = null;
+    const sourceEditor = pending.sourceCaretEditor;
+    if (
+      handoff.accepted &&
+      sourceEditor?.document === pending.document &&
+      vscode.window.visibleTextEditors.includes(sourceEditor) &&
+      pending.document.version === pending.documentVersion &&
+      pending.document.getText() === exact.rawSource
+    ) {
+      const position = vscodeRangeForNormalized(pending.document, exact.rawSource, { from: offset, to: offset }).start;
+      sourceEditor.selection = new vscode.Selection(position, position);
+    }
   };
 
   const handleCanvasAuthoritativeDocumentReady = (document: vscode.TextDocument, documentVersion: number): void => {

@@ -1301,7 +1301,7 @@ describe("VS Code Extract Module command feature", () => {
     feature.handleCanvasAuthoritativeDocumentReady(editor.document as never, 2);
 
     expect(appliedSource).toContain("instance Part = PartModule()");
-    expect(navigate).toHaveBeenCalledWith(endpoint, expect.any(Number));
+    expect(navigate).toHaveBeenCalledWith(endpoint, appliedSource.indexOf("instance Part = PartModule()"));
     feature.dispose();
   });
 });
