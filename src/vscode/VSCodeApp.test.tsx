@@ -1466,6 +1466,216 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(evaluationTransportCapture.local).toBeNull();
   });
 
+  it("#1837 publishes current imported-graph selection and withdraws it on dependency invalidation", async () => {
+    const { source, publication, runtimePresentation } = await buildIssue1651ImportedModuleCanvasEditFixture(true);
+    const api = { postMessage: vi.fn() };
+    render(<VSCodeAppForTest api={api} />);
+    const send = (data: unknown) => act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data }));
+    });
+    await send({
+      type: "replaceTextDocument", sourceText: source,
+      documentVersion: issue1651DocumentVersion, hostDocumentUri: issue1651RootDocumentUri
+    });
+    await send(publication);
+    expect(useCadDocumentStore.getState().currentCompiled.document).toBeNull();
+    expect(publication.graph.valid).toBe(true);
+    expect(drawingCanvasProps.multiDocumentRuntimePresentation).toMatchObject({
+      rootDocumentId: issue1651RootDocumentUri,
+      graphRevision: publication.graph.revision
+    });
+    const { elements } = runtimePresentation;
+    const a = elements.find(element => element.name === "A")!;
+    const imported = elements.find(element => element.name === "Imported")!;
+    const eligible = new Set([a.id, imported.id]);
+    const choose = (id: string | null) => act(() => {
+      useCadUiStore.getState().setCanvasSelectionEligibility(elements, eligible);
+      if (id) replaceCanvasSelection([id], id, false, "requested", eligible, elements);
+      else useCadUiStore.getState().applySelection(elements, {
+        selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null
+      }, eligible);
+    });
+    const latestObservation = () => api.postMessage.mock.calls.map(([message]) => message)
+      .filter(message => message.type === "canvasObservationPublication").at(-1);
+
+    api.postMessage.mockClear();
+    choose(a.id);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([a.id]);
+    expect(latestObservation()?.snapshot).toMatchObject({
+      documentVersion: issue1651DocumentVersion,
+      compiledDocumentRevision: publication.graph.revision,
+      selectedElementIds: [a.id],
+      selectionSubject: { kind: "elements" },
+      selectedElementSources: [],
+      coordinatePointConversionTargetIds: [],
+      canvasCanSelectInstance: false
+    });
+    await send({ type: "canvasSourceDefinitionRequest", requestId: 18370 });
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "canvasSourceDefinitionResult",
+      requestId: 18370,
+      documentVersion: issue1651DocumentVersion,
+      runtimeElementId: a.id,
+      // Full graph definitions are resolved by the extension host, not a root-local range.
+      range: null
+    }));
+    choose(imported.id);
+    expect(latestObservation()?.snapshot).toMatchObject({
+      selectedElementIds: [imported.id], selectedElementSources: [], canvasCanSelectInstance: true
+    });
+    choose(null);
+    expect(latestObservation()?.snapshot).toMatchObject({
+      selectedElementIds: [], canvasCanSelectInstance: false
+    });
+    const withdrawal = {
+      type: "canvasObservationPublication", snapshot: null, documentVersion: issue1651DocumentVersion
+    };
+    const withRevision = (graphPublication: typeof publication, revision: number) => ({
+      ...graphPublication,
+      graph: { ...graphPublication.graph, revision },
+      canvasRuntime: { ...graphPublication.canvasRuntime!, graphRevision: revision }
+    });
+    const revision = publication.graph.revision;
+    const wrongSourceRevision = withRevision(publication, revision + 1);
+    choose(a.id);
+    expect(latestObservation()?.snapshot?.selectedElementIds).toEqual([a.id]);
+    await send({
+      ...wrongSourceRevision,
+      canvasRuntime: {
+        ...wrongSourceRevision.canvasRuntime,
+        rootSourceRevision: wrongSourceRevision.canvasRuntime.rootSourceRevision + 1
+      }
+    });
+    expect(latestObservation()).toEqual(withdrawal);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([a.id]);
+
+    // A still exists in the new valid graph. It is current again without
+    // changing the UI selection just to satisfy the observation checks.
+    await send(withRevision(publication, revision + 2));
+    expect(latestObservation()?.snapshot).toMatchObject({
+      selectedElementIds: [a.id], compiledDocumentRevision: revision + 2,
+      selectedElementSources: [], coordinatePointConversionTargetIds: []
+    });
+
+    choose(imported.id);
+    expect(latestObservation()?.snapshot?.selectedElementIds).toEqual([imported.id]);
+    await send({
+      type: "multiDocumentGraphPublication", status: "invalidated", graph: null,
+      hostDocumentUri: issue1651RootDocumentUri, documentVersion: issue1651DocumentVersion
+    });
+    expect(latestObservation()).toEqual(withdrawal);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([imported.id]);
+    await send({
+      ...withRevision(publication, revision + 3),
+      graph: { ...publication.graph, revision: revision + 3, valid: false },
+      canvasRuntime: null
+    });
+    expect(latestObservation()).toEqual(withdrawal);
+    await send({ type: "canvasSourceDefinitionRequest", requestId: 18379 });
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "canvasSourceDefinitionResult", requestId: 18379, range: null
+    }));
+
+    // Keep the old selection and eligibility in the UI while the Host
+    // publishes a real new dependency graph without that imported point.
+    const recovered = await buildIssue1651ImportedModuleCanvasEditFixture(false);
+    expect(recovered.source).toBe(source);
+    expect(recovered.publication.documentVersion).toBe(issue1651DocumentVersion);
+    expect(recovered.publication.graph.valid).toBe(true);
+    expect(recovered.runtimePresentation.elements.some(element => element.id === imported.id)).toBe(false);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([imported.id]);
+    expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(imported.id)).toBe(true);
+    api.postMessage.mockClear();
+    await send(withRevision(recovered.publication, revision + 4));
+    const recoveredSnapshots = api.postMessage.mock.calls.map(([message]) => message)
+      .filter(message => message.type === "canvasObservationPublication")
+      .map(message => message.snapshot);
+    expect(recoveredSnapshots.length).toBeGreaterThan(0);
+    for (const snapshot of recoveredSnapshots) {
+      expect(snapshot).toMatchObject({
+        documentVersion: issue1651DocumentVersion, compiledDocumentRevision: revision + 4,
+        selectedElementIds: [], selectedElementSources: [], coordinatePointConversionTargetIds: [],
+        canvasCanSelectInstance: false
+      });
+    }
+    // A subsequent normal user choice from the recovered graph publishes
+    // its current root element and never revives the removed imported ID.
+    const recoveredElements = recovered.runtimePresentation.elements;
+    const recoveredA = recoveredElements.find(element => element.name === "A")!;
+    act(() => {
+      const recoveredEligibility = new Set([recoveredA.id]);
+      useCadUiStore.getState().setCanvasSelectionEligibility(recoveredElements, recoveredEligibility);
+      replaceCanvasSelection([recoveredA.id], recoveredA.id, false, "requested", recoveredEligibility, recoveredElements);
+    });
+    expect(latestObservation()?.snapshot).toMatchObject({
+      selectedElementIds: [recoveredA.id], selectedElementSources: [], compiledDocumentRevision: revision + 4
+    });
+
+    const localSource = issue1651RootSourceFor("A");
+    await send({
+      type: "replaceTextDocument", sourceText: localSource,
+      documentVersion: issue1651DocumentVersion + 1, hostDocumentUri: "file:///workspace/ordinary.nui"
+    });
+    expect(latestObservation()?.snapshot).toMatchObject({
+      selectedElementIds: [], documentVersion: issue1651DocumentVersion + 1
+    });
+    const localElements = useCadDocumentStore.getState().elements;
+    const localA = localElements.find(element => element.name === "A")!;
+    act(() => {
+      const localEligibility = new Set([localA.id]);
+      useCadUiStore.getState().setCanvasSelectionEligibility(localElements, localEligibility);
+      replaceCanvasSelection([localA.id], localA.id, false, "requested", localEligibility, localElements);
+    });
+    expect(latestObservation()?.snapshot).toMatchObject({
+      selectedElementIds: [localA.id],
+      selectedElementSources: [expect.objectContaining({ runtimeElementId: localA.id })]
+    });
+  });
+
+  it("#1837 publishes each selected overlapping graph point with its own definition identity", async () => {
+    const source = [
+      importedRevealRootSource,
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 0, y: 0)"
+    ].join("\n");
+    const { root, publication, runtimePresentation, compiled } = await buildImportedRevealFreshnessFixture(source);
+    const api = { postMessage: vi.fn() };
+    render(<VSCodeAppForTest api={api} />);
+    const send = (data: unknown) => act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data }));
+    });
+    await send({
+      type: "replaceTextDocument", sourceText: source,
+      documentVersion: publication.documentVersion, hostDocumentUri: root.documentId
+    });
+    await send({ ...publication, hostDocumentUri: root.documentId });
+    const { elements } = runtimePresentation;
+    const points = ["A", "B"].map(name => elements.find(element => element.name === name)!);
+    const eligible = new Set(points.map(point => point.id));
+    expect(eligible.size).toBe(2);
+    for (const [index, point] of points.entries()) {
+      api.postMessage.mockClear();
+      act(() => {
+        useCadUiStore.getState().setCanvasSelectionEligibility(elements, eligible);
+        replaceCanvasSelection([point.id], point.id, false, "requested", eligible, elements);
+      });
+      await send({ type: "canvasSourceDefinitionRequest", requestId: 18371 + index });
+      expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "canvasObservationPublication",
+        snapshot: expect.objectContaining({ selectedElementIds: [point.id] })
+      }));
+      expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "canvasSourceDefinitionResult", requestId: 18371 + index, runtimeElementId: point.id
+      }));
+      const from = source.indexOf(index === 0 ? "A =" : "B =");
+      expect(queryDslCanvasSourceDefinition({
+        source: { normalizedSource: source, sourceRevision: root.sourceRevision },
+        compiled,
+        runtimeElementId: point.id
+      })).toEqual({ from, to: from + 1 });
+    }
+  });
+
   it.each([
     ["A", true],
     ["B", true],
