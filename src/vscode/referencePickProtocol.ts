@@ -312,7 +312,7 @@ export const multilineReferencePickList = (proof: VscodeReferencePickTargetProof
   if (lexical.unterminatedBlockComment) return null;
   const code = lexical.lines.map(line => line.code).join("\n");
   const entries = parseReferenceListEntries(code, false);
-  return entries ? { text, entries, hasComments: lexical.lines.some(line => line.comments.length > 0) } : null;
+  return entries ? { text, code, entries, hasComments: lexical.lines.some(line => line.comments.length > 0) } : null;
 };
 
 export const referencePickSeedReferences = (

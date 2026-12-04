@@ -109,6 +109,11 @@ const createDocument = (initialSource: string): TestDocument => {
 };
 
 const createEditor = (document: TestDocument) => {
+  const undoStack: Array<{ before: string; after: string }> = [];
+  const redoStack: Array<{ before: string; after: string }> = [];
+  const replaceDocument = (text: string) => document.replace(
+    document.positionAt(0), document.positionAt(document.getText().length), text
+  );
   const edit = vi.fn(async (
     callback: (builder: { replace: (range: { start: TestPosition; end: TestPosition }, replacement: string) => void }) => void,
     options: unknown
@@ -117,15 +122,32 @@ const createEditor = (document: TestDocument) => {
     let pending: { range: { start: TestPosition; end: TestPosition }; replacement: string } | null = null;
     callback({ replace: (range, replacement) => { pending = { range, replacement }; } });
     if (!pending) return false;
+    const before = document.getText();
     const editValue = pending as { range: { start: TestPosition; end: TestPosition }; replacement: string };
     document.replace(editValue.range.start, editValue.range.end, editValue.replacement);
+    undoStack.push({ before, after: document.getText() });
+    redoStack.length = 0;
     return true;
   });
   const editor = {
     document,
     viewColumn: 1,
     selection: { start: document.positionAt(0), end: document.positionAt(0), active: document.positionAt(0) },
-    edit
+    edit,
+    undo: () => {
+      const transaction = undoStack.pop();
+      if (!transaction) return false;
+      replaceDocument(transaction.before);
+      redoStack.push(transaction);
+      return true;
+    },
+    redo: () => {
+      const transaction = redoStack.pop();
+      if (!transaction) return false;
+      replaceDocument(transaction.after);
+      undoStack.push(transaction);
+      return true;
+    }
   };
   mocks.activeDocument = document;
   mocks.activeEditor = editor;
@@ -415,7 +437,9 @@ line H = segment(start: ${reference}, end: (10, 20))
     expect(mocks.executeCommand.mock.calls[0]?.[1]).toMatchObject({ snippet: "G[0].end" });
     bridge.dispose();
   });
-  it.each(["\n", "\r\n"])("applies a comment-preserving multiline Pick via one literal edit (EOL %j)", async (eol) => {
+  it.each(["\n", "\r\n"].flatMap(eol =>
+    (["add", "unchanged", "cancel"] as const).map(outcome => ({ eol, outcome }))
+  ))("handles multiline Pick $outcome with EOL $eol", async ({ eol, outcome }) => {
     const lines = [
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
@@ -464,13 +488,35 @@ line H = segment(start: ${reference}, end: (10, 20))
     )[0];
     if (!C) throw new Error("path C not offered");
     const selected = selectVscodeReferencePickCanvasDraft(started.session, referencePickHoverForCanvasOption(C.candidate, C.option));
-    const result = confirmVscodeReferencePickCanvasSession(selected).result;
-    if (!result) throw new Error("Canvas could not confirm");
-    expect(result).toMatchObject({ references: [{ base: "A" }, { base: "B" }, { base: "C" }] });
-    expect(await bridge.handleResult(result)).toBe("applied");
-    expect(document.getText()).toBe([...lines.slice(0, 9), "    C,", ...lines.slice(9)].join(eol));
-    expect(editor.edit).toHaveBeenCalledTimes(1);
-    expect(editor.edit).toHaveBeenCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    const before = lines.join(eol);
+    expect(document.getText()).toBe(before);
+    if (outcome === "cancel") {
+      expect(await bridge.handleResult({ ...started.result, status: "canceled" })).toBe("canceled");
+      expect(bridge.appliedHandoff()).toBeNull();
+    } else {
+      const result = confirmVscodeReferencePickCanvasSession(outcome === "add" ? selected : started.session).result;
+      if (!result) throw new Error("Canvas could not confirm");
+      expect(result).toMatchObject({
+        references: outcome === "add" ? [{ base: "A" }, { base: "B" }, { base: "C" }] : [{ base: "A" }, { base: "B" }]
+      });
+      expect(await bridge.handleResult(result)).toBe("applied");
+    }
+    if (outcome === "add") {
+      const after = [...lines.slice(0, 9), "    C,", ...lines.slice(9)].join(eol);
+      expect(document.getText()).toBe(after);
+      expect(editor.edit).toHaveBeenCalledTimes(1);
+      expect(editor.edit).toHaveBeenCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+      expect(editor.undo()).toBe(true);
+      expect(document.getText()).toBe(before);
+      expect(editor.undo()).toBe(false);
+      expect(editor.redo()).toBe(true);
+      expect(document.getText()).toBe(after);
+    } else {
+      expect(document.getText()).toBe(before);
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(editor.undo()).toBe(false);
+      expect(document.version).toBe(request.documentVersion);
+    }
     expect(mocks.executeCommand).not.toHaveBeenCalled();
     bridge.dispose();
   });

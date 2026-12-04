@@ -79,6 +79,38 @@ describe("planVscodeReferencePickSourceEdit", () => {
     expect(plan([A, C, B])).toBeNull();
   });
 
+  it.each([
+    { first: "    A\n    ,", removable: true },
+    { first: "    G[\n    // standalone inside occurrence\n    0\n    ],", removable: false }
+  ])("validates the whole statement before removing $first", ({ first, removable }) => {
+    const array = `[\n${first}\n    // keep independently\n    B,\n    C,\n  ]`;
+    const source = [
+      "nui 1",
+      "line A = segment(start: (0, 0), end: (10, 0))",
+      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  line G = segment(start: (i, 0), end: (10, 0))",
+      "}",
+      "line B = segment(start: (10, 0), end: (20, 0))",
+      "line C = segment(start: (20, 0), end: (30, 0))",
+      `line J = join(paths: ${array}, closed: false)`
+    ].join("\n");
+    const { compiled, proof } = fixture(source, "B,");
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const references = [{ base: "B" }, { base: "C" }];
+    const plan = planVscodeReferencePickSourceEdit({
+      source: { normalizedSource: source, sourceRevision: REVISION }, compiled, targetProof: proof,
+      normalizedSourceOffset: proof.range.from, references, allowedCandidateReferences: references
+    });
+    if (!removable) {
+      expect(referencePickSeedReferences(proof)).toMatchObject([{ base: "G", occurrenceIndex: "0" }, ...references]);
+      expect(plan).toBeNull();
+      return;
+    }
+    expect(plan?.replacement).toBe("[\n    // keep independently\n    B,\n    C,\n  ]");
+    const after = source.slice(0, plan!.range.from) + plan!.replacement + source.slice(plan!.range.to);
+    expect(compile(after).diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  });
+
   it("requires authorization for the authored partial prefix and preserves the whole-target proof", () => {
     const source = "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nline B = segment(start: (0, 10), end: (10, 10))\nmove [A, ] as kept(from: (0, 0), to: (1, 0)) // retained";
     const { compiled, position, proof } = fixture(source, "[A, ]", 1);
