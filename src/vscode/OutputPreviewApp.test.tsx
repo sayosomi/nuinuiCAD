@@ -647,6 +647,7 @@ const confirmImportedTwoPlacePrintDragForHistory = async (pointerId = 17560) => 
     plan: beforePlan
   });
   await screen.findByLabelText("Output preview");
+  const beforePaths = geometryPathData();
   const placeId = compiled.document.layouts[0]!.placements[0]!.id;
   const handle = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")]
     .find((candidate) => candidate.dataset.placeId === placeId);
@@ -692,7 +693,23 @@ const confirmImportedTwoPlacePrintDragForHistory = async (pointerId = 17560) => 
     plan: afterPlan
   });
   await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(acceptedRequest.outputKey));
-  return { compiled, beforePlan, afterSource, afterGraph, afterPlan, statementIds, actual, outputKey: acceptedRequest.outputKey };
+  const afterPaths = geometryPathData();
+  return { compiled, beforePlan, beforePaths, afterSource, afterGraph, afterPlan, afterPaths, statementIds, actual, outputKey: acceptedRequest.outputKey };
+};
+
+const beginAwaitingUndoHistoryProjection = async (pointerId = 17590) => {
+  const confirmed = await confirmImportedTwoPlacePrintDragForHistory(pointerId);
+  sendGraphPublication({
+    type: "multiDocumentGraphPublication",
+    status: "building",
+    graph: null,
+    hostDocumentUri: importedRootUri,
+    documentVersion: 3,
+    outputPreview: { sequence: 3 }
+  });
+  expect(screen.getByText("Re-evaluating — display is provisional (not current)")).toBeInTheDocument();
+  expect(geometryPathData()).toEqual(confirmed.afterPaths);
+  return confirmed;
 };
 
 const placeCommitMessages = () => vi.mocked(api.postMessage).mock.calls
@@ -2329,6 +2346,183 @@ describe("Output Preview application", () => {
       format: "pdf",
       payload: redoPlan.rustPayload
     }));
+  });
+
+  it.each(["undo", "redo"] as const)(
+    "preserves the confirmed endpoint through graph-first native %s until Source confirms the transition",
+    async (direction) => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+      const confirmed = await confirmImportedTwoPlacePrintDragForHistory(direction === "undo" ? 17591 : 17592);
+      let targetSource = importedTwoPlacePrintOutputRoot;
+      let expectedVersion = 3;
+      let buildingSequence = 3;
+      let currentPaths = confirmed.afterPaths;
+      let targetPaths = confirmed.beforePaths;
+      let planRequestCount = 2;
+
+      if (direction === "redo") {
+        const undoGraph = await importedGraphPublication(
+          importedTwoPlacePrintOutputRoot, 3, 3, importedDependency, importedRootUri, confirmed.statementIds
+        );
+        if (!isLastGoodDslDocument(undoGraph.compiled)) throw new Error("missing canonical Redo setup graph");
+        const undoPlan = await confirmed.actual.evaluateOutputPlan({
+          compiledDocument: undoGraph.compiled,
+          output: undoGraph.compiled.document.printOutputs[0]!
+        });
+        postWindowMessage({
+          type: "commitText", sourceText: importedTwoPlacePrintOutputRoot, documentVersion: 3,
+          hostDocumentUri: importedRootUri, reason: "undo"
+        });
+        sendGraphPublication(undoGraph.publication);
+        await waitFor(() => expect(outputPreviewPlanRequests()).toHaveLength(3));
+        const undoRequest = outputPreviewPlanRequests()[2]!;
+        postWindowMessage({
+          type: "outputPreviewPlanResult", requestId: undoRequest.requestId,
+          graphAuthority: undoRequest.graphAuthority, plan: undoPlan
+        });
+        await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(undoRequest.outputKey));
+        expect(geometryPathData()).toEqual(confirmed.beforePaths);
+        targetSource = confirmed.afterSource;
+        expectedVersion = 4;
+        buildingSequence = 4;
+        currentPaths = confirmed.beforePaths;
+        targetPaths = confirmed.afterPaths;
+        planRequestCount = 3;
+      }
+
+      const graphRevision = buildingSequence + 1;
+      const future = await importedGraphPublication(
+        targetSource, expectedVersion, graphRevision, importedDependency, importedRootUri, confirmed.statementIds
+      );
+      if (!isLastGoodDslDocument(future.compiled)) throw new Error(`missing canonical ${direction} graph`);
+      const targetPlan = await confirmed.actual.evaluateOutputPlan({
+        compiledDocument: future.compiled,
+        output: future.compiled.document.printOutputs[0]!
+      });
+      sendGraphPublication({
+        type: "multiDocumentGraphPublication", status: "building", graph: null,
+        hostDocumentUri: importedRootUri, documentVersion: expectedVersion,
+        outputPreview: { sequence: buildingSequence }
+      });
+      expect(screen.getByText("Re-evaluating — display is provisional (not current)")).toBeInTheDocument();
+      expect(geometryPathData()).toEqual(currentPaths);
+
+      sendGraphPublication(future.publication);
+      expect(screen.getByLabelText("Output preview")).toBeInTheDocument();
+      expect(screen.getByText("Re-evaluating — display is provisional (not current)")).toBeInTheDocument();
+      expect(geometryPathData()).toEqual(currentPaths);
+      expect(outputPreviewPlanRequests()).toHaveLength(planRequestCount);
+      expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
+      dispatchPaletteExport();
+      expect(outputExportRequestMessages()).toEqual([]);
+
+      postWindowMessage({
+        type: "commitText", sourceText: targetSource, documentVersion: expectedVersion,
+        hostDocumentUri: importedRootUri, reason: direction
+      });
+      expect(screen.getByText("Re-evaluating — display is provisional (not current)")).toBeInTheDocument();
+      expect(geometryPathData()).toEqual(targetPaths);
+      expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
+      await waitFor(() => expect(outputPreviewPlanRequests()).toHaveLength(planRequestCount + 1));
+      const request = outputPreviewPlanRequests().at(-1)!;
+      postWindowMessage({
+        type: "outputPreviewPlanResult", requestId: request.requestId,
+        graphAuthority: request.graphAuthority, plan: targetPlan
+      });
+      await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(request.outputKey));
+      expect(screen.queryByText("Re-evaluating — display is provisional (not current)")).toBeNull();
+      expect(geometryPathData()).toEqual(targetPaths);
+      dispatchPaletteExport();
+      expect(outputExportRequestMessages().at(-1)).toEqual(expect.objectContaining({ payload: targetPlan.rustPayload }));
+    }
+  );
+
+  it.each([
+    "invalid graph",
+    "mismatching Source",
+    "mismatching version",
+    "changed saved dependency",
+    "output identity mismatch",
+    "root identity mismatch"
+  ] as const)("withdraws awaiting history presentation for a graph-first %s", async (mismatch) => {
+    const confirmed = await beginAwaitingUndoHistoryProjection(17593);
+    let publication: VscodeMultiDocumentGraphPublication;
+    if (mismatch === "mismatching version") {
+      publication = (await importedGraphPublication(
+        importedTwoPlacePrintOutputRoot, 4, 4, importedDependency, importedRootUri, confirmed.statementIds
+      )).publication;
+    } else if (mismatch === "changed saved dependency") {
+      publication = (await importedGraphPublication(
+        importedTwoPlacePrintOutputRoot, 3, 4,
+        importedDependency.replace("(3, 7)", "(4, 7)"), importedRootUri, confirmed.statementIds
+      )).publication;
+    } else if (mismatch === "mismatching Source") {
+      publication = (await importedGraphPublication(
+        `${importedTwoPlacePrintOutputRoot}\n`, 3, 4, importedDependency, importedRootUri, confirmed.statementIds
+      )).publication;
+    } else if (mismatch === "output identity mismatch") {
+      const changedStatementIds = new Map(confirmed.statementIds);
+      changedStatementIds.set(9, "different-history-output-id");
+      publication = (await importedGraphPublication(
+        importedTwoPlacePrintOutputRoot, 3, 4, importedDependency, importedRootUri, changedStatementIds
+      )).publication;
+    } else {
+      const matching = (await importedGraphPublication(
+        importedTwoPlacePrintOutputRoot, 3, 4, importedDependency, importedRootUri, confirmed.statementIds
+      )).publication;
+      publication = mismatch === "invalid graph"
+        ? { ...matching, graph: { ...matching.graph, valid: false } }
+        : { ...matching, graph: { ...matching.graph, rootDocumentId: "file:///workspace/other-root.nui" } };
+    }
+
+    sendGraphPublication(publication);
+    expect(screen.queryByText("Re-evaluating — display is provisional (not current)")).toBeNull();
+    expect(visibleGeometryPathData()).toEqual([]);
+    expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
+    dispatchPaletteExport();
+    expect(outputExportRequestMessages()).toEqual([]);
+
+    postWindowMessage({
+      type: "commitText", sourceText: importedTwoPlacePrintOutputRoot, documentVersion: 3,
+      hostDocumentUri: importedRootUri, reason: "undo"
+    });
+    expect(screen.queryByText("Re-evaluating — display is provisional (not current)")).toBeNull();
+    expect(visibleGeometryPathData()).toEqual([]);
+    expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
+  });
+
+  it("does not translate an awaiting history projection for a non-history Source transition", async () => {
+    const confirmed = await beginAwaitingUndoHistoryProjection(17594);
+    const matching = await importedGraphPublication(
+      importedTwoPlacePrintOutputRoot, 3, 4, importedDependency, importedRootUri, confirmed.statementIds
+    );
+    if (!isLastGoodDslDocument(matching.compiled)) throw new Error("missing canonical non-history control graph");
+    const canonicalPlan = await confirmed.actual.evaluateOutputPlan({
+      compiledDocument: matching.compiled,
+      output: matching.compiled.document.printOutputs[0]!
+    });
+    sendGraphPublication(matching.publication);
+    expect(screen.getByText("Re-evaluating — display is provisional (not current)")).toBeInTheDocument();
+    expect(geometryPathData()).toEqual(confirmed.afterPaths);
+
+    postWindowMessage({
+      type: "commitText", sourceText: importedTwoPlacePrintOutputRoot, documentVersion: 3,
+      hostDocumentUri: importedRootUri, reason: "edit"
+    });
+    expect(screen.queryByText("Re-evaluating — display is provisional (not current)")).toBeNull();
+    expect(visibleGeometryPathData()).toEqual([]);
+    expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeNull();
+    dispatchPaletteExport();
+    expect(outputExportRequestMessages()).toEqual([]);
+    await waitFor(() => expect(outputPreviewPlanRequests()).toHaveLength(3));
+    const request = outputPreviewPlanRequests()[2]!;
+    postWindowMessage({
+      type: "outputPreviewPlanResult", requestId: request.requestId,
+      graphAuthority: request.graphAuthority, plan: canonicalPlan
+    });
+    await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(request.outputKey));
+    expect(screen.queryByText("Re-evaluating — display is provisional (not current)")).toBeNull();
+    expect(geometryPathData()).not.toEqual(confirmed.afterPaths);
   });
 
   it("keeps standalone SVG place history visible until each canonical plan and export payload is restored", async () => {

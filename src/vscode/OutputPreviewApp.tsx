@@ -748,10 +748,10 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     const source = hostSourceRef.current;
     const pendingPlacement = placeDragPreviewRef.current;
     const activeHistoryProjection = placeHistoryProjectionRef.current;
-    const historyPublicationTarget = publication.status === "current"
+    const historyGraphSource = publication.status === "current"
       ? publication.graph.rootSource.normalizedSource
       : undefined;
-    const confirmedHistoryEndpoint = source ? currentHistoryEndpointFor(source, historyPublicationTarget) : null;
+    const confirmedHistoryEndpoint = source ? currentHistoryEndpointFor(source, historyGraphSource) : null;
     if (source && publication.hostDocumentUri !== source.uri) {
       if (pendingPlacement?.phase === "commit-pending" && publication.status === "current") {
         setAwaitingSource(true);
@@ -772,6 +772,70 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     const potentialHistoryTarget = potentialHistoryEndpoint
       ? potentialHistoryEndpoint.record[potentialHistoryEndpoint.side === "before" ? "after" : "before"]
       : null;
+    const awaitingHistoryProjection = activeHistoryProjection?.stage === "awaiting-source"
+      ? activeHistoryProjection
+      : null;
+    const awaitingHistoryEndpoint = awaitingHistoryProjection
+      ? awaitingHistoryProjection.record[awaitingHistoryProjection.sourceSide]
+      : null;
+    const awaitingHistoryTarget = awaitingHistoryProjection
+      ? awaitingHistoryProjection.record[awaitingHistoryProjection.sourceSide === "before" ? "after" : "before"]
+      : null;
+    const awaitingHistoryCandidate = awaitingHistoryProjection
+      ? outputPreviewCandidateForKey(awaitingHistoryProjection.candidates, awaitingHistoryProjection.outputKey)
+      : null;
+    const awaitingHistoryEndpointMatchesSource = Boolean(
+      awaitingHistoryProjection && awaitingHistoryEndpoint && source &&
+      source.uri === awaitingHistoryProjection.record.evidence.rootUri &&
+      source.version === awaitingHistoryEndpoint.documentVersion &&
+      normalizedSourceForDrag(source.text) === awaitingHistoryProjection.sourceText &&
+      awaitingHistoryProjection.sourceText === awaitingHistoryEndpoint.sourceText &&
+      awaitingHistoryProjection.expectedDocumentVersion === source.version + 1 &&
+      awaitingHistoryProjection.outputKey === awaitingHistoryEndpoint.outputKey &&
+      awaitingHistoryProjection.outputKey === awaitingHistoryProjection.record.evidence.outputKey &&
+      awaitingHistoryProjection.plan === awaitingHistoryEndpoint.plan &&
+      awaitingHistoryProjection.graph.dependencyIdentity === awaitingHistoryEndpoint.graph.dependencyIdentity &&
+      (awaitingHistoryProjection.graph.authority === null
+        ? awaitingHistoryEndpoint.graph.authority === null
+        : awaitingHistoryEndpoint.graph.authority !== null && sameOutputPreviewGraphAuthority(
+          awaitingHistoryProjection.graph.authority,
+          awaitingHistoryEndpoint.graph.authority
+        )) &&
+      awaitingHistoryCandidate?.kind === awaitingHistoryProjection.outputIdentity.kind &&
+      awaitingHistoryCandidate.output.id === awaitingHistoryProjection.outputIdentity.outputId &&
+      awaitingHistoryCandidate.output.layoutId === awaitingHistoryProjection.outputIdentity.layoutId &&
+      awaitingHistoryProjection.outputIdentity.kind === awaitingHistoryProjection.record.evidence.outputIdentity.kind &&
+      awaitingHistoryProjection.outputIdentity.outputId === awaitingHistoryProjection.record.evidence.outputIdentity.outputId &&
+      awaitingHistoryProjection.outputIdentity.layoutId === awaitingHistoryProjection.record.evidence.outputIdentity.layoutId &&
+      selectedOutputKeyRef.current === awaitingHistoryProjection.outputKey
+    );
+    const historyPublicationTarget = potentialHistoryTarget ?? awaitingHistoryTarget;
+    const historyPublicationIdentity = potentialHistoryEndpoint?.record.evidence.outputIdentity ??
+      awaitingHistoryProjection?.record.evidence.outputIdentity ?? null;
+    const historyPublicationOutputKey = potentialHistoryEndpoint?.record.evidence.outputKey ??
+      awaitingHistoryProjection?.record.evidence.outputKey ?? null;
+    const historyPublicationEditing = publication.status === "current" && historyPublicationTarget &&
+      historyPublicationIdentity && historyPublicationOutputKey
+      ? outputPreviewSourceEditingFor(publication)
+      : null;
+    const historyPublicationCandidate = historyPublicationEditing && historyPublicationTarget && historyPublicationOutputKey
+      ? outputPreviewCandidateForKey(
+          outputPreviewCandidatesFor(historyPublicationTarget.sourceText, historyPublicationEditing.compiled),
+          historyPublicationOutputKey
+        )
+      : null;
+    const historyPublicationOutputMatches = Boolean(
+      historyPublicationTarget && historyPublicationIdentity && historyPublicationOutputKey &&
+      historyPublicationTarget.outputKey === historyPublicationOutputKey &&
+      historyPublicationTarget.outputIdentity.kind === historyPublicationIdentity.kind &&
+      historyPublicationTarget.outputIdentity.outputId === historyPublicationIdentity.outputId &&
+      historyPublicationTarget.outputIdentity.layoutId === historyPublicationIdentity.layoutId &&
+      historyPublicationCandidate?.key === historyPublicationOutputKey &&
+      historyPublicationCandidate.kind === historyPublicationIdentity.kind &&
+      historyPublicationCandidate.output.id === historyPublicationIdentity.outputId &&
+      historyPublicationCandidate.output.layoutId === historyPublicationIdentity.layoutId &&
+      selectedOutputKeyRef.current === historyPublicationOutputKey
+    );
     const currentHistoryPublicationMatches = Boolean(
       publication.status === "current" && potentialHistoryEndpoint && potentialHistoryTarget && source &&
       publication.graph.valid &&
@@ -782,9 +846,42 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         publication.documentVersion!,
         potentialHistoryTarget.sourceText
       ) &&
-      graphDependencyIdentityFor(publication.graph) === potentialHistoryEndpoint.endpoint.graph.dependencyIdentity
+      graphDependencyIdentityFor(publication.graph) === potentialHistoryEndpoint.endpoint.graph.dependencyIdentity &&
+      graphDependencyIdentityFor(publication.graph) === potentialHistoryTarget.graph.dependencyIdentity &&
+      historyPublicationOutputMatches
+    );
+    const currentAwaitingHistoryPublicationMatches = Boolean(
+      publication.status === "current" && awaitingHistoryProjection && awaitingHistoryEndpoint &&
+      awaitingHistoryTarget && awaitingHistoryEndpointMatchesSource && source &&
+      publication.hostDocumentUri === awaitingHistoryProjection.record.evidence.rootUri &&
+      publication.hostDocumentUri === source.uri &&
+      publication.documentVersion === awaitingHistoryProjection.expectedDocumentVersion &&
+      publication.graph.valid &&
+      publication.graph.rootSource.normalizedSource === awaitingHistoryTarget.sourceText &&
+      outputPreviewGraphAuthorityFor(
+        publication,
+        source.uri!,
+        awaitingHistoryProjection.expectedDocumentVersion,
+        awaitingHistoryTarget.sourceText
+      ) &&
+      graphDependencyIdentityFor(publication.graph) === awaitingHistoryProjection.graph.dependencyIdentity &&
+      graphDependencyIdentityFor(publication.graph) === awaitingHistoryTarget.graph.dependencyIdentity &&
+      historyPublicationOutputMatches
     );
     if (potentialHistoryEndpoint && publication.status === "current" && !currentHistoryPublicationMatches) {
+      clearPlaceHistory();
+    }
+    const awaitingHistoryPublicationMatches = Boolean(
+      publication.status === "building" && awaitingHistoryProjection && awaitingHistoryEndpointMatchesSource &&
+      source && publication.hostDocumentUri === awaitingHistoryProjection.record.evidence.rootUri &&
+      publication.hostDocumentUri === source.uri &&
+      publication.documentVersion === awaitingHistoryProjection.expectedDocumentVersion
+    ) || currentAwaitingHistoryPublicationMatches;
+    if (awaitingHistoryProjection && awaitingHistoryEndpointMatchesSource && source &&
+        publication.hostDocumentUri === source.uri &&
+        publication.documentVersion !== null &&
+        publication.documentVersion >= awaitingHistoryProjection.expectedDocumentVersion &&
+        !awaitingHistoryPublicationMatches) {
       clearPlaceHistory();
     }
     const potentialHistoryPublication = potentialHistoryEndpoint && (
@@ -868,10 +965,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       }
       const preserveHistoryProjection = Boolean(
         potentialHistoryPublication ||
-        (activeHistoryProjection?.stage === "awaiting-source" &&
-          publication.hostDocumentUri === source?.uri &&
-          publication.documentVersion === activeHistoryProjection.expectedDocumentVersion &&
-          publication.status === "building")
+        awaitingHistoryPublicationMatches
       );
       const pending = pendingGraphRef.current;
       if (sequence > (pending?.outputPreview?.sequence ?? 0) &&
