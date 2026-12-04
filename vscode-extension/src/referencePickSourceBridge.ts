@@ -357,8 +357,11 @@ export const createVscodeReferencePickSourceBridge = ({
     const editRange = vscodeRangeForNormalized(document, rawSource, plan.range);
     const rawRangeStart = rawOffsetFromNormalized(rawSource, plan.range.from);
     const rawRangeEnd = rawOffsetFromNormalized(rawSource, plan.range.to);
+    const rawReplacement = plan.preserveWhitespace && document.eol === vscode.EndOfLine.CRLF
+      ? plan.replacement.replace(/\n/g, "\r\n")
+      : plan.replacement;
     const expectedPostConfirmSource = rawSource.slice(0, rawRangeStart) +
-      plan.replacement +
+      rawReplacement +
       rawSource.slice(rawRangeEnd);
     let shownEditor: vscode.TextEditor;
     try {
@@ -375,13 +378,17 @@ export const createVscodeReferencePickSourceBridge = ({
         finish();
         return "rejected";
       }
-      const commandResult = await vscode.commands.executeCommand<unknown>(
-        "editor.action.insertSnippet",
-        {
-          snippet: snippetLiteralForText(plan.replacement),
-          ranges: [editRange]
-        }
-      );
+      // Snippet insertion can reindent multiline text. A proven array edit is
+      // literal and atomic, including the no-op confirmation case.
+      const commandResult = plan.preserveWhitespace
+        ? expectedPostConfirmSource === preConfirmSource || await shownEditor.edit(
+            builder => builder.replace(editRange, rawReplacement),
+            { undoStopBefore: true, undoStopAfter: true }
+          )
+        : await vscode.commands.executeCommand<unknown>(
+            "editor.action.insertSnippet",
+            { snippet: snippetLiteralForText(plan.replacement), ranges: [editRange] }
+          );
       if (commandResult === false || document.getText() !== expectedPostConfirmSource) {
         finish();
         return "rejected";
@@ -402,7 +409,9 @@ export const createVscodeReferencePickSourceBridge = ({
       ...(numericProperty ? { numericProperty } : {})
     };
 
-    const rawCaretOffset = rawRangeStart + plan.caretNormalizedOffset - plan.range.from;
+    const rawCaretOffset = plan.preserveWhitespace
+      ? rawRangeStart + rawReplacement.length
+      : rawRangeStart + plan.caretNormalizedOffset - plan.range.from;
     const caret = document.positionAt(rawCaretOffset);
     finish();
     try {

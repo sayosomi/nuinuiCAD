@@ -1,6 +1,7 @@
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   queryDslReferencePickTarget,
+  createLogicalStatementSourceMap,
   parseDslSourceReference,
   type SourceSnapshot
 } from "@nuinuicad/nui-language";
@@ -8,6 +9,7 @@ import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCa
 import { isNumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import {
   isCanonicalReferencePickReference,
+  multilineReferencePickList,
   referencePickReferenceKey,
   referencePickReplacementText,
   referencePickSeedReferences,
@@ -22,6 +24,7 @@ export type VscodeReferencePickSourceEditPlan = {
   range: { from: number; to: number };
   replacement: string;
   caretNormalizedOffset: number;
+  preserveWhitespace?: true;
 };
 
 const referenceMatchesTargetShape = (
@@ -35,6 +38,122 @@ const referenceMatchesTargetShape = (
   if (proof.syntax === "transformationTarget") return true;
   if (proof.expectedGeometryInterface !== "point") return reference.pointKey === undefined;
   return true;
+};
+
+const multilineReplacement = (
+  proof: VscodeReferencePickTargetProof,
+  references: readonly CanonicalGeometrySourceReference[]
+): string | null => {
+  const list = multilineReferencePickList(proof);
+  if (!list) return null;
+  const { text, code, entries, hasComments } = list;
+  const keys = entries.map(entry => referencePickReferenceKey(entry.reference));
+  const desired = references.map(referencePickReferenceKey);
+  if (keys.length === desired.length && keys.every((key, index) => key === desired[index])) return text;
+  const edits: { from: number; to: number; value: string }[] = [];
+  const insert = (from: number, value: string) => edits.push({ from, to: from, value });
+  const replace = (from: number, to: number, value: string) => edits.push({ from, to, value });
+  const indentAt = (offset: number) => {
+    const start = text.lastIndexOf("\n", offset - 1) + 1;
+    const prefix = text.slice(start, offset);
+    return /^[ \t]*$/.test(prefix) ? { start, prefix } : null;
+  };
+  const selection = desired.map(() => -1);
+  const used = new Set<number>();
+  let reordered = false;
+  let previous = -1;
+  for (let index = 0; index < desired.length; index += 1) {
+    const matched = keys.findIndex((key, candidate) => key === desired[index] && !used.has(candidate));
+    if (matched < 0) continue;
+    selection[index] = matched;
+    used.add(matched);
+    if (matched < previous) reordered = true;
+    previous = matched;
+  }
+  // Do not guess which entry owns a comment when moving existing entries.
+  if (hasComments && (reordered || keys.some((key, index) =>
+    keys.indexOf(key) !== index && keys.filter(item => item === key).length !== desired.filter(item => item === key).length))) return null;
+  if (reordered) {
+    selection.fill(-1);
+    used.clear();
+    for (let index = 0; index < Math.min(entries.length, desired.length); index += 1) {
+      selection[index] = index;
+      used.add(index);
+      const entry = entries[index]!;
+      replace(entry.from, entry.to, referencePickSourceForReference(references[index]!));
+    }
+  }
+  const trailing = entries.at(-1)?.comma != null;
+  const selectedIndexByEntry = new Map(selection.flatMap((entry, index) => entry < 0 ? [] : [[entry, index] as const]));
+  for (const [index, entry] of entries.entries()) {
+    const selectedIndex = selectedIndexByEntry.get(index);
+    const removeToken = (from: number, to: number) => {
+      const indent = indentAt(from);
+      const lineEnd = text.indexOf("\n", to);
+      if (indent && indent.start > 0 && lineEnd >= 0 && !text.slice(to, lineEnd).trim()) {
+        replace(indent.start, lineEnd + 1, "");
+      } else {
+        replace(from, to, "");
+      }
+    };
+    if (selectedIndex === undefined) {
+      if (text.slice(entry.from, entry.to) !== code.slice(entry.from, entry.to)) return null;
+      if (entry.comma !== null && /^[ \t]*$/.test(text.slice(entry.to, entry.comma))) {
+        removeToken(entry.from, entry.comma + 1);
+      } else {
+        removeToken(entry.from, entry.to);
+        if (entry.comma !== null) removeToken(entry.comma, entry.comma + 1);
+      }
+      continue;
+    }
+    const needsComma = selectedIndex < desired.length - 1 || trailing;
+    if (needsComma && entry.comma === null) insert(entry.to, ",");
+    if (!needsComma && entry.comma !== null) removeToken(entry.comma, entry.comma + 1);
+  }
+  let added: string[] = [];
+  for (const [index, reference] of references.entries()) {
+    const matched = selection[index]!;
+    if (matched < 0) {
+      added.push(referencePickSourceForReference(reference));
+      continue;
+    }
+    if (added.length === 0) continue;
+    const entry = entries[matched]!;
+    const indent = indentAt(entry.from);
+    if (indent) insert(indent.start, added.map(item => indent.prefix + item + ",\n").join(""));
+    else {
+      // Inserting between inline comment text and an existing token could
+      // silently associate that comment with a different reference.
+      const lineStart = text.lastIndexOf("\n", entry.from - 1) + 1;
+      if (hasComments && /\*\//.test(text.slice(lineStart, entry.from))) return null;
+      insert(entry.from, added.join(", ") + ", ");
+    }
+    added = [];
+  }
+  if (added.length > 0) {
+    const close = text.length - 1;
+    const closeIndent = indentAt(close);
+    const tail = trailing ? "," : "";
+    if (closeIndent) {
+      const itemIndent = entries.map(entry => indentAt(entry.from)?.prefix)
+        .find((prefix): prefix is string => prefix !== undefined) ?? closeIndent.prefix + "  ";
+      insert(closeIndent.start, added.map((item, index) =>
+        itemIndent + item + (index < added.length - 1 ? "," : tail) + "\n").join(""));
+    } else {
+      // Insert at the bracket, not after an authored reference or its comment.
+      insert(close, (entries.length > 0 ? " " : "") + added.join(", ") + tail);
+    }
+  }
+  let replacement = text;
+  for (const edit of edits.sort((a, b) => b.from - a.from || b.to - a.to)) {
+    replacement = replacement.slice(0, edit.from) + edit.value + replacement.slice(edit.to);
+  }
+  // Self-check the exact selected sequence through the same scanner used to
+  // seed the draft. Unsupported trivia/placement therefore fails closed.
+  const checked = multilineReferencePickList({ ...proof, oldText: replacement });
+  return checked?.entries.length === desired.length &&
+    checked.entries.every((entry, index) => referencePickReferenceKey(entry.reference) === desired[index])
+    ? replacement : null;
 };
 
 /**
@@ -113,12 +232,27 @@ export const planVscodeReferencePickSourceEdit = ({
 
   const selectedText = referencePickReplacementText(target.multiplicity, references);
   if (selectedText === null) return null;
-  const replacement = target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
-    ? `${selectedText} ` : selectedText;
+  const isMultilineList = target.multiplicity === "multiple" && target.syntax !== "transformationTarget" &&
+    targetProof.oldText.startsWith("[") && targetProof.oldText.endsWith("]") && targetProof.oldText.includes("\n");
+  const replacement = isMultilineList ? multilineReplacement(targetProof, references) :
+    target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
+      ? `${selectedText} ` : selectedText;
+  if (replacement === null) return null;
+  if (isMultilineList && replacement !== targetProof.oldText) {
+    // The isolated list can parse even when the owning statement's physical
+    // continuation breaks. Reprove that boundary before any Source mutation.
+    const { from, to } = target.sourceAnchor.statementRange;
+    const candidate = source.normalizedSource.slice(from, target.range.from) + replacement +
+      source.normalizedSource.slice(target.range.to, to);
+    const map = createLogicalStatementSourceMap({ normalizedSource: candidate, sourceRevision: source.sourceRevision });
+    if (map.invalidContinuationLines.length || map.statements.length !== 1 ||
+        map.statements[0]?.range.from !== 0 || map.statements[0]?.range.to !== candidate.length) return null;
+  }
   return {
     range: { ...target.range },
     replacement,
-    caretNormalizedOffset: target.range.from + replacement.length
+    caretNormalizedOffset: target.range.from + replacement.length,
+    ...(isMultilineList ? { preserveWhitespace: true } : {})
   };
 };
 

@@ -7,6 +7,7 @@ import {
   formatDslReferencePath,
   parseDslSourceReference,
   parseDslSourceReferenceAt,
+  scanDslSource,
   type DslSourceReference
 } from "@nuinuicad/nui-language";
 import type { ModuleGeometryInterfaceType } from "@nuinuicad/nui-language";
@@ -263,31 +264,55 @@ const parseOneReference = (source: string): CanonicalGeometrySourceReference | n
   return parsed.kind === "valid" ? referenceFromParsedSource(parsed.reference) : null;
 };
 
-const parseReferenceList = (source: string): CanonicalGeometrySourceReference[] | null => {
-  let start = 0;
-  let end = source.length;
-  while (start < end && /\s/.test(source[start]!)) start += 1;
-  while (end > start && /\s/.test(source[end - 1]!)) end -= 1;
-  if (source[start] !== "[") return null;
-  const closed = source[end - 1] === "]";
+type ReferenceListEntry = {
+  reference: CanonicalGeometrySourceReference;
+  from: number;
+  to: number;
+  comma: number | null;
+};
+
+const parseReferenceListEntries = (code: string, allowPartial: boolean): ReferenceListEntry[] | null => {
+  const start = code.length - code.trimStart().length;
+  const end = code.trimEnd().length;
+  if (code[start] !== "[") return null;
+  const closed = code[end - 1] === "]";
+  if (!closed && !allowPartial) return null;
   let cursor = start + 1;
   const limit = closed ? end - 1 : end;
-  const references: CanonicalGeometrySourceReference[] = [];
+  const entries: ReferenceListEntry[] = [];
+  const skipWhitespace = () => {
+    while (cursor < limit && /\s/.test(code[cursor]!)) cursor += 1;
+  };
   for (;;) {
-    while (cursor < limit && /\s/.test(source[cursor]!)) cursor += 1;
-    if (cursor === limit) return references;
-    // Only the final empty slot is an authoring hole. Every present item goes
-    // through the canonical parser so legacy sigils and malformed items fail
-    // closed instead of being silently dropped from the selection.
-    const parsed = parseDslSourceReferenceAt(source, cursor, limit);
+    skipWhitespace();
+    if (cursor === limit) return entries;
+    const from = cursor;
+    const parsed = parseDslSourceReferenceAt(code, cursor, limit);
     if (parsed.kind !== "valid") return null;
-    references.push(referenceFromParsedSource(parsed.reference));
     cursor = parsed.end;
-    while (cursor < limit && /\s/.test(source[cursor]!)) cursor += 1;
-    if (cursor === limit) return closed ? references : null;
-    if (source[cursor] !== ",") return null;
-    cursor += 1;
+    skipWhitespace();
+    if (cursor === limit && !closed || cursor < limit && code[cursor] !== ",") return null;
+    entries.push({
+      reference: referenceFromParsedSource(parsed.reference),
+      from,
+      to: parsed.end,
+      comma: cursor < limit ? cursor : null
+    });
+    if (cursor < limit) cursor += 1;
   }
+};
+
+/** Physical token offsets for the closed, ordinary multiline array. The shared
+ * lexer masks comments without shifting the offsets used to preserve them. */
+export const multilineReferencePickList = (proof: VscodeReferencePickTargetProof) => {
+  const text = proof.oldText;
+  if (proof.syntax === "transformationTarget" || proof.multiplicity !== "multiple" ||
+      !text.startsWith("[") || !text.endsWith("]") || !text.includes("\n")) return null;
+  const lexical = scanDslSource(text);
+  if (lexical.unterminatedBlockComment) return null;
+  const code = lexical.lines.map(line => line.code).join("\n");
+  const entries = parseReferenceListEntries(code, false);
+  return entries ? { text, code, entries, hasComments: lexical.lines.some(line => line.comments.length > 0) } : null;
 };
 
 export const referencePickSeedReferences = (
@@ -297,7 +322,10 @@ export const referencePickSeedReferences = (
   const text = proof.oldText.trim();
   if (text === "") return [];
   if (text.startsWith("[") && (proof.multiplicity === "multiple" || proof.syntax === "transformationTarget")) {
-    const references = parseReferenceList(proof.oldText);
+    const references = proof.multiplicity === "multiple" && proof.syntax !== "transformationTarget" &&
+      proof.oldText.includes("\n") && text.endsWith("]")
+      ? multilineReferencePickList(proof)?.entries.map(entry => entry.reference) ?? null
+      : parseReferenceListEntries(proof.oldText, true)?.map(entry => entry.reference) ?? null;
     // Single-target authoring can also arrive from an incomplete list. Keep
     // its sole valid prefix, but never truncate an ambiguous multi-item seed.
     if (references && proof.multiplicity === "single" && references.length > 1) return null;
