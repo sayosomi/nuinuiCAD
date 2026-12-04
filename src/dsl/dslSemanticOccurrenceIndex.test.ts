@@ -154,6 +154,9 @@ const assertResolvedEndpointIndex = (
       occurrence.to === range.to &&
       dslSemanticIdentityKey(occurrence.identity) === targetKey
     )).toHaveLength(1);
+    expect(index.occurrences.filter((occurrence) =>
+      occurrence.kind === "reference" && occurrence.from === range.from && occurrence.to === range.to
+    ).map((occurrence) => dslSemanticIdentityKey(occurrence.identity))).toEqual([targetKey]);
     expect(session.definition(range.from + 1)).toEqual({
       referenceRange: range,
       declarationRange: declaration.range
@@ -207,6 +210,72 @@ const assertResolvedEndpointIndex = (
 };
 
 describe("compiler-resolved geometry builtin semantic occurrences", () => {
+  it("projects builtin operands from root geometry construction scalars", () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 10, y: 0)",
+      "point ProbePoint = coordinate(x: distance(A, B), y: 0)"
+    ].join("\n");
+    const document = AutomationDocument.fromSource(source);
+    const compiled = document.getState().currentCompiled;
+    const session = createNuiLanguageSession(source);
+    expect(errorDiagnostics(compiled)).toEqual([]);
+
+    const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+    const probeDeclaration = compiled.sourceLexicalNamespace?.allDeclarations.find((candidate) =>
+      candidate.kind === "geometry" && candidate.name === "ProbePoint"
+    );
+    expect(probeDeclaration).toBeDefined();
+    if (!probeDeclaration) return;
+    const probeInputExpressions = analysis?.rootElementScalarExpressionsByStatementId.get(probeDeclaration.statementId) ?? [];
+    const inputTargetStatementIds = ["A", "B"].map((name) =>
+      compiled.sourceLexicalNamespace?.allDeclarations.find((candidate) =>
+        candidate.kind === "geometry" && candidate.name === name
+      )?.statementId
+    );
+    expect(probeInputExpressions.flatMap((site) => site.expression.geometryBuiltinArguments
+      .map((argument) => targetStatementId(argument.reference.target)))).toEqual(inputTargetStatementIds);
+
+    const index = createDslSemanticOccurrenceIndex(compiled);
+    for (const name of ["A", "B"] as const) {
+      const declaration = compiled.sourceLexicalNamespace?.allDeclarations.find((candidate) =>
+        candidate.kind === "geometry" && candidate.name === name
+      );
+      expect(declaration).toBeDefined();
+      if (!declaration) continue;
+      const elementId = compiled.statementMap?.elementIdByStatementIndex.get(declaration.statementIndex);
+      expect(elementId).toBeDefined();
+      if (!elementId) continue;
+
+      const declarationStart = source.indexOf(`point ${name}`) + "point ".length;
+      const declarationRange = { from: declarationStart, to: declarationStart + name.length };
+      const operandStart = source.indexOf("distance(A, B)") + "distance(".length + (name === "B" ? 3 : 0);
+      const operandRange = { from: operandStart, to: operandStart + name.length };
+      const identityKey = dslSemanticIdentityKey({ kind: "element", elementId });
+      const expected = [
+        { kind: "declaration" as const, ...declarationRange },
+        { kind: "reference" as const, ...operandRange }
+      ].sort((left, right) => left.from - right.from || left.to - right.to);
+      const actual = index.occurrences
+        .filter((occurrence) => dslSemanticIdentityKey(occurrence.identity) === identityKey)
+        .map(({ kind, from, to }) => ({ kind, from, to }));
+
+      expect(source.slice(operandRange.from, operandRange.to)).toBe(name);
+      expect(actual).toEqual(expected);
+      expect(index.occurrences.filter((occurrence) =>
+        occurrence.kind === "reference" && occurrence.from === operandRange.from && occurrence.to === operandRange.to
+      ).map((occurrence) => dslSemanticIdentityKey(occurrence.identity))).toEqual([identityKey]);
+      expect(session.definition(operandRange.from + 1)).toEqual({
+        referenceRange: operandRange,
+        declarationRange
+      });
+      expect(session.definition(declarationRange.from + 1)).toBeNull();
+      expect(session.references(declarationRange.from + 1)).toEqual({ declarationRange, referenceRanges: [operandRange] });
+      expect(session.references(operandRange.from + 1)).toEqual({ declarationRange, referenceRanges: [operandRange] });
+    }
+  });
+
   it.each(endpointFixtures)("$name indexes each angle endpoint and preserves safe editor queries", ({ source, operands }) => {
     const document = AutomationDocument.fromSource(source);
     const compiled = document.getState().currentCompiled;
@@ -270,6 +339,33 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
       "source.start"
     ]).sort((a, b) => a.from - b.from);
     const axisOperands = rangesForAuthoredOperands(source, ["axis.start"]);
+    const sourceParameter = definition?.parameters.find((parameter) => parameter.name === "source");
+    expect(sourceParameter).toBeDefined();
+    if (!definition || !sourceParameter) return;
+    const sourceParameterIdentityKey = dslSemanticIdentityKey({
+      kind: "module",
+      target: {
+        kind: "moduleParameter",
+        slot: {
+          definitionStatementId: sourceParameter.definitionStatementId,
+          parameterIndex: sourceParameter.parameterIndex
+        }
+      }
+    });
+    const sourceOccurrences = [
+      { kind: "declaration" as const, ...sourceParameterRange },
+      ...sourceOperands.map((range) => ({ kind: "reference" as const, ...range })),
+      { kind: "reference" as const, ...sourceBindingRange }
+    ].sort((left, right) => left.from - right.from || left.to - right.to);
+    const moduleIndex = createDslSemanticOccurrenceIndex(compiled);
+    expect(moduleIndex.occurrences
+      .filter((occurrence) => dslSemanticIdentityKey(occurrence.identity) === sourceParameterIdentityKey)
+      .map(({ kind, from, to }) => ({ kind, from, to }))).toEqual(sourceOccurrences);
+    for (const range of [...sourceOperands, sourceBindingRange]) {
+      expect(moduleIndex.occurrences.filter((occurrence) =>
+        occurrence.kind === "reference" && occurrence.from === range.from && occurrence.to === range.to
+      ).map((occurrence) => dslSemanticIdentityKey(occurrence.identity))).toEqual([sourceParameterIdentityKey]);
+    }
 
     for (const range of sourceOperands) {
       expect(session.definition(range.from + 1)).toEqual({
@@ -288,6 +384,84 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
       ...axisOperands,
       axisBindingRange
     ].sort((a, b) => a.from - b.from));
+
+    expect(session.definition(sourceParameterRange.from + 1)).toBeNull();
+    expect(session.references(sourceParameterRange.from + 1)).toEqual({
+      declarationRange: sourceParameterRange,
+      referenceRanges: [...sourceOperands, sourceBindingRange].sort((a, b) => a.from - b.from)
+    });
+    const templateSourceRange = sourceOperands.at(-1)!;
+    const rename = session.rename(templateSourceRange.from + 1, "measureSource");
+    expect(rename.status).toBe("ok");
+    if (rename.status !== "ok") return;
+    expect(rename.plan.edits.map(({ from, to, expectedText, newText }) => ({ from, to, expectedText, newText }))).toEqual(
+      sourceOccurrences.map(({ from, to }) => ({ from, to, expectedText: "source", newText: "measureSource" }))
+    );
+
+    const renamedSource = applyEdits(source, rename.plan.edits);
+    document.replaceSource(renamedSource);
+    const renamedCompiled = document.getState().currentCompiled;
+    expect(errorDiagnostics(renamedCompiled)).toEqual([]);
+    expect(renamedCompiled.statementMap?.statementIdByStatementIndex).toEqual(compiled.statementMap?.statementIdByStatementIndex);
+    const renamedDefinition = renamedCompiled.moduleSemanticAnalysis?.definitions.find((candidate) => candidate.name === "Measure");
+    const renamedParameter = renamedDefinition?.parameters.find((parameter) => parameter.name === "measureSource");
+    expect(renamedParameter && {
+      definitionStatementId: renamedParameter.definitionStatementId,
+      parameterIndex: renamedParameter.parameterIndex
+    }).toEqual({
+      definitionStatementId: sourceParameter.definitionStatementId,
+      parameterIndex: sourceParameter.parameterIndex
+    });
+
+    const renamedSession = createNuiLanguageSession(renamedSource);
+    const renamedParameterStart = renamedSource.indexOf("measureSource: line");
+    const renamedParameterRange = { from: renamedParameterStart, to: renamedParameterStart + "measureSource".length };
+    const renamedSourceOperands = rangesForAuthoredOperands(renamedSource, [
+      "measureSource.end",
+      "measureSource.start",
+      "measureSource.start"
+    ]).sort((a, b) => a.from - b.from);
+    const renamedBindingStart = renamedSource.indexOf("measureSource: ProbeLine", renamedSource.indexOf("instance Use"));
+    const renamedBindingRange = { from: renamedBindingStart, to: renamedBindingStart + "measureSource".length };
+    const renamedIdentityKey = dslSemanticIdentityKey({
+      kind: "module",
+      target: {
+        kind: "moduleParameter",
+        slot: {
+          definitionStatementId: sourceParameter.definitionStatementId,
+          parameterIndex: sourceParameter.parameterIndex
+        }
+      }
+    });
+    const renamedOccurrences = [
+      { kind: "declaration" as const, ...renamedParameterRange },
+      ...renamedSourceOperands.map((range) => ({ kind: "reference" as const, ...range })),
+      { kind: "reference" as const, ...renamedBindingRange }
+    ].sort((left, right) => left.from - right.from || left.to - right.to);
+    const renamedModuleIndex = createDslSemanticOccurrenceIndex(renamedCompiled);
+    expect(renamedModuleIndex.occurrences
+      .filter((occurrence) => dslSemanticIdentityKey(occurrence.identity) === renamedIdentityKey)
+      .map(({ kind, from, to }) => ({ kind, from, to }))).toEqual(renamedOccurrences);
+    for (const range of [...renamedSourceOperands, renamedBindingRange]) {
+      expect(renamedModuleIndex.occurrences.filter((occurrence) =>
+        occurrence.kind === "reference" && occurrence.from === range.from && occurrence.to === range.to
+      ).map((occurrence) => dslSemanticIdentityKey(occurrence.identity))).toEqual([renamedIdentityKey]);
+    }
+    expect(renamedSession.references(renamedSourceOperands.at(-1)!.from + 1)).toEqual({
+      declarationRange: renamedParameterRange,
+      referenceRanges: [...renamedSourceOperands, renamedBindingRange].sort((a, b) => a.from - b.from)
+    });
+    expect(renamedSession.definition(renamedParameterRange.from + 1)).toBeNull();
+    expect(renamedSession.references(renamedParameterRange.from + 1)).toEqual({
+      declarationRange: renamedParameterRange,
+      referenceRanges: [...renamedSourceOperands, renamedBindingRange].sort((a, b) => a.from - b.from)
+    });
+    for (const range of renamedSourceOperands) {
+      expect(renamedSession.definition(range.from + 1)).toEqual({
+        referenceRange: range,
+        declarationRange: renamedParameterRange
+      });
+    }
   });
 
   it("indexes resolved builtin arguments inside record and collection scalar visitors", () => {
@@ -320,7 +494,8 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
     const declaration = probeDeclarationFor(compiled);
     const expectedOperandRanges = rangesForAuthoredOperands(source, operands).sort((a, b) => a.from - b.from);
     const targetKey = dslSemanticIdentityKey(declaration.identity);
-    const indexed = createDslSemanticOccurrenceIndex(compiled).occurrences
+    const semanticIndex = createDslSemanticOccurrenceIndex(compiled);
+    const indexed = semanticIndex.occurrences
       .filter((occurrence) => dslSemanticIdentityKey(occurrence.identity) === targetKey)
       .map(({ kind, from, to }) => ({ kind, from, to }));
     expect(indexed).toEqual([
@@ -328,8 +503,76 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
       ...expectedOperandRanges.map((range) => ({ kind: "reference" as const, ...range }))
     ].sort((a, b) => a.from - b.from || a.to - b.to));
     for (const range of expectedOperandRanges) {
+      expect(semanticIndex.occurrences.filter((occurrence) =>
+        occurrence.kind === "reference" && occurrence.from === range.from && occurrence.to === range.to
+      ).map((occurrence) => dslSemanticIdentityKey(occurrence.identity))).toEqual([targetKey]);
+    }
+    expect(session.definition(declaration.range.from + 1)).toBeNull();
+    for (const range of expectedOperandRanges) {
       expect(session.definition(range.from + 1)?.declarationRange).toEqual(declaration.range);
       expect(session.references(range.from + 1)?.referenceRanges).toEqual(expectedOperandRanges);
+    }
+    expect(session.references(declaration.range.from + 1)).toEqual({
+      declarationRange: declaration.range,
+      referenceRanges: expectedOperandRanges
+    });
+
+    const rename = session.rename(expectedOperandRanges[0]!.from + 1, "MeasureLine");
+    expect(rename.status).toBe("ok");
+    if (rename.status !== "ok") return;
+    expect(rename.plan.edits.map(({ from, to, expectedText, newText }) => ({ from, to, expectedText, newText }))).toEqual(
+      [{ from: declaration.range.from, to: declaration.range.to }, ...expectedOperandRanges]
+        .sort((left, right) => left.from - right.from || left.to - right.to)
+        .map(({ from, to }) => ({ from, to, expectedText: "ProbeLine", newText: "MeasureLine" }))
+    );
+
+    const renamedSource = applyEdits(source, rename.plan.edits);
+    document.replaceSource(renamedSource);
+    const renamedCompiled = document.getState().currentCompiled;
+    expect(errorDiagnostics(renamedCompiled)).toEqual([]);
+    expect(renamedCompiled.statementMap?.elementIdByStatementIndex).toEqual(compiled.statementMap?.elementIdByStatementIndex);
+    const renamedSession = createNuiLanguageSession(renamedSource);
+    const renamedDeclarationStart = renamedSource.indexOf("line MeasureLine") + "line ".length;
+    const renamedDeclarationRange = { from: renamedDeclarationStart, to: renamedDeclarationStart + "MeasureLine".length };
+    const renamedOperandRanges = rangesForAuthoredOperands(renamedSource, [
+      "MeasureLine.end",
+      "MeasureLine.start",
+      "MeasureLine.start",
+      "MeasureLine.end",
+      "MeasureLine.end",
+      "MeasureLine.start"
+    ]).sort((left, right) => left.from - right.from);
+    const renamedDeclaration = renamedCompiled.sourceLexicalNamespace?.allDeclarations.find((candidate) =>
+      candidate.kind === "geometry" && candidate.name === "MeasureLine"
+    );
+    expect(renamedDeclaration).toBeDefined();
+    const renamedElementId = renamedDeclaration && renamedCompiled.statementMap?.elementIdByStatementIndex.get(renamedDeclaration.statementIndex);
+    expect(renamedElementId).toBe(declaration.identity.elementId);
+    const renamedIdentityKey = dslSemanticIdentityKey({ kind: "element", elementId: renamedElementId! });
+    const renamedIndex = createDslSemanticOccurrenceIndex(renamedCompiled);
+    const renamedOccurrences = [
+      { kind: "declaration" as const, ...renamedDeclarationRange },
+      ...renamedOperandRanges.map((range) => ({ kind: "reference" as const, ...range }))
+    ].sort((left, right) => left.from - right.from || left.to - right.to);
+    expect(renamedIndex.occurrences
+      .filter((occurrence) => dslSemanticIdentityKey(occurrence.identity) === renamedIdentityKey)
+      .map(({ kind, from, to }) => ({ kind, from, to }))).toEqual(renamedOccurrences);
+    for (const range of renamedOperandRanges) {
+      expect(renamedIndex.occurrences.filter((occurrence) =>
+        occurrence.kind === "reference" && occurrence.from === range.from && occurrence.to === range.to
+      ).map((occurrence) => dslSemanticIdentityKey(occurrence.identity))).toEqual([renamedIdentityKey]);
+    }
+    expect(renamedSession.definition(renamedDeclarationRange.from + 1)).toBeNull();
+    expect(renamedSession.references(renamedDeclarationRange.from + 1)).toEqual({
+      declarationRange: renamedDeclarationRange,
+      referenceRanges: renamedOperandRanges
+    });
+    for (const range of renamedOperandRanges) {
+      expect(renamedSession.definition(range.from + 1)).toEqual({
+        referenceRange: range,
+        declarationRange: renamedDeclarationRange
+      });
+      expect(renamedSession.references(range.from + 1)?.referenceRanges).toEqual(renamedOperandRanges);
     }
   });
 
