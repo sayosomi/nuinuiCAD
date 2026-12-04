@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 type TestPosition = { line: number; character: number };
 type TestDocument = {
   version: number;
+  eol: number;
   uri: { scheme?: string; fsPath?: string; toString: () => string };
   getText: (range?: { start: TestPosition; end: TestPosition }) => string;
   fileName: string;
@@ -41,6 +42,7 @@ vi.mock("vscode", () => {
   const disposable = (remove: () => void) => ({ dispose: remove });
   return {
     Range,
+    EndOfLine: { LF: 1, CRLF: 2 },
     Uri: {
       file: (fsPath: string) => ({ scheme: "file", fsPath, toString: () => `file://${fsPath}` })
     },
@@ -85,6 +87,7 @@ const createDocument = (initialSource: string): TestDocument => {
   };
   const document: TestDocument = {
     version: 3,
+    eol: initialSource.includes("\r\n") ? 2 : 1,
     uri: { scheme: "file", fsPath: "/pick.nui", toString: () => "file:///pick.nui" },
     fileName: "/pick.nui",
     getText: range => range ? source.slice(document.offsetAt(range.start), document.offsetAt(range.end)) : source,
@@ -412,6 +415,66 @@ line H = segment(start: ${reference}, end: (10, 20))
     expect(mocks.executeCommand.mock.calls[0]?.[1]).toMatchObject({ snippet: "G[0].end" });
     bridge.dispose();
   });
+  it.each(["\n", "\r\n"])("applies a comment-preserving multiline Pick via one literal edit (EOL %j)", async (eol) => {
+    const lines = [
+      "nui 1",
+      "line A = segment(start: (0, 0), end: (10, 0))",
+      "line B = segment(start: (10, 0), end: (20, 0))",
+      "line C = segment(start: (20, 0), end: (30, 0))",
+      "line J = join(",
+      "  paths: [",
+      "    A, // left",
+      "",
+      "    B, // right",
+      "  ], closed: false)"
+    ];
+    const source = lines.join("\n");
+    const document = createDocument(lines.join(eol));
+    const editor = createEditor(document);
+    mocks.textDocuments = [document];
+    const session = createLanguageAnalysisSession(source);
+    const sourceSnapshot = { normalizedSource: source, sourceRevision: session.getSourceRevision() };
+    const semantic = currentCompiledSemanticSnapshotFor(session, sourceSnapshot);
+    const compiled = semantic?.compiled;
+    if (!compiled?.document) throw new Error("fixture did not compile");
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const target = queryDslReferencePickTarget({ source: sourceSnapshot, position: source.indexOf("\n\n") + 1, semantic });
+    if (!target) throw new Error("missing target on blank line");
+    const bridge = createVscodeReferencePickSourceBridge({
+      editor: editor as never, languageAnalysisSession: session, requestId: 1820,
+      normalizedSourceOffset: target.range.from, expectedTargetProof: referencePickTargetProofFor(source, target),
+      postMessage: vi.fn()
+    });
+    const request = bridge.start();
+    if (!request) throw new Error("Source bridge could not reanchor the multiline target");
+    const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const started = startVscodeReferencePickCanvasSession({
+      request, authoritativeDocumentUri: request.documentUri, authoritativeDocumentVersion: request.documentVersion,
+      source: sourceSnapshot, compiled, evaluation, evaluationIsCurrent: true
+    });
+    if (!started.session) throw new Error("Canvas could not start");
+    expect(started.session.draft.draftReferences).toEqual([{ base: "A" }, { base: "B" }]);
+    expect(await bridge.handleResult(started.result)).toBe("started");
+    const C = started.session.candidates.flatMap(candidate =>
+      candidate.options.filter(option => option.reference.base === "C" && option.kind === "geometry")
+        .map(option => ({ candidate, option }))
+    )[0];
+    if (!C) throw new Error("path C not offered");
+    const selected = selectVscodeReferencePickCanvasDraft(started.session, referencePickHoverForCanvasOption(C.candidate, C.option));
+    const result = confirmVscodeReferencePickCanvasSession(selected).result;
+    if (!result) throw new Error("Canvas could not confirm");
+    expect(result).toMatchObject({ references: [{ base: "A" }, { base: "B" }, { base: "C" }] });
+    expect(await bridge.handleResult(result)).toBe("applied");
+    expect(document.getText()).toBe([...lines.slice(0, 9), "    C,", ...lines.slice(9)].join(eol));
+    expect(editor.edit).toHaveBeenCalledTimes(1);
+    expect(editor.edit).toHaveBeenCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(mocks.executeCommand).not.toHaveBeenCalled();
+    bridge.dispose();
+  });
+
   it("revalidates then applies through the merge-capable snippet command and restores Source focus", async () => {
     const source = [
       "nui 1",

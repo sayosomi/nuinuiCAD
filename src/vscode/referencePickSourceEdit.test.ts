@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
-import { referencePickTargetProofFor } from "./referencePickProtocol";
+import { referencePickSeedReferences, referencePickTargetProofFor } from "./referencePickProtocol";
 import { planVscodeReferencePickSourceEdit, planVscodeReferencePickExplicitEdit } from "./referencePickSourceEdit";
 
 const REVISION = 82;
@@ -32,6 +32,53 @@ const fixture = (source: string, fragment: string, cursorOffset = 0) => {
 };
 
 describe("planVscodeReferencePickSourceEdit", () => {
+  it("seeds and edits a multiline array without rewriting its comments or adjacent source", () => {
+    const array = "[\n    A, // keep A\n    // standalone\n    B // keep comment text\n  ]";
+    const source = [
+      "nui 1",
+      "line A = segment(start: (0, 0), end: (10, 0))",
+      "line B = segment(start: (10, 0), end: (20, 0))",
+      "line C = segment(start: (20, 0), end: (30, 0))",
+      `line J = join(paths: ${array}, closed: false) // outside`
+    ].join("\n");
+    const { compiled, proof } = fixture(source, "B // keep");
+    const A = { base: "A" }, B = { base: "B" }, C = { base: "C" };
+    expect(referencePickSeedReferences(proof)).toEqual([A, B]);
+    const input = { source: { normalizedSource: source, sourceRevision: REVISION }, compiled,
+      normalizedSourceOffset: proof.range.from, targetProof: proof, allowedCandidateReferences: [A, B, C] };
+    const apply = (references: typeof A[]) => {
+      const edit = planVscodeReferencePickSourceEdit({ ...input, references });
+      expect(edit?.range).toEqual(proof.range);
+      return source.slice(0, edit!.range.from) + edit!.replacement + source.slice(edit!.range.to);
+    };
+    expect(apply([A, B])).toBe(source);
+    expect(apply([A, B, C])).toBe(source.replace("B // keep comment text\n", "B, // keep comment text\n    C\n"));
+    expect(apply([A])).toBe(source.replace("A, //", "A //").replace("B //", " //"));
+    expect(apply([A, C, B])).toBe(source.replace("    B //", "    C,\n    B //"));
+    expect(planVscodeReferencePickSourceEdit({ ...input, references: [B, A] })).toBeNull();
+    expect(planVscodeReferencePickSourceEdit({ ...input, references: [A, { base: "Fake" }] })).toBeNull();
+    expect(planVscodeReferencePickSourceEdit({ ...input, references: [A], targetProof: { ...proof, oldText: "[A]" } })).toBeNull();
+  });
+
+  it("keeps standalone trivia on removal and refuses to split an inline note from an existing reference", () => {
+    const array = "[\n    A,\n    // standalone\n    /* note for B */ B,\n  ]";
+    const source = [
+      "nui 1",
+      "line A = segment(start: (0, 0), end: (10, 0))",
+      "line B = segment(start: (10, 0), end: (20, 0))",
+      "line C = segment(start: (20, 0), end: (30, 0))",
+      `line J = join(paths: ${array}, closed: false)`
+    ].join("\n");
+    const { compiled, proof } = fixture(source, "B,");
+    const A = { base: "A" }, B = { base: "B" }, C = { base: "C" };
+    const plan = (references: typeof A[]) => planVscodeReferencePickSourceEdit({
+      source: { normalizedSource: source, sourceRevision: REVISION }, compiled, targetProof: proof,
+      normalizedSourceOffset: proof.range.from, references, allowedCandidateReferences: [A, B, C]
+    });
+    expect(plan([B])?.replacement).toBe("[\n    // standalone\n    /* note for B */ B,\n  ]");
+    expect(plan([A, C, B])).toBeNull();
+  });
+
   it("requires authorization for the authored partial prefix and preserves the whole-target proof", () => {
     const source = "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nline B = segment(start: (0, 10), end: (10, 10))\nmove [A, ] as kept(from: (0, 0), to: (1, 0)) // retained";
     const { compiled, position, proof } = fixture(source, "[A, ]", 1);

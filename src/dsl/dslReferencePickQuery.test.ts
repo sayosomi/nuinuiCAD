@@ -159,6 +159,66 @@ describe("queryDslReferencePickTarget", () => {
     });
   });
 
+  it("identifies the same join array across physical lines without claiming adjacent arguments", () => {
+    const prefix = [
+      "nui 1",
+      "line L = segment(start: (0, 0), end: (10, 0))",
+      "line R = segment(start: (10, 0), end: (20, 0))"
+    ].join("\n") + "\n";
+    const single = prefix + "line J = join(paths: [L, R], closed: false)";
+    expectNoCompilerErrors(compileWithIds(single));
+    expect(sliceRange(single, queryAt(single, compileWithIds(single), single.indexOf("[L, R]") + 1)))
+      .toBe("[L, R]");
+
+    const array = "[\n  L, // closed: true, paths: [Fake]\n\n  R,\n]";
+    const source = prefix + "line J = join(\n  paths: " + array + ", closed: false)";
+    const compiled = compileWithIds(source);
+    expectNoCompilerErrors(compiled);
+    const from = source.indexOf(array);
+    const to = from + array.length;
+    const expected = queryAt(source, compiled, from);
+    expect(expected).toMatchObject({
+      expectedGeometryInterface: "path",
+      multiplicity: "multiple",
+      range: { from, to },
+      activationRange: { from: source.indexOf("paths:"), to }
+    });
+    for (const at of [source.indexOf("paths:"), source.indexOf("paths:") + 5, from,
+      source.indexOf("L,") + 1, source.indexOf("\n\n", from) + 1,
+      source.indexOf("R,", from), to - 1]) {
+      expect(queryAt(source, compiled, at), `cursor at ${at}`).toEqual(expected);
+    }
+    expect(queryAt(source, compiled, source.lastIndexOf("closed:"))).toBeNull();
+    expect(queryAt(source, compiled, source.indexOf("Fake"))).toBeNull();
+  });
+
+  it.each([
+    { construction: "join", argument: "paths", first: "LA", second: "LB", rest: ", closed: false", kind: "path" },
+    { construction: "offset", argument: "sources", first: "LA", second: "LB", rest: ", distance: 2, side: @left, closed: false", kind: "path" },
+    { construction: "polyline", argument: "points", first: "PA", second: "PB", rest: ", closed: false", kind: "point" }
+  ])("projects exact $construction.$argument ranges for empty, one, and multiple entries", ({ construction, argument, first, second, rest, kind }) => {
+    const header = [
+      "nui 1",
+      "point PA = coordinate(x: 0, y: 0)",
+      "point PB = coordinate(x: 10, y: 0)",
+      "line LA = segment(start: PA, end: PB)",
+      "line LB = segment(start: PB, end: (20, 0))"
+    ].join("\n");
+    for (const array of ["[\n  ]", `[\n    ${first}\n  ]`, `[\n    ${first},\n    ${second}\n  ]`,
+      `[\n    ${first},\n    ${second},\n  ]`]) {
+      const source = `${header}\nline Result = ${construction}(\n  ${argument}: ${array}${rest})`;
+      const compiled = compileWithIds(source);
+      const from = source.indexOf(array);
+      const to = from + array.length;
+      const atKey = queryAt(source, compiled, source.indexOf(argument + ":"));
+      expect(atKey, array).toMatchObject({
+        expectedGeometryInterface: kind, multiplicity: "multiple", range: { from, to }
+      });
+      expect(queryAt(source, compiled, from)).toEqual(atKey);
+      expect(queryAt(source, compiled, to - 1)).toEqual(atKey);
+    }
+  });
+
   it("recovers a zero-width insertion range for a known empty geometry value in an incomplete source", () => {
     const source = [
       "nui 1",

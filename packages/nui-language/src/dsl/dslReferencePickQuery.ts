@@ -314,13 +314,9 @@ const activeCallArgument = (call: DslCallAuthoringContext): ActiveCallArgument |
   if (scannedResult.args.length > 1) return null;
   const scanned = scannedResult.args[0] ?? null;
   if (
-    call.logicalText[call.logicalCursorPosition] === "," &&
+    call.logicalCursorPosition === next &&
     scanned?.valueSpan.start !== scanned?.valueSpan.end
   ) return null;
-  if (scanned?.keySpan) {
-    const colon = call.logicalText.indexOf(":", scanned.keySpan.end);
-    if (colon < 0 || call.logicalCursorPosition <= colon) return null;
-  }
   const valueSpan = scanned && scanned.valueSpan.start < scanned.valueSpan.end
     ? scanned.valueSpan
     : { start: call.logicalCursorPosition, end: call.logicalCursorPosition };
@@ -622,6 +618,35 @@ const targetForCall = (
       : builtinExpectation(call, argument);
   if (!expectation) return null;
 
+  if (expectation !== "number" && expectation.multiplicity === "multiple" && argument.scanned) {
+    const value = argument.scanned.valueSpan;
+    // Only a balanced inline list occupying the complete canonical argument
+    // may bridge source-map gaps. No other operand gains a spanning edit.
+    if (call.logicalText[value.start] === "[" && matchingDslDelimiter(call.logicalText, value.start) === value.end - 1) {
+      const segments = physicalSpanForLogicalRange(exact.map, exact.statement, value)?.segments;
+      const first = segments?.[0];
+      const last = segments?.at(-1);
+      if (first && last && source.normalizedSource[first.from] === "[" && source.normalizedSource[last.to - 1] === "]") {
+        const key = argument.scanned.keySpan?.start ?? value.start;
+        const from = logicalOffsetToPhysical(exact.map, exact.statement, key);
+        if (from !== null && source.normalizedSource.slice(from, last.to).includes("\n")) {
+          const activationRange = { from, to: last.to };
+          if (position >= from && position < last.to) {
+            return targetFromExpectation(anchor, expectation, { from: first.from, to: last.to }, { activationRange });
+          }
+          return null;
+        }
+      }
+    }
+  }
+
+  if (call.logicalText[call.logicalCursorPosition] === "," &&
+      argument.scanned?.valueSpan.start !== argument.scanned?.valueSpan.end) return null;
+  if (argument.scanned?.keySpan) {
+    const colon = call.logicalText.indexOf(":", argument.scanned.keySpan.end);
+    if (colon < 0 || call.logicalCursorPosition <= colon) return null;
+  }
+
   if (expectation !== "number") {
     const range = callValueRange(source, exact, argument, position);
     return range ? targetFromExpectation(anchor, expectation, range) : null;
@@ -851,6 +876,9 @@ const targetCandidateAt = (
     if (!call) continue;
     const target = targetForCall(source, position, exact, compiled, anchor, call);
     if (!target) continue;
+    if (target.multiplicity === "multiple" && target.activationRange) {
+      return { target, region: target.activationRange };
+    }
     const candidateLine = lineRangeAt(source.normalizedSource, position);
     const argument = activeCallArgument(call);
     const callEnd = matchingDslDelimiter(call.logicalText, call.callee.logicalOpenParen);
@@ -1051,8 +1079,28 @@ export const queryDslReferencePickTargetResolution = ({
     statementsOnLine,
     anchors: new WeakMap()
   };
-  const exactCandidate = targetCandidateAt(source, position, compiled, map, queryCache);
-  const candidates = targetCandidatesOnLine(source, position, compiled, map, queryCache);
+  let exactCandidate = targetCandidateAt(source, position, compiled, map, queryCache);
+  // Blank continuation lines have no logical offset. Reuse the next real
+  // fragment only inside an explicitly proven list span.
+  if (!exactCandidate) {
+    for (const { statement } of statementsOnLine) {
+      const next = statement.segments.find(segment => segment.from > position);
+      if (!next || source.normalizedSource.slice(line.from, position).trim() ||
+          (source.normalizedSource.slice(line.from, line.to).trim() &&
+            source.normalizedSource.slice(position, next.from).trim())) continue;
+      const candidate = targetCandidateAt(source, next.from, compiled, map, queryCache);
+      if (candidate?.target.multiplicity === "multiple" &&
+          candidate.target.activationRange && containsRange(candidate.target.activationRange, position)) {
+        exactCandidate = candidate;
+        break;
+      }
+    }
+  }
+  if (exactCandidate?.target.multiplicity === "multiple" && exactCandidate.target.activationRange) {
+    return { kind: "target", target: exactCandidate.target };
+  }
+  const candidates = targetCandidatesOnLine(source, position, compiled, map, queryCache)
+    .filter(candidate => candidate.target.multiplicity !== "multiple" || !candidate.target.activationRange);
   return targetResolutionForCandidates(source, position, exactCandidate, candidates);
 };
 
