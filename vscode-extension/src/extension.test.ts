@@ -12205,11 +12205,17 @@ it("#1760 production activation and Source events reuse the ordinary analysis se
   expect(observationInstrumentation.languageSessions).toEqual(sessions);
 });
 
-it("#1950 uses the real local Host authority and canonical Rust result only on command", async () => {
+// Keep the large-source zero-work oracle independent of the authority
+// transitions. Import/recovery used to rebuild the same 1,200 consts for no
+// gain in authority coverage and put both scenarios on one 5s deadline.
+it.each([
+  { phase: "large Source zero-work and canonical explicit result", padding: 1200, traffic: true },
+  { phase: "pending, imported, failed and unavailable Host authority", padding: 0, traffic: false }
+])("#1950 real production Host: $phase", async ({ padding, traffic }) => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1950-")));
   const path = join(folder, "pattern.nui");
   const library = join(folder, "library.nui");
-  const source = ["nui 1", ...Array.from({ length: 1200 }, (_, i) => `const size${i}: number = ${i}`),
+  const source = ["nui 1", ...Array.from({ length: padding }, (_, i) => `const size${i}: number = ${i}`),
     "const width: number = 10 + 5", "const copy: number = width"].join("\n");
   const imported = source.replace("nui 1", 'nui 1\nimport "./library.nui" as lib');
   const document = documentFor(path, `file://${path}`, source);
@@ -12303,43 +12309,46 @@ it("#1950 uses the real local Host authority and canonical Rust result only on c
     setCaret(source.lastIndexOf("width"));
     const sessions = [...observationInstrumentation.languageSessions];
     recordSessionWork();
-    emitDocumentOpen(document);
-    for (const listener of mocks.documentSaveListeners) listener(document);
-    document.version++;
-    document.setSourceText(`${source}\n// routine edit`);
-    emitDocumentChange(document);
-    await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
-      status: "current", owner: "local", documentVersion: document.version
-    }));
-    setCaret(source.lastIndexOf("width"));
-    emitActiveEditorChange(editor);
-    emitTabsChange();
-    emitTabGroupsChange();
-    expect(hover).toBeDefined();
-    await hover!.provideHover(nativeDoc, new vscode.Position(0, 0), { isCancellationRequested: false } as vscode.CancellationToken);
     const diagnostics = mocks.diagnosticCollections.find(x => x.name === "nuinuiCAD")!;
-    expect(diagnostics.entries.has(document.uri.toString())).toBe(true);
-    for (const triggerKind of [1, 2]) {
-      for (const registration of mocks.codeActionRegistrations) {
-        const provider = registration.provider as vscode.CodeActionProvider;
-        await provider.provideCodeActions(nativeDoc, new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 0)),
-          { diagnostics: [], triggerKind }, { isCancellationRequested: false } as vscode.CancellationToken);
+    const expectedSource = traffic ? `${source}\n// routine edit` : source;
+    if (traffic) {
+      emitDocumentOpen(document);
+      for (const listener of mocks.documentSaveListeners) listener(document);
+      document.version++;
+      document.setSourceText(expectedSource);
+      emitDocumentChange(document);
+      await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
+        status: "current", owner: "local", documentVersion: document.version
+      }));
+      setCaret(source.lastIndexOf("width"));
+      emitActiveEditorChange(editor);
+      emitTabsChange();
+      emitTabGroupsChange();
+      expect(hover).toBeDefined();
+      await hover!.provideHover(nativeDoc, new vscode.Position(0, 0), { isCancellationRequested: false } as vscode.CancellationToken);
+      expect(diagnostics.entries.has(document.uri.toString())).toBe(true);
+      for (const triggerKind of [1, 2]) {
+        for (const registration of mocks.codeActionRegistrations) {
+          const provider = registration.provider as vscode.CodeActionProvider;
+          await provider.provideCodeActions(nativeDoc, new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 0)),
+            { diagnostics: [], triggerKind }, { isCancellationRequested: false } as vscode.CancellationToken);
+        }
       }
+      // Palette/menu expose a manifest condition, not a command call. Native
+      // context refresh and a real Canvas open must not activate this feature.
+      const panel = openPanelFor(editor);
+      expect(panel).toBeDefined();
+      panel.dispose();
+      mocks.activeTabInput = new mocks.TabInputText(document.uri);
+      emitActiveEditorChange(editor);
+      emitTabsChange();
+      expect(trace.some(call => call.operation === "Rust request")).toBe(true);
+      expect(trace.some(call => call.operation === "compile/update")).toBe(true);
+      expect(trace.some(call => call.operation === "graph")).toBe(true);
+      expect(trace.filter(call => call.fromFeature)).toEqual([]);
+      expect(runtimeCalls).toEqual([]);
+      expect(pickers).toHaveLength(0);
     }
-    // Palette/menu expose a manifest condition, not a command call. Native
-    // context refresh and a real Canvas open must not activate this feature.
-    const panel = openPanelFor(editor);
-    expect(panel).toBeDefined();
-    panel.dispose();
-    mocks.activeTabInput = new mocks.TabInputText(document.uri);
-    emitActiveEditorChange(editor);
-    emitTabsChange();
-    expect(trace.some(call => call.operation === "Rust request")).toBe(true);
-    expect(trace.some(call => call.operation === "compile/update")).toBe(true);
-    expect(trace.some(call => call.operation === "graph")).toBe(true);
-    expect(trace.filter(call => call.fromFeature)).toEqual([]);
-    expect(runtimeCalls).toEqual([]);
-    expect(pickers).toHaveLength(0);
 
     const beforeExplicit = trace.length;
     await commandContext.run(true, () => run());
@@ -12355,8 +12364,14 @@ it("#1950 uses the real local Host authority and canonical Rust result only on c
     expect(runtimeCalls).toEqual([document.uri.toString()]);
     expect(runtimeDisposals.map(spy => spy.mock.calls.length)).toEqual([1]);
     expect(observationInstrumentation.languageSessions).toEqual(sessions);
-    expect(document.getText()).toBe(`${source}\n// routine edit`);
+    expect(document.getText()).toBe(expectedSource);
     expect(editor.edit).not.toHaveBeenCalled();
+    expect(mocks.rustProcesses.every(process => !process.dispose.mock.calls.length)).toBe(true);
+    if (traffic) return;
+
+    // A minimal but real compiled Source is sufficient for these authority
+    // states; all guards still run through actual VS Code extension activation.
+    const beforeInvalid = trace.length;
     const nextVersion = ++document.version;
     document.setSourceText(imported);
     emitDocumentChange(document);
@@ -12411,6 +12426,9 @@ it("#1950 uses the real local Host authority and canonical Rust result only on c
     await commandContext.run(true, () => run());
     expect(pickers[4]?.items[0]).toMatchObject({ label: "Close" });
     expect(runtimeCalls).toHaveLength(1);
+    expect(trace.slice(beforeInvalid).filter(call => call.fromFeature &&
+      ["target query", "result read", "Rust request", "runtime factory", "compile/update", "graph"].includes(call.operation)))
+      .toEqual([]);
   } finally {
     observationInstrumentation.evaluationInspection = undefined;
     stateSpy.mockRestore();
