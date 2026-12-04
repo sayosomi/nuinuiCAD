@@ -14,13 +14,51 @@ type GraphEvaluationEntry = {
   process: object;
   wire: string;
   payload: Promise<EvaluationPayload>;
-  result?: Promise<ReturnType<typeof evaluationPayloadToResult>>;
+  result: Promise<ReturnType<typeof evaluationPayloadToResult>>;
 };
 
 // One owner per Canvas session, and at most one entry for its live publication.
 // The caller proves graph/source authority; object identity preserves its generation.
 export class ReferencePickGraphEvaluationReuse {
   private entry?: GraphEvaluationEntry;
+
+  private delivery?: { publication: object; accepted: boolean; result: Promise<boolean> };
+
+  trackDelivery(publication: object, delivered: Promise<boolean> | false, isCurrent: () => boolean): void {
+    if (delivered === false) {
+      this.invalidateDelivery();
+      return;
+    }
+    this.observe(publication);
+    const delivery = { publication, accepted: this.wasIssued(publication), result: delivered };
+    this.delivery = delivery;
+    void delivered.then(accepted => {
+      if (this.delivery !== delivery) return;
+      try {
+        delivery.accepted = accepted && isCurrent();
+      } catch {
+        delivery.accepted = false;
+      }
+      if (!delivery.accepted) this.retire();
+    }, () => {
+      if (this.delivery === delivery) this.invalidateDelivery();
+    });
+  }
+
+  wasIssued(publication: object): boolean {
+    return this.delivery?.publication === publication && this.delivery.accepted;
+  }
+
+  pendingIssue(publication: object): Promise<boolean> | undefined {
+    const delivery = this.delivery;
+    if (!delivery || delivery.publication !== publication || delivery.accepted) return undefined;
+    return delivery.result.then(() => this.delivery === delivery && delivery.accepted, () => false);
+  }
+
+  invalidateDelivery(): void {
+    this.delivery = undefined;
+    this.retire();
+  }
 
   observe(publication: object): void {
     if (this.entry?.publication !== publication) this.retire();
@@ -34,7 +72,7 @@ export class ReferencePickGraphEvaluationReuse {
     if (this.entry?.process === process) this.retire();
   }
 
-  private retireIfCurrent(entry: GraphEvaluationEntry): void {
+  retireIfCurrent(entry: GraphEvaluationEntry): void {
     if (this.entry === entry) this.retire();
   }
 
@@ -42,18 +80,32 @@ export class ReferencePickGraphEvaluationReuse {
     const current = this.entry;
     if (current?.publication === publication && current.process === process && current.wire === wire) return current;
 
-    // Keep Canvas' original wire response, even if its own decoder later rejects.
-    // Pick decodes lazily; one bad decode cannot become a retained result.
-    const entry: GraphEvaluationEntry = { publication, process, wire, payload: Promise.resolve().then(send) };
+    // Keep the original response for Canvas, but admit a completed cache entry
+    // only if its payload can be decoded. Failure retires it even without a Pick.
+    const payload = Promise.resolve().then(send);
+    const result = payload.then(value => {
+      try {
+        if (!Array.isArray(value.errors) || !Array.isArray(value.warnings) ||
+            !Array.isArray(value.evaluatedElementIds) || !Array.isArray(value.effectiveVisibleElementIds) ||
+            !Array.isArray(value.effectiveEnabledElementIds) || !Number.isFinite(value.evaluationLimitIndex)) {
+          throw new Error("Incomplete Rust graph evaluation payload");
+        }
+        return evaluationPayloadToResult(value);
+      } catch (error) {
+        this.retireIfCurrent(entry);
+        throw error;
+      }
+    }, error => {
+      this.retireIfCurrent(entry);
+      throw error;
+    });
+    const entry: GraphEvaluationEntry = { publication, process, wire, payload, result };
     this.entry = entry;
-    void entry.payload.catch(() => this.retireIfCurrent(entry));
+    void result.catch(() => undefined);
     return entry;
   }
 
   decoded(entry: GraphEvaluationEntry): Promise<ReturnType<typeof evaluationPayloadToResult>> {
-    return entry.result ??= entry.payload.then(evaluationPayloadToResult).catch(error => {
-      this.retireIfCurrent(entry);
-      throw error;
-    });
+    return entry.result;
   }
 }

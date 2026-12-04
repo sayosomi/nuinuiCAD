@@ -80,6 +80,7 @@ export type VscodeReferencePickCanvasEndpoint = {
   document: vscode.TextDocument;
   panel: vscode.WebviewPanel;
   isAuthoritativeReady: () => boolean;
+  verifyPreparedGraph?: (semantic: VscodeMultiDocumentLanguageSemanticSnapshot) => Promise<(() => boolean) | null>;
   evaluatePreparedGraph?: (
     semantic: VscodeMultiDocumentLanguageSemanticSnapshot,
     prepared: PreparedRustEvaluation
@@ -1132,6 +1133,12 @@ export const registerVscodeReferencePickFeature = ({
         if (!runtime) return current.endpoint.panel.webview.postMessage(message);
         void (async () => {
           if (!rustTransport) throw new Error("Graph runtime transport unavailable");
+          const verify = current.endpoint.verifyPreparedGraph;
+          if (verify) {
+            const currentGraph = await verify(graphSemantic);
+            if (active !== current) return;
+            if (!currentGraph?.()) throw new Error("Saved graph changed before Pick evaluation");
+          }
           const evaluation = await (current.endpoint.evaluatePreparedGraph?.(graphSemantic, runtime.preparedRustEvaluation) ??
             evaluatePreparedRust(runtime.preparedRustEvaluation, rustTransport));
           const latest = await graphSemanticSnapshotFor(current.editor.document);
@@ -1140,6 +1147,11 @@ export const registerVscodeReferencePickFeature = ({
             latest.rootDocumentId !== graphSemantic.rootDocumentId || latest.graphRevision !== graphSemantic.graphRevision ||
             latest.documentVersion !== current.documentVersion || current.editor.document.getText() !== capturedSource) {
             throw new Error("Graph Pick authority changed during preparation");
+          }
+          const graphStillCurrent = verify ? await verify(graphSemantic) : undefined;
+          if (active !== current) return;
+          if (verify && (!graphStillCurrent?.() || current.editor.document.getText() !== capturedSource)) {
+            throw new Error("Saved graph changed during Pick evaluation");
           }
           const graphSnapshot = projectReferencePickGraphSnapshot({ request: message, semantic: graphSemantic, evaluation });
           if (!graphSnapshot) throw new Error("Graph Pick projection unavailable");

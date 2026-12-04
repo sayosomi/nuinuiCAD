@@ -7,6 +7,9 @@ export type VscodeWebviewSessionBase = {
   surfaceKind: VscodeWebviewSurfaceKind;
   receiveMultiDocumentGraphPublication?: (publication: VscodeMultiDocumentGraphPublication) => void;
   observeMultiDocumentGraphPublication?: VscodeWebviewGraphPublicationObservation;
+  trackMultiDocumentGraphDelivery?: (
+    publication: VscodeMultiDocumentGraphPublication, delivered: Promise<boolean> | false
+  ) => void;
 };
 
 export const vscodeWebviewSessionKey = (
@@ -113,15 +116,27 @@ export class VscodeWebviewSessionRegistry<T extends VscodeWebviewSessionBase> {
     if (typeof postMessage !== "function") return;
     const hostDocumentUri = session.hostDocumentUri;
     const message = hostDocumentUri ? { ...publication, hostDocumentUri } : publication;
-    void postMessage.call((session as PostableSession).panel!.webview, message);
-    if (session.observeMultiDocumentGraphPublication) this.observePublication(session, kind, publication);
+    let posted: unknown;
+    try {
+      posted = postMessage.call((session as PostableSession).panel!.webview, message);
+    } catch (error) {
+      session.trackMultiDocumentGraphDelivery?.(publication, false);
+      throw error;
+    }
+    const observed = !session.observeMultiDocumentGraphPublication || this.observePublication(session, kind, publication);
+    if (session.trackMultiDocumentGraphDelivery) {
+      const delivered = Promise.resolve(posted).then(value => value === true, () => false);
+      session.trackMultiDocumentGraphDelivery(publication, observed ? delivered : false);
+    }
   }
 
-  private observePublication(session: T, kind: "dispatch" | "replay", publication: VscodeMultiDocumentGraphPublication): void {
+  private observePublication(session: T, kind: "dispatch" | "replay", publication: VscodeMultiDocumentGraphPublication): boolean {
     try {
       session.observeMultiDocumentGraphPublication?.(kind, publication);
+      return true;
     } catch {
       // Optional phase attribution is passive; publication delivery remains authoritative.
+      return false;
     }
   }
 }

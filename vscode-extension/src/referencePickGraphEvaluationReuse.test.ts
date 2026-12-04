@@ -90,6 +90,43 @@ describe("Canvas-session Reference Pick graph evaluation reuse", () => {
     await expect(owner.decoded(valid)).resolves.toEqual(evaluationPayloadToResult(payload));
   });
 
+  it("retires a malformed Canvas-only response before a same-input retry", async () => {
+    const owner = new ReferencePickGraphEvaluationReuse();
+    const publication = {}, process = {};
+    const validPayload = await payloadFor();
+    const send = vi.fn()
+      .mockResolvedValueOnce({ ...validPayload, errors: undefined })
+      .mockResolvedValueOnce(validPayload);
+    const malformed = owner.request(publication, process, exampleWire, send);
+    await expect(malformed.payload).resolves.toMatchObject({ errors: undefined });
+    const retry = owner.request(publication, process, exampleWire, send);
+    expect(retry).not.toBe(malformed);
+    await expect(owner.decoded(retry)).resolves.toEqual(evaluationPayloadToResult(validPayload));
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("admits only a confirmed current delivery and ignores superseded completions", async () => {
+    const owner = new ReferencePickGraphEvaluationReuse();
+    const first = {}, second = {};
+    let deliverFirst!: (value: boolean) => void;
+    owner.trackDelivery(first, new Promise(resolve => { deliverFirst = resolve; }), () => true);
+    expect(owner.wasIssued(first)).toBe(false);
+    const retired = owner.pendingIssue(first);
+    owner.trackDelivery(second, Promise.resolve(true), () => true);
+    const issued = owner.pendingIssue(second);
+    deliverFirst(true);
+    await expect(retired).resolves.toBe(false);
+    await expect(issued).resolves.toBe(true);
+    expect(owner.wasIssued(first)).toBe(false);
+    expect(owner.wasIssued(second)).toBe(true);
+    owner.trackDelivery(second, Promise.resolve(false), () => true);
+    await Promise.resolve();
+    expect(owner.wasIssued(second)).toBe(false);
+    owner.trackDelivery(second, Promise.resolve(true), () => false);
+    await Promise.resolve();
+    expect(owner.wasIssued(second)).toBe(false);
+  });
+
   it("only accepts complete JSON wire equality, and rejects unserializable input", () => {
     const first = { elements: [], evaluationLimitIndex: 0 };
     expect(referencePickEvaluationWire(first)).toBe(exampleWire);

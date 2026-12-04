@@ -2680,10 +2680,27 @@ describe("VS Code production document lifecycle", () => {
         });
         await replayLate(oldSource);
 
-        await vi.waitFor(() => expect(toView).toContainEqual(expect.objectContaining({
-          type: "multiDocumentGraphPublication", status: "current", documentVersion: document.version
+        const refreshedGraph = await vi.waitFor(() => {
+          const next = toView.findLast(message => message.type === "multiDocumentGraphPublication" &&
+            message.status === "current" && message.documentVersion === document.version);
+          if (!next || next.status !== "current") throw new Error("Missing current graph after edit");
+          return next;
+        });
+        // A published graph is not yet a current rendered frame or copy proof.
+        await vi.waitFor(() => expect(toHost).toContainEqual(expect.objectContaining({
+          type: "canvasFrameDrawn", documentVersion: document.version,
+          graphIdentity: expect.objectContaining({ graphRevision: refreshedGraph.graph.revision })
         })));
         await select(current.id);
+        await vi.waitFor(() => {
+          const proof = toHost.findLast(message => message.type === "canvasReferenceCopyProof" &&
+            message.identity?.documentVersion === document.version && message.identity.runtimeElementId === current.id);
+          if (!proof) throw new Error("Missing copy proof for the refreshed selection");
+          expect(toView).toContainEqual(expect.objectContaining({
+            type: "canvasReferenceCopyProofResult", generation: proof.generation,
+            leaves: expect.arrayContaining([expect.objectContaining({ sourceText: `${current.literal}.start` })])
+          }));
+        });
         const oldGraph = await beginConfirmation();
         const versionBefore = document.version;
         const beforeGraphUpdate = toView.length;
@@ -2721,7 +2738,7 @@ describe("VS Code production document lifecycle", () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1849-eval-")));
     const rootPath = join(directory, "root.nui");
     const libraryPath = join(directory, "library.nui");
-    const source = 'nui 1\nimport "./library.nui" as lib\ninstance Root = lib::M()\n\n';
+    const source = 'nui 1\nimport "./library.nui" as lib\ninstance Root = lib::M()\npoint A = coordinate(x: 0, y: 0)\npoint B = offset(from: A, dx: 10, dy: 0)\n\n';
     const library = "nui 1\nexport module M() {\n  export line Out = segment(start: (0, 0), end: (10, 0))\n}\n";
     const host = createVscodeModuleMultiDocumentHost();
     const rust = createRustStdioParityClient(process.cwd(), {
@@ -2729,19 +2746,27 @@ describe("VS Code production document lifecycle", () => {
     });
     const evaluate = vi.fn(rust.evaluateInput);
     let panel: TestPanel | undefined;
+    const { ReferencePickGraphEvaluationReuse } = await import("./referencePickGraphEvaluationReuse");
+    const joinGraphRequest = vi.spyOn(ReferencePickGraphEvaluationReuse.prototype, "request");
     try {
       await writeFile(rootPath, source);
       await writeFile(libraryPath, library);
       const document = documentFor(rootPath, `file://${rootPath}`, source);
       document.languageId = "nui";
       const editor = editorFor(document);
-      const position = { line: 3, character: 0 };
-      Object.assign(editor.selection, { anchor: position, active: position, start: position, end: position, isEmpty: true });
+      const select = (offset: number) => {
+        const lines = source.slice(0, offset).split("\n");
+        const position = { line: lines.length - 1, character: lines.at(-1)!.length };
+        Object.assign(editor.selection, { anchor: position, active: position, start: position, end: position, isEmpty: true });
+      };
+      select(source.length);
       mocks.evaluateRust = evaluate;
       setup(false, editor, [document], undefined, () => host.start());
       mocks.showTextDocument.mockResolvedValue(editor);
       const canvas = panel = openPanelFor(editor);
-      canvas.webview.postMessage.mockResolvedValue(true);
+      let acceptsGraph: boolean | Promise<boolean> = true;
+      canvas.webview.postMessage.mockImplementation(async (message: ExtensionToVscodeMessage) =>
+        message.type !== "multiDocumentGraphPublication" || acceptsGraph);
       const primary = rawMessageHandlerFor(canvas);
       const listeners = new Set<(message: unknown) => unknown>();
       canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
@@ -2768,17 +2793,21 @@ describe("VS Code production document lifecycle", () => {
         if (response?.type !== "rustEvaluationResponse") throw new Error("Missing Canvas Rust response");
         return response.payload as EvaluationPayload;
       };
-      const pick = async (expectedRevision: number) => {
-        const from = messages().length;
-        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+      const startPick = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!;
+      const pick = async (expectedRevision: number, mode = "browse", from = messages().length, start = true) => {
+        if (start) await startPick();
         const request = await vi.waitFor(() => {
           const start = messages().slice(from).find(m => m.type === "referencePickStartRequest");
           if (!start || !start.graphSnapshot) throw new Error("Missing Host Pick projection");
           return start;
         });
-        expect(request.mode).toBe("browse");
+        expect(request.mode).toBe(mode);
         expect(request.graphSnapshot?.graphRevision).toBe(expectedRevision);
-        expect(request.graphSnapshot?.result.browseReferences).toContainEqual({ base: "Root::Out" });
+        if (mode === "browse") {
+          expect(request.graphSnapshot?.result.browseReferences).toContainEqual({ base: "Root::Out" });
+        } else {
+          expect(request.graphSnapshot?.result.candidateReferences).toContainEqual({ base: "A" });
+        }
         for (const listener of listeners) {
           listener({ ...request.graphSnapshot?.result, status: "canceled" });
         }
@@ -2786,27 +2815,146 @@ describe("VS Code production document lifecycle", () => {
       };
       await mainHandle({ type: "webviewReady" });
       const first = await waitForPublication();
+      // A real renderer may request Rust before postMessage reports success.
+      acceptsGraph = false;
       await mainHandle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
-      const initial = await requestCanvas(41, first);
+      let issuePublication!: (accepted: boolean) => void;
+      acceptsGraph = new Promise<boolean>(resolve => { issuePublication = resolve; });
+      await mainHandle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      let initial: EvaluationPayload;
+      try {
+        initial = await requestCanvas(41, first); // Do not hold Canvas pending the delivery result.
+      } finally {
+        issuePublication(true);
+        acceptsGraph = true;
+      }
       expect(initial.computedGeometry).toContainEqual(expect.objectContaining({ kind: "line", end: expect.objectContaining({ x: 10, y: 0 }) }));
       const started = await pick(first.publication.graph.revision);
       const repeated = await pick(first.publication.graph.revision);
       expect(repeated.requestId).not.toBe(started.requestId);
       expect(evaluate).toHaveBeenCalledTimes(1);
 
+      const target = source.indexOf("from: A") + "from: ".length;
+      select(target);
+      const sharedTarget = await pick(first.publication.graph.revision, "target-bound");
+      expect(evaluate).toHaveBeenCalledTimes(1);
+      expect(sharedTarget.targetProof).toBeTruthy();
+
+      // Force a real independent Rust evaluation of the same target through the
+      // ordinary Host route: this replay has not reached the Canvas.
+      acceptsGraph = false;
+      await mainHandle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      const separateTarget = await pick(first.publication.graph.revision, "target-bound");
+      expect(evaluate).toHaveBeenCalledTimes(2);
+      expect(evaluate.mock.calls[1]?.[0]).toEqual(evaluate.mock.calls[0]?.[0]);
+      expect(sharedTarget.targetProof).toEqual(separateTarget.targetProof);
+      const comparable = (request: typeof sharedTarget) => {
+        const { result, ...projection } = request.graphSnapshot!;
+        return { ...projection, result: { ...result, requestId: 0 } };
+      };
+      expect(comparable(sharedTarget)).toEqual(comparable(separateTarget));
+      acceptsGraph = true;
+      await mainHandle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      await requestCanvas(43, first);
+      expect(evaluate).toHaveBeenCalledTimes(3);
+
+      // A save observation is registered before its file read finishes.
+      const observedHost = host as unknown as {
+        savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void>;
+        readSavedSnapshot(uri: vscode.Uri): Promise<unknown>;
+      };
+      const readSaved = observedHost.readSavedSnapshot.bind(observedHost);
+      let releaseSaved!: () => void;
+      const holdSaved = new Promise<void>(resolve => { releaseSaved = resolve; });
+      const read = vi.spyOn(observedHost, "readSavedSnapshot")
+        .mockImplementationOnce(async uri => { await holdSaved; return readSaved(uri); });
       await writeFile(libraryPath, library.replace("(10, 0)", "(15, 0)"));
-      const observedHost = host as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> };
-      await observedHost.savedFileChanged(vscode.Uri.file(libraryPath), "change");
+      const save = observedHost.savedFileChanged(vscode.Uri.file(libraryPath), "change");
+      try {
+        await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+        const from = messages().length;
+        const errors = mocks.showErrorMessage.mock.calls.length;
+        await startPick();
+        await vi.waitFor(() => expect(mocks.showErrorMessage.mock.calls.length).toBe(errors + 1));
+        expect(messages().slice(from).some(m => m.type === "referencePickStartRequest")).toBe(false);
+        expect(evaluate).toHaveBeenCalledTimes(3);
+      } finally {
+        releaseSaved();
+        await save;
+        read.mockRestore();
+      }
+
       const changed = await waitForPublication(first.publication.graph.revision);
       expect(changed.publication.documentVersion).toBe(first.publication.documentVersion);
       await mainHandle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
-      await pick(changed.publication.graph.revision); // Pick first for the new publication.
-      expect(evaluate).toHaveBeenCalledTimes(2);
-      expect(JSON.stringify(evaluate.mock.calls[1]?.[0])).not.toBe(JSON.stringify(evaluate.mock.calls[0]?.[0]));
-      const latest = await requestCanvas(42, changed);
+      let releaseRust!: () => void;
+      const holdRust = new Promise<void>(resolve => { releaseRust = resolve; });
+      evaluate.mockImplementationOnce(async input => { await holdRust; return rust.evaluateInput(input); });
+      const from = messages().length;
+      const joinCount = joinGraphRequest.mock.calls.length;
+      let canvasWait: ReturnType<typeof requestCanvas> | undefined;
+      try {
+        await startPick();
+        await vi.waitFor(() => expect(joinGraphRequest.mock.calls.length).toBe(joinCount + 1));
+        canvasWait = requestCanvas(42, changed);
+        await vi.waitFor(() => expect(joinGraphRequest.mock.calls.length).toBe(joinCount + 2));
+        expect(evaluate).toHaveBeenCalledTimes(4);
+        expect(joinGraphRequest.mock.results.at(-1)?.value).toBe(joinGraphRequest.mock.results.at(-2)?.value);
+        // A second real invocation cancels the in-flight Pick without canceling the shared Canvas work.
+        await startPick();
+        await vi.waitFor(() => expect(messages().slice(from)).toContainEqual(
+          expect.objectContaining({ type: "referencePickCancelRequest" })
+        ));
+      } finally {
+        releaseRust();
+      }
+      if (!canvasWait) throw new Error("Canvas did not join the held Pick evaluation");
+      const latest = await canvasWait;
+      const successor = await pick(changed.publication.graph.revision, "target-bound", from, false);
+      const canceled = messages().slice(from).find(m => m.type === "referencePickCancelRequest");
+      expect(canceled?.requestId).not.toBe(successor.requestId);
+      expect(messages().slice(from).filter(m => m.type === "referencePickStartRequest")).toHaveLength(1);
       expect(latest.computedGeometry).toContainEqual(expect.objectContaining({ kind: "line", end: expect.objectContaining({ x: 15, y: 0 }) }));
-      expect(evaluate).toHaveBeenCalledTimes(2);
+      expect(evaluate).toHaveBeenCalledTimes(4);
+
+      // A different open TextDocument with the exact URI cannot claim proof.
+      mocks.textDocuments = [{ ...document }];
+      try {
+        await requestCanvas(44, changed);
+        expect(evaluate).toHaveBeenCalledTimes(5);
+      } finally {
+        mocks.textDocuments = [document];
+      }
+
+      // Even when the evaluation starts while current, a save queued during
+      // Rust work must be checked at the candidate-publication boundary.
+      acceptsGraph = false;
+      await mainHandle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      let finishEvaluation!: () => void;
+      const holdEvaluation = new Promise<void>(resolve => { finishEvaluation = resolve; });
+      evaluate.mockImplementationOnce(async input => { await holdEvaluation; return rust.evaluateInput(input); });
+      const pendingStart = messages().length;
+      await startPick();
+      await vi.waitFor(() => expect(evaluate).toHaveBeenCalledTimes(6));
+      let finishSecondSave!: () => void;
+      const holdSecondSave = new Promise<void>(resolve => { finishSecondSave = resolve; });
+      const nextRead = vi.spyOn(observedHost, "readSavedSnapshot")
+        .mockImplementationOnce(async uri => { await holdSecondSave; return readSaved(uri); });
+      await writeFile(libraryPath, library.replace("(10, 0)", "(20, 0)"));
+      const secondSave = observedHost.savedFileChanged(vscode.Uri.file(libraryPath), "change");
+      try {
+        const errors = mocks.showErrorMessage.mock.calls.length;
+        finishEvaluation();
+        await vi.waitFor(() => expect(mocks.showErrorMessage.mock.calls.length).toBe(errors + 1));
+        expect(messages().slice(pendingStart).some(m => m.type === "referencePickStartRequest")).toBe(false);
+      } finally {
+        finishEvaluation();
+        finishSecondSave();
+        await secondSave;
+        nextRead.mockRestore();
+      }
     } finally {
+      joinGraphRequest.mockRestore();
       panel?.dispose();
       host.dispose();
       rust.dispose();
