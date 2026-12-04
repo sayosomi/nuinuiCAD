@@ -56,6 +56,60 @@ const segmentsForGeometry = (geometry: LineLikeGeometry): ComputedOffsetLineSegm
   return geometry.segments.map((segment) => ({ ...segment }));
 };
 
+type JoinedPathOrientationAttempt =
+  | { orientedSources: LineLikeGeometry[] }
+  | { failure: { kind: "continuity" | "closure"; message: string } };
+
+const orientJoinedPathSources = (
+  sources: readonly LineLikeGeometry[],
+  pathNames: readonly string[],
+  elementName: string,
+  closed: boolean,
+  reverseFirst: boolean
+): JoinedPathOrientationAttempt => {
+  const orientedSources: LineLikeGeometry[] = [];
+  for (const [index, authoredSource] of sources.entries()) {
+    const source = index === 0 && reverseFirst
+      ? reverseLineLikeGeometry(authoredSource)
+      : authoredSource;
+    const endpoints = endpointsForGeometry(source);
+    const currentEnd = orientedSources.length > 0
+      ? endpointsForGeometry(orientedSources.at(-1)!)?.end
+      : undefined;
+    if (currentEnd && endpoints) {
+      if (endpointDistance(endpoints.start, currentEnd) <= EPSILON) {
+        orientedSources.push(source);
+      } else if (endpointDistance(endpoints.end, currentEnd) <= EPSILON) {
+        orientedSources.push(reverseLineLikeGeometry(source));
+      } else {
+        const pathName = pathNames[index] ?? `paths[${index}]`;
+        return {
+          failure: {
+            kind: "continuity",
+            message: `${elementName} の path「${pathName}」は現在の chain end に接続していません。path の順序または向きを確認してください。`
+          }
+        };
+      }
+    } else {
+      orientedSources.push(source);
+    }
+  }
+
+  const first = orientedSources[0];
+  const last = orientedSources.at(-1);
+  const firstEndpoints = first ? endpointsForGeometry(first) : null;
+  const lastEndpoints = last ? endpointsForGeometry(last) : null;
+  if (closed && firstEndpoints && lastEndpoints && endpointDistance(lastEndpoints.end, firstEndpoints.start) > EPSILON) {
+    return {
+      failure: {
+        kind: "closure",
+        message: `${elementName} は closed: true ですが、最後の path.end が最初の path.start に接続していません。閉じるための線分は自動生成されません。`
+      }
+    };
+  }
+  return { orientedSources };
+};
+
 export const evaluateJoinedPathElement = (element: CadElement, context: ElementEvaluationContext) => {
   if (element.type !== "joinedPath") return false;
   const { computedGeometry, elementsById, errors, disabledByGroupId } = context;
@@ -65,7 +119,8 @@ export const evaluateJoinedPathElement = (element: CadElement, context: ElementE
     return true;
   }
 
-  const orientedSources: LineLikeGeometry[] = [];
+  const sources: LineLikeGeometry[] = [];
+  const pathNames: string[] = [];
   for (const [index, { elementId: pathId, geometry }] of inputs.entries()) {
     const source = geometry && ("elementId" in geometry ? geometry : materializeGeometryValue(element, geometry));
     const pathName = pathId ? elementsById.get(pathId)?.name ?? pathId : `paths[${index}]`;
@@ -80,36 +135,26 @@ export const evaluateJoinedPathElement = (element: CadElement, context: ElementE
       errors.push(geometryError(element, `${element.name} の path「${pathName}」には有効な始点または終点がありません。`));
       return true;
     }
-    if (orientedSources.length === 0) {
-      orientedSources.push(source);
-      continue;
-    }
-    const currentEnd = endpointsForGeometry(orientedSources.at(-1)!)?.end;
-    if (!currentEnd) return true;
-    if (endpointDistance(endpoints.start, currentEnd) <= EPSILON) {
-      orientedSources.push(source);
-    } else if (endpointDistance(endpoints.end, currentEnd) <= EPSILON) {
-      orientedSources.push(reverseLineLikeGeometry(source));
-    } else {
-      errors.push(geometryError(
-        element,
-        `${element.name} の path「${pathName}」は現在の chain end に接続していません。path の順序または向きを確認してください。`
-      ));
-      return true;
-    }
+    sources.push(source);
+    pathNames.push(pathName);
+  }
+
+  const authoredAttempt = orientJoinedPathSources(sources, pathNames, element.name, element.closed, false);
+  let orientedSources = "orientedSources" in authoredAttempt ? authoredAttempt.orientedSources : undefined;
+  if (!orientedSources && sources.length >= 2) {
+    const reversedFirstAttempt = orientJoinedPathSources(sources, pathNames, element.name, element.closed, true);
+    if ("orientedSources" in reversedFirstAttempt) orientedSources = reversedFirstAttempt.orientedSources;
+  }
+  if (!orientedSources) {
+    const failure = "failure" in authoredAttempt ? authoredAttempt.failure : undefined;
+    errors.push(geometryError(element, failure?.message ?? `${element.name} の join geometry を構成できません。`));
+    return true;
   }
 
   const first = orientedSources[0]!;
   const last = orientedSources.at(-1)!;
   const firstEndpoints = endpointsForGeometry(first)!;
   const lastEndpoints = endpointsForGeometry(last)!;
-  if (element.closed && endpointDistance(lastEndpoints.end, firstEndpoints.start) > EPSILON) {
-    errors.push(geometryError(
-      element,
-      `${element.name} は closed: true ですが、最後の path.end が最初の path.start に接続していません。閉じるための線分は自動生成されません。`
-    ));
-    return true;
-  }
 
   const segments = orientedSources.flatMap(segmentsForGeometry);
   const measurements = offsetLineEndpointMeasurements(segments);

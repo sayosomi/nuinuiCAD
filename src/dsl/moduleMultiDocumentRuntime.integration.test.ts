@@ -2367,21 +2367,53 @@ line Joined = join(paths: paths, closed: false)`, "Root", true);
     });
   });
 
-  it.each(["TypeScript", "Rust"])("%s preserves the original reversed-list discontinuity through both Join forms", async engine => {
-    const compiled = await compile(`line A = segment(start: (0, 0), end: (10, 0))
+  it.each(["TypeScript", "Rust"].flatMap(engine => [false, true].map(disconnected => ({ engine, disconnected }))))(
+    "$engine preserves per-instance Join orientation and diagnostics (disconnected=$disconnected)",
+    async ({ engine, disconnected }) => {
+      const compiled = await compile(`line A = segment(start: (0, 0), end: (10, 0))
 line B = segment(start: (10, 0), end: (20, 0))
-const paths: path[] = if (flag) { [A, B] } else { [B, A] }
+line Gap = segment(start: (30, 0), end: (40, 0))
+const paths: path[] = if (flag) { [A, B] } else { [B, ${disconnected ? "Gap" : "A"}] }
 line Joined = join(paths: paths, closed: false)
 const joined: path = join(paths: paths, closed: false)`, "local", true);
-    const result = await evaluate(compiled, engine);
-    expect(result.errors).toEqual([expect.objectContaining({ elementName: "Joined", message: expect.stringContaining("chain end") })]);
-    expect(result.geometryValueErrors).toEqual([expect.objectContaining({ message: expect.stringMatching(/not continuous/i) })]);
-    const joined = [...result.computedGeometry.values()].filter(value => value.name === "Joined");
-    expect(joined).toMatchObject([{ length: 20, start: point(0, 0), end: point(20, 0) }]);
-    const values = [...result.computedGeometryValues!.values()];
-    expect(values).toHaveLength(1);
-    expect(values[0]!.occurrence.instancePath).not.toEqual(result.geometryValueErrors![0]!.occurrence.instancePath);
-  });
+      const result = await evaluate(compiled, engine);
+      const joinedId = (group: string) => {
+        const elements = compiled.document!.elements;
+        const parent = elements.find(element => element.name === group)!;
+        return elements.find(element => element.name === "Joined" && element.parentGroupId === parent.id)!.id;
+      };
+      const forward = {
+        kind: "joinedPath", length: 20, closed: false, start: point(0, 0), end: point(20, 0),
+        segments: [edge(point(0, 0), point(10, 0)), edge(point(10, 0), point(20, 0))]
+      };
+      const reverse = {
+        kind: "joinedPath", length: 20, closed: false, start: point(20, 0), end: point(0, 0),
+        segments: [edge(point(20, 0), point(10, 0)), edge(point(10, 0), point(0, 0))]
+      };
+      expect(result.computedGeometry.get(joinedId("First"))).toMatchObject(forward);
+      const values = [...result.computedGeometryValues!.values()];
+      if (disconnected) {
+        expect(result.computedGeometry.get(joinedId("Second"))).toBeUndefined();
+        expect(result.errors).toEqual([expect.objectContaining({
+          elementId: joinedId("Second"), elementName: "Joined", message: expect.stringContaining("chain end")
+        })]);
+        expect(result.geometryValueErrors).toEqual([expect.objectContaining({ message: expect.stringMatching(/not continuous/i) })]);
+        expect(values).toHaveLength(1);
+        expect(values[0]!.value).toMatchObject(forward);
+        expect(values[0]!.occurrence.instancePath).not.toEqual(result.geometryValueErrors![0]!.occurrence.instancePath);
+      } else {
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors).toEqual([]);
+        expect(result.computedGeometry.get(joinedId("Second"))).toMatchObject(reverse);
+        expect(values).toHaveLength(2);
+        for (const expected of [forward, reverse]) {
+          const actual = values.find(({ value }) => value.kind === "joinedPath" && value.start?.x === expected.start.x);
+          expect(actual?.value).toMatchObject(expected);
+        }
+        expect(values[0]!.occurrence.instancePath).not.toEqual(values[1]!.occurrence.instancePath);
+      }
+    }
+  );
 
   it.each(["TypeScript", "Rust"])("%s distinguishes empty and unavailable selected inputs", async engine => {
     const compiled = await compile(`${edges}

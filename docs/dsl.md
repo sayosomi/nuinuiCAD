@@ -220,11 +220,17 @@ values require at least two points and closed values at least three. Pure
 or a drawable `joinedPath` line element. `paths` accepts a `path[]` value (and
 the existing directional `line[]` to `path[]` covariance); authored order and
 duplicates are preserved. Each later path must meet the current chain end at
-either authored endpoint, reversing only the computed view when its authored
-end matches. `closed: true` validates the final-to-first connection without
-adding a closing segment. Discontinuities and empty path lists are errors.
-The joined result preserves source primitives and exposes the common path
-length, endpoint, and tangent measurements. Pure
+its authored start, or its computed view is reversed when its authored end
+matches. The evaluator first tries the first path in authored orientation. If
+continuity or closure validation fails and at least two paths were supplied, it
+retries once with the first path reversed; later paths keep the same
+start-first orientation rule. The first successful candidate wins, preserving
+authored-first priority when both work. If both fail, the authored attempt's
+continuity or closure error is reported. Dependency, invalid-input, and
+unsupported-geometry failures do not trigger a retry. `closed: true` validates
+the final-to-first connection without adding a closing segment. Discontinuities
+and empty path lists are errors. The joined result preserves source primitives
+and exposes the common path length, endpoint, and tangent measurements. Pure
 `offset(from: ..., dx: ..., dy: ...)` produces an identity-free `point` using
 the drawable point offset semantics, and
 `offset(sources: ..., distance: ..., side: ..., closed: ..., suppressTrimWarnings: ...)`

@@ -429,6 +429,343 @@ fn input(elements: Vec<Value>, program: Vec<Value>) -> EvaluationInput {
 }
 
 #[test]
+fn pure_join_reverses_its_first_resolved_drawable_path_without_mutating_inputs() {
+    let target = |statement_id: &str, statement_index| {
+        json!({
+            "kind": "drawable",
+            "statementId": statement_id,
+            "statementIndex": statement_index,
+            "geometryType": "line",
+            "stagePath": ["final"]
+        })
+    };
+    let occurrence = json!({ "sourceStatementId": "value:joined", "instancePath": [] });
+    let program = vec![json!({
+        "sourceStatementId": "value:joined",
+        "sourceStatementIndex": 7,
+        "declaredInterfaceType": "path",
+        "occurrence": occurrence,
+        "executionPosition": 7.0,
+        "construction": {
+            "kind": "joinedPath",
+            "paths": [target("first", 4), target("second", 5), target("third", 6)],
+            "closed": boolean(false)
+        }
+    })];
+    let result = evaluate_document_input(input(
+        vec![
+            super::edge_extend_test_support::free_point("a10", "A10", 10.0, 0.0),
+            super::edge_extend_test_support::free_point("a0", "A0", 0.0, 0.0),
+            super::edge_extend_test_support::free_point("b20", "B20", 20.0, 0.0),
+            super::edge_extend_test_support::free_point("c30", "C30", 30.0, 0.0),
+            super::edge_extend_test_support::line("first", "First", "a10", "a0"),
+            super::edge_extend_test_support::line("second", "Second", "a10", "b20"),
+            super::edge_extend_test_support::line("third", "Third", "b20", "c30"),
+        ],
+        program,
+    ));
+
+    assert!(
+        result.errors.is_empty(),
+        "unexpected diagnostics: {:?}",
+        result.errors
+    );
+    assert!(
+        result.geometry_value_errors.is_empty(),
+        "unexpected value diagnostics: {:?}",
+        result.geometry_value_errors
+    );
+    assert_eq!(result.computed_geometry_values.len(), 1);
+    let joined = &result.computed_geometry_values[0]["value"];
+    assert_eq!(joined["kind"], json!("joinedPath"));
+    assert_eq!(joined["start"], json!({"x": 0.0, "y": 0.0}));
+    assert_eq!(joined["end"], json!({"x": 30.0, "y": 0.0}));
+    assert_eq!(joined["closed"], json!(false));
+    assert_eq!(joined["length"], json!(30.0));
+    assert_eq!(joined["segments"].as_array().unwrap().len(), 3);
+    assert_eq!(joined["segments"][0]["start"], json!({"x": 0.0, "y": 0.0}));
+    assert_eq!(joined["segments"][2]["end"], json!({"x": 30.0, "y": 0.0}));
+    let source = result
+        .computed_geometry
+        .iter()
+        .find(|geometry| geometry["elementId"] == "first")
+        .unwrap();
+    assert_eq!(source["start"]["x"], json!(10.0));
+    assert_eq!(source["end"]["x"], json!(0.0));
+}
+
+#[test]
+fn pure_join_first_path_retry_uses_shared_epsilon_without_snapping() {
+    let program = vec![json!({
+        "sourceStatementId": "value:epsilon_join",
+        "sourceStatementIndex": 6,
+        "declaredInterfaceType": "path",
+        "occurrence": { "sourceStatementId": "value:epsilon_join", "instancePath": [] },
+        "executionPosition": 6.0,
+        "construction": {
+            "kind": "joinedPath",
+            "paths": [
+                { "kind": "drawable", "statementId": "first", "statementIndex": 4, "geometryType": "line", "stagePath": ["final"] },
+                { "kind": "drawable", "statementId": "near", "statementIndex": 5, "geometryType": "line", "stagePath": ["final"] }
+            ],
+            "closed": boolean(false)
+        }
+    })];
+    let result = evaluate_document_input(input(
+        vec![
+            super::edge_extend_test_support::free_point("a10", "A10", 10.0, 10.0),
+            super::edge_extend_test_support::free_point("a0", "A0", 0.0, 10.0),
+            super::edge_extend_test_support::free_point(
+                "near_start",
+                "Near Start",
+                10.0 + 0.5e-9,
+                10.0,
+            ),
+            super::edge_extend_test_support::free_point("near_end", "Near End", 20.0, 10.0),
+            super::edge_extend_test_support::line("first", "First", "a10", "a0"),
+            super::edge_extend_test_support::line("near", "Near", "near_start", "near_end"),
+        ],
+        program,
+    ));
+
+    assert!(
+        result.errors.is_empty(),
+        "unexpected diagnostics: {:?}",
+        result.errors
+    );
+    assert!(
+        result.geometry_value_errors.is_empty(),
+        "unexpected value diagnostics: {:?}",
+        result.geometry_value_errors
+    );
+    let joined = &result.computed_geometry_values[0]["value"];
+    assert_eq!(joined["start"], json!({ "x": 0.0, "y": 10.0 }));
+    assert_eq!(joined["segments"][1]["start"]["x"], json!(10.0 + 0.5e-9));
+    let source = result
+        .computed_geometry
+        .iter()
+        .find(|geometry| geometry["elementId"] == "first")
+        .unwrap();
+    assert_eq!(source["start"]["x"], json!(10.0));
+    assert_eq!(source["end"]["x"], json!(0.0));
+}
+
+#[test]
+fn pure_join_retries_when_only_authored_closure_fails() {
+    let target = |statement_id: &str, statement_index| {
+        json!({
+            "kind": "drawable",
+            "statementId": statement_id,
+            "statementIndex": statement_index,
+            "geometryType": "line",
+            "stagePath": ["final"]
+        })
+    };
+    let entry = |name: &str, statement_index: usize, closed| {
+        json!({
+            "sourceStatementId": name,
+            "sourceStatementIndex": statement_index,
+            "declaredInterfaceType": "path",
+            "occurrence": { "sourceStatementId": name, "instancePath": [] },
+            "executionPosition": statement_index as f64,
+            "construction": {
+                "kind": "joinedPath",
+                "paths": [target("a", 4), target("b", 5)],
+                "closed": boolean(closed)
+            }
+        })
+    };
+    let result = evaluate_document_input(input(
+        vec![
+            super::edge_extend_test_support::free_point("a_start", "A Start", 0.0, 160.0),
+            super::edge_extend_test_support::free_point("a_end", "A End", 1.5e-9, 160.0),
+            super::edge_extend_test_support::free_point("b_start", "B Start", 0.75e-9, 160.0),
+            super::edge_extend_test_support::free_point("b_end", "B End", 2.0e-9, 160.0),
+            super::edge_extend_test_support::line("a", "A", "a_start", "a_end"),
+            super::edge_extend_test_support::line("b", "B", "b_start", "b_end"),
+        ],
+        vec![
+            entry("value:open", 6, false),
+            entry("value:closed", 7, true),
+        ],
+    ));
+
+    assert!(
+        result.errors.is_empty(),
+        "unexpected diagnostics: {:?}",
+        result.errors
+    );
+    assert!(
+        result.geometry_value_errors.is_empty(),
+        "unexpected value diagnostics: {:?}",
+        result.geometry_value_errors
+    );
+    let open = &result.computed_geometry_values[0]["value"];
+    assert_eq!(open["closed"], json!(false));
+    assert_eq!(open["segments"].as_array().unwrap().len(), 2);
+    assert_eq!(open["start"]["x"], json!(0.0));
+    assert_eq!(open["start"]["y"], json!(160.0));
+    assert_eq!(open["end"]["x"], json!(2.0e-9));
+    assert_eq!(open["end"]["y"], json!(160.0));
+    assert_eq!(open["segments"][0]["start"]["x"], json!(0.0));
+    assert_eq!(open["segments"][0]["start"]["y"], json!(160.0));
+    assert_eq!(open["segments"][0]["end"]["x"], json!(1.5e-9));
+    assert_eq!(open["segments"][0]["end"]["y"], json!(160.0));
+    assert_eq!(open["segments"][1]["start"]["x"], json!(0.75e-9));
+    assert_eq!(open["segments"][1]["start"]["y"], json!(160.0));
+    assert_eq!(open["segments"][1]["end"]["x"], json!(2.0e-9));
+    assert_eq!(open["segments"][1]["end"]["y"], json!(160.0));
+    assert!((open["length"].as_f64().unwrap() - 2.75e-9).abs() < 1e-24);
+
+    let closed = &result.computed_geometry_values[1]["value"];
+    assert_eq!(closed["closed"], json!(true));
+    assert_eq!(closed["start"]["x"], json!(1.5e-9));
+    assert_eq!(closed["start"]["y"], json!(160.0));
+    assert_eq!(closed["end"]["x"], json!(2.0e-9));
+    assert_eq!(closed["end"]["y"], json!(160.0));
+    assert_eq!(closed["segments"].as_array().unwrap().len(), 2);
+    assert_eq!(closed["segments"][0]["start"]["x"], json!(1.5e-9));
+    assert_eq!(closed["segments"][0]["start"]["y"], json!(160.0));
+    assert_eq!(closed["segments"][0]["end"]["x"], json!(0.0));
+    assert_eq!(closed["segments"][0]["end"]["y"], json!(160.0));
+    assert_eq!(closed["segments"][1]["start"]["x"], json!(0.75e-9));
+    assert_eq!(closed["segments"][1]["start"]["y"], json!(160.0));
+    assert_eq!(closed["segments"][1]["end"]["x"], json!(2.0e-9));
+    assert_eq!(closed["segments"][1]["end"]["y"], json!(160.0));
+    assert!((closed["length"].as_f64().unwrap() - 2.75e-9).abs() < 1e-24);
+
+    let a = result
+        .computed_geometry
+        .iter()
+        .find(|geometry| geometry["elementId"] == "a")
+        .unwrap();
+    let b = result
+        .computed_geometry
+        .iter()
+        .find(|geometry| geometry["elementId"] == "b")
+        .unwrap();
+    assert_eq!(a["start"]["x"], json!(0.0));
+    assert_eq!(a["start"]["y"], json!(160.0));
+    assert_eq!(a["end"]["x"], json!(1.5e-9));
+    assert_eq!(a["end"]["y"], json!(160.0));
+    assert_eq!(b["start"]["x"], json!(0.75e-9));
+    assert_eq!(b["start"]["y"], json!(160.0));
+    assert_eq!(b["end"]["x"], json!(2.0e-9));
+    assert_eq!(b["end"]["y"], json!(160.0));
+}
+
+#[test]
+fn pure_join_uses_computed_reversed_arc_endpoint_at_epsilon_boundary() {
+    let radius = 20_000_000.0_f64;
+    let authored_start_y = radius * 0.1_f64.to_radians().sin();
+    let reversed_end_y = radius * ((0.1_f64 + 179.9_f64) - 179.9_f64).to_radians().sin();
+    let actual_tail_y = 34_906.56731796444_f64;
+    let authored_tail_y = 34_906.56731796642_f64;
+    assert!((reversed_end_y - actual_tail_y).abs() < 1e-9);
+    assert!((reversed_end_y - authored_tail_y).abs() > 1e-9);
+    assert!((authored_start_y - authored_tail_y).abs() < 1e-9);
+
+    let occurrence = |name: &str| json!({ "sourceStatementId": name, "instancePath": [] });
+    let entry = |name: &str, index: usize, construction: Value| {
+        json!({
+            "sourceStatementId": name,
+            "sourceStatementIndex": index,
+            "declaredInterfaceType": "path",
+            "occurrence": occurrence(name),
+            "executionPosition": index as f64,
+            "construction": construction
+        })
+    };
+    let target = |name: &str, index: usize| {
+        json!({
+            "kind": "geometryValue",
+            "statementId": name,
+            "statementIndex": index,
+            "geometryType": "path",
+            "occurrence": occurrence(name)
+        })
+    };
+    let point = |x: f64, y: f64| json!({ "kind": "coordinate", "x": number(x), "y": number(y) });
+    let segment = |y: f64| {
+        json!({
+            "kind": "segment",
+            "start": point(19_999_969.538265754, y),
+            "end": point(19_999_979.538265754, y)
+        })
+    };
+    let join = |name: &str, index: usize, tail_name: &str, tail_index: usize| {
+        entry(
+            name,
+            index,
+            json!({
+                "kind": "joinedPath",
+                "paths": [target("value:boundary_arc", 0), target(tail_name, tail_index)],
+                "closed": boolean(false)
+            }),
+        )
+    };
+    let result = evaluate_document_input(input(
+        Vec::new(),
+        vec![
+            entry(
+                "value:boundary_arc",
+                0,
+                json!({
+                    "kind": "arc",
+                    "center": point(0.0, 0.0),
+                    "radius": number(radius),
+                    "startAngleDeg": number(0.1),
+                    "endAngleDeg": number(180.0),
+                    "direction": choice("counterclockwise")
+                }),
+            ),
+            entry("value:actual_tail", 1, segment(actual_tail_y)),
+            entry("value:authored_tail", 2, segment(authored_tail_y)),
+            join("value:actual_join", 3, "value:actual_tail", 1),
+            join("value:authored_join", 4, "value:authored_tail", 2),
+        ],
+    ));
+    assert!(result.errors.is_empty());
+    assert_eq!(result.geometry_value_errors.len(), 1);
+    assert_eq!(
+        result.geometry_value_errors[0]
+            .occurrence
+            .source_statement_id,
+        "value:authored_join"
+    );
+    assert_eq!(
+        result.geometry_value_errors[0].message,
+        "join geometry value construction paths are not continuous in the specified order."
+    );
+    let value = |source_id: &str| {
+        result
+            .computed_geometry_values
+            .iter()
+            .find(|entry| entry["occurrence"]["sourceStatementId"] == source_id)
+            .map(|entry| &entry["value"])
+            .expect("successful geometry value")
+    };
+    let arc = value("value:boundary_arc");
+    let actual_tail = value("value:actual_tail");
+    let authored_tail = value("value:authored_tail");
+    let actual = value("value:actual_join");
+    let expected_reversed_end_y = radius * ((0.1_f64 + 179.9_f64) - 179.9_f64).to_radians().sin();
+    assert!(
+        (actual["segments"][0]["end"]["y"].as_f64().unwrap() - expected_reversed_end_y).abs()
+            < 1e-9
+    );
+    assert_eq!(actual["segments"][1]["start"]["y"], json!(actual_tail_y));
+    assert_eq!(arc["startAngleDeg"], json!(0.1));
+    assert_eq!(arc["sweepAngleDeg"], json!(179.9));
+    assert_eq!(actual_tail["start"]["y"], json!(actual_tail_y));
+    assert_eq!(authored_tail["start"]["y"], json!(authored_tail_y));
+    assert!(result
+        .computed_geometry_values
+        .iter()
+        .all(|entry| entry["occurrence"]["sourceStatementId"] != "value:authored_join"));
+}
+
+#[test]
 fn point_references_project_drawable_geometry_values_and_selected_stages() {
     let owner_id = "drawable:line";
     let source_occurrence = GeometryValueOccurrence {

@@ -15,7 +15,7 @@ import {
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
-import type { GeometryInputTarget } from "../src/types/geometry";
+import type { ComputedJoinedPath, GeometryInputTarget } from "../src/types/geometry";
 import {
   evaluateWithRustFixture,
   isCurrentReleaseFixture,
@@ -677,6 +677,164 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     expect(result.computedGeometry.get(joined.id)).toMatchObject({
       kind: "joinedPath", start: { x: 0, y: 20 }, end: { x: 10, y: 20 }
     });
+  }, 30000);
+
+  it("preserves ordered first-path reversal across drawable and pure joined paths", async () => {
+    const fixture = readParityFixture(repoRoot, "nui1-joined-path.nui");
+    expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error") ?? []).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+
+    const results = [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)];
+    const element = (name: string) => fixture.elements.find((candidate) => candidate.name === name)!;
+    const bindingFor = (name: string) => fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find((binding) => binding.name === name);
+    const valueEntryFor = (name: string) => {
+      const binding = bindingFor(name);
+      if (!binding) throw new Error(`missing ${name} binding`);
+      const entry = options.geometryValueProgram?.find((candidate) => candidate.sourceStatementIndex === binding.statementIndex);
+      if (!entry) throw new Error(`missing ${name} geometry value occurrence`);
+      return entry;
+    };
+    const valueFor = (result: ReturnType<typeof evaluationPayloadToResult>, name: string) =>
+      result.computedGeometryValues?.get(geometryValueOccurrenceKey(valueEntryFor(name).occurrence))?.value;
+    const coordinates = (geometry: ComputedJoinedPath) =>
+      geometry.segments.map((segment) => [segment.start.x, segment.start.y, segment.end.x, segment.end.y]);
+
+    for (const result of results) {
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors).toEqual([expect.objectContaining({
+        occurrence: valueEntryFor("BoundaryAuthoredJoin").occurrence,
+        message: "join geometry value construction paths are not continuous in the specified order."
+      })]);
+      const issueJoin = result.computedGeometry.get(element("J").id);
+      if (issueJoin?.kind !== "joinedPath") throw new Error("expected drawable issue join");
+      expect(issueJoin).toMatchObject({
+        pathIds: [element("A").id, element("B").id, element("C").id],
+        start: { x: 0, y: 0 }, end: { x: 30, y: 0 }, length: 30, closed: false
+      });
+      expect(coordinates(issueJoin)).toEqual([
+        [0, 0, 10, 0], [10, 0, 20, 0], [20, 0, 30, 0]
+      ]);
+      expect(result.computedGeometry.get(element("A").id)).toMatchObject({
+        start: { x: 10, y: 0 }, end: { x: 0, y: 0 }
+      });
+
+      const two = result.computedGeometry.get(element("TwoInput").id);
+      if (two?.kind !== "joinedPath") throw new Error("expected two-input join");
+      expect(coordinates(two)).toEqual([[0, 0, 10, 0], [10, 0, 20, 0]]);
+      const startEnd = result.computedGeometry.get(element("StartEnd").id);
+      if (startEnd?.kind !== "joinedPath") throw new Error("expected start-to-end join");
+      expect(coordinates(startEnd)).toEqual([
+        [0, 40, 10, 40], [10, 40, 20, 40], [20, 40, 30, 40]
+      ]);
+      const triangle = result.computedGeometry.get(element("Triangle").id);
+      if (triangle?.kind !== "joinedPath") throw new Error("expected closed triangle");
+      expect(triangle).toMatchObject({ start: { x: 0, y: 80 }, end: { x: 0, y: 80 }, closed: true });
+      expect(triangle.segments).toHaveLength(3);
+      expect(triangle.length).toBeCloseTo(20 + Math.sqrt(200), 10);
+      const authored = result.computedGeometry.get(element("AuthoredFirst").id);
+      if (authored?.kind !== "joinedPath") throw new Error("expected authored-first success");
+      expect(coordinates(authored)).toEqual([[0, 120, 10, 120], [10, 120, 0, 120]]);
+      const single = result.computedGeometry.get(element("Single").id);
+      if (single?.kind !== "joinedPath") throw new Error("expected single-input join");
+      expect(coordinates(single)).toEqual([[10, 0, 0, 0]]);
+      const repeated = result.computedGeometry.get(element("Repeated").id);
+      if (repeated?.kind !== "joinedPath") throw new Error("expected repeated-input join");
+      expect(repeated.pathIds).toEqual([element("A").id, element("A").id]);
+      expect(coordinates(repeated)).toEqual([[10, 0, 0, 0], [0, 0, 10, 0]]);
+
+      const closureOpen = result.computedGeometry.get(element("ClosureOpen").id);
+      const closureRetry = result.computedGeometry.get(element("ClosureRetry").id);
+      if (closureOpen?.kind !== "joinedPath" || closureRetry?.kind !== "joinedPath") {
+        throw new Error("expected closure control and closure-triggered retry results");
+      }
+      expect(closureOpen).toMatchObject({
+        pathIds: [element("ClosureA").id, element("ClosureB").id],
+        start: { x: 0, y: 160 }, end: { x: 2e-9, y: 160 }, closed: false
+      });
+      expect(closureOpen.length).toBeCloseTo(2.75e-9, 16);
+      expect(coordinates(closureOpen)).toEqual([
+        [0, 160, 1.5e-9, 160], [0.75e-9, 160, 2e-9, 160]
+      ]);
+      expect(closureRetry).toMatchObject({
+        pathIds: [element("ClosureA").id, element("ClosureB").id],
+        start: { x: 1.5e-9, y: 160 }, end: { x: 2e-9, y: 160 }, closed: true
+      });
+      expect(closureRetry.length).toBeCloseTo(2.75e-9, 16);
+      expect(coordinates(closureRetry)).toEqual([
+        [1.5e-9, 160, 0, 160], [0.75e-9, 160, 2e-9, 160]
+      ]);
+      expect(result.computedGeometry.get(element("ClosureA").id)).toMatchObject({
+        start: { x: 0, y: 160 }, end: { x: 1.5e-9, y: 160 }
+      });
+      expect(result.computedGeometry.get(element("ClosureB").id)).toMatchObject({
+        start: { x: 0.75e-9, y: 160 }, end: { x: 2e-9, y: 160 }
+      });
+
+      const closureOpenValue = valueFor(result, "ClosureOpenValue");
+      const closureRetryValue = valueFor(result, "ClosureRetryValue");
+      if (closureOpenValue?.kind !== "joinedPath" || closureRetryValue?.kind !== "joinedPath") {
+        throw new Error("expected pure closure control and retry values");
+      }
+      expect(closureOpenValue).toMatchObject({
+        start: { x: 0, y: 160 }, end: { x: 2e-9, y: 160 }, closed: false
+      });
+      expect(closureOpenValue.length).toBeCloseTo(2.75e-9, 16);
+      expect(closureOpenValue.segments.map(({ start, end }) => [start.x, start.y, end.x, end.y]))
+        .toEqual([[0, 160, 1.5e-9, 160], [0.75e-9, 160, 2e-9, 160]]);
+      expect(closureRetryValue).toMatchObject({
+        start: { x: 1.5e-9, y: 160 }, end: { x: 2e-9, y: 160 }, closed: true
+      });
+      expect(closureRetryValue.length).toBeCloseTo(2.75e-9, 16);
+      expect(closureRetryValue.segments.map(({ start, end }) => [start.x, start.y, end.x, end.y]))
+        .toEqual([[1.5e-9, 160, 0, 160], [0.75e-9, 160, 2e-9, 160]]);
+
+      const boundaryArc = valueFor(result, "BoundaryArc");
+      const boundaryActual = valueFor(result, "BoundaryActualJoin");
+      const boundaryAuthored = valueFor(result, "BoundaryAuthoredJoin");
+      if (boundaryActual?.kind !== "joinedPath") throw new Error("expected the computed reversed-arc endpoint to connect");
+      expect(boundaryArc).toMatchObject({ kind: "arcLine", startAngleDeg: 0.1 });
+      expect(boundaryArc && boundaryArc.kind === "arcLine" ? boundaryArc.sweepAngleDeg : undefined).toBeCloseTo(179.9, 12);
+      const reversedEndAngle = (0.1 + 179.9) - 179.9;
+      const computedReversedEndY = 20000000 * Math.sin(reversedEndAngle * Math.PI / 180);
+      expect(Math.abs(computedReversedEndY - 34906.56731796444)).toBeLessThan(1e-9);
+      expect(Math.abs(computedReversedEndY - 34906.56731796642)).toBeGreaterThan(1e-9);
+      expect(boundaryActual).toMatchObject({
+        closed: false,
+        segments: [
+          { kind: "arc" },
+          { kind: "line", start: { x: 19999969.538265754, y: 34906.56731796444 }, end: { x: 19999979.538265754, y: 34906.56731796444 } }
+        ]
+      });
+      expect(boundaryActual.segments[0]?.kind).toBe("arc");
+      if (boundaryActual.segments[0]?.kind !== "arc") throw new Error("expected reversed arc primitive");
+      expect(boundaryActual.segments[0].startAngleDeg).toBeCloseTo(180, 12);
+      expect(boundaryActual.segments[0].sweepAngleDeg).toBeCloseTo(-179.9, 12);
+      expect(boundaryAuthored).toBeUndefined();
+
+      expect(valueFor(result, "P")).toMatchObject({
+        kind: "joinedPath", start: { x: 0, y: 0 }, end: { x: 30, y: 0 }, length: 30, closed: false
+      });
+      expect(valueFor(result, "TwoInputValue")).toMatchObject({
+        kind: "joinedPath", start: { x: 0, y: 0 }, end: { x: 20, y: 0 }, length: 20, closed: false
+      });
+      expect(valueFor(result, "StartEndValue")).toMatchObject({
+        kind: "joinedPath", start: { x: 0, y: 40 }, end: { x: 30, y: 40 }, length: 30, closed: false
+      });
+      expect(valueFor(result, "TriangleValue")).toMatchObject({
+        kind: "joinedPath", start: { x: 0, y: 80 }, end: { x: 0, y: 80 }, closed: true
+      });
+      expect(valueFor(result, "AuthoredFirstValue")).toMatchObject({
+        kind: "joinedPath", start: { x: 0, y: 120 }, end: { x: 0, y: 120 }, closed: false,
+        segments: [
+          { start: { x: 0, y: 120 }, end: { x: 10, y: 120 } },
+          { start: { x: 10, y: 120 }, end: { x: 0, y: 120 } }
+        ]
+      });
+    }
   }, 30000);
 
   it("accumulates independent point input diagnostics across the persistent Rust stdio boundary", async () => {
