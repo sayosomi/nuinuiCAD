@@ -240,6 +240,10 @@ export const webviewPresentationTranslationCatalog = {
   "output.viewportStatus.label": { en: "Output Preview status", ja: "出力プレビューの状態" },
   "output.viewportStatus.description": { en: "Current Output Preview pointer position.", ja: "現在の出力プレビューのポインター位置です。" },
   "output.evaluating": { en: "Evaluating…", ja: "評価中…" },
+  "output.historyProjection.provisional": {
+    en: "Re-evaluating — display is provisional (not current)",
+    ja: "再評価中 — 表示は暫定で最新ではありません"
+  },
   "output.unavailable": { en: "Output Preview unavailable", ja: "出力プレビューを利用できません" },
   "output.goToSource": { en: "Go to Source", ja: "Sourceへ移動" },
   "output.noOutputs": { en: "No print or SVG outputs", ja: "印刷またはSVGの出力がありません" },
