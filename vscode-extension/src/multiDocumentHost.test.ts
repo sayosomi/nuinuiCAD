@@ -3682,6 +3682,58 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
+  it("#1849 verifies the rebuilt root while another importer is still rebuilding", async () => {
+    const libraryPath = "/workspace/pick-shared-save/library.nui";
+    const library = (x: number) => `nui 1\nexport module Panel() {\n  export line Waist = segment(start: (0, 0), end: (${x}, 0))\n}`;
+    const source = 'nui 1\nimport "./library.nui" as lib\ninstance Body = lib::Panel()';
+    const roots = ["a", "b"].map(name => documentFor(`/workspace/pick-shared-save/${name}.nui`, source));
+    const dependency = documentFor(libraryPath, library(10));
+    mocks.files.set(libraryPath, encoder.encode(library(10)));
+    mocks.textDocuments = roots;
+    const host = createVscodeModuleMultiDocumentHost();
+    const lifecycle = host as unknown as {
+      activateRoot(document: TestDocument): Promise<void>;
+      savedFileChanged(uri: TestUri, kind: "change"): Promise<void>;
+    };
+    const activate = lifecycle.activateRoot.bind(lifecycle);
+    let allowSecond!: () => void;
+    const secondGate = new Promise<void>(resolve => { allowSecond = resolve; });
+    const rebuilding: TestDocument[] = [];
+    let changing = false;
+    const rootBuild = vi.spyOn(lifecycle, "activateRoot").mockImplementation(document => {
+      if (changing) {
+        rebuilding.push(document);
+        if (rebuilding.length === 2) return secondGate.then(() => activate(document));
+      }
+      return activate(document);
+    });
+    let save: Promise<void> | undefined;
+    try {
+      host.start();
+      await Promise.all(rootBuild.mock.results.map(result => result.value));
+      const before = new Map(roots.map(document => [document, latestCurrentPublicationFor(document.uri.toString())?.graph.revision]));
+      expect([...before.values()].every(revision => revision !== undefined)).toBe(true);
+      changing = true;
+      mocks.files.set(libraryPath, encoder.encode(library(25)));
+      save = lifecycle.savedFileChanged(dependency.uri, "change");
+      await vi.waitFor(() => expect(rebuilding).toHaveLength(2));
+      const [ready, blocked] = rebuilding;
+      const next = host.diagnosticsStateFor(asTextDocument(ready!));
+      if (next.status !== "current" || next.owner !== "multi-document") throw new Error("First root did not rebuild");
+      expect(next.snapshot.graphRevision).not.toBe(before.get(ready!));
+      expect(host.diagnosticsStateFor(asTextDocument(blocked!)).status).not.toBe("current");
+      expect(host.hasPendingSavedPickGraphObservation(next.snapshot)).toBe(false);
+      const isCurrent = await host.verifySavedPickGraph(asTextDocument(ready!), next.snapshot);
+      expect(isCurrent?.()).toBe(true);
+      expect(host.diagnosticsStateFor(asTextDocument(blocked!)).status).not.toBe("current");
+    } finally {
+      allowSecond();
+      await save;
+      rootBuild.mockRestore();
+      host.dispose();
+    }
+  });
+
   it("keeps dependencies disk-authoritative and rebuilds importing roots after a saved dependency watch change", async () => {
     const rootPath = "/workspace/root.nui";
     const dependencyPath = "/workspace/library.nui";

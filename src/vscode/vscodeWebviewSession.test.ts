@@ -74,6 +74,29 @@ describe("VS Code Webview session identity", () => {
     registry.clear();
   });
 
+  it("does not confirm a tracked delivery if post or observation fails", async () => {
+    const documentUri = "file:///delivery-proof/root.nui";
+    const registry = new VscodeWebviewSessionRegistry<TestSession>();
+    const postMessage = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const session = sessionFor(documentUri, "canvas", "canvas", postMessage);
+    const results: Array<Promise<boolean> | false> = [];
+    session.trackMultiDocumentGraphDelivery = (_publication, delivered) => { results.push(delivered); };
+    session.observeMultiDocumentGraphPublication = vi.fn()
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => { throw new Error("observer unavailable"); });
+    registry.set(session);
+    const publication = {
+      type: "multiDocumentGraphPublication" as const,
+      status: "current" as const, documentVersion: 1, hostDocumentUri: documentUri, graph: null as never
+    };
+    publishVscodeMultiDocumentGraphPublication(documentUri, publication);
+    registry.replayLatestMultiDocumentGraphPublication(session);
+    registry.replayLatestMultiDocumentGraphPublication(session);
+    expect(await Promise.all(results)).toEqual([true, false, false]);
+    registry.clear();
+  });
+
   it("keeps different surface kinds distinct for one document URI", () => {
     const registry = new VscodeWebviewSessionRegistry<TestSession>();
     const canvas = sessionFor("file:///pattern.nui", "canvas", "canvas");

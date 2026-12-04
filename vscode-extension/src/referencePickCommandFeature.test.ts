@@ -1838,7 +1838,76 @@ group Outer {
   });
 });
 
-it.each(["C", "F"] as const)("#1623 %s sends a request-bound graph projection through the production host command", async relation => {
+it("#1849 keeps a record-only Pick on the ordinary route even when reuse is unavailable", async () => {
+  const source = [
+    "nui 1",
+    'import "./library.nui" as lib',
+    "const Settings: lib::SeamSettings = lib::SeamSettings(width: 5, cornerAngle: 45)",
+    "const Width: number = Settings.width",
+    "line Seam = segment(start: (0, 0), end: (Width, 0))",
+    ""
+  ].join("\n");
+  const editor = createEditorForSource(source, source.length);
+  const session = createLanguageAnalysisSession(source);
+  const semantic = await graphSemanticSnapshotFor(editor, session, 9, undefined,
+    "nui 1\nexport record SeamSettings(width: number, cornerAngle: number)", false);
+  const runtime = projectVscodeMultiDocumentCanvasRuntime(semantic);
+  expect(runtime).toMatchObject({ rootOnly: true, preparedRustEvaluation: { rustEligible: true } });
+  expect(semantic.graph.dependencyFingerprints.size).toBe(1);
+  mocks.activeTextEditor = editor;
+  mocks.showTextDocument.mockResolvedValue(editor);
+  mocks.multiDocumentHost = { languageSemanticSnapshotFor: vi.fn(async () => semantic) };
+
+  const { panel } = createPanel();
+  const bridge = createBridge();
+  mocks.bridgeFactory.mockImplementation(options => {
+    bridge.start.mockImplementation(() => {
+      const request = {
+        type: "referencePickStartRequest" as const,
+        requestId: 1849,
+        documentUri: semantic.sourceDocumentUri,
+        documentVersion: semantic.documentVersion,
+        normalizedSourceOffset: source.length,
+        mode: "browse" as const,
+        targetProof: null
+      };
+      options.postMessage(request);
+      return request;
+    });
+    return bridge;
+  });
+  const evaluation = evaluateElementsReference(semantic.compiled.document!.elements, buildEvaluationOptions({
+    compiledDocument: semantic.compiled as never, evaluationLimitIndex: undefined
+  }));
+  const rustTransport = vi.fn(async () => evaluationResultToPayload(evaluation));
+  const verifyPreparedGraph = vi.fn(async () => null); // An eligible runtime would be blocked by the save.
+  const evaluatePreparedGraph = vi.fn(async () => evaluation);
+  const feature = registerVscodeReferencePickFeature({
+    languageAnalysisSessionFor: () => session,
+    ensureCanvas: async () => ({
+      document: editor.document, panel, isAuthoritativeReady: () => true, verifyPreparedGraph, evaluatePreparedGraph
+    }) as never,
+    rustTransport
+  });
+  try {
+    await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
+    await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "referencePickStartRequest",
+      graphSnapshot: expect.objectContaining({
+        result: expect.objectContaining({ status: "started", browseReferences: expect.arrayContaining([{ base: "Seam" }]) })
+      })
+    })));
+    expect(rustTransport).toHaveBeenCalledExactlyOnceWith(runtime!.preparedRustEvaluation.input);
+    expect(verifyPreparedGraph).not.toHaveBeenCalled();
+    expect(evaluatePreparedGraph).not.toHaveBeenCalled();
+    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+  } finally {
+    feature.dispose();
+  }
+});
+
+it.each((["C", "F"] as const).flatMap(relation => [false, true].map(reuse => ({ relation, reuse }))))(
+  "#1623 $relation sends a request-bound graph projection with graph reuse=$reuse", async ({ relation, reuse }) => {
   const { importedPickFixture } = await import("../../src/vscode/importedReferencePickFixture");
   const { evaluationResultToPayload } = await import("../../src/geometry/evaluationPayload");
   const f = await importedPickFixture(relation);
@@ -1860,12 +1929,16 @@ it.each(["C", "F"] as const)("#1623 %s sends a request-bound graph projection th
     return bridge;
   });
   const transport = vi.fn(async () => evaluationResultToPayload(f.evaluation));
+  const evaluatePreparedGraph = vi.fn(() => reuse ? Promise.resolve(f.evaluation) : undefined);
   const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor: () => session,
-    ensureCanvas: async () => ({ document: editor.document, panel, isAuthoritativeReady: () => true }) as never,
+    ensureCanvas: async () => ({ document: editor.document, panel, isAuthoritativeReady: () => true, evaluatePreparedGraph }) as never,
     rustTransport: transport });
   await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
   await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ graphSnapshot: expect.any(Object) })));
-  expect(transport).toHaveBeenCalledTimes(1);
+  expect(evaluatePreparedGraph).toHaveBeenCalledExactlyOnceWith(semantic, expect.objectContaining({
+    rustEligible: true, input: expect.objectContaining({ elements: expect.any(Array) })
+  }));
+  expect(transport).toHaveBeenCalledTimes(reuse ? 0 : 1);
   expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({ semanticSnapshot: semantic }));
   const message = panel.webview.postMessage.mock.calls.map(([m]) => m).find(m => m.graphSnapshot);
   const roundTrip = JSON.parse(JSON.stringify(message));
