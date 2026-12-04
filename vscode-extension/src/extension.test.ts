@@ -30,6 +30,7 @@ import {
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
+import type { NuiRuntimeEvaluationService } from "./runtimeEvaluationService";
 import { LEGACY_CANVAS_THEME } from "../../src/components/canvasTheme";
 import {
   CANVAS_GRID_ENABLED_SETTING,
@@ -244,6 +245,11 @@ const mocks = vi.hoisted(() => ({
   elementsTreeFeatures: [] as Array<{ dispose: () => void }>,
   registerCommand: vi.fn(),
   onDidChangeActiveTextEditor: vi.fn(),
+  sourceActivityTest: undefined as {
+    observeRuntime: (runtime: NuiRuntimeEvaluationService, creationSite: string) => void;
+    createDecoration: (options: vscode.DecorationRenderOptions) => { dispose: () => void };
+    onVisibleEditors: (listener: () => void) => { dispose: () => void };
+  } | undefined,
   onDidChangeTextEditorSelection: vi.fn(),
   onDidChangeActiveColorTheme: vi.fn(),
   onDidOpenTextDocument: vi.fn(),
@@ -397,6 +403,8 @@ vi.mock("vscode", () => {
       createWebviewPanel: mocks.createWebviewPanel,
       createStatusBarItem: mocks.createStatusBarItem,
       onDidChangeActiveTextEditor: mocks.onDidChangeActiveTextEditor,
+      get createTextEditorDecorationType() { return mocks.sourceActivityTest?.createDecoration; },
+      get onDidChangeVisibleTextEditors() { return mocks.sourceActivityTest?.onVisibleEditors; },
       onDidChangeTextEditorSelection: mocks.onDidChangeTextEditorSelection,
       onDidChangeActiveColorTheme: mocks.onDidChangeActiveColorTheme,
       showErrorMessage: mocks.showErrorMessage,
@@ -546,6 +554,18 @@ vi.mock("vscode", () => {
   };
 // @ts-expect-error Vitest's runtime supports the virtual-module options used here.
 }, { virtual: true });
+
+vi.mock("./runtimeEvaluationService", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./runtimeEvaluationService")>();
+  return {
+    ...actual,
+    createNuiRuntimeEvaluationService: (...args: Parameters<typeof actual.createNuiRuntimeEvaluationService>) => {
+      const runtime = actual.createNuiRuntimeEvaluationService(...args);
+      if (mocks.sourceActivityTest) mocks.sourceActivityTest.observeRuntime(runtime, new Error().stack ?? "");
+      return runtime;
+    }
+  };
+});
 
 vi.mock("./rustEvaluationProcess", () => ({
   RustEvaluationProcess: class {
@@ -1455,6 +1475,7 @@ afterEach(() => {
   mocks.registerElementsTreeFeature.mockReset();
   mocks.registerCommand.mockReset();
   mocks.onDidChangeActiveTextEditor.mockReset();
+  mocks.sourceActivityTest = undefined;
   mocks.onDidChangeTextEditorSelection.mockReset();
   mocks.onDidChangeActiveColorTheme.mockReset();
   mocks.onDidOpenTextDocument.mockReset();
@@ -3040,6 +3061,91 @@ describe("VS Code production document lifecycle", () => {
       expect.soft(metrics.extractModuleCanvasReads).toBeGreaterThan(0);
       expect.soft(metrics.secondDocumentExtractCanvasReads).toBe(0);
     }
+  });
+
+  it("#1840 does not create Source activity fades or ask their runtime to evaluate", async () => {
+    const source = [
+      "nui 1",
+      "point Visible = coordinate(x: 1, y: 2)",
+      "point Hidden = coordinate(x: 2, y: 3, visible: false)",
+      "point Disabled = coordinate(x: 3, y: 4, enabled: false)",
+      "if (false) {",
+      "  point Inactive = coordinate(x: 4, y: 5)",
+      "}"
+    ].join("\n");
+    const a = documentFor("/tmp/activity-a.nui", "file:///tmp/activity-a.nui", source);
+    const b = documentFor("/tmp/activity-b.nui", "file:///tmp/activity-b.nui", source);
+    a.languageId = b.languageId = "nui";
+    const first = Object.assign(editorFor(a), { setDecorations: vi.fn() });
+    const second = Object.assign(editorFor(b), { setDecorations: vi.fn() });
+    const visibleListeners: Array<() => void> = [];
+    const registrations: string[] = [];
+    const activityRequests: Array<{ documentVersion: number; promise: Promise<unknown> }> = [];
+    const createDecoration = vi.fn<(options: vscode.DecorationRenderOptions) => { dispose: () => void }>(disposable);
+    // Keep the real runtime owner and activation path. Attribute requests only
+    // to the decoration service, not to diagnostics, Hover or Canvas.
+    mocks.sourceActivityTest = {
+      createDecoration,
+      onVisibleEditors: listener => {
+        visibleListeners.push(listener);
+        return disposable();
+      },
+      observeRuntime: (runtime, site) => {
+        if (!site.includes("registerNuiSourceActivityDecorationFeature")) return;
+        registrations.push(site);
+        const evaluate = runtime.evaluateCurrent.bind(runtime);
+        vi.spyOn(runtime, "evaluateCurrent").mockImplementation(request => {
+          const promise = evaluate(request);
+          activityRequests.push({ documentVersion: request.documentVersion, promise });
+          return promise;
+        });
+      }
+    };
+    let observed = 0;
+    const record = async (label: string) => {
+      const current = activityRequests.slice(observed);
+      observed = activityRequests.length;
+      await Promise.allSettled(current.map(entry => entry.promise));
+      expect.soft(current.map(row => row.documentVersion), label).toEqual([]);
+    };
+    const selection = first.selection;
+    setup(false, first, [a, b]);
+    await record("production activation");
+    expect.soft(registrations, "decoration owner registration").toHaveLength(0);
+
+    mocks.visibleTextEditors = [first, second];
+    emitDocumentOpen(b);
+    await record("open");
+    a.setSourceText(source + "\n// valid content edit");
+    a.version += 1;
+    emitDocumentChange(a);
+    await record("edit");
+    mocks.activeTextEditor = second;
+    mocks.activeTabInput = new mocks.TabInputText(b.uri);
+    emitActiveEditorChange(second);
+    await record("active editor switch");
+    mocks.visibleTextEditors = [second];
+    for (const listener of visibleListeners) listener();
+    await record("visible editor switch");
+
+    const wholeLineOpacity = createDecoration.mock.calls
+      .map(([options]) => options)
+      .filter(options => options.isWholeLine && options.opacity !== undefined);
+    expect.soft(wholeLineOpacity).toEqual([]);
+    expect.soft(first.setDecorations).not.toHaveBeenCalled();
+    expect.soft(second.setDecorations).not.toHaveBeenCalled();
+    expect(first.selection).toEqual(selection);
+    expect(first.edit).not.toHaveBeenCalled();
+    expect(second.edit).not.toHaveBeenCalled();
+
+    b.setSourceText(source + "\npoint Broken = missingConstruction()");
+    b.version += 1;
+    emitDocumentChange(b);
+    await record("invalid edit");
+    const diagnostics = mocks.diagnosticCollections.find(c => c.name === "nuinuiCAD")!;
+    await vi.waitFor(() => expect(diagnostics.set).toHaveBeenCalledWith(b.uri, expect.arrayContaining([
+      expect.objectContaining({ code: "unknown-construction" })
+    ])));
   });
 
   it.each([0, 200])("#1915 does no Source target reads outside Module commands (%i extra statements)", async padding => {
