@@ -6,6 +6,7 @@ export type CanvasOverlapCandidatePresentation = {
   id: string;
   name: string | null;
   detail: string;
+  groupPath?: string;
 };
 
 type CanvasOverlapCandidateMenuProps = {
@@ -49,7 +50,8 @@ export const CanvasOverlapCandidateMenu = ({
   const listboxRef = useRef<HTMLDivElement>(null);
   const [popupMeasurementRevision, setPopupMeasurementRevision] = useState(0);
   const hasDisclosure = Boolean(disclosure);
-  const measurementKey = candidates.map(({ id, name, detail }) => `${id}:${name ?? ""}:${detail}`).join("|");
+  const measurementKey = JSON.stringify(candidates.map(({ id, name, detail, groupPath }) =>
+    [id, name, detail, groupPath]));
   const onPopupMeasured = useCallback(() => {
     setPopupMeasurementRevision((revision) => revision + 1);
   }, []);
@@ -107,6 +109,9 @@ export const CanvasOverlapCandidateMenu = ({
     >
       <strong>{candidate.name?.trim() || unnamedLabel}</strong>
       <small>{candidate.detail}</small>
+      {candidate.groupPath !== undefined ? (
+        <small className="canvas-overlap-candidate-menu__group-path">{candidate.groupPath}</small>
+      ) : null}
     </button>
   ));
 

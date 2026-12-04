@@ -1240,6 +1240,33 @@ describe("DrawingCanvas rendering", () => {
     expect(viewport.querySelector('[role="listbox"]')).toBeNull();
   });
 
+  it("#1834 distinguishes coincident same-name points without changing overlap selection", () => {
+    const elements: CadElement[] = [
+      { id: "group-a", type: "group", name: "A", activity: "visible" },
+      { id: "group-b", type: "group", name: "B", activity: "visible" },
+      { id: "point-a", type: "freePoint", name: "top", activity: "visible", parentGroupId: "group-a", x: 50, y: -50 },
+      { id: "point-b", type: "freePoint", name: "top", activity: "visible", parentGroupId: "group-b", x: 50, y: -50 }
+    ];
+    const previewCanvasSelection = vi.fn();
+    const finalizeCanvasSelectionSession = vi.fn();
+    const { viewport } = renderWithHostAdapter({
+      elements, canonicalElements: elements, previewCanvasSelection, finalizeCanvasSelectionSession
+    });
+
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 300, clientY: 250, pointerId: 1 });
+    fireEvent.pointerUp(viewport, { buttons: 0, clientX: 300, clientY: 250, pointerId: 1 });
+
+    const rows = Array.from(viewport.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(rows.map((row) => row.id)).toEqual(["canvas-overlap-candidate-point-b", "canvas-overlap-candidate-point-a"]);
+    expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["top", "top"]);
+    const paths = rows.map((row) => row.querySelector(".canvas-overlap-candidate-menu__group-path")?.textContent);
+    fireEvent.click(rows[1]!);
+    expect(previewCanvasSelection.mock.calls.at(-1)?.[1]).toBe("point-a");
+    expect(finalizeCanvasSelectionSession).toHaveBeenCalledOnce();
+    expect(viewport.querySelector('[role="listbox"]')).toBeNull();
+    expect(paths).toEqual(["B", "A"]);
+  });
+
   it("confirms a directly clicked non-active overlap candidate from the original selection baseline", () => {
     const callOrder: string[] = [];
     const previewCanvasSelection = vi.fn<CanvasHostAdapter["previewCanvasSelection"]>((before, elementId) => {

@@ -1,3 +1,6 @@
+import { useMemo } from "react";
+import { createElementNameContext, type ElementNameContext } from "@nuinuicad/nui-language";
+import type { CadElement } from "../types/geometry";
 import type { LineMeasurementCandidate } from "./DrawingCanvasHitTest";
 import type {
   CanvasOverlapCandidateSession,
@@ -20,6 +23,7 @@ type CanvasCandidateMenusProps = {
   pointPickCandidateMenu: PointPickCandidateMenu | null;
   linePickCandidateMenu: LinePickCandidateMenu | null;
   overlapCandidateSession: CanvasOverlapCandidateSession | null;
+  overlapElements?: CadElement[];
   hoverIdentityCandidatePopup: CanvasHoverIdentityPopup | null;
   viewportSize: ViewportSize;
   onApplyMeasurementCandidate: (candidate: LineMeasurementCandidate) => void;
@@ -30,11 +34,32 @@ type CanvasCandidateMenusProps = {
   presentation?: CanvasPresentation;
 };
 
+const overlapGroupPathFor = (elementId: string, context: ElementNameContext | null): string | undefined => {
+  const element = context?.elementsById.get(elementId);
+  if (!context || !element) return undefined;
+  const { parentGroupId } = element;
+  if (parentGroupId === undefined) return "::";
+
+  // The qualified-name index can return a partial path for an incomplete
+  // document. Only present a path when every ancestor is known and named.
+  const visited = new Set([elementId]);
+  let parentId: string | undefined = parentGroupId;
+  while (parentId !== undefined) {
+    if (visited.has(parentId)) return undefined;
+    const parent = context.elementsById.get(parentId);
+    if (!parent?.name.trim()) return undefined;
+    visited.add(parentId);
+    parentId = parent.parentGroupId;
+  }
+  return context.qualifiedNameById.get(parentGroupId);
+};
+
 export const CanvasCandidateMenus = ({
   measurementCandidateMenu,
   pointPickCandidateMenu,
   linePickCandidateMenu,
   overlapCandidateSession,
+  overlapElements,
   hoverIdentityCandidatePopup,
   viewportSize,
   onApplyMeasurementCandidate,
@@ -44,6 +69,11 @@ export const CanvasCandidateMenus = ({
   onFocusCanvas,
   presentation
 }: CanvasCandidateMenusProps) => {
+  const activeOverlapElements = overlapCandidateSession ? overlapElements : undefined;
+  const overlapNameContext = useMemo(
+    () => activeOverlapElements ? createElementNameContext(activeOverlapElements) : null,
+    [activeOverlapElements]
+  );
   const popupStyle = (screen: { x: number; y: number }, size: { width: number; height: number }) => {
     const placement = placeCanvasPopup(screen, size, viewportSize);
     return { left: placement.left, top: placement.top };
@@ -121,8 +151,10 @@ export const CanvasCandidateMenus = ({
         candidates={overlapCandidateSession.candidates.map(({ elementId, name, kind }) => ({
           id: elementId,
           name,
-          detail: kind
+          detail: kind,
+          groupPath: overlapGroupPathFor(elementId, overlapNameContext)
         }))}
+        className="canvas-overlap-candidate-menu--ordinary"
         activeIndex={overlapCandidateSession.activeIndex}
         viewportSize={viewportSize}
         idPrefix="canvas-overlap-candidate"

@@ -4949,6 +4949,23 @@ textarea {
   color: var(--canvas-foreground);
 }
 
+.canvas-overlap-candidate-menu--ordinary {
+  min-width: min(150px, max(0px, calc(100% - 16px)));
+  max-width: min(360px, max(0px, calc(100% - 16px)));
+  max-height: min(420px, max(0px, calc(100% - 16px)));
+}
+
+.canvas-overlap-candidate-menu--ordinary button:has(> .canvas-overlap-candidate-menu__group-path) {
+  row-gap: 3px;
+}
+
+.canvas-overlap-candidate-menu--ordinary button > .canvas-overlap-candidate-menu__group-path {
+  grid-column: 1 / -1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .canvas-overlap-candidate-menu__contents,
 .canvas-overlap-candidate-menu__listbox {
   display: grid;
