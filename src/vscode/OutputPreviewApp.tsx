@@ -1663,15 +1663,19 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     setPointerClientPosition({ clientX: event.clientX, clientY: event.clientY });
     const primaryGesture = primaryGestureRef.current;
     if (primaryGesture?.pointerId === event.pointerId) {
-      const moved = Math.hypot(
-        event.clientX - primaryGesture.startClientX,
-        event.clientY - primaryGesture.startClientY
-      ) >= OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX;
-      primaryGestureRef.current = {
-        ...primaryGesture,
-        moved: primaryGesture.moved || moved,
-        panOwned: primaryGesture.panOwned || panRef.current?.pointerId === event.pointerId
-      };
+      if ((event.buttons & 1) === 0) {
+        primaryGestureRef.current = null;
+      } else {
+        const moved = Math.hypot(
+          event.clientX - primaryGesture.startClientX,
+          event.clientY - primaryGesture.startClientY
+        ) >= OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX;
+        primaryGestureRef.current = {
+          ...primaryGesture,
+          moved: primaryGesture.moved || moved,
+          panOwned: primaryGesture.panOwned || panRef.current?.pointerId === event.pointerId
+        };
+      }
     }
     const pan = panRef.current;
     if (!pan || pan.pointerId !== event.pointerId) return;
@@ -1698,6 +1702,10 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const handlePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     const gesture = primaryGestureRef.current;
+    const releaseMoved = gesture?.pointerId === event.pointerId && Math.hypot(
+      event.clientX - gesture.startClientX,
+      event.clientY - gesture.startClientY
+    ) >= OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX;
     const panOwned = gesture?.pointerId === event.pointerId && (
       gesture.panOwned || panRef.current?.pointerId === event.pointerId
     );
@@ -1708,6 +1716,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       event.button !== 0 ||
       !gesture.startedOnBackground ||
       gesture.moved ||
+      releaseMoved ||
       panOwned ||
       !isOutputPreviewViewportBackgroundTarget(event.currentTarget, event.target)
     ) return;
@@ -1772,6 +1781,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const handlePointerLeave = (event: React.PointerEvent<HTMLDivElement>) => {
     markReactPointerEvent(event);
+    if (primaryGestureRef.current?.pointerId === event.pointerId) primaryGestureRef.current = null;
     setPointerClientPosition(null);
   };
 

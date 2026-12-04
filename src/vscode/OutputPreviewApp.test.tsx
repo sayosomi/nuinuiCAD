@@ -12,6 +12,7 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { buildOutputPlan, type OutputPlan } from "../output/outputCore";
 import { evaluateElementsReferencePayload } from "../geometry/evaluationEngine";
 import { OutputPreviewApp } from "./OutputPreviewApp";
+import { OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX } from "./OutputPreviewPlaceOverlay";
 import {
   outputPreviewDiagnosticSourceRangeFor,
   outputPreviewSourceDiagnosticIdentityFor
@@ -1377,6 +1378,137 @@ describe("Output Preview application", () => {
     fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17554, clientX: 790, clientY: 590 });
     await waitFor(() => expect(screen.queryByLabelText("Place details for G")).toBeNull());
     expect(handle).not.toHaveClass("is-active");
+  });
+
+  it("accepts only complete primary background clicks after rejected gestures", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const { compiled } = await renderImportedPlan(importedTwoPlaceOutputRoot);
+    const placeId = compiled.document.layouts[0]!.placements[0]!.id;
+    const handle = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")]
+      .find((candidate) => candidate.dataset.placeId === placeId);
+    const viewport = document.querySelector(".output-preview-viewport");
+    if (!handle || !(viewport instanceof HTMLElement)) throw new Error("missing place handle or viewport");
+    fireEvent.click(handle);
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+
+    let nextClickPointerId = 17720;
+    const rejectThenAcceptBackgroundClick = async (gesture: () => void) => {
+      gesture();
+      expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+      const pointerId = nextClickPointerId++;
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId, clientX: 790, clientY: 590 });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId, clientX: 790, clientY: 590 });
+      await waitFor(() => expect(screen.queryByLabelText("Place details for G")).toBeNull());
+      fireEvent.click(handle);
+      await waitFor(() => expect(screen.getByLabelText("Place details for G")).toBeInTheDocument());
+    };
+
+    await rejectThenAcceptBackgroundClick(() => {
+      fireEvent.pointerDown(viewport, {
+        button: 0,
+        buttons: 1,
+        pointerId: 17701,
+        clientX: 790,
+        clientY: 590
+      });
+      fireEvent.pointerUp(viewport, {
+        button: 0,
+        buttons: 0,
+        pointerId: 17701,
+        clientX: 790 + OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX,
+        clientY: 590
+      });
+    });
+
+    await rejectThenAcceptBackgroundClick(() => {
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17702, clientX: 790, clientY: 590 });
+      fireEvent.pointerMove(viewport, {
+        buttons: 1,
+        pointerId: 17702,
+        clientX: 790 + OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX,
+        clientY: 590
+      });
+      fireEvent.pointerMove(viewport, { buttons: 1, pointerId: 17702, clientX: 790, clientY: 590 });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17702, clientX: 790, clientY: 590 });
+    });
+
+    await rejectThenAcceptBackgroundClick(() => {
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17703, clientX: 790, clientY: 590 });
+      fireEvent.pointerCancel(viewport, { pointerId: 17703, clientX: 790, clientY: 590 });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17703, clientX: 790, clientY: 590 });
+    });
+
+    await rejectThenAcceptBackgroundClick(() => {
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17704, clientX: 790, clientY: 590 });
+      fireEvent.lostPointerCapture(viewport, { pointerId: 17704, clientX: 790, clientY: 590 });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17704, clientX: 790, clientY: 590 });
+    });
+
+    await rejectThenAcceptBackgroundClick(() => {
+      viewport.focus();
+      fireEvent.keyDown(viewport, { key: " ", code: "Space" });
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17705, clientX: 790, clientY: 590 });
+      fireEvent.keyUp(window, { key: " ", code: "Space" });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17705, clientX: 790, clientY: 590 });
+    });
+
+    await rejectThenAcceptBackgroundClick(() => {
+      fireEvent.pointerDown(viewport, { button: 1, buttons: 4, pointerId: 17706, clientX: 790, clientY: 590 });
+      fireEvent.pointerUp(viewport, { button: 1, buttons: 0, pointerId: 17706, clientX: 790, clientY: 590 });
+    });
+
+    await rejectThenAcceptBackgroundClick(() => {
+      fireEvent.pointerDown(viewport, { button: 2, buttons: 2, pointerId: 17707, clientX: 790, clientY: 590 });
+      fireEvent.pointerUp(viewport, { button: 2, buttons: 0, pointerId: 17707, clientX: 790, clientY: 590 });
+    });
+
+    await rejectThenAcceptBackgroundClick(() => {
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17708, clientX: 790, clientY: 590 });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17709, clientX: 790, clientY: 590 });
+    });
+
+    await rejectThenAcceptBackgroundClick(() => {
+      fireEvent.pointerDown(handle, { button: 0, buttons: 1, pointerId: 17710, clientX: 100, clientY: 100 });
+      fireEvent.pointerUp(handle, { button: 0, buttons: 0, pointerId: 17710, clientX: 100, clientY: 100 });
+    });
+
+    const setPointerCapture = vi.fn();
+    const hasPointerCapture = vi.fn(() => true);
+    const releasePointerCapture = vi.fn();
+    handle.setPointerCapture = setPointerCapture;
+    handle.hasPointerCapture = hasPointerCapture;
+    handle.releasePointerCapture = releasePointerCapture;
+    await rejectThenAcceptBackgroundClick(() => {
+      fireEvent.pointerDown(handle, { button: 0, buttons: 1, pointerId: 17711, clientX: 100, clientY: 100 });
+      fireEvent.pointerUp(handle, { button: 0, buttons: 0, pointerId: 17711, clientX: 100, clientY: 100 });
+    });
+    expect(setPointerCapture).toHaveBeenCalledWith(17711);
+    expect(hasPointerCapture).toHaveBeenCalledWith(17711);
+    expect(releasePointerCapture).toHaveBeenCalledWith(17711);
+  });
+
+  it("invalidates a background gesture when the pointer leaves before pointerup", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const { compiled } = await renderImportedPlan(importedTwoPlaceOutputRoot);
+    const placeId = compiled.document.layouts[0]!.placements[0]!.id;
+    const handle = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")]
+      .find((candidate) => candidate.dataset.placeId === placeId);
+    const viewport = document.querySelector(".output-preview-viewport");
+    if (!handle || !(viewport instanceof HTMLElement)) throw new Error("missing place handle or viewport");
+    fireEvent.click(handle);
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17703, clientX: 790, clientY: 590 });
+      fireEvent.pointerLeave(viewport, { pointerId: 17703, clientX: 900, clientY: 700 });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17703, clientX: 790, clientY: 590 });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17704, clientX: 790, clientY: 590 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17704, clientX: 790, clientY: 590 });
+    await waitFor(() => expect(screen.queryByLabelText("Place details for G")).toBeNull());
   });
 
   it("projects standalone placement while dragging without compiling or evaluating", async () => {
@@ -4404,6 +4536,58 @@ describe("Output Preview application", () => {
       expect(container.querySelector('[data-output-preview-layer="place-highlight"]')).toBeNull();
       expect(useCadDocumentStore.getState().sourceText).toBe(sourceBeforeDismiss);
       expect(placeCommitMessages()).toHaveLength(commitCountBeforeDismiss);
+
+      const sendNativePointerEvent = async (dispatch: () => void) => {
+        await act(async () => {
+          dispatch();
+          await Promise.resolve();
+        });
+      };
+      const expectDetailOpen = () => expect(container.querySelector(".output-preview-place-popover")).not.toBeNull();
+      const acceptNativeBackgroundClick = async (pointerId: number) => {
+        await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
+          button: 0, buttons: 1, pointerId, clientX: 790, clientY: 590
+        }));
+        await sendNativePointerEvent(() => fireEvent.pointerUp(viewport, {
+          button: 0, buttons: 0, pointerId, clientX: 790, clientY: 590
+        }));
+        await waitFor(() => expect(container.querySelector(".output-preview-place-popover")).toBeNull());
+        fireEvent.click(placeHandle);
+        await waitFor(expectDetailOpen);
+      };
+
+      fireEvent.click(placeHandle);
+      await waitFor(expectDetailOpen);
+      await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
+        button: 0, buttons: 1, pointerId: 19002, clientX: 790, clientY: 590
+      }));
+      await sendNativePointerEvent(() => fireEvent.pointerUp(viewport, {
+        button: 0,
+        buttons: 0,
+        pointerId: 19002,
+        clientX: 790 + OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX,
+        clientY: 590
+      }));
+      expectDetailOpen();
+      await acceptNativeBackgroundClick(19003);
+
+      await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
+        button: 0, buttons: 1, pointerId: 19004, clientX: 790, clientY: 590
+      }));
+      await sendNativePointerEvent(() => fireEvent.pointerLeave(viewport, {
+        pointerId: 19004, clientX: 900, clientY: 700
+      }));
+      await sendNativePointerEvent(() => fireEvent.pointerUp(viewport, {
+        button: 0, buttons: 0, pointerId: 19004, clientX: 790, clientY: 590
+      }));
+      expectDetailOpen();
+      await sendNativePointerEvent(() => fireEvent.pointerDown(viewport, {
+        button: 0, buttons: 1, pointerId: 19005, clientX: 790, clientY: 590
+      }));
+      await sendNativePointerEvent(() => fireEvent.pointerUp(viewport, {
+        button: 0, buttons: 0, pointerId: 19005, clientX: 790, clientY: 590
+      }));
+      await waitFor(() => expect(container.querySelector(".output-preview-place-popover")).toBeNull());
     } finally {
       pointerEvents.forEach((eventName) => container.removeEventListener(eventName, blockReactPointerBoundary));
       cleanup();
