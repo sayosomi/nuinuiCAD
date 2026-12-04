@@ -54,6 +54,8 @@ import {
 } from "./dsl/dslSignatureHelpQuery";
 import {
   queryDslSourceValueStep,
+  queryDslSourceValueStepIntent,
+  type DslSourceValueStepIntent,
   type DslSourceValueStepPlan
 } from "./dsl/dslSourceValueStepQuery";
 import {
@@ -473,6 +475,15 @@ export class NuiLanguageSession {
       selections: [selection],
       direction
     });
+  }
+
+  sourceValueStepIntentForSelection(
+    selection: { start: number; end: number },
+    direction: 1 | -1
+  ): DslSourceValueStepIntent {
+    const source = exactSourceFor(this.getSource(), this.getSourceRevision());
+    const semantic = completionSemanticFor(this.document.getState(), source);
+    return queryDslSourceValueStepIntent({ source, semantic: semantic ?? undefined, selections: [selection], direction });
   }
 
   randomNumberSourceEditForSelections(

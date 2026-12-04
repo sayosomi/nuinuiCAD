@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import type { DslSourceValueStepPlan, NuiLanguageSession } from "@nuinuicad/nui-language";
+import { queryDslSourceValueStepIntent, type DslSourceValueStepSemanticSnapshot, type NuiLanguageSession } from "@nuinuicad/nui-language";
 import type { DslValueStepDirection } from "@nuinuicad/nui-language";
 import {
   normalizedOffsetFromRaw,
@@ -17,34 +17,22 @@ export const VSCODE_SOURCE_VALUE_STEP_CONTEXT_KEY = "nuinuiCAD.sourceValueStepTa
 const sameDocument = (left: vscode.TextDocument, right: vscode.TextDocument): boolean =>
   left === right || left.uri.toString() === right.uri.toString();
 
-const stepPlanForEditor = (
-  editor: vscode.TextEditor,
-  languageAnalysisSession: NuiLanguageSession,
-  direction: DslValueStepDirection
-): DslSourceValueStepPlan | null => {
-  if (!isWritableNuiSourceEditor(editor)) return null;
-  const rawSource = editor.document.getText();
-  if (languageAnalysisSession.getSource() !== rawSource) languageAnalysisSession.replaceSource(rawSource);
-  const selections = editor.selections.map((selection) => ({
-      start: normalizedOffsetFromRaw(rawSource, editor.document.offsetAt(selection.start)),
-      end: normalizedOffsetFromRaw(rawSource, editor.document.offsetAt(selection.end))
-    }));
-  if (selections.length !== 1) return null;
-  return languageAnalysisSession.sourceValueStepForSelection(selections[0]!, direction);
+/** Passive context updates must not read source or obtain a semantic session. */
+export const sourceValueStepIsAvailableForEditor = (
+  editor: vscode.TextEditor | undefined
+): editor is vscode.TextEditor => isWritableNuiSourceEditor(editor) && editor.selections.length === 1;
+
+type SourceValueStepGraphAuthority = {
+  semantic: DslSourceValueStepSemanticSnapshot;
+  isCurrent: () => boolean;
 };
 
-export const sourceValueStepIsAvailableForEditor = (
-  editor: vscode.TextEditor,
-  languageAnalysisSession: NuiLanguageSession
-): boolean => Boolean(
-  stepPlanForEditor(editor, languageAnalysisSession, 1) ??
-  stepPlanForEditor(editor, languageAnalysisSession, -1)
-);
-
 export const registerVscodeSourceValueStepFeature = ({
-  languageAnalysisSessionFor
+  languageAnalysisSessionFor,
+  graphAuthorityFor
 }: {
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageSession;
+  graphAuthorityFor?: (document: vscode.TextDocument) => Promise<SourceValueStepGraphAuthority | null>;
 }): vscode.Disposable => {
   let contextUpdate: Promise<void> = Promise.resolve();
 
@@ -60,34 +48,61 @@ export const registerVscodeSourceValueStepFeature = ({
   };
 
   const refreshContext = (editor: vscode.TextEditor | undefined = vscode.window.activeTextEditor): void => {
-    setContext(Boolean(editor && isWritableNuiSourceEditor(editor) && sourceValueStepIsAvailableForEditor(
-      editor,
-      languageAnalysisSessionFor(editor.document)
-    )));
+    setContext(sourceValueStepIsAvailableForEditor(editor));
   };
 
   const execute = async (direction: DslValueStepDirection): Promise<void> => {
     const editor = vscode.window.activeTextEditor;
-    if (!isWritableNuiSourceEditor(editor)) return;
+    if (!sourceValueStepIsAvailableForEditor(editor)) return;
     const document = editor.document;
     const documentVersion = document.version;
+    const documentUri = document.uri.toString();
     const rawSource = document.getText();
+    const source = normalizedSourceFor(rawSource);
+    const selected = editor.selections[0]!;
+    const selection = {
+      start: normalizedOffsetFromRaw(rawSource, document.offsetAt(selected.start)),
+      end: normalizedOffsetFromRaw(rawSource, document.offsetAt(selected.end))
+    };
     const session = languageAnalysisSessionFor(document);
-    const plan = stepPlanForEditor(editor, session, direction);
-    if (!plan) {
-      refreshContext(editor);
+    if (session.getSource() !== rawSource) session.replaceSource(rawSource);
+    const localRevision = session.getSourceRevision();
+    let intent = session.sourceValueStepIntentForSelection(selection, direction);
+    let graph: SourceValueStepGraphAuthority | null = null;
+    if (intent.kind === "none" && intent.needsGraph && graphAuthorityFor) {
+      try {
+        graph = await graphAuthorityFor(document);
+      } catch {
+        return;
+      }
+      if (!graph || graph.semantic.sourceText !== source || !graph.isCurrent()) return;
+      intent = queryDslSourceValueStepIntent({
+        source: { normalizedSource: source, sourceRevision: graph.semantic.sourceRevision },
+        semantic: graph.semantic, selections: [selection], direction
+      });
+    }
+    if (intent.kind !== "edit" && intent.kind !== "native") return;
+    const sourceRevision = intent.kind === "edit" ? intent.plan.sourceRevision : intent.sourceRevision;
+    const currentEditor = vscode.window.activeTextEditor;
+    if (
+      currentEditor !== editor || !sourceValueStepIsAvailableForEditor(currentEditor) ||
+      currentEditor.document !== document || document.uri.toString() !== documentUri ||
+      document.version !== documentVersion || document.getText() !== rawSource ||
+      session.getSourceRevision() !== localRevision ||
+      sourceRevision !== (graph?.semantic.sourceRevision ?? localRevision) ||
+      (graph && !graph.isCurrent())
+    ) return;
+    const current = currentEditor.selections[0]!;
+    if (document.offsetAt(current.anchor) !== document.offsetAt(selected.anchor) ||
+        document.offsetAt(current.active) !== document.offsetAt(selected.active)) return;
+    if (intent.kind === "native") {
+      await vscode.commands.executeCommand(direction > 0
+        ? "editor.action.inPlaceReplace.down"
+        : "editor.action.inPlaceReplace.up");
       return;
     }
-
-    if (
-      vscode.window.activeTextEditor !== editor ||
-      !sameDocument(vscode.window.activeTextEditor.document, document) ||
-      document.version !== documentVersion ||
-      document.getText() !== rawSource ||
-      session.getSourceRevision() !== plan.sourceRevision ||
-      normalizedSourceFor(rawSource).slice(plan.edit.from, plan.edit.to) !== plan.edit.expectedText
-    ) return;
-
+    const plan = intent.plan;
+    if (source.slice(plan.edit.from, plan.edit.to) !== plan.edit.expectedText) return;
     const editRange = vscodeRangeForNormalized(document, rawSource, plan.edit);
     const applied = await editor.edit(
       (builder) => builder.replace(editRange, plan.edit.newText),
