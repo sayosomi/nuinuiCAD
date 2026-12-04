@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { notifyDiscordReviewReady } from "./discordReviewReady.mjs";
 import { reportMappingForFailure } from "./structuredTestResults.mjs";
@@ -33,12 +37,16 @@ const fixture = (options = {}) => {
       assert.equal(request.headers.Authorization, undefined);
       state.sent.push(body);
       if (options.discordDrops) throw new Error(`Network failed for ${input}`);
+      if (options.discordHttpError) return new Response("fake-webhook-token", { status: 429 });
       if (options.discordNoReceipt) return Response.json({});
       return Response.json({ id: "12345" });
     }
     assert.equal(url.hostname, "api.github.com");
     assert.equal(request.headers.Authorization, "Bearer fake-github-token");
     const path = url.pathname.split(`/repos/${repo}`)[1];
+    const beforeClaim = state.comments.length === 0;
+    const fault = options.githubFault?.({ path, method: request.method, beforeClaim });
+    if (fault) return fault;
     if (path === "/pulls/42") return Response.json({
       number: 42, state: state.open ? "open" : "closed", draft: state.draft,
       head: { sha: state.head }, base: { ref: state.base, repo: { full_name: repo } }
@@ -146,9 +154,74 @@ test("unknown response or runner failure after claiming is never replayed", asyn
   }
 });
 
+test("reports safe GitHub failure stages without body or credentials", async () => {
+  for (const [path, method, stage] of [
+    ["/pulls/42", "GET", "pr-read"],
+    ["/issues/42/comments", "GET", "comments-read"],
+    ["/issues/42/comments", "POST", "claim-create"]
+  ]) {
+    const { state, run } = fixture({
+      githubFault: call => call.path === path && call.method === method
+        ? new Response("fake-github-token should never be logged", { status: 403 })
+        : null
+    });
+    await assert.rejects(run(), { message: `GitHub review notification request failed (${stage}, HTTP 403)` });
+    assert.deepEqual(state.comments, []);
+    assert.deepEqual(state.sent, []);
+  }
+});
+
+test("separates transport, parse, and post-claim failures", async () => {
+  const { run: network } = fixture({
+    githubFault: () => { throw new Error("untrusted exception containing fake-github-token"); }
+  });
+  await assert.rejects(network(), { message: "GitHub review notification request failed (pr-read, transport)" });
+  const { run: badJson } = fixture({ githubFault: () => new Response("fake-token invalid JSON") });
+  await assert.rejects(badJson(), { message: "GitHub review notification request failed (pr-read, invalid-json)" });
+  const { state, run } = fixture({
+    githubFault: call => call.path === "/pulls/42" && !call.beforeClaim
+      ? new Response("no authority", { status: 503 })
+      : null
+  });
+  await assert.rejects(run(), { message: "GitHub review notification request failed (pr-recheck, HTTP 503)" });
+  assert.equal(state.comments[0].body, marker(old, "sending"));
+  assert.deepEqual(state.sent, []);
+});
+
+test("a rejected Discord request and failed receipt still do not resend", async () => {
+  const { state, run } = fixture({ discordHttpError: true, finalizeFails: true });
+  await assert.rejects(run(), {
+    message: "Discord review notification unconfirmed (discord-send, HTTP 429, claim-finalize-failed); do not resend automatically"
+  });
+  assert.equal(state.comments[0].body, marker(old, "sending"));
+  assert.equal(await run(), "duplicate");
+  assert.equal(state.sent.length, 1);
+});
+
+test("CLI prints only sanitized context from a secret-bearing transport error", () => {
+  const directory = mkdtempSync(join(tmpdir(), "discord-review-test-"));
+  try {
+    const eventPath = join(directory, "event.json");
+    writeFileSync(eventPath, JSON.stringify(eventFor(old)));
+    const fixtureModule = "data:text/javascript," + encodeURIComponent(
+      'globalThis.fetch = async () => { throw new Error("client error containing fake-github-token"); };'
+    );
+    const result = spawnSync(process.execPath, [
+      "--import", fixtureModule, fileURLToPath(new URL("./discordReviewReady.mjs", import.meta.url))
+    ], { env: { ...environment, GITHUB_EVENT_PATH: eventPath }, encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr.trim(), "GitHub review notification request failed (pr-read, transport)");
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
 test("invalid or missing secrets never create a claim or make a request", async () => {
   const { state, run } = fixture();
   await assert.rejects(run(eventFor(old), { ...environment, DISCORD_WEBHOOK_URL: "https://example.com/api/webhooks/123/secret" }), /webhook is invalid/u);
+  await assert.rejects(run(eventFor(old), { ...environment, DISCORD_WEBHOOK_URL: "malformed-secret" }),
+    { message: "Discord review notification webhook is invalid" });
   await assert.rejects(run(eventFor(old), { ...environment, DISCORD_WEBHOOK_URL: "" }), /webhook is not configured/u);
   assert.deepEqual(state.calls, []);
 });
