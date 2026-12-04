@@ -40,7 +40,11 @@ import {
   canvasLayerVisibleElementIds,
   projectCanvasLayerPresentation
 } from "../model/canvasLayerPresentation";
-import { startVscodeReferencePickCanvasSession } from "../vscode/referencePickCanvasSession";
+import {
+  confirmVscodeReferencePickCanvasSession, referencePickHoverForCanvasOption,
+  selectVscodeReferencePickCanvasDraft, startVscodeReferencePickCanvasSession
+} from "../vscode/referencePickCanvasSession";
+import { planVscodeReferencePickSourceEdit } from "../vscode/referencePickSourceEdit";
 import { referencePickTargetProofFor } from "../vscode/referencePickProtocol";
 import {
   canvasRuntimePresentationFor,
@@ -866,6 +870,108 @@ point P = from(source: Use::Out.end)`);
       expect(started.result.status).toBe(status);
     }
   });
+  it("#1789 offers a proven imported Module export to a target in another group", async () => {
+    const library = savedSource("issue-1789-library", "sha256:issue-1789-library", `nui 1
+export module M() {
+  export line Out = segment(start: (0, 0), end: (60, 0))
+  export point Mark = coordinate(x: 15, y: 12)
+  line Private = segment(start: (0, 10), end: (60, 10))
+}`);
+    const root = rootSource("issue-1789-root", `nui 1
+import "./pick_lib.nui" as lib
+instance Top = lib::M()
+group G {
+  instance I = lib::M()
+}
+group H {
+  instance Same = lib::M()
+  line Base = segment(start: (0, 30), end: (60, 30))
+  path Probe = from(source: Base)
+  point TargetEnd = from(source: Base.end)
+}
+group Later {
+  instance Future = lib::M()
+}`);
+    const deps = new Map([[`${root.documentId}|./pick_lib.nui`, library]]);
+    const { compiled } = await compileImported(root, deps);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const evaluation = evaluateCompiled(compiled);
+    expect(evaluation.errors).toEqual([]);
+    const edited = rootSource("issue-1789-root", root.normalizedSource.replace("source: Base", "source: G::I::Out"));
+    const { compiled: manual } = await compileImported(edited, deps);
+    expect(manual.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const evaluatedManual = evaluateCompiled(manual);
+    expect(evaluatedManual.errors).toEqual([]);
+    const probe = manual.document!.elements.find(element => element.name === "Probe");
+    expect(probe).toBeDefined();
+    expect(evaluatedManual.computedGeometry.get(probe!.id))
+      .toBeDefined();
+
+    const position = root.normalizedSource.indexOf("source: Base") + "source: ".length;
+    const target = queryDslReferencePickTarget({ source: root, position,
+      semantic: { sourceRevision: root.sourceRevision, compiled } });
+    expect(target).not.toBeNull();
+    const browse = referencePickCandidates({ compiled, evaluation, target: null }).flatMap(candidate => candidate.options);
+    expect(browse.some(option => option.reference.base === "G::I::Out")).toBe(true);
+    const candidates = referencePickCandidates({ compiled, evaluation, target });
+    const bases = candidates.flatMap(candidate => candidate.options.map(option => option.reference.base));
+    expect(bases).toEqual(expect.arrayContaining(["Top::Out", "Same::Out"]));
+    const crossGroup = candidates.filter(candidate =>
+      candidate.options.some(option => option.reference.base === "G::I::Out"));
+    expect(crossGroup).toHaveLength(1);
+    expect(bases.some(base => base.endsWith("::Private") || base.includes("Future"))).toBe(false);
+    expect(browse.some(option => option.reference.base === "Later::Future::Out")).toBe(true);
+    const pointTarget = queryDslReferencePickTarget({ source: root, position: root.normalizedSource.indexOf("Base.end"),
+      semantic: { sourceRevision: root.sourceRevision, compiled } });
+    expect(pointTarget).not.toBeNull();
+    const pointCandidates = referencePickCandidates({ compiled, evaluation, target: pointTarget }).flatMap(c => c.options);
+    expect(pointCandidates).toContainEqual(expect.objectContaining({
+      reference: { base: "G::I::Out", pointKey: "end" }, point: expect.objectContaining({ x: 60, y: 0 })
+    }));
+    expect(pointCandidates).toContainEqual(expect.objectContaining({
+      reference: { base: "G::I::Mark" }, point: expect.objectContaining({ x: 15, y: 12 })
+    }));
+    const origin = compiled.moduleMaterialization!.originByRuntimeElementId.get(crossGroup[0]!.elementId);
+    const expected = resolveSourceLexicalPath(compiled.sourceLexicalNamespace!, target!.sourceAnchor.statementIndex,
+      { absolute: false, segments: ["G", "I"] });
+    expect(expected.kind).toBe("resolved");
+    if (expected.kind !== "resolved") throw new Error("legal instance path not resolved");
+    expect(origin?.instancePath.at(-1)).toBe(expected.declaration.statementId);
+    expect(sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap! }, crossGroup[0]!.elementId)?.sourceDocumentId)
+      .toBe(library.documentId);
+    const proof = referencePickTargetProofFor(root.normalizedSource, target!)!;
+    const uri = "file:///issue-1789-root.nui";
+    const opened = startVscodeReferencePickCanvasSession({
+      source: root, compiled, evaluation, authoritativeDocumentUri: uri,
+      authoritativeDocumentVersion: 1, evaluationIsCurrent: true,
+      request: { type: "referencePickStartRequest", requestId: 1789, documentUri: uri, documentVersion: 1,
+        normalizedSourceOffset: position, targetProof: proof }
+    });
+    expect(opened.result.status).toBe("started");
+    if (!opened.session || opened.result.status !== "started") throw new Error("Pick did not start");
+    const hit = opened.session.candidates.find(candidate => candidate.elementId === crossGroup[0]!.elementId);
+    const option = hit?.options.find(option => option.kind === "geometry" && option.reference.base === "G::I::Out");
+    if (!hit || !option) throw new Error("cannot select the exact cross-group export");
+    const draft = selectVscodeReferencePickCanvasDraft(opened.session, referencePickHoverForCanvasOption(hit, option));
+    const { result } = confirmVscodeReferencePickCanvasSession(draft);
+    if (result?.resultKind !== "geometry") throw new Error("Pick did not confirm a geometry reference");
+    expect(result.references).toEqual([{ base: "G::I::Out" }]);
+    const plan = planVscodeReferencePickSourceEdit({
+      source: root, compiled, normalizedSourceOffset: position, targetProof: proof,
+      references: result.references, allowedCandidateReferences: opened.result.candidateReferences
+    });
+    expect(plan?.range).toEqual({ from: position, to: position + "Base".length });
+    const confirmed = root.normalizedSource.slice(0, plan!.range.from) + plan!.replacement +
+      root.normalizedSource.slice(plan!.range.to);
+    expect(confirmed).toEqual(edited.normalizedSource);
+    const { compiled: recompiled } = await compileImported(rootSource("issue-1789-root", confirmed), deps);
+    expect(recompiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const resultingProbe = recompiled.document!.elements.find(element => element.name === "Probe")!;
+    expect(evaluateCompiled(recompiled).computedGeometry.get(resultingProbe.id)).toMatchObject({
+      start: { x: 0, y: 0 }, end: { x: 60, y: 0 }
+    });
+  });
+
   it("Browse qualifies imported Module exports from named groups without changing target-bound paths (#1671)", async () => {
     const library = savedSource("pick-group-library", "sha256:pick-group-library", `nui 1
 export module M() {

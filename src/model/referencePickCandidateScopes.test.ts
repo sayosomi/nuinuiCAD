@@ -80,6 +80,52 @@ describe("referencePickCandidates source scope", () => {
     expect(bases(source, compiled, "sources: [G::In]")).toContain("G::In");
   });
 
+  it("#1789 resolves nested groups by shortest spelling and escapes a shadow at the root", () => {
+    const source = [
+      "nui 1",
+      "module M(width: number) {",
+      "  export line Out = segment(start: (0, 0), end: (width, 0))",
+      "  line Private = segment(start: (0, 5), end: (width, 5))",
+      "}",
+      "group G {",
+      "  group Nested {",
+      "    instance I = M(width: 10)",
+      "  }",
+      "  line OuterBase = segment(start: (0, 20), end: (10, 20))",
+      "  line OuterTarget = offset(sources: [OuterBase], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+      "}",
+      "group H {",
+      "  group G {",
+      "    group Nested {",
+      "      instance I = M(width: 30)",
+      "    }",
+      "  }",
+      "  line InnerBase = segment(start: (0, 40), end: (10, 40))",
+      "  line InnerTarget = offset(sources: [InnerBase], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+      "}"
+    ].join("\n");
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const evaluation = evaluate(compiled);
+    expect(evaluation.errors).toEqual([]);
+    expect(bases(source, compiled, "sources: [OuterBase]")).toContain("Nested::I::Out");
+    const target = targetAt(source, compiled, "sources: [InnerBase]");
+    const candidates = referencePickCandidates({ compiled, evaluation, target });
+    for (const [base, absolute] of [["G::Nested::I::Out", false], ["::G::Nested::I::Out", true]] as const) {
+      const matching = candidates.filter(c => c.options.some(o => o.reference.base === base));
+      expect(matching).toHaveLength(1);
+      const name = resolveSourceLexicalPath(compiled.sourceLexicalNamespace!, target.sourceAnchor.statementIndex,
+        { absolute, segments: ["G", "Nested", "I"] });
+      if (name.kind !== "resolved") throw new Error("test fixture must resolve both spellings");
+      expect(compiled.moduleMaterialization?.originByRuntimeElementId.get(matching[0]!.elementId)?.instancePath.at(-1))
+        .toBe(name.declaration.statementId);
+      expect(evaluation.computedGeometry.get(matching[0]!.elementId)).toMatchObject({
+        end: { x: absolute ? 10 : 30, y: 0 }
+      });
+    }
+    expect(candidates.some(c => c.options.some(o => o.reference.base.includes("Private")))).toBe(false);
+  });
+
   it("projects a Source target onto each concrete parent instance for direct nested exports", () => {
     const source = [
       "nui 1",

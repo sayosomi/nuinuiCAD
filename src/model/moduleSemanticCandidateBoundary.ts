@@ -183,6 +183,36 @@ const rootReferenceSegmentsForModuleInstance = (
   return [...groupNames, instanceName];
 };
 
+/** Choose the shortest spelling whose existing lexical lookup proves this
+ * exact root-document instance. Group-qualified paths need not share an
+ * ancestor scope with the target. Keep declaration ordering independently. */
+const rootInstanceReferenceAtTarget = (
+  candidatePath: readonly string[],
+  target: SourcePosition,
+  context: ModuleSemanticCandidateContext
+) => {
+  const instance = instanceForPath(candidatePath, context);
+  const namespace = context.sourceLexicalNamespace;
+  if (!instance || !namespace || instance.callerModuleDefinitionStatementId !== null ||
+      target.moduleDefinitionStatementId !== null || instance.statementIndex >= target.statementIndex) return null;
+  const resolves = (path: { absolute: boolean; segments: string[] }) => {
+    const lookup = resolveSourceLexicalPath(namespace, target.statementIndex, path);
+    return lookup.kind === "resolved" && lookup.declaration.kind === "moduleInstance" &&
+      lookup.declaration.statementId === instance.statementId &&
+      lookup.declaration.statementIndex === instance.statementIndex;
+  };
+  const direct = { absolute: false, segments: [instance.name] };
+  if (resolves(direct)) return direct;
+  const segments = rootReferenceSegmentsForModuleInstance(instance.statementId, instance.name, namespace);
+  if (!segments) return null;
+  for (let start = segments.length - 2; start >= 0; start -= 1) {
+    const relative = { absolute: false, segments: segments.slice(start) };
+    if (resolves(relative)) return relative;
+  }
+  const absolute = { absolute: true, segments };
+  return resolves(absolute) ? absolute : null;
+};
+
 const isExportVisible = (
   candidateOrigin: NonNullable<ReturnType<typeof originFor>>,
   targetOrigin: NonNullable<ReturnType<typeof originFor>> | undefined,
@@ -200,13 +230,7 @@ const isExportVisible = (
     const instance = instanceForPath(candidatePath, context);
     if (!instance || instance.callerModuleDefinitionStatementId !== null) return false;
     if (!targetPosition) return true;
-    if (targetPosition.moduleDefinitionStatementId !== null) return false;
-    const declaration = sourcePositionForStatementIndex(
-      instance.statementIndex,
-      instance.callerModuleDefinitionStatementId,
-      context
-    );
-    return declaration ? lexicallyVisibleFrom(declaration, targetPosition, context) : false;
+    return rootInstanceReferenceAtTarget(candidatePath, targetPosition, context) !== null;
   }
 
   // A nested export is visible only from the caller Module body in which its
@@ -310,7 +334,14 @@ export const sourceReferenceForRuntimeElement = ({
         ...(pointKey ? { pointKey } : {})
       };
     }
-    const base = formatDslReferencePath({ segments: [instanceName, exported.name], absolute: false });
+    const targetPosition = sourcePositionFor(targetElementId, context);
+    const rootPath = origin.instancePath.length === 1 && targetPosition
+      ? rootInstanceReferenceAtTarget(origin.instancePath, targetPosition, context)
+      : null;
+    if (origin.instancePath.length === 1 && targetPosition && !rootPath) return null;
+    const base = formatDslReferencePath(rootPath
+      ? { segments: [...rootPath.segments, exported.name], absolute: rootPath.absolute }
+      : { segments: [instanceName, exported.name], absolute: false });
     return {
       base,
       ...(occurrenceIndex === undefined ? {} : { occurrenceIndex }),
