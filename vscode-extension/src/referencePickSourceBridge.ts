@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { writeCanonicalReferenceToClipboard } from "./referenceClipboard";
 import { canonicalVscodeDocumentId } from "./multiDocumentHost";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import {
@@ -257,8 +258,11 @@ export const createVscodeReferencePickSourceBridge = ({
       if (current.phase !== "active" || !isCanonicalReferencePickReference(result.reference) ||
         !current.browseReferences.some(ref => referencePickReferenceKey(ref) === referencePickReferenceKey(result.reference)) ||
         (result.property !== undefined && (!current.browseNumericCandidates.some(c => referencePickReferenceKey(c.reference) === referencePickReferenceKey(result.reference) && c.properties.includes(result.property!)) || result.reference.pointKey !== undefined))) return "rejected";
+      if (result.status === "copy") {
+        await writeCanonicalReferenceToClipboard(result.reference, result.property);
+        return "active";
+      }
       const canonicalText = referencePickSourceForReference(result.reference) + (result.property ? `.${result.property}` : "");
-      if (result.status === "copy") { await vscode.env.clipboard.writeText(canonicalText); return "active"; }
       if (!isOpenDocument(document) || document.version !== current.request.documentVersion) { cancel(); return "stale"; }
       current.phase = "confirming";
       const beforeFocusSource = document.getText();

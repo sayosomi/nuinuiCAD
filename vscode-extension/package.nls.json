@@ -16,6 +16,7 @@
   "command.inlineModuleInstance.shortTitle": "Inline Module Instance",
   "command.extractModule.title": "Extract Module",
   "command.extractModule.shortTitle": "Extract Module",
+  "command.copyCanvasReference.title": "Copy Reference",
   "command.goToSourceDefinition.title": "Go to Source Definition",
   "command.goToSourceDefinition.shortTitle": "Go to Source Definition",
   "command.revealInCanvas.title": "Reveal in Canvas",

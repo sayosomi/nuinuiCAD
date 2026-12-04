@@ -16,6 +16,7 @@
   "command.inlineModuleInstance.shortTitle": "Module instanceをインライン化",
   "command.extractModule.title": "Moduleを抽出",
   "command.extractModule.shortTitle": "Moduleを抽出",
+  "command.copyCanvasReference.title": "参照をコピー",
   "command.goToSourceDefinition.title": "ソース定義へ移動",
   "command.goToSourceDefinition.shortTitle": "ソース定義へ移動",
   "command.revealInCanvas.title": "Canvasで表示",

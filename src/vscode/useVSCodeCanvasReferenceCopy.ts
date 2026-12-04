@@ -1,0 +1,133 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CANVAS_POPUP_MARGIN_PX } from "../components/canvasPopupPlacement";
+import type { ViewportSize } from "../components/canvasViewport";
+import { isEditableFocusTarget } from "./webviewEditableFocus";
+import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
+import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
+
+export type CanvasReferenceCopyPreparation = {
+  identity: Omit<CanvasReferenceCopyIdentity, "generation">;
+  localLeaves?: readonly CanvasReferenceCopyLeaf[];
+  hiddenLayerIds: ReadonlySet<string>;
+};
+
+export const canvasReferenceCopyPopupFits = (viewport: ViewportSize, top: number): boolean =>
+  viewport.width > 2 * CANVAS_POPUP_MARGIN_PX && viewport.height - top > 2 * CANVAS_POPUP_MARGIN_PX;
+
+type Proof = CanvasReferenceCopyPreparation & {
+  generation: number;
+  leaves: readonly CanvasReferenceCopyLeaf[];
+};
+type CopyRequest = {
+  proof: Proof;
+  id: number;
+  chosen?: string;
+};
+
+/** Keeps one exact-generation availability proof apart from the single-use popup request. */
+export const useVSCodeCanvasReferenceCopy = ({
+  preparation, post, isCurrent, popupFits
+}: {
+  preparation: CanvasReferenceCopyPreparation | null;
+  post?: (message: CanvasReferenceCopyFromWebview) => void;
+  isCurrent: (preparation: CanvasReferenceCopyPreparation) => boolean;
+  popupFits: () => boolean;
+}) => {
+  const generation = useRef(0);
+  const proofRef = useRef<Proof | null>(null);
+  const requestRef = useRef<CopyRequest | null>(null);
+  const [available, setAvailable] = useState<Proof | null>(null);
+  const [popup, setPopup] = useState<CopyRequest | null>(null);
+
+  const stop = useCallback((notify: boolean) => {
+    const request = requestRef.current;
+    if (!request) return;
+    requestRef.current = null;
+    setPopup(null);
+    if (notify) post?.({
+      type: "canvasReferenceCopyCancel", requestId: request.id, generation: request.proof.generation
+    });
+  }, [post]);
+  const cancel = useCallback(() => stop(true), [stop]);
+
+  const retire = useCallback(() => {
+    const previous = proofRef.current;
+    if (!previous) return;
+    proofRef.current = null;
+    cancel();
+    setAvailable(null);
+    post?.({ type: "canvasReferenceCopyProof", generation: ++generation.current, incarnationId: previous.identity.incarnationId, identity: null });
+  }, [cancel, post]);
+
+  useLayoutEffect(() => retire, [isCurrent, post, preparation, retire]);
+  useEffect(() => {
+    if (!post || !preparation) return;
+    let disposed = false;
+    // The owning App publishes its render/transport authorities in its own
+    // effects. Do not ask for proof until that same commit has settled.
+    queueMicrotask(() => {
+      if (disposed || !isCurrent(preparation)) return;
+      const next = ++generation.current;
+      proofRef.current = { ...preparation, generation: next, leaves: [] };
+      post({
+        type: "canvasReferenceCopyProof",
+        generation: next,
+        incarnationId: preparation.identity.incarnationId,
+        identity: { ...preparation.identity, generation: next },
+        localLeaves: preparation.localLeaves
+      });
+    });
+    return () => { disposed = true; };
+  }, [isCurrent, post, preparation]);
+
+  const choose = useCallback((leafKey: string) => {
+    const request = requestRef.current;
+    if (!request || request.chosen) return;
+    const proof = proofRef.current;
+    if (request.proof !== proof || !isCurrent(proof) || isEditableFocusTarget(document.activeElement)) { cancel(); return; }
+    if (!proof.leaves.some(leaf => leaf.key === leafKey)) return;
+    request.chosen = leafKey;
+    post?.({
+      type: "canvasReferenceCopyLeaf", requestId: request.id, generation: proof.generation, leafKey
+    });
+  }, [cancel, isCurrent, post]);
+
+  const receive = useCallback((message: CanvasReferenceCopyToWebview): void => {
+    const proof = proofRef.current;
+    if (message.type === "canvasReferenceCopyFinish") {
+      const request = requestRef.current;
+      if (request?.id === message.requestId && request.proof.generation === message.generation) stop(false);
+      return;
+    }
+    const reject = (requestId: number) => post?.({
+      type: "canvasReferenceCopyCancel", requestId, generation: message.generation
+    });
+    if (!proof || proof.generation !== message.generation || !isCurrent(proof)) {
+      if (message.type !== "canvasReferenceCopyProofResult") reject(message.requestId);
+      return;
+    }
+    if (message.type === "canvasReferenceCopyProofResult") {
+      if (proof.leaves.length || !message.leaves.length) return;
+      proof.leaves = message.leaves;
+      setAvailable(proof);
+    } else if (message.type === "canvasReferenceCopyOpen") {
+      if (isEditableFocusTarget(document.activeElement) || requestRef.current || !proof.leaves.length || (proof.leaves.length > 1 && !popupFits())) {
+        reject(message.requestId);
+        return;
+      }
+      const request = { proof, id: message.requestId };
+      requestRef.current = request;
+      if (proof.leaves.length === 1) choose(proof.leaves[0]!.key);
+      else setPopup(request);
+    } else {
+      const request = requestRef.current;
+      if (isEditableFocusTarget(document.activeElement) || !request || request.proof !== proof || request.id !== message.requestId ||
+        request.chosen !== message.leafKey || !proof.leaves.some(leaf => leaf.key === message.leafKey)) {
+        reject(message.requestId);
+        return;
+      }
+      post?.({ ...message, type: "canvasReferenceCopyConfirmed" });
+    }
+  }, [choose, isCurrent, popupFits, post, stop]);
+  return { available, popup, receive, choose, cancel, retire };
+};

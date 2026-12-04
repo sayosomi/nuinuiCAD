@@ -562,6 +562,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private readonly savedObservationTokenByUri = new Map<string, number>();
   private readonly latestSavedObservationByDocumentId = new Map<DocumentId, SavedFileObservation>();
   private readonly latestSavedObservationByUri = new Map<string, SavedFileObservation>();
+  private readonly pendingSavedFileObservations = new WeakSet<SavedFileObservation>();
   private readonly savedGraphChecks = new WeakMap<MultiDocumentImportGraph<unknown>, Promise<boolean>>();
   private readonly diagnosticsListeners = new Set<(documentUri: string) => void>();
   private readonly subscriptions: vscode.Disposable[] = [];
@@ -769,6 +770,44 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       compiled.statementMap?.sourceRevision !== source.sourceRevision || !snapshotIsCurrent()) return false;
 
     return this.savedGraphSourcesCurrent(graph, snapshotIsCurrent);
+  }
+
+  hasPendingSavedPickGraphObservation(snapshot: VscodeMultiDocumentDiagnosticSnapshot): boolean {
+    const isPending = (observation: SavedFileObservation | undefined): boolean =>
+      observation !== undefined && this.pendingSavedFileObservations.has(observation);
+    for (const id of snapshot.graph.dependencyFingerprints.keys()) {
+      if (isPending(this.latestSavedObservationByDocumentId.get(id))) return true;
+    }
+    return snapshot.graph.edges.some(edge => {
+      const uri = this.savedDependencyUriFor(edge.importerDocumentId, edge.importPath);
+      return !!uri && isPending(this.latestSavedObservationByUri.get(uri.toString()));
+    });
+  }
+
+  /** Pick may not publish candidates while a saved dependency observation is unsettled. */
+  async verifySavedPickGraph(
+    document: vscode.TextDocument,
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot
+  ): Promise<(() => boolean) | null> {
+    const { graph } = snapshot;
+    const documentTokens = [...graph.dependencyFingerprints.keys()]
+      .map(id => [id, this.savedObservationTokenByDocumentId.get(id)] as const);
+    const uriKeys = new Set(graph.edges.flatMap(edge => {
+      const uri = this.savedDependencyUriFor(edge.importerDocumentId, edge.importPath);
+      return uri ? [uri.toString()] : [];
+    }));
+    const uriTokens = [...uriKeys].map(key => [key, this.savedObservationTokenByUri.get(key)] as const);
+    const isCurrent = (): boolean => {
+      if (this.disposed || !vscode.workspace.textDocuments.includes(document) ||
+          document.version !== snapshot.documentVersion ||
+          normalizedSourceFor(document.getText()) !== graph.rootSource.normalizedSource) return false;
+      const latest = this.diagnosticsStateFor(document);
+      return latest.status === "current" && latest.owner === "multi-document" && latest.snapshot === snapshot &&
+        documentTokens.every(([id, token]) => this.savedObservationTokenByDocumentId.get(id) === token) &&
+        uriTokens.every(([key, token]) => this.savedObservationTokenByUri.get(key) === token) &&
+        !this.hasPendingSavedPickGraphObservation(snapshot);
+    };
+    return isCurrent() && await this.isSavedGraphSnapshotCurrent(document, snapshot) && isCurrent() ? isCurrent : null;
   }
 
   private async savedGraphSourcesCurrent(
@@ -2972,36 +3011,44 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     } satisfies SavedFileObservation;
     this.latestSavedObservationByDocumentId.set(documentId, observation);
     this.latestSavedObservationByUri.set(uriKey, observation);
-    const result = await outcome;
-    if (this.latestSavedObservationByDocumentId.get(documentId) !== observation ||
-      this.latestSavedObservationByUri.get(uriKey) !== observation ||
-      (result.kind === "snapshot" && canonicalVscodeDocumentId(uri) !== result.snapshot.documentId)) return;
-    if (result.kind === "snapshot") this.knownDocumentIdByUri.set(uriKey, result.snapshot.documentId);
-    else if (result.kind === "deleted") this.knownDocumentIdByUri.set(uriKey, previousDocumentId);
+    this.pendingSavedFileObservations.add(observation);
+    let affectedRootIds: DocumentId[];
+    try {
+      const result = await outcome;
+      if (this.latestSavedObservationByDocumentId.get(documentId) !== observation ||
+        this.latestSavedObservationByUri.get(uriKey) !== observation ||
+        (result.kind === "snapshot" && canonicalVscodeDocumentId(uri) !== result.snapshot.documentId)) return;
+      if (result.kind === "snapshot") this.knownDocumentIdByUri.set(uriKey, result.snapshot.documentId);
+      else if (result.kind === "deleted") this.knownDocumentIdByUri.set(uriKey, previousDocumentId);
 
-    const affectedCandidates = await this.rootsAffectedBySavedObservation(
-      documentId,
-      previousDocumentId,
-      uriKey,
-      observation,
-      result
-    );
-    if (
-      affectedCandidates === null ||
-      this.latestSavedObservationByDocumentId.get(documentId) !== observation ||
-      this.latestSavedObservationByUri.get(uriKey) !== observation
-    ) return;
-    const affectedRootIds = affectedCandidates.filter(candidate => {
-      const current = this.rootByDocumentId.get(candidate.documentId);
-      return current === candidate.state &&
-        current.requestRevision === candidate.requestRevision &&
-        current.graph === candidate.graph &&
-        current.buildRequest === candidate.buildRequest;
-    }).map(candidate => candidate.documentId);
-    if (affectedRootIds.length === 0) return;
+      const affectedCandidates = await this.rootsAffectedBySavedObservation(
+        documentId,
+        previousDocumentId,
+        uriKey,
+        observation,
+        result
+      );
+      if (
+        affectedCandidates === null ||
+        this.latestSavedObservationByDocumentId.get(documentId) !== observation ||
+        this.latestSavedObservationByUri.get(uriKey) !== observation
+      ) return;
+      affectedRootIds = affectedCandidates.filter(candidate => {
+        const current = this.rootByDocumentId.get(candidate.documentId);
+        return current === candidate.state &&
+          current.requestRevision === candidate.requestRevision &&
+          current.graph === candidate.graph &&
+          current.buildRequest === candidate.buildRequest;
+      }).map(candidate => candidate.documentId);
+      if (affectedRootIds.length === 0) return;
 
-    this.coordinator.invalidateSavedDependency(documentId, affectedRootIds);
-    this.retireRootStates(affectedRootIds);
+      this.coordinator.invalidateSavedDependency(documentId, affectedRootIds);
+      this.retireRootStates(affectedRootIds);
+    } finally {
+      // Pending protects superseded graph authority, not downstream rebuilds.
+      // Every affected old root has been retired before any new one can publish.
+      this.pendingSavedFileObservations.delete(observation);
+    }
     for (const rootId of affectedRootIds) {
       const document = this.openDocumentFor(rootId);
       if (document) await this.activateRoot(document);

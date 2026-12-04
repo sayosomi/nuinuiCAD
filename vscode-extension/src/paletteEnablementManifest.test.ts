@@ -38,6 +38,7 @@ const coordinatePointConversionExplorerWhen = "view == nuinuiCAD.elements && vie
 const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.inlineModuleInstance", `(${sourceWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.inlineModuleCanvasTarget)`],
   ["nuinuiCAD.extractModule", `(${sourceWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.extractModuleCanvasTarget)`],
+  ["nuinuiCAD.copyCanvasReference", `${canvasWhen} && nuinuiCAD.canvasCanCopyReference`],
   ["nuinuiCAD.goToSourceDefinition", canvasSelectionEnablement],
   ["nuinuiCAD.revealInCanvas", `${sourceWhen} && nuinuiCAD.revealInCanvasSourceTarget`],
   ["nuinuiCAD.revealInOutputPreview", `${sourceWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`],
@@ -58,6 +59,7 @@ const expectedCommandEnablement = new Map<string, string>([
 const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.inlineModuleInstance", sourceOrCanvasWhen],
   ["nuinuiCAD.extractModule", sourceOrCanvasWhen],
+  ["nuinuiCAD.copyCanvasReference", canvasWhen],
   ["nuinuiCAD.goToSourceDefinition", canvasWhen],
   ["nuinuiCAD.revealInCanvas", sourceWhen],
   ["nuinuiCAD.revealInOutputPreview", sourceWhen],

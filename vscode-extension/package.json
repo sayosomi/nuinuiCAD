@@ -231,6 +231,12 @@
         "when": "editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
       },
       {
+        "command": "nuinuiCAD.copyCanvasReference",
+        "key": "ctrl+c",
+        "mac": "cmd+c",
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanCopyReference && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+      },
+      {
         "command": "nuinuiCAD.goToSourceDefinition",
         "key": "f12",
         "mac": "f12",
@@ -265,6 +271,10 @@
         },
         {
           "command": "nuinuiCAD.configureCanvasGrid",
+          "when": "activeWebviewPanelId == 'nuinuiCAD.canvas'"
+        },
+        {
+          "command": "nuinuiCAD.copyCanvasReference",
           "when": "activeWebviewPanelId == 'nuinuiCAD.canvas'"
         },
         {
@@ -531,6 +541,11 @@
           "group": "1_modification@3"
         },
         {
+          "command": "nuinuiCAD.copyCanvasReference",
+          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanCopyReference",
+          "group": "1_modification@5"
+        },
+        {
           "command": "nuinuiCAD.goToSourceDefinition",
           "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection",
           "group": "1_modification@4"
@@ -751,6 +766,12 @@
         "shortTitle": "%command.extractModule.shortTitle%",
         "category": "nuinuiCAD",
         "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.extractModuleCanvasTarget)"
+      },
+      {
+        "command": "nuinuiCAD.copyCanvasReference",
+        "title": "%command.copyCanvasReference.title%",
+        "category": "nuinuiCAD",
+        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanCopyReference"
       },
       {
         "command": "nuinuiCAD.goToSourceDefinition",

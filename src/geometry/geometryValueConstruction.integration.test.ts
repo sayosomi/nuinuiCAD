@@ -1594,11 +1594,12 @@ describe("pure geometry construction runtime", () => {
     });
     if (joined?.kind !== "joinedPath") throw new Error("expected a joined pure path");
     expect(joined.segments).toHaveLength(2);
-    expect(joined.segments[0]).toMatchObject({ kind: "arc" });
-    expect(joined.segments[0].startAngleDeg).toBeCloseTo(180, 12);
-    expect(joined.segments[0].sweepAngleDeg).toBeCloseTo(-179.9, 12);
-    expect(joined.segments[0].end.x).toBeCloseTo(expectedReversedEnd.x, 8);
-    expect(joined.segments[0].end.y).toBeCloseTo(expectedReversedEnd.y, 8);
+    const reversedArc = joined.segments[0];
+    if (reversedArc?.kind !== "arc") throw new Error("expected a reversed arc segment");
+    expect(reversedArc.startAngleDeg).toBeCloseTo(180, 12);
+    expect(reversedArc.sweepAngleDeg).toBeCloseTo(-179.9, 12);
+    expect(reversedArc.end.x).toBeCloseTo(expectedReversedEnd.x, 8);
+    expect(reversedArc.end.y).toBeCloseTo(expectedReversedEnd.y, 8);
     expect(joined.segments[1]).toMatchObject({
       kind: "line", start: { x: 19999969.538265754, y: 34906.56731796444 }
     });

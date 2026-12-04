@@ -1,3 +1,4 @@
+import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import type { BenchmarkFixtureManifestEntry } from "../performance/benchmarkFixtureManifest";
 import type { BenchmarkMachine, BenchmarkRenderSurface } from "../performance/benchmarkResultSchema";
 import type { CanvasOpenFrameRejectReason, CanvasOpenPanelConfig } from "../performance/canvasOpenCapture";
@@ -168,8 +169,15 @@ export const vscodeCanvasContextDataFor = (
   pointer?: VscodeCanvasPointer,
   canSelectInstance = false,
   hasCoordinatePointConversionTarget = false,
-  displayState?: VscodeCanvasDisplayState
+  displayState?: VscodeCanvasDisplayState,
+  referenceCopy?: { generation: number; documentUri: string; incarnationId: string }
 ): string => vscodeWebviewContextDataFor(kind, {
+  ...(kind === "element" && referenceCopy ? {
+    "nuinuiCAD.canvasCanCopyReference": true,
+    "nuinuiCAD.canvasReferenceCopyGeneration": referenceCopy.generation,
+    "nuinuiCAD.canvasReferenceCopyDocument": referenceCopy.documentUri,
+    "nuinuiCAD.canvasReferenceCopyIncarnation": referenceCopy.incarnationId
+  } : {}),
   "nuinuiCAD.canvasHasSelection": hasSelection,
   "nuinuiCAD.canvasCanSelectInstance": canSelectInstance,
   ...(displayState ? {
@@ -252,6 +260,7 @@ export type VscodeCanvasTextInsertion = {
 };
 
 export type VscodeToExtensionMessage =
+  | CanvasReferenceCopyFromWebview
   | VscodeWebviewReady
   | { type: "webviewReady" }
   | VscodeSurfaceFeedbackIncarnationAcknowledgement
@@ -398,6 +407,7 @@ export type VscodeBenchmarkConfig = {
 export type VscodeCanvasImageResources = Readonly<Record<string, string>>;
 
 export type ExtensionToVscodeMessage =
+  | CanvasReferenceCopyToWebview
   | { type: "webviewPresentation"; presentation: VscodeWebviewPresentation }
   | VscodeSurfaceFeedbackIncarnationChallenge
   | VscodeCanvasUpdateProgressStart
