@@ -197,6 +197,19 @@ const splitRecordFields = (value: string) => {
   return fields.map((item) => item.trim());
 };
 
+/** The source-owned step map, also used when an editor query has no materialized element. */
+export const parseDslNumericParameterSteps = (value: string) => {
+  const steps: Record<string, number> = {};
+  let invalidCount = 0;
+  for (const record of splitDslRecords(value)) {
+    const [key, rawStep] = splitRecordFields(record);
+    const amount = Number(rawStep);
+    if (key && Number.isFinite(amount) && amount > 0) steps[key] = amount;
+    else invalidCount += 1;
+  }
+  return { steps, invalidCount };
+};
+
 const referenceListItems = (value: string): Array<{ text: string; offset: number }> => {
   const trimmedStart = value.search(/\S|$/);
   const trimmedEnd = value.length - value.split("").reverse().join("").search(/\S|$/);
@@ -758,12 +771,9 @@ export const applyArgs = (
 
   const steps = byName.get("steps");
   if (steps) {
-    const numericParameterSteps: Record<string, number> = {};
-    for (const record of splitDslRecords(steps.value)) {
-      const [key, rawStep] = splitRecordFields(record);
-      const value = Number(rawStep);
-      if (key && Number.isFinite(value) && value > 0) numericParameterSteps[key] = value;
-      else diagnostics.push(diagnostic(
+    const { steps: numericParameterSteps, invalidCount } = parseDslNumericParameterSteps(steps.value);
+    for (let index = 0; index < invalidCount; index += 1) {
+      diagnostics.push(diagnostic(
         resolvers.line,
         "steps は parameter:positiveNumber の一覧で指定してください。",
         "invalid-numeric-parameter-steps"

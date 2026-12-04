@@ -16,6 +16,15 @@ import {
 } from "./dslTypedValueStep";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { parseDslNumericParameterSteps } from "./dslApplyArgs";
+import { argNameForParameter, parameterKeyForArg } from "./dslConstructions";
+import { dslRequiredValueTypeOf } from "./dslValueTypes";
+import { parseRecordConstructorFields, type RecordConstructorFieldSemantic } from "./recordSemanticAnalysis";
+import { dslCompletionMetadataForType } from "./dslCompletionMetadata";
+import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
+import { resolveParameterTargetAt } from "./dslParameterSpans";
+import { findParameterDefinition } from "../parameters/parameterDefinitions";
+import { findNumericExpressionLiteralSpanAt } from "../geometry/numericExpressionLiteralSpan";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 
 export type DslSourceValueStepSemanticSnapshot = {
@@ -194,4 +203,208 @@ export const queryDslSourceValueStep = ({
       elementPlan(source, compiled, statement, statementIndex, selection, direction);
   }
   return null;
+};
+
+/** Source command intent, distinct from the legacy custom-edit query. A
+ * correctly classified no-op must never authorize the editor's native step. */
+export type DslSourceValueStepIntent =
+  | { kind: "edit"; plan: DslSourceValueStepPlan }
+  | { kind: "native"; sourceRevision: SourceRevision; range: DslPhysicalSegment }
+  | { kind: "noop" }
+  | { kind: "none"; needsGraph?: true };
+
+export const queryDslSourceValueStepIntent = (
+  input: DslSourceValueStepQueryInput
+): DslSourceValueStepIntent => {
+  const { source, semantic, selections, direction } = input;
+  if (!isExactDslSourceSemantic(source, semantic) || selections.length !== 1) return { kind: "none" };
+  const selection = selections[0]!;
+  const { compiled } = semantic;
+  if (compiled.spans.sourceMap.source !== source.normalizedSource ||
+      compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return { kind: "none" };
+  const matches = compiled.statements.flatMap((statement, index) =>
+    statementContainsSelection(statement.physicalSpan.segments, selection) ? [{ statement, index }] : []
+  );
+  if (matches.length !== 1) return { kind: "none" };
+  const { index, statement } = matches[0]!;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  const caret = logicalSelectionFor(compiled, statement, selection);
+  if (!logical || !caret) return { kind: "none" };
+
+  const inSpan = (span: DslSpan) => caret.start >= span.start && caret.end <= span.end;
+  const numericAt = (span: DslSpan): DslPhysicalSegment | null => {
+    if (!inSpan(span)) return null;
+    const expression = logical.logicalText.slice(span.start, span.end);
+    const literal = findNumericExpressionLiteralSpanAt(expression, {
+      start: caret.start - span.start, end: caret.end - span.start
+    });
+    if (!literal) return null;
+    // The numeric geometry lexer can report digit spans inside a quoted
+    // operand. Check those spans against the Source scalar lexer, which
+    // treats the whole quoted value (including escapes) as one token.
+    if (expression.includes('"') || expression.includes("'")) {
+      const lexical = tokenizeScalarExpression(expression, { start: 0, end: expression.length });
+      if (lexical.error || lexical.tokens.some(token => token.kind === "literal" &&
+          token.literal.kind === "string" && literal.start < token.literal.span.end &&
+          literal.end > token.literal.span.start)) return null;
+    }
+    return physicalEditRange(compiled, statement, {
+      start: span.start + literal.start, end: span.start + literal.end
+    });
+  };
+  const hasStatementError = () => compiled.diagnostics.some(diagnostic =>
+    diagnostic.severity === "error" && (
+      diagnostic.physicalSpan?.segments.some(segment =>
+        segment.from < statement.documentRange.to && segment.to > statement.documentRange.from
+      ) ?? (diagnostic.line >= statement.documentRange.startLine && diagnostic.line <= statement.documentRange.endLine)
+    )
+  );
+  const nativeForRange = (range: DslPhysicalSegment | null): DslSourceValueStepIntent =>
+    range && !hasStatementError() ? { kind: "native", sourceRevision: source.sourceRevision, range } : { kind: "none" };
+  const nativeAt = (span: DslSpan): DslSourceValueStepIntent => nativeForRange(numericAt(span));
+  const custom = (plan: DslSourceValueStepPlan | null): DslSourceValueStepIntent =>
+    plan ? { kind: "edit", plan } : { kind: "noop" };
+
+  if (statement.kind === "typedDeclaration" && dslRequiredValueTypeOf(statement.valueType)?.kind === "number") {
+    const span = statement.payloadSpans.initializer;
+    if (!span || !inSpan(span)) return { kind: "none" };
+    if (statement.numericTypeOptions) return custom(typedPlan(source, compiled, statement, index, selection, direction));
+    return nativeAt(span);
+  }
+
+  if (statement.kind === "typedDeclaration" &&
+      (statement.valueType?.kind === "boolean" || statement.valueType?.kind === "choice")) {
+    return custom(typedPlan(source, compiled, statement, index, selection, direction));
+  }
+
+  if (statement.kind === "typedDeclaration" && dslRequiredValueTypeOf(statement.valueType)?.kind === "record") {
+    const initializer = statement.payloadSpans.initializer;
+    if (!initializer || !inSpan(initializer)) return { kind: "none" };
+    const records = compiled.sourceLexicalNamespace?.recordSemanticAnalysis;
+    const record = records?.valuesByStatementIndex.get(index);
+    if (!record?.typeIdentity) return { kind: "none", needsGraph: true };
+    const ctor = record.constructor;
+    if (!ctor?.targetTypeIdentity) return { kind: "none" };
+    let recordIdentity = ctor.targetTypeIdentity;
+    let fields: readonly RecordConstructorFieldSemantic[] = ctor.fields;
+    // Follow the selected constructor field using the canonical nominal
+    // field identity and the existing named-field parser, not digit scanning.
+    for (;;) {
+      const matching = fields.filter(field => inSpan(field.valueSpan));
+      if (matching.length !== 1) return { kind: "none" };
+      const selected = matching[0]!;
+      if (selected.field.recordStatementId !== recordIdentity) return { kind: "none" };
+      const definition = records?.definitionsByStatementId.get(recordIdentity);
+      const field = definition?.fields.find(field => field.fieldIndex === selected.field.fieldIndex);
+      if (!field) return { kind: "none", needsGraph: true };
+      const requiredType = dslRequiredValueTypeOf(field.type);
+      if (requiredType?.kind === "number") {
+        return field.numericTypeOptions ? { kind: "noop" } : nativeAt(selected.valueSpan);
+      }
+      if (requiredType?.kind !== "record") return { kind: "none" };
+      if (!requiredType.identity) return requiredType.name.includes("::")
+        ? { kind: "none", needsGraph: true }
+        : { kind: "none" };
+      const nested = records?.definitionsByStatementId.get(requiredType.identity);
+      if (!nested) return { kind: "none", needsGraph: true };
+      const parsed = parseRecordConstructorFields({
+        initializer: selected.value, initializerSpan: selected.valueSpan, definition: nested
+      });
+      if (!parsed || parsed.issues.length || parsed.name.split("::").at(-1) !== nested.name) return { kind: "none" };
+      recordIdentity = nested.statementId;
+      fields = parsed.fields;
+    }
+  }
+
+  if (statement.kind === "next") {
+    const namespace = compiled.sourceLexicalNamespace;
+    const resolved = namespace ? resolveSourceLexicalDeclaration(namespace, index, statement.name) : null;
+    if (!resolved || resolved.kind !== "resolved" || resolved.declaration.kind !== "carry") return { kind: "none" };
+    const owner = resolved.declaration.statement;
+    const carry = owner.kind === "element" ? owner.forCarries?.find(candidate => candidate.name === resolved.declaration.name) : null;
+    if (!carry || dslRequiredValueTypeOf(carry.valueType)?.kind !== "number") {
+      return custom(typedPlan(source, compiled, statement, index, selection, direction));
+    }
+    return carry.numericTypeOptions ? custom(typedPlan(source, compiled, statement, index, selection, direction))
+      : nativeAt(statement.expressionSpan);
+  }
+
+  if (statement.kind === "modifierProperty") {
+    const property = statement.property;
+    const token = property.authoringTokens?.find(token => inSpan(token.span));
+    if (!token || token.kind === "fixedColor" || token.kind === "unit") return { kind: "none" };
+    if (token.kind === "width" || property.key === "fillOpacity") return nativeAt(token.span);
+    return custom(queryDslSourceValueStep(input));
+  }
+
+  if (statement.kind === "moduleInstance") {
+    const authored = statement.arguments.filter(argument => inSpan(argument.valueSpan));
+    if (authored.length !== 1) return { kind: "none" };
+    const instance = compiled.moduleSemanticAnalysis?.instances.find(instance => instance.statementIndex === index);
+    if (!instance?.callee || instance.calleeResolution !== "resolved") return { kind: "none", needsGraph: true };
+    const definition = instance.callee.definition ??
+      compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity) ??
+      (!instance.callee.definitionDocumentId ||
+        instance.callee.definitionDocumentId === compiled.moduleSemanticAnalysis?.documentId
+        ? compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(instance.callee.definitionStatementId)
+        : undefined);
+    const binding = instance.parameterBindings.find(binding => binding.argumentSpan?.start === authored[0]!.valueSpan.start &&
+      binding.argumentSpan.end === authored[0]!.valueSpan.end);
+    const parameter = binding && definition?.parameters[binding.parameterIndex];
+    if (!parameter || dslRequiredValueTypeOf(parameter.valueType)?.kind !== "number") return { kind: "none" };
+    return parameter.numericTypeOptions ? { kind: "noop" } : nativeAt(authored[0]!.valueSpan);
+  }
+
+  if (statement.kind === "element") {
+    const carries = statement.forCarries?.filter(carry => inSpan(carry.initializerSpan));
+    if (carries?.length === 1 && dslRequiredValueTypeOf(carries[0]!.valueType)?.kind === "number") {
+      return carries[0]!.numericTypeOptions ? { kind: "noop" } : nativeAt(carries[0]!.initializerSpan);
+    }
+    if (statement.forCarries?.some(carry => inSpan(carry.typeSpan))) return { kind: "none" };
+    if (statement.payloadSpans.steps && inSpan(statement.payloadSpans.steps)) return { kind: "none" };
+    const element = compiled.sourceElementsByStatementIndex.get(index);
+    const target = element ? resolveParameterTargetAt(logical.logicalText, element, caret) : null;
+    if (!target && statement.payloadSpans.steps) {
+      const type = statement.type;
+      if (!type) return { kind: "none" };
+      const parameters = dslCompletionMetadataForType(type).attributes;
+      const candidates = Object.entries(statement.payloadSpans).filter(([key, span]) =>
+        parameters.some(parameter => parameter.key === key &&
+          (parameter.definition.kind === "number" || parameter.definition.allowCoordinate === true)) &&
+        numericAt(span) !== null
+      );
+      if (candidates.length !== 1) return { kind: "none" };
+      const [argName, span] = candidates[0]!;
+      const stepsSpan = statement.payloadSpans.steps;
+      const { steps, invalidCount } = parseDslNumericParameterSteps(logical.logicalText.slice(stepsSpan.start, stepsSpan.end));
+      if (invalidCount) return { kind: "noop" };
+      const targetKey = parameterKeyForArg(type, argName);
+      const explicitForTarget = Object.keys(steps).some(key => key === targetKey ||
+        argNameForParameter(type, key.replace(/:(?:x|y)$/, "")) === argName);
+      return explicitForTarget ? { kind: "noop" } : nativeAt(span);
+    }
+    if (target && element) {
+      const definition = findParameterDefinition(element, target.parameterKey);
+      if (definition && definition.kind !== "number") return custom(elementPlan(source, compiled, statement, index, selection, direction));
+      // A compiled explicit named steps argument replaces the entire map;
+      // without that source span the runtime map may contain factory defaults.
+      if (statement.payloadSpans.steps && Object.hasOwn(element.numericParameterSteps ?? {}, target.parameterKey)) {
+        return custom(elementPlan(source, compiled, statement, index, selection, direction));
+      }
+      return nativeAt(target);
+    }
+  }
+
+  if (statement.kind === "layout" || statement.kind === "print" || statement.kind === "svg" ||
+      statement.kind === "place" || statement.kind === "element") {
+    const regions = [
+      ...Object.entries(statement.payloadSpans).filter(([key]) => key !== "steps").map(([, span]) => span),
+      ...statement.attrs.map(attr => ({ start: attr.valueStart, end: attr.valueEnd })),
+      ...(statement.kind === "element" && statement.forSourceSpan ? [statement.forSourceSpan] : [])
+    ];
+    const numeric = regions.map(numericAt).filter((range): range is DslPhysicalSegment => range !== null);
+    const unique = [...new Map(numeric.map(range => [`${range.from}:${range.to}`, range])).values()];
+    if (unique.length === 1) return nativeForRange(unique[0]!);
+  }
+  return { kind: "none" };
 };

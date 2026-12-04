@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createLanguageAnalysisSession } from "./languageAnalysisSession";
+import { createLanguageAnalysisSession, currentCompiledSemanticSnapshotFor } from "./languageAnalysisSession";
 
 const mocks = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => unknown>(),
@@ -137,9 +137,9 @@ const createEditor = (initialSource: string, selectionOffset: number) => {
 };
 
 const flush = async () => {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  // Drain all serialized setContext work queued by an event sequence, not
+  // just the first command's promise chain.
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
 };
 
 beforeEach(() => {
@@ -155,7 +155,114 @@ beforeEach(() => {
 });
 
 describe("VS Code Source Value Step feature", () => {
-  it("projects target availability from the shared exact-current query", async () => {
+  it("#1830 never requests a semantic plan on passive editor events", async () => {
+    const source = "nui 1\nconst Size: number(step: 0.1) = 4";
+    const { editor, document } = createEditor(source, source.lastIndexOf("4"));
+    const session = createLanguageAnalysisSession(source);
+    const sessionFor = vi.fn(() => session);
+    const plan = vi.spyOn(session, "sourceValueStepIntentForSelection");
+    const getText = vi.spyOn(document, "getText");
+    mocks.activeTextEditor = editor;
+    const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: sessionFor });
+    mocks.activeEditorListeners.forEach(listener => listener(editor));
+    mocks.selectionListeners.forEach(listener => listener({ textEditor: editor }));
+    mocks.documentChangeListeners.forEach(listener => listener({ document }));
+    mocks.documentCloseListeners.forEach(listener => listener(document));
+    await flush();
+    expect(sessionFor).not.toHaveBeenCalled();
+    expect(getText).not.toHaveBeenCalled();
+    await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)?.();
+    expect(sessionFor).toHaveBeenCalledTimes(1);
+    expect(plan).toHaveBeenCalledExactlyOnceWith({ start: source.lastIndexOf("4"), end: source.lastIndexOf("4") }, 1);
+    feature.dispose();
+  });
+
+  it("#1830 delegates a plain numeric value to the standard forward command", async () => {
+    const source = "nui 1\nconst Size: number = 4";
+    const { editor } = createEditor(source, source.lastIndexOf("4"));
+    const session = createLanguageAnalysisSession(source);
+    mocks.activeTextEditor = editor;
+    const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session });
+    await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)?.();
+    expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext"))
+      .toEqual([["editor.action.inPlaceReplace.down"]]);
+    expect(editor.edit).not.toHaveBeenCalled();
+    feature.dispose();
+  });
+
+  it.each(["current", "selection", "document", "graph", "restored selection", "restored editor"] as const)(
+    "#1830 dispatches a graph-resolved native intent only while %s is current",
+    async (subject) => {
+      const source = "nui 1\nconst Size: number = 4";
+      const { editor, document } = createEditor(source, source.lastIndexOf("4"));
+      const session = createLanguageAnalysisSession(source);
+      const semantic = currentCompiledSemanticSnapshotFor(session, {
+        normalizedSource: source, sourceRevision: session.getSourceRevision()
+      });
+      if (!semantic) throw new Error("fixture semantic authority not available");
+      const classify = vi.spyOn(session, "sourceValueStepIntentForSelection").mockReturnValue({ kind: "none", needsGraph: true });
+      const graphAuthorityFor = vi.fn(async () => {
+        await Promise.resolve();
+        if (subject === "selection") editor.selections = [cursor(0)];
+        if (subject === "document") document.version += 1;
+        if (subject === "restored selection") {
+          const original = editor.selections;
+          editor.selections = [cursor(0)];
+          mocks.selectionListeners.forEach(listener => listener({ textEditor: editor }));
+          editor.selections = original;
+          mocks.selectionListeners.forEach(listener => listener({ textEditor: editor }));
+        }
+        if (subject === "restored editor") {
+          mocks.activeTextEditor = undefined;
+          mocks.activeEditorListeners.forEach(listener => listener(undefined));
+          mocks.activeTextEditor = editor;
+          mocks.activeEditorListeners.forEach(listener => listener(editor));
+        }
+        return { semantic: { ...semantic, sourceText: source }, isCurrent: () => subject !== "graph" };
+      });
+      mocks.activeTextEditor = editor;
+      const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session, graphAuthorityFor });
+      await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)?.();
+      expect(graphAuthorityFor).toHaveBeenCalledExactlyOnceWith(document);
+      expect(classify).toHaveBeenCalledTimes(1);
+      expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext"))
+        .toEqual(subject === "current" ? [["editor.action.inPlaceReplace.down"]] : []);
+      expect(editor.edit).not.toHaveBeenCalled();
+      feature.dispose();
+    }
+  );
+
+  it("#1830 does not dispatch native numeric stepping within a Module label string", async () => {
+    const source = 'nui 1\nmodule M() {\n  text Label = label(text: "Size + 42 + cm", size: 11, steps: [fontSize: 0.1])\n}';
+    const { editor, source: currentSource } = createEditor(source, source.indexOf("42"));
+    const session = createLanguageAnalysisSession(source);
+    mocks.activeTextEditor = editor;
+    const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session });
+    await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)?.();
+    expect(currentSource()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
+    feature.dispose();
+  });
+
+  it("#1830 never falls through from an explicit bound to VS Code's standard command", async () => {
+    const source = "nui 1\nconst Size: number(max: 4) = 4";
+    const { editor, source: currentSource } = createEditor(source, source.lastIndexOf("4"));
+    const session = createLanguageAnalysisSession(source);
+    mocks.activeTextEditor = editor;
+    const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session });
+    await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)?.();
+    expect(currentSource()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
+    await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID)?.();
+    expect(currentSource()).toBe("nui 1\nconst Size: number(max: 4) = 3");
+    expect(editor.edit).toHaveBeenCalledTimes(1);
+    expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
+    feature.dispose();
+  });
+
+  it("projects coarse single-selection availability without changing the manifest", async () => {
     const source = ["nui 1", "const count: number = 1.50"].join("\n");
     const { editor } = createEditor(source, source.indexOf("1.50"));
     mocks.activeTextEditor = editor;
@@ -213,15 +320,16 @@ describe("VS Code Source Value Step feature", () => {
     expect(mocks.commands.has(VSCODE_SOURCE_VALUE_STEP_FORWARD_KEYBINDING_COMMAND_ID)).toBe(true);
     expect(mocks.commands.has(VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID)).toBe(true);
     await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_KEYBINDING_COMMAND_ID)!();
-    expect(currentSource()).toContain("= 2");
     await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID)!();
-    expect(currentSource()).toContain("= 1");
+    expect(currentSource()).toBe(source);
+    expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext"))
+      .toEqual([["editor.action.inPlaceReplace.down"], ["editor.action.inPlaceReplace.up"]]);
 
     feature.dispose();
   });
 
   it("projects normalized query offsets back onto a CRLF TextDocument", async () => {
-    const source = "nui 1\r\nconst count: number = 1.50\r\n";
+    const source = "nui 1\r\nconst count: number(step: 1) = 1.50\r\n";
     const start = source.indexOf("1.50");
     const { editor, source: currentSource } = createEditor(source, start);
     mocks.activeTextEditor = editor;
@@ -229,7 +337,7 @@ describe("VS Code Source Value Step feature", () => {
     const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session });
     await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)!();
 
-    expect(currentSource()).toContain("count: number = 2.5\r\n");
+    expect(currentSource()).toContain("count: number(step: 1) = 2.5\r\n");
     expect(editor.selection.start.offset).toBe(start);
     expect(editor.selection.end.offset).toBe(start + 3);
     feature.dispose();
@@ -262,8 +370,8 @@ describe("VS Code Source Value Step feature", () => {
     const base = createLanguageAnalysisSession(source);
     let invalidated = false;
     const session = base;
-    const originalStep = base.sourceValueStepForSelection.bind(base);
-    vi.spyOn(session, "sourceValueStepForSelection").mockImplementation((selection, direction) => {
+    const originalStep = base.sourceValueStepIntentForSelection.bind(base);
+    vi.spyOn(session, "sourceValueStepIntentForSelection").mockImplementation((selection, direction) => {
       if (!invalidated) {
         invalidated = true;
         document.version += 1;

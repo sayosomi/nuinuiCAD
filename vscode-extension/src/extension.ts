@@ -4117,7 +4117,27 @@ export const activate = (
     }
   });
   const sourceValueStepFeature = registerVscodeSourceValueStepFeature({
-    languageAnalysisSessionFor
+    languageAnalysisSessionFor,
+    graphAuthorityFor: async (document) => {
+      const host = activeVscodeMultiDocumentHost();
+      if (!host) return null;
+      const snapshot = await host.languageSemanticSnapshotFor(document);
+      const diagnostics = host.diagnosticsStateFor(document);
+      if (!snapshot || snapshot.documentVersion !== document.version ||
+          snapshot.sourceDocumentUri !== document.uri.toString() ||
+          diagnostics.status !== "current" || diagnostics.owner !== "multi-document" ||
+          diagnostics.snapshot.compiled !== snapshot.compiled ||
+          diagnostics.snapshot.graphRevision !== snapshot.graphRevision ||
+          String(diagnostics.snapshot.graph.rootDocumentId) !== snapshot.rootDocumentId) return null;
+      const graph = diagnostics.snapshot;
+      const isCurrent = () => {
+        if (activeVscodeMultiDocumentHost() !== host || document.version !== snapshot.documentVersion) return false;
+        const latest = host.diagnosticsStateFor(document);
+        return latest.status === "current" && latest.owner === "multi-document" && latest.snapshot === graph;
+      };
+      return isCurrent() && await host.isSavedGraphSnapshotCurrent(document, graph) && isCurrent()
+        ? { semantic: snapshot, isCurrent } : null;
+    }
   });
   const generateRandomNumberFeature = registerVscodeGenerateRandomNumberFeature({
     languageAnalysisSessionFor

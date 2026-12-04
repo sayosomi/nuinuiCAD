@@ -29,6 +29,14 @@ Use a top-level `example { ... }` block to keep trial geometry and Module
 instances in the same Source file. Open the file in the usual Canvas. Imports,
 Output Preview, SVG, and PDF use the declarations outside the example.
 
+## Stepping numeric values in VS Code Source
+
+The Source value-step commands keep the existing custom step and bounds for
+supported, explicitly annotated values. Plain numeric literals without authored
+step metadata use VS Code’s standard in-place increment or decrement. A value
+at its custom bound does not fall back to the standard command. The commands
+resolve the selected value only when invoked.
+
 ## Print Layout
 
 `place.mirror` accepts bare `false` (the default, ordinary side only), `true`
