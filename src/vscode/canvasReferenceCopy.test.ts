@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, parseDslSnapshot, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { referencePickCandidateForSelectedElement, referencePickCandidates } from "../model/referencePickCandidates";
 import { canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
-import { buildImportedRevealFreshnessFixture, importedRevealRootSource } from "./testSupport/importedRevealFreshnessFixture";
+import {
+  analyzeMultiDocumentModuleSemantics,
+  buildMultiDocumentImportGraph,
+  documentIdFromHost,
+  moduleDeclarationContributor,
+  savedSourceFingerprintFromHost,
+  type RootCurrentSourceSnapshot,
+  type DependencySavedSourceSnapshot
+} from "@nuinuicad/nui-language/workspace";
 
 const compile = (source: string) => {
   const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
@@ -80,13 +88,18 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       "}",
       "instance X = M()"
     ].join("\n"));
-    const { evaluation, select } = setup(compiled);
+    const { elements, evaluation, select } = setup(compiled);
     const browse = referencePickCandidates({ compiled, evaluation, target: null });
-    const expected = ["L", "E::lower", "E::upper", "Curve", "Outer::Inner::Seam", "X::Public"];
-    for (const base of expected) {
-      const candidate = browse.find(row => row.options.some(option => option.reference.base === base));
+    const expected = [
+      ["L", "L"], ["lower", "E::lower"], ["upper", "E::upper"], ["Curve", "Curve"],
+      ["Seam", "Outer::Inner::Seam"], ["Public", "X::Public"]
+    ];
+    for (const [authoredName, base] of expected) {
+      const subject = elements.filter(element => element.name === authoredName);
+      expect(subject, authoredName).toHaveLength(1);
+      const candidate = browse.find(row => row.elementId === subject[0]!.id);
       expect(candidate, base).toBeDefined();
-      const selected = select(candidate!.elementId);
+      const selected = select(subject[0]!.id);
       expect(selected?.options, base).toEqual(candidate!.options);
       const texts = canvasReferenceCopyLeavesForCandidate(selected).map(leaf => leaf.sourceText);
       expect(texts, base).toEqual(expect.arrayContaining([base, `${base}.start`, `${base}.length`]));
@@ -94,28 +107,117 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
     }
   });
 
-  it("preserves separate imported instances and refuses private geometry without hiding valid exports", async () => {
-    const { compiled } = await buildImportedRevealFreshnessFixture(
-      `${importedRevealRootSource}\ngroup Back {\n  instance Other = lib::Panel(value: 40)\n}`
-    );
-    const { elements, evaluation, eligible, select } = setup(compiled);
+  it("copies the exact imported line for each physical instance and refuses hidden, disabled or private lines", async () => {
+    // Same shape and names as the shipped #1671 grouped-import test, but the
+    // caller-authored Y argument separates each instance in physical space.
+    const root: RootCurrentSourceSnapshot = {
+      kind: "root-current", documentId: documentIdFromHost("file:///workspace/pick_group_root.nui"),
+      sourceRevision: 11, normalizedSource: [
+        "nui 1",
+        'import "./pick_group_lib.nui" as lib',
+        "instance Root = lib::M(y: 0)",
+        "group G1 {",
+        "  instance I = lib::M(y: 20)",
+        "}",
+        "group G2 {",
+        "  instance I = lib::M(y: 40)",
+        "}",
+        "instance Hidden(visible: false) = lib::M(y: 60)",
+        "instance Disabled(enabled: false) = lib::M(y: 80)"
+      ].join("\n")
+    };
+    const library: DependencySavedSourceSnapshot = {
+      kind: "dependency-saved", documentId: documentIdFromHost("file:///workspace/pick_group_lib.nui"),
+      savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:copy-reference-group-fixture"),
+      normalizedSource: [
+        "nui 1", "export module M(y: number) {",
+        "  export line Out = segment(start: (0, y), end: (20, y))",
+        "  line Private = segment(start: (0, y + 5), end: (20, y + 5))", "}"
+      ].join("\n")
+    };
+    const graph = await buildMultiDocumentImportGraph({
+      root, declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async (importer, path) =>
+        importer === root.documentId && path === "./pick_group_lib.nui"
+          ? { status: "loaded", snapshot: library }
+          : { status: "failed", reason: "missing" } }
+    });
+    expect(graph.valid).toBe(true);
+    const rootArtifact = graph.nodes.get(root.documentId)!.artifact;
+    const libraryArtifact = graph.nodes.get(library.documentId)!.artifact;
+    const compiled = compileDslDocument(root.normalizedSource, {
+      preparsed: rootArtifact.parsed, sourceRevision: root.sourceRevision,
+      assignedStatementIds: rootArtifact.statementIdByStatementIndex,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+    });
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const { evaluation, eligible, select } = setup(compiled);
     const browse = referencePickCandidates({ compiled, evaluation, target: null });
-    for (const path of ["Direct::Outline", "Back::Other::Outline"]) {
-      const row = browse.find(candidate => candidate.options.some(option => option.reference.base === path));
-      expect(row).toBeDefined();
-      const candidate = select(row!.elementId);
-      expect(candidate?.options).toEqual(row!.options);
-      expect(canvasReferenceCopyLeavesForCandidate(candidate).map(leaf => leaf.sourceText))
-        .toEqual([path, `${path}.x`, `${path}.y`]);
+    const origins = compiled.moduleMaterialization!.originByRuntimeElementId;
+    const compilerStatementId = (artifact: typeof rootArtifact, source: string, declaration: string) => {
+      const index = artifact.parsed.statements.findIndex(statement =>
+        source.slice(statement.documentRange.from, statement.documentRange.to).trimStart().startsWith(declaration)
+      );
+      expect(index, declaration).toBeGreaterThanOrEqual(0);
+      const id = artifact.statementIdByStatementIndex.get(index);
+      expect(id, declaration).toBeDefined();
+      return id!;
+    };
+    const outId = compilerStatementId(libraryArtifact, library.normalizedSource, "export line Out");
+    const privateId = compilerStatementId(libraryArtifact, library.normalizedSource, "line Private");
+    const lineAt = (y: number) => {
+      const rows = [...evaluation.computedGeometry.values()].filter(geometry =>
+        geometry.kind === "line" && geometry.start.x === 0 && geometry.end.x === 20 &&
+        geometry.start.y === y && geometry.end.y === y
+      );
+      expect(rows, `physical line at Y=${y}`).toHaveLength(1);
+      return rows[0]!.elementId;
+    };
+    for (const [path, y, declaration] of [
+      ["Root::Out", 0, "instance Root = lib::M(y: 0)"],
+      ["G1::I::Out", 20, "instance I = lib::M(y: 20)"],
+      ["G2::I::Out", 40, "instance I = lib::M(y: 40)"]
+    ] as const) {
+      const id = lineAt(y);
+      const instanceId = compilerStatementId(rootArtifact, root.normalizedSource, declaration);
+      const candidate = select(id);
+      expect(candidate?.identity, path).toEqual({
+        runtimeElementId: id, sourceStatementId: outId, sourceDocumentId: library.documentId,
+        instancePath: [instanceId]
+      });
+      const sameDrawableBrowse = browse.find(row => row.elementId === id);
+      expect(sameDrawableBrowse, path).toBeDefined();
+      expect(candidate?.options, path).toEqual(sameDrawableBrowse!.options);
+      const leaves = canvasReferenceCopyLeavesForCandidate(candidate).map(leaf => leaf.sourceText);
+      expect(leaves, path).toEqual(expect.arrayContaining([
+        path, `${path}.start`, `${path}.end`, `${path}.length`, `${path}.startPoint.x`
+      ]));
+      expect(leaves.every(ref => ref === path || ref.startsWith(`${path}.`))).toBe(true);
     }
-    const [direct, other] = ["Direct::Outline", "Back::Other::Outline"].map(path =>
-      select(browse.find(row => row.options.some(option => option.reference.base === path))!.elementId)!);
-    expect(direct.identity.runtimeElementId).not.toBe(other.identity.runtimeElementId);
-    expect(direct.identity.instancePath).not.toEqual(other.identity.instancePath);
-    expect(direct.identity.sourceStatementId).toEqual(other.identity.sourceStatementId);
-    expect(direct.identity.sourceDocumentId).toEqual(other.identity.sourceDocumentId);
-    const privateElements = elements.filter(element => element.name === "Base" && eligible.has(element.id));
-    expect(privateElements).toHaveLength(2);
-    expect(privateElements.every(element => select(element.id) === null)).toBe(true);
+    for (const y of [5, 25, 45]) {
+      const id = lineAt(y);
+      expect(origins.get(id)?.sourceStatementId).toBe(privateId);
+      expect(eligible.has(id)).toBe(true);
+      expect(select(id)).toBeNull();
+    }
+    for (const [declaration, mode] of [
+      ["instance Hidden(visible: false)", "hidden"],
+      ["instance Disabled(enabled: false)", "disabled"]
+    ] as const) {
+      const instanceId = compilerStatementId(rootArtifact, root.normalizedSource, declaration);
+      const pair = [...origins.entries()].find(([, origin]) =>
+        origin.sourceStatementId === outId && origin.instancePath.at(-1) === instanceId);
+      expect(pair, mode).toBeDefined();
+      const id = pair![0];
+      expect(eligible.has(id), mode).toBe(false);
+      if (mode === "hidden") {
+        expect(evaluation.computedGeometry.has(id)).toBe(true);
+        expect(evaluation.effectiveVisibleElementIds?.has(id)).toBe(false);
+      } else expect(evaluation.effectiveEnabledElementIds?.has(id)).toBe(false);
+      expect(select(id), mode).toBeNull();
+      expect(referencePickCandidateForSelectedElement({
+        compiled, evaluation, selectedElementId: id, canvasEligibleElementIds: new Set([id])
+      }), mode).toBeNull();
+    }
   });
 });

@@ -77,16 +77,29 @@ describe("#1761 selected reference candidates", () => {
     const eligible = visibilityFor(compiled, evaluation);
     const browse = referencePickCandidates({ compiled, evaluation, target: null });
     expect(browse.length).toBeGreaterThan(20);
-    const wanted = browse.find(row => row.options.some(option => option.reference.base === "Front::Seam"))!;
-    const other = browse.find(row => row.options.some(option => option.reference.base === "Back::Seam"))!;
-    expect(wanted.elementId).not.toBe(other.elementId);
+    const seamAt = (y: number) => {
+      const matches = [...evaluation.computedGeometry.values()].filter(geometry =>
+        geometry.kind === "line" && geometry.start.x === 0 && geometry.start.y === y &&
+        geometry.end.x === 20 && geometry.end.y === y
+      );
+      expect(matches, `authored seam at Y=${y}`).toHaveLength(1);
+      return matches[0]!.elementId;
+    };
+    // Identify the physical drawables before checking any spelling returned by
+    // the shared canonical option builder.
+    const frontId = seamAt(0);
+    const backId = seamAt(10);
+    const wanted = browse.find(row => row.elementId === frontId);
+    const other = browse.find(row => row.elementId === backId);
+    expect(wanted).toBeDefined();
+    expect(other).toBeDefined();
     const pointWork = vi.spyOn(pointAnchors, "selectablePointsForGeometry");
     try {
       const selected = referencePickCandidateForSelectedElement({
-        compiled, evaluation, selectedElementId: wanted.elementId, canvasEligibleElementIds: eligible
+        compiled, evaluation, selectedElementId: frontId, canvasEligibleElementIds: eligible
       });
-      expect(selected?.options).toEqual(wanted.options);
-      expect(selected?.identity.runtimeElementId).toBe(wanted.elementId);
+      expect(selected?.options).toEqual(wanted!.options);
+      expect(selected?.identity.runtimeElementId).toBe(frontId);
       expect(selected?.options).toEqual(expect.arrayContaining([
         expect.objectContaining({ kind: "geometry", reference: { base: "Front::Seam" } }),
         expect.objectContaining({ kind: "point", reference: { base: "Front::Seam", pointKey: "start" } }),
@@ -94,10 +107,12 @@ describe("#1761 selected reference candidates", () => {
         expect.objectContaining({ kind: "numericProperty", properties: expect.arrayContaining(["startPoint.x"]) })
       ]));
       expect(pointWork.mock.calls.length).toBeGreaterThan(0);
-      expect(pointWork.mock.calls.every(([geometry]) => geometry.elementId === wanted.elementId)).toBe(true);
-      expect(referencePickCandidateForSelectedElement({
-        compiled, evaluation, selectedElementId: other.elementId, canvasEligibleElementIds: eligible
-      })?.options.every(option => option.reference.base === "Back::Seam")).toBe(true);
+      expect(pointWork.mock.calls.every(([geometry]) => geometry.elementId === frontId)).toBe(true);
+      const back = referencePickCandidateForSelectedElement({
+        compiled, evaluation, selectedElementId: backId, canvasEligibleElementIds: eligible
+      });
+      expect(back?.options).toEqual(other!.options);
+      expect(back?.options.every(option => option.reference.base === "Back::Seam")).toBe(true);
     } finally {
       pointWork.mockRestore();
     }
