@@ -155,6 +155,25 @@ describe("OutputPreviewPlaceOverlay drag lifecycle", () => {
     expect(axisGuide(container, "horizontal")).toBeNull();
   });
 
+  it("does not cancel an active place drag for an outside-dismiss request", () => {
+    const { callbacks, props, rerender } = renderDragOverlay({ dismissInteractionKey: 0 });
+    const handle = screen.getByRole("button", { name: "Place Front" });
+    fireEvent.pointerDown(handle, {
+      button: 0,
+      buttons: 1,
+      pointerId: 22,
+      clientX: 100,
+      clientY: 100
+    });
+    expect(handle).toHaveAttribute("data-dragging", "true");
+
+    rerender(<OutputPreviewPlaceOverlay {...props} dismissInteractionKey={1} />);
+
+    expect(handle).toHaveAttribute("data-dragging", "true");
+    expect(callbacks.onCancelDrag).not.toHaveBeenCalled();
+    expect(callbacks.onCommitDrag).not.toHaveBeenCalled();
+  });
+
   it("does not let X or Y constrain placement", () => {
     const { callbacks, container } = renderDragOverlay();
     const handle = screen.getByRole("button", { name: "Place Front" });
