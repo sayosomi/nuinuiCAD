@@ -3583,7 +3583,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
-  it("#1791 publishes the exact root member token across edits, dependency saves, and reopen", async () => {
+  it("#1791 publishes the exact root member token across root edits and save, dependency saves, and reopen", async () => {
     const rootPath = "/workspace/issue1791/root.nui";
     const dependencyPath = "/workspace/issue1791/lib.nui";
     const library = (exportName: string) => [
@@ -3653,9 +3653,23 @@ describe("VS Code multi-document host lifecycle", () => {
       saveDependency("Side", 3);
       await expectMissing(edited);
 
+      // Persist the invalid root itself, as VS Code does before emitting save.
+      const readFile = vi.mocked(vscode.workspace.fs.readFile);
+      const readsBeforeRootSave = readFile.mock.calls.length;
+      mocks.files.set(rootPath, encoder.encode(edited.getText()));
+      edited.isDirty = false;
+      for (const listener of mocks.saveListeners) listener(edited);
+      await vi.waitFor(() => expect(readFile.mock.calls.slice(readsBeforeRootSave))
+        .toContainEqual([expect.objectContaining({ fsPath: rootPath })]));
+      const savedBytes = mocks.files.get(rootPath);
+      if (!savedBytes) throw new Error("missing persisted invalid root");
+      const savedSource = new TextDecoder().decode(savedBytes);
+      expect(savedSource).toBe(edited.getText());
+      await expectMissing(edited);
+
       mocks.textDocuments = [];
       for (const listener of mocks.closeListeners) listener(edited);
-      const reopened = documentFor(rootPath, rootSource("Missing"), { version: 1 });
+      const reopened = documentFor(rootPath, savedSource, { version: 1 });
       mocks.textDocuments = [reopened];
       for (const listener of mocks.openListeners) listener(reopened);
       await expectMissing(reopened);
