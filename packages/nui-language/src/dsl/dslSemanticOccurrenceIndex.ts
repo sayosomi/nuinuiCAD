@@ -1696,6 +1696,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       for (const reference of expression.geometryProperties) {
         if (reference.resolution === "resolved") addGeometry(statementIndex, reference);
       }
+      addGeometryBuiltinArguments(statementIndex, expression);
     }
   }
   // Pure geometry construction inputs are semantic reference occurrences too.
