@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -1725,6 +1725,15 @@ describe("Output Preview application", () => {
       const labels = svg.querySelectorAll(`text[data-output-preview-layer="${layer}"]`);
       expect(labels).toHaveLength(1);
       const label = labels[0]!;
+      const probeDir = process.env.ISSUE1823_PREVIEW_PROBE;
+      if (probeDir) {
+        // Capture the real normal/hover layer's SVG text, not a separately
+        // rendered component. Normalize viewport placement for mm calibration.
+        const measured = label.cloneNode(true) as Element;
+        measured.setAttribute("transform", "translate(3 8)");
+        writeFileSync(resolve(probeDir, `natural-preview-${layer}.svg`),
+          `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 30" style="--canvas-selection:#000">${measured.outerHTML}</svg>`);
+      }
       expect(label).toHaveAttribute("font-family", "HeiseiKakuGo-W5, sans-serif");
       expect(label).toHaveAttribute("xml:space", "preserve");
       expect([...label.querySelectorAll("tspan")].map(row => [row.textContent, row.getAttribute("x"), row.getAttribute("y")]))

@@ -14,96 +14,132 @@ if (mode === "natural-base" || mode === "natural-candidate") {
   const results = [];
   try {
     const page = await browser.newPage({ viewport: { width: 1600, height: 1200 }, deviceScaleFactor: 1 });
-    for (const item of observation) {
-      for (const [surface, file] of [["svg", item.svgFile], ["canvas", item.canvasFile]]) {
-        for (const pixelsPerMm of [4, 20, 40]) {
-          await page.goto(pathToFileURL(join(artifacts, file)).href);
-          await page.evaluate(() => document.fonts.ready);
-          const measured = await page.evaluate(({ pixelsPerMm, expectedLines }) => {
-            const root = document.documentElement;
-            const box = root.viewBox.baseVal;
-            root.setAttribute("width", String(box.width * pixelsPerMm));
-            root.setAttribute("height", String(box.height * pixelsPerMm));
-            const scale = root.getScreenCTM().a;
-            let maxOrigin = 0;
-            let maxExtent = 0;
-            let outside = 0;
-            let fixed = 0;
-            const rows = [...root.querySelectorAll("text")];
-            if (rows.length !== expectedLines.length) throw new Error("Label count changed");
-            const textByLine = [];
-            const linePositions = [];
-            const placements = [];
-            for (const [labelIndex, actual] of rows.entries()) {
-              const expected = expectedLines[labelIndex];
-              const spans = [...actual.querySelectorAll(":scope > tspan")];
-              const distinctY = [...new Set(spans.map(span => span.getAttribute("y")))];
-              textByLine.push(distinctY.map(y => spans
-                .filter(span => span.getAttribute("y") === y).map(span => span.textContent).join("")));
-              fixed += actual.querySelectorAll("[textLength], [lengthAdjust]").length;
-              const natural = actual.cloneNode(false);
-              const x = spans[0]?.getAttribute("x");
-              linePositions.push(distinctY.map(y => ({ x: Number(x), y: Number(y) })));
-              placements.push({ size: Number(actual.getAttribute("font-size")), transform: actual.getAttribute("transform") });
-              for (const [index, line] of expected.entries()) {
-                const row = document.createElementNS("http://www.w3.org/2000/svg", "tspan");
-                row.setAttribute("x", x);
-                row.setAttribute("y", distinctY[index]);
-                row.textContent = line;
-                natural.append(row);
-              }
-              actual.after(natural);
-              const count = actual.getNumberOfChars();
-              if (count === 0 || count !== natural.getNumberOfChars()) throw new Error("Glyph count changed");
-              const matrix = root.getScreenCTM().inverse().multiply(actual.getScreenCTM());
-              let hasInk = false;
-              for (let i = 0; i < count; i++) {
-                const a = actual.getStartPositionOfChar(i);
-                const b = natural.getStartPositionOfChar(i);
-                maxOrigin = Math.max(maxOrigin, Math.hypot(a.x - b.x, a.y - b.y));
-                const ea = actual.getExtentOfChar(i);
-                const eb = natural.getExtentOfChar(i);
-                hasInk ||= ea.width > 0 && ea.height > 0;
-                maxExtent = Math.max(maxExtent, Math.abs(ea.x - eb.x), Math.abs(ea.y - eb.y),
-                  Math.abs(ea.width - eb.width), Math.abs(ea.height - eb.height));
-                for (const [x, y] of [[ea.x, ea.y], [ea.x + ea.width, ea.y], [ea.x, ea.y + ea.height], [ea.x + ea.width, ea.y + ea.height]]) {
-                  const world = new DOMPoint(x, y).matrixTransform(matrix);
-                  if (world.x < -0.01 || world.x > box.width + 0.01 || world.y < -0.01 || world.y > box.height + 0.01) outside++;
-                }
-              }
-              if (!hasInk) throw new Error("Label has no measured extent");
-              natural.remove();
+    const samples = observation.flatMap(item => [
+      [item, "svg", item.svgFile], [item, "canvas", item.canvasFile]
+    ]);
+    if (mode === "natural-candidate") {
+      for (const layer of ["geometry", "place-highlight"]) {
+        samples.push([{ name: "preview", lines: [["ordinary  side", "日本語 "]], size: 4 },
+          layer, `natural-preview-${layer}.svg`]);
+      }
+    }
+    for (const [item, surface, file] of samples) {
+      // Historic Base captures had just the case name and author anchors.
+      const oblique = item.name.startsWith("transformed");
+      const size = item.size ?? (oblique ? 10 : 5);
+      const angle = item.angle ?? (oblique ? 30 : 0);
+      const mirror = item.mirror ?? oblique;
+      for (const pixelsPerMm of [4, 20, 40]) {
+        await page.goto(pathToFileURL(join(artifacts, file)).href);
+        await page.evaluate(() => document.fonts.ready);
+        const measured = await page.evaluate(({ pixelsPerMm, expectedLines }) => {
+          const root = document.documentElement;
+          const physicalSize = [root.getAttribute("width"), root.getAttribute("height")];
+          const linePath = root.querySelector("path")?.getAttribute("d");
+          const box = root.viewBox.baseVal;
+          root.setAttribute("width", String(box.width * pixelsPerMm));
+          root.setAttribute("height", String(box.height * pixelsPerMm));
+          const scale = root.getScreenCTM().a;
+          let maxOrigin = 0;
+          let maxExtent = 0;
+          let outside = 0;
+          let fixed = 0;
+          const rows = [...root.querySelectorAll("text")];
+          if (rows.length !== expectedLines.length) throw new Error("Label count changed");
+          const textByLine = [];
+          const linePositions = [];
+          const placements = [];
+          for (const [labelIndex, actual] of rows.entries()) {
+            const expected = expectedLines[labelIndex];
+            const spans = [...actual.querySelectorAll(":scope > tspan")];
+            const distinctY = [...new Set(spans.map(span => span.getAttribute("y")))];
+            textByLine.push(distinctY.map(y => spans
+              .filter(span => span.getAttribute("y") === y).map(span => span.textContent).join("")));
+            fixed += actual.querySelectorAll("[textLength], [lengthAdjust]").length;
+            const natural = document.createElementNS("http://www.w3.org/2000/svg", "text");
+            const actualStyle = getComputedStyle(actual);
+            natural.setAttribute("font-family", actualStyle.fontFamily);
+            natural.setAttribute("font-size", actual.getAttribute("font-size"));
+            natural.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
+            if (actual.hasAttribute("transform")) natural.setAttribute("transform", actual.getAttribute("transform"));
+            const firstX = y => spans.find(span => span.getAttribute("y") === y)?.getAttribute("x");
+            linePositions.push(distinctY.map(y => ({ x: Number(firstX(y)), y: Number(y) })));
+            placements.push({ size: Number(actual.getAttribute("font-size")), transform: actual.getAttribute("transform") });
+            for (const [index, line] of expected.entries()) {
+              const row = document.createElementNS("http://www.w3.org/2000/svg", "tspan");
+              row.setAttribute("x", firstX(distinctY[index]));
+              row.setAttribute("y", distinctY[index]);
+              row.textContent = line;
+              natural.append(row);
             }
-            return { scale, fixed, maxOrigin, maxExtent, outside, textByLine, linePositions, placements, svgHeight: box.height };
-          }, { pixelsPerMm, expectedLines: item.lines });
-          if (Math.abs(measured.scale - pixelsPerMm) > 0.001) throw new Error("SVG scale calibration failed");
-          if (JSON.stringify(measured.textByLine) !== JSON.stringify(item.lines)) throw new Error("Authored line text changed");
-          const close = (a, b) => Number.isFinite(a) && Math.abs(a - b) <= 0.001;
-          for (const [index, positions] of measured.linePositions.entries()) {
-            const placement = measured.placements[index];
-            const startY = surface === "svg" ? 0 : (index === 0 ? 8 : 122) + item.size * 0.8;
-            if (!close(placement.size, item.size) || positions.some((pos, row) =>
-              !close(pos.x, surface === "svg" ? 0 : 20) || !close(pos.y, startY + row * item.size * 1.2)
-            )) throw new Error(`${item.name} ${surface}: label size, line start or baseline changed`);
-            if (surface === "svg") {
-              const transform = placement.transform?.match(/^translate\(([-+\d.]+) ([-+\d.]+)\) rotate\(([-+\d.]+) 0 0\) scale\(([-+\d.]+) 1\)$/);
+            actual.after(natural);
+            const count = actual.getNumberOfChars();
+            if (count === 0 || count !== natural.getNumberOfChars()) throw new Error("Glyph count changed");
+            const matrix = root.getScreenCTM().inverse().multiply(actual.getScreenCTM());
+            let hasInk = false;
+            for (let i = 0; i < count; i++) {
+              const a = actual.getStartPositionOfChar(i);
+              const b = natural.getStartPositionOfChar(i);
+              maxOrigin = Math.max(maxOrigin, Math.hypot(a.x - b.x, a.y - b.y));
+              const ea = actual.getExtentOfChar(i);
+              const eb = natural.getExtentOfChar(i);
+              hasInk ||= ea.width > 0 && ea.height > 0;
+              maxExtent = Math.max(maxExtent, Math.abs(ea.x - eb.x), Math.abs(ea.y - eb.y),
+                Math.abs(ea.width - eb.width), Math.abs(ea.height - eb.height));
+              for (const [x, y] of [[ea.x, ea.y], [ea.x + ea.width, ea.y], [ea.x, ea.y + ea.height], [ea.x + ea.width, ea.y + ea.height]]) {
+                const world = new DOMPoint(x, y).matrixTransform(matrix);
+                if (world.x < -0.01 || world.x > box.width + 0.01 || world.y < -0.01 || world.y > box.height + 0.01) outside++;
+              }
+            }
+            if (!hasInk) throw new Error("Label has no measured extent");
+            natural.remove();
+          }
+          return { scale, fixed, maxOrigin, maxExtent, outside, textByLine, linePositions, placements, physicalSize, linePath, viewBox: [box.x, box.y, box.width, box.height] };
+        }, { pixelsPerMm, expectedLines: item.lines });
+        if (Math.abs(measured.scale - pixelsPerMm) > 0.001) throw new Error("SVG scale calibration failed");
+        if (JSON.stringify(measured.textByLine) !== JSON.stringify(item.lines)) throw new Error("Authored line text changed");
+        const close = (a, b) => Number.isFinite(a) && Math.abs(a - b) <= 0.001;
+        for (const [index, positions] of measured.linePositions.entries()) {
+          const placement = measured.placements[index];
+          const startY = surface !== "canvas" ? 0 : (index === 0 ? 8 : 122) + size * 0.8;
+          if (!close(placement.size, size) || positions.some((pos, row) =>
+            !close(pos.x, surface === "canvas" ? 20 : 0) || !close(pos.y, startY + row * size * 1.2)
+          )) throw new Error(`${item.name} ${surface}: label size, line start or baseline changed`);
+          if (surface === "svg") {
+            const transform = placement.transform?.match(/^translate\(([-+\d.]+) ([-+\d.]+)\) rotate\(([-+\d.]+) 0 0\) scale\(([-+\d.]+) 1\)$/);
+            if (!transform || !close(Number(transform[3]), -angle) ||
+                !close(Number(transform[4]), mirror ? -1 : 1)) {
+              throw new Error(`${item.name}: SVG label rotation or mirror changed`);
+            }
+            if (mode === "natural-candidate") {
               const point = item.anchorPoints[index];
-              if (!transform || !close(Number(transform[1]), point.x - item.contentOrigin.x) ||
-                !close(Number(transform[2]), measured.svgHeight - point.y + item.contentOrigin.y) ||
-                !close(Number(transform[3]), -item.angle) || !close(Number(transform[4]), item.mirror ? -1 : 1)) {
-                throw new Error(`${item.name}: SVG label placement changed`);
+              const { minX, minY, height } = item.expectedSvg;
+              if (!close(Number(transform[1]), point.x - minX) ||
+                  !close(Number(transform[2]), height - point.y + minY)) {
+                throw new Error(`${item.name}: SVG label position changed`);
               }
             }
           }
-          results.push({ name: item.name, surface, pixelsPerMm, ...measured });
         }
+        if (surface === "svg" && mode === "natural-candidate") {
+          const { width, height, line } = item.expectedSvg;
+          const dimensions = [0, 0, width, height];
+          const path = measured.linePath?.match(/^M ([-+\d.]+) ([-+\d.]+) L ([-+\d.]+) ([-+\d.]+)$/)?.slice(1).map(Number);
+          if (!measured.viewBox.every((value, index) => close(value, dimensions[index])) ||
+              !measured.physicalSize.every((value, index) =>
+                value?.endsWith("mm") && close(Number(value.slice(0, -2)), dimensions[index + 2])) ||
+              !path || !path.every((value, index) => close(value, line.flat()[index]))) {
+            throw new Error(`${item.name}: physical SVG dimensions/viewBox or reference line differs from the authored-coordinate oracle`);
+          }
+        }
+        results.push({ name: item.name, surface, pixelsPerMm, ...measured });
       }
     }
   } finally {
     await browser.close();
   }
   writeFileSync(join(artifacts, `${mode}.json`), JSON.stringify(results, null, 2) + "\n");
-  for (const surface of ["svg", "canvas"]) {
+  for (const surface of new Set(results.map(result => result.surface))) {
     const bySurface = results.filter(result => result.surface === surface);
     if (mode === "natural-base" && !bySurface.every(result => result.fixed > 0 && result.maxOrigin > 0.01 && result.maxExtent > 0.02)) {
       throw new Error(`Base did not reproduce altered starts and extents for ${surface}`);
