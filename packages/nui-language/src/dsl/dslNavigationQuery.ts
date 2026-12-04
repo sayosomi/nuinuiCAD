@@ -149,6 +149,8 @@ const importedBodyRootCaller = (
   const bodyPath = origin.runtimeInstancePath;
   if (!caller || !parentPath || parentPath.length !== 1 || !bodyPath || bodyPath.length < 1 ||
       parentPath[0] !== bodyPath[0] || !body || body.origin !== origin ||
+      body.instancePath.length !== origin.instancePath.length ||
+      !body.instancePath.every((step, i) => step === origin.instancePath[i]) ||
       !body.runtimeInstancePath || body.runtimeInstancePath.length !== bodyPath.length ||
       !body.runtimeInstancePath.every((step, i) => step === bodyPath[i]) ||
       body.executionUnitStatementIndex !== sourceStatementIndex ||

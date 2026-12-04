@@ -1703,6 +1703,31 @@ path Rendered = from(source: Use::Curve)`);
       range: { from: secondFrom, to: secondFrom + "Outer".length }
     });
     const material = compiled.moduleMaterialization!;
+    const origin = material.originByRuntimeElementId.get(moduleBody.id);
+    const bodyEntry = material.executionStatements.find((entry) => entry.runtimeElementId === moduleBody.id);
+    if (!origin || !bodyEntry) throw new Error("missing nested body provenance");
+    expect(bodyEntry.origin).toBe(origin);
+    expect(origin.instancePath).toHaveLength(2);
+    const caller = origin.instancePath[0]!;
+    expect(origin.instancePath[1]).not.toBe(caller);
+
+    // Keep both references to the corrupted origin in sync, but preserve the
+    // authored execution entry and runtime path as independent evidence.
+    for (const instancePath of [[caller, caller], [caller], [...origin.instancePath, caller]]) {
+      const mismatchedOrigin = { ...origin, instancePath };
+      const mismatched = {
+        ...material,
+        originByRuntimeElementId: new Map(material.originByRuntimeElementId).set(moduleBody.id, mismatchedOrigin),
+        executionStatements: material.executionStatements.map((entry) =>
+          entry === bodyEntry ? { ...entry, origin: mismatchedOrigin } : entry
+        )
+      };
+      expect(queryDslCanvasSourceDefinitionQualified({
+        source: root,
+        compiled: { ...compiled, moduleMaterialization: mismatched },
+        runtimeElementId: moduleBody.id
+      }), `authored instance path ${JSON.stringify(instancePath)}`).toBeNull();
+    }
     const tampered = new Map(material.sourceExecutionPositionByRuntimeElementId).set(moduleBody.id, 4);
     expect(queryDslCanvasSourceDefinitionQualified({
       source: root,
