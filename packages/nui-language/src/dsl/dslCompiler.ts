@@ -1,3 +1,4 @@
+import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
 import { tokenize } from "../geometry/numericExpressionParser";
@@ -1887,6 +1888,7 @@ export const buildSourceOutputModel = ({
 export const compileDslToElements = (source: string, context: CompileDslContext): CompileDslResult => {
   const parsed = context.preparsed ?? parseDsl(source);
   const diagnostics: DslDiagnostic[] = [...parsed.diagnostics];
+  const independentDiagnostics = (context as IndependentDiagnosticContext)[independentCompilerDiagnostics];
   const sourceNamespace = context.sourceLexicalResolution?.sourceNamespace;
   const modifiers = modifierDefinitionsFromStatements(parsed.statements);
   // Same missing-attribute-value carve-out as dslDocument.ts's fatal gates:
@@ -1942,12 +1944,14 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     for (const modifierName of statement.modifierNames ?? []) {
       referencedModifierNames.add(modifierName);
       if (!modifierNames.has(modifierName)) {
-        diagnostics.push(diagnostic(
+        const unresolvedStyle = diagnostic(
           statement.line,
           `未定義の style です: ${modifierName}`,
           "undefined-drawing-style",
           { name: modifierName }
-        ));
+        );
+        diagnostics.push(unresolvedStyle);
+        independentDiagnostics?.add(unresolvedStyle);
       }
     }
   }
@@ -2228,6 +2232,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     const sourceIndex = statementIndexOf.get(sourceStatement);
     if (sourceIndex !== undefined) elementIdBySourceStatement.set(sourceIndex, elementId);
   }
+  const firstOutputDiagnostic = diagnostics.length;
   const outputModel = buildSourceOutputModel({
     statements: parsed.statements,
     elements,
@@ -2238,6 +2243,12 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     diagnostics,
     includeStatement
   });
+
+  if (independentDiagnostics) {
+    for (let i = firstOutputDiagnostic; i < diagnostics.length; i++) {
+      independentDiagnostics.add(diagnostics[i]!);
+    }
+  }
 
   // nui1 has no source-derived evaluation terminator. Preview/bake callers
   // retain their explicit evaluationLimitIndex API outside the DSL compiler.

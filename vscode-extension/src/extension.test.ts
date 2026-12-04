@@ -12116,6 +12116,23 @@ describe("VS Code compiler diagnostics lifecycle", () => {
         expect.objectContaining({ code: "place-origin-outside-target-group", severity: 0 })
       ]));
       expect(bothErrors.snapshot.compiled?.document ?? null).toBeNull();
+
+      const missingStyle = (source: string) => source.replace("group A {", "group A [MissingStyle] {").split("\nlayout Layout")[0]!;
+      const invalidStyle = await edit(missingStyle(rootSourceFor("A::P")), 6);
+      expect(invalidStyle.snapshot.compiled?.document ?? null).toBeNull();
+      expect(sourceDiagnostics()).toMatchObject([{ code: "undefined-drawing-style", severity: 0, range: { start: { line: 10 } } }]);
+
+      const styleAndExport = await edit(missingStyle(rootSourceFor("A::P", "Missing")), 7);
+      expect(styleAndExport.snapshot.compiled?.document ?? null).toBeNull();
+      const styleAndExportErrors = sourceDiagnostics().filter(item => item.severity === 0);
+      expect(styleAndExportErrors).toHaveLength(2);
+      expect(styleAndExportErrors).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: "undefined-drawing-style", range: expect.objectContaining({ start: expect.objectContaining({ line: 10 }) }) }),
+        expect.objectContaining({ code: "module-undefined-export", range: expect.objectContaining({ start: expect.objectContaining({ line: 6 }) }) })
+      ]));
+      const bothRecovered = await edit(rootSourceFor("A::P"), 8);
+      expect(bothRecovered.snapshot.compiled?.document).not.toBeNull();
+      expect(sourceDiagnostics()).toEqual([]);
     } finally {
       for (const subscription of context?.subscriptions ?? []) subscription.dispose();
       host.dispose();
