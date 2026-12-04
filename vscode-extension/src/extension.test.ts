@@ -5781,6 +5781,9 @@ describe("VS Code production document lifecycle", () => {
             expect(mocks.executeCommand).not.toHaveBeenCalledWith("editor.unfold");
             expect(editor.revealRange).not.toHaveBeenCalled();
           } else if (scenario === "placement commit") {
+            // Let the background export validity check finish while the saved
+            // dependency is unchanged, so the placement commit detects staleness.
+            await waitFor(() => expect(screen.getByRole("button", { name: "Export SVG" })).toBeEnabled());
             const plan = planAt(7);
             if (!plan || plan.type !== "outputPreviewPlanResult") throw new Error("missing current placement plan");
             const from = source.indexOf("0, 0");
