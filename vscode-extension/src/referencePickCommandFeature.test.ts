@@ -530,6 +530,11 @@ group Outer {
       diagnosticsStateFor: () => diagnosticState,
       onDiagnosticsChanged: listener => { onGraphChange = listener; return disposableFor(() => { onGraphChange = undefined; }); }
     };
+    const revealQuery = vi.spyOn(nuiLanguage, "queryDslCanvasRevealSourceTarget");
+    const graphQueries = () => revealQuery.mock.calls.filter(([args]) => args.compiled === compiled);
+    const context = () => mocks.executeCommand.mock.calls.filter(
+      ([command, key]) => command === "setContext" && key === VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY
+    ).at(-1)?.[2];
     const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor: () => session, ensureCanvas: () => null });
     try {
       publishVscodeMultiDocumentGraphPublication(snapshot.sourceDocumentUri, publication);
@@ -537,10 +542,20 @@ group Outer {
       const availability = await sourceTargetAvailabilityForEditorAsync(textEditor, session);
       const availabilityReads = graph.mock.calls.length;
       expect(availabilityReads, "availability only uses the settled publication").toBe(0);
+      await vi.waitFor(() => expect(context(), `${mode} native menu context`).toBe(true));
+      if (mode === "C") {
+        const originalSelection = editor.selection;
+        editor.selection = { active: { offset: sourceText.indexOf("\n\n") + 1 } };
+        for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
+        await vi.waitFor(() => expect(context()).toBe(false));
+        editor.selection = originalSelection;
+        for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
+        await vi.waitFor(() => expect(context()).toBe(true));
+      }
+      expect.soft(graphQueries(), "passive context/selection refresh does not resolve graph targets").toHaveLength(0);
+      const priorGraphQueries = graphQueries().length;
       const result = await revealInCanvasSourceTargetForEditor(textEditor, session);
-      const context = () => mocks.executeCommand.mock.calls.filter(
-        ([command, key]) => command === "setContext" && key === VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY
-      ).at(-1)?.[2];
+      expect(graphQueries().length - priorGraphQueries, "explicit invocation resolves the exact graph target").toBe(1);
       expect.soft(availability?.revealInCanvas, `${mode} availability, graph reads=${availabilityReads}`).toBe(true);
       expect.soft(result, `${mode} exact explicit Reveal`).toMatchObject({
         status: "resolved", value: {
@@ -564,6 +579,7 @@ group Outer {
         type: "multiDocumentGraphPublication", status: "unavailable", documentVersion: null, graph: null
       });
       feature.dispose();
+      revealQuery.mockRestore();
     }
   });
 

@@ -378,11 +378,11 @@ const graphSemanticSnapshotFor = async (
 const canvasPublicationFor = (document: vscode.TextDocument) =>
   latestVscodeMultiDocumentGraphPublicationFor(document.uri.toString());
 
-const ordinaryGraphRevealFromPublication = (
+const currentGraphRevealAuthorityFor = (
   document: vscode.TextDocument,
   state: EditorRevealQueryState,
   publication: ReturnType<typeof canvasPublicationFor>
-): Extract<VscodeCanvasRevealSourceTargetResult, { status: "resolved" }> | null => {
+) => {
   if (publication?.status !== "current" || publication.documentVersion !== document.version) return null;
   const runtime = publication.canvasRuntime;
   if (!runtime || runtime.rootOnly || runtime.identityOnly || runtime.evaluationOnly || !runtime.preparedRustEvaluation.rustEligible) return null;
@@ -390,10 +390,11 @@ const ordinaryGraphRevealFromPublication = (
   if (current?.status !== "current" || current.owner !== "multi-document" || current.documentVersion !== document.version) return null;
   const { graph, graphRevision, compiled } = current.snapshot;
   const root = graph.rootSource;
-  const rootId = String(canonicalVscodeDocumentId(document.uri));
+  // The host already checked this exact document URI against its canonical root.
+  const rootId = String(graph.rootDocumentId);
   if (
     !graph.valid || root.kind !== "root-current" || String(root.documentId) !== rootId ||
-    String(graph.rootDocumentId) !== rootId || root.normalizedSource !== state.source.normalizedSource ||
+    root.normalizedSource !== state.source.normalizedSource ||
     current.snapshot.documentVersion !== document.version || current.snapshot.rootGeneration !== current.rootGeneration ||
     publication.hostDocumentUri !== rootId || publication.graph.rootDocumentId !== rootId ||
     publication.graph.rootSource.documentId !== rootId || !publication.graph.valid ||
@@ -408,20 +409,58 @@ const ordinaryGraphRevealFromPublication = (
     compiled.statementMap.sourceRevision !== root.sourceRevision
   ) return null;
 
+  return { compiled, statementMap: compiled.statementMap, root, graphRevision };
+};
+
+type CurrentGraphRevealAuthority = NonNullable<ReturnType<typeof currentGraphRevealAuthorityFor>>;
+
+const ordinaryGraphRuntimeIdAt = ({ compiled, statementMap, root }: CurrentGraphRevealAuthority, index: number) => {
+  const id = statementMap.elementIdByStatementIndex.get(index);
+  if (!id) return null;
+  const owner = sourceOwnerForRuntimeElementId({
+    statementMap, moduleMaterialization: compiled.moduleMaterialization
+  }, id);
+  // A same-index imported body is never an ordinary owner in this exact root.
+  if (owner?.kind !== "ordinary" || owner.sourceStatementIndex !== index ||
+      owner.statement.sourceRevision !== root.sourceRevision) return null;
+  return id;
+};
+
+const ordinaryGraphRevealAvailable = (authority: CurrentGraphRevealAuthority, position: number): boolean => {
+  const { compiled, root } = authority;
+  const { statements } = compiled;
+  if (!Number.isInteger(position) || position < 0 || position > root.normalizedSource.length) return false;
+  // The parser emits authored statements in physical source order. Locate one
+  // statement envelope without building an owner map or resolving references.
+  let left = 0;
+  let right = statements.length;
+  while (left < right) {
+    const middle = left + Math.floor((right - left) / 2);
+    if (statements[middle]!.documentRange.from <= position) left = middle + 1;
+    else right = middle;
+  }
+  const index = left - 1;
+  const statement = statements[index];
+  if (!statement || statement.sourceRevision !== root.sourceRevision) return false;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  return logical !== undefined && position <= logical.range.to && ordinaryGraphRuntimeIdAt(authority, index) !== null;
+};
+
+const ordinaryGraphRevealFromPublication = (
+  document: vscode.TextDocument,
+  state: EditorRevealQueryState,
+  publication: ReturnType<typeof canvasPublicationFor>
+): Extract<VscodeCanvasRevealSourceTargetResult, { status: "resolved" }> | null => {
+  const authority = currentGraphRevealAuthorityFor(document, state, publication);
+  if (!authority) return null;
+  const { compiled, root, graphRevision } = authority;
   const target = queryDslCanvasRevealSourceTarget({
     compiled, position: state.normalizedSourceOffset,
     source: { normalizedSource: root.normalizedSource, sourceRevision: root.sourceRevision }
   });
   if (target.status !== "resolved" || target.target.kind !== "statement-owner") return null;
-  const index = target.target.sourceStatementIndex;
-  const id = compiled.statementMap.elementIdByStatementIndex.get(index);
+  const id = ordinaryGraphRuntimeIdAt(authority, target.target.sourceStatementIndex);
   if (!id) return null;
-  const owner = sourceOwnerForRuntimeElementId({
-    statementMap: compiled.statementMap, moduleMaterialization: compiled.moduleMaterialization
-  }, id);
-  // A same-index imported body is never an ordinary owner in this exact root.
-  if (owner?.kind !== "ordinary" || owner.sourceStatementIndex !== index ||
-      owner.statement.sourceRevision !== root.sourceRevision) return null;
   return {
     status: "resolved",
     value: {
@@ -659,13 +698,12 @@ export const outputPreviewRevealSourceTargetForEditor = (
 
 const sourceTargetAvailabilityFromState = (
   state: ReferencePickEditorState | null,
-  localRevealTarget: VscodeCanvasRevealSourceTargetResult,
+  revealInCanvas: boolean,
   outputGraph: VscodeMultiDocumentDiagnosticSnapshot | null | undefined
 ): VscodeSourceTargetAvailability => {
   if (!state?.semantic?.compiled) return unavailableSourceTargets();
   const { source, normalizedSourceOffset, semantic } = state;
   const referencePickSourceOffset = normalizedSourceOffset;
-  const revealInCanvas = localRevealTarget.status === "resolved";
   const outputPreviewRevealTarget = outputGraph === undefined ? outputPreviewRevealSourceTargetFromSnapshot({
     source,
     semantic,
@@ -681,7 +719,6 @@ const sourceTargetAvailabilityFromState = (
 
 type LocalSourceTargetContext = {
   availability: VscodeSourceTargetAvailability;
-  revealTarget: VscodeCanvasRevealSourceTargetResult;
   requiresGraph: boolean;
 };
 
@@ -691,18 +728,16 @@ const localSourceTargetContextFor = (
   outputGraph: VscodeMultiDocumentDiagnosticSnapshot | null | undefined,
   publication = canvasPublicationFor(editor.document)
 ): LocalSourceTargetContext => {
-  const ordinary = state ? ordinaryGraphRevealFromPublication(editor.document, state, publication) : null;
-  if (ordinary) return {
-    availability: sourceTargetAvailabilityFromState(state, ordinary, outputGraph),
-    revealTarget: ordinary,
+  const graph = state && currentGraphRevealAuthorityFor(editor.document, state, publication);
+  if (state && graph && ordinaryGraphRevealAvailable(graph, state.normalizedSourceOffset)) return {
+    availability: sourceTargetAvailabilityFromState(state, true, outputGraph),
     requiresGraph: false
   };
   const revealTarget = localRevealSourceTargetFromState(editor, state);
   const requiresGraph = localRevealRequiresMultiDocumentRuntime(editor, state, revealTarget) ||
     (revealTarget.status !== "resolved" && currentImportedModuleInstanceFor(state));
   return {
-    availability: sourceTargetAvailabilityFromState(state, revealTarget, outputGraph),
-    revealTarget,
+    availability: sourceTargetAvailabilityFromState(state, revealTarget.status === "resolved", outputGraph),
     requiresGraph
   };
 };
