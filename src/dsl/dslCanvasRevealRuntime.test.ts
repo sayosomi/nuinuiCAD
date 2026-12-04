@@ -13,7 +13,18 @@ import {
   queryDslCanvasRevealRuntimeStatementOwner,
   queryDslCanvasRevealRuntimeTarget
 } from "./dslCanvasRevealRuntime";
-import { projectDslRevealRuntimeStatementOwner } from "@nuinuicad/nui-language";
+import {
+  compileDslDocument,
+  parseDslSnapshot,
+  projectDslRevealRuntimeStatementOwner,
+  projectDslRevealRuntimeTarget,
+  queryDslCanvasRevealSourceTarget
+} from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 
 const element = (id: ElementId): CadElement => ({ id } as unknown as CadElement);
 
@@ -176,6 +187,161 @@ const parameterTarget = (): ModuleGeometrySourceTarget => ({
 });
 
 describe("queryDslCanvasRevealRuntimeTarget", () => {
+  it.each([
+    { copy: "extract", scope: "root" },
+    { copy: "transformCopy", scope: "root" },
+    { copy: "extract", scope: "module" },
+    { copy: "transformCopy", scope: "module" }
+  ])("#1807 reveals the authored $copy source in $scope", ({ copy, scope }) => {
+    const isExtract = copy === "extract";
+    const body = [
+      "line L = segment(start: (0, 0), end: (20, 0))",
+      ...(isExtract ? [
+        "extract E(",
+        "  source: L,",
+        "  parts: [upper: start..end],",
+        ")",
+        "move E::upper(from: (0, 0), to: (0, 30))"
+      ] : [
+        "transformCopy C(",
+        "  startPoint: (0, 0),",
+        "  endPoint: (0, 30),",
+        "  parts: [copied: L],",
+        ")"
+      ])
+    ];
+    const source = ["nui 1", ...(scope === "module" ? [
+      "module Copy() {",
+      ...body.map(line => "  " + line),
+      "}",
+      "instance First = Copy()",
+      "instance Second = Copy()"
+    ] : body)].join("\n");
+    const snapshot = { normalizedSource: source, sourceRevision: 18 };
+    const parsed = parseDslSnapshot(snapshot);
+    const compiled = compileDslDocument(source, {
+      preparsed: parsed,
+      assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `issue-1807:${index}`]))
+    });
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const lineIndex = compiled.statements.findIndex(statement => statement.kind === "element" && statement.name === "L");
+    const memberIndex = compiled.statements.findIndex(statement =>
+      statement.kind === "element" && statement.extractPart?.declaration === copy);
+    expect(lineIndex).toBeGreaterThanOrEqual(0);
+    expect(memberIndex).toBeGreaterThan(lineIndex);
+    const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+    const lineStatementId = compiled.statementMap!.statementIdByStatementIndex!.get(lineIndex);
+    const memberStatementId = compiled.statementMap!.statementIdByStatementIndex!.get(memberIndex);
+    const sites = scope === "root"
+      ? analysis?.rootGeometryReferencesByStatementId.get(memberStatementId!)
+      : analysis?.definitions.flatMap(definition => definition.bodyStatements)
+        .find(statement => statement.statementIndex === memberIndex)?.geometryReferences;
+    const matching = sites?.filter(site => site.reference.source === "L") ?? [];
+    expect(matching).toHaveLength(2);
+    expect(matching.map(site => [!!site.runtimeOnly, site.reference.target?.kind])).toEqual([
+      [true, "geometryValue"], [false, "sourceGeometry"]
+    ]);
+    expect(matching[0]!.reference.span).toEqual(matching[1]!.reference.span);
+    expect(matching[1]!.reference.target).toMatchObject({ statementIndex: lineIndex, statementId: lineStatementId });
+
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a valid copy-source fixture");
+    const elements = compiled.document.elements;
+    const evaluation = evaluateElements(elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const runtimeIdsFor = (sourceStatementIndex: number) => {
+      if (scope === "root") {
+        return [compiled.statementMap!.elementIdByStatementIndex.get(sourceStatementIndex)!];
+      }
+      return ["First", "Second"].map(name => {
+        const index = compiled.statements.findIndex(statement => statement.kind === "moduleInstance" && statement.name === name);
+        const instanceId = compiled.statementMap!.statementIdByStatementIndex!.get(index);
+        return compiled.moduleMaterialization!.executionStatements.find(statement =>
+          statement.sourceStatementIndex === sourceStatementIndex && statement.instancePath.at(0) === instanceId
+        )?.runtimeElementId;
+      });
+    };
+    const originals = runtimeIdsFor(lineIndex);
+    const copies = runtimeIdsFor(memberIndex);
+    const allIds = [...originals, ...copies];
+    expect(new Set(allIds).size).toBe(allIds.length);
+    expect(allIds.every((id): id is ElementId => !!id && evaluation.computedGeometry.has(id))).toBe(true);
+    const canvasLayerPresentation = projectCanvasLayerPresentation({
+      compiledDocument: compiled,
+      moduleMaterialization: compiled.moduleMaterialization,
+      elements,
+      evaluation,
+      hiddenLayerIds: new Set()
+    });
+    const selectionEligibleElementIds = canvasPresentationEligibleElementIds({
+      elements, evaluation, visibilityProfiles: [], activeVisibilityProfileId: null,
+      canvasLayerPresentation, showCanvasPoints: true
+    });
+    expect(allIds.every(id => id && selectionEligibleElementIds.has(id))).toBe(true);
+    const operand = isExtract ? "source: L" : "copied: L";
+    const pos = source.indexOf(operand) + operand.length - 1;
+    const sourceResult = queryDslCanvasRevealSourceTarget({ source: snapshot, compiled, position: pos });
+    if (sourceResult.status !== "resolved" || sourceResult.target.kind !== "semantic") {
+      throw new Error("Expected a resolved operand reference");
+    }
+    const input = {
+      target: sourceResult.target,
+      compiled,
+      moduleGeometryRuntime: compiled.moduleGeometryRuntime,
+      elements,
+      ...revealability(elements.map(element => element.id)),
+      selectionEligibleElementIds
+    };
+    for (const id of originals) {
+      expect(evaluation.computedGeometry.get(id!)).toMatchObject({
+        start: { x: 0, y: 0 }, end: { x: 20, y: 0 }
+      });
+    }
+    for (const id of copies) {
+      expect(evaluation.computedGeometry.get(id!)).toMatchObject({
+        start: { x: 0, y: 30 }, end: { x: 20, y: 30 }
+      });
+    }
+    const queryDeclaration = (position: number) => {
+      const declaration = queryDslCanvasRevealSourceTarget({ source: snapshot, compiled, position });
+      if (declaration.status !== "resolved") throw new Error("Expected a resolved declaration target");
+      return queryDslCanvasRevealRuntimeTarget({ ...input, target: declaration.target });
+    };
+    expect(queryDeclaration(source.indexOf("line L") + "line ".length)).toMatchObject({
+      runtimeElementIds: originals, degradations: []
+    });
+    expect(queryDeclaration(source.indexOf(isExtract ? "upper:" : "copied:"))).toMatchObject({
+      runtimeElementIds: copies, degradations: []
+    });
+    expect(queryDslCanvasRevealSourceTarget({
+      source: { ...snapshot, sourceRevision: snapshot.sourceRevision + 1 }, compiled, position: pos
+    })).toMatchObject({ status: "failed" });
+    const projection = projectDslRevealRuntimeTarget(input);
+    const actual = queryDslCanvasRevealRuntimeTarget(input);
+    if (process.env.NUI_REVEAL_1807_EVIDENCE === "1") {
+      console.info("#1807", JSON.stringify({
+        copy, scope, pos, sites: matching.map(site => [site.runtimeOnly ?? false, site.reference.target]),
+        target: sourceResult.target.semantic.reference.target, projection, actual, originals, copies
+      }));
+    }
+    expect.soft(sourceResult.target.semantic.reference.target).toMatchObject({
+      kind: "sourceGeometry", statementId: lineStatementId, statementIndex: lineIndex
+    });
+    expect.soft(projection.candidates).toEqual(originals);
+    expect.soft(actual).toEqual({
+      status: "resolved", runtimeElementIds: originals, primaryRuntimeElementId: originals[0], degradations: []
+    });
+    const hidden = queryDslCanvasRevealRuntimeTarget({
+      ...input,
+      effectiveVisibleElementIds: new Set(elements.map(element => element.id).filter(id => !originals.includes(id)))
+    });
+    expect.soft(hidden).toEqual({
+      status: "resolved", runtimeElementIds: copies, primaryRuntimeElementId: copies[0],
+      degradations: [{ kind: "owner-fallback", cause: "hidden", referenceText: "L" }]
+    });
+  });
+
   it("resolves an ordinary source geometry reference without module runtime lowering", () => {
     const target: ModuleGeometrySourceTarget = {
       kind: "sourceGeometry",
