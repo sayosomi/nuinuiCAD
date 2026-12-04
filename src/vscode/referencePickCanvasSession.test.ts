@@ -1855,3 +1855,116 @@ it("#1760 confirms a bound endpoint with the normal Canvas Pick session and guar
   ]);
   expect(cancelVscodeReferencePickCanvasSession(started.session).result.status).toBe("canceled");
 });
+
+describe("#1772 exact ordinary point identity under a shadow", () => {
+  const fixture = (operation: "segment" | "transformCopy", shadow = true) => {
+    const fragment = operation === "segment" ? "start: A" : "startPoint: A";
+    const text = `nui 1
+group Ear {
+  group Detail {
+    point Mark = coordinate(x: 12, y: 4)
+  }
+  point Notch = coordinate(x: 10, y: 0)
+}
+point A = coordinate(x: 0, y: 20)
+point B = coordinate(x: 30, y: 20)
+line Base = segment(start: (0, 20), end: (30, 20))
+group Face {
+  point Notch = coordinate(x: 8, y: 20)
+  ${operation === "segment"
+    ? `line ${shadow ? "Ear" : "EarCopy"} = segment(start: A, end: B)`
+    : `line ${shadow ? "Ear" : "EarCopy"} = segment(start: (0, 70), end: (30, 70))
+  transformCopy Copied(startPoint: A, endPoint: B, parts: [Part: Base], mirrorX: true)
+  path Result = from(source: Copied::Part)`}
+}`;
+    return { text, fragment };
+  };
+
+  const setupPoint = (text: string, fragment: string) => {
+    const compiled = compile(text);
+    const normalizedSourceOffset = text.indexOf(fragment) + fragment.indexOf(": ") + 2;
+    const source = { normalizedSource: text, sourceRevision: HOST_REVISION };
+    const target = queryDslReferencePickTarget({ source, position: normalizedSourceOffset,
+      semantic: { sourceRevision: HOST_REVISION, sourceText: text, compiled } });
+    if (!target) throw new Error(`missing point target: ${fragment}: ${JSON.stringify(compiled.diagnostics)}`);
+    const targetProof = referencePickTargetProofFor(text, target)!;
+    const request: VscodeReferencePickStartRequest & {
+      targetProof: NonNullable<VscodeReferencePickStartRequest["targetProof"]>;
+    } = {
+      type: "referencePickStartRequest", requestId: 1772, documentUri: DOCUMENT_URI, documentVersion: DOCUMENT_VERSION,
+      normalizedSourceOffset, targetProof, initialDraftReferences: referencePickSeedReferences(targetProof) ?? undefined
+    };
+    return { compiled, evaluation: evaluate(compiled), request, target };
+  };
+
+  it.each(["segment", "transformCopy"] as const)("selects the legal absolute Source point in %s", operation => {
+    const { text, fragment } = fixture(operation);
+    const anchor = text.indexOf(fragment) + fragment.indexOf(": ") + 2;
+    const sourceStart = setupPoint(text, fragment);
+    const { compiled, evaluation, request, target } = sourceStart;
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(evaluation.errors).toEqual([]);
+
+    const namespace = compiled.sourceLexicalNamespace!;
+    // Pick is not the oracle: use the authored declaration and the compiler's
+    // lexical table, then verify the manual spelling's actual evaluated effect.
+    const rootNotch = namespace.allDeclarations.find(d => d.kind === "geometry" && d.name === "Notch" && d.statementIndex < target.sourceAnchor.statementIndex &&
+      d.statement.kind === "element" && d.statement.documentRange.from < text.indexOf("point A"));
+    const rootId = compiled.statementMap!.elementIdByStatementIndex.get(rootNotch!.statementIndex);
+    expect(rootId).toBeTruthy();
+    expect(evaluation.computedGeometry.get(rootId!)).toMatchObject({ kind: "point", x: 10, y: 0 });
+    const rel = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, { absolute: false, segments: ["Ear", "Notch"] });
+    expect(rel.kind !== "resolved" || rel.declaration.statementId !== rootNotch!.statementId).toBe(true);
+    const abs = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, { absolute: true, segments: ["Ear", "Notch"] });
+    expect(abs).toMatchObject({ kind: "resolved", declaration: { statementId: rootNotch!.statementId } });
+    const manualText = text.slice(0, anchor) + "::Ear::Notch" + text.slice(anchor + 1);
+    const manual = compile(manualText, HOST_REVISION + 1, "host-pick", compiled);
+    expect(manual.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const manualEvaluation = evaluate(manual);
+    expect(manualEvaluation.errors).toEqual([]);
+    const targetElementId = operation === "segment"
+      ? compiled.statementMap!.elementIdByStatementIndex.get(target.sourceAnchor.statementIndex)!
+      : compiled.document!.elements.find(e => e.name === "Result")!.id;
+    expect(manualEvaluation.computedGeometry.get(targetElementId)).toBeDefined();
+    expect(manualEvaluation.computedGeometry.get(targetElementId)).not.toEqual(evaluation.computedGeometry.get(targetElementId));
+    if (operation === "segment") {
+      expect(manualEvaluation.computedGeometry.get(targetElementId)).toMatchObject({ start: { x: 10, y: 0 }, end: { x: 30, y: 20 } });
+    }
+
+    const browse = referencePickCandidates({ compiled, evaluation, target: null });
+    expect(browse.find(c => c.elementId === rootId)?.options).toEqual(expect.arrayContaining([
+      expect.objectContaining({ reference: { base: "Ear::Notch" } })
+    ]));
+    const normal = fixture(operation, false);
+    const normalStarted = startSession({ ...setupPoint(normal.text, normal.fragment), source: normal.text });
+    expect(normalStarted.session?.candidates.flatMap(c => c.options.map(o => o.reference.base))).toContain("Ear::Notch");
+
+    const started = startSession({ ...sourceStart, source: text });
+    expect(started.result.status).toBe("started");
+    expect(started.session?.draft.draftReferences).toEqual([{ base: "A" }]);
+    const matching = started.session!.candidates.filter(c => c.options.some(o => o.reference.base === "::Ear::Notch"));
+    expect(matching.map(c => c.elementId)).toEqual([rootId]);
+    expect(started.session?.candidates.flatMap(c => c.options.map(o => o.reference.base))).toEqual(expect.arrayContaining(["Notch", "::Ear::Detail::Mark"]));
+    const picked = matching[0]!;
+    const point = picked.options.find(o => o.reference.base === "::Ear::Notch")!;
+    const selected = selectVscodeReferencePickCanvasDraft(started.session!, referencePickHoverForCanvasOption(picked, point));
+    const canceled = cancelVscodeReferencePickCanvasSession(selected);
+    expect(canceled.result).toMatchObject({ status: "canceled" });
+    expect(confirmVscodeReferencePickCanvasSession(canceled.session).result).toBeNull();
+    const confirmed = confirmVscodeReferencePickCanvasSession(selected).result;
+    expect(confirmed).toMatchObject({ status: "confirmed", resultKind: "geometry", references: [{ base: "::Ear::Notch" }] });
+    if (confirmed?.resultKind !== "geometry" || started.result.status !== "started") throw new Error("expected geometry confirmation");
+    const edit = planVscodeReferencePickSourceEdit({
+      source: { normalizedSource: text, sourceRevision: HOST_REVISION }, compiled,
+      normalizedSourceOffset: request.normalizedSourceOffset, targetProof: confirmed.targetProof,
+      references: confirmed.references, allowedCandidateReferences: started.result.candidateReferences
+    });
+    expect(edit).toMatchObject({ range: { from: anchor, to: anchor + 1 }, replacement: "::Ear::Notch" });
+    const edited = compile(text.slice(0, edit!.range.from) + edit!.replacement + text.slice(edit!.range.to), HOST_REVISION + 1, "host-pick", compiled);
+    expect(edited.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(evaluate(edited).computedGeometry.get(targetElementId)).toEqual(manualEvaluation.computedGeometry.get(targetElementId));
+
+    const absoluteSeed = startSession({ ...setupPoint(manualText, fragment.replace(": A", ": ::Ear::Notch")), source: manualText });
+    expect(absoluteSeed.session?.draft.draftReferences).toEqual([{ base: "::Ear::Notch" }]);
+  });
+});

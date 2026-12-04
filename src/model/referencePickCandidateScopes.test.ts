@@ -653,3 +653,48 @@ describe("generated Module parameter Pick in both evaluators", () => {
     }
   });
 });
+
+it("#1772 proves an absolute root point without widening visibility or closed scope", () => {
+  const source = `nui 1
+point Root = coordinate(x: 10, y: 0)
+group G {
+  point Hidden = coordinate(x: 1, y: 6, visible: false)
+  point Disabled = coordinate(x: 1, y: 7, enabled: false)
+}
+point A = coordinate(x: 20, y: 0)
+group Local {
+  point Root = coordinate(x: 30, y: 0)
+  line G = segment(start: (0, 30), end: (10, 30))
+  line Pick = segment(start: A, end: Root)
+}
+module M() {
+  point Root = coordinate(x: 40, y: 0)
+  export line Inside = segment(start: Root, end: (50, 0))
+}
+instance I = M()`;
+  const compiled = compileSource(source);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const evaluation = evaluate(compiled);
+  expect(evaluation.errors).toEqual([]);
+  const namespace = compiled.sourceLexicalNamespace!;
+  const targetFor = (fragment: string) => queryDslReferencePickTarget({
+    source: { normalizedSource: source, sourceRevision: REVISION },
+    position: source.indexOf(fragment) + "start: ".length,
+    semantic: { sourceRevision: REVISION, sourceText: source, compiled }
+  })!;
+  const target = targetFor("start: A,");
+  const root = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, { absolute: true, segments: ["Root"] });
+  const local = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, { absolute: false, segments: ["Root"] });
+  if (root.kind !== "resolved" || local.kind !== "resolved") throw new Error("both root and local points must resolve");
+  const rootId = compiled.statementMap!.elementIdByStatementIndex.get(root.declaration.statementIndex);
+  const localId = compiled.statementMap!.elementIdByStatementIndex.get(local.declaration.statementIndex);
+  expect(rootId).not.toBe(localId);
+  const candidates = referencePickCandidates({ compiled, evaluation, target });
+  const owners = (base: string) => candidates.filter(c => c.options.some(o => o.reference.base === base)).map(c => c.elementId);
+  expect(owners("::Root")).toEqual([rootId]);
+  expect(owners("Root")).toEqual([localId]);
+  expect(owners("::G::Hidden")).toEqual([]);
+  expect(owners("::G::Disabled")).toEqual([]);
+  const inner = targetFor("start: Root, end: (50, 0)");
+  expect(referencePickCandidates({ compiled, evaluation, target: inner }).some(c => c.options.some(o => o.reference.base === "::Root"))).toBe(false);
+});
