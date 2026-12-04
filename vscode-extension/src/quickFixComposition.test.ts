@@ -55,7 +55,7 @@ vi.mock("vscode", () => {
 }, { virtual: true });
 
 import * as vscode from "vscode";
-import * as canonicalTypoQuery from "../../packages/nui-language/src/dsl/dslTypoSuggestionQuery";
+import { spyOnDslTypoSuggestionQuery } from "../../packages/nui-language/test-support/spyOnDslTypoSuggestionQuery";
 import { buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor,
   savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { projectVscodeModuleDiagnostics } from "./moduleMultiDocumentHost";
@@ -196,7 +196,7 @@ it.each([
   const session = createLanguageAnalysisSession(issue1843Source);
   const provider = createNuiChoiceQuickFixProvider(() => session);
   const diagnostic = issue1843Context(typo);
-  const spy = vi.spyOn(canonicalTypoQuery, "queryDslTypoSuggestions");
+  const spy = spyOnDslTypoSuggestionQuery();
   try {
     const result = provider.provideCodeActions(document as unknown as vscode.TextDocument,
       diagnostic.range, { diagnostics: [diagnostic], triggerKind },
@@ -212,7 +212,7 @@ it.each([true, false])("#1843 omitted triggerKind listing does not search (typo=
   const document = documentFor(issue1843Source);
   const session = createLanguageAnalysisSession(issue1843Source);
   const provider = createNuiChoiceQuickFixProvider(() => session);
-  const spy = vi.spyOn(canonicalTypoQuery, "queryDslTypoSuggestions");
+  const spy = spyOnDslTypoSuggestionQuery();
   try {
     const actions = actionsFor(document, provider, issue1843Context(typo));
     expect(actions.map((action) => action.title)).toEqual(typo
@@ -229,7 +229,7 @@ it("#1843 applying an ordinary Choice fix never searches even with two typos pre
   const provider = createNuiChoiceQuickFixProvider(() => session);
   const apply = createNuiChoiceQuickFixApplyHandler(() => session);
   const diagnostic = issue1843Context(false);
-  const spy = vi.spyOn(canonicalTypoQuery, "queryDslTypoSuggestions");
+  const spy = spyOnDslTypoSuggestionQuery();
   try {
     const actions = actionsFor(document, provider, diagnostic);
     const left = actions.find((action) => action.title === "Replace with 'left'");
@@ -261,7 +261,7 @@ it("#1843 applying an ordinary Choice fix never searches even with two typos pre
 
 it("#1843 Base oracle: local diagnostics do not search or warm the cache", () => {
   const session = createLanguageAnalysisSession(issue1843Source);
-  const spy = vi.spyOn(canonicalTypoQuery, "queryDslTypoSuggestions");
+  const spy = spyOnDslTypoSuggestionQuery();
   try {
     const diagnostics = session.getDiagnostics();
     expect(diagnostics.filter(x => x.code === "undefined-binding")).toHaveLength(2);
@@ -283,7 +283,7 @@ it("#1843 Base oracle: production-configured graph diagnostics do not search", a
   expect(graph.valid).toBe(true);
   expect(graph.nodes.size).toBe(2);
   createNuiChoiceQuickFixProvider(() => createLanguageAnalysisSession(source), () => "en");
-  const spy = vi.spyOn(canonicalTypoQuery, "queryDslTypoSuggestions");
+  const spy = spyOnDslTypoSuggestionQuery();
   try {
     const diagnostics = projectVscodeModuleDiagnostics({ graph, compiled: null });
     expect(diagnostics.filter(x => x.code === "undefined-binding")).toHaveLength(2);
@@ -304,7 +304,7 @@ it("#1843 searches only the selected diagnostic, caches exact requests, and refu
   const second = new vscode.Diagnostic(new vscode.Range(new vscode.Position(1497, 24), new vscode.Position(1497, 30)), "second typo", 0);
   second.code = "undefined-binding";
   second.source = "nuinuiCAD";
-  const spy = vi.spyOn(canonicalTypoQuery, "queryDslTypoSuggestions");
+  const spy = spyOnDslTypoSuggestionQuery();
   const selectedAt = (d: vscode.Diagnostic) => actionsFor(doc, provider, d)[0]!.command!.arguments![0];
   try {
     const requestA = selectedAt(first);
