@@ -215,7 +215,7 @@ const deferPointerGestureCleanup = (callback: () => void): void => {
 };
 
 // eslint-disable-next-line react-refresh/only-export-components -- this shared predicate is exercised at the Canvas host boundary.
-export const canvasPointerBoundaryFallbackShouldRun = (event: PointerEvent): boolean => {
+export const canvasPointerBoundaryFallbackShouldRun = (event: Event): boolean => {
   const target = event.target;
   return !(target instanceof Element && target.closest(
     ".command-ribbon, [data-reference-pick-ui='true'], [data-canvas-mode-chrome='true'], " +
@@ -2684,8 +2684,26 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const pointer = publishWorldPointerForScreen(screen);
     const kind = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) &&
       hitCandidatesAt(screen).length > 0 ? "element" : "blank";
+    const eventTarget = event.target instanceof Element ? event.target : null;
+    const contextOnBezierHandle = Boolean(
+      eventTarget?.closest(".overlay-bezier-handle") ||
+      hitTestBezierHandle(screen, selectedBezierHandles, BEZIER_HANDLE_HIT_RADIUS_PX)
+    );
+    const contextOnHoverIdentityCandidates = Boolean(
+      eventTarget?.closest(".canvas-hover-identity-candidate-menu")
+    );
     hostAdapter.publishCanvasContextMenu?.({
       kind,
+      selectionPriorityEligible: canvasPointerBoundaryFallbackShouldRun(event.nativeEvent) &&
+        !canvasModalMode &&
+        !commandLineSession &&
+        !overlapCandidateSessionRef.current &&
+        !isPointDragging &&
+        !isBezierHandleDragging &&
+        !rectangleSelectionSession &&
+        pendingPointerState.kind !== "waiting" &&
+        !contextOnBezierHandle &&
+        !contextOnHoverIdentityCandidates,
       ...(kind === "blank" && pointer ? { pointer } : {})
     });
   };
