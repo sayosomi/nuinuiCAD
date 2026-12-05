@@ -68,6 +68,33 @@ const compileAndEvaluate = (source: string) => {
 };
 
 describe("nui source formatting query", () => {
+  it("preserves Style const references across formatting and a fresh reload (#1801)", () => {
+    const source = [
+      "nui 1",
+      'const Ink: string = "#238946"',
+      "style Fill {",
+      "fill:Ink,",
+      "width: Width,",
+      "fillOpacity: Opacity,",
+      "}",
+      "const Width: number = 0",
+      "const Opacity: number = 0.4",
+      "line Ear [Fill] = polyline(points: [(0,0),(3,0),(2,2)], closed:true)"
+    ].join("\n");
+    const formatted = formatText(source);
+    expect(formatted).toContain('const Ink: string = "#238946"');
+    expect(formatted).toMatch(/^ {2}fill:\s*Ink,$/m);
+    expect(formatted).toContain("  width: Width,");
+    expect(formatted).toContain("  fillOpacity: Opacity,");
+    const { compiled } = compileAndEvaluate(formatted);
+    expect(compiled.document.modifiers).toEqual([
+      { name: "Fill", fill: { kind: "fixed", hex: "#238946" }, widthPx: 0, fillOpacity: 0.4 }
+    ]);
+    const reload = compileFreshCanonicalText(formatted);
+    expect(isLastGoodDslDocument(reload.doc)).toBe(true);
+    expect(reload.doc.document.modifiers).toEqual(compiled.document.modifiers);
+  });
+
   it("formats anonymous Style clauses without inventing names (#1715)", () => {
     const source = ["nui 1", "style Guide {", "width: 2px,", "}", "layer Finished",
       "group [Guide] {", "line [Guide] in Finished = segment(start:(0,0),end:(10,0)) // keep", "}"

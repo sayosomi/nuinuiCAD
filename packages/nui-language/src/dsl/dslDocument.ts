@@ -93,6 +93,7 @@ import {
 } from "../scalars/recordScalarLowering";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
+import { modifierConstReference } from "./dslModifierAuthoring";
 import { projectSourceWithoutExample, projectStatementIndexMap } from "./exampleSourceProjection";
 import type { SourceRevision } from "./logicalStatementSourceMap";
 import { createStatementIdentity, type StatementIdentity } from "../document/statementIdentity";
@@ -1251,7 +1252,9 @@ export const compileDslDocument = (
   const hasCompilableGeometryStatements = parsed.statements.some(
     (statement, statementIndex) => isElementDslStatement(statement) && includeStatement(statement, statementIndex)
   );
-  const hasSourceNamespaceStatements = parsed.statements.some(
+  const hasStyleConstReferences = parsed.statements.some(statement => statement.kind === "modifierProperty" &&
+    modifierConstReference(statement.property.key, statement.property.value) !== null);
+  const hasSourceNamespaceStatements = hasStyleConstReferences || parsed.statements.some(
     (statement, statementIndex) =>
       (statement.kind === "typedDeclaration" && isCanonicalValueBindingDeclaration(parsed.statements, statementIndex)) ||
       (includeStatement(statement, statementIndex) &&
@@ -1301,7 +1304,7 @@ export const compileDslDocument = (
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity("transformation"));
       }
       if (
-        (hasSourceLayerStatements || hasModuleDrawableStatements) &&
+        (hasSourceLayerStatements || hasModuleDrawableStatements || hasStyleConstReferences) &&
         !stableStatementIdByIndex.has(statementIndex) &&
         (
           statement.kind === "moduleDefinition" ||
@@ -1352,7 +1355,7 @@ export const compileDslDocument = (
         statement.type === "forGroup"));
   const sourceNamespaceHasCompleteIdentity =
     stableStatementIdByIndex !== undefined &&
-    (options.assignedStatementIds !== undefined || options.assignedElementIds !== undefined || stableStatementIdByIndex?.size !== 0) &&
+    (hasStyleConstReferences || options.assignedStatementIds !== undefined || options.assignedElementIds !== undefined || stableStatementIdByIndex?.size !== 0) &&
     parsed.statements.every(
       (statement, statementIndex) => !sourceNamespaceRequiresIdentity(statement) || stableStatementIdByIndex.has(statementIndex)
     );

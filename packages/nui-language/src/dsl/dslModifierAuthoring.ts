@@ -4,6 +4,7 @@ import type {
   DrawingModifierStrokeStyle
 } from "../types/geometry";
 import type { DslSpan } from "./dslTypes";
+import { IDENTIFIER_PATTERN, scanScalarSourceLiteral } from "../scalars/literalScanner";
 import { choiceAfterStep, stepDslNumericLiteral, type DslValueStepDirection } from "./dslValueStep";
 
 export const modifierPropertySchema = [
@@ -65,6 +66,21 @@ export const parseModifierFillValue = (value: string): { value: DrawingModifierF
 
 const decimalNumber = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
+// A direct literal keeps its existing grammar, even if a const has the same
+// name as a reserved color. Only defer a bare Source name to compilation.
+export const modifierConstExpectedType = (key: string): "string" | "number" | null =>
+  key === "color" || key === "fill" ? "string" :
+    key === "width" || key === "fillOpacity" ? "number" : null;
+
+export const modifierConstReference = (key: string, value: string): string | null => {
+  if (!modifierConstExpectedType(key)) return null;
+  const name = value.trim();
+  if (IDENTIFIER_PATTERN.exec(name)?.[0] !== name) return null;
+  if ((key === "color" || key === "fill") &&
+      (themeRoles.has(name as never) || (key === "fill" && name === "none"))) return null;
+  return name;
+};
+
 export const parseModifierFillOpacityValue = (value: string): { value: number } | ModifierValueParseFailure => {
   const text = value.trim();
   const opacity = Number(text);
@@ -77,12 +93,44 @@ export const parseModifierFillOpacityValue = (value: string): { value: number } 
   return { value: opacity };
 };
 
+type ModifierConstLiteralResult =
+  | { kind: "fixed"; color: Extract<DrawingModifierStrokeColor, { kind: "fixed" }> }
+  | { kind: "numeric"; value: number }
+  | { kind: "error"; code: string; message: string };
+
+export const parseModifierConstLiteral = (key: string, initializer: string): ModifierConstLiteralResult => {
+  const source = initializer.trim();
+  const notLiteral = (type: "文字列" | "数値"): ModifierConstLiteralResult => ({
+    kind: "error", code: "style-const-not-literal", message: `${type}リテラルで初期化してください。`
+  });
+  if (modifierConstExpectedType(key) === "string") {
+    const token = scanScalarSourceLiteral(source);
+    if (token?.kind !== "string") return notLiteral("文字列");
+    const color = parseModifierColorValue(token.cooked);
+    return "value" in color && color.value.kind === "fixed" ? { kind: "fixed", color: color.value } : {
+      kind: "error", code: "style-const-invalid-color", message: "#RRGGBB の固定色で指定してください。"
+    };
+  }
+  if (!decimalNumber.test(source)) return notLiteral("数値");
+  const value = Number(source);
+  if (key === "width") {
+    return Number.isFinite(value) && value >= 0 ? { kind: "numeric", value } : {
+      kind: "error", code: "style-const-invalid-width", message: "有限な非負の数値で指定してください。"
+    };
+  }
+  const opacity = parseModifierFillOpacityValue(source);
+  return "value" in opacity ? { kind: "numeric", value: opacity.value } : {
+    kind: "error", code: "style-const-invalid-fill-opacity", message: "0 以上 1 以下の有限な数値で指定してください。"
+  };
+};
+
 /** Exact logical sub-token spans; the strict parser and editor queries share this owner. */
 export const modifierPropertyAuthoringTokens = (key: string, value: string, valueSpan: DslSpan): readonly ModifierAuthoringToken[] => {
   const leading = value.search(/\S/);
   if (leading < 0) return [];
   const start = valueSpan.start + leading;
   const trimmed = value.trim();
+  if (modifierConstReference(key, trimmed)) return [];
   if (key === "width") {
     const match = trimmed.match(/^(\d+(?:\.\d*)?|\.\d+)(px)$/);
     return match ? [

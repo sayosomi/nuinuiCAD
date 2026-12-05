@@ -5,7 +5,7 @@ import { scanDslSource } from "./dslTokens";
 export type DslModifierCompletionContext =
   | { kind: "modifierReference"; from: number; to: number }
   | { kind: "modifierProperty"; from: number; to: number; options: readonly string[] }
-  | { kind: "modifierValue"; from: number; to: number; property: "visible" | "width" | "lineType" | "color" | "fill" | "fillOpacity" };
+  | { kind: "modifierValue"; from: number; to: number; modifierLine: number; property: "visible" | "width" | "lineType" | "color" | "fill" | "fillOpacity" };
 
 const lineAt = (source: string, offset: number) => {
   const before = source.slice(0, offset);
@@ -88,7 +88,7 @@ export const dslModifierCompletionContextAt = (
   if (colon >= 0 && current.local >= colon + 1 && modifierPropertyMetadata(key)) {
     const range = tokenRange(code, current.local, /[^\s,]/);
     if ((key === "color" || key === "fill") && code.slice(range.from, range.to).startsWith("#")) return null;
-    return { kind: "modifierValue", from: current.start + range.from, to: current.start + range.to, property: key as "visible" | "width" | "lineType" | "color" | "fill" | "fillOpacity" };
+    return { kind: "modifierValue", from: current.start + range.from, to: current.start + range.to, modifierLine, property: key as "visible" | "width" | "lineType" | "color" | "fill" | "fillOpacity" };
   }
   if (colon < 0) {
     const range = tokenRange(code, current.local, /[A-Za-z0-9_]/);

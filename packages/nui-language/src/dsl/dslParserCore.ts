@@ -53,6 +53,7 @@ import { isCompilableDslStatement } from "./dslCompilationGuard";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import {
   modifierPropertyAuthoringTokens,
+  modifierConstReference,
   parseModifierColorValue,
   parseModifierFillOpacityValue,
   parseModifierFillValue,
@@ -1166,11 +1167,15 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
       diagnostics.push(diagnostic(definition.line, "style には visible / width / lineType / color / fill / fillOpacity のいずれかが必要です。", "style-empty"));
     }
     definition.visible = visibleProperties[0] ? parseModifierVisible(visibleProperties[0].value, diagnostics, definition.line) : null;
-    definition.widthPx = widthProperties[0] ? parseModifierWidth(widthProperties[0].value, diagnostics, definition.line) : null;
+    definition.widthPx = widthProperties[0] && !modifierConstReference("width", widthProperties[0].value)
+      ? parseModifierWidth(widthProperties[0].value, diagnostics, definition.line) : null;
     definition.lineType = lineTypeProperties[0] ? parseModifierLineType(lineTypeProperties[0].value, diagnostics, definition.line) : null;
-    definition.color = colorProperties[0] ? parseModifierColor(colorProperties[0].value, diagnostics, definition.line) : null;
-    definition.fill = fillProperties[0] ? parseModifierFill(fillProperties[0].value, diagnostics, definition.line) : null;
-    definition.fillOpacity = fillOpacityProperties[0] ? parseModifierFillOpacity(fillOpacityProperties[0].value, diagnostics, definition.line) : null;
+    definition.color = colorProperties[0] && !modifierConstReference("color", colorProperties[0].value)
+      ? parseModifierColor(colorProperties[0].value, diagnostics, definition.line) : null;
+    definition.fill = fillProperties[0] && !modifierConstReference("fill", fillProperties[0].value)
+      ? parseModifierFill(fillProperties[0].value, diagnostics, definition.line) : null;
+    definition.fillOpacity = fillOpacityProperties[0] && !modifierConstReference("fillOpacity", fillOpacityProperties[0].value)
+      ? parseModifierFillOpacity(fillOpacityProperties[0].value, diagnostics, definition.line) : null;
   }
 };
 

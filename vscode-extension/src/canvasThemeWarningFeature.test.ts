@@ -88,6 +88,21 @@ describe("fixed-color Canvas contrast warnings", () => {
     expect(warnings.every((warning) => warning.source === "nuinuiCAD")).toBe(true);
   });
 
+  it("warns once at a shared const's editable fixed-color literal, not at the references", () => {
+    const source = [
+      "nui 1",
+      'const Shared: string = "#999999"',
+      'const Unused: string = "#aaaaaa"',
+      "style Fill {", "  fill: Shared,", "}",
+      "style Ink {", "  color: Shared,", "}"
+    ].join("\n");
+    const from = source.indexOf("#999999");
+    expect(warningsFor(source, "#ffffff")).toMatchObject([
+      { code: "style-fixed-color-low-contrast", range: { from, to: from + 7 } }
+    ]);
+    expect(warningsFor(source.replace("#999999", "#000000"), "#ffffff")).toEqual([]);
+  });
+
   it("uses already-resolved fixed colors and fails closed for unparseable backgrounds", () => {
     const source = styleSource(["#999999"]);
     const session = createNuiLanguageSession(source);

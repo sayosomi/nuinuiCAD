@@ -447,7 +447,7 @@ describe("nui1 drawing style source model", () => {
       ["duplicate visible", ["visible: true,", "visible: false,"], "visible プロパティは1つだけ"],
       ["invalid visible", ["visible: maybe,"], "true / false"],
       ["missing comma", ["visible: false"], "末尾の「,」"],
-      ["invalid color", ["color: red,"], "color は foreground"]
+      ["invalid color literal", ["color: red(),"], "color は foreground"]
     ] as const;
     for (const [, properties, message] of cases) {
       const source = sourceLines("nui 1", "style A {", ...properties.map((property) => `  ${property}`), "}");
@@ -579,24 +579,24 @@ describe("nui1 drawing style source model", () => {
     }
     const invalidCases = [
       ["width: -0.1px,", "有限な非負の10進数"],
-      ["width: Infinitypx,", "有限な非負の10進数"],
-      ["width: NaNpx,", "有限な非負の10進数"],
+      ["width: -Infinitypx,", "有限な非負の10進数"],
+      ["width: -NaNpx,", "有限な非負の10進数"],
       ["width: 0,", "有限な非負の10進数"],
       ["width: 1,", "有限な非負の10進数"],
       ["width: 1em,", "有限な非負の10進数"],
       ["width: 1e2px,", "有限な非負の10進数"],
       ["lineType: zigzag,", "solid / dashed / dotted"],
-      ["color: primary,", "foreground / muted / accent"],
-      ["color: none,", "foreground / muted / accent"],
+      ["color: primary(),", "foreground / muted / accent"],
+      ["color: none,", "このスコープで解決できません"],
       ["color: #fff,", "#RRGGBB"],
       ["color: #gg3355,", "#RRGGBB"],
-      ["fill: red,", "fill は foreground"],
+      ["fill: red(),", "fill は foreground"],
       ["fill: #fff,", "#RRGGBB"],
       ["fill: #gg3355,", "#RRGGBB"],
       ["fillOpacity: -0.1,", "0 以上 1 以下"],
       ["fillOpacity: 1.1,", "0 以上 1 以下"],
-      ["fillOpacity: Infinity,", "有限な数値"],
-      ["fillOpacity: NaN,", "有限な数値"]
+      ["fillOpacity: -Infinity,", "有限な数値"],
+      ["fillOpacity: -NaN,", "有限な数値"]
     ] as const;
     for (const [property, message] of invalidCases) {
       const source = sourceLines("nui 1", "style Broken {", `  ${property}`, "}");

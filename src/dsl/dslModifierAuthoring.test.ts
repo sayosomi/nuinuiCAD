@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { queryDslCompletion } from "@nuinuicad/nui-language";
-import { queryDslDefinition } from "@nuinuicad/nui-language";
+import { queryDslDefinition, queryDslReferences } from "@nuinuicad/nui-language";
 import { planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { createModifierAuthoringIndex } from "@nuinuicad/nui-language";
@@ -165,4 +165,120 @@ describe("style authoring semantics", () => {
     expect(renamed.status).toBe("ok");
     expect(renamed.status === "ok" && renamed.plan.edits.map((edit) => edit.newText)).toEqual(["Guide", "Guide"]);
   });
+});
+
+describe("#1801 Style const references", () => {
+  const text = [
+    "nui 1",
+    'const Brand: string = "#D65A8A"',
+    "const LineWidth: number = 2",
+    "style Outline {",
+    "  color: Brand,",
+    "  width: LineWidth,",
+    "}",
+    "style Detail {",
+    "  color: accent,",
+    "  fill: Brand,",
+    "  width: LineWidth,",
+    "  fillOpacity: Alpha,",
+    "}",
+    "const Alpha: number = 0.25",
+    "line Guide [Outline] = segment(start: (0, 0), end: (3, 0))",
+    "line Test [Detail] = polyline(points: [(0, 0), (3, 0), (2, 2)], closed: true)"
+  ].join("\n");
+
+  it("resolves shared literals from both sides of the Style and preserves the authored reference", () => {
+    for (const [revision, hex, lineWidth, alpha] of [
+      [1, "#d65a8a", 2, 0.25],
+      [2, "#6488c8", 0, 0.75]
+    ] as const) {
+      const draft = text.replace("#D65A8A", hex)
+        .replace("number = 2", `number = ${lineWidth}`)
+        .replace("number = 0.25", `number = ${alpha}`);
+      const result = compiled(draft, revision);
+      expect(result.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+      expect(result.document?.modifiers).toEqual([
+        { name: "Outline", widthPx: lineWidth, color: { kind: "fixed", hex } },
+        {
+          name: "Detail",
+          color: { kind: "themeRole", role: "accent" },
+          widthPx: lineWidth,
+          fill: { kind: "fixed", hex },
+          fillOpacity: alpha
+        }
+      ]);
+      expect(result.statements.some(statement => statement.kind === "modifierProperty" &&
+        statement.property.key === "fill" && statement.property.value === "Brand")).toBe(true);
+    }
+  });
+
+  it("rejects wrong const targets at the precise property value without falling back to a Style default", () => {
+    for (const [declaration, field, token, code] of [
+      ["", "color", "Missing", "style-const-unresolved"],
+      ["const Bad: number = 2", "color", "Bad", "style-const-invalid-type"],
+      ['const Bad: string = "accent"', "fill", "Bad", "style-const-invalid-color"],
+      ['const Bad: string = "#123"', "color", "Bad", "style-const-invalid-color"],
+      ["const Bad: number = 1 + 1", "width", "Bad", "style-const-not-literal"],
+      ["const Bad: number = -1", "width", "Bad", "style-const-invalid-width"],
+      ["const Bad: number = 1.25", "fillOpacity", "Bad", "style-const-invalid-fill-opacity"],
+      ["", "width", "2", "style-width-invalid"]
+    ] as const) {
+      const draft = ["nui 1", declaration, "style Box {", `  ${field}: ${token},`, "}"].join("\n");
+      const result = compiled(draft);
+      const found = result.diagnostics.find(diagnostic => diagnostic.code === code);
+      expect(found?.severity, draft).toBe("error");
+      if (code.startsWith("style-const-")) {
+        const from = draft.lastIndexOf(token);
+        expect(found?.physicalSpan?.segments, draft).toEqual([{ from, to: from + token.length }]);
+      }
+    }
+  });
+
+  it("uses the canonical typed identity for definition, references, and rename", () => {
+    const result = compiled(text);
+    const position = text.lastIndexOf("Brand") + 1;
+    const snapshot = {
+      source: { normalizedSource: text, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled: result }
+    };
+    expect(queryDslDefinition({ ...snapshot, position })?.declarationRange).toEqual({
+      from: text.indexOf("Brand"), to: text.indexOf("Brand") + 5
+    });
+    expect(queryDslReferences({ ...snapshot, position })?.referenceRanges).toEqual(
+      [...text.matchAll(/Brand/g)].slice(1).map(match => ({ from: match.index, to: match.index + 5 }))
+    );
+    const rename = planDslRenameEditsResult(snapshot, position, "UpdatedBrand");
+    expect(rename.status, JSON.stringify(rename)).toBe("ok");
+    expect(rename.status === "ok" && rename.plan.edits.map(edit => edit.newText)).toEqual([
+      "UpdatedBrand", "UpdatedBrand", "UpdatedBrand"
+    ]);
+    expect(planDslRenameEditsResult(snapshot, position, "accent").status).toBe("rejected");
+    expect(queryDslDefinition({ ...snapshot, position, source: { ...snapshot.source, sourceRevision: 2 } })).toBeNull();
+  });
+
+  it("offers only compatible, reachable literal consts in exact-current Style completion", () => {
+    const draft = [
+      'const Hue: string = "#a53b6c"',
+      'const Short: string = "#aaa"',
+      'const accent: string = "#114455"',
+      'const Computed: number = 1 + 2',
+      'const Negative: number = -1',
+      'const Thick: number = 2',
+      text
+    ].join("\n").replace("nui 1\n", "");
+    const withVersion = "nui 1\n" + draft;
+    const candidates = (marker: string) => completion(withVersion, marker)?.candidates ?? [];
+    expect(candidates("color: Brand")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "binding", label: "Brand" }),
+      expect.objectContaining({ kind: "binding", label: "Hue" }),
+      expect.objectContaining({ kind: "literal", label: "accent" })
+    ]));
+    const foundBindings = (marker: string) => candidates(marker).filter(candidate => candidate.kind === "binding").map(candidate => candidate.label);
+    expect(foundBindings("color: Brand")).toEqual(expect.arrayContaining(["Brand", "Hue"]));
+    for (const excluded of ["Short", "accent", "Thick"]) expect(foundBindings("color: Brand")).not.toContain(excluded);
+    expect(foundBindings("width: LineWidth")).toEqual(expect.arrayContaining(["LineWidth", "Thick", "Alpha"]));
+    for (const excluded of ["Computed", "Negative", "Brand"]) expect(foundBindings("width: LineWidth")).not.toContain(excluded);
+    expect(foundBindings("fillOpacity: Alpha")).toEqual(["Alpha"]);
+  });
+
 });

@@ -1444,6 +1444,18 @@ Style may contain only these six properties. Duplicate properties are errors.
 Legacy `profile` declarations and `for @Profile` Style blocks are rejected by
 the parser.
 
+A Style may also use a bare name for `color`, `fill`, `width`, or
+`fillOpacity`. Resolve the name in the existing Source lexical scope of the
+Style, regardless of declaration order. For color and fill, the target must
+be a `string` const initialized directly to a fixed `"#RRGGBB"` literal.
+For width and opacity, the target must be a `number` const initialized
+directly to a finite numeric literal. Width uses pixels and must be
+non-negative. Opacity must be within `0..1`; values are never clamped.
+Write `width: sharedWidth` without a `px` suffix on the const reference.
+An inline width still requires `px`. Direct theme roles and `fill: none`
+retain their meaning even if a const has the same name. Computed
+initializers, aliases, and non-const targets are not accepted.
+
 Effective properties cascade from outer group to inner group to element. Within
 each owner, assigned Styles are applied left to right. The cascade merges each
 property independently and starts from `1px solid foreground`.
@@ -1458,8 +1470,8 @@ closed path can render with fill and no outline. A zero-width element keeps its
 geometry, identity, references, measurements, visibility, enabled state, and
 bounds. Selection and Pick highlights and auxiliary markers remain visible.
 Omitted width still uses the `1px` default, and a later positive width overrides
-an earlier zero normally. Widths without `px`, negative values, non-finite
-values, and unsupported units are invalid.
+an earlier zero normally. Inline widths without `px`, negative values,
+non-finite values, and unsupported units are invalid.
 
 Style `visible` is presentation-only. It cannot override a direct or ancestor
 `visible: false` gate. Fill is presentation-only as well: eligible semantically

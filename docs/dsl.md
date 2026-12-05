@@ -160,7 +160,7 @@ Styles cascade property by property from groups to individual drawables.
 Use the same Style selector list for named or anonymous drawables and groups.
 Applying a Style to an anonymous declaration does not give it a reference name.
 Drawing Profiles and legacy Style override blocks are removed from nui1.
-`width` accepts a finite non-negative decimal pixel value with the required
+An inline `width` accepts a finite non-negative decimal pixel value with the required
 `px` suffix. `0px` (also `0.0px`) suppresses ordinary strokes while preserving
 the geometry; fill remains independent for eligible closed paths. Omitted width
 uses the default `1px`, and a later positive width overrides zero normally.
@@ -168,6 +168,10 @@ uses the default `1px`, and a later positive width overrides zero normally.
 `accent`, `info`, `warning`, `error`, a fixed `#RRGGBB`, or `none`; `none`
 clears an inherited/effective fill. `fillOpacity` accepts a finite number from
 `0` through `1` and is never clamped. Omitted properties contribute no value.
+
+Share a fixed color using a direct `string` const, or share width and opacity
+using direct `number` consts, with no suffix on the const reference. See
+[Style consts](dsl/en/modifiers.md#share-values-with-consts).
 
 <!-- dsl-example: compile-success -->
 ```nui

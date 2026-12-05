@@ -2683,3 +2683,44 @@ describe("#1796 mirrorCopy paint override boundaries", () => {
     expect(matching("Ear")).toMatchObject([{ stroke: greenStroke, fill: greenFill }]);
   });
 });
+
+describe("#1801 shared Style constants in the production output plan", () => {
+  it("updates shared fixed paint without turning a zero-width outline back on", () => {
+    const pattern = [
+      "nui 1",
+      'const Paint: string = "#238946"',
+      "const Width: number = 0",
+      "style Filled {",
+      "  width: Width,",
+      "  fill: Paint,",
+      "  fillOpacity: Opacity,",
+      "}",
+      "style Ink {",
+      "  color: Paint,",
+      "  width: 3px,",
+      "}",
+      "const Opacity: number = 0.4",
+      "group Placed {",
+      "  line Ear [Filled] = polyline(points: [(20, 20), (30, 20), (30, 30), (20, 30)], closed: true)",
+      "  line Eye [Ink] = segment(start: (10, 20), end: (15, 20))",
+      "}",
+      "layout L {",
+      "  place Placed(at: (0, 0))",
+      "}",
+      "svg S(layout: L, layers: [default], margin: 0)",
+      "print P(layout: L, layers: [default], paper: a4, overlap: 0)"
+    ];
+    for (const [colorHex, opacity] of [["#238946", 0.4], ["#3344dd", 0.8]] as const) {
+      const doc = sourceFor(pattern.map(line => line.replace("#238946", colorHex).replace("number = 0.4", `number = ${opacity}`)));
+      expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const evaluation = evaluationFor(doc);
+      expect(evaluation.errors).toEqual([]);
+      for (const output of [doc.document.svgOutputs[0]!, doc.document.printOutputs[0]!]) {
+        expect(buildOutputPlan({ compiledDocument: doc, output, evaluation }).drawables).toMatchObject([
+          { name: "Ear", kind: "polyline", closed: true, stroke: { widthMm: 0 }, fill: { colorHex, opacity } },
+          { name: "Eye", kind: "line", stroke: { widthMm: 3 * PX_TO_MM, colorHex } }
+        ]);
+      }
+    }
+  });
+});

@@ -6074,10 +6074,22 @@ describe("VS Code production document lifecycle", () => {
       const currentAuthority = currentAvailability.graphAuthority;
       const currentSource = document.getText();
       const currentSnapshot = currentGraphSnapshot();
+      mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.outputPreview");
+      // Availability is the renderer's proposal, not the host's grant. The
+      // host still validates all saved sources asynchronously before Export.
+      await waitFor(() => {
+        expect(messagesFor(panel).filter(message => message.type === "outputPreviewExportState").at(-1))
+          .toMatchObject({
+            incarnationId: currentIncarnationId,
+            documentVersion: document.version,
+            acceptedProposalId: currentAvailability.proposalId,
+            sourceValidity: "valid"
+          });
+        expect(screen.getByRole("button", { name: "Export SVG" })).toBeEnabled();
+      });
       const rendererAvailabilityCount = exportAvailabilityMessages().length;
       const planResultCount = planResultsFor(panel).length;
       const rustRequestCount = mocks.rustProcesses[0]?.request.mock.calls.length ?? 0;
-      mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.outputPreview");
       mocks.showSaveDialog.mockResolvedValue(undefined);
       commandHandlerFor("nuinuiCAD.exportCurrentOutput")?.();
       await waitFor(() => expect(mocks.showSaveDialog).toHaveBeenCalledOnce());

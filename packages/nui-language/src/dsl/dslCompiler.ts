@@ -31,15 +31,18 @@ import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatement
 import { isElementDslStatement, parseDsl, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
 import { formatDslReferencePath, parseDslReferenceToken, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
-import { DEFAULT_SOURCE_LAYER_ID, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { DEFAULT_SOURCE_LAYER_ID, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type {
   CompileDslContext,
   CompileDslResult,
   DslAttribute,
   DslDiagnostic,
+  DslModifierProperty,
   DslSpan,
   DslStatement
 } from "./dslTypes";
+import { modifierConstExpectedType, modifierConstReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
+import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import { unquoteDslString } from "./dslTokens";
 import type { DslMajorVersion } from "./dslVersion";
 import { materializeModuleExecution, type ModuleMaterialization } from "./moduleMaterialization";
@@ -122,12 +125,59 @@ const isTopLevelModifierDefinition = (
   statement.kind === "modifierDefinition" && !statement.enclosing;
 
 const modifierDefinitionsFromStatements = (
-  statements: readonly DslStatement[]
-): DrawingModifierDefinition[] => statements.flatMap((statement) =>
-  isTopLevelModifierDefinition(statement)
-    ? [{ name: statement.name, ...modifierPropertiesFrom(statement) }]
-    : []
-);
+  statements: readonly DslStatement[],
+  sourceNamespace: SourceLexicalNamespaceIndex | undefined,
+  diagnostics: DslDiagnostic[]
+): DrawingModifierDefinition[] => {
+  let propertyIndices: Map<DslModifierProperty, number> | undefined;
+  return statements.flatMap((statement, ownerIndex) => {
+    if (!isTopLevelModifierDefinition(statement)) return [];
+    const properties = modifierPropertiesFrom(statement);
+    // The structural compile runs before the document builds its canonical
+    // lexical namespace. Resolve only in the namespace-backed pass.
+    if (!sourceNamespace) return [{ name: statement.name, ...properties }];
+    const seen = new Set<string>();
+    for (const property of statement.properties) {
+      if (seen.has(property.key)) continue;
+      seen.add(property.key);
+      const name = modifierConstReference(property.key, property.value);
+      if (!name) continue;
+      propertyIndices ??= new Map(statements.flatMap((candidate, index) =>
+        candidate.kind === "modifierProperty" ? [[candidate.property, index] as const] : []
+      ));
+      const useIndex = propertyIndices.get(property);
+      if (useIndex === undefined) continue;
+      const use = statements[useIndex]!;
+      const report = (code: string, message: string) => diagnostics.push({
+        ...diagnostic(use.line, message, code, { name, property: property.key }),
+        statementIndex: useIndex,
+        logicalSpan: property.valueSpan
+      });
+      const match = resolveSourceLexicalDeclaration(sourceNamespace, ownerIndex, name);
+      const declaration = match.kind === "resolved" ? match.declaration.statement : undefined;
+      if (!declaration) {
+        report("style-const-unresolved", `style の定数「${name}」をこのスコープで解決できません。`);
+        continue;
+      }
+      const type = modifierConstExpectedType(property.key);
+      if (declaration.kind !== "typedDeclaration" || scalarTypeOfDslValueType(declaration.valueType)?.kind !== type) {
+        report("style-const-invalid-type", `style の ${property.key} には ${type} 型の const「${name}」が必要です。`);
+        continue;
+      }
+      const literal = parseModifierConstLiteral(property.key, declaration.initializer);
+      if (literal.kind === "error") {
+        report(literal.code, `style の定数「${name}」は ${literal.message}`);
+      } else if (literal.kind === "fixed") {
+        if (property.key === "color") properties.color = literal.color;
+        else properties.fill = literal.color;
+      } else {
+        if (property.key === "width") properties.widthPx = literal.value;
+        else properties.fillOpacity = literal.value;
+      }
+    }
+    return [{ name: statement.name, ...properties }];
+  });
+};
 
 const booleanValue = (value: string) =>
   ["true", "1", "yes", "on"].includes(value.toLowerCase())
@@ -1900,7 +1950,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     }
     : buildSourceOutputModel;
   const sourceNamespace = context.sourceLexicalResolution?.sourceNamespace;
-  const modifiers = modifierDefinitionsFromStatements(parsed.statements);
+  const modifiers = modifierDefinitionsFromStatements(parsed.statements, sourceNamespace, diagnostics);
   // Same missing-attribute-value carve-out as dslDocument.ts's fatal gates:
   // an intentionally-blank `key:` value must not prevent every other
   // statement in the document from compiling into elements.
