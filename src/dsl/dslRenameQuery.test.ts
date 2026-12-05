@@ -160,6 +160,7 @@ const unrelatedModuleSource = [
 
 const qualifiedTypedRenameCasesWithModule = qualifiedTypedRenameCases.map((testCase) => ({
   ...testCase,
+  withUnrelatedModule: true,
   label: `${testCase.label} with unrelated Module`,
   source: testCase.source.replace("nui 1\n", `nui 1\n${unrelatedModuleSource}\n`),
   expectedSource: testCase.expectedSource.replace("nui 1\n", `nui 1\n${unrelatedModuleSource}\n`)
@@ -1073,7 +1074,12 @@ describe("host-neutral DSL rename query", () => {
     });
   });
 
-  it.each(qualifiedTypedRenameCasesWithModule)("has a valid independent Module rename oracle for $label", (testCase) => {
+  const qualifiedTypedRenameVariants = [
+    ...qualifiedTypedRenameCases.map((testCase) => ({ ...testCase, withUnrelatedModule: false })),
+    ...qualifiedTypedRenameCasesWithModule
+  ];
+
+  it.each(qualifiedTypedRenameVariants)("preserves only the terminal leaf for $label", (testCase) => {
     const oracle = assertIndependentTypedRenameOracle(
       testCase.source,
       testCase.expectedSource,
@@ -1082,35 +1088,21 @@ describe("host-neutral DSL rename query", () => {
       [testCase.sourceReference],
       [testCase.expectedReference]
     );
-    expect(oracle).toBeDefined();
-    if (!oracle) return;
+    if (!oracle) throw new Error("expected an independent typed Rename oracle");
 
-    if (testCase.label.startsWith("A")) {
+    if (testCase.withUnrelatedModule && testCase.label.startsWith("A")) {
       const outside = oracle.expected.bindingAnalysis?.catalog.bindings.find((binding) => binding.kind === "typed" && binding.name === "outside_angle");
       expect(outside && evaluatedScalarBindings(oracle.expected).computedScalarBindings?.get(outside.id)).toMatchObject({
         status: "ok",
         value: { kind: "number", value: 45 }
       });
     }
-    if (testCase.label.startsWith("C absolute")) {
+    if (testCase.withUnrelatedModule && testCase.label.startsWith("C absolute")) {
       const shadowStart = testCase.expectedSource.indexOf("const chest_dart_angle: number = 99") + "const ".length;
       const shadow = typedIdentityAt(oracle.expected, "declaration", shadowStart, shadowStart + "chest_dart_angle".length);
       expect(shadow).toMatchObject({ kind: "typed" });
       if (shadow?.kind === "typed") expect(shadow.bindingId).not.toBe(oracle.target.id);
     }
-  });
-
-  it.each([...qualifiedTypedRenameCases, ...qualifiedTypedRenameCasesWithModule])("preserves only the terminal leaf for $label", (testCase) => {
-    const originalReferences = [testCase.sourceReference];
-    const expectedReferences = [testCase.expectedReference];
-    assertIndependentTypedRenameOracle(
-      testCase.source,
-      testCase.expectedSource,
-      testCase.oldName,
-      testCase.newName,
-      originalReferences,
-      expectedReferences
-    );
 
     const declarationFrom = testCase.source.indexOf("const " + testCase.oldName) + "const ".length;
     const result = planDslRenameEditsResult(snapshot(testCase.source), declarationFrom, testCase.newName);
