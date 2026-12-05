@@ -237,6 +237,13 @@ test("workflow serializes chat review requests and uses only trusted default-bra
   assert.doesNotMatch(workflow, /pull_request_target|workflow_dispatch|run:.*github\.event/u);
 });
 
+test("the notifier uses PR-scoped write permission without Issues write", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/discord-review-ready.yml", import.meta.url), "utf8");
+  const permissions = workflow.match(/^permissions:\n((?:  [\w-]+: [\w-]+\n)+)/mu)?.[1];
+  assert.ok(permissions);
+  assert.deepEqual(permissions.trim().split(/\n +/u).sort(), ["contents: read", "pull-requests: write"]);
+});
+
 test("the registered CI helper step retains structured failure detail", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
   const stepName = workflow.match(/^\s*- name: (Test Discord PR notification helpers?)$/mu)?.[1];
