@@ -7,7 +7,7 @@ import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { CanvasIdentityCandidate, CanvasOverlayText, CanvasOverlayLine } from "./DrawingCanvasTypes";
+import type { CanvasIdentityCandidate, CanvasOverlayText, CanvasOverlayLine, CanvasOverlayPolyline } from "./DrawingCanvasTypes";
 import { CanvasOverlay } from "./CanvasOverlay";
 import { LEGACY_CANVAS_THEME } from "./canvasTheme";
 import type { ComputedBezierCurve, ComputedLine, DrawingModifierStroke } from "../types/geometry";
@@ -509,6 +509,66 @@ describe("CanvasOverlay selection layers", () => {
       selectedIds.filter((id) => pickIdSet.has(id)).length
     );
     expect(container.querySelectorAll("[data-pick-selection='true']")).toHaveLength(pickCount);
+  });
+});
+
+describe("#1587 polyline selection", () => {
+  const points = [{ x: 30, y: 50 }, { x: 60, y: 50 }, { x: 60, y: 80 }, { x: 30, y: 50 }];
+  const edge = overlayLine("border").line;
+  const border: CanvasOverlayPolyline = {
+    polyline: { ...edge, kind: "polyline", segments: [], closed: true },
+    points
+  };
+  const options = (selected: boolean, picked: boolean, draft: boolean) => ({
+    overlayLines: [overlayLine("line")],
+    selectedElementIdSet: new Set(selected ? ["line", "border"] : []),
+    pickSelectedElementIdSet: new Set(picked ? ["line", "border"] : []),
+    draftLinePickElementIds: new Set(draft ? ["line", "border"] : []),
+    pickCandidateLineIds: new Set(["line", "border"])
+  });
+
+  it.each([
+    { label: "unselected", normal: false, pick: false, draft: false },
+    { label: "ordinary selection", normal: true, pick: false, draft: false },
+    { label: "Pick selection", normal: false, pick: true, draft: false },
+    { label: "both selections", normal: true, pick: true, draft: false },
+    { label: "ordinary and draft Pick", normal: true, pick: false, draft: true }
+  ])("matches the existing line presentation for $label", ({ normal, pick, draft }) => {
+    const { container } = renderOverlay([], {
+      ...options(normal, pick, draft), overlayPolylines: [border],
+      isLinePickActive: true
+    });
+    const line = [...container.querySelectorAll("line")];
+    const polyline = [...container.querySelectorAll("polyline")];
+    const presentation = (node: Element) => [
+      node.getAttribute("class"),
+      node.getAttribute("data-normal-selection"),
+      node.getAttribute("data-pick-selection"),
+      node.getAttribute("data-line-pick-candidate")
+    ];
+    expect(line).toHaveLength(normal && (pick || draft) ? 2 : 1);
+    expect(polyline.map(presentation)).toEqual(line.map(presentation));
+    for (const node of polyline) {
+      expect(node).toHaveAttribute("points", "30,50 60,50 60,80 30,50");
+      expect(node).toHaveStyle({ pointerEvents: "none" });
+    }
+    expect(container.querySelectorAll(".overlay-draft-line-pick-marker")).toHaveLength(draft ? 2 : 0);
+  });
+
+  it("uses zoomed screen points and does not draw a stale selection omitted by the layer projection", () => {
+    const selected = options(true, false, false);
+    const zoomed = { ...border, points: points.map(({ x, y }) => ({ x: x * 2, y: y * 2 })) };
+    const shown = renderOverlay([], {
+      ...selected, isNumericReferencePickActive: true, overlayPolylines: [zoomed]
+    });
+    const polyline = shown.container.querySelector("polyline.overlay-selected-line");
+    expect(polyline).toHaveAttribute("points", "60,100 120,100 120,160 60,100");
+    expect(polyline).toHaveAttribute("data-numeric-reference-candidate", "true");
+    shown.unmount();
+    const hidden = renderOverlay([], { ...selected, overlayPolylines: [], showCanvasDirectionArrows: true });
+    expect(hidden.container.querySelector("polyline")).toBeNull();
+    expect(hidden.container.querySelector('[data-canvas-direction-arrow="border"]')).toBeNull();
+    expect(hidden.container.querySelector("line.overlay-selected-line")).not.toBeNull();
   });
 });
 

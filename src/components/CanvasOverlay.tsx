@@ -144,6 +144,34 @@ export const CanvasOverlay = ({
     "data-line-pick-candidate":
       isLinePickActive && pickCandidateLineIds.has(elementId) ? "true" : undefined
   });
+  const renderLineLikePolyline = (
+    elementId: ElementId,
+    points: readonly ScreenPoint[],
+    pointerTransparent = false
+  ) => {
+    const screenPath = points.map(({ x, y }) => `${x},${y}`).join(" ");
+    const isPickSelected = pickSelected(elementId);
+    return (
+      <g key={elementId}>
+        {selectedElementIdSet.has(elementId) && isPickSelected ? (
+          <polyline
+            points={screenPath}
+            className="overlay-selected-line overlay-normal-selection-layer"
+            data-normal-selection="true"
+            style={{ pointerEvents: "none" }}
+          />
+        ) : null}
+        <polyline
+          points={screenPath}
+          className={lineOverlayClass(elementId)}
+          data-pick-selection={isPickSelected ? "true" : undefined}
+          {...pickCandidateAttributes(elementId)}
+          style={pointerTransparent ? { pointerEvents: "none" } : undefined}
+        />
+        {draftLinePickMarker(elementId, centerOf(points))}
+      </g>
+    );
+  };
   const pointNamesEnabled = showCanvasPointNames;
   const geometryNamesEnabled = showCanvasGeometryNames;
   const identityCandidatesById = new Map<ElementId, CanvasIdentityCandidate>();
@@ -257,25 +285,9 @@ export const CanvasOverlay = ({
         {draftLinePickMarker(line.elementId, centerOf(points))}
       </g>
     ))}
-    {overlayJoinedPaths.map(({ line, points }) => (
-      <g key={line.elementId}>
-        {selectedElementIdSet.has(line.elementId) && pickSelected(line.elementId) ? (
-          <polyline
-            points={points.map((point) => `${point.x},${point.y}`).join(" ")}
-            className="overlay-selected-line overlay-normal-selection-layer"
-            data-normal-selection="true"
-            style={{ pointerEvents: "none" }}
-          />
-        ) : null}
-        <polyline
-          points={points.map((point) => `${point.x},${point.y}`).join(" ")}
-          className={lineOverlayClass(line.elementId)}
-          data-pick-selection={pickSelected(line.elementId) ? "true" : undefined}
-          {...pickCandidateAttributes(line.elementId)}
-        />
-        {draftLinePickMarker(line.elementId, centerOf(points))}
-      </g>
-    ))}
+    {overlayJoinedPaths.map(({ line, points }) => renderLineLikePolyline(line.elementId, points))}
+    {/* Polylines are already hit-tested against their Canvas geometry. */}
+    {overlayPolylines.map(({ polyline, points }) => renderLineLikePolyline(polyline.elementId, points, true))}
     {directionArrows.map(({ elementId, center, direction }) => {
       const normal = { x: -direction.y, y: direction.x };
       const point = (along: number, across: number) => ({
