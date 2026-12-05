@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { findNumericExpressionLiteralSpanAt } from "@nuinuicad/nui-language";
-import { Parser, tokenize } from "@nuinuicad/nui-language";
+import { normalizeNumericExpressionInput, Parser, tokenize } from "@nuinuicad/nui-language";
 
 const evaluate = (expression: string) => new Parser(
   tokenize(expression),
@@ -14,6 +14,12 @@ const legacyTokenShape = (expression: string) => tokenize(expression).map((token
   Reflect.deleteProperty(legacy, "start");
   Reflect.deleteProperty(legacy, "end");
   return legacy;
+});
+
+it("#1831 preserves arithmetic precedence with source-only numeric annotations", () => {
+  const input = normalizeNumericExpressionInput("8 - 3(step: 0.5, max: 10) * 2", []);
+  expect(input).toBe("8 - 3 * 2");
+  expect(evaluate(input)).toBe(2);
 });
 
 describe("numeric expression token spans", () => {

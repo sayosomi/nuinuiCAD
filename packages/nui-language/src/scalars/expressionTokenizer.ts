@@ -9,6 +9,7 @@
 
 import { IDENTIFIER_PATTERN, isScalarIdentifierCharacterAt, scanScalarLiteral, type ScalarLiteralToken, type ScalarSpan } from "./literalScanner";
 import type { ScalarExpressionIssueCode } from "./expressionAst";
+import { scanDslNumericLiteralMetadata, type DslNumericLiteralMetadata } from "../dsl/dslNumericLiteralMetadata";
 import { isDslReferencePropertyBoundary, parseDslSourceReferenceAt, type DslSourceReference } from "../dsl/dslReferenceTokens";
 
 export type ScalarExpressionOperatorSymbol =
@@ -44,7 +45,7 @@ export type ScalarExpressionToken =
   | { readonly kind: "geometryProperty"; readonly elementName: string; readonly elementNameSpan: ScalarSpan; readonly property: string; readonly propertySpan: ScalarSpan; readonly span: ScalarSpan }
   | { readonly kind: "postfixProperty"; readonly property: string; readonly propertySpan: ScalarSpan; readonly span: ScalarSpan }
   | { readonly kind: "optionalPostfixProperty"; readonly property: string; readonly propertySpan: ScalarSpan; readonly operatorSpan: ScalarSpan; readonly span: ScalarSpan }
-  | { readonly kind: "literal"; readonly literal: ScalarLiteralToken; readonly choiceMarker?: true };
+  | { readonly kind: "literal"; readonly literal: ScalarLiteralToken; readonly choiceMarker?: true; readonly numericMetadata?: DslNumericLiteralMetadata };
 
 export interface ScalarExpressionTokenizeError {
   readonly code: ScalarExpressionIssueCode;
@@ -311,9 +312,42 @@ export const tokenizeScalarExpression = (source: string, span: ScalarSpan): Scal
       index = parsed.end;
       continue;
     }
-    tokens.push({ kind: "literal", literal: result });
-    index = result.span.end;
+    const annotation = result.kind === "number" && /^[.0-9]/.test(result.raw) ? scanDslNumericLiteralMetadata(source, result.span.end, end) : null;
+    if (annotation?.kind === "invalid") {
+      return { tokens, error: { code: "invalid-number-literal-options", span: annotation.span, message: annotation.message } };
+    }
+    if (annotation?.kind === "valid") {
+      tokens.push({ kind: "literal", literal: result, numericMetadata: annotation.metadata });
+      index = annotation.metadata.span.end;
+    } else {
+      tokens.push({ kind: "literal", literal: result });
+      index = result.span.end;
+    }
   }
 
   return { tokens, error: null };
+};
+
+/** Read annotation spans from one expression; quoted lookalikes stay opaque. */
+export const numericLiteralSourceProjection = (source: string) => {
+  if (!source.includes("(") || !source.includes(":")) return { tokens: [], annotations: [], error: null };
+  const { tokens, error } = tokenizeScalarExpression(source, { start: 0, end: source.length });
+  const annotations = tokens.flatMap(token => token.kind === "literal" && token.numericMetadata
+    ? [{ literal: token.literal.span, ...token.numericMetadata }] : []);
+  return { tokens, annotations, error };
+};
+
+/** Omit lexer-proven suffixes from one authored expression, not a document. */
+export const lowerNumericLiteralMetadata = (source: string, keepOffsets = false): string => {
+  const { annotations, error } = numericLiteralSourceProjection(source);
+  if (error || annotations.length === 0) return source;
+  const pieces: string[] = [];
+  let start = 0;
+  for (const { span } of annotations) {
+    pieces.push(source.slice(start, span.start));
+    if (keepOffsets) pieces.push(" ".repeat(span.end - span.start));
+    start = span.end;
+  }
+  pieces.push(source.slice(start));
+  return pieces.join("");
 };

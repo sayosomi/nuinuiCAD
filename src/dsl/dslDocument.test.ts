@@ -23,6 +23,50 @@ import { documentDslRefs } from "@nuinuicad/nui-language";
 import { resolveTypedDependencyGraphRuntime } from "@nuinuicad/nui-language";
 import sampleFixture from "./__fixtures__/sample.nui?raw";
 
+it("#1831 passes the same numeric inputs to the CAD model with or without source-only annotations", () => {
+  const plain = [
+    "nui 1",
+    "group G {",
+    "  point P = coordinate(x: 5, y: 0)",
+    "}",
+    "layout L(scale: 2) {",
+    "  place G(at: (1, -2))",
+    "}",
+    "print Output(layout: L, layers: [default], paper: a4, overlap: 3)"
+  ].join("\n");
+  const annotated = plain
+    .replace("x: 5,", "x: 5(step: 0.1, max: 10),")
+    .replace("scale: 2)", "scale: 2(min: 1))")
+    .replace("(1, -2)", "(1(step: 0.5), -2(step: 1, max: 0))")
+    .replace("overlap: 3)", "overlap: 3(step: 0.1))");
+  const options = { assignedStatementIds: new Map([[1, "group"], [2, "point"], [4, "layout"], [5, "place"], [7, "print"]]) };
+  const control = compileDslDocument(plain, options);
+  const candidate = compileDslDocument(annotated, options);
+  expect(control.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  expect(candidate.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  expect(candidate.document?.elements.find(element => element.name === "P")).toMatchObject({ x: 5, y: 0 });
+  expect(candidate.document?.layouts).toEqual(control.document?.layouts);
+  const printValues = (document: typeof control.document) => document?.printOutputs?.map(output => ({
+    ...output, layers: output.layers.map(layer => ({ ...layer, sourceSpan: null }))
+  }));
+  expect(printValues(candidate.document)).toEqual(printValues(control.document));
+});
+
+it("#1831 diagnoses malformed options on real geometry and output attributes", () => {
+  const source = [
+    "nui 1",
+    "group G {",
+    "  point P = coordinate(x: 5(step: 0), y: 0)",
+    "}",
+    "layout L(scale: 2(min: 3, max: 1)) {",
+    "  place G(at: (1, 2(step: 0)))",
+    "}",
+    "print Output(layout: L, layers: [default], paper: a4, overlap: 3(max: bad))"
+  ].join("\n");
+  const errors = compileDslDocument(source).diagnostics.filter(diagnostic => diagnostic.code === "invalid-number-literal-options");
+  expect(new Set(errors.map(diagnostic => diagnostic.line))).toEqual(new Set([3, 5, 6, 8]));
+});
+
 describe("dslDocument round-trip matrix", () => {
   it("round-trips freePoint via coordinate literal", () => {
     const { document, parsed } = roundTrip("point A = coordinate(x: 12.5,y: -30)");

@@ -1,4 +1,5 @@
 import { parseBezierKnots } from "./dslBezierKnots";
+import { numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
 import {
   containsScalarNamedCall,
@@ -661,7 +662,15 @@ export const applyArgs = (
         }
         break;
       }
-      case "number":
+      case "number": {
+        const { error } = numericLiteralSourceProjection(value);
+        if (error?.code === "invalid-number-literal-options") {
+          diagnostics.push({
+            ...diagnostic(resolvers.line, error.message, error.code),
+            logicalSpan: { start: scanned.valueSpan.start + error.span.start, end: scanned.valueSpan.start + error.span.end }
+          });
+          break;
+        }
         // distance/ratio on divisionPoint/lineDivisionPoint are resolved together below
         // (exclusiveGroups), not written per-arg here, so that "distance wins when both
         // are given" doesn't depend on which of the two args was scanned last.
@@ -674,6 +683,7 @@ export const applyArgs = (
         if (parameterKey !== "condition" && rejectUntypedNumericExpression(value, scanned.valueSpan)) break;
         next = setParameterValue(next, parameterKey, numeric(value));
         break;
+      }
       case "reference":
         next = setParameterValue(next, parameterKey, value === "none" ? null : anchor(value, parameterKey, scanned.valueSpan));
         break;

@@ -40,6 +40,23 @@ describe("parseScalarExpression / literal nodes", () => {
     expect(parseOk("42")).toEqual({ kind: "numberLiteral", span: { start: 0, end: 2 }, value: 42 });
   });
 
+  it("#1831 keeps number annotations out of scalar expression semantics", () => {
+    const source = "8 - 3(step: 0.5, max: 10)";
+    const ast = parseOk(source);
+    expect(ast).toMatchObject({
+      kind: "binary", operator: "-",
+      left: { kind: "numberLiteral", value: 8 },
+      right: { kind: "numberLiteral", value: 3, span: { start: 4, end: source.length } }
+    });
+    expect(collectScalarExpressionReferences(ast)).toEqual([]);
+  });
+
+  it.each(["5()", "5(step: 0)", "5(step: 1, step: 2)", "5(min: 10, max: 1)",
+    "5(unknown: 1)", "5(step: 1", "pi(step: 1)", "(5)(step: 1)"
+  ])("#1831 rejects metadata on invalid syntax: %s", source => {
+    expect(parseErr(source).span.start).toBeGreaterThanOrEqual(0);
+  });
+
   it("lowers the pi spelling through the ordinary number literal node", () => {
     expect(parseOk("pi")).toEqual({ kind: "numberLiteral", span: { start: 0, end: 2 }, value: Math.PI });
   });

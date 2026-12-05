@@ -1,0 +1,36 @@
+nui 1
+import "./library.nui" as lib
+
+const N: number = 5(step: 0.1, min: 0, max: 10)
+const V: number = 2(step: 1) + 5(step: 2) * 3
+point Base = coordinate(x: 100, y: 0)
+point P = coordinate(x: 3.3(step: 0.1), y: -5(step: 0.1))
+point Left = coordinate(x: Base.x - 11(step: 0.1), y: 0)
+
+style S {
+  width: 1.5px(step: 0.1),
+  fillOpacity: 0.5(step: 0.05),
+}
+group G {
+  line Edge [S] = segment(start: (0, 0), end: (10, 0))
+  point StepPoint = onLine(from: Edge.start, distance: 3.3(step: 0.1))
+}
+layout L(scale: 2.4(step: 0.1)) {
+  place G(at: (7(step: 0.1), 8(step: 0.1)), scale: 3.2(step: 0.1))
+}
+svg Preview(layout: L, layers: [default], margin: 18(step: 1))
+print Output(layout: L, layers: [default], paper: a4, overlap: 19(step: 1))
+
+record Size(width: number)
+const SizeValue: Size = Size(width: 30(step: 0.5))
+const RecordWidth: number = SizeValue.width
+module Local(width: number) {
+  export point Tip = coordinate(x: width, y: 0)
+}
+instance LocalOne = Local(width: 5(step: 0.1))
+instance Default = lib::Triangle(base: Base)
+instance Explicit = lib::Triangle(base: Base, width: 80(step: 5))
+instance Plain = lib::Triangle(base: Base, width: 45)
+for i in range(min: 0(step: 1), max: 2(step: 1), step: 1(step: 0.1)) carry count: number = 0(step: 1) {
+  next count = count + 1(step: 1)
+}

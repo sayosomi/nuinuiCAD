@@ -1,6 +1,7 @@
 import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
+import { lowerNumericLiteralMetadata, numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { tokenize } from "../geometry/numericExpressionParser";
 import { createCadElement } from "../model/elementFactory";
 import { isLineLikeElement, isPointElement } from "../model/pointAnchors";
@@ -25,6 +26,7 @@ import type {
 } from "../types/geometry";
 import { applyArgs, createDefaultIntermediateId, type DslGeometryResolverOverrides } from "./dslApplyArgs";
 import { MISSING_ATTRIBUTE_VALUE_CODE, scanDslNesting, type ScannedArg } from "./dslArgScanner";
+import { coordinateComponent } from "./dslParameterSpanScanner";
 import { constructionFor, type DslConstructionSpec } from "./dslConstructions";
 import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
 import { isElementDslStatement, parseDsl, isTransformationAuthoringDiagnostic } from "./dslParser";
@@ -186,14 +188,17 @@ const booleanValue = (value: string) =>
       : null;
 
 const coordinatePair = (value: string) => {
-  const match = value.trim().match(/^\((.*),(.*)\)$/);
-  return match ? { x: match[1].trim(), y: match[2].trim() } : null;
+  const source = value.trim();
+  const span = { start: 0, end: source.length };
+  const x = coordinateComponent(source, span, "x");
+  const y = coordinateComponent(source, span, "y");
+  return x && y ? { x: source.slice(x.start, x.end), y: source.slice(y.start, y.end) } : null;
 };
 
 type NumericLiteral = { value: number; finite: boolean };
 
 const numericLiteral = (source: string): NumericLiteral | null => {
-  const value = source.trim();
+  const value = lowerNumericLiteralMetadata(source).trim();
   if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return null;
   const number = Number(value);
   return { value: number, finite: Number.isFinite(number) };
@@ -354,7 +359,7 @@ export const applyStatement = (
       carries: (statement.forCarries ?? []).map((carry) => ({
         name: carry.name,
         typeText: carry.typeText,
-        initializer: carry.initializer
+        initializer: lowerNumericLiteralMetadata(carry.initializer)
       }))
     };
   }
@@ -382,7 +387,7 @@ export const applyStatement = (
       carries: statement.forCarries.map((carry) => ({
         name: carry.name,
         typeText: carry.typeText,
-        initializer: carry.initializer
+        initializer: lowerNumericLiteralMetadata(carry.initializer)
       }))
     };
   }
@@ -1749,10 +1754,23 @@ export const buildSourceOutputModel = ({
   const layoutIdsByStatementIndex = new Map<number, string>();
   const outputIdsByStatementIndex = new Map<number, string>();
   const nameContext = nameIndex.nameContext;
+  const validateNumericOptions = (statement: DslStatement, statementIndex: number, keys: readonly string[]) => {
+    for (const attribute of statement.attrs) {
+      if (!keys.includes(attribute.key)) continue;
+      const { error } = numericLiteralSourceProjection(attribute.value);
+      if (error?.code !== "invalid-number-literal-options") continue;
+      diagnostics.push({
+        ...diagnostic(statement.line, error.message, error.code),
+        statementIndex,
+        logicalSpan: { start: attribute.valueStart + error.span.start, end: attribute.valueStart + error.span.end }
+      });
+    }
+  };
 
   for (const [statementIndex, statement] of statements.entries()) {
     if (!includeStatement(statement, statementIndex) || statement.kind !== "layout" || !statement.name) continue;
     const layoutId = sourceIdAt(stableStatementIdByIndex, statementIndex);
+    validateNumericOptions(statement, statementIndex, ["scale"]);
     const scaleSource = attr(statement.attrs, "scale");
     const scale = normalizedNumeric(scaleSource ?? "1", elements, nameContext);
     const scaleLiteral = numericLiteral(scaleSource ?? "1");
@@ -1776,6 +1794,7 @@ export const buildSourceOutputModel = ({
         line: member.line,
         diagnostics
       });
+      validateNumericOptions(member, memberIndex, ["at", "scale", "angle"]);
       const atSource = attr(member.attrs, "at");
       const at = atSource ? coordinatePair(atSource) : null;
       if (!at) {
@@ -1845,6 +1864,7 @@ export const buildSourceOutputModel = ({
   const layoutById = new Map(layouts.map((layout) => [layout.id, layout]));
   for (const [statementIndex, statement] of statements.entries()) {
     if (!includeStatement(statement, statementIndex) || (statement.kind !== "print" && statement.kind !== "svg")) continue;
+    validateNumericOptions(statement, statementIndex, statement.kind === "print" ? ["overlap"] : ["margin"]);
     const outputId = sourceIdAt(stableStatementIdByIndex, statementIndex);
     const layoutReference = resolveOutputDeclaration(attr(statement.attrs, "layout"), statementIndex, ["layout"], sourceNamespace, statement.line, diagnostics);
     const layoutId = layoutReference?.declaration.statementId ?? "";

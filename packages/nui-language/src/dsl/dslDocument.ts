@@ -121,7 +121,7 @@ import { serializeElementStatementBlock, type SerializedStatement } from "./dslS
 import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "./dslTypes";
 import type { DslValueType } from "./dslValueTypes";
 import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
-import { makeNumericExpression } from "../geometry/numericExpressions";
+import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { formatDslReferencePath, formatDslReferenceToken, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { DSL_INDENT, formatDslName, splitDslList } from "./dslTokens";
@@ -1723,8 +1723,8 @@ export const compileDslDocument = (
             kind: "coordinate",
             anchor: {
               mode: "coordinate",
-              x: makeNumericExpression(target.source.slice(x.start, x.end)),
-              y: makeNumericExpression(target.source.slice(y.start, y.end))
+              x: makeAuthoredNumericExpression(target.source.slice(x.start, x.end)),
+              y: makeAuthoredNumericExpression(target.source.slice(y.start, y.end))
             }
           }
         : null;
@@ -3837,8 +3837,8 @@ export const compileDslDocument = (
     const logical = logicalTextByStatementIndex.get(statementIndex) ?? "";
     const anchor: Extract<PointAnchor, { mode: "coordinate" }> = {
       mode: "coordinate",
-      x: coordinate.x ? makeNumericExpression(logical.slice(coordinate.x.ast.span.start, coordinate.x.ast.span.end)) : 0,
-      y: coordinate.y ? makeNumericExpression(logical.slice(coordinate.y.ast.span.start, coordinate.y.ast.span.end)) : 0
+      x: coordinate.x ? makeAuthoredNumericExpression(logical.slice(coordinate.x.ast.span.start, coordinate.x.ast.span.end)) : 0,
+      y: coordinate.y ? makeAuthoredNumericExpression(logical.slice(coordinate.y.ast.span.start, coordinate.y.ast.span.end)) : 0
     };
     return { kind: "coordinate", anchor, sourceText };
   };

@@ -235,6 +235,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.required-value-missing": { en: "A required value is missing.", ja: "必須の値がありません。" },
   "diagnostic.revalidation-failed": { en: "The source changed before this diagnostic could be applied.", ja: "この診断を適用する前にSourceが変更されました。" },
   "diagnostic.missing-declared-type": { en: "A type annotation is required.", ja: "型注釈が必要です。" },
+  "diagnostic.invalid-number-literal-options": { en: "The numeric literal options are invalid.", ja: "数値リテラルの設定が不正です。" },
   "diagnostic.invalid-number-type-options": { en: "The number type options are invalid.", ja: "number型の設定が不正です。" },
   "diagnostic.geometry-property-invalid": { en: "Geometry property reference '{target}' is invalid.", ja: "geometry property参照「{target}」が不正です。" },
   "diagnostic.const-assignment": { en: "Const binding '{name}' cannot be assigned.", ja: "const binding「{name}」には代入できません。" },

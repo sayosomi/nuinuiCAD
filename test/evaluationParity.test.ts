@@ -171,6 +171,32 @@ it("preserves selected stages through immutable geometry aliases", async () => {
 }, runRustParity ? 30000 : undefined);
 
 describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", () => {
+  it("#1831 does not send numeric editing annotations to the Rust evaluator", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const Sum: number = 8 - 3(step: 0.5, max: 10) * 2",
+      "point P = coordinate(x: 5(step: 0.1, max: 10), y: 7 - 2(min: 0))",
+      "point Q = coordinate(x: Sum, y: -3(max: 0))"
+    ].join("\n"));
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(JSON.stringify(wire)).not.toMatch(/\((?:step|min|max):/);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const rust = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
+    for (const payload of [rust, ts]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expectScalarNumberClose(scalarBindingFor(fixture, payload, "Sum"), 2);
+      expect(result.computedGeometry.get(fixture.elements.find(element => element.name === "P")!.id))
+        .toMatchObject({ kind: "point", x: 5, y: 5 });
+      expect(result.computedGeometry.get(fixture.elements.find(element => element.name === "Q")!.id))
+        .toMatchObject({ kind: "point", x: 2, y: -3 });
+    }
+  });
+
   it("#1652 concatenates typed string operands in both production Rust and the TS reference", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

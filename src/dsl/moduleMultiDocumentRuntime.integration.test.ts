@@ -51,6 +51,9 @@ import {
   projectVscodeMultiDocumentCanvasRuntime
 } from "../vscode/multiDocumentRuntimeTransport";
 
+import numericOptionsRoot from "../../test/fixtures/issue-1831/main.nui?raw";
+import numericOptionsLibrary from "../../test/fixtures/issue-1831/library.nui?raw";
+
 import exampleLibrary from "../../test/fixtures/issue-1760/library.nui?raw";
 import exampleImporter from "../../test/fixtures/issue-1760/importer.nui?raw";
 import exampleFacade from "../../test/fixtures/issue-1760/facade.nui?raw";
@@ -128,6 +131,34 @@ const evaluateCompiledWithRust = (compiled: ReturnType<typeof compileDslDocument
     })
   ));
 };
+
+it("#1831 evaluates annotated local and saved imported source without inheriting editing metadata", async () => {
+  const source = rootSource("file:///issue-1831/main.nui", numericOptionsRoot);
+  const library = savedSource("file:///issue-1831/library.nui", "1831-library-v1", numericOptionsLibrary);
+  const { graph, compiled } = await compileImported(source, new Map([[`${source.documentId}|./library.nui`, library]]));
+  expect(graph.valid, JSON.stringify({ graph: graph.diagnostics, compile: compiled.diagnostics, syntax: [...graph.nodes].map(([id, n]) => [id, n.artifact.parsed.diagnostics]) })).toBe(true);
+  expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  expect(compiled.document?.layouts[0]).toMatchObject({ scale: 2.4, placements: [{ at: { x: 7, y: 8 }, scale: 3.2 }] });
+  expect(compiled.document?.printOutputs[0]?.overlap).toBe(19);
+  expect(compiled.document?.svgOutputs[0]?.margin).toBe(18);
+  expect(JSON.stringify(compiled.document?.elements)).not.toMatch(/\((?:step|min|max):/);
+  expect(compileDslDocument(numericOptionsLibrary).diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const bindingId = (name: string) => compiled.bindingAnalysis!.catalog.bindings.find(binding => binding.name === name)!.id;
+  for (const result of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(result.errors).toEqual([]);
+    for (const [name, x, y] of [["P", 3.3, -5], ["Left", 89, 0]] as const) {
+      const elementId = compiled.document!.elements.find(element => element.name === name)!.id;
+      expect(result.computedGeometry.get(elementId)).toMatchObject({ kind: "point", x, y });
+    }
+    for (const [name, value] of [["N", 5], ["V", 17], ["RecordWidth", 30]] as const) {
+      expect(result.computedScalarBindings?.get(bindingId(name))).toMatchObject({ status: "ok", value: { kind: "number", value } });
+    }
+    expect([...result.computedGeometry.values()].flatMap(geometry =>
+      geometry.kind === "line" && geometry.start.y === 0 && geometry.end.y === 0 && geometry.start.x === 100
+        ? [geometry.end.x - geometry.start.x] : []
+    ).sort((a, b) => a - b)).toEqual([45, 60, 80]);
+  }
+}, 125_000);
 
 describe("M2 imported materialized path recipe scopes", () => {
   it.each([

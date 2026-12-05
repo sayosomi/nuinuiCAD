@@ -111,8 +111,8 @@ const fail = (code: ScalarExpressionIssueCode, span: ScalarSpan, message: string
   throw new ParseFailure({ code, span, message });
 };
 
-const literalToNode = (literal: ScalarLiteralToken): ScalarExpressionAst => {
-  if (literal.kind === "number") return { kind: "numberLiteral", span: literal.span, value: literal.value };
+const literalToNode = (literal: ScalarLiteralToken, authoredSpan: ScalarSpan = literal.span): ScalarExpressionAst => {
+  if (literal.kind === "number") return { kind: "numberLiteral", span: authoredSpan, value: literal.value };
   if (literal.kind === "string") return { kind: "stringLiteral", span: literal.span, value: literal.cooked };
   if (literal.kind === "boolean") return { kind: "booleanLiteral", span: literal.span, value: literal.value };
   if (literal.kind === "choice" && literal.raw === "none") return { kind: "noneLiteral", span: literal.span };
@@ -124,7 +124,10 @@ const literalToNode = (literal: ScalarLiteralToken): ScalarExpressionAst => {
 // rather than duplicating it - this reads it back out uniformly for the one
 // call site (trailing-token detection) that needs a span from an
 // un-narrowed token.
-const tokenSpan = (token: ScalarExpressionToken): ScalarSpan => (token.kind === "literal" ? token.literal.span : token.span);
+const tokenSpan = (token: ScalarExpressionToken): ScalarSpan =>
+  token.kind !== "literal" ? token.span : token.numericMetadata
+    ? { start: token.literal.span.start, end: token.numericMetadata.span.end }
+    : token.literal.span;
 
 const UNARY_OPERATORS: readonly ScalarUnaryOperator[] = ["!", "-", "+"];
 
@@ -307,7 +310,7 @@ class Parser {
         const { raw, span } = token.literal;
         return { kind: "reference", span, nameSpan: span, name: raw };
       }
-      return literalToNode(token.literal);
+      return literalToNode(token.literal, tokenSpan(token));
     }
 
     if (token.kind === "reference") {

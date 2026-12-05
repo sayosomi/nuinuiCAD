@@ -223,6 +223,7 @@ export type ScalarExpressionAst =
 
 export type ScalarExpressionIssueCode =
   | "unexpected-token"
+  | "invalid-number-literal-options"
   | "missing-operand"
   | "unterminated-group"
   | "unterminated-index"
