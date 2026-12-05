@@ -6,6 +6,7 @@ import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurr
 import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 
 const mocks = vi.hoisted(() => ({
   textDocuments: [] as TestDocument[],
@@ -1284,19 +1285,22 @@ describe("VS Code completion with the active Module host", () => {
     mocks.textDocuments = [root];
     const host = createVscodeModuleMultiDocumentHost();
     const internals = host as unknown as {
-      staleDependenciesForBuild: (request: { documentUri: string; documentVersion: number }) => Promise<unknown>;
+      staleDependenciesForBuild: (
+        request: { documentUri: string; documentVersion: number },
+        isCurrent: () => boolean
+      ) => Promise<unknown>;
     };
     const originalProof = internals.staleDependenciesForBuild.bind(host);
     let release!: () => void;
     let markStarted!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     const started = new Promise<void>(resolve => { markStarted = resolve; });
-    const proof = vi.spyOn(internals, "staleDependenciesForBuild").mockImplementation(async request => {
+    const proof = vi.spyOn(internals, "staleDependenciesForBuild").mockImplementation(async (request, isCurrent) => {
       if (request.documentUri === library.uri.toString() && request.documentVersion === 2) {
         markStarted();
         await gate;
       }
-      return originalProof(request);
+      return originalProof(request, isCurrent);
     });
     const builds = vi.mocked(buildMultiDocumentSemanticOccurrenceIndex);
     builds.mockClear();
@@ -3039,6 +3043,243 @@ describe("VS Code multi-document host lifecycle", () => {
       host.dispose();
     }
   });
+
+  it("#1846 joins a reentrant consumer and a concurrent consumer in one current root build", async () => {
+    const rootPath = "/workspace/issue-1846-shared-root.nui";
+    const dependencyPath = "/workspace/issue-1846-shared-library.nui";
+    const source = [
+      "nui 1",
+      'import "./issue-1846-shared-library.nui" as lib',
+      "instance Part = lib::Panel()",
+      "const Marker: number = 20"
+    ].join("\n");
+    const dependencyBytes = encoder.encode("nui 1\nexport module Panel() {\n}");
+    const fake = documentFor(rootPath, source);
+    const document = asTextDocument(fake);
+    const uri = document.uri.toString();
+    mocks.textDocuments = [fake];
+    mocks.files.set(dependencyPath, dependencyBytes);
+    const host = createVscodeModuleMultiDocumentHost();
+    const phases: string[] = [];
+    const observation = observeVscodeMultiDocumentGraphPhases(event => {
+      if (event.documentUri === uri) phases.push(event.name);
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let enter!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const readFile = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async file => {
+      if (file.fsPath !== dependencyPath) throw new Error(`unexpected path ${file.fsPath}`);
+      enter();
+      await gate;
+      return dependencyBytes;
+    });
+    readFile.mockClear();
+    let reentered: ReturnType<typeof host.completionSemanticSnapshotFor> | undefined;
+    let started = false;
+    const subscription = host.onDiagnosticsChanged(changedUri => {
+      if (changedUri === uri && !started) {
+        started = true;
+        reentered = host.completionSemanticSnapshotFor(document);
+      }
+    });
+    try {
+      host.start();
+      await entered;
+      const noOp = { document: fake, contentChanges: [] };
+      for (const listener of mocks.changeListeners) listener(noOp);
+      const concurrent = host.languageSemanticSnapshotFor(document);
+      expect(reentered).toBeDefined();
+      release();
+      const [fromListener, fromConcurrent] = await Promise.all([reentered, concurrent]);
+      expect(fromListener?.sourceText).toBe(source);
+      expect(fromConcurrent?.sourceText).toBe(source);
+      expect(fromListener?.compiled).toBe(fromConcurrent?.compiled);
+      expect(fromConcurrent?.compiled.moduleRuntimeContext?.graph.valid).toBe(true);
+      for (const listener of mocks.changeListeners) listener(noOp);
+      expect((await host.languageSemanticSnapshotFor(document))?.compiled).toBe(fromConcurrent?.compiled);
+      expect(phases).toEqual(["graphBuildStarted", "currentGraphPrepared"]);
+      expect(readFile).toHaveBeenCalledTimes(1);
+      expect(currentPublicationsFor(uri)).toHaveLength(1);
+    } finally {
+      release();
+      await reentered;
+      subscription.dispose();
+      observation.dispose();
+      readFile.mockRestore();
+      host.dispose();
+    }
+  });
+
+  it.each(["source replaced", "host disposed"] as const)(
+    "#1846 retires a root's remaining saved reads when %s",
+    async mode => {
+      const rootPath = "/workspace/issue-1846-retired-root.nui";
+      const firstPath = "/workspace/issue-1846-retired-first.nui";
+      const secondPath = "/workspace/issue-1846-retired-second.nui";
+      let source = [
+        "nui 1",
+        'import "./issue-1846-retired-first.nui" as first',
+        'import "./issue-1846-retired-second.nui" as second'
+      ].join("\n");
+      const newSource = "nui 1\nconst Fresh: number = 20";
+      const fake = documentFor(rootPath, source);
+      fake.getText = () => source;
+      const document = asTextDocument(fake);
+      const uri = document.uri.toString();
+      mocks.textDocuments = [fake];
+      const host = createVscodeModuleMultiDocumentHost();
+      let release!: (bytes: Uint8Array) => void;
+      const gate = new Promise<Uint8Array>(resolve => { release = resolve; });
+      let enter!: () => void;
+      const entered = new Promise<void>(resolve => { enter = resolve; });
+      const reads: string[] = [];
+      const readFile = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async file => {
+        reads.push(file.fsPath);
+        if (file.fsPath === firstPath) {
+          enter();
+          return gate;
+        }
+        if (file.fsPath === secondPath) return encoder.encode("nui 1\n");
+        throw new Error(`unexpected path ${file.fsPath}`);
+      });
+      let old: ReturnType<typeof host.languageSemanticSnapshotFor> | undefined;
+      try {
+        host.start();
+        await entered;
+        old = host.languageSemanticSnapshotFor(document);
+        if (mode === "source replaced") {
+          source = newSource;
+          fake.version += 1;
+          fake.isDirty = true;
+          mocks.changeListeners[0]?.({ document: fake });
+          const fresh = await host.languageSemanticSnapshotFor(document);
+          expect(fresh?.sourceText).toBe(newSource);
+          expect(latestCurrentPublicationFor(uri)?.graph.rootSource.normalizedSource).toBe(newSource);
+        } else {
+          host.dispose();
+        }
+        release(encoder.encode("nui 1\n"));
+        expect(await old).toBeNull();
+        expect(reads).toEqual([firstPath]);
+        expect(currentPublicationsFor(uri)).toHaveLength(mode === "source replaced" ? 1 : 0);
+      } finally {
+        release(encoder.encode("nui 1\n"));
+        await old;
+        readFile.mockRestore();
+        host.dispose();
+      }
+    }
+  );
+
+  it("#1846 measures a 1500-line imported root edit burst against real graph and Canvas input", async () => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const samples = [];
+    const sourceFor = (edit: number) => [
+      "nui 1",
+      'import "./first.nui" as first',
+      'import "./second.nui" as second',
+      "instance Left = first::Panel()",
+      "instance Right = second::Panel()",
+      // Alternate the group-closing line while making real source revisions.
+      ...(edit % 2 ? ["group Added {", "}", "// group boundary"] : ["group Added {", "// group boundary", "}"]),
+      ...Array.from({ length: 1491 }, (_, n) => `const f${n}: number = ${n}`),
+      `point Probe = coordinate(x: ${100 + edit}, y: 0)`
+    ].join("\n");
+    try {
+      for (let trial = 0; trial < 4; trial += 1) {
+        const folder = `/workspace/issue-1846-burst-${trial}`;
+        const first = `${folder}/first.nui`;
+        const second = `${folder}/second.nui`;
+        let source = sourceFor(0);
+        const fake = documentFor(`${folder}/root.nui`, source);
+        fake.getText = () => source;
+        const document = asTextDocument(fake);
+        const uri = document.uri.toString();
+        mocks.textDocuments = [fake];
+        const bytes = encoder.encode("nui 1\nexport module Panel() {\n}");
+        mocks.files.set(first, bytes);
+        mocks.files.set(second, bytes);
+        const host = createVscodeModuleMultiDocumentHost();
+        const phases: string[] = [];
+        const observation = observeVscodeMultiDocumentGraphPhases(event => {
+          if (event.documentUri === uri) phases.push(event.name);
+        });
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        let noteRead!: () => void;
+        const firstRead = new Promise<void>(resolve => { noteRead = resolve; });
+        const reads: string[] = [];
+        let hold = true;
+        const readFile = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async file => {
+          if (file.fsPath !== first && file.fsPath !== second) {
+            throw vscode.FileSystemError.FileNotFound(file);
+          }
+          reads.push(file.fsPath);
+          if (hold && file.fsPath === first) {
+            hold = false;
+            noteRead();
+            await gate;
+          }
+          return bytes;
+        });
+        let old: ReturnType<typeof host.languageSemanticSnapshotFor> | undefined;
+        try {
+          host.start();
+          await firstRead;
+          old = host.languageSemanticSnapshotFor(document);
+          const change = mocks.changeListeners[0]!;
+          for (let edit = 1; edit <= 10; edit += 1) {
+            source = sourceFor(edit);
+            fake.version += 1;
+            fake.isDirty = true;
+            const changeEvent = { document: fake, contentChanges: [{ text: source }] };
+            change(changeEvent);
+          }
+          const stoppedAt = performance.now();
+          const latest = await host.languageSemanticSnapshotFor(document);
+          expect(latest?.sourceText).toBe(sourceFor(10));
+          const published = latestCurrentPublicationFor(uri);
+          expect(published?.documentVersion).toBe(11);
+          expect(published?.graph.valid).toBe(true);
+          expect(published?.graph.nodes).toHaveLength(3);
+          const input = published?.canvasRuntime?.preparedRustEvaluation.input;
+          if (!input) throw new Error("missing current Canvas evaluation input");
+          const evaluated = await rust.evaluateInput(input);
+          const finalCanvasMs = performance.now() - stoppedAt;
+          expect(evaluated.errors).toEqual([]);
+          expect(evaluated.computedGeometry).toContainEqual(expect.objectContaining({ name: "Probe", kind: "point", x: 110, y: 0 }));
+          const readsBeforeRelease = reads.length;
+          release();
+          await old;
+          const starts = phases.filter(name => name === "graphBuildStarted").length;
+          const prepared = phases.filter(name => name === "currentGraphPrepared").length;
+          expect(prepared).toBe(1);
+          expect(starts).toBeGreaterThan(prepared);
+          if (trial > 0) samples.push({
+            starts, prepared, stale: starts - prepared,
+            reads: reads.length, readsAfterOldRelease: reads.length - readsBeforeRelease,
+            finalCanvasMs: Number(finalCanvasMs.toFixed(2))
+          });
+        } finally {
+          release();
+          await old;
+          observation.dispose();
+          readFile.mockRestore();
+          host.dispose();
+        }
+      }
+    } finally {
+      rust.dispose();
+    }
+    expect(sourceFor(10).split("\n")).toHaveLength(1500);
+    process.stdout.write("#1846 imported edit burst: " + JSON.stringify({
+      node: process.version, platform: process.platform, arch: process.arch,
+      sourceSha256: createHash("sha256").update(sourceFor(10)).digest("hex"),
+      warmups: 1, measuredRuns: samples
+    }) + "\n");
+  }, 30000);
 
   it("keeps a matching in-flight dependency read when a watcher echoes its saved identity", async () => {
     const rootPath = "/workspace/issue-1745-inflight-root.nui";

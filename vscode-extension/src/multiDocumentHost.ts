@@ -1474,15 +1474,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     sourceRevision: number;
   } | null> {
     if (!supportedDocument(document)) return null;
-    await this.activateRoot(document);
-    const documentId = this.documentIdForUri(document.uri);
-    const state = this.rootByDocumentId.get(documentId);
-    if (state?.pending) await state.pending;
+    const state = await this.activateRootForConsumer(document);
     const graph = state?.graph;
-    const normalizedSource = normalizedSourceFor(document.getText());
-    if (
-      !state || !graph || !this.settledRootIsCurrent(document, state)
-    ) return null;
+    if (!state || !graph) return null;
+    const { documentId } = state;
+    const normalizedSource = graph.rootSource.normalizedSource;
     return {
       documentId,
       state,
@@ -1774,13 +1770,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     options?: { requireCurrentSnapshot: boolean }
   ): Promise<VscodeMultiDocumentHandled<VscodeCanvasSourceDefinitionTarget | undefined>> {
     if (!supportedDocument(document)) return { handled: false };
-    if (!options?.requireCurrentSnapshot) await this.activateRoot(document);
     const documentId = this.documentIdForUri(document.uri);
-    const state = this.rootByDocumentId.get(documentId);
-    if (state?.pending) {
-      if (options?.requireCurrentSnapshot) return { handled: true, value: undefined };
-      await state.pending;
-    }
+    const state = options?.requireCurrentSnapshot
+      ? this.rootByDocumentId.get(documentId)
+      : await this.activateRootForConsumer(document);
+    if (state?.pending) return { handled: true, value: undefined };
     const graph = state?.graph;
     const compiled = state?.compiled;
     if (
@@ -1982,6 +1976,22 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     );
   }
 
+  private async activateRootForConsumer(document: vscode.TextDocument): Promise<RootState | null> {
+    const uri = document.uri.toString();
+    const documentId = this.documentIdForUri(document.uri);
+    const version = document.version;
+    const source = document.getText();
+    const activation = this.activateRoot(document);
+    const captured = this.rootByDocumentId.get(documentId);
+    const requestRevision = captured?.requestRevision;
+    const rootGeneration = captured?.rootGeneration;
+    await activation;
+    if (!captured || captured.requestRevision !== requestRevision || captured.rootGeneration !== rootGeneration ||
+        document.uri.toString() !== uri || document.version !== version || document.getText() !== source ||
+        !this.settledRootIsCurrent(document, captured)) return null;
+    return captured;
+  }
+
   private async activateRoot(document: vscode.TextDocument): Promise<void> {
     if (this.disposed || !supportedDocument(document)) return;
     const documentId = this.documentIdForUri(document.uri);
@@ -2180,6 +2190,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       normalizedSource,
       sourceRevision: session.getSourceRevision()
     };
+    const isCurrent = () => this.rootBuildIsCurrent(document, state, buildRequest) &&
+      this.openDocumentAnalysis.peek(document) === session &&
+      session.getSourceRevision() === root.sourceRevision;
     publishMultiDocumentGraphPhase({
       name: "graphBuildStarted",
       documentUri: state.documentUri,
@@ -2188,6 +2201,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       graphRevision: null,
       graphBuildRequestRevision: requestRevision
     });
+    if (!isCurrent()) return;
     const semanticCompiled = currentCompiledFor(session, normalizedSource, root.sourceRevision);
     const rootStatementIds = this.options.semanticRootCompiler
       ? this.statementIdsForCurrentSource(state.documentId, normalizedSource, semanticCompiled)
@@ -2195,7 +2209,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         semanticCompiled?.statementMap?.statementIdByStatementIndex;
     const graphInput = {
       root,
-      loader: this.savedLoaderForBuild(buildRequest),
+      loader: this.savedLoaderForBuild(buildRequest, isCurrent),
       cache: this.discoveryCache,
       declarationContributors: this.options.declarationContributors,
       savedDependencyStatementIdsForDocument: (source: DependencySavedSourceSnapshot) =>
@@ -2207,18 +2221,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       },
       ...(rootStatementIds ? { rootStatementIdByStatementIndex: rootStatementIds } : {})
     };
-    const result = await this.coordinator.rebuild(graphInput);
-    if (
-      result.status !== "current" ||
-      !this.rootBuildIsCurrent(document, state, buildRequest) ||
-      document.getText() !== rawSource
-    ) return;
+    const result = await this.coordinator.rebuild(graphInput, isCurrent);
+    if (result.status !== "current" || !isCurrent()) return;
 
-    const initialFreshness = await this.staleDependenciesForBuild(buildRequest);
-    if (
-      !this.rootBuildIsCurrent(document, state, buildRequest) ||
-      document.getText() !== rawSource
-    ) return;
+    const initialFreshness = await this.staleDependenciesForBuild(buildRequest, isCurrent);
+    if (!initialFreshness || !isCurrent()) return;
     if (initialFreshness.staleDocumentIds.length > 0 ||
       !this.savedDependencyBuildProofIsCurrent(initialFreshness.proof)) {
       await this.restartStaleRootBuild(
@@ -2244,10 +2251,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       : null;
     if (!this.rootBuildIsCurrent(document, state, buildRequest)) return;
     const formalCompiled = formalGraph ? this.options.semanticRootCompiler?.(formalGraph) ?? null : null;
-    const publicationFreshness = await this.staleDependenciesForBuild(buildRequest);
-    if (!this.rootBuildIsCurrent(document, state, buildRequest)) {
-      return;
-    }
+    const publicationFreshness = await this.staleDependenciesForBuild(buildRequest, isCurrent);
+    if (!publicationFreshness || !isCurrent()) return;
     if (publicationFreshness.staleDocumentIds.length > 0 ||
       !this.savedDependencyBuildProofIsCurrent(publicationFreshness.proof)) {
       await this.restartStaleRootBuild(
@@ -2389,7 +2394,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return uri ? this.documentIdForUri(uri) : null;
   }
 
-  private savedLoaderForBuild(buildRequest: RootBuildRequest): MultiDocumentSavedSourceLoader {
+  private savedLoaderForBuild(buildRequest: RootBuildRequest, isCurrent: () => boolean): MultiDocumentSavedSourceLoader {
     return {
       loadSavedDependency: async (importerDocumentId, validatedRelativePath) => {
         const target = this.savedDependencyUriFor(importerDocumentId, validatedRelativePath);
@@ -2399,10 +2404,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         let observation: SavedFileObservation | null;
         let uriObservation: SavedFileObservation | null;
         for (;;) {
+          if (!isCurrent()) return { status: "failed", reason: "canceled" };
           documentId = this.documentIdForUri(target);
           observation = this.latestSavedObservationByDocumentId.get(documentId) ?? null;
           uriObservation = this.latestSavedObservationByUri.get(uriKey) ?? null;
           await Promise.all([observation?.outcome, uriObservation?.outcome]);
+          if (!isCurrent()) return { status: "failed", reason: "canceled" };
           if (this.documentIdForUri(target) === documentId &&
             (this.latestSavedObservationByDocumentId.get(documentId) ?? null) === observation &&
             (this.latestSavedObservationByUri.get(uriKey) ?? null) === uriObservation) break;
@@ -2422,6 +2429,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         reads.push(trackedRead);
         buildRequest.dependencyReads.set(documentId, reads);
         const loaded = await result;
+        if (!isCurrent()) return { status: "failed", reason: "canceled" };
         if (loaded.status === "loaded" &&
           canonicalVscodeDocumentId(target) === loaded.snapshot.documentId &&
           (this.latestSavedObservationByDocumentId.get(documentId) ?? null) === observation &&
@@ -2433,18 +2441,25 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     };
   }
 
-  private async staleDependenciesForBuild(buildRequest: RootBuildRequest): Promise<SavedDependencyBuildFreshness> {
+  private async staleDependenciesForBuild(
+    buildRequest: RootBuildRequest,
+    isCurrent: () => boolean
+  ): Promise<SavedDependencyBuildFreshness | null> {
     const stale = new Set<DocumentId>();
     const proof: SavedDependencyReadProof[] = [];
     const reads = [...buildRequest.dependencyReads.values()].flat();
     for (const read of reads) {
+      if (!isCurrent()) return null;
       const result = await read.result;
+      if (!isCurrent()) return null;
       const resolvedDocumentId = result.status === "loaded" ? result.snapshot.documentId : null;
       const currentDocumentId = resolvedDocumentId ?? read.documentId;
       for (;;) {
+        if (!isCurrent()) return null;
         const documentObservation = this.latestSavedObservationByDocumentId.get(currentDocumentId) ?? null;
         const uriObservation = this.latestSavedObservationByUri.get(read.uriKey) ?? null;
         await Promise.all([documentObservation?.outcome, uriObservation?.outcome]);
+        if (!isCurrent()) return null;
         if ((this.latestSavedObservationByDocumentId.get(currentDocumentId) ?? null) !== documentObservation ||
           (this.latestSavedObservationByUri.get(read.uriKey) ?? null) !== uriObservation) continue;
 
@@ -2456,7 +2471,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if (uriObservation && uriObservation !== read.uriObservation) candidates.add(uriObservation);
         for (const observation of candidates) {
           const outcome = await observation.outcome;
+          if (!isCurrent()) return null;
           if (!await this.savedLoadMatchesObservation(read.result, outcome)) mismatch = true;
+          if (!isCurrent()) return null;
         }
         if (this.documentIdForUri(read.targetUri) !== currentDocumentId && resolvedDocumentId !== null) {
           mismatch = true;
