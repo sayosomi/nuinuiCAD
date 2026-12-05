@@ -244,6 +244,81 @@ describe("#1743 stale Canvas reference proof", () => {
     }
   });
 
+  it("refuses missing compiler slot evidence even when the typed graph and authored text are identical", async () => {
+    const old = await compileStage8(stage8, 1);
+    const ids = {
+      rootStatementIdByStatementIndex: old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,
+      savedDependencyStatementIdsForDocument: () => old.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex
+    };
+    const current = await compileStage8(stage8.replace("Visible.start", "Missing"), 2, ids);
+    const oldExact = exactStaleReferenceCompile(old.compiled)!;
+    const currentExact = exactStaleReferenceCompile(current.compiled)!;
+    const visible = old.compiled.document!.elements.find(element => element.name === "Visible")!.id;
+    expect(hasUnchangedStaleReferenceDependencies(oldExact, currentExact, visible)).toBe(true);
+    const incompleteSlots = new Map(current.compiled.geometryInputTargetsByElementId);
+    expect(incompleteSlots.get(visible)?.has("startPoint")).toBe(true);
+    incompleteSlots.delete(visible);
+    const incomplete = { ...current.compiled, geometryInputTargetsByElementId: incompleteSlots };
+    expect(incomplete.typedDependencyGraph).toBe(current.compiled.typedDependencyGraph);
+    expect(hasUnchangedStaleReferenceDependencies(oldExact, exactStaleReferenceCompile(incomplete)!, visible)).toBe(false);
+  });
+
+  it("refuses old failures with retained geometry and exact current provenance contradictions", async () => {
+    const original = stage8 + "\nline Follower = segment(start: Probe.start, end: (140, 0))\n" +
+      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {\n  point Mark = coordinate(x: i, y: 200)\n}\n";
+    const old = await compileStage8(original, 1);
+    const ids = {
+      rootStatementIdByStatementIndex: old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,
+      savedDependencyStatementIdsForDocument: () => old.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex
+    };
+    const current = await compileStage8(original.replace("Visible.start", "Missing"), 2, ids);
+    const evaluate = (compiled: typeof old.compiled) => {
+      const { document, statementMap, majorVersion } = compiled;
+      if (!document || !statementMap || !majorVersion) throw Error("expected exact compile");
+      const options = buildEvaluationOptions({
+        compiledDocument: { ...compiled, document, statementMap, majorVersion }, evaluationLimitIndex: undefined
+      });
+      return { document, prepared: prepareRustEvaluation(document.elements, options),
+        evaluation: evaluateElementsReference(document.elements, options) };
+    };
+    const oldEval = evaluate(old.compiled);
+    const currentEval = evaluate(current.compiled).evaluation;
+    const continuity = { oldCompiled: old.compiled, currentCompiled: current.compiled, oldPrepared: oldEval.prepared, isCurrent: () => true };
+    const id = (name: string) => oldEval.document.elements.find(e => e.name === name)!.id;
+    const request = {
+      continuity, accepted: oldEval, elementId: id("Visible"),
+      oldCanvasEligibleElementIds: new Set(oldEval.evaluation.computedGeometry.keys())
+    };
+    const proof = proveStaleCanvasReference(request);
+    expect(proof.status).toBe("unverified");
+    if (proof.status !== "unverified") throw Error(proof.reason);
+    expect(proof.leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining(["Visible", "Visible.start", "Visible.end"]));
+    expect(referencePickIdentityForSelectedElement(current.compiled, id("Visible"))?.identity.sourceDocumentId).toBe(rootId);
+
+    // The selected old geometry is retained while the evaluation carries an
+    // independently produced failure; geometry membership cannot restore trust.
+    expect(currentEval.errors.map(error => error.elementId)).toEqual(expect.arrayContaining([id("Probe"), id("Follower")]));
+    expect(proveStaleCanvasReference({
+      ...request, accepted: { prepared: oldEval.prepared, evaluation: { ...oldEval.evaluation, errors: currentEval.errors } }
+    })).toEqual({ status: "refused", reason: "old-evaluation" });
+    for (const name of ["Probe", "Follower"]) {
+      expect(oldEval.evaluation.computedGeometry.has(id(name))).toBe(true);
+      expect(proveStaleCanvasReference({ ...request, elementId: id(name) }))
+        .toEqual({ status: "refused", reason: "contradicted-reference" });
+    }
+    const generated = oldEval.evaluation.forGroupGeneratedRows?.[0]?.generatedElementId;
+    expect(generated).toBeDefined();
+    expect(proveStaleCanvasReference({ ...request, elementId: generated! }))
+      .toEqual({ status: "refused", reason: "old-evaluation" });
+
+    const wrongRootContext = { ...current.context, rootDocumentId: libraryId };
+    for (const context of [wrongRootContext, { ...current.context, graph: { ...current.graph, valid: false } }]) {
+      expect(proveStaleCanvasReference({ ...request,
+        continuity: { ...continuity, currentCompiled: { ...current.compiled, moduleRuntimeContext: context } }
+      })).toEqual({ status: "refused", reason: "invalid-compile" });
+    }
+  });
+
   it("establishes the Base contrast: old canonical leaves survive an independently compiled current rename", async () => {
     const old = await compileStage8(stage8, 1);
     const current = await compileStage8(stage8.replaceAll("Visible", "Renamed").replace("Renamed.start", "Missing"), 2);

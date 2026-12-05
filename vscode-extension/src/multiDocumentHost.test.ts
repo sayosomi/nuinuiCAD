@@ -6257,7 +6257,7 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
-  it.each(["edit gap", "close/reopen", "saved dependency changed"] as const)("#1743 proves exact last-good Rust input, then retires it on %s", async (cause) => {
+  it.each(["delete/recreate", "close/reopen", "saved dependency changed"] as const)("#1743 proves exact last-good Rust input, then retires it on %s", async (cause) => {
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
     if (typeof binary !== "string") throw new Error("expected shared Rust prebuild");
     const rootPath = "/workspace/issue-1743-stage8.nui";
@@ -6300,9 +6300,10 @@ describe("VS Code multi-document host lifecycle", () => {
         if (proof.status !== "unverified") throw Error(proof.reason + ": " + literal);
         expect(proof.leaves.map(leaf => leaf.sourceText)).toContain(literal);
       }
-      if (cause === "edit gap") {
-        // Two edits returning to the same bytes must not restore the witness.
-        for (const next of [text.replaceAll("Visible", "Different"), text]) {
+      if (cause === "delete/recreate") {
+        // Delete the complete declaration, then recreate the same name and
+        // bytes without any intervening evaluation. Both changes are witnessed.
+        for (const next of [text.replace("line Visible = segment(start: Base, end: (80, 0))", "// removed Visible"), text]) {
           text = next;
           root.version += 1;
           for (const listener of mocks.changeListeners) listener({ document: root });

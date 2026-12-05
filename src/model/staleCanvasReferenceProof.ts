@@ -7,7 +7,7 @@ import {
 import type { DocumentId } from "@nuinuicad/nui-language/workspace";
 import { recursiveTypedDependencies } from "./typedDependencyQueries";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
-import type { EvaluationResult, ElementId } from "../types/geometry";
+import type { CadElement, EvaluationResult, ElementId, PointAnchor } from "../types/geometry";
 import { canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../vscode/canvasReferenceCopy";
 import { referencePickCandidateForSelectedElement, referencePickIdentityForSelectedElement } from "./referencePickCandidates";
 
@@ -47,16 +47,92 @@ const authoredStatement = (snapshot: ExactCompile, documentId: DocumentId, index
   };
 };
 
+const requiredInputs = (snapshot: ExactCompile, element: CadElement) => {
+  const compiled = snapshot.compiled;
+  const targets = compiled.geometryInputTargetsByElementId?.get(element.id);
+  const materialized = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(element.id);
+  const anchorEvidence = (key: string, anchor: PointAnchor | undefined) => {
+    if (!anchor) return null;
+    const target = targets?.get(key) ?? materialized?.get(key);
+    if (anchor.mode === "coordinate") {
+      if (typeof anchor.x !== "number" || typeof anchor.y !== "number" ||
+          (target && (!("kind" in target) || target.kind !== "coordinate" ||
+            target.anchor.x !== anchor.x || target.anchor.y !== anchor.y))) return null;
+      return anchor;
+    }
+    if (anchor.mode !== "reference" && anchor.mode !== "derived") return null;
+    const id = anchor.mode === "reference" ? anchor.pointId : anchor.elementId;
+    const pointKey = anchor.mode === "derived" ? anchor.pointKey : undefined;
+    if (!compiled.document?.elements.some(candidate => candidate.id === id)) return null;
+    if (target) {
+      if (!("kind" in target) || target.kind !== "drawable" ||
+          target.elementId !== id || target.pointKey !== pointKey ||
+          JSON.stringify(target.stagePath ?? ["final"]) !== JSON.stringify(anchor.stagePath ?? ["final"])) return null;
+      return { anchor, interface: target.geometryType };
+    }
+    // Module parameter substitution has already materialized the exact
+    // authored offset anchor. It does not populate the ordinary input map.
+    // Require its compiler-owned edge and concrete target, never infer from
+    // a token, a similarly named element, or a missing edge.
+    const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(element.id);
+    if (element.type !== "offsetPoint" || origin?.kind !== "moduleBody" ||
+        !(snapshot.dependencies.directByEndpointId.get("element:" + element.id) ?? []).some(edge =>
+          edge.kind === "geometry" && !edge.reason && !edge.activation &&
+          ((edge.to.kind === "geometry-stage" && edge.to.ownerId === id &&
+              JSON.stringify(edge.to.stagePath) === JSON.stringify(anchor.stagePath ?? ["final"])) ||
+            (edge.to.kind === "element" && edge.to.id === id)))) return null;
+    return { anchor, interface: "materialized-offset" };
+  };
+  switch (element.type) {
+    case "line": {
+      const start = anchorEvidence("startPoint", element.startPoint);
+      const end = anchorEvidence("endPoint", element.endPoint);
+      return start && end ? [start, end] : null;
+    }
+    case "offsetPoint": {
+      const origin = anchorEvidence("fromPoint", element.fromPoint ??
+        (element.fromPointId ? { mode: "reference", pointId: element.fromPointId } : undefined));
+      return origin && typeof element.dx === "number" && typeof element.dy === "number" ? [origin, element.dx, element.dy] : null;
+    }
+    case "freePoint":
+      return typeof element.x === "number" && typeof element.y === "number" ? [element.x, element.y] : null;
+    case "group":
+    case "moduleInstance":
+      // Scope owners are never drawable input proxies. The selected
+      // materialized occurrence must carry its own resolved inputs above.
+      return [];
+    default:
+      return null;
+  }
+};
+
 const runtimeAuthorship = (snapshot: ExactCompile, id: string) => {
   const owner = sourceOwnerForRuntimeElementId({ ...snapshot.compiled, statementMap: snapshot.statementMap }, id);
   if (!owner) return null;
   const authored = authoredStatement(snapshot, owner.sourceDocumentId ?? snapshot.root.documentId,
     owner.sourceStatementIndex, owner.sourceStatementId);
   if (!authored) return null;
+  const element = snapshot.compiled.document?.elements.find(candidate => candidate.id === id);
+  const inputs = element && requiredInputs(snapshot, element);
+  if (!inputs) return null;
+  if (authored.documentId === snapshot.root.documentId) {
+    const statement = snapshot.compiled.statements[owner.sourceStatementIndex];
+    if (!statement) return null;
+    const { from, to } = statement.documentRange;
+    if (snapshot.compiled.diagnostics.some(diagnostic => {
+      if (diagnostic.code !== "undefined-geometry-reference") return false;
+      if (diagnostic.elementId === id || diagnostic.statementIndex === owner.sourceStatementIndex) return true;
+      const span = diagnostic.physicalSpan;
+      // An unlocated unresolved-input warning cannot prove disjointness.
+      return !span || span.sourceRevision !== snapshot.root.sourceRevision ||
+        span.segments.some(segment => segment.from < to && segment.to > from);
+    })) return null;
+  }
   const origin = owner.origin;
   if (origin?.kind === "moduleBody" && !origin.moduleDefinitionIdentity) return null;
   return {
     ...authored,
+    inputs,
     ownerKind: owner.kind,
     instancePath: origin?.instancePath ?? [],
     definition: origin?.moduleDefinitionIdentity ?? null
