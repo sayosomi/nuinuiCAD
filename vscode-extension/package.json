@@ -138,7 +138,7 @@
         "command": "nuinuiCAD.clearCanvasSelection",
         "key": "ctrl+shift+alt+d",
         "mac": "ctrl+shift+d",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasSelection && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.clearOutputPreviewFocus",
@@ -219,7 +219,7 @@
         "command": "nuinuiCAD.goToSourceDefinition",
         "key": "f12",
         "mac": "f12",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasSelection && !inputFocus"
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || (nuinuiCAD.canvasCanDefineGeneratedSelection && !nuinuiCAD.webviewEditableFocus)) && !inputFocus"
       }
     ],
     "menus": {
@@ -468,7 +468,7 @@
         },
         {
           "command": "nuinuiCAD.clearCanvasSelection",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank' && nuinuiCAD.canvasHasSelection",
+          "when": "webviewId == 'nuinuiCAD.canvas' && ((webviewSection == 'blank' && nuinuiCAD.canvasHasSelection) || ((webviewSection == 'blank' || webviewSection == 'element') && nuinuiCAD.canvasHasGeneratedSelection))",
           "group": "4_selection@1"
         },
         {
@@ -493,7 +493,7 @@
         },
         {
           "command": "nuinuiCAD.goToSourceDefinition",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection",
+          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection)",
           "group": "1_modification@4"
         },
         {
@@ -724,7 +724,7 @@
         "title": "%command.goToSourceDefinition.title%",
         "shortTitle": "%command.goToSourceDefinition.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasSelection"
+        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection)"
       },
       {
         "command": "nuinuiCAD.revealInCanvas",
@@ -813,7 +813,7 @@
         "title": "%command.clearCanvasSelection.title%",
         "shortTitle": "%command.clearCanvasSelection.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasSelection"
+        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection)"
       },
       {
         "command": "nuinuiCAD.selectParentGroup",

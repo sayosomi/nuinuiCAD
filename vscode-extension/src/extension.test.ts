@@ -2459,26 +2459,32 @@ describe("VS Code production document lifecycle", () => {
   });
 
   it.each([
-    { name: "#1761 imported", imported: true, generated: false, identityOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
-    { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, expected: ["Straight"] },
-    { name: "#1797 generated local", imported: false, generated: true, identityOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
-    { name: "#1797 generated identity-only", imported: false, generated: true, identityOnly: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
-    { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, expected }) => {
+    { name: "#1761 imported", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
+    { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
+    { name: "#1797 generated local", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1797 generated identity-only", imported: false, generated: true, identityOnly: true, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1797 generated local Module", imported: false, generated: true, identityOnly: false, localModule: true, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1797 generated root-only graph", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] }
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, localModule, rootOnly, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const rootPath = join(folder, "root.nui");
     const libraryPath = join(folder, "library.nui");
-    const library = generated ? [
+    const facadePath = join(folder, "facade.nui");
+    const library = rootOnly ? "nui 1\nexport record SeamSettings(width: number)\n" : generated ? [
       "nui 1", "export module M(y: number) {",
       "  for i in range(min: 0, max: 2, step: 1, showGenerated: true) carry xpos: number = 10 {",
       "    line PrivateMark = segment(start: (xpos, y), end: (xpos, y + 10))",
       "    next xpos = xpos + 10", "  }", "}", ""
     ].join("\n") : "nui 1\nexport module M(y: number) {\n  export line Out = segment(start: (0, y), end: (10, y))\n}\n";
     const source = generated ? [
-      "nui 1", ...(imported || identityOnly ? ['import "./library.nui" as lib'] : []),
-      ...(imported ? ["instance Private = lib::M(y: 40)"] : []),
+      "nui 1", ...(imported || identityOnly || rootOnly ? ['import "./library.nui" as lib'] : []),
+      ...(imported ? ['import "./facade.nui" as facade', "instance Private = lib::M(y: 40)", "instance Other = facade::M(y: 70)"] : []),
+      ...(localModule ? [library.split("\n").slice(1).join("\n").replace("export module", "module"), "instance Local = M(y: 40)"] : []),
+      ...(rootOnly ? ["const settings: lib::SeamSettings = lib::SeamSettings(width: 10)"] : []),
       "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
-      "  line Mark = segment(start: (i, 0), end: (i, 10))", "}", ""
+      rootOnly ? "  line Mark = segment(start: (i, 0), end: (i, settings.width))" :
+        "  line Mark = segment(start: (i, 0), end: (i, 10))", "}", ""
     ].join("\n") : imported ? [
       "nui 1", 'import "./library.nui" as lib', "instance Root = lib::M(y: 0)",
       "group G1 {", "  instance I = lib::M(y: 20)", "}",
@@ -2514,7 +2520,8 @@ describe("VS Code production document lifecycle", () => {
     const pending = new Set<Promise<void>>();
     try {
       await writeFile(rootPath, source);
-      if (imported || identityOnly) await writeFile(libraryPath, library);
+      if (imported || identityOnly || rootOnly) await writeFile(libraryPath, library);
+      if (generated && imported) await writeFile(facadePath, 'nui 1\nimport "./library.nui" as target\nexport target::M\n');
       const document = documentFor(rootPath, `file://${rootPath}`, source);
       document.languageId = "nui";
       const editor = editorFor(document);
@@ -2528,6 +2535,8 @@ describe("VS Code production document lifecycle", () => {
       type Confirm = Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyConfirm" }>;
       const heldConfirm: Confirm[] = [];
       let holdConfirm = false;
+      let holdDefinitionConfirm = false;
+      let heldDefinitionConfirm: Extract<ExtensionToVscodeMessage, { type: "canvasGeneratedDefinitionConfirm" }> | undefined;
       const postToView = (message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
         queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
@@ -2535,6 +2544,7 @@ describe("VS Code production document lifecycle", () => {
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
         if (holdConfirm && message.type === "canvasReferenceCopyConfirm") heldConfirm.push(message);
+        else if (holdDefinitionConfirm && message.type === "canvasGeneratedDefinitionConfirm") heldDefinitionConfirm = message;
         else postToView(message);
         return Promise.resolve(true);
       });
@@ -2563,9 +2573,21 @@ describe("VS Code production document lifecycle", () => {
       Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
       type Response = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
       const normalResponse = await vi.waitFor(() => {
-        const response = toView.find((m): m is Response => m.type === "rustEvaluationResponse" &&
-          (m.payload as EvaluationPayload).computedGeometry.filter(g => g.kind === "line").length === expected.length + (generated && imported ? 3 : 0));
-        if (!response) throw new Error("Missing normal Canvas Rust result");
+        const state = useCadUiStore.getState();
+        const eligible = generated ? state.generatedCanvasSelectionEligibility : state.canvasSelectionEligibleElementIds;
+        // Initial local and graph-associated Rust replies can have the same
+        // shape count and different IDs. Wait for the physically identified
+        // shapes in the currently published selection boundary.
+        const response = toView.findLast((m): m is Response => {
+          if (m.type !== "rustEvaluationResponse") return false;
+          const lines = (m.payload as EvaluationPayload).computedGeometry.filter(g => g.kind === "line");
+          return lines.length === expected.length + (generated && imported ? 6 : localModule ? 3 : 0) &&
+            expected.every((_, index) => lines.some(g => (generated
+              ? g.start.x === 10 * (index + 1) && g.end.x === g.start.x && g.start.y === 0 && g.end.y === 10
+              : g.start.x === 0 && g.end.x === 10 && g.start.y === 20 * index && g.end.y === g.start.y) &&
+              eligible?.has(g.elementId)));
+        });
+        if (!response) throw new Error("Missing current selectable Canvas Rust result");
         return response;
       });
       const geometry = (normalResponse.payload as EvaluationPayload).computedGeometry.filter(g => g.kind === "line");
@@ -2626,7 +2648,8 @@ describe("VS Code production document lifecycle", () => {
       }
       expect(mocks.writeReferenceClipboard.mock.calls).toEqual(expected.map(literal => [`${literal}.start`]));
       const stableQueries = selectedQuery.mock.calls.length;
-      expect(stableQueries - beforeQueries).toBe(subjects.length);
+      expect(selectedQuery.mock.calls.slice(beforeQueries).map(([input]) => input.selectedElementId))
+        .toEqual(subjects.map(subject => subject.id));
       await act(async () => {
         const ui = useCadUiStore.getState();
         ui.setCanvasViewport({ ...ui.canvasViewport, panX: ui.canvasViewport.panX + 8, zoom: ui.canvasViewport.zoom * 1.1 });
@@ -2645,7 +2668,7 @@ describe("VS Code production document lifecycle", () => {
       await act(async () => { await handle(alreadyConsumed); });
       expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
 
-      if (generated && !imported) {
+      if (generated && !imported && !rootOnly && !localModule) {
         const other = toHost.find(m => m.type === "canvasReferenceCopyProof" && m.identity?.generated?.ordinal === 1);
         if (!other || other.type !== "canvasReferenceCopyProof" || !other.identity?.generated ||
             other.identity.graph || !other.localLeaves?.length) throw Error("missing independent local occurrence leaves");
@@ -2865,6 +2888,144 @@ describe("VS Code production document lifecycle", () => {
         }));
         await replayLate(oldGraph);
 
+      }
+      if (generated) {
+        const definition = commandHandlerFor("nuinuiCAD.goToSourceDefinition")!;
+        const focusTarget = async () => {
+          mocks.activeTextEditor = editor;
+          return editor;
+        };
+        mocks.openTextDocument.mockResolvedValue(document);
+        const menu = () => {
+          fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
+          const context = JSON.parse(viewport.dataset.vscodeContext!);
+          expect(context).toMatchObject({
+            webviewSection: "element", "nuinuiCAD.canvasHasSelection": false,
+            "nuinuiCAD.canvasHasGeneratedSelection": true, "nuinuiCAD.canvasCanDefineGeneratedSelection": true
+          });
+          expect(context["nuinuiCAD.canvasCanSelectInstance"]).toBe(false);
+          return context;
+        };
+        const navigate = async (offset: number, context?: object) => {
+          const expectedPosition = document.positionAt(offset);
+          const previousReveal = editor.revealRange.mock.calls.length;
+          const previousShow = mocks.showTextDocument.mock.calls.length;
+          await act(async () => { definition(context); });
+          await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledTimes(previousReveal + 1));
+          expect(editor.selection.active).toMatchObject(expectedPosition);
+          expect(mocks.showTextDocument).toHaveBeenCalledTimes(previousShow + 1);
+          expect(mocks.showTextDocument.mock.lastCall?.[1]).not.toHaveProperty("selection");
+        };
+        if (!imported) {
+          if (rootOnly) {
+            expect(toView).toContainEqual(expect.objectContaining({
+              type: "multiDocumentGraphPublication", status: "current", canvasRuntime: expect.objectContaining({ rootOnly: true })
+            }));
+          }
+          // A changed selection while VS Code is opening the Source editor
+          // must not move either editor's caret or reveal an obsolete range.
+          const last = subjects.at(-1)!;
+          const oldContext = menu();
+          const originalSelection = editor.selection;
+          const previousReveal = editor.revealRange.mock.calls.length;
+          let finishNativeOpen: (() => void) | undefined;
+          mocks.showTextDocument.mockImplementationOnce(() => new Promise(resolve => {
+            finishNativeOpen = () => { mocks.activeTextEditor = editor; resolve(editor); };
+          }));
+          await act(async () => { definition(oldContext); });
+          await vi.waitFor(() => expect(finishNativeOpen).toBeDefined());
+          const first = subjects[0]!;
+          const point = worldToScreen(first, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+          await act(async () => {
+            fireEvent.pointerDown(viewport, { clientX: point.x, clientY: point.y, pointerId: 20, button: 0, buttons: 1 });
+            fireEvent.pointerUp(viewport, { clientX: point.x, clientY: point.y, pointerId: 20, button: 0, buttons: 0 });
+          });
+          expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: first.id });
+          await act(async () => { finishNativeOpen!(); await Promise.all([...pending]); });
+          expect(editor.selection).toBe(originalSelection);
+          expect(editor.revealRange).toHaveBeenCalledTimes(previousReveal);
+          const previousShow = mocks.showTextDocument.mock.calls.length;
+          await act(async () => { definition(oldContext); await Promise.all([...pending]); });
+          expect(mocks.showTextDocument).toHaveBeenCalledTimes(previousShow);
+          await select(last.id);
+          mocks.showTextDocument.mockImplementation(focusTarget);
+          await navigate(source.indexOf("line Mark =") + "line ".length, menu());
+          if (localModule) {
+            const localPrivate = geometry.find(g => g.kind === "line" && g.start.x === 20 && g.start.y === 40)!;
+            const xy = worldToScreen({ x: 20, y: 45 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+            await act(async () => {
+              fireEvent.pointerDown(viewport, { clientX: xy.x, clientY: xy.y, pointerId: 22, button: 0, buttons: 1 });
+              fireEvent.pointerUp(viewport, { clientX: xy.x, clientY: xy.y, pointerId: 22, button: 0, buttons: 0 });
+            });
+            expect(useCadUiStore.getState().selectionSubject).toMatchObject({
+              kind: "generated", generatedElementId: localPrivate.elementId
+            });
+            await navigate(source.indexOf("PrivateMark ="), menu());
+          }
+        } else {
+          await vi.waitFor(() => expect(toView).toContainEqual(expect.objectContaining({
+            type: "rustEvaluationResponse", payload: expect.objectContaining({
+              computedGeometry: expect.arrayContaining([expect.objectContaining({
+                kind: "line", start: expect.objectContaining({ x: 20, y: 40 }),
+                end: expect.objectContaining({ x: 20, y: 52 })
+              })])
+            })
+          })));
+          mocks.showTextDocument.mockImplementation(focusTarget);
+          for (const y of [40, 70]) {
+            const current = toView.findLast(m => m.type === "rustEvaluationResponse" &&
+              (m.payload as EvaluationPayload).computedGeometry.some(g =>
+                g.kind === "line" && g.start.x === 20 && g.start.y === y && g.end.y === y + 12));
+            if (current?.type !== "rustEvaluationResponse") throw Error("missing refreshed generated dependency result");
+            const shape = (current.payload as EvaluationPayload).computedGeometry.find(g =>
+              g.kind === "line" && g.start.x === 20 && g.start.y === y && g.end.y === y + 12)!;
+            await vi.waitFor(() => expect(useCadUiStore.getState().generatedCanvasSelectionEligibility?.has(shape.elementId)).toBe(true));
+            const point = worldToScreen({ x: 20, y: y + 5 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+            await act(async () => {
+              fireEvent.pointerDown(viewport, { clientX: point.x, clientY: point.y, pointerId: y, button: 0, buttons: 1 });
+              fireEvent.pointerUp(viewport, { clientX: point.x, clientY: point.y, pointerId: y, button: 0, buttons: 0 });
+            });
+            expect(useCadUiStore.getState().selectionSubject).toMatchObject({
+              kind: "generated", generatedElementId: shape.elementId
+            });
+            await navigate(source.indexOf(`M(y: ${y})`), menu());
+            const normalDefinition = await graphHost.provideDefinition(
+              document as unknown as vscode.TextDocument,
+              document.positionAt(source.indexOf(`M(y: ${y})`)) as vscode.Position
+            );
+            expect(normalDefinition).toMatchObject({ handled: true, value: [{ targetUri: { fsPath: libraryPath } }] });
+          }
+          expect(mocks.showTextDocument.mock.calls.every(([opened]) => opened === document)).toBe(true);
+
+          // Keep the selected proof and document version unchanged, but make
+          // the saved dependency dirty between native show and the final echo.
+          const selectionBeforeDirty = editor.selection;
+          const revealsBeforeDirty = editor.revealRange.mock.calls.length;
+          const opensBeforeDirty = mocks.showTextDocument.mock.calls.length;
+          holdDefinitionConfirm = true;
+          await act(async () => { definition(menu()); });
+          await vi.waitFor(() => expect(heldDefinitionConfirm).toBeDefined());
+          expect(mocks.showTextDocument).toHaveBeenCalledTimes(opensBeforeDirty + 1);
+          expect(editor.revealRange).toHaveBeenCalledTimes(revealsBeforeDirty);
+          const libraryDocument = documentFor(libraryPath, `file://${libraryPath}`, library);
+          libraryDocument.isDirty = true;
+          mocks.textDocuments = [...mocks.textDocuments, libraryDocument];
+          holdDefinitionConfirm = false;
+          await act(async () => {
+            postToView(heldDefinitionConfirm!);
+            await Promise.resolve();
+            await Promise.all([...pending]);
+          });
+          await vi.waitFor(() => expect(toHost).toContainEqual({
+            type: "canvasGeneratedDefinitionConfirmation", requestId: heldDefinitionConfirm!.requestId,
+            generation: heldDefinitionConfirm!.generation, current: true
+          }));
+          await act(async () => { await Promise.all([...pending]); });
+          expect(editor.selection).toBe(selectionBeforeDirty);
+          expect(editor.revealRange).toHaveBeenCalledTimes(revealsBeforeDirty);
+        }
+        await act(async () => { commandHandlerFor("nuinuiCAD.clearCanvasSelection")!(); });
+        expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
       }
       expect(errors).toEqual([]);
     } finally {

@@ -1,3 +1,5 @@
+import { isEditableFocusTarget } from "./webviewEditableFocus";
+import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity } from "./canvasReferenceCopyProtocol";
 import type {
   VscodeCanvasImageResources,
@@ -1215,6 +1217,66 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     if (evaluationRequestId === null) return null;
     return { runtime, present, evaluationRequestId };
   }, [currentHostSourceAuthorityFor, rustTransport]);
+
+  const generatedSelectionGeneration = useRef(0);
+  const publishedGeneratedSelection = useRef<{
+    proof: CanvasGeneratedSelectionProof;
+    isStillSelected: () => boolean;
+  } | null>(null);
+  const lastGeneratedDefinitionRequest = useRef<{
+    requestId: number;
+    generation: number;
+    runtimeElementId: string;
+    range: ReturnType<typeof queryDslCanvasSourceDefinition>;
+  } | null>(null);
+  const publishGeneratedSelection = useCallback((
+    draft: CanvasGeneratedSelectionDraft | null, isStillSelected?: () => boolean
+  ): CanvasGeneratedSelectionProof | null => {
+    const previous = publishedGeneratedSelection.current;
+    if (!draft && !previous) return null;
+    const generation = ++generatedSelectionGeneration.current;
+    const proof = draft && isStillSelected ? { ...draft, generation } : null;
+    publishedGeneratedSelection.current = proof && isStillSelected ? { proof, isStillSelected } : null;
+    lastGeneratedDefinitionRequest.current = null;
+    api.postMessage({
+      type: "canvasGeneratedSelection", generation,
+      incarnationId: draft?.incarnationId ?? previous?.proof.incarnationId ?? surfaceFeedbackIncarnationId,
+      proof
+    });
+    return proof;
+  }, [api, surfaceFeedbackIncarnationId]);
+
+  const currentGeneratedDefinitionProof = useCallback((generation: number): CanvasGeneratedSelectionProof | null => {
+    const current = publishedGeneratedSelection.current;
+    const proof = current?.proof;
+    if (!current || !proof?.canDefine || proof.generation !== generation || !current.isStillSelected() ||
+        isEditableFocusTarget(document.activeElement) || proof.documentEpoch !== canvasDocumentEpochRef.current ||
+        proof.incarnationId !== surfaceFeedbackIncarnationId ||
+        canvasHistoryInFlightRef.current !== null ||
+        useCadDocumentStore.getState().currentSourceRevision !== proof.sourceRevision ||
+        proof.evaluationRequestRevision !== evaluationStateRef.current.evaluationRequestRevision) return null;
+    const source = currentHostSourceAuthorityFor(proof.documentVersion);
+    if (!source || source.source.hostDocumentUri !== proof.hostDocumentUri ||
+        source.source.normalizedSource !== proof.normalizedSource) return null;
+    if (proof.graph) {
+      const graph = currentCanvasReferenceCopyRuntime(proof.documentVersion);
+      return graph && graph.runtime.graphRevision === proof.graph.graphRevision &&
+        graph.runtime.rootSourceRevision === proof.graph.sourceRevision &&
+        graph.evaluationRequestId === proof.graph.evaluationRequestId ? proof : null;
+    }
+    const publication = multiDocumentGraphPublicationRef.current;
+    if (publication) {
+      if (publication.status !== "current" || !publication.graph.valid ||
+          publication.documentVersion !== proof.documentVersion ||
+          publication.hostDocumentUri !== proof.hostDocumentUri ||
+          publication.graph.rootSource.normalizedSource !== proof.normalizedSource ||
+          (publication.canvasRuntime && !publication.canvasRuntime.identityOnly) ||
+          proof.localGraph?.graphRevision !== publication.graph.revision ||
+          proof.localGraph?.sourceRevision !== publication.graph.rootSource.sourceRevision ||
+          proof.localGraph?.identityOnly !== (publication.canvasRuntime?.identityOnly === true)) return null;
+    } else if (proof.localGraph) return null;
+    return currentAuthoritativeDocument(proof.documentVersion) ? proof : null;
+  }, [currentAuthoritativeDocument, currentCanvasReferenceCopyRuntime, currentHostSourceAuthorityFor, surfaceFeedbackIncarnationId]);
 
   const isCanvasReferenceCopyAuthorityCurrent = useCallback((identity: Omit<CanvasReferenceCopyIdentity, "generation">) => {
     const host = currentHostSourceAuthorityFor(identity.documentVersion);
@@ -2636,11 +2698,28 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         });
       } else if (message.type === "canvasHistoryResult") {
         completeCanvasHistoryResult(message);
+      } else if (message.type === "canvasGeneratedDefinitionConfirm") {
+        const pending = lastGeneratedDefinitionRequest.current;
+        const matches = pending?.requestId === message.requestId && pending.generation === message.generation;
+        if (matches) lastGeneratedDefinitionRequest.current = null;
+        api.postMessage({
+          type: "canvasGeneratedDefinitionConfirmation", requestId: message.requestId, generation: message.generation,
+          current: matches && pending.runtimeElementId === message.runtimeElementId &&
+            (pending.range === null ? message.localRange === null
+              : pending.range.from === message.localRange?.from && pending.range.to === message.localRange?.to) &&
+            currentGeneratedDefinitionProof(message.generation) !== null
+        });
       } else if (message.type === "canvasSourceDefinitionRequest") {
+        lastGeneratedDefinitionRequest.current = null;
         const expectedDocumentVersion = latestHostDocumentVersionRef.current;
-        if (expectedDocumentVersion === null || canvasHistoryInFlightRef.current !== null) {
+        const generatedGeneration = message.generatedGeneration;
+        const generatedProof = generatedGeneration === undefined ? null : currentGeneratedDefinitionProof(generatedGeneration);
+        const generatedHandoff = generatedGeneration === undefined ? {} : { generatedGeneration };
+        if (expectedDocumentVersion === null || canvasHistoryInFlightRef.current !== null ||
+            (generatedGeneration !== undefined && !generatedProof)) {
           api.postMessage({
             type: "canvasSourceDefinitionResult",
+            ...generatedHandoff,
             requestId: message.requestId,
             documentVersion: null,
             runtimeElementId: null,
@@ -2649,7 +2728,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           return;
         }
         const current = currentAuthoritativeDocument(expectedDocumentVersion);
-        const selectedElementId = useCadUiStore.getState().selectedElementId;
+        const selectedElementId = generatedProof?.templateElementId ?? useCadUiStore.getState().selectedElementId;
         const publication = multiDocumentGraphPublicationRef.current;
         const publishedGraphRuntime = publication?.status === "current" ? publication.canvasRuntime : null;
         const graphRuntime = publishedGraphRuntime?.staleForCurrent ? null : publishedGraphRuntime;
@@ -2722,8 +2801,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             runtimeElementId: selectedElementId
           });
         }
+        if (generatedProof && runtimeElementId !== null) lastGeneratedDefinitionRequest.current = {
+          requestId: message.requestId, generation: generatedProof.generation, runtimeElementId, range
+        };
         api.postMessage({
           type: "canvasSourceDefinitionResult",
+          ...generatedHandoff,
           requestId: message.requestId,
           documentVersion: expectedDocumentVersion,
           runtimeElementId,
@@ -3298,7 +3381,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   const canvasUpdateGraphIsTerminal = Boolean(
     canvasUpdateProgress &&
@@ -3399,6 +3482,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         onConfigureCanvasGrid={() => api.postMessage({ type: "configureCanvasGrid" })}
         onToggleCanvasGridSnap={() => api.postMessage({ type: "toggleCanvasGridSnap" })}
         postCanvasReferenceCopy={benchmarkConfig ? undefined : postCanvasReferenceCopy}
+        publishGeneratedSelection={benchmarkConfig ? undefined : publishGeneratedSelection}
+        generatedLocalGraphIdentityOnly={multiDocumentGraphPublication?.status === "current" &&
+          multiDocumentGraphPublication.canvasRuntime?.identityOnly === true}
         canvasReferenceCopyEvaluationRequestId={activeMultiDocumentRuntimeSnapshot &&
           evaluationStateIsCurrentFor(evaluationState, activeMultiDocumentRuntimeSnapshot.graphRevision)
           ? rustTransport.requestIdForInput(activeMultiDocumentRuntimeSnapshot.preparedRustEvaluation.input)

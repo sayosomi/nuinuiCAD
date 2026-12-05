@@ -1,3 +1,6 @@
+import {
+  validCanvasGeneratedSelectionProof, type CanvasGeneratedSelectionProof
+} from "../../src/vscode/canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { canvasReferenceCopyLeavesForCandidate } from "../../src/vscode/canvasReferenceCopy";
@@ -290,7 +293,16 @@ type DocumentSession = VscodeWebviewSessionBase & {
     focusSent: boolean;
   } | null;
   pendingCanvasFocus: { requestId: number } | null;
-  pendingSourceDefinitionRequest: { requestId: number } | null;
+  pendingSourceDefinitionRequest: {
+    requestId: number;
+    generated?: CanvasGeneratedSelectionProof;
+    focusRevision?: number;
+    received?: true;
+    confirmGenerated?: () => Promise<void>;
+  } | null;
+  generatedSelection: CanvasGeneratedSelectionProof | null;
+  generatedSelectionGeneration: number;
+  generatedSelectionIncarnation?: string;
   pendingCoordinatePointCreationStart: { requestId: number; documentVersion: number } | null;
   lastCanvasPointer: VscodeCanvasPointer | null;
   canvasOpenCapture?: {
@@ -706,6 +718,10 @@ export const activate = (
   }>();
   let canvasHistoryHandoffContextUpdate: Promise<void> = Promise.resolve();
   let nextNavigationRequestId = 1;
+  let generatedDefinitionFocusRevision = 0;
+  const generatedDefinitionFocusListener = vscode.window.onDidChangeActiveTextEditor(() => {
+    generatedDefinitionFocusRevision++;
+  });
   let nextCoordinatePointCreationStartRequestId = 1;
   let refreshNativeColorProvider: () => void = () => undefined;
   let canvasFreePointAtPointerFeature: VscodeCanvasFreePointAtPointerFeature | null = null;
@@ -977,6 +993,7 @@ export const activate = (
 
   const updateActiveCanvasTabContext = (): void => {
     updateCanvasReferenceCopyContext();
+    updateGeneratedSelectionContext();
     void vscode.commands.executeCommand(
       "setContext",
       activeCanvasTabContextKey,
@@ -1705,7 +1722,9 @@ export const activate = (
       isReferencePickGraphRuntimeReusable(publication.canvasRuntime, publication.graph.dependencyFingerprints.length);
   };
 
-  const currentCanvasReferenceCopyGraph = (session: DocumentSession, identity: CanvasReferenceCopyIdentity) => {
+  const currentCanvasReferenceCopyGraph = (session: DocumentSession, identity: {
+    graph?: Pick<NonNullable<CanvasReferenceCopyIdentity["graph"]>, "rootDocumentId" | "graphRevision" | "sourceRevision" | "evaluationRequestId">;
+  }) => {
     const state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(session.document);
     const publication = currentCanvasGraphRuntimePublicationFor(session.document, state);
     const request = session.graphDiagnosticRequest;
@@ -1715,8 +1734,36 @@ export const activate = (
       publication.graph.rootDocumentId !== graph.rootDocumentId ||
       publication.graph.revision !== graph.graphRevision ||
       publication.graph.rootSource.sourceRevision !== graph.sourceRevision ||
-      state?.status !== "current" || state.owner !== "multi-document") return null;
+      state?.status !== "current" || state.owner !== "multi-document" || !state.snapshot.compiled) return null;
     return { compiled: state.snapshot.compiled, result: request.copyResult };
+  };
+
+  const currentNativeGeneratedSelection = (session: DocumentSession): CanvasGeneratedSelectionProof | null => {
+    const proof = session.generatedSelection;
+    if (!proof || !session.webviewReady || !session.panel.visible ||
+        sessions.get(session.documentUri, "canvas") !== session || !isOpenDocument(session.document) ||
+        session.inFlightCanvasHistory !== null ||
+        !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, proof.incarnationId) ||
+        session.hostDocumentUri !== proof.hostDocumentUri || session.document.version !== proof.documentVersion ||
+        session.authoritativeDocumentVersion !== proof.documentVersion ||
+        normalizedSourceFor(session.document.getText()) !== proof.normalizedSource) return null;
+    if (proof.graph) return currentCanvasReferenceCopyGraph(session, { graph: proof.graph }) ? proof : null;
+    const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+    if (!publication) return proof.localGraph ? null : proof;
+    return publication.status === "current" && publication.graph.valid &&
+      publication.hostDocumentUri === proof.hostDocumentUri && publication.documentVersion === proof.documentVersion &&
+      publication.graph.rootSource.normalizedSource === proof.normalizedSource &&
+      (publication.canvasRuntime ? publication.canvasRuntime.identityOnly === true : publication.graph.nodes.length === 1) &&
+      proof.localGraph?.graphRevision === publication.graph.revision &&
+      proof.localGraph?.sourceRevision === publication.graph.rootSource.sourceRevision &&
+      proof.localGraph?.identityOnly === (publication.canvasRuntime?.identityOnly === true) ? proof : null;
+  };
+
+  const updateGeneratedSelectionContext = (): void => {
+    const session = canvasSessionForCommand();
+    const proof = session ? currentNativeGeneratedSelection(session) : null;
+    void vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasHasGeneratedSelection", Boolean(proof));
+    void vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanDefineGeneratedSelection", Boolean(proof?.canDefine));
   };
 
   const currentStaleCanvasReferenceCopy = (session: DocumentSession, identity: CanvasReferenceCopyIdentity) => {
@@ -2446,6 +2493,7 @@ export const activate = (
     });
     if (session.canvasGraphObservationKey === observationKey) return;
     session.canvasGraphObservationKey = observationKey;
+    updateGeneratedSelectionContext();
 
     if (publication.status !== "current" || publication !== session.graphDiagnosticRequest?.publication) {
       clearCanvasReferenceCopy(session);
@@ -2758,6 +2806,126 @@ export const activate = (
     void session.panel.webview.postMessage(request satisfies ExtensionToVscodeMessage);
   };
 
+  const beginGeneratedSourceDefinition = async (
+    session: DocumentSession,
+    pending: NonNullable<DocumentSession["pendingSourceDefinitionRequest"]>,
+    message: Extract<VscodeToExtensionMessage, { type: "canvasSourceDefinitionResult" }>
+  ): Promise<void> => {
+    const proof = pending.generated;
+    if (!proof || pending.received || message.generatedGeneration !== proof.generation ||
+        message.documentVersion !== proof.documentVersion || !message.runtimeElementId) return;
+    pending.received = true;
+    const requestIsCurrent = () => session.pendingSourceDefinitionRequest === pending &&
+      session.generatedSelection === proof && nextNavigationRequestId === message.requestId + 1 &&
+      canvasHistoryHandoffSession === null && currentNativeGeneratedSelection(session) === proof;
+    const host = activeVscodeMultiDocumentHost();
+    const beforeNativeFocus = () => session.panel.active &&
+      pending.focusRevision === generatedDefinitionFocusRevision;
+    if (!requestIsCurrent() || !beforeNativeFocus()) return;
+    const localPublication = proof.localGraph ? latestVscodeMultiDocumentGraphPublicationFor(session.documentUri) : null;
+    const identityOnly = localPublication?.status === "current" && localPublication.canvasRuntime?.identityOnly === true;
+    if (proof.graph) {
+      if (message.runtimeElementId !== proof.templateElementId) return;
+      const accepted = currentCanvasReferenceCopyGraph(session, { graph: proof.graph });
+      if (!accepted?.compiled.document) return;
+      const { document } = accepted.compiled;
+      const { result } = accepted;
+      const evaluation = result.decoded ??= evaluationPayloadToResult(result.payload);
+      const eligibility = result.generatedEligibility ??= canvasGeneratedSelectionEligibility({
+        elements: document.elements, visibilityProfiles: document.visibilityProfiles,
+        activeVisibilityProfileId: document.activeVisibilityProfileId, evaluation, showCanvasPoints: true
+      }, indexGeneratedCanvasSelection({ elements: document.elements, evaluation, frame: {} }));
+      const occurrence = eligibility.get(proof.generatedElementId);
+      if (!occurrence || occurrence.templateElementId !== proof.templateElementId ||
+          occurrence.elementType !== proof.elementType || occurrence.ordinal !== proof.ordinal ||
+          occurrence.occurrencePath.length !== proof.occurrencePath.length ||
+          !occurrence.occurrencePath.every((step, index) =>
+            step.iterationIndex === proof.occurrencePath[index]?.iterationIndex &&
+            step.templateForGroupId === proof.occurrencePath[index]?.templateForGroupId)) return;
+    } else if (identityOnly) {
+      if (!localPublication.canvasRuntime?.sourceElementRuntimeIdsByStatementIndex?.some(([index, id]) =>
+          index === proof.templateStatementIndex && id === message.runtimeElementId)) return;
+    } else if (message.runtimeElementId !== proof.templateElementId) return;
+    const graph = proof.graph ?? proof.localGraph;
+    const graphIsCurrent = async () => requestIsCurrent() &&
+      (!graph || Boolean(await host?.isCanvasGraphCommitAuthorityCurrent(session.document, graph))) &&
+      requestIsCurrent();
+    if (!await graphIsCurrent() || !beforeNativeFocus()) return;
+
+    let targetDocument = session.document;
+    let normalizedSource = proof.normalizedSource;
+    let range = message.range;
+    let revalidateSourceAuthority: (() => Promise<boolean>) | undefined;
+    if (proof.graph || identityOnly) {
+      if (!host) return;
+      const resolution = await host.canvasSourceDefinitionFor(
+        session.document, message.runtimeElementId, { requireCurrentSnapshot: true }
+      );
+      if (!requestIsCurrent() || !beforeNativeFocus()) return;
+      if (resolution.handled) {
+        // All generated definitions navigate to the root document. The
+        // qualified query redirects imported Module bodies to its callee.
+        if (!resolution.value || resolution.value.targetUri.toString() !== proof.hostDocumentUri ||
+            resolution.value.sourceIdentity.kind !== "root-current") return;
+        const target = resolution.value;
+        normalizedSource = target.normalizedSource;
+        range = target.range;
+        revalidateSourceAuthority = target.revalidateSourceAuthority;
+        try {
+          targetDocument = await vscode.workspace.openTextDocument(target.targetUri);
+        } catch {
+          return;
+        }
+      } else return; // A qualified graph cannot fall back to a local range.
+    }
+    if (!range || !requestIsCurrent() || !beforeNativeFocus()) return;
+    const targetNormalizedRange = range;
+    const targetVersion = targetDocument.version;
+    const targetIsCurrent = () => targetDocument.version === targetVersion &&
+      normalizedSourceFor(targetDocument.getText()) === normalizedSource &&
+      normalizedRangeIsSafe(targetDocument, targetNormalizedRange);
+    const allAuthoritiesCurrent = async () => await graphIsCurrent() &&
+      (!revalidateSourceAuthority || await revalidateSourceAuthority()) && requestIsCurrent() && targetIsCurrent();
+    if (!await allAuthoritiesCurrent() || !beforeNativeFocus()) return;
+    const beforeShowFocusRevision = generatedDefinitionFocusRevision;
+
+    const visible = visibleEditorFor(targetDocument) ?? visibleEditorFor(session.document);
+    let editor: vscode.TextEditor;
+    try {
+      editor = await vscode.window.showTextDocument(targetDocument, {
+        viewColumn: visible?.viewColumn ?? vscode.ViewColumn.Beside, preserveFocus: false, preview: false
+      });
+    } catch {
+      return;
+    }
+    const editorFocusRevision = generatedDefinitionFocusRevision;
+    if (editorFocusRevision > beforeShowFocusRevision + 1) return;
+    const editorIsCurrent = () => editor?.document === targetDocument && vscode.window.activeTextEditor === editor &&
+      generatedDefinitionFocusRevision === editorFocusRevision;
+    if (!editorIsCurrent() || !await allAuthoritiesCurrent() || !editorIsCurrent()) return;
+
+    pending.confirmGenerated = async () => {
+      if (!editorIsCurrent() || !await allAuthoritiesCurrent() || !editorIsCurrent()) return;
+      const targetRange = vscodeRangeForNormalized(targetDocument, targetDocument.getText(), targetNormalizedRange);
+      // No awaits between the final guard and the Source-side effects.
+      editor.selection = new vscode.Selection(targetRange.start, targetRange.start);
+      canvasFreePointAtPointerFeature?.setExplicitSourceAuthoringPosition(targetDocument, {
+        documentVersion: targetVersion, line: targetRange.start.line, character: targetRange.start.character
+      });
+      editor.revealRange(targetRange, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+      clearCanvasHistoryHandoff(session);
+      try {
+        await vscode.commands.executeCommand("editor.unfold");
+      } catch {
+        // The guarded navigation is already complete; folding is auxiliary.
+      }
+    };
+    void session.panel.webview.postMessage({
+      type: "canvasGeneratedDefinitionConfirm", requestId: message.requestId, generation: proof.generation,
+      runtimeElementId: message.runtimeElementId, localRange: message.range
+    } satisfies ExtensionToVscodeMessage);
+  };
+
   const handleCanvasSourceDefinitionResult = async (
     session: DocumentSession,
     message: Extract<VscodeToExtensionMessage, { type: "canvasSourceDefinitionResult" }>
@@ -2768,6 +2936,12 @@ export const activate = (
       session.inFlightCanvasHistory !== null ||
       canvasHistoryHandoffSession !== null
     ) return;
+    const pending = session.pendingSourceDefinitionRequest;
+    if (pending.generated) {
+      await beginGeneratedSourceDefinition(session, pending, message);
+      return;
+    }
+    if (message.generatedGeneration !== undefined) return;
     session.pendingSourceDefinitionRequest = null;
     if (
       message.documentVersion === null ||
@@ -3337,6 +3511,8 @@ export const activate = (
       inFlightCanvasNavigation: null,
       pendingCanvasFocus: null,
       pendingSourceDefinitionRequest: null,
+      generatedSelection: null,
+      generatedSelectionGeneration: -1,
       pendingCoordinatePointCreationStart: null,
       lastCanvasPointer: null
     };
@@ -3442,6 +3618,8 @@ export const activate = (
           session.pendingCanvasFocus = null;
           session.inFlightCanvasNavigation = null;
           session.pendingSourceDefinitionRequest = null;
+          session.generatedSelection = null;
+          updateGeneratedSelectionContext();
           observationFeature.invalidateDocumentRuntime(session.documentUri);
 
           const inFlightHistory = session.inFlightCanvasHistory;
@@ -3743,6 +3921,37 @@ export const activate = (
         handleExtractModuleCanvasAuthoritativeDocumentReady(session.document, message.documentVersion);
         deliverPendingCanvasNavigation(session);
         sessions.replayLatestMultiDocumentGraphPublication(session);
+        return;
+      }
+      if (message.type === "canvasGeneratedSelection") {
+        if (session.surfaceKind !== "canvas" || !Number.isSafeInteger(message.generation) ||
+            !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
+        if (session.generatedSelectionIncarnation !== message.incarnationId) {
+          session.generatedSelectionIncarnation = message.incarnationId;
+          session.generatedSelectionGeneration = -1;
+        }
+        if (message.generation <= session.generatedSelectionGeneration) return;
+        const proof = message.proof;
+        session.generatedSelectionGeneration = message.generation;
+        session.generatedSelection = proof && proof.generation === message.generation &&
+          proof.incarnationId === message.incarnationId && validCanvasGeneratedSelectionProof(proof) ? proof : null;
+        if (session.pendingSourceDefinitionRequest?.generated &&
+            session.pendingSourceDefinitionRequest.generated !== session.generatedSelection) {
+          session.pendingSourceDefinitionRequest = null;
+        }
+        updateGeneratedSelectionContext();
+        return;
+      }
+      if (message.type === "canvasGeneratedDefinitionConfirmation") {
+        const pending = session.pendingSourceDefinitionRequest;
+        if (pending?.requestId !== message.requestId || pending.generated?.generation !== message.generation ||
+            !pending.confirmGenerated) return;
+        const complete = pending.confirmGenerated;
+        pending.confirmGenerated = undefined;
+        try { if (message.current === true) await complete(); }
+        finally {
+          if (session.pendingSourceDefinitionRequest === pending) session.pendingSourceDefinitionRequest = null;
+        }
         return;
       }
       if (message.type === "canvasSourceDefinitionResult") {
@@ -4525,18 +4734,27 @@ export const activate = (
     } satisfies ExtensionToVscodeMessage);
   };
 
-  const goToSourceDefinition = (): void => {
+  const goToSourceDefinition = (context?: unknown): void => {
     const session = canvasSessionForCommand();
     if (
       !session ||
       session.inFlightCanvasHistory !== null ||
       canvasHistoryHandoffSession !== null
     ) return;
+    const captured = context && typeof context === "object" ? context as Record<string, unknown> : undefined;
+    const menuGeneration = captured?.["nuinuiCAD.canvasGeneratedSelectionGeneration"];
+    const generated = currentNativeGeneratedSelection(session);
+    if (menuGeneration !== undefined && (!generated || menuGeneration !== generated.generation ||
+        captured?.["nuinuiCAD.canvasGeneratedSelectionDocument"] !== generated.hostDocumentUri ||
+        captured?.["nuinuiCAD.canvasGeneratedSelectionIncarnation"] !== generated.incarnationId)) return;
+    if (session.generatedSelection && !generated?.canDefine) return;
     const requestId = nextNavigationRequestId++;
-    session.pendingSourceDefinitionRequest = { requestId };
+    session.pendingSourceDefinitionRequest = {
+      requestId, ...(generated ? { generated, focusRevision: generatedDefinitionFocusRevision } : {})
+    };
     void session.panel.webview.postMessage({
-      type: "canvasSourceDefinitionRequest",
-      requestId
+      type: "canvasSourceDefinitionRequest", requestId,
+      ...(generated ? { generatedGeneration: generated.generation } : {})
     } satisfies ExtensionToVscodeMessage);
   };
 
@@ -4748,6 +4966,7 @@ export const activate = (
     extractModuleFeature,
     copyCanvasReferenceCommand,
     goToSourceDefinitionCommand,
+    generatedDefinitionFocusListener,
     revealInCanvasCommand,
     referencePickFeature,
     geometryReferenceRetargetFeature,
