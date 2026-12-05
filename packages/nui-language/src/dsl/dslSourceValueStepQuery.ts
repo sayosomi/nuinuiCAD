@@ -19,7 +19,7 @@ import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 import { parseDslNumericParameterSteps } from "./dslApplyArgs";
 import { argNameForParameter, parameterKeyForArg } from "./dslConstructions";
 import { dslRequiredValueTypeOf } from "./dslValueTypes";
-import { outputChoiceOptions } from "./dslPrintLayoutAttributes";
+import { isPlaceMirrorNumericAlias, outputChoiceOptions, placeMirrorAttrKey } from "./dslPrintLayoutAttributes";
 import { parseRecordConstructorFields, type RecordConstructorFieldSemantic } from "./recordSemanticAnalysis";
 import { dslCompletionMetadataForType } from "./dslCompletionMetadata";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
@@ -282,11 +282,15 @@ export const queryDslSourceValueStepIntent = (
     const authored = statement.attrs.flatMap(attr => {
       const span = { start: attr.valueStart, end: attr.valueEnd };
       const choices = outputChoiceOptions(kind, attr.key);
-      return choices && inSpan(span) ? [{ span, choices }] : [];
+      return choices && inSpan(span) ? [{ span, choices, key: attr.key }] : [];
     });
     if (authored.length === 1) {
-      const { span, choices } = authored[0]!;
-      return finiteAt(span, choices);
+      const { span, choices, key } = authored[0]!;
+      const isLegacyNumericMirror = kind === "place" && key === placeMirrorAttrKey &&
+        isPlaceMirrorNumericAlias(logical.logicalText.slice(span.start, span.end).trim());
+      // Leave the legacy numeric spelling to the original range and
+      // diagnostic checks below rather than treating it as a choice.
+      if (!isLegacyNumericMirror) return finiteAt(span, choices);
     }
     if (authored.length > 1) return { kind: "noop" };
   }

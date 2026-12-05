@@ -52,7 +52,7 @@ import type { TransformationOperation, TransformationRecipe, TransformationStage
 import { transformationElementType, transformationPrefixName, resolveTransformationStageSelection } from "./transformationRecipes";
 import { isKnownNumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import { encodeIdentityTuple } from "../document/identityTuple";
-import { placeMirrorAttrKey, printOrientationValues, printPaperOptions, printPaperValues } from "./dslPrintLayoutAttributes";
+import { normalizePlaceMirrorValue, placeMirrorAttrKey, placeMirrorValues, printOrientationValues, printPaperOptions, printPaperValues } from "./dslPrintLayoutAttributes";
 
 const attr = (attrs: DslAttribute[], key: string) =>
   attrs.find((item) => item.key === key)?.value;
@@ -1795,12 +1795,10 @@ export const buildSourceOutputModel = ({
         ? angleValue
         : ((angleLiteral.value % 360) + 360) % 360;
       const mirrorToken = attr(member.attrs, placeMirrorAttrKey) ?? "false";
-      const mirrorValue = mirrorToken === "both"
-        ? "both"
-        : booleanValue(mirrorToken);
+      const mirrorValue = normalizePlaceMirrorValue(mirrorToken);
       if (mirrorValue === null) diagnostics.push(diagnostic(
         member.line,
-        "place mirror は false / true / both で指定してください。",
+        `place mirror は ${placeMirrorValues.join(" / ")} で指定してください。`,
         "invalid-place-mirror"
       ));
       const scaleLiteral = scaleSource === undefined ? null : numericLiteral(scaleSource);

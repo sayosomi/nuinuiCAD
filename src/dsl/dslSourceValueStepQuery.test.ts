@@ -296,6 +296,28 @@ describe("#1830 Source Value Step intent", () => {
     })).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: start + token.length, newText: expected } } });
   });
 
+  it.each([
+    ["0", false, "native"], ["1", true, "native"],
+    ["YES", true, null], ["Off", false, null],
+    ['"1"', null, null], ["2", null, null], ["reference", null, null], ["1 + 0", null, null]
+  ] as const)("#1832 preserves the previous dispatch for noncanonical mirror spelling %s", (token, mirror, expected) => {
+    const source = ["nui 1", ...settings.map(line => line.replace("mirror: both", `mirror: ${token}`))].join("\n");
+    const compiled = compile(source);
+    const error = compiled.diagnostics.some(diagnostic => diagnostic.code === "invalid-place-mirror");
+    expect(error).toBe(mirror === null);
+    if (mirror !== null) expect(compiled.document?.layouts[0]?.placements[0]?.mirror).toBe(mirror);
+    const start = source.indexOf(`mirror: ${token}`) + "mirror: ".length;
+    for (const direction of [1, -1] as const) {
+      const intent = queryDslSourceValueStepIntent({
+        source: { normalizedSource: source, sourceRevision: 1 },
+        semantic: { sourceRevision: 1, compiled },
+        selections: [{ start, end: start + token.length }], direction
+      });
+      if (expected === "native") expect(intent).toMatchObject({ kind: "native", range: { from: start, to: start + token.length } });
+      else expect(["noop", "none"]).toContain(intent.kind);
+    }
+  });
+
   it("does not edit singleton, partial, reference, quoted, malformed, multi-selection, or stale choices", () => {
     const source = [
       "nui 1", "module M(side: choice(left, center, right)) {", "}",
