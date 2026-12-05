@@ -1352,13 +1352,17 @@ export const buildModuleGeometryArrayRuntime = ({
           currentPath
         } satisfies GeometryInputTargetSource;
       }
-      return member
-        ? member.kind === "mappedValue"
+      if (member) {
+        return member.kind === "mappedValue"
           ? geometryInputTargetForAlias(member)
           : expectedGeometryKind === "point"
             ? pointAnchorForAlias(member) ?? null
-            : geometryInputTargetForAlias(member)
-        : null;
+            : geometryInputTargetForAlias(member);
+      }
+      if (expectedGeometryKind === "point") return null;
+      // The collection resolved; only the selected index is invalid. Retain
+      // the target so the evaluator reports the bounds error without treating
+      // it or its neighboring list members as unresolved names.
     }
     if (expectedGeometryKind === "line" && aliases.some((alias) => alias.kind === "point")) return null;
     const members = aliases.flatMap((alias) => {

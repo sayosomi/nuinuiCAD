@@ -324,7 +324,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     }
   }, 30000);
 
-  it.each([false, true])("#1741 mixes Group, local and parameter path arrays inside a Module (indexed: %s)", async (indexed) => {
+  it.each([null, 0, 2])("#1741 mixes Group, local and parameter path arrays inside a Module (index: %s)", async (index) => {
     const fixture = fixtureFromSource([
       "nui 1",
       "line External = segment(start: (31, 0), end: (34, 0))",
@@ -336,7 +336,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       "  }",
       "  line Local = segment(start: (11, 0), end: (14, 0))",
       "  const Paths: path[] = [Local]",
-      `  line Copied = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Piece, Paths, Inputs${indexed ? ", Inputs[0]" : ""}])`,
+      `  line Copied = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Piece, Paths, Inputs${index === null ? "" : `, Inputs[${index}]`}])`,
       "}",
       "instance Draft = Pattern(Inputs: [External])"
     ].join("\n"));
@@ -349,13 +349,22 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     const id = (name: string) => fixture.elements.find(element => element.name === name)!.id;
     for (const payload of [tsPayload, rustPayload]) {
       const result = evaluationPayloadToResult(payload);
-      expect(result.errors).toEqual([]);
-      expect(result.mirrorCopyPreviews?.get(id("Copied"))?.groups.map(group => group.sourceElementId))
-        .toEqual((indexed ? ["Seam", "Local", "External", "External"] : ["Seam", "Local", "External"]).map(id));
+      const preview = result.mirrorCopyPreviews?.get(id("Copied"));
+      if (index === 2) {
+        expect(result.errors).toEqual([expect.objectContaining({
+          elementId: id("Copied"), message: expect.stringContaining("evaluation-collection-index-invalid")
+        })]);
+        expect(preview).toBeUndefined();
+      } else {
+        expect(result.errors).toEqual([]);
+        expect(preview?.groups.map(group => group.sourceElementId))
+          .toEqual((index === null ? ["Seam", "Local", "External"] : ["Seam", "Local", "External", "External"]).map(id));
+      }
     }
   }, 30000);
 
-  it.each([true, false])("#1741 preserves single indexed path members (with Group: %s)", async (includeGroup) => {
+  it.each([[true, 1], [false, 1], [true, 99], [false, 99]] as const)(
+    "#1741 preserves indexed path semantics (with Group: %s, index: %s)", async (includeGroup, index) => {
     const fixture = fixtureFromSource([
       "nui 1",
       "group Piece {",
@@ -364,7 +373,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       "line A = segment(start: (11, 0), end: (14, 0))",
       "line B = segment(start: (21, 0), end: (24, 0))",
       "const Paths: path[] = [A, B]",
-      `line Copied = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [${includeGroup ? "Piece, " : ""}Paths[1], A])`
+      `line Copied = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [${includeGroup ? "Piece, " : ""}Paths[${index}], A])`
     ].join("\n"));
     expect(fixture.compiled?.diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -376,8 +385,16 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     const expected = (includeGroup ? ["Seam", "B", "A"] : ["B", "A"]).map(id);
     for (const payload of [tsPayload, rustPayload]) {
       const result = evaluationPayloadToResult(payload);
-      expect(result.errors).toEqual([]);
-      expect(result.mirrorCopyPreviews?.get(id("Copied"))?.groups.map(group => group.sourceElementId)).toEqual(expected);
+      const preview = result.mirrorCopyPreviews?.get(id("Copied"));
+      if (index === 99) {
+        expect(result.errors).toEqual([expect.objectContaining({
+          elementId: id("Copied"), message: expect.stringContaining("evaluation-collection-index-invalid")
+        })]);
+        expect(preview).toBeUndefined();
+      } else {
+        expect(result.errors).toEqual([]);
+        expect(preview?.groups.map(group => group.sourceElementId)).toEqual(expected);
+      }
     }
   }, 30000);
 
