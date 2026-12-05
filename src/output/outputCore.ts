@@ -33,6 +33,7 @@ import { isContainerElementType } from "@nuinuicad/nui-language";
 import { projectEffectiveDrawableLayers, type SourceLayerAssignment } from "../model/effectiveDrawableLayer";
 import {
   resolveLogicalTextLayout,
+  rotateTextLayoutOffset,
   TEXT_LAYOUT_ASCENT_EM,
   TEXT_LAYOUT_DESCENT_EM,
   TEXT_LAYOUT_LINE_HEIGHT_EM
@@ -657,13 +658,15 @@ const outputGeometryFor = (
     const fontSizeMm = authoredFontSizeMm * transform.scale;
     const textLayout = resolveLogicalTextLayout(geometry.text, fontSizeMm);
     const authoredAnchor = pointOf(geometry.anchor);
+    const labelAngle = (geometry.angleDeg ?? 0) % 360;
+    const baseline = rotateTextLayoutOffset({ x: 0, y: -authoredFontSizeMm * TEXT_LAYOUT_ASCENT_EM }, labelAngle);
     return [{
       kind: "text",
       elementId,
       name,
       text: geometry.text,
       anchor: transformPoint(
-        { x: authoredAnchor.x, y: authoredAnchor.y - authoredFontSizeMm * TEXT_LAYOUT_ASCENT_EM },
+        { x: authoredAnchor.x + baseline.x, y: authoredAnchor.y + baseline.y },
         transform.origin,
         transform.at,
         transform.scale,
@@ -676,7 +679,7 @@ const outputGeometryFor = (
       lineAdvancesMm: textLayout.lines.map((line) => [...line.codepointAdvances]),
       lineClusterLengths: textLayout.lines.map((line) => line.graphemeRuns.map((run) => run.codepointLength)),
       lineHeightMm: fontSizeMm * OUTPUT_TEXT_LINE_HEIGHT,
-      rotationDeg: transform.angleDeg,
+      rotationDeg: normalizeAngle(transform.angleDeg + (transform.mirror ? -labelAngle : labelAngle)),
       mirrorX: transform.mirror,
       colorHex: finalStroke.colorHex
     }];

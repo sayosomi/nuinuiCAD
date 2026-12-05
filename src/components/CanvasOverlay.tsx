@@ -393,6 +393,7 @@ export const CanvasOverlay = ({
           fontSize={fontSizePx}
           className={isSelected ? "overlay-selected-text" : "overlay-text"}
           fill={fill}
+          transform={text.angleDeg ? `rotate(${-(text.angleDeg % 360)} ${screen.x} ${screen.y})` : undefined}
         />
       );
     })}

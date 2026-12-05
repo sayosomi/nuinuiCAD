@@ -300,6 +300,17 @@ describe("visibleCanvasDrawingBounds", () => {
     expect(Object.values(bounds ?? {}).every(Number.isFinite)).toBe(true);
   });
 
+  it("fits the rotated multiline label about its unchanged top-left anchor", () => {
+    const profile = defaultVisibilityProfile();
+    const label = { ...textGeometry({ x: 7, y: 6, text: "AB\n日本", fontSize: 4 }), angleDeg: 90 };
+    expect(visibleCanvasDrawingBounds({
+      elements: [element("text", "text")],
+      evaluation: evaluationFor([label], ["text"]),
+      visibilityProfiles: [profile],
+      activeVisibilityProfileId: profile.id
+    })).toEqual({ minX: 7, minY: 6, maxX: 15.8, maxY: 14 });
+  });
+
   it("resolves text bounds without browser measurement capability", () => {
     const profiles = [defaultVisibilityProfile()];
 

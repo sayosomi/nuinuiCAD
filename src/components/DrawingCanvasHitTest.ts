@@ -9,7 +9,7 @@ import type {
   ElementId
 } from "../types/geometry";
 import type { NumericMeasurementKey } from "../geometry/numericExpressions";
-import { resolveLogicalTextLayout } from "../geometry/textLayout";
+import { resolveLogicalTextLayout, rotatedTextBlockOffsets, rotateTextLayoutOffset } from "../geometry/textLayout";
 import {
   compareCanvasBaseDrawOrder,
   type CanvasIdentityKind
@@ -212,6 +212,15 @@ export const textHitBounds = (
   };
 };
 
+export const textHitCorners = (
+  item: { text: string; screen: ScreenPoint; fontSizePx: number; angleDeg?: number }
+): readonly ScreenPoint[] => {
+  const { left, top, width, height } = textHitBounds(item);
+  return rotatedTextBlockOffsets({ width, height }, item.angleDeg ?? 0).map(
+    (point) => ({ x: left + point.x, y: top - point.y })
+  );
+};
+
 export const averageScreenPoints = (points: readonly ScreenPoint[]): ScreenPoint => {
   const safePoints = points.map(safeScreenPoint);
   if (safePoints.length === 0) return { x: 0, y: 0 };
@@ -236,7 +245,7 @@ type CanvasGeometryHitTestInput = {
   joinedPaths?: Array<{ line: ComputedJoinedPath; points: ScreenPoint[] }>;
   polylines?: Array<{ polyline: ComputedPolyline; points: ScreenPoint[] }>;
   images?: Array<{ image: { elementId: ElementId; name?: string }; corners: ScreenPoint[] }>;
-  texts?: Array<{ text: { elementId: ElementId; name?: string; text: string }; screen: ScreenPoint; fontSizePx: number }>;
+  texts?: Array<{ text: { elementId: ElementId; name?: string; text: string; angleDeg?: number }; screen: ScreenPoint; fontSizePx: number }>;
   points: Array<{ point: ComputedPoint; screen: ScreenPoint }>;
 };
 
@@ -350,19 +359,20 @@ export const hitTestCanvasGeometry = ({
 
 const pointInTextBounds = (
   point: ScreenPoint,
-  item: { text: { text: string }; screen: ScreenPoint; fontSizePx: number }
+  item: { text: { text: string; angleDeg?: number }; screen: ScreenPoint; fontSizePx: number }
 ) => {
   const bounds = textHitBounds({
     text: item.text.text,
     screen: item.screen,
     fontSizePx: item.fontSizePx
   });
-  return (
-    point.x >= bounds.left &&
-    point.x <= bounds.left + bounds.width &&
-    point.y >= bounds.top &&
-    point.y <= bounds.top + bounds.height
+  const local = rotateTextLayoutOffset(
+    { x: point.x - bounds.left, y: bounds.top - point.y },
+    -(item.text.angleDeg ?? 0)
   );
+  const epsilon = item.text.angleDeg ? 1e-9 : 0;
+  return local.x >= -epsilon && local.x <= bounds.width + epsilon &&
+    local.y >= -bounds.height - epsilon && local.y <= epsilon;
 };
 
 const pointInPolygon = (point: ScreenPoint, polygon: ScreenPoint[]) => {

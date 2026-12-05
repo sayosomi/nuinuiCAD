@@ -178,6 +178,7 @@ const parameterDefinitionsForElement = (
           valueType: { kind: "optional", valueType: { kind: "point" } },
         }),
         { key: "fontSize", label: "文字サイズ", kind: "number" },
+        { key: "angleDeg", label: "角度", kind: "number" },
       ];
     case "freePoint":
       return [

@@ -240,7 +240,8 @@ export const getDirectParentIds = (
         return [
           ...textGeometryParentReferences(element, textTemplatesByElementId),
           ...(element.anchor ? pointAnchorParentIds(element.anchor).map((elementId) => ({ elementId })) : []),
-          ...extractNumericExpressionReferences(element.fontSize)
+          ...extractNumericExpressionReferences(element.fontSize),
+          ...(element.angleDeg === undefined ? [] : extractNumericExpressionReferences(element.angleDeg))
         ].map((reference) => reference.elementId);
     }
   };

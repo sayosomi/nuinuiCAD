@@ -100,6 +100,17 @@ describe("CanvasOverlay text rendering", () => {
     expect(textNodes[1].querySelector("[textLength], [lengthAdjust]")).toBeNull();
   });
 
+  it("rotates the existing label runs around the unshifted screen anchor", () => {
+    const original = overlayText("label", "AB\n日本", 4);
+    const item = { ...original, text: { ...original.text, angleDeg: 90 } };
+    const { container } = renderOverlay([item], { canvasTheme: textTheme });
+    const text = container.querySelector("text.overlay-text");
+    expect(text).toHaveAttribute("transform", "rotate(-90 20 30)");
+    expect(text).toHaveAttribute("x", "20");
+    expect(text).toHaveAttribute("y", "30");
+    expect([...text!.querySelectorAll("tspan")].map(node => node.textContent)).toEqual(["AB", "日本"]);
+  });
+
   it("resolves fixed and theme-role Drawing Modifier colors per text", () => {
     const strokes = new Map<string, DrawingModifierStroke>([
       ["fixed-label", { widthPx: 1, style: "solid", color: { kind: "fixed", hex: "#445566" } }],

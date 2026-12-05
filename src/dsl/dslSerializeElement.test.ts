@@ -48,7 +48,8 @@ const bareMutationTypes: ReadonlySet<CadElementType> =
 describe("DSL nui 1 element serializer", () => {
   it("serializes all element types from their registry construction", () => {
     for (const [type, category, construction] of calls) {
-      const element = minimal(type);
+      const original = minimal(type);
+      const element = original.type === "text" ? { ...original, angleDeg: 30 } : original;
       const block = serializeElementStatementBlock(element, documentDslRefs([...referenceElements, element]));
       const spec = constructionForElementType(type);
 

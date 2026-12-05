@@ -156,6 +156,30 @@ pub(crate) fn evaluate_text(
         ));
         return;
     }
+    let angle_deg = if let Some(angle_value) = element.get("angleDeg") {
+        let Some(angle) = evaluate_numeric_or_push(
+            angle_value,
+            state,
+            element,
+            &local_variables.0,
+            &local_variables.1,
+        ) else {
+            return;
+        };
+        if !angle.is_finite() {
+            state.errors.push(geometry_error(
+                element,
+                format!(
+                    "{} の文字角度は有限値で指定してください。",
+                    element_name(element)
+                ),
+            ));
+            return;
+        }
+        angle
+    } else {
+        0.0
+    };
     let Some(text) = (match template_context
         .by_element_id
         .get(template_context.lookup_id)
@@ -209,7 +233,8 @@ pub(crate) fn evaluate_text(
             "name": element_name(element),
             "text": text,
             "anchor": anchor,
-            "fontSize": font_size
+            "fontSize": font_size,
+            "angleDeg": angle_deg
         }),
     );
 }

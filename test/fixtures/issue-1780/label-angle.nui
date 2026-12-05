@@ -1,0 +1,67 @@
+nui 1
+
+group RightAngle {
+  point Anchor = coordinate(x: 7, y: 6)
+  text Label = label(text: "AB\n日本", anchor: Anchor, size: 4, angleDeg: 90)
+}
+
+group Omitted {
+  point Anchor = coordinate(x: 27, y: 6)
+  text Label = label(text: "AB\n日本", anchor: Anchor, size: 4)
+}
+
+group ZeroAngle {
+  point Anchor = coordinate(x: 47, y: 6)
+  text Label = label(text: "AB\n日本", anchor: Anchor, size: 4, angleDeg: 0)
+}
+
+group Positive {
+  point Anchor = coordinate(x: 7, y: 26)
+  text Label = label(text: "AB\n日本", anchor: Anchor, size: 4, angleDeg: 30)
+}
+
+group Negative {
+  point Anchor = coordinate(x: 27, y: 26)
+  text Label = label(text: "AB\n日本", anchor: Anchor, size: 4, angleDeg: -30)
+}
+
+group HalfTurn {
+  point Anchor = coordinate(x: 47, y: 26)
+  text Label = label(text: "AB\n日本", anchor: Anchor, size: 4, angleDeg: 180)
+}
+
+group FullTurn {
+  point Anchor = coordinate(x: 67, y: 26)
+  text Label = label(text: "AB\n日本", anchor: Anchor, size: 4, angleDeg: 360)
+}
+
+const LabelAngle: number = 0
+group Editable {
+  text Label = label(text: "AB\n日本", anchor: (7, 6), size: 4, angleDeg: LabelAngle)
+}
+
+group ExportLabel {
+  point Origin = coordinate(x: 2, y: 3)
+  point Anchor = coordinate(x: 7, y: 6)
+  line AxisX = segment(start: Anchor, end: (11, 6))
+  line AxisY = segment(start: Anchor, end: (7, 2))
+  text Label = label(text: "AB\n日本", anchor: Anchor, size: 4, angleDeg: 30)
+}
+
+layout Ordinary {
+  place ExportLabel(origin: ExportLabel::Origin, at: (40, 226), scale: 2, angle: 45, mirror: false)
+}
+svg OrdinarySvg(layout: Ordinary, layers: [default], margin: 1)
+print OrdinaryPdf(layout: Ordinary, layers: [default], paper: a4, orientation: portrait, overlap: 10)
+
+layout Reflected {
+  place ExportLabel(origin: ExportLabel::Origin, at: (40, 226), scale: 2, angle: 45, mirror: true)
+}
+svg ReflectedSvg(layout: Reflected, layers: [default], margin: 1)
+print ReflectedPdf(layout: Reflected, layers: [default], paper: a4, orientation: portrait, overlap: 10)
+
+layout Both {
+  place ExportLabel(origin: ExportLabel::Origin, at: (40, 226), scale: 2, angle: 45, mirror: both)
+}
+svg BothSvg(layout: Both, layers: [default], margin: 1)
+print BothPdf(layout: Both, layers: [default], paper: a4, orientation: portrait, overlap: 10)

@@ -37,7 +37,7 @@ import {
   sampleOffsetLineScreenPoints,
   samplePolylineScreenPoints,
   screenSpaceCumulativeLengthMidpoint,
-  textHitBounds
+  textHitCorners
 } from "./DrawingCanvasHitTest";
 import { type ViewportSize, worldToScreen } from "./canvasViewport";
 import type {
@@ -328,14 +328,14 @@ export const useCanvasOverlayData = ({
         representativeScreen: screenSpaceCumulativeLengthMidpoint(points, points[0])
       })),
       ...overlayTexts.map(({ text, screen, fontSizePx }) => {
-        const bounds = textHitBounds({ text: text.text, screen, fontSizePx });
+        const [first, , opposite] = textHitCorners({ text: text.text, screen, fontSizePx, angleDeg: text.angleDeg });
         return {
           elementId: text.elementId,
           name: normalizedIdentityName(text.name),
           kind: "text" as const,
           representativeScreen: {
-            x: bounds.left + bounds.width / 2,
-            y: bounds.top + bounds.height / 2
+            x: (first!.x + opposite!.x) / 2,
+            y: (first!.y + opposite!.y) / 2
           }
         };
       }),

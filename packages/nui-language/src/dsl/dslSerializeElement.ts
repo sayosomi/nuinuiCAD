@@ -107,6 +107,7 @@ const ordinaryArgText = (element: CadElement, parameterKey: string, refs: DslSer
 const shouldSerializeConstructionArg = (element: CadElement, arg: DslArgSpec) => {
   if (arg.special) return true;
   const key = arg.parameterKey ?? arg.arg;
+  if (element.type === "text" && key === "angleDeg") return element.angleDeg !== undefined;
   if (element.type === "lineTangentOffsetPoint" && (key === "tangentAngleDeg" || key === "curveSide")) {
     return key === "curveSide" ? element.curveSide !== undefined : element.curveSide === undefined;
   }

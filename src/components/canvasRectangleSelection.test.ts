@@ -91,6 +91,20 @@ describe("Canvas rectangle membership", () => {
     expect(members("crossing", input)).toEqual(["contained-image", "surrounding-image"]);
   });
 
+  it("uses the rotated label quad for Window and Crossing rather than its enclosing AABB", () => {
+    const texts = [{ text: { elementId: "label", text: "AB\n日本", angleDeg: -30 },
+      screen: { x: 7, y: -6 }, fontSizePx: 4 }];
+    const member = (rectangle: CanvasRectangleMembershipInput["rectangle"], mode: CanvasRectangleMembershipInput["mode"]) =>
+      canvasRectangleMemberIds({ rectangle, mode, texts });
+    const full = { left: 2, right: 15, top: -7, bottom: 6 };
+    const inside = { left: 7.5, right: 8.5, top: -0.5, bottom: 0.5 };
+    const aabbOnly = { left: 2.8, right: 3.2, top: -5.2, bottom: -4.8 };
+    expect(member(full, "window")).toEqual(["label"]);
+    expect(member(inside, "window")).toEqual([]);
+    expect(member(inside, "crossing")).toEqual(["label"]);
+    expect(member(aabbOnly, "crossing")).toEqual([]);
+  });
+
   it("uses the shared text hit bounds for Window and Crossing semantics", () => {
     const input = {
       texts: [

@@ -45,6 +45,17 @@ describe("construction numeric typed-expression bridge", () => {
     expect(errorCodes(result)).toEqual([]);
   });
 
+  it.each([
+    ["wrong type", 'const Turn: string = "left"', "Turn"],
+    ["unresolved reference", "", "Missing"],
+    ["cyclic reference", "const Turn: number = Spin\nconst Spin: number = Turn", "Turn"]
+  ])("rejects a label angle with %s through the canonical numeric compiler", (_reason, bindings, angle) => {
+    const source = ["nui 1", bindings, `text Note = label(text: "AB", anchor: none, size: 4, angleDeg: ${angle})`].join("\n");
+    const result = compile(source);
+    expect(errorCodes(result).length).toBeGreaterThan(0);
+    expect(errorCodes(result)).not.toContain("unknown-construction-argument");
+  });
+
   it("reserves pi against a numeric declaration", () => {
     const result = compile([
       "nui 1",

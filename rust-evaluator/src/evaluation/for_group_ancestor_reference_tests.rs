@@ -415,3 +415,27 @@ fn does_nothing_when_the_current_invocation_map_is_empty() {
 
     assert_eq!(element, before);
 }
+
+#[test]
+fn remaps_the_label_angle_reference_without_remapping_the_caption() {
+    let id_map = HashMap::from([("axis".to_owned(), "axis@outer:1".to_owned())]);
+    let mut label = json!({
+        "id": "tag",
+        "type": "text",
+        "text": "axis",
+        "anchor": null,
+        "fontSize": 4,
+        "angleDeg": { "kind": "expression", "expression": "axis.length + 10" }
+    });
+    remap_ancestor_element_references(&mut label, &id_map);
+    assert_eq!(
+        label["angleDeg"]["expression"],
+        json!("axis@outer:1.length + 10")
+    );
+    assert_eq!(label["text"], json!("axis"));
+
+    let mut omitted = json!({ "id": "old", "type": "text", "text": "axis", "fontSize": 4 });
+    let original = omitted.clone();
+    remap_ancestor_element_references(&mut omitted, &id_map);
+    assert_eq!(omitted, original);
+}

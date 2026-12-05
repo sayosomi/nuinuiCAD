@@ -1,5 +1,5 @@
 import type { ElementId } from "../types/geometry";
-import { textHitBounds, type ScreenPoint } from "./DrawingCanvasHitTest";
+import { textHitBounds, textHitCorners, type ScreenPoint } from "./DrawingCanvasHitTest";
 
 export type ScreenSelectionRectangle = {
   left: number;
@@ -23,7 +23,7 @@ export type CanvasRectangleMembershipInput = {
   polylines?: ReadonlyArray<{ polyline: GeometryIdentity; points: readonly ScreenPoint[] }>;
   images?: ReadonlyArray<{ image: GeometryIdentity; corners: readonly ScreenPoint[] }>;
   texts?: ReadonlyArray<{
-    text: GeometryIdentity & { text: string };
+    text: GeometryIdentity & { text: string; angleDeg?: number };
     screen: ScreenPoint;
     fontSizePx: number;
   }>;
@@ -228,6 +228,12 @@ export const canvasRectangleMemberIds = ({
     addIf(polyline.elementId, polylineMatches(sampledPoints, rectangle, mode));
   }
   for (const { text, screen, fontSizePx } of texts) {
+    if (text.angleDeg) {
+      addIf(text.elementId, polygonMatches(
+        textHitCorners({ text: text.text, screen, fontSizePx, angleDeg: text.angleDeg }), rectangle, mode
+      ));
+      continue;
+    }
     const bounds = textHitBounds({ text: text.text, screen, fontSizePx });
     const textRectangle = normalizedRectangle({
       left: bounds.left,

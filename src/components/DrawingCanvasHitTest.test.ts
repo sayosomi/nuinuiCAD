@@ -148,6 +148,13 @@ describe("screen-space identity representative helpers", () => {
     expect(screenSpaceCumulativeLengthMidpoint([], { x: 7, y: 8 })).toEqual({ x: 7, y: 8 });
   });
 
+  it("hits the rotated text block, not its axis-aligned bounding box", () => {
+    const texts = [{ text: { elementId: "label", text: "AB\n日本", angleDeg: 30 }, screen: { x: 100, y: 100 }, fontSizePx: 4 }];
+    const pick = (x: number, y: number) => hitTestCanvasGeometryAll({ screen: { x, y }, texts, lines: [], points: [] }).map(hit => hit.elementId);
+    expect(pick(105, 102)).toEqual(["label"]);
+    expect(pick(100.1, 96.1)).toEqual([]);
+  });
+
   it("shares text hit bounds for the label representative center", () => {
     const bounds = textHitBounds({ text: "abc\ndef", screen: { x: 10, y: 20 }, fontSizePx: 10 });
     expect(bounds.left + bounds.width / 2).toBeCloseTo(19.3, 12);

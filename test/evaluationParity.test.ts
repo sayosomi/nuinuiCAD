@@ -171,6 +171,58 @@ it("preserves selected stages through immutable geometry aliases", async () => {
 }, runRustParity ? 30000 : undefined);
 
 describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", () => {
+  it("#1780 evaluates label angles, including a forward typed reference, in TS and Rust", async () => {
+    const sourceFor = (value: number) => [
+      "nui 1",
+      'text Default = label(text: "AB", anchor: (7, 6), size: 4)',
+      'text Explicit = label(text: "AB", anchor: (7, 6), size: 4, angleDeg: 0)',
+      'text Expression = label(text: "AB", anchor: (7, 6), size: 4, angleDeg: Turn + 30)',
+      `const Turn: number = ${value}`,
+      'text Negative = label(text: "日本", anchor: (7, 6), size: 4, angleDeg: -30)',
+      'text FullTurn = label(text: "日本", anchor: (7, 6), size: 4, angleDeg: 360)'
+    ].join("\n");
+    for (const value of [60, -60]) {
+      const fixture = fixtureFromSource(sourceFor(value));
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+      const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+      expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+      const result = evaluationPayloadToResult(rustPayload);
+      expect(result.errors).toEqual([]);
+      const angles = new Map([["Default", 0], ["Explicit", 0], ["Expression", value + 30], ["Negative", -30], ["FullTurn", 360]]);
+      for (const [name, angleDeg] of angles) {
+        const label = fixture.elements.find(element => element.name === name)!;
+        expect(result.computedGeometry.get(label.id)).toMatchObject({
+          kind: "text", angleDeg, anchor: { x: 7, y: 6 }
+        });
+      }
+    }
+  });
+
+  it("#1780 preserves angle-only parameter bindings for separate Module occurrences", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module LabelPanel(turn: number, caption: string) {",
+      "  point LabelAnchor = coordinate(x: 7, y: 6)",
+      "  text Tag = label(text: caption, anchor: LabelAnchor, size: 4, angleDeg: turn)",
+      "}",
+      'instance Forward = LabelPanel(turn: 90, caption: "AB")',
+      'instance Backward = LabelPanel(turn: -30, caption: "AB")'
+    ].join("\n"));
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    const production = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(production)).toEqual(normalizeParityPayload(reference));
+    const result = evaluationPayloadToResult(production);
+    expect(result.errors).toEqual([]);
+    const labels = [...result.computedGeometry.values()].filter(geometry => geometry.kind === "text");
+    expect(labels).toHaveLength(2);
+    expect(new Set(labels.map(label => label.elementId)).size).toBe(2);
+    expect(labels.map(label => label.angleDeg).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([-30, 90]);
+  });
+
   it("evaluates mirrorCopy as disconnected display-only preview groups", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
