@@ -341,6 +341,16 @@ code, configuration, generated artifacts, or runtime behavior,
 lint, parity, or Rust suites for such changes unless the Task explicitly
 requires them.
 
+### Verification allocation and activation
+
+The allocation below takes effect only after the product and dev-context policy
+changes have merged and been verified on authoritative main, and
+[dev-context #356](https://github.com/sayosomi/dev-context/issues/356) records
+its explicit activation checkpoint. A merge of this file alone does not change
+any local verification obligation.
+
+#### Local obligations before activation
+
 For TypeScript, TSX, JavaScript, or executable DSL implementation changes, run
 focused tests first. Run `npm run build` when production TypeScript, types, or
 bundle/build inputs change. Run `npm run lint` when linted source or lint
@@ -365,6 +375,62 @@ requires them.
 
 If a required check cannot be run or fails for an unrelated existing reason,
 report that clearly.
+
+#### Pre-push local verification after activation
+
+Before implementation, identify required verification from affected owners and
+the Task contract. Assign each gate to local execution or an equivalent required
+CI step. Record the command, responsible phase, coverage, and intended
+evidence. Do not rewrite an existing Task's explicit commands, execution
+environment, repeat count, or measurement conditions through this allocation.
+
+Run focused regressions for the changed behavior and affected owners first,
+including focused Rust tests for Rust changes. Keep the independent oracle,
+base-fail/candidate-pass evidence where required, and repeated focused checks for
+lifecycle and race-sensitive changes. Run any focused build, type, or lint
+checks needed for the specific change. Run `git diff --check` and review the
+diff. Tie local results to the content being pushed and rerun affected focused
+gates after corrections. Report a failed, unavailable, or incomplete required
+check distinctly from a pass.
+
+Do not duplicate broad checks before push when equivalent, required CI will run
+them before merge. Keep explicitly local Task checks, host-specific or native
+verification without an equivalent CI step and environment, macOS-specific
+failure/performance/parallel-stability evidence, and any gate whose equivalence
+is unproven. Human Manual E2E is never replaced by CI.
+
+#### Required pre-merge verification after activation
+
+Keep the same verification triggers and breadth. When equivalent CI coverage
+is available, require the following actual checks before merge:
+
+| Required gate | Trigger and equivalent CI coverage |
+| --- | --- |
+| `npm run build` | Production TypeScript, types, or bundle/build inputs change. Require Node Build. |
+| `npm run lint` | Linted source or lint configuration changes. Require Node Lint. |
+| Full `npm test` | Broad or cross-cutting change, shared parser/compiler/document/runtime infrastructure, explicit full-regression gate, or final cutover/regression milestone. Require full Node and its existing lifecycle stress step (`full_node`); changed-only tests are not equivalent. |
+| `npm run test:parity` | Evaluation semantics, evaluation payload conversion, Rust eligibility, or shared TypeScript-reference/Rust evaluator behavior changes. Require real Rust parity (`parity`); do not add this gate for docs-only, UI-only, or unrelated source changes. |
+| Rust formatting and check | Rust changes require the evaluator formatting and check steps (`rust`), in addition to local focused Rust tests. |
+| Broad Rust regression and `cargo clippy --all-targets -- -D warnings` | Broad Rust changes, shared evaluation/runtime infrastructure, a final regression gate, or an explicit Task requirement. Require the Rust regression and Clippy steps. Use nextest plus Cargo doctests only for coverage and process semantics proven equivalent under [#1858](https://github.com/sayosomi/nuinuiCAD/issues/1858). Retain explicitly required Cargo tests and unproven process or environment cases. |
+| Host-specific packaging, native-boundary, DSL reference, and other explicit gates | Keep the existing triggers, including host configuration changes, native command registration, release-build behavior, and explicit Task gates. Use CI only where its actual step and environment are equivalent; otherwise keep required local execution. |
+
+A topic-branch push does not establish CI; use a PR targeting `main`. When
+automatic selection does not cover a required gate, add the needed non-empty
+subset of `full-node`, `parity`, and `rust` in an exact-HEAD
+`CI-Verification` Git trailer. The trailer only adds coverage; it cannot
+select arbitrary commands or the VS Code gate. A Task's verification
+requirements, not the trailer or the classifier, determine what must run.
+Re-evaluate selection and the needed trailer on each replacement HEAD. Do not
+force-push, add unrelated changes, or use empty filler commits to force CI.
+
+Before the ordinary protected merge, verify the independent review on exact
+pushed HEAD, the PR base and tested merge commit, and the automatic, requested,
+and effective CI selection. Verify every required job and step actually
+succeeded for that revision. An intentional skip of an inapplicable gate is
+different from a required skip. Aggregate green alone, a required gate that
+is pending, missing, skipped, failed or cancelled, identity drift, or unknown
+evidence does not authorize merge. Correct coverage gaps through the normal
+authorized correction, verification and independent re-review path.
 
 Reassess investigation and migration tests or fixtures when their role ends.
 Before consolidation or removal, preserve active consumers, distinct
