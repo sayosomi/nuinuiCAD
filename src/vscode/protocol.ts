@@ -215,6 +215,7 @@ export const parseVscodeWebviewSurfaceKind = (value: unknown): VscodeWebviewSurf
 /** Dual identity for the already-requested last-good Canvas frame. Never
  * interchangeable with current evaluation/diagnostics authority. */
 export type VscodeCanvasStaleRustIdentity = {
+  incarnationId: string;
   hostDocumentUri: string;
   documentVersion: number;
   currentGraphRevision: number;
@@ -485,9 +486,10 @@ export type ExtensionToVscodeMessage =
     }
   | {
     type: "rustEvaluationResponse"; id: number; payload: unknown;
+    staleIncarnationId?: string;
     retainedErrorGeometry?: readonly import("../model/canvasOccurrencePresentation").CanvasErrorShape[];
   }
-  | { type: "rustEvaluationError"; id: number; error: string }
+  | { type: "rustEvaluationError"; id: number; error: string; staleIncarnationId?: string }
   | { type: "benchmarkConfig"; config: VscodeBenchmarkConfig }
   | { type: "canvasOpenCaptureConfig"; config: CanvasOpenPanelConfig }
   | VscodeExtensionToOutputPreviewMessage;

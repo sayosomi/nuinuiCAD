@@ -260,6 +260,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
   canvasCurrentGraphIdentityKey?: string;
   graphDiagnosticRequest?: CanvasGraphDiagnosticRequest;
   staleCopyEvaluation?: CanvasStaleCopyEvaluation;
+  lastStaleRustRequest?: { incarnationId: string; id: number };
   referencePickGraphReuse?: ReferencePickGraphEvaluationReuse;
   referenceCopy?: ReturnType<typeof createCanvasReferenceCopyFeature>;
   disposables: vscode.Disposable[];
@@ -753,14 +754,14 @@ export const activate = (
   ): CanvasStaleCopyEvaluation | null => {
     const identity = message.canvasStaleGraphIdentity;
     if (!identity || message.canvasGraphIdentity || benchmarkConfig || canvasOpenConfig ||
-        !Number.isSafeInteger(message.id) || message.id <= 0 ||
         identity.hostDocumentUri !== session.hostDocumentUri ||
         identity.documentVersion !== session.document.version ||
         sessions.get(session.documentUri, "canvas") !== session) return null;
-    const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+    const { incarnationId } = identity;
     const continuity = activeVscodeMultiDocumentHost()?.staleCanvasReferenceContinuityFor(session.document);
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
-    if (!incarnationId || !continuity || publication?.status !== "current" ||
+    if (!surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId) ||
+        !continuity || publication?.status !== "current" ||
         publication.documentVersion !== identity.documentVersion || publication.hostDocumentUri !== identity.hostDocumentUri ||
         publication.graph.rootDocumentId !== identity.hostDocumentUri ||
         publication.graph.revision !== identity.currentGraphRevision ||
@@ -780,9 +781,25 @@ export const activate = (
     session: WebviewSession,
     message: Extract<VscodeToExtensionMessage, { type: "rustEvaluationRequest" }>
   ): Promise<void> => {
+    const staleIdentity = message.canvasStaleGraphIdentity;
+    const staleIncarnationId = staleIdentity?.incarnationId;
+    if (staleIdentity && (typeof staleIncarnationId !== "string" || !staleIncarnationId ||
+        !Number.isSafeInteger(message.id) || message.id <= 0)) return;
+    // A replaced Webview cannot supersede the new sender's proof, even
+    // when the same numeric request ID and publication are used.
+    const senderRetired = () => session.surfaceKind === "canvas" && typeof staleIncarnationId === "string" &&
+      surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession, staleIncarnationId);
+    if (senderRetired()) return;
+    const confirmedStaleSender = session.surfaceKind === "canvas" && typeof staleIncarnationId === "string" &&
+      surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, staleIncarnationId);
+    if (confirmedStaleSender) {
+      const last = session.lastStaleRustRequest;
+      if (last?.incarnationId === staleIncarnationId && message.id <= last.id) return;
+      session.lastStaleRustRequest = { incarnationId: staleIncarnationId, id: message.id };
+    }
     const capture = session.surfaceKind === "canvas" ? session.canvasOpenCapture : undefined;
-    const staleCopyRequest = session.surfaceKind === "canvas" ? staleCopyEvaluationFor(session, message) : null;
-    if (session.surfaceKind === "canvas") {
+    const staleCopyRequest = confirmedStaleSender ? staleCopyEvaluationFor(session, message) : null;
+    if (session.surfaceKind === "canvas" && (!staleIdentity || confirmedStaleSender)) {
       if (session.staleCopyEvaluation || staleCopyRequest) session.referenceCopy?.invalidate();
       session.staleCopyEvaluation = staleCopyRequest ?? undefined;
     }
@@ -858,6 +875,7 @@ export const activate = (
         }
       }
       const payload = await (reuseAttempt.shared?.entry.payload ?? ordinary ?? send());
+      if (senderRetired()) return;
       let retainedErrorGeometry: ReturnType<VscodeMultiDocumentHost["recordCanvasEvaluationShapes"]> | undefined;
       if (session.surfaceKind === "canvas" && graphRequest && session.graphDiagnosticRequest === graphRequest &&
         sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document) &&
@@ -885,6 +903,7 @@ export const activate = (
       }
       const delivered = session.panel.webview.postMessage({
         type: "rustEvaluationResponse", id: message.id, payload,
+        ...(staleIdentity ? { staleIncarnationId } : {}),
         ...(retainedErrorGeometry?.length ? { retainedErrorGeometry } : {})
       } satisfies ExtensionToVscodeMessage);
       if (session.surfaceKind === "canvas" && staleCopyRequest) {
@@ -905,8 +924,10 @@ export const activate = (
         status: "failed",
         serviceMs: Math.max(0, performance.now() - requestStartedAt)
       });
+      if (senderRetired()) return;
       void session.panel.webview.postMessage({
         type: "rustEvaluationError",
+        ...(staleIdentity ? { staleIncarnationId } : {}),
         id: message.id,
         error: error instanceof Error ? error.message : String(error)
       } satisfies ExtensionToVscodeMessage);

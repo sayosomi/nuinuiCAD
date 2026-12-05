@@ -166,7 +166,7 @@ export class VscodeRustTransport {
   handleMessage(message: ExtensionToVscodeMessage): boolean {
     if (message.type !== "rustEvaluationResponse" && message.type !== "rustEvaluationError") return false;
     const request = this.inFlight;
-    if (!request || request.id !== message.id) return false;
+    if (!request || request.id !== message.id || request.staleGraph?.incarnationId !== message.staleIncarnationId) return false;
     this.observePhase("rustResponseReceived", request);
     this.inFlight = null;
     if (message.type === "rustEvaluationError") request.reject(new Error(message.error));

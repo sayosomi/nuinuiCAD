@@ -4,6 +4,7 @@ import { dslLintCallsForTest, resetDslLintCallsForTest } from "../../packages/nu
 import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import { setDslCompilerEntryObserverForTest } from "../../packages/nui-language/test-support/mockDslCompilerEntry";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
+import { referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
@@ -3118,12 +3119,12 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["saved change before final confirmation", "Source edit during late request", "saved change during late request", "failed late request"] as const)(
+  it.each(["saved change before final confirmation", "Source edit during late request", "saved change during late request", "failed late request", "replacement incarnation", "error payload"] as const)(
     "#1743 proves stale text through native copy and rejects %s", async race => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1743-copy-")));
     const rootPath = join(directory, "stage8.nui");
     const libraryPath = join(directory, "mini_lib.nui");
-    const source = issue1743Stage8;
+    const source = issue1743Stage8 + "\nline Hidden = segment(start: Base, end: (30, 10), visible: false)\n";
     const graphHost = createVscodeModuleMultiDocumentHost();
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -3173,16 +3174,21 @@ describe("VS Code production document lifecycle", () => {
       const continuity = graphHost.staleCanvasReferenceContinuityFor(document as unknown as vscode.TextDocument);
       expect(continuity).not.toBeNull();
       const hostDocumentUri = String(publication.graph.rootDocumentId);
+      const incarnationId = canvas.incarnationId!;
       const envelope = {
-        hostDocumentUri, documentVersion: document.version,
+        incarnationId, hostDocumentUri, documentVersion: document.version,
         currentGraphRevision: publication.graph.revision,
         currentSourceRevision: publication.graph.rootSource.sourceRevision,
         oldGraphRevision: runtime.graphRevision, oldSourceRevision: runtime.rootSourceRevision
       };
-      const incarnationId = canvas.incarnationId!;
       const compiled = continuity!.oldCompiled;
       const element = compiled.document!.elements.find(e => e.name === "Tip")!;
       const origin = compiled.moduleMaterialization!.originByRuntimeElementId.get(element.id)!;
+      const choose = (name: string) => {
+        const row = compiled.document!.elements.find(e => e.name === name)!;
+        const owner = referencePickIdentityForSelectedElement(compiled, row.id)!.identity;
+        return { runtimeElementId: row.id, owner };
+      };
       const identity = {
         generation: 1, incarnationId, documentVersion: document.version, hostDocumentUri,
         normalizedSource: broken, runtimeElementId: element.id,
@@ -3192,7 +3198,7 @@ describe("VS Code production document lifecycle", () => {
         }
       };
       const proofFor = async (generation: number, nextIdentity = identity) => {
-        await handle({ type: "canvasReferenceCopyProof", generation, incarnationId, identity: { ...nextIdentity, generation } });
+        await handle({ type: "canvasReferenceCopyProof", generation, incarnationId: nextIdentity.incarnationId, identity: { ...nextIdentity, generation } });
         return messages().findLast(message => message.type === "canvasReferenceCopyProofResult" && message.generation === generation);
       };
       const input = runtime.preparedRustEvaluation.input;
@@ -3249,6 +3255,77 @@ describe("VS Code production document lifecycle", () => {
       await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
       expect(messages().filter(message => message.type === "canvasReferenceCopyOpen")).toHaveLength(acceptedCount);
 
+      if (race === "replacement incarnation") {
+        const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
+        const selection = (name: string) => {
+          const row = choose(name);
+          return { ...identity, runtimeElementId: row.runtimeElementId, staleGraph: {
+            ...identity.staleGraph, sourceDocumentId: String(row.owner.sourceDocumentId),
+            sourceStatementId: row.owner.sourceStatementId, instancePath: row.owner.instancePath
+          } };
+        };
+        const sentinel = () => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N::Tip"]]);
+        for (const [index, refused] of [
+          selection("Hidden"),
+          { ...identity, runtimeElementId: "not-an-old-evaluation-member" },
+          { ...identity, graph: { graphRevision: envelope.currentGraphRevision, sourceRevision: envelope.currentSourceRevision,
+            rootDocumentId: hostDocumentUri, evaluationRequestId: 42, sourceDocumentId: hostDocumentUri, instancePath: [] } },
+          { ...identity, localGraph: { graphRevision: envelope.currentGraphRevision, sourceRevision: envelope.currentSourceRevision } }
+        ].entries()) {
+          expect(await proofFor(7 + index, refused)).toMatchObject({ leaves: [] });
+          await command();
+          expect(messages().filter(message => message.type === "canvasReferenceCopyOpen")).toHaveLength(acceptedCount);
+          sentinel();
+        }
+
+        let finishOld!: () => void;
+        const oldBarrier = new Promise<void>(resolve => { finishOld = resolve; });
+        evaluate.mockImplementationOnce(async oldInput => {
+          await oldBarrier;
+          return rust.evaluateInput(oldInput);
+        });
+        const old = handle({ type: "rustEvaluationRequest", id: 43, input, canvasStaleGraphIdentity: envelope });
+        await vi.waitFor(() => expect(evaluate).toHaveBeenCalledTimes(6));
+        const replacement = "replacement-1743-incarnation";
+        await handle({ type: "webviewReady", incarnationId: replacement });
+        await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+        const next = selection("Visible");
+        const replacementIdentity = { ...next, incarnationId: replacement,
+          staleGraph: { ...next.staleGraph, incarnationId: replacement, evaluationRequestId: 43 } };
+        await handle({ type: "rustEvaluationRequest", id: 43, input, canvasStaleGraphIdentity: envelope });
+        expect(evaluate).toHaveBeenCalledTimes(6);
+        expect(await proofFor(1, replacementIdentity)).toMatchObject({ leaves: [] });
+        await command();
+        sentinel();
+
+        const request = { type: "rustEvaluationRequest", id: 43, input,
+          canvasStaleGraphIdentity: { ...envelope, incarnationId: replacement } };
+        await handle(request);
+        // Replayed current ID and late completion from a retired sender must
+        // neither publish a colliding response nor replace the accepted proof.
+        await handle(request);
+        finishOld();
+        await old;
+        expect(evaluate).toHaveBeenCalledTimes(7);
+        expect(messages().filter(message => message.type === "rustEvaluationResponse" && message.id === 43)).toEqual([
+          expect.objectContaining({ staleIncarnationId: replacement })
+        ]);
+        const visibleProof = await proofFor(2, replacementIdentity);
+        expect(visibleProof).toMatchObject({ unverified: true });
+        if (visibleProof?.type !== "canvasReferenceCopyProofResult") throw Error("missing visible proof");
+        const visibleLeaf = visibleProof.leaves.find(item => item.sourceText === "Visible.start");
+        expect(visibleLeaf).toBeDefined();
+        await command();
+        const visibleOpen = messages().findLast(message => message.type === "canvasReferenceCopyOpen");
+        if (visibleOpen?.type !== "canvasReferenceCopyOpen") throw Error("missing replacement invocation");
+        await handle({ ...visibleOpen, type: "canvasReferenceCopyLeaf", leafKey: visibleLeaf!.key });
+        sentinel();
+        await handle({ ...visibleOpen, type: "canvasReferenceCopyConfirmed", leafKey: visibleLeaf!.key });
+        await handle({ ...visibleOpen, type: "canvasReferenceCopyConfirmed", leafKey: visibleLeaf!.key });
+        expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N::Tip"], ["Visible.start"]]);
+        return;
+      }
+
       if (race === "saved change before final confirmation") {
         expect(await proofFor(7)).toMatchObject({ unverified: true });
         await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
@@ -3265,7 +3342,11 @@ describe("VS Code production document lifecycle", () => {
         evaluate.mockImplementationOnce(async lateInput => {
           await lateBarrier;
           if (race === "failed late request") throw new Error("simulated Rust failure");
-          return rust.evaluateInput(lateInput);
+          const payload = await rust.evaluateInput(lateInput);
+          if (race !== "error payload") return payload;
+          // The real old response still contains usable geometry, but a
+          // returned Rust evaluation failure must not lend it any authority.
+          return { ...payload, errors: [{ elementId: element.id, message: "controlled old evaluation failure" }] };
         });
         const late = handle({ type: "rustEvaluationRequest", id: 43, input, canvasStaleGraphIdentity: envelope });
         await vi.waitFor(() => expect(evaluate).toHaveBeenCalledTimes(6));
@@ -3296,18 +3377,18 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
-  it("#1743 keeps healthy current-partial references on the ordinary native copy path", async () => {
+  it.each(["start", "end"] as const)("#1743 keeps healthy current-partial Missing.%s references on the ordinary native copy path", async missingKey => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1743-partial-")));
     const rootPath = join(directory, "stage8.nui");
-    const source = issue1743Stage8.replace("Visible.start", "Missing.start");
+    const source = issue1743Stage8.replace("Visible.start", `Missing.${missingKey}`);
     const host = createVscodeModuleMultiDocumentHost();
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     let panel: TestPanel | undefined;
     try {
-      await writeFile(rootPath, source);
+      await writeFile(rootPath, issue1743Stage8);
       await writeFile(join(directory, "mini_lib.nui"), issue1743MiniLib);
-      const doc = documentFor(rootPath, `file://${rootPath}`, source);
+      const doc = documentFor(rootPath, `file://${rootPath}`, issue1743Stage8);
       doc.languageId = "nui";
       const editor = editorFor(doc);
       mocks.evaluateRust = rust.evaluateInput;
@@ -3316,6 +3397,7 @@ describe("VS Code production document lifecycle", () => {
         diagnosticsStateFor: vi.fn(candidate => host.diagnosticsStateFor(candidate)),
         onDiagnosticsChanged: vi.fn(),
         isCanvasEvaluationOnlyFor: vi.fn(candidate => host.isCanvasEvaluationOnlyFor(candidate)),
+        recordCanvasEvaluationShapes: vi.fn((candidate, revision, payload) => host.recordCanvasEvaluationShapes(candidate, revision, payload)),
         isCanvasGraphCommitAuthorityCurrent: vi.fn((candidate, authority) => host.isCanvasGraphCommitAuthorityCurrent(candidate, authority))
       };
       setup(false, editor, [doc], undefined, () => host.start());
@@ -3326,20 +3408,33 @@ describe("VS Code production document lifecycle", () => {
       const messages = () => canvas.webview.postMessage.mock.calls.map(([m]) => m as ExtensionToVscodeMessage);
       await handle({ type: "webviewReady" });
       await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
-      const publication = await vi.waitFor(() => {
+      const graphFor = (partial: boolean) => vi.waitFor(() => {
         const found = messages().findLast(message => message.type === "multiDocumentGraphPublication" &&
-          message.status === "current" && message.canvasRuntime?.partialEvaluation);
+          message.status === "current" && message.documentVersion === doc.version && message.canvasRuntime &&
+          Boolean(message.canvasRuntime.partialEvaluation) === partial);
         if (found?.type !== "multiDocumentGraphPublication" || found.status !== "current" || !found.canvasRuntime) {
-          throw Error("expected current partial graph");
+          throw Error("expected matching graph");
         }
         return found;
       });
-      const input = publication.canvasRuntime!.preparedRustEvaluation.input;
-      const hostDocumentUri = String(publication.graph.rootDocumentId);
+      const healthy = await graphFor(false);
+      const evaluatePublished = async (id: number, publication: typeof healthy) => {
+        const input = publication.canvasRuntime!.preparedRustEvaluation.input;
+        const hostDocumentUri = String(publication.graph.rootDocumentId);
+        const graph = { hostDocumentUri, documentVersion: publication.documentVersion, graphRevision: publication.graph.revision,
+          sourceRevision: publication.graph.rootSource.sourceRevision };
+        await handle({ type: "rustEvaluationRequest", id, input, canvasGraphIdentity: graph });
+        return { input, hostDocumentUri, graph };
+      };
+      await evaluatePublished(43, healthy);
+      doc.setSourceText(source);
+      doc.version += 1;
+      doc.isDirty = true;
+      emitDocumentChange(doc);
+      const publication = await graphFor(true);
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      const { input, hostDocumentUri, graph } = await evaluatePublished(44, publication);
       const documentVersion = doc.version;
-      const graph = { hostDocumentUri, documentVersion, graphRevision: publication.graph.revision,
-        sourceRevision: publication.graph.rootSource.sourceRevision };
-      await handle({ type: "rustEvaluationRequest", id: 44, input, canvasGraphIdentity: graph });
       const incarnationId = canvas.incarnationId!;
       const item = input.elements.find(element => element.name === "Visible")!;
       const identity = {
@@ -3361,11 +3456,34 @@ describe("VS Code production document lifecycle", () => {
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
       expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start");
       const probe = input.elements.find(element => element.name === "Probe")!;
+      const partialRustResponse = messages().findLast(message => message.type === "rustEvaluationResponse" && message.id === 44);
+      expect(partialRustResponse).toMatchObject({
+        retainedErrorGeometry: expect.arrayContaining([expect.objectContaining({ elementId: probe.id })])
+      });
+      if (partialRustResponse?.type !== "rustEvaluationResponse") throw Error("missing Rust result");
+      expect((partialRustResponse.payload as EvaluationPayload).computedGeometry.some(entry => entry.elementId === probe.id)).toBe(false);
       await handle({
         type: "canvasReferenceCopyProof", generation: 2, incarnationId,
         identity: { ...identity, generation: 2, runtimeElementId: probe.id }
       });
       expect(messages()).toContainEqual({ type: "canvasReferenceCopyProofResult", generation: 2, leaves: [] });
+      await command();
+      expect(messages().filter(message => message.type === "canvasReferenceCopyOpen")).toHaveLength(1);
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start");
+      // The retained error shape is real and visible to the renderer, but
+      // cannot be retagged with the last-good identity and copied as stale.
+      await handle({ type: "canvasReferenceCopyProof", generation: 3, incarnationId, identity: {
+        generation: 3, incarnationId, hostDocumentUri, documentVersion, normalizedSource: source, runtimeElementId: probe.id,
+        staleGraph: {
+          hostDocumentUri, documentVersion, currentGraphRevision: graph.graphRevision, currentSourceRevision: graph.sourceRevision,
+          oldGraphRevision: healthy.graph.revision, oldSourceRevision: healthy.graph.rootSource.sourceRevision,
+          evaluationRequestId: 44, sourceDocumentId: hostDocumentUri, instancePath: []
+        }
+      } });
+      expect(messages()).toContainEqual({ type: "canvasReferenceCopyProofResult", generation: 3, leaves: [] });
+      await command();
+      expect(messages().filter(message => message.type === "canvasReferenceCopyOpen")).toHaveLength(1);
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start");
     } finally {
       panel?.dispose();
       host.dispose();

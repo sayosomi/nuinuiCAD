@@ -1948,11 +1948,11 @@ line Joined = join(paths: ${paths}, closed: false)`;
             document as unknown as vscode.TextDocument, graphIdentity.graphRevision, payload
           ) : undefined;
           act(() => window.dispatchEvent(new MessageEvent("message", {
-            data: { type: "rustEvaluationResponse", id: message.id, payload, retainedErrorGeometry }
+            data: { type: "rustEvaluationResponse", id: message.id, payload, retainedErrorGeometry, staleIncarnationId: message.canvasStaleGraphIdentity?.incarnationId }
           })));
         },
         error => act(() => window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "rustEvaluationError", id: message.id, error: String(error) }
+          data: { type: "rustEvaluationError", id: message.id, error: String(error), staleIncarnationId: message.canvasStaleGraphIdentity?.incarnationId }
         })))
       );
     }) };
@@ -2099,6 +2099,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
         type: "rustEvaluationRequest",
         input: invalidPublication.canvasRuntime?.preparedRustEvaluation.input,
         canvasStaleGraphIdentity: {
+          incarnationId: canvas.props?.surfaceFeedbackIncarnationId,
           hostDocumentUri: invalidPublication.hostDocumentUri,
           documentVersion: invalidPublication.documentVersion,
           currentGraphRevision: invalidPublication.graph.revision,

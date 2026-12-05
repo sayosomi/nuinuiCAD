@@ -39,7 +39,7 @@ describe("VscodeRustTransport", () => {
     const staleInput = { elements: [] };
     const hostDocumentUri = "file:///workspace/stage8.nui";
     const stale = {
-      hostDocumentUri, documentVersion: 2, currentGraphRevision: 9, currentSourceRevision: 2,
+      incarnationId: "sender", hostDocumentUri, documentVersion: 2, currentGraphRevision: 9, currentSourceRevision: 2,
       oldGraphRevision: 4, oldSourceRevision: 1
     };
     transport.setCanvasStaleGraphIdentityForInput(staleInput, stale);
@@ -54,8 +54,11 @@ describe("VscodeRustTransport", () => {
     expect(post).toHaveBeenLastCalledWith({
       type: "rustEvaluationRequest", id: 2, input: staleInput, canvasStaleGraphIdentity: stale
     });
-    expect(transport.handleMessage({ type: "rustEvaluationResponse", id: 2, payload: {} })).toBe(true);
-    await pending;
+    expect(transport.handleMessage({ type: "rustEvaluationResponse", id: 2, payload: {} })).toBe(false);
+    expect(transport.handleMessage({ type: "rustEvaluationError", id: 2, error: "old error", staleIncarnationId: "retired" })).toBe(false);
+    expect(transport.handleMessage({ type: "rustEvaluationResponse", id: 2, payload: {}, staleIncarnationId: "retired" })).toBe(false);
+    expect(transport.handleMessage({ type: "rustEvaluationResponse", id: 2, payload: {}, staleIncarnationId: "sender" })).toBe(true);
+    await expect(pending).resolves.toEqual({});
   });
 
   it("advances the latest pending request after an error response", async () => {
