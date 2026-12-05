@@ -224,6 +224,8 @@ export const fallbackCreationRecipe = (type: CadElementType): CreationRecipe => 
   steps: [
     ...(elementTypesWithoutOwnDrawableGeometry.has(type) ? [] : [nameStep]),
     ...getParameterDefinitions(definitionElement(type))
+      // Optional label rotation is available in Source, not a new legacy creation prompt.
+      .filter(definition => type !== "text" || definition.key !== "angleDeg")
       .map(creationStepForDefinition)
       .filter((step): step is Exclude<CreationStep, { kind: "name" }> => step !== null)
   ]

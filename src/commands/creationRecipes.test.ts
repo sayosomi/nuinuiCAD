@@ -366,9 +366,15 @@ describe("creationRecipes", () => {
     for (const type of Object.keys(elementTypeLabels) as CadElementType[]) {
       const recipe = fallbackCreationRecipe(type);
       const defaultElement = createCadElement(type, [], { createId: () => `${type}-fallback-definition` });
-      const expected = getParameterDefinitions(defaultElement)
-        .filter((definition) => definition.kind in stepKindForParameterKind)
-        .map((definition) => [definition.key, stepKindForParameterKind[definition.kind as keyof typeof stepKindForParameterKind]]);
+      const definitions = getParameterDefinitions(defaultElement);
+      if (type === "text") {
+        expect(definitions).toEqual(expect.arrayContaining([expect.objectContaining({ key: "angleDeg", kind: "number" })]));
+      }
+      const expected = type === "text"
+        ? [["anchor", "point"], ["fontSize", "number"]]
+        : definitions
+          .filter((definition) => definition.kind in stepKindForParameterKind)
+          .map((definition) => [definition.key, stepKindForParameterKind[definition.kind as keyof typeof stepKindForParameterKind]]);
       const actual = recipe.steps
         .filter((step) => step.kind !== "name")
         .map((step) => [step.key, step.kind]);
