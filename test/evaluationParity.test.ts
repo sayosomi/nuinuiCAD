@@ -324,6 +324,63 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     }
   }, 30000);
 
+  it.each([false, true])("#1741 mixes Group, local and parameter path arrays inside a Module (indexed: %s)", async (indexed) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line External = segment(start: (31, 0), end: (34, 0))",
+      "module Pattern(Inputs: path[]) {",
+      "  point Axis1 = coordinate(x: 0, y: 0)",
+      "  point Axis2 = coordinate(x: 0, y: 10)",
+      "  group Piece {",
+      "    line Seam = segment(start: (2, 0), end: (6, 0))",
+      "  }",
+      "  line Local = segment(start: (11, 0), end: (14, 0))",
+      "  const Paths: path[] = [Local]",
+      `  line Copied = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Piece, Paths, Inputs${indexed ? ", Inputs[0]" : ""}])`,
+      "}",
+      "instance Draft = Pattern(Inputs: [External])"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+    const id = (name: string) => fixture.elements.find(element => element.name === name)!.id;
+    for (const payload of [tsPayload, rustPayload]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.mirrorCopyPreviews?.get(id("Copied"))?.groups.map(group => group.sourceElementId))
+        .toEqual((indexed ? ["Seam", "Local", "External", "External"] : ["Seam", "Local", "External"]).map(id));
+    }
+  }, 30000);
+
+  it.each([true, false])("#1741 preserves single indexed path members (with Group: %s)", async (includeGroup) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "group Piece {",
+      "  line Seam = segment(start: (2, 0), end: (6, 0))",
+      "}",
+      "line A = segment(start: (11, 0), end: (14, 0))",
+      "line B = segment(start: (21, 0), end: (24, 0))",
+      "const Paths: path[] = [A, B]",
+      `line Copied = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [${includeGroup ? "Piece, " : ""}Paths[1], A])`
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+    const id = (name: string) => fixture.elements.find(element => element.name === name)!.id;
+    const expected = (includeGroup ? ["Seam", "B", "A"] : ["B", "A"]).map(id);
+    for (const payload of [tsPayload, rustPayload]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.mirrorCopyPreviews?.get(id("Copied"))?.groups.map(group => group.sourceElementId)).toEqual(expected);
+    }
+  }, 30000);
+
   it("expands mirrorCopy group inputs in the owning Module identically in TypeScript and Rust", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

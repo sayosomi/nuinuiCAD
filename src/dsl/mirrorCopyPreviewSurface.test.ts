@@ -181,8 +181,8 @@ describe("#1741 bare mirrorCopy Group references", () => {
 
 
   it("rejects unresolved and non-path members rather than drawing a partial mirror", () => {
-    for (const invalid of ["Unknown", "Count", "Shell[0]"]) {
-      const source = specimen.replace("line Copied", "const Count: number = 3\nline Copied")
+    for (const invalid of ["Unknown", "Count", "Shell[0]", "Paths[99]"]) {
+      const source = specimen.replace("line Copied", "const Count: number = 3\nconst Paths: path[] = [Extra]\nline Copied")
         .replace("Shell::Piece, Extra", `Shell::Piece, ${invalid}`);
       const result = compile(source);
       if (!result.document) {

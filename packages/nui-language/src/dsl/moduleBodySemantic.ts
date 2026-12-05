@@ -55,7 +55,7 @@ const geometryArrayWholeReference = (
   source: string
 ): GeometryArrayWholeReference | null => {
   const parsed = parseDslSourceReference(source.trim());
-  if (parsed.kind !== "valid" || parsed.reference.property) return null;
+  if (parsed.kind !== "valid" || parsed.reference.property || parsed.reference.occurrenceIndex !== null) return null;
   const path = parseDslReferenceToken(parsed.reference.pathText);
   if (path.segments.length === 0) return null;
 
@@ -123,6 +123,14 @@ export const analyzeModuleBody = (
         options?.role === "lineReferenceList" &&
         geometryArrayWholeReference(input, statementIndex, rawValue)
       ) {
+        // Mixed mirrorCopy lists lower each member in authored order, so a
+        // valid array member needs its typed site rather than the placeholder
+        // used by consumers of a whole array.
+        const statement = input.statements[statementIndex];
+        if (statement?.kind === "element" && statement.type === "symmetricCopyLine") {
+          const reference = originalResolveGeometry(statementIndex, ownerIndex, rawValue, span, expected, options);
+          if (reference.valueType?.kind === "array") return reference;
+        }
         const parsed = parseDslSourceReference(rawValue.trim());
         const nameSpan = parsed.kind === "valid"
           ? {
@@ -153,7 +161,7 @@ export const analyzeModuleBody = (
   const arrayDiagnostics: { statementIndex: number; diagnostic: ModuleBodyLocalDiagnostic }[] = [];
   const bodyStatements = result.bodyStatements.map((body) => {
     const geometryReferences = body.geometryReferences.filter((site) => {
-      if (site.reference.role !== "lineReferenceList") return true;
+      if (site.reference.role !== "lineReferenceList" || site.reference.valueType?.kind === "array") return true;
       const arrayReference = geometryArrayWholeReference(input, body.statementIndex, site.reference.source);
       if (!arrayReference) return true;
       arrayListSites.push({

@@ -1025,10 +1025,17 @@ export const resolverForBody = ({
             }
             continue;
           }
+          if (site.reference.target?.kind === "collectionIndex") {
+            const indexed = resolveLineReferenceTargetAt?.(member.text, statementIndex, currentPath, site.reference.target);
+            if (indexed) {
+              targets.push(indexed);
+              continue;
+            }
+          }
           const alias = lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
           const target = alias ? geometryInputTargetSourceForAlias(alias) : null;
           if (!target) return null;
-          targets.push(target as RuntimeGeometryInputTarget);
+          targets.push(target.kind === "collectionIndex" ? { ...target, currentPath } : target as RuntimeGeometryInputTarget);
         }
       }
       return targets;

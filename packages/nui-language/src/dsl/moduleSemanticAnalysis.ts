@@ -7016,7 +7016,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     allowOptionalReference = false
   ): Extract<ModuleArgumentSemantic, { kind: "collection" }> | null {
     const parsed = parseDslSourceReference(source.trim());
-    if (parsed.kind !== "valid" || parsed.reference.property) return null;
+    if (parsed.kind !== "valid" || parsed.reference.property || parsed.reference.occurrenceIndex !== null) return null;
     const path = parseDslReferenceToken(parsed.reference.pathText);
     if (path.segments.length === 1 && !path.absolute) {
       const parameter = moduleParameterByName(statements, stableStatementIdByIndex, statementIndex, path.segments[0]!);
