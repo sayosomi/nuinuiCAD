@@ -1,3 +1,4 @@
+import { referencePickReferenceKey } from "../../src/vscode/referencePickProtocol";
 import issue1743Stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
 import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { dslLintCallsForTest, resetDslLintCallsForTest } from "../../packages/nui-language/test-support/mockDslLintExecution";
@@ -2458,11 +2459,12 @@ describe("VS Code production document lifecycle", () => {
   });
 
   it.each([
-    { name: "#1761 imported", imported: true, generated: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
-    { name: "#1761 standalone", imported: false, generated: false, expected: ["Straight"] },
-    { name: "#1797 generated local", imported: false, generated: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
-    { name: "#1797 generated with saved dependency", imported: true, generated: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, expected }) => {
+    { name: "#1761 imported", imported: true, generated: false, identityOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
+    { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, expected: ["Straight"] },
+    { name: "#1797 generated local", imported: false, generated: true, identityOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1797 generated identity-only", imported: false, generated: true, identityOnly: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] }
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const rootPath = join(folder, "root.nui");
     const libraryPath = join(folder, "library.nui");
@@ -2473,7 +2475,8 @@ describe("VS Code production document lifecycle", () => {
       "    next xpos = xpos + 10", "  }", "}", ""
     ].join("\n") : "nui 1\nexport module M(y: number) {\n  export line Out = segment(start: (0, y), end: (10, y))\n}\n";
     const source = generated ? [
-      "nui 1", ...(imported ? ['import "./library.nui" as lib', "instance Private = lib::M(y: 40)"] : []),
+      "nui 1", ...(imported || identityOnly ? ['import "./library.nui" as lib'] : []),
+      ...(imported ? ["instance Private = lib::M(y: 40)"] : []),
       "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
       "  line Mark = segment(start: (i, 0), end: (i, 10))", "}", ""
     ].join("\n") : imported ? [
@@ -2511,7 +2514,7 @@ describe("VS Code production document lifecycle", () => {
     const pending = new Set<Promise<void>>();
     try {
       await writeFile(rootPath, source);
-      if (imported) await writeFile(libraryPath, library);
+      if (imported || identityOnly) await writeFile(libraryPath, library);
       const document = documentFor(rootPath, `file://${rootPath}`, source);
       document.languageId = "nui";
       const editor = editorFor(document);
@@ -2535,10 +2538,12 @@ describe("VS Code production document lifecycle", () => {
         else postToView(message);
         return Promise.resolve(true);
       });
+      let alterLocalProof: ((message: VscodeToExtensionMessage) => VscodeToExtensionMessage) | undefined;
       const api: VscodeWebviewApi = {
         postMessage: message => {
           toHost.push(message);
-          const request = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
+          const wire = alterLocalProof?.(message) ?? message;
+          const request = handle(JSON.parse(JSON.stringify(wire))).catch(error => { errors.push(error); });
           pending.add(request);
           void request.then(() => pending.delete(request));
         }
@@ -2640,6 +2645,78 @@ describe("VS Code production document lifecycle", () => {
       await act(async () => { await handle(alreadyConsumed); });
       expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
 
+      if (generated && !imported) {
+        const other = toHost.find(m => m.type === "canvasReferenceCopyProof" && m.identity?.generated?.ordinal === 1);
+        if (!other || other.type !== "canvasReferenceCopyProof" || !other.identity?.generated ||
+            other.identity.graph || !other.localLeaves?.length) throw Error("missing independent local occurrence leaves");
+        if (identityOnly) {
+          expect(other.identity.localGraph).toBeDefined();
+          expect(toView).toContainEqual(expect.objectContaining({
+            type: "multiDocumentGraphPublication", status: "current",
+            canvasRuntime: expect.objectContaining({ identityOnly: true })
+          }));
+        }
+        const substituteLeaves = other.localLeaves;
+        const last = subjects.at(-1)!;
+        const clipboardSentinel = mocks.writeReferenceClipboard.mock.lastCall;
+        for (const wrongReference of ["ordinal", "same-ordinal-different-base"] as const) {
+          await select(subjects[0]!.id);
+          const receivedCount = toView.length;
+          let replacedGeneration: number | undefined;
+          alterLocalProof = message => {
+            if (message.type !== "canvasReferenceCopyProof" || message.identity?.runtimeElementId !== last.id ||
+                !message.identity.generated || !message.localLeaves || message.identity.graph) return message;
+            replacedGeneration = message.generation;
+            if (wrongReference === "ordinal") return { ...message, localLeaves: substituteLeaves, identity: {
+              ...message.identity, generated: { ...message.identity.generated, ordinal: 1 }
+            } };
+            const localLeaves = message.localLeaves.map(leaf => {
+              const reference = { ...leaf.reference, base: "DifferentMark" };
+              const key = JSON.stringify([referencePickReferenceKey(reference), leaf.kind === "numericProperty" ? leaf.property : null]);
+              return {
+                ...leaf, reference, key, sourceText: leaf.sourceText.replace("Mark", "DifferentMark"),
+                presentation: { ...leaf.presentation, reference }
+              };
+            });
+            return { ...message, localLeaves };
+          };
+          await select(last.id);
+          await vi.waitFor(() => {
+            expect(replacedGeneration).toBeDefined();
+            expect(toView.slice(receivedCount)).toContainEqual(expect.objectContaining({
+              type: "canvasReferenceCopyProofResult", generation: replacedGeneration,
+              leaves: expect.arrayContaining([expect.objectContaining({
+                sourceText: wrongReference === "ordinal" ? "Mark[1].start" : "DifferentMark[2].start"
+              })])
+            }));
+          });
+          alterLocalProof = undefined;
+          await act(async () => { await command(); });
+          const popup = screen.queryByRole("tree", { name: "Copy Reference" });
+          if (popup) {
+            // A vulnerable Webview exposes the substituted choice and confirms
+            // it through the actual registered clipboard command.
+            const substituted = wrongReference === "ordinal" ? "Mark[1]" : "DifferentMark[2]";
+            await act(async () => { fireEvent.keyDown(popup, { key: "Enter" }); });
+            const leaf = await screen.findByRole("treeitem", { name: `${substituted}.start`, exact: true });
+            await act(async () => { fireEvent.click(leaf); await Promise.all([...pending]); });
+          }
+          expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
+          expect(mocks.writeReferenceClipboard.mock.lastCall).toEqual(clipboardSentinel);
+          expect(useCadUiStore.getState().selectionSubject).toMatchObject({
+            kind: "generated", ordinal: 2, generatedElementId: last.id
+          });
+          expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+          expect(toHost).toContainEqual(expect.objectContaining({
+            type: "canvasReferenceCopyProof", identity: null, generation: replacedGeneration! + 1
+          }));
+        }
+        await select(subjects[0]!.id);
+        await select(last.id);
+        await openAndChoose(last.literal);
+        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written + 1));
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith("Mark[2].start");
+      }
       if (generated && imported) {
         const last = subjects.at(-1)!;
         const issued = toHost.findLast(m => m.type === "canvasReferenceCopyProof" && m.identity?.runtimeElementId === last.id);
