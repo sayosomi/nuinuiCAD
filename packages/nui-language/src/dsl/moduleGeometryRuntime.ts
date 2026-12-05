@@ -501,6 +501,7 @@ export const buildModuleGeometryRuntime = ({
     rootRecordValuesByStatementId,
     recordCollectionLookup,
     resolveLineReferenceTargetAt: geometryArrayRuntime.resolveLineReferenceTargetAt,
+    resolveLineCollectionAt: geometryArrayRuntime.resolveLineReferenceList,
       resolvePointReferenceAt: geometryArrayRuntime.resolvePointReferenceAt
     });
     const resolveAnchor = baseResolver.resolveAnchor!;

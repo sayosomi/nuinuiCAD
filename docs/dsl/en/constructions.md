@@ -877,10 +877,12 @@ The declaration head owns no drawable. Parts can override its Style and Layer.
 
 `mirrorCopy` declares a live, display-only symmetric preview. The mirror axis
 must be defined by two distinct available points. `mirrorCopy.baseLines`
-accepts individual line-like references and named `path[]` values; a literal
-`@Group` selector is also accepted there and recursively selects the group's
-line-like descendants. Group selectors may be mixed with individual inputs,
-but are not general `path[]` values. Separate source geometries remain
+accepts individual line-like references and named `path[]` values. In its
+inline list, an ordinary Group reference such as `HalfPattern` or
+`Body::HalfPattern` recursively selects the group's line-like descendants.
+Groups, ordinary paths, and named path arrays can be mixed in authored order.
+A Group is not itself a `path` or `path[]`. The deprecated `@HalfPattern`
+spelling is rejected here; choice literals such as `@clockwise` are unchanged. Separate source geometries remain
 separate, preserving their segment order and orientation, Bezier controls, arc
 radius, and signed sweep. The preview has no referenceable geometry identity
 and is not editable, pickable, or referenceable. The evaluated reflection
@@ -990,7 +992,7 @@ group HalfPattern {
   line MirrorBottom = segment(start: A, end: B)
   line MirrorSide = segment(start: B, end: C)
 }
-line Mirror = mirrorCopy(axis1: A, axis2: D, baseLines: [@HalfPattern])
+line Mirror = mirrorCopy(axis1: A, axis2: D, baseLines: [HalfPattern])
 ```
 
 ## Text and images

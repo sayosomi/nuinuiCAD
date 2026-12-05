@@ -66,7 +66,7 @@ describe("pure geometry construction runtime", () => {
       "  group HalfPattern {",
       "    line Shoulder = segment(start: (20, 0), end: (30, 0))",
       "  }",
-      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [@HalfPattern])",
+      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [HalfPattern])",
       "}",
       "instance Draft = Piece()"
     ].join("\n"));
@@ -87,7 +87,7 @@ describe("pure geometry construction runtime", () => {
       "      line Dart = segment(start: (30, 0), end: (33, 3))",
       "    }",
       "  }",
-      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, @HalfPattern])",
+      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern])",
       "}",
       "instance Draft = Piece()"
     ].join("\n"));
@@ -117,9 +117,9 @@ describe("pure geometry construction runtime", () => {
       "      line NestedDart = segment(start: (30, 3), end: (31, 3))",
       "    }",
       "  }",
-      "  line RepeatedGroup = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [@HalfPattern, @HalfPattern])",
-      "  line Mixed = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, @HalfPattern, Individual])",
-      "  line Nested = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [@Outer])",
+      "  line RepeatedGroup = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [HalfPattern, HalfPattern])",
+      "  line Mixed = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern, Individual])",
+      "  line Nested = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Outer])",
       "}",
       "instance Draft = Piece()"
     ].join("\n"));
@@ -178,7 +178,7 @@ describe("pure geometry construction runtime", () => {
         "  line Fold = segment(start: (40, 0), end: (44, 4))",
         "}"
       ] : []),
-      "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Individual, @Piece])"
+      "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Individual, Piece])"
     ].join("\n");
     const first = compile(source({ includeNewMember: false }), 0);
     expect(first.diagnostics).toEqual([]);
@@ -360,7 +360,7 @@ describe("pure geometry construction runtime", () => {
       "group Notes {",
       "  point Origin = coordinate(x: 0, y: 0)",
       "}",
-      "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [@Notes])"
+      "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Notes])"
     ].join("\n"));
 
     expect(compiled.diagnostics.some((diagnostic) => diagnostic.code === "mirror-copy-group-empty")).toBe(true);

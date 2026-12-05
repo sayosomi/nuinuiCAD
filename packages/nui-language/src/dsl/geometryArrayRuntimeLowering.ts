@@ -135,7 +135,7 @@ const sourceLineCollectionFor = (token: string, index: NameIndex, currentElement
 
 export const canDeferSourceLineCollection = (token: string, index: NameIndex, element: CadElement): boolean =>
   index.sourceLexicalResolution?.deferLineCollections === true &&
-  (element.type === "joinedPath" || element.type === "offsetLine") &&
+  (element.type === "joinedPath" || element.type === "offsetLine" || element.type === "symmetricCopyLine") &&
   sourceLineCollectionFor(token, index, element) !== null;
 
 /**

@@ -1,3 +1,4 @@
+import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
 import { knotSpans, knotField } from "./dslBezierKnots";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
@@ -2279,11 +2280,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       expected === "line" &&
       options.role === "lineReferenceList" &&
       statement?.kind === "element" &&
-      statement.type === "symmetricCopyLine" &&
-      rawValue.trim().startsWith("@")
+      statement.type === "symmetricCopyLine"
     ) {
       const references = mirrorCopyGroupReferences(statementIndex, ownerIndex, rawValue, span);
-      return references[0] ?? geometryReference(rawValue, span, "line", null, "invalid", null, "lineReferenceList", span);
+      if (references) return references[0] ?? geometryReference(rawValue, span, "line", null, "invalid", null, "lineReferenceList", span);
+      const collection = collectionReferenceSemantic(statementIndex, ownerIndex, rawValue, span, {
+        kind: "array", elementType: { kind: "path" }
+      });
+      if (collection) return geometryReference(rawValue, span, "line", null, "resolved", null, "lineReferenceList", span, collection.valueType);
     }
     const trimmed = rawValue.trim();
     const logicalSource = input.logicalTextByStatementIndex?.get(statementIndex);
@@ -4201,37 +4205,24 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     ownerIndex: number | null,
     selector: string,
     span: DslSpan
-  ): ModuleGeometryReferenceSemantic[] => {
-    const name = selector.trim().replace(/^@/, "");
-    const path = parseDslReferenceToken(name);
-    const lookup = path.segments.length > 1
-      ? resolveSourceLexicalPath(sourceNamespace, statementIndex, path)
-      : sourceDeclarationResolution(sourceNamespace, statementIndex, name);
-    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "group") {
-      const code = lookup.kind === "ambiguous"
-        ? "mirror-copy-group-ambiguous"
-        : lookup.kind === "forward"
-          ? "mirror-copy-group-forward"
-          : lookup.kind === "undefined"
-            ? "mirror-copy-group-undefined"
-            : "mirror-copy-selector-not-group";
+  ): ModuleGeometryReferenceSemantic[] | null => {
+    if (selector.trim().startsWith("@")) {
       addLocal(statementIndex, issue(
-        code,
-        span,
-        lookup.kind === "resolved"
-          ? `「@${name}」はgroup declarationを指していません。`
-          : `mirrorCopy group selector「@${name}」を現在の lexical scope で解決できません。`,
-        {
-          relatedSources: lookup.kind === "resolved" || lookup.kind === "ambiguous" || lookup.kind === "forward"
-            ? relatedForLookup(lookup)
-            : [],
-          presentation: { key: `diagnostic.${code}`, parameters: { reference: `@${name}` } }
-        }
+        legacyMirrorCopyGroupSelector.code, span, legacyMirrorCopyGroupSelector.message,
+        { presentation: legacyMirrorCopyGroupSelector.presentation }
       ));
       return [];
     }
-
-    const groupDeclaration = lookup.declaration;
+    const group = resolveMirrorCopyGroupReference(sourceNamespace, statementIndex, selector);
+    if (!group) return null;
+    if (!group.bare) {
+      addLocal(statementIndex, issue(
+        invalidMirrorCopyGroupReference.code, span, invalidMirrorCopyGroupReference.message,
+        { presentation: invalidMirrorCopyGroupReference.presentation }
+      ));
+      return [];
+    }
+    const groupDeclaration = group.declaration;
     const selectedOwner = moduleOwnerIndexOf(statements, groupDeclaration.statementIndex);
     if (selectedOwner !== moduleOwnerIndexOf(statements, statementIndex) || (ownerIndex !== null && selectedOwner !== ownerIndex)) {
       addLocal(statementIndex, issue(
@@ -6939,10 +6930,20 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           const offset = raw.indexOf(token, cursor);
           cursor = offset + token.length;
           const tokenSpan = { start: valueSpan.start + Math.max(0, offset), end: valueSpan.start + Math.max(0, offset) + token.length };
-          if (elementType === "symmetricCopyLine" && parameterKey === "baseLineIds" && token.trim().startsWith("@")) {
+          if (elementType === "symmetricCopyLine" && parameterKey === "baseLineIds") {
             const references = mirrorCopyGroupReferences(statementIndex, null, token.trim(), tokenSpan);
-            for (const reference of references) sites.push({ parameterKey, span: tokenSpan, reference });
-            continue;
+            if (references) {
+              for (const reference of references) sites.push({ parameterKey, span: tokenSpan, reference, runtimeOnly: true });
+              continue;
+            }
+            const collection = collectionReferenceSemantic(statementIndex, null, token, tokenSpan, {
+              kind: "array", elementType: { kind: "path" }
+            });
+            if (collection) {
+              sitesFor(geometryReference(token, tokenSpan, "line", null, "resolved", null,
+                "lineReferenceList", tokenSpan, collection.valueType), parameterKey, tokenSpan);
+              continue;
+            }
           }
           const kind = referenceKind(token);
           if (kind === "module") sitesFor(resolveGeometry(statementIndex, null, token, tokenSpan, expected, { expectedValueType: memberValueType ?? undefined, role: "lineReferenceList" }), parameterKey, tokenSpan);
@@ -7971,7 +7972,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           `${bodyStatement.statementIndex}:${site.span.start}:${site.span.end}`
         );
         return expanded?.length
-          ? expanded.map((reference) => ({ ...site, span: reference.span, reference }))
+          ? expanded.map((reference) => ({ ...site, span: reference.span, reference, runtimeOnly: true }))
           : [site];
       })
     })));

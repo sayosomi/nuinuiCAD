@@ -294,6 +294,36 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     }
   }, 30000);
 
+  it.each([true, false])("#1741 preserves mixed Group, path[] and line inputs with choice unchanged (%s)", async (enabled) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      `const Include: boolean = ${enabled}`,
+      "group Piece {",
+      "  line Seam = segment(start: (2, 3), end: (6, 3))",
+      "}",
+      "line Loose = segment(start: (10, 4), end: (15, 4))",
+      "arc Curve = arc(center: (20, 0), radius: 2, start: 0, end: 90, direction: @counterclockwise)",
+      "const Sources: path[] = if (Include) { [Loose, Curve] } else { [] }",
+      "line Copied = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Piece, Sources, Loose])"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+    const id = (name: string) => fixture.elements.find(element => element.name === name)!.id;
+    const expectedIds = (enabled ? ["Seam", "Loose", "Curve", "Loose"] : ["Seam", "Loose"]).map(id);
+    for (const payload of [tsPayload, rustPayload]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const groups = result.mirrorCopyPreviews?.get(id("Copied"))?.groups;
+      expect(groups?.map(group => group.sourceElementId)).toEqual(expectedIds);
+      expect(groups?.[0]?.segments[0]).toMatchObject({ start: { x: -2, y: 3 }, end: { x: -6, y: 3 } });
+      if (enabled) expect(groups?.[2]?.segments[0]).toMatchObject({ kind: "arc", sweepAngleDeg: -90 });
+    }
+  }, 30000);
+
   it("expands mirrorCopy group inputs in the owning Module identically in TypeScript and Rust", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
@@ -315,7 +345,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       "      line Border [Filled] = offset(sources: [Ear], distance: 0.1, side: @right, closed: true, suppressTrimWarnings: false)",
       "    }",
       "  }",
-      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, @HalfPattern])",
+      "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern])",
       "}",
       "instance Draft = Piece()"
     ].join("\n"));
@@ -359,9 +389,9 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       "      line NestedDart = segment(start: (30, 3), end: (31, 3))",
       "    }",
       "  }",
-      "  line RepeatedGroup = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [@HalfPattern, @HalfPattern])",
-      "  line Mixed = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, @HalfPattern, Individual])",
-      "  line Nested = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [@Outer])",
+      "  line RepeatedGroup = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [HalfPattern, HalfPattern])",
+      "  line Mixed = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, HalfPattern, Individual])",
+      "  line Nested = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Outer])",
       "}",
       "instance Draft = Piece()"
     ].join("\n"));

@@ -285,9 +285,10 @@ contours also fill in Output Preview, SVG, and PDF. With Geometry Names
 enabled, one
 display-only label shows the declaration name at the first visible nonempty
 reflected group. The source list accepts individual line-like references and
-named `path[]` values. In this argument only, `[@Group]` recursively selects
-line-like descendants, and individual references may be mixed with group
-selectors. Group selectors do not become `path[]` values. The evaluated live
+named `path[]` values. In this argument only, an ordinary Group reference such
+as `[Group]` recursively selects line-like descendants. A list can mix groups,
+lines and named path arrays in order; a Group is not itself a path array.
+Write `Group`, not `@Group`. The evaluated live
 reflection appears in Output Preview, SVG, PDF, and printing when its owner is
 inside a placed Group and the owner's effective output Layer is selected. The
 owner supplies the output layer, and each source group's semantic

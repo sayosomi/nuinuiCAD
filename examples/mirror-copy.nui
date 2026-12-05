@@ -28,7 +28,7 @@ group Pattern {
   line Mirrored = mirrorCopy(
     axis1: AxisBottom,
     axis2: AxisTop,
-    baseLines: [@HalfPattern],
+    baseLines: [HalfPattern],
   )
 }
 

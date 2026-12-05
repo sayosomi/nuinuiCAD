@@ -2269,7 +2269,26 @@ pub(crate) fn materialize_geometry_input_targets_for_runtime(
                     }
                 }
             }
-            if target_count == 1 && materialized.len() == 1 {
+            if parameter_key == "baseLineIds"
+                && element.get("type").and_then(Value::as_str) == Some("symmetricCopyLine")
+            {
+                if let Some(object) = element.as_object_mut() {
+                    object.insert(
+                        parameter_key.clone(),
+                        Value::Array(
+                            materialized
+                                .iter()
+                                .map(|target| match target {
+                                    GeometryInputTarget::Drawable { element_id, .. } => {
+                                        Value::String(element_id.clone())
+                                    }
+                                    _ => Value::String(String::new()),
+                                })
+                                .collect(),
+                        ),
+                    );
+                }
+            } else if target_count == 1 && materialized.len() == 1 {
                 if let Some(anchor) = materialized.first().and_then(|target| {
                     point_anchor_for_target(
                         target,

@@ -1289,12 +1289,22 @@ export const evaluateElements = (
         const selected = target.map((candidate) => materialize(candidate, parameterKey));
         if (selected.some((candidate) => candidate === null)) return null;
         const selectedTargets = selected as GeometryInputTarget[];
-        materialized.set(parameterKey, selectedTargets);
         if (element.type === "symmetricCopyLine" && parameterKey === "baseLineIds") {
-          materializedElement = setParameterValue(materializedElement, parameterKey, selectedTargets.map((candidate) =>
+          // An inline mirrorCopy list may include an ordered path collection.
+          // Flatten it at the same consumer boundary as a standalone array.
+          const sources: GeometryInputTarget[] = [];
+          for (const candidate of selectedTargets) {
+            if (candidate.kind === "collectionValue") {
+              const members = materializeCollectionNode(candidate.value);
+              if (!members) return null;
+              sources.push(...members);
+            } else sources.push(candidate);
+          }
+          materialized.set(parameterKey, sources);
+          materializedElement = setParameterValue(materializedElement, parameterKey, sources.map(candidate =>
             candidate.kind === "drawable" ? candidate.elementId : ""
           ));
-        }
+        } else materialized.set(parameterKey, selectedTargets);
         continue;
       }
       const selected = materialize(target, parameterKey);
