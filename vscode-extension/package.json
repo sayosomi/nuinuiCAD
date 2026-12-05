@@ -305,6 +305,10 @@
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
         },
         {
+          "command": "nuinuiCAD.findUnusedItems",
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+        },
+        {
           "command": "nuinuiCAD.showEvaluationResult",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
         },
@@ -784,6 +788,12 @@
         "title": "%command.stepSourceValueBackward.title%",
         "category": "nuinuiCAD",
         "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.sourceValueStepTarget"
+      },
+      {
+        "command": "nuinuiCAD.findUnusedItems",
+        "title": "%command.findUnusedItems.title%",
+        "category": "nuinuiCAD",
+        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
       },
       {
         "command": "nuinuiCAD.showEvaluationResult",

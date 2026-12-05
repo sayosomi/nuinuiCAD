@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { AutomationDocument } from "@nuinuicad/nui-language/document";
-import { compileDslDocument, compileDslToElements, nuiDiagnosticsFor } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, compileDslDocument, compileDslToElements, nuiDiagnosticsFor } from "@nuinuicad/nui-language";
 import type { DslDiagnostic } from "@nuinuicad/nui-language";
-import { compilerDiagnosticsForState } from "./compilerDiagnostics";
+import { compilerDiagnosticsForState, toCompilerDiagnostic } from "./compilerDiagnostics";
 import {
   diagnosticTranslationCatalog,
   diagnosticMessageFor,
@@ -589,9 +589,10 @@ describe("diagnostic presentation localization", () => {
   it("localizes source lint declaration names", () => {
     const source = "nui 1\nconst Unused: number = 1\n";
     const document = AutomationDocument.fromSource(source);
-    const diagnostic = compilerDiagnosticsForState(document.getSource(), document.getState()).find(
+    const lint = analyzeDslLintDiagnostics(document.getState().currentCompiled).find(
       (candidate) => candidate.code === "unused-typed-declaration"
     );
+    const diagnostic = lint && toCompilerDiagnostic(source, lint);
     if (!diagnostic) throw new Error("missing production lint diagnostic");
     expect(diagnosticTextFor(diagnostic, "en")).toBe("Declaration 'Unused' is not used anywhere.");
     expect(diagnosticTextFor(diagnostic, "ja-JP")).toBe("宣言「Unused」はどこからも使用されていません。");

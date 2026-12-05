@@ -25,7 +25,7 @@ export const compilerDiagnosticsFor = nuiDiagnosticsFor;
 /** @deprecated Kept for existing host diagnostics tests and adapters. */
 export const compilerDiagnosticsForState = (
   sourceText: string,
-  state: Pick<AutomationDocumentState, "diagnostics" | "bindingIssueDiagnostics" | "currentCompiled">
+  state: Pick<AutomationDocumentState, "diagnostics" | "bindingIssueDiagnostics">
 ): CompilerDiagnostic[] => nuiDiagnosticsForState(sourceText, state);
 
 export type { DslDiagnostic };

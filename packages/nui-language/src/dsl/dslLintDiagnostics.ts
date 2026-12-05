@@ -237,9 +237,18 @@ const moduleSemanticDiagnostics = (
   return diagnostics;
 };
 
-/** Analyze maintenance-quality warnings from one exact-current compiled source snapshot. */
-export const analyzeDslLintDiagnostics = (compiled: CompiledDslDocument): readonly DslDiagnostic[] => {
-  if (!isExactCurrentCompiledDocument(compiled)) return [];
+/**
+ * Analyze maintenance-quality warnings from one exact-current compiled source snapshot.
+ * Explicit inspection can distinguish unavailable analysis from a valid empty result.
+ */
+export const analyzeDslLintDiagnostics = (
+  compiled: CompiledDslDocument,
+  onUnavailable?: () => void
+): readonly DslDiagnostic[] => {
+  if (!isExactCurrentCompiledDocument(compiled)) {
+    onUnavailable?.();
+    return [];
+  }
   try {
     const occurrenceIndex = createDslSemanticOccurrenceIndex(compiled);
     return [
@@ -247,6 +256,7 @@ export const analyzeDslLintDiagnostics = (compiled: CompiledDslDocument): readon
       ...moduleSemanticDiagnostics(compiled, occurrenceIndex)
     ];
   } catch {
+    onUnavailable?.();
     return [];
   }
 };

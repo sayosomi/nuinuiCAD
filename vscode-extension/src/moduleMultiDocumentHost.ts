@@ -1,6 +1,6 @@
 import type { OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { knotIdsForRevision } from "@nuinuicad/nui-language/document";
-import { analyzeDslLintDiagnostics, compileDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext, hasIsolatedRootTransformCopyFailure } from "@nuinuicad/nui-language";
 import {
   projectMultiDocumentModuleSemanticDocumentView,
@@ -339,9 +339,6 @@ export const projectVscodeModuleDiagnostics: VscodeMultiDocumentDiagnosticsProje
       diagnosticCompiled.bindingIssueDiagnostics ?? []
     );
     for (const diagnostic of base) add(projectCompilerDiagnostic(graph.rootSource.normalizedSource, sourceIdentity, diagnostic));
-    for (const diagnostic of analyzeDslLintDiagnostics(diagnosticCompiled)) {
-      add(projectDslDiagnostic(graph.rootSource.normalizedSource, sourceIdentity, diagnostic));
-    }
   }
 
   const unique = new Map<string, VscodeMultiDocumentDiagnostic>();

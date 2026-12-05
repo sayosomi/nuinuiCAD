@@ -147,6 +147,17 @@ instance Use = Draft(selected: ${value}, unused: true)`;
     ]);
   });
 
+  it("distinguishes unavailable lint from a successful empty inspection", () => {
+    const reasons: string[] = [];
+    const onUnavailable = () => reasons.push("unavailable");
+    const current = compiledFor("nui 1\npoint P = coordinate(x: 0, y: 0)");
+    const invalid = compiledFor("nui 1\npoint P = coordinate(x: missing, y: 0)");
+    expect(analyzeDslLintDiagnostics(current, onUnavailable)).toEqual([]);
+    expect(reasons).toEqual([]);
+    expect(analyzeDslLintDiagnostics(invalid, onUnavailable)).toEqual([]);
+    expect(reasons).toEqual(["unavailable"]);
+  });
+
   it("fails closed when the exact-current semantic proof is unavailable", () => {
     const source = "nui 1\nconst unused: number = 1";
     const compiled = compiledFor(source);

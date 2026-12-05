@@ -35,6 +35,7 @@
   "command.webview.showCanvasGrid.title": "Show Grid",
   "command.webview.hideCanvasGrid.title": "Hide Grid",
   "command.webview.canvasGridSettings.title": "Grid Settings…",
+  "command.findUnusedItems.title": "Find Unused Items",
   "command.showEvaluationResult.title": "Show Evaluation Result",
   "command.generateRandomNumber.title": "Generate Random Number",
   "command.canvasUndo.title": "nuinuiCAD: Undo Canvas Transition",

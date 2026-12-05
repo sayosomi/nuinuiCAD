@@ -21,7 +21,7 @@ const uri = "file:///workspace/export-root.nui";
 const libraryUri = "file:///workspace/library.nui";
 const valid = "nui 1\npoint Anchor = coordinate(x: 10, y: 0)";
 const broken = `${valid}\nexample {\n  const Bad: number = 1 / 0\n}`;
-const warned = `${valid}\nconst Unused: number = 3`;
+const warned = `${valid}\nstyle ExportWarning {\n  visible: true,\n}`;
 
 const deferred = () => {
   let resolve!: () => void;
@@ -95,7 +95,7 @@ describe("full authored Source validity for Output Preview export", () => {
     fixture.replace(warned);
     expect(await fixture.check()).toBe("valid");
     const diagnostics = fixture.session.diagnostics();
-    expect(diagnostics.some(diagnostic => diagnostic.severity === "warning")).toBe(true);
+    expect(diagnostics).toContainEqual(expect.objectContaining({ code: "unused-drawing-style", severity: "warning" }));
     expect(diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(await fixture.gate.revalidate(fixture.editor)).toBe(true);
     expect(fixture.evaluateCurrent).toHaveBeenCalledTimes(2);

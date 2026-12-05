@@ -170,7 +170,7 @@ import issue1490 from "../../test/fixtures/issue-1490/matrix.json";
 import { canonicalRegressionFiles, canonicalRegressionRanges } from "../../test/canonicalRegressionSource";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { compileDslDocument, createDslSemanticOccurrenceIndex, createModuleRuntimeContext, queryDslCompletion, queryDslReferencePickTarget, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, compileDslDocument, createDslSemanticOccurrenceIndex, createModuleRuntimeContext, queryDslCompletion, queryDslReferencePickTarget, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
@@ -3544,7 +3544,7 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
-  it("projects lint only from the exact-current root compiled semantics", async () => {
+  it("leaves quality lint unprojected but available from exact-current root semantics", async () => {
     const rootPath = "/workspace/root.nui";
     const dependencyPath = "/workspace/library.nui";
     const rootSource = [
@@ -3572,21 +3572,19 @@ describe("VS Code multi-document host lifecycle", () => {
       if (state.status !== "current") return;
       expect(state.owner).toBe("multi-document");
       if (state.owner !== "multi-document") return;
-      expect(state.snapshot.diagnostics).toEqual(expect.arrayContaining([
+      expect(state.snapshot.diagnostics.some(diagnostic => diagnostic.code === "unused-private-module")).toBe(false);
+      expect(state.snapshot.compiled).not.toBeNull();
+      expect(analyzeDslLintDiagnostics(state.snapshot.compiled!)).toEqual([
         expect.objectContaining({
           code: "unused-private-module",
-          location: expect.objectContaining({
-            source: expect.objectContaining({
-              kind: "root-current",
-              documentId: root.uri.toString()
-            }),
-            range: {
+          physicalSpan: expect.objectContaining({
+            segments: [{
               from: rootSource.indexOf("Private"),
               to: rootSource.indexOf("Private") + "Private".length
-            }
+            }]
           })
         })
-      ]));
+      ]);
     });
 
     const state = host.diagnosticsStateFor(root);

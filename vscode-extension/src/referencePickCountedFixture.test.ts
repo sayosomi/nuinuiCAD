@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import {
   createLanguageAnalysisSession,
   currentCompiledSemanticSnapshotFor
@@ -79,10 +79,13 @@ const atEndOf = (fragment: string, after = 0): number => {
 describe("SAY-99 counted-run Reference Pick fixture", () => {
   it("has an exact-current semantic snapshot suitable for Reference Pick", () => {
     const languageSession = createLanguageAnalysisSession(source);
-    const diagnostics = languageSession.getDiagnostics();
-    expect(diagnostics.filter((diagnostic) =>
-      diagnostic.code !== "unused-typed-declaration" && diagnostic.code !== "unused-module-parameter"
-    )).toEqual([]);
+    expect(languageSession.getDiagnostics()).toEqual([]);
+    const semantic = currentCompiledSemanticSnapshotFor(languageSession, {
+      normalizedSource: source,
+      sourceRevision: languageSession.getSourceRevision()
+    });
+    expect(semantic).toBeDefined();
+    const diagnostics = analyzeDslLintDiagnostics(semantic!.compiled);
     expect(diagnostics
       .filter((diagnostic) => diagnostic.code === "unused-typed-declaration")
       .map((diagnostic) => diagnostic.message))
