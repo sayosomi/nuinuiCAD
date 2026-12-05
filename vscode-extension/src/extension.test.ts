@@ -3125,7 +3125,8 @@ describe("VS Code production document lifecycle", () => {
     const libraryPath = join(folder, "mini_lib.nui");
     const source = issue1743Stage8.replace("(120, 0)", "(120, 40)");
     const broken = source.replace("Visible.start", "Missing");
-    const library = issue1743MiniLib.replace("dy: 0", "dy: 20");
+    const library = issue1743MiniLib.replace("dy: 0", "dy: 20")
+      .replace("  export point Tip =", "  layer imported_markers\n  export point Tip in imported_markers =");
     const graphHost = createVscodeModuleMultiDocumentHost();
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
@@ -3293,6 +3294,47 @@ describe("VS Code production document lifecycle", () => {
       await open();
       await chooseReference("N::Tip");
       await vi.waitFor(() => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["Visible.start"], ["Visible.start"], ["N::Tip"]]));
+
+      // This layer is declared and used only by the saved imported Module.
+      // Hiding it retires a live native invocation, not the entire stale frame.
+      const importedLayer = await screen.findByRole("checkbox", { name: "Show layer imported_markers" }) as HTMLInputElement;
+      expect(importedLayer.checked).toBe(true);
+      const importedPoint = screenPoint(10, 20);
+      fireEvent.contextMenu(viewport, { button: 2, clientX: importedPoint.x, clientY: importedPoint.y });
+      const importedContext = JSON.parse(viewport.dataset.vscodeContext!);
+      await open(importedContext);
+      await screen.findByRole("tree", { name: "Copy Reference" });
+      await act(async () => { fireEvent.click(importedLayer); });
+      expect(importedLayer.checked).toBe(false);
+      await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
+      expect(cue()).toBeNull();
+      const tipProofs = () => requests.filter(message =>
+        message.type === "canvasReferenceCopyProof" && message.identity?.runtimeElementId === tip).length;
+      const beforeHiddenClick = tipProofs();
+      await click(10, 20);
+      expect(tipProofs()).toBe(beforeHiddenClick);
+      fireEvent.contextMenu(viewport, { button: 2, clientX: importedPoint.x, clientY: importedPoint.y });
+      expect(JSON.parse(viewport.dataset.vscodeContext!)).not.toHaveProperty("nuinuiCAD.canvasCanCopyReference");
+      await open(importedContext);
+      await open();
+      expect(cue()).toBeNull();
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
+
+      // A root drawable is still provable: this was a dependency-layer filter,
+      // not a fallback that disabled all stale interaction.
+      await click(40, 0);
+      await assertSelection(visible, "while the imported layer is hidden");
+      await click(-60, 50);
+      expect(cue()).toBeNull();
+      await act(async () => { fireEvent.click(importedLayer); });
+      expect(importedLayer.checked).toBe(true);
+      expect(tipProofs()).toBe(beforeHiddenClick);
+      expect(cue()).toBeNull();
+      await open();
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
+      await click(10, 20);
+      await assertSelection(tip, "only after a new imported-point click after layer restoration");
+      expect(tipProofs()).toBe(beforeHiddenClick + 1);
 
       await click(90, 30);
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
