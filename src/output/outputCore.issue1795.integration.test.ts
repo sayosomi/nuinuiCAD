@@ -26,7 +26,7 @@ const exchange = (frame: Record<string, unknown>) => {
 
 const artifactsFor = async (id: string, label: string, tiled = true) => {
   const input = fixture.replace('"FIXTURE"', JSON.stringify(label));
-  const source = tiled ? input : input.replace(/^  place Pattern\(at: \(260, 70\).*\n/m, "");
+  const source = tiled ? input : input.replace(/^ {2}place Pattern\(at: \(260, 70\).*\n/m, "");
   const compiled = compileFreshCanonicalText(source);
   expect(compiled.status).not.toBe("fatal");
   expect(compiled.diagnostics).toEqual([]);
