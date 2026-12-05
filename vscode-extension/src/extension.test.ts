@@ -593,6 +593,12 @@ vi.mock("vscode", () => {
     TabInputWebview: mocks.TabInputWebview,
     Position,
     Range,
+    MarkdownString: class {
+      constructor(public readonly value: string) {}
+    },
+    Hover: class {
+      constructor(public readonly contents: unknown, public readonly range: unknown) {}
+    },
     WorkspaceEdit,
     Selection,
     TextEditorRevealType: { InCenterIfOutsideViewport: 1 },
@@ -9839,14 +9845,16 @@ describe("VS Code production document lifecycle", () => {
   it.each([
     ["nuinuiCAD.convertPointToXYOffset", "xy"],
     ["nuinuiCAD.convertPointToAngleDistanceOffset", "angle-distance"]
-  ] as const)("starts native QuickPick conversion from the exact Explorer node for %s", async (command, mode) => {
+  ] as const)("starts native QuickPick conversion from the Source caret, ignoring a stale Explorer argument for %s", async (command, mode) => {
     const source = [
       "nui 1",
       "point Base = coordinate(x: 0, y: 0)",
       "point Target = coordinate(x: 10, y: 5)"
     ].join("\n");
     const document = documentFor("/tmp/explorer-conversion.nui", "file:///tmp/explorer-conversion.nui", source);
+    document.languageId = "nui";
     const editor = editorFor(document);
+    editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
     setup(false, editor, [document]);
     mocks.activeTabInput = new mocks.TabInputText(document.uri);
     mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string; baseKey?: string }[]) =>
@@ -9855,16 +9863,16 @@ describe("VS Code production document lifecycle", () => {
 
     commandHandlerFor(command)?.({
       symbol: {
-        name: "Target",
+        name: "Base",
         detail: "point",
         kind: "object",
         range: {
-          from: source.indexOf("point Target"),
-          to: source.indexOf("point Target") + "point Target = coordinate(x: 10, y: 5)".length
+          from: source.indexOf("point Base"),
+          to: source.indexOf("point Base") + "point Base = coordinate(x: 0, y: 0)".length
         },
         selectionRange: {
-          from: source.indexOf("Target"),
-          to: source.indexOf("Target") + "Target".length
+          from: source.indexOf("Base"),
+          to: source.indexOf("Base") + "Base".length
         },
         children: []
       }
@@ -9876,7 +9884,8 @@ describe("VS Code production document lifecycle", () => {
       matchOnDescription: true,
       matchOnDetail: true
     });
-    expect(editor.edit).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(editor.edit).toHaveBeenCalledTimes(1));
+    expect(editor.editBuilder.replace).toHaveBeenCalledWith(expect.anything(), expect.stringContaining("point Target ="));
   });
 
   it.each([
@@ -9889,6 +9898,7 @@ describe("VS Code production document lifecycle", () => {
       "point Target = coordinate(x: 10, y: 5)"
     ].join("\n");
     const document = documentFor("/tmp/source-context-conversion.nui", "file:///tmp/source-context-conversion.nui", source);
+    document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
     setup(false, editor, [document]);
@@ -9973,6 +9983,7 @@ describe("VS Code production document lifecycle", () => {
       "point Target = coordinate(x: 10, y: 5)"
     ].join("\n");
     const document = documentFor("/tmp/conversion-cancel.nui", "file:///tmp/conversion-cancel.nui", source);
+    document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
     setup(false, editor, [document]);
@@ -9992,6 +10003,7 @@ describe("VS Code production document lifecycle", () => {
       "point Target = coordinate(x: 10, y: 5)"
     ].join("\n");
     const document = documentFor("/tmp/conversion-candidates.nui", "file:///tmp/conversion-candidates.nui", source);
+    document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 3, character: source.split("\n")[3]!.indexOf("Target") };
     setup(false, editor, [document]);
@@ -10019,6 +10031,7 @@ describe("VS Code production document lifecycle", () => {
       "point Target = coordinate(x: 10, y: 5)"
     ].join("\n");
     const document = documentFor("/tmp/conversion-stale.nui", "file:///tmp/conversion-stale.nui", source);
+    document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
     setup(false, editor, [document]);
@@ -10174,6 +10187,7 @@ describe("VS Code production document lifecycle", () => {
       "point Target = coordinate(x: 10, y: 5)"
     ].join("\n");
     const document = documentFor("/tmp/conversion-visual-pick.nui", "file:///tmp/conversion-visual-pick.nui", source);
+    document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
     setup(false, editor, [document]);
@@ -10208,6 +10222,7 @@ describe("VS Code production document lifecycle", () => {
       "point Target = coordinate(x: 10, y: 5)"
     ].join("\n");
     const document = documentFor("/tmp/conversion-lifecycle.nui", "file:///tmp/conversion-lifecycle.nui", source);
+    document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
     setup(false, editor, [document]);
@@ -13841,7 +13856,8 @@ it.each([
   const path = join(folder, "pattern.nui");
   const library = join(folder, "library.nui");
   const source = ["nui 1", ...Array.from({ length: padding }, (_, i) => `const size${i}: number = ${i}`),
-    "const width: number = 10 + 5", "const copy: number = width"].join("\n");
+    "const width: number = 10 + 5", "const copy: number = width",
+    ...(traffic ? ["point Ambient = coordinate(x: copy, y: 0)"] : [])].join("\n");
   const imported = source.replace("nui 1", 'nui 1\nimport "./library.nui" as lib');
   const document = documentFor(path, `file://${path}`, source);
   document.languageId = "nui";
@@ -13950,7 +13966,11 @@ it.each([
       emitTabsChange();
       emitTabGroupsChange();
       expect(hover).toBeDefined();
-      await hover!.provideHover(nativeDoc, new vscode.Position(0, 0), { isCancellationRequested: false } as vscode.CancellationToken);
+      // Drive real ambient geometry work via its Hover owner. Coordinate
+      // conversion no longer evaluates in the background (#1914).
+      const ambientName = document.positionAt(expectedSource.indexOf("Ambient"));
+      expect(await hover!.provideHover(nativeDoc, ambientName as vscode.Position,
+        { isCancellationRequested: false } as vscode.CancellationToken)).toBeDefined();
       expect(diagnostics.entries.has(document.uri.toString())).toBe(true);
       for (const triggerKind of [1, 2]) {
         for (const registration of mocks.codeActionRegistrations) {

@@ -4,8 +4,7 @@ import { VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID } from "./inlineModuleCommandF
 import { VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID } from "./geometryReferenceRetargetCommandFeature";
 import {
   VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID,
-  VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID,
-  type VscodeCoordinatePointConversionFeature
+  VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
 } from "./coordinatePointConversionCommandFeature";
 
 export const nuiRefactorCodeActionSelector: vscode.DocumentSelector = {
@@ -21,12 +20,8 @@ export const nuiRefactorCodeActionKinds: readonly vscode.CodeActionKind[] = [
 
 type RefactorCodeActionProviderHost = {
   activeModuleSourceEditor: () => vscode.TextEditor | undefined;
-  coordinatePointConversionFeature: Pick<VscodeCoordinatePointConversionFeature, "sourceTargetAvailableForEditor">;
   displayLanguageFor?: () => string;
 };
-
-const sameDocument = (left: vscode.TextDocument, right: vscode.TextDocument): boolean =>
-  left === right || left.uri.toString() === right.uri.toString();
 
 const isWritableNuiDocument = (document: vscode.TextDocument): boolean =>
   document.languageId === "nui" &&
@@ -36,7 +31,7 @@ const isWritableNuiDocument = (document: vscode.TextDocument): boolean =>
 
 const activeSourceEditorFor = (document: vscode.TextDocument): vscode.TextEditor | undefined => {
   const editor = vscode.window.activeTextEditor;
-  return editor && sameDocument(editor.document, document) && isWritableNuiDocument(editor.document)
+  return editor && editor.document === document && isWritableNuiDocument(editor.document)
     ? editor
     : undefined;
 };
@@ -90,14 +85,13 @@ const actionFor = (
 
 export const createNuiRefactorCodeActionProvider = ({
   activeModuleSourceEditor,
-  coordinatePointConversionFeature,
   displayLanguageFor = () => vscode.env?.language ?? "en"
 }: RefactorCodeActionProviderHost): vscode.CodeActionProvider => ({
-  provideCodeActions: async (
+  provideCodeActions: (
     document,
     _range,
     context
-  ): Promise<readonly vscode.CodeAction[]> => {
+  ): vscode.CodeAction[] => {
     if (!isWritableNuiDocument(document)) return [];
     const editor = activeSourceEditorFor(document);
     if (!editor) return [];
@@ -126,28 +120,23 @@ export const createNuiRefactorCodeActionProvider = ({
     if (requested(vscode.CodeActionKind.RefactorRewrite)) {
       // Listing owns only the active Source guard. The command resolves the
       // caret and proves the exact-current edit after selection.
-      if (editor.document === document) {
-        actions.push(actionFor(
+      actions.push(
+        actionFor(
           titleFor("replace", displayLanguageFor()),
           vscode.CodeActionKind.RefactorRewrite,
           VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID
-        ));
-      }
-
-      if (await coordinatePointConversionFeature.sourceTargetAvailableForEditor(editor)) {
-        actions.push(
-          actionFor(
-            titleFor("xy", displayLanguageFor()),
-            vscode.CodeActionKind.RefactorRewrite,
-            VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
-          ),
-          actionFor(
-            titleFor("angle-distance", displayLanguageFor()),
-            vscode.CodeActionKind.RefactorRewrite,
-            VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID
-          )
-        );
-      }
+        ),
+        actionFor(
+          titleFor("xy", displayLanguageFor()),
+          vscode.CodeActionKind.RefactorRewrite,
+          VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
+        ),
+        actionFor(
+          titleFor("angle-distance", displayLanguageFor()),
+          vscode.CodeActionKind.RefactorRewrite,
+          VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID
+        )
+      );
     }
 
     return actions;
