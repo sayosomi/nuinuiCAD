@@ -691,7 +691,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     const documentId = this.documentIdForUri(document.uri);
     const state = this.rootByDocumentId.get(documentId);
-    if (!state || state.documentUri !== document.uri.toString()) {
+    if (!state || state.document !== document || state.documentUri !== document.uri.toString() ||
+        !this.openDocumentAnalysis.isOpen(document) || this.openDocumentFor(documentId) !== document) {
       return { status: "unavailable", documentVersion: null, rootGeneration: 0 };
     }
     if (state.diagnosticsStatus !== "current") {
@@ -702,6 +703,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       };
     }
     const graph = state.graph;
+    const session = this.openDocumentAnalysis.peek(document);
+    if (!session || document.version !== state.documentVersion || state.sourceText !== session.getSource() ||
+        graph?.rootSource.sourceRevision !== session.getSourceRevision()) {
+      return { status: "unavailable", documentVersion: null, rootGeneration: state.rootGeneration };
+    }
     const diagnostics = state.diagnostics;
     const rootNode = graph?.nodes.get(documentId);
     if (
@@ -735,9 +741,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const state = this.rootByDocumentId.get(documentId);
     const graph = state?.graph;
     if (
-      !state ||
-      state.diagnosticsStatus !== "current" ||
-      state.documentVersion !== document.version ||
+      !state || state.document !== document || this.openDocumentFor(documentId) !== document ||
+      this.diagnosticsStateFor(document).status !== "current" ||
       !graph ||
       graph.rootDocumentId !== documentId ||
       graph.rootSource.kind !== "root-current" ||
@@ -767,7 +772,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         document.version !== snapshot.documentVersion ||
         normalizedSourceFor(document.getText()) !== source.normalizedSource) return false;
       const state = this.diagnosticsStateFor(document);
+      const session = this.openDocumentAnalysis.peek(document);
       return state.status === "current" && state.owner === "multi-document" &&
+        session?.getSourceRevision() === source.sourceRevision &&
         (state.snapshot === snapshot || state.snapshot.formalOutput === snapshot);
     };
     if (!graph.valid || source.documentId !== graph.rootDocumentId ||

@@ -1820,6 +1820,7 @@ export const activate = (
 
   const canvasImageResources = new WeakMap<vscode.WebviewPanel, CanvasImageResources>();
   const imageResourcesFor = (panel: vscode.WebviewPanel, document: vscode.TextDocument): VscodeCanvasImageResources => {
+    if (!openDocumentAnalysis.isOpen(document)) return {};
     let resources = canvasImageResources.get(panel);
     if (!resources) {
       resources = new CanvasImageResources(vscode.Uri.joinPath(context.extensionUri, "dist"));
@@ -1838,8 +1839,12 @@ export const activate = (
       documentKey(document) === documentUri &&
       document.version === documentVersion &&
       normalizedSourceFor(document.getText()) === normalizedDocumentSource &&
-      isOpenDocument(document)
+      openDocumentAnalysis.isOpen(document)
     );
+    // Canvas readiness must not reclassify a known graph publication failure
+    // as a local compile error. Its existing failure remains authoritative
+    // until the exact graph recovers.
+    if (compilerFailuresByDocument.get(document)?.documentVersion === documentVersion) return {};
     let analysis: NuiLanguageAnalysisSession;
     try {
       analysis = languageAnalysisSessionFor(document);
@@ -2126,6 +2131,10 @@ export const activate = (
 
     for (const session of sessions.forDocument(documentUri)) {
       if (session.document !== document || session.document.version !== documentVersion) continue;
+      // Canvas already receives the unavailable graph publication. A sticky
+      // compiler-failure message would forbid that renderer from accepting a
+      // subsequent valid graph for the same Source version.
+      if (graphOnly && session.surfaceKind === "canvas") continue;
       session.authoritativeDocumentVersion = null;
       session.compilerFailureDocumentVersion = documentVersion;
       session.compilerFailureMessage = message;
@@ -2324,7 +2333,8 @@ export const activate = (
     publishCompilerDiagnostics(document);
   });
   const compilerDiagnosticChangeListener = vscode.workspace.onDidChangeTextDocument((event) => {
-    if (isSupportedNuiDocument(event.document) && event.contentChanges.length > 0) {
+    if (!isSupportedNuiDocument(event.document) || !openDocumentAnalysis.isOpen(event.document)) return;
+    if (event.contentChanges.length > 0) {
       const key = documentKey(event.document);
       openDocumentAnalysis.clearRuntimeDiagnostics(event.document);
       observationFeature.invalidateDocumentRuntime(key);
@@ -3134,7 +3144,8 @@ export const activate = (
     const post = (message: ExtensionToVscodeMessage) => void panel.webview.postMessage(message);
     if (!benchmarkConfig) {
       session.disposables.push(vscode.workspace.onDidChangeTextDocument((event) => {
-        if (sameDocument(event.document, session.document)) {
+        if (event.document === session.document && openDocumentAnalysis.isOpen(event.document) &&
+            sessions.get(session.documentUri, "canvas") === session) {
           if (event.contentChanges.length === 0) return;
           session.referencePickGraphReuse?.invalidateDelivery();
           clearCanvasReferenceCopy(session);
@@ -3248,7 +3259,7 @@ export const activate = (
         return;
       }
       if (isVscodeSurfaceFeedbackIncarnationAcknowledgement(message)) {
-        if (sessions.get(session.documentUri, "canvas") !== session || !isOpenDocument(session.document) || !panel.visible ||
+        if (sessions.get(session.documentUri, "canvas") !== session || !openDocumentAnalysis.isOpen(session.document) || !panel.visible ||
             !surfaceFeedbackDiagnostics.confirmIncarnation(session.surfaceFeedbackSession, message)) return;
         session.referencePickGraphReuse?.invalidateDelivery();
         clearCanvasReferenceCopy(session);
@@ -4398,10 +4409,16 @@ export const activate = (
   const webviewContextCommandAliases = registerWebviewContextCommandAliases();
 
   const closeDocumentListener = vscode.workspace.onDidCloseTextDocument((document) => {
-    canvasImageRuntime.closeDocument(documentKey(document));
-    observationFeature.removeDocument(documentKey(document));
-    for (const session of sessions.forDocument(documentKey(document))) {
-      if (sameDocument(session.document, document)) session.panel.dispose();
+    const key = documentKey(document);
+    const reopened = vscode.workspace.textDocuments.some(candidate =>
+      candidate !== document && documentKey(candidate) === key
+    );
+    if (!reopened) {
+      canvasImageRuntime.closeDocument(key);
+      observationFeature.removeDocument(key);
+    }
+    for (const session of sessions.forDocument(key)) {
+      if (session.document === document) session.panel.dispose();
     }
   });
   const disposeAllSessions = {

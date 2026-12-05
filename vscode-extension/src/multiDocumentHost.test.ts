@@ -1429,6 +1429,40 @@ describe("VS Code completion with the active Module host", () => {
     }
   });
 
+  it("#1848 does not lend a saved graph to another document at the same URI, version, and text", async () => {
+    const dependencyPath = "/workspace/1848-lifetime-library.nui";
+    const rootPath = "/workspace/1848-lifetime-root.nui";
+    const text = 'nui 1\nimport "./1848-lifetime-library.nui" as lib\ninstance Piece = lib::Panel()';
+    const original = documentFor(rootPath, text);
+    const replacement = documentFor(rootPath, text);
+    mocks.files.set(dependencyPath, encoder.encode("nui 1\nexport module Panel() {\n}"));
+    mocks.textDocuments = [original];
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      const first = asTextDocument(original);
+      const next = asTextDocument(replacement);
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(first)).toMatchObject({ status: "current", owner: "multi-document" }));
+      const state = host.diagnosticsStateFor(first);
+      if (state.status !== "current" || state.owner !== "multi-document") throw new Error("expected saved graph proof");
+      expect(await host.isSavedGraphSnapshotCurrent(first, state.snapshot)).toBe(true);
+      mocks.textDocuments = [replacement];
+      const beforeBuild = host.diagnosticsStateFor(next);
+      const transferred = await host.isSavedGraphSnapshotCurrent(next, state.snapshot);
+      expect(transferred).toBe(false);
+      expect(beforeBuild.status).toBe("unavailable");
+      for (const listener of mocks.openListeners) listener(replacement);
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(next)).toMatchObject({ status: "current", owner: "multi-document" }));
+      const current = host.diagnosticsStateFor(next);
+      if (current.status !== "current" || current.owner !== "multi-document") throw new Error("expected new saved graph proof");
+      expect(current.snapshot.graph).not.toBe(state.snapshot.graph);
+      expect(await host.isSavedGraphSnapshotCurrent(next, state.snapshot)).toBe(false);
+      expect(await host.isSavedGraphSnapshotCurrent(next, current.snapshot)).toBe(true);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it("coalesces concurrent saved-graph checks and retires the exact stale graph once", async () => {
     const dependencyPath = "/workspace/freshness-library.nui";
     const dependency = "nui 1\nexport module Panel() {\n  export line A = segment(start: (0, 0), end: (3, 0))\n}";
