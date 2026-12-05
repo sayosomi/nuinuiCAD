@@ -11,7 +11,7 @@ import { isElementDslStatement } from "./dslParser";
 import { splitDslList, unquoteDslString } from "./dslTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
-import { scanTextTemplateLiteral } from "../scalars/textTemplateScan";
+import { isQuotedLabelScalarExpression, scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import type { DslSpan, DslStatement } from "./dslTypes";
@@ -372,9 +372,8 @@ export const analyzeModuleBody = ({
   ): boolean => {
     const source = sourceTextFor(statementIndex);
     const raw = source.slice(valueSpan.start, valueSpan.end);
-    if (!raw.startsWith("\"") && !raw.startsWith("'")) return false;
-    if (!raw.includes("{")) return false;
-    const scanned = scanTextTemplateLiteral(source, valueSpan);
+    const scanned = scanLabelTextTemplate(source, valueSpan);
+    if (!scanned || (scanned.kind === "string" && !scanned.concatenated && !raw.includes("{"))) return false;
     if (scanned.kind === "error") {
       addLocal(statementIndex, {
         code: `module-${scanned.issueCode}`,
@@ -390,7 +389,7 @@ export const analyzeModuleBody = ({
         definition.statementIndex,
         source.slice(hole.contentSpan.start, hole.contentSpan.end),
         hole.contentSpan,
-        null,
+        hole.stringOperand ? { kind: "string" } : null,
         (reference) => resolveBodyScalar(statementIndex, reference),
         (reference) => resolveBodyBareScalar(statementIndex, reference),
         (reference) => resolveBodyGeometryProperty(statementIndex, reference),
@@ -1090,7 +1089,8 @@ export const analyzeModuleBody = ({
             const template = parameter.kind === "text" ? analyzeTextTemplate(statementIndex, bodySemantic, valueSpan) : false;
             const expression = template
               ? null
-              : parameter.kind === "text" && !isScalarExpressionCandidateSource(value) && parseDslSourceReference(value.trim()).kind !== "valid"
+              : parameter.kind === "text" && !isQuotedLabelScalarExpression(value.trim()) &&
+                  !isScalarExpressionCandidateSource(value) && parseDslSourceReference(value.trim()).kind !== "valid"
                 ? textParameterSemantic(value, valueSpan)
                 : analyzeExpression(
                   statementIndex,

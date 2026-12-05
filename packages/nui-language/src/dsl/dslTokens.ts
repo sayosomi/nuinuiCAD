@@ -179,6 +179,8 @@ export type DslLexedLine = {
   comments: readonly DslCommentSegment[];
   startsInBlockComment: boolean;
   endsInBlockComment: boolean;
+  /** The physical line ended while a quote was still open. */
+  unterminatedQuote?: true;
 };
 
 export type DslLexedSource = {
@@ -287,7 +289,8 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
       codeSegments,
       comments,
       startsInBlockComment,
-      endsInBlockComment: inBlockComment
+      endsInBlockComment: inBlockComment,
+      ...(quote ? { unterminatedQuote: true } : {})
     });
   }
 

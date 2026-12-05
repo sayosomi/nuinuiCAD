@@ -100,7 +100,7 @@ describe("typecheckScalarExpression / arithmetic operators (+ - * / % ^)", () =>
     assertInvariant(result);
   });
 
-  it.each(["+", "-", "*", "/", "%", "^"])("rejects string %s string, flagging both operands independently", (op) => {
+  it.each(["-", "*", "/", "%", "^"])("rejects string %s string, flagging both operands independently", (op) => {
     const expr = `"a" ${op} "b"`;
     const result = check(expr);
     expect(result.type).toBeNull();
@@ -108,6 +108,25 @@ describe("typecheckScalarExpression / arithmetic operators (+ - * / % ^)", () =>
     expect(result.diagnostics.every((d) => d.code === "scalar-type-mismatch")).toBe(true);
     expect(result.diagnostics[0]).toMatchObject({ span: { start: expr.indexOf('"a"'), end: expr.indexOf('"a"') + 3 } });
     expect(result.diagnostics[1]).toMatchObject({ span: { start: expr.indexOf('"b"'), end: expr.indexOf('"b"') + 3 } });
+    assertInvariant(result);
+  });
+
+  it("accepts chained string addition without changing the left associativity", () => {
+    const result = check('"日本" + "" + "A"');
+    expect(result.diagnostics).toEqual([]);
+    expect(result.type).toEqual({ kind: "string" });
+    assertInvariant(result);
+  });
+
+  it("rejects a number to the right of a string without implicit conversion", () => {
+    const result = check('"a" + 1');
+    expect(result.type).toBeNull();
+    expect(result.diagnostics).toEqual([expect.objectContaining({
+      code: "scalar-type-mismatch",
+      expectedType: { kind: "string" },
+      actualType: { kind: "number" },
+      span: { start: 6, end: 7 }
+    })]);
     assertInvariant(result);
   });
 

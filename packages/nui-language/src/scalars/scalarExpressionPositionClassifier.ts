@@ -71,6 +71,7 @@ export const expectedOperandType = (precedingToken: ScalarExpressionToken | null
     case "!=":
       return rootType;
     case "+":
+      return rootType?.kind === "string" ? rootType : { kind: "number" };
     case "-":
     case "*":
     case "/":

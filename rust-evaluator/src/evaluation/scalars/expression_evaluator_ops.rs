@@ -861,6 +861,18 @@ pub(crate) fn finish_eager_binary(
         return;
     }
 
+    if matches!(operator, ScalarBinaryOperator::Add) && matches!(r#type, ScalarType::String) {
+        let result = match (left_value, right_value) {
+            (ScalarValue::String(left), ScalarValue::String(right)) => ScalarEvaluation::Ok {
+                r#type,
+                value: ScalarValue::String(left.clone() + right),
+            },
+            _ => runtime_value_type_mismatch(r#type),
+        };
+        output.push(result);
+        return;
+    }
+
     let (Some(left_number), Some(right_number)) =
         (number_value_of(left_value), number_value_of(right_value))
     else {

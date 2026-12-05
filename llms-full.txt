@@ -642,7 +642,10 @@ diagnostic. Required dependencies are scheduled through the dependency graph.
 Numeric expressions support `+`, `-`, `*`, `/`, `%`, and `^`. Comparisons are
 `<`, `<=`, `>`, and `>=`; equality uses `==` and `!=`. Logical expressions use
 `and`, `or`, and `not`. Comparisons and equality require compatible operand
-types and return `boolean`; equality does not coerce its operands.
+types and return `boolean`; equality does not coerce its operands. With two
+`string` operands, `+` concatenates them in order: `"A" + "B"` is `"AB"`.
+Mixed number/string operands are a type error, and numeric addition is
+unchanged.
 
 Remainder `%` shares multiplicative precedence with `*` and `/`, is
 left-associative, and is a remainder rather than a percentage. Exponentiation
@@ -855,6 +858,27 @@ line AB = segment(start: A, end: B)
 const length: number = AB.length
 const twice: number = length * 2
 text note = label(text: "length=${length}", anchor: A, size: 3)
+```
+
+In a label, an outer concatenation can mix string expressions and quoted
+templates. Each direct quoted fragment may have its own interpolation holes.
+Ordinary expression precedence and short-circuiting still apply: a present
+optional value in `value ?? "A" + "B"` skips the whole fallback. A source break
+between fragments inserts nothing into the label; use `\n` for a displayed
+new line. Quoted strings cannot contain literal source line breaks, and
+concatenation does not add interpolation to ordinary `const` strings.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const title: string = "Width"
+const width: number = 120
+text note = label(
+  text: title + ": ${width} mm\n" +
+        "Front",
+  anchor: (0, 0),
+  size: 3,
+)
 ```
 
 <!-- Source document: docs/dsl/en/declarations.md -->

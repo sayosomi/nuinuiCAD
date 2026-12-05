@@ -68,6 +68,64 @@ const compileAndEvaluate = (source: string) => {
 };
 
 describe("nui source formatting query", () => {
+  it.each([
+    { tabSize: 2, insertSpaces: true },
+    { tabSize: 4, insertSpaces: true },
+    { tabSize: 4, insertSpaces: false }
+  ])("#1652 keeps concatenated label bytes and evaluation through document and selection formatting %j", (options) => {
+    const source = [
+      "nui 1",
+      "const Score: number = 3",
+      "group G {",
+      " text N = label(",
+      '  text: "A  ${Score}\\n" + // keep this comment',
+      ' "日本 + /* literal */  " + "B",',
+      "  anchor: (0,0), size: 3,",
+      " )",
+      "}",
+      "point Outside=coordinate(x:0,y:0)"
+    ].join("\n");
+    const optionsRange = { from: source.indexOf(" text N"), to: source.indexOf("\n}") };
+    const evaluated = (text: string) => [...compileAndEvaluate(text).evaluation.computedGeometry.values()]
+      .flatMap(geometry => geometry.kind === "text" ? [geometry.text] : []);
+    expect(evaluated(source)).toEqual(["A  3\n日本 + /* literal */  B"]);
+    for (const range of [undefined, optionsRange]) {
+      const edits = format(source, options, range);
+      expect(edits.length).toBeGreaterThan(0);
+      const formatted = applyEdits(source, edits);
+      expect(formatted).toContain('"A  ${Score}\\n" + // keep this comment');
+      expect(formatted).toContain('"日本 + /* literal */  " + "B"');
+      expect(evaluated(formatted)).toEqual(evaluated(source));
+      if (range) {
+        expect(edits.every(edit => edit.range.from >= range.from && edit.range.to <= range.to)).toBe(true);
+        const newRange = { from: formatted.indexOf("\n", formatted.indexOf("group G")) + 1, to: formatted.indexOf("\n}") };
+        expect(format(formatted, options, newRange)).toEqual([]);
+      } else {
+        expect(format(formatted, options)).toEqual([]);
+      }
+    }
+  });
+
+  it.each([
+    { value: '"A\nB"', code: "physical-newline-in-string" },
+    { value: '"A" +', code: "missing-operand" }
+  ])("#1652 preserves invalid label bytes but formats the following declaration ($code)", ({ value, code }) => {
+    const invalid = ["text N = label(", " text: " + value + ",", " anchor: (0,0), size: 3,", ")"].join("\n");
+    const source = ["nui 1", invalid, "point After = coordinate(", "   x: 1,", "   y: 2,", ")"].join("\n");
+    const parsed = compileFreshCanonicalText(source);
+    const problem = parsed.diagnostics.find(item => item.code === code);
+    expect(problem).toBeDefined();
+    expect(parsed.currentCompiled?.statements.some(item => item.name === "After")).toBe(true);
+    if (code === "physical-newline-in-string") {
+      const offset = source.indexOf("A\nB") + 1;
+      expect(problem?.physicalSpan?.segments).toEqual([{ from: offset, to: offset + 1 }]);
+      expect(parsed.currentCompiled?.statements.some(item => item.name === "N")).toBe(false);
+    }
+    const formatted = formatText(source);
+    expect(formatted).toContain(invalid);
+    expect(formatted).toContain("point After = coordinate(\n  x: 1,\n  y: 2,\n)");
+  });
+
   it("preserves Style const references across formatting and a fresh reload (#1801)", () => {
     const source = [
       "nui 1",

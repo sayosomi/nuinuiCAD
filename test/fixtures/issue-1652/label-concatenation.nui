@@ -1,0 +1,23 @@
+nui 1
+
+const Word: string = "日本"
+const Score: number = 3
+const Passed: boolean = true
+text RootLabel = label(
+  text: "A${Score}\n" +
+        Word + ":${Passed}" + "" + "!",
+  anchor: (0, 0),
+  size: 3,
+)
+text StartRef = label(text: Word + "!", anchor: (0, 18), size: 3)
+text Plain = label(text: Word, anchor: (0, 24), size: 3)
+
+module Captions(word: string, count: number, passed: boolean, y: number) {
+  export const title: string = word
+  text Inner = label(text: word + ":${count}\n" + "${passed}", anchor: (30, y), size: 3)
+  text LiteralOnly = label(text: "X" + "Y", anchor: (45, y), size: 3)
+}
+instance P = Captions(word: "甲", count: 5, passed: false, y: 0)
+instance Q = Captions(word: "乙", count: 9, passed: true, y: 12)
+
+text FromModule = label(text: "copy " + P::title + ":${Q::title}", anchor: (0, 30), size: 3)

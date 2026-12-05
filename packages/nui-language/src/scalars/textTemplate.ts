@@ -34,7 +34,7 @@ import type { ScalarExpressionAst } from "./expressionAst";
 import type { TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
 import type { ScalarSpan } from "./literalScanner";
-import { scanTextTemplateLiteral, type TextTemplateRawHoleSegment, type TextTemplateRawLiteralSegment } from "./textTemplateScan";
+import { scanLabelTextTemplate, type TextTemplateRawHoleSegment, type TextTemplateRawLiteralSegment } from "./textTemplateScan";
 import { prepareRecordScalarExpressionFromCatalog } from "./recordScalarLowering";
 import { resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
 
@@ -109,6 +109,7 @@ type OccurrenceDiagnostic = {
 type ParsedHole = {
   readonly raw: TextTemplateRawHoleSegment;
   readonly ast: ReturnType<typeof parseScalarExpression>["ast"];
+  readonly parseDiagnostic?: ReturnType<typeof parseScalarExpression>["diagnostics"][number];
   readonly references: ReturnType<typeof collectReferences>;
 };
 
@@ -168,7 +169,8 @@ export const analyzeTextTemplate = (
   sourceOrderByElementId: ReadonlyMap<ElementId, number> = new Map(),
   resolveGeometryStageSelection?: (input: { elementId: ElementId; useStatementIndex: number; members: readonly string[] }) => TransformationStageSelection
 ): { template: TextTemplateAst | null; diagnostics: readonly OccurrenceDiagnostic[] } => {
-  const scanned = scanTextTemplateLiteral(source, valueSpan);
+  const scanned = scanLabelTextTemplate(source, valueSpan);
+  if (!scanned) return { template: null, diagnostics: [] };
   if (scanned.kind === "error") {
     return { template: null, diagnostics: [{ span: scanned.span, code: scanned.issueCode, message: scanned.message }] };
   }
@@ -177,7 +179,7 @@ export const analyzeTextTemplate = (
     .filter((segment): segment is TextTemplateRawHoleSegment => segment.kind === "hole")
     .map((raw) => {
       const parsed = parseScalarExpression(source, raw.contentSpan);
-      return { raw, ast: parsed.ast, references: parsed.ast ? collectReferences(parsed.ast) : [] };
+      return { raw, ast: parsed.ast, parseDiagnostic: parsed.diagnostics[0], references: parsed.ast ? collectReferences(parsed.ast) : [] };
     });
 
   const requestKey = (holeIndex: number, referenceIndex: number) => `${holeIndex}:${referenceIndex}`;
@@ -226,6 +228,15 @@ export const analyzeTextTemplate = (
     const hole = parsedHoles[holeIndex];
 
     if (!hole.ast) {
+      if (hole.raw.stringOperand) {
+        const diagnostic = hole.parseDiagnostic;
+        diagnostics.push({
+          span: diagnostic?.span ?? hole.raw.contentSpan,
+          code: diagnostic?.code ?? "unexpected-token",
+          message: diagnostic?.message ?? "expected a string expression"
+        });
+        continue;
+      }
       const { tokens, error } = tokenizeScalarExpression(source, hole.raw.contentSpan);
       const marked = tokens.find(token => token.kind === "literal" && token.choiceMarker);
       const quoted = tokens.find((token, index) =>
@@ -279,6 +290,7 @@ export const analyzeTextTemplate = (
     // references, and expressions without a binding catalog keep the existing
     // local numeric path.
     const isNumericEligible =
+      !hole.raw.stringOperand &&
       !(hole.references.length === 0 && hasResolvedQualifiedNumericGeometryProperty) &&
       !ownsRecordProperty &&
       !hasChoiceGeometryProperty &&
@@ -378,14 +390,14 @@ export const analyzeTextTemplate = (
     }
 
     const checked = typecheckScalarExpression(prepared?.ast ?? ast, {
-      expectedType: null,
+      expectedType: hole.raw.stringOperand ? { kind: "string" } : null,
       references: prepared?.references ?? referenceResolutions,
       geometryPropertyReferences: geometryResolution.geometryPropertyReferences
     });
     if (checked.diagnostics.length > 0) {
       diagnostics.push(...checked.diagnostics.map((diagnostic) => ({
         span: diagnostic.span,
-        code: TEXT_TEMPLATE_HOLE_TYPE_MISMATCH_CODE,
+        code: hole.raw.stringOperand ? diagnostic.code : TEXT_TEMPLATE_HOLE_TYPE_MISMATCH_CODE,
         message: diagnostic.message,
         presentation: diagnostic.presentation
       })));
@@ -488,7 +500,7 @@ export const compileTextTemplates = ({
     if (!elementId || !elementsById.has(elementId)) return;
 
     const attr = statement.attrs.find((item) => item.key === "text");
-    if (!attr || !/^["']/.test(attr.value.trimStart())) return;
+    if (!attr) return;
 
     const paddedSource = " ".repeat(attr.valueStart) + attr.value;
     const span: DslSpan = { start: attr.valueStart, end: attr.valueEnd };

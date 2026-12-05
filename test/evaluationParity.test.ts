@@ -171,6 +171,86 @@ it("preserves selected stages through immutable geometry aliases", async () => {
 }, runRustParity ? 30000 : undefined);
 
 describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", () => {
+  it("#1652 concatenates typed string operands in both production Rust and the TS reference", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      'const Word: string = "日本"',
+      'const Joined: string = "" + Word + "\\n" + "A"',
+      'const Reversed: string = "A" + Word',
+      "const Sum: number = 1 + 2"
+    ].join("\n"));
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const rust = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
+    for (const payload of [ts, rust]) {
+      expect(scalarBindingFor(fixture, payload, "Joined")).toMatchObject({
+        status: "ok", value: { kind: "string", value: "日本\nA" }
+      });
+      expect(scalarBindingFor(fixture, payload, "Reversed")).toMatchObject({
+        status: "ok", value: { kind: "string", value: "A日本" }
+      });
+      expectScalarNumberClose(scalarBindingFor(fixture, payload, "Sum"), 3);
+    }
+  });
+
+  it("#1652 renders concatenated templates and string operands through both evaluators", async () => {
+    const source = readFileSync(join(repoRoot, "test/fixtures/issue-1652/label-concatenation.nui"), "utf8");
+    const fixture = fixtureFromSource(source);
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const rust = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
+    for (const payload of [ts, rust]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const captions = [...result.computedGeometry.values()].flatMap(geometry =>
+        geometry.kind === "text" ? [geometry.text] : []);
+      expect(captions.sort()).toEqual(["A3\n日本:true!", "日本!", "日本", "甲:5\nfalse", "乙:9\ntrue", "XY", "XY", "copy 甲:乙"].sort());
+    }
+  });
+
+  it("#1652 preserves scalar grouping and lazy coalescing in root and Module label text", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      'const Present: string? = "X"',
+      "const Missing: string? = none",
+      "const Zero: number = 0",
+      'text PresentRoot = label(text: Present ?? "A" + "B", anchor: (0, 0), size: 3)',
+      'text MissingRoot = label(text: Missing ?? "A" + "B", anchor: (0, 8), size: 3)',
+      'text LazyRoot = label(text: Present ?? "A" + (if (1 / Zero > 0) { "bad" } else { "bad" }), anchor: (0, 16), size: 3)',
+      'text GroupedRoot = label(text: (Present ?? "A") + "B", anchor: (0, 24), size: 3)',
+      "module LabelCases(word: string?, zero: number, offset: number) {",
+      '  text Normal = label(text: word ?? "C" + "D", anchor: (offset, 0), size: 3)',
+      '  text Elsewhere = label(text: (word ?? "C") + "D", anchor: (offset, 8), size: 3)',
+      '  text Lazy = label(text: word ?? "C" + (if (4 / zero == 2) { "two" } else { "bad" }), anchor: (offset, 16), size: 3)',
+      "}",
+      'instance P = LabelCases(word: "Y", zero: 0, offset: 15)',
+      "instance M = LabelCases(word: none, zero: 2, offset: 30)"
+    ].join("\n"));
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const rust = await rustStdio!.evaluate(fixture.elements, options);
+    // Assert authored values by anchor, not the traversal order of independent drawables.
+    for (const payload of [ts, rust]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const captions = [...result.computedGeometry.values()].flatMap(geometry =>
+        geometry.kind === "text" ? [[geometry.anchor?.x, geometry.anchor?.y, geometry.text]] : []);
+      expect(captions).toHaveLength(10);
+      expect(captions).toEqual(expect.arrayContaining([
+        [0, 0, "X"], [0, 8, "AB"], [0, 16, "X"], [0, 24, "XB"],
+        [15, 0, "Y"], [15, 8, "YD"], [15, 16, "Y"],
+        [30, 0, "CD"], [30, 8, "CD"], [30, 16, "Ctwo"]
+      ]));
+    }
+  });
+
   it("#1780 evaluates label angles, including a forward typed reference, in TS and Rust", async () => {
     const sourceFor = (value: number) => [
       "nui 1",

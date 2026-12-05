@@ -72,7 +72,7 @@ import type {
   TypedScalarExpression
 } from "./typedExpressionAst";
 import type { TextTemplateAst, TextTemplateDependency, TextTemplateSegment } from "./textTemplate";
-import { scanTextTemplateLiteral } from "./textTemplateScan";
+import { scanLabelTextTemplate } from "./textTemplateScan";
 import { optionalCollectionMatchPresenceProjection, typecheckScalarExpression } from "./expressionTypecheck";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
 import type { BindingResolution } from "./bindingResolution";
@@ -6415,10 +6415,10 @@ export const compileModuleScalarRuntime = ({
   const lowerModuleTextTemplate = (context: InstanceContext, body: ModuleBodyStatementSemantic, runtime: { elementId: ElementId; statement: DslStatement }) => {
     if (runtime.statement.kind !== "element" || runtime.statement.type !== "text") return;
     const attr = runtime.statement.attrs.find((candidate) => candidate.key === "text");
-    if (!attr || attr.value.startsWith("@") || body.textTemplateHoles.length === 0) return;
+    if (!attr) return;
     const source = " ".repeat(attr.valueStart) + attr.value;
-    const scanned = scanTextTemplateLiteral(source, { start: attr.valueStart, end: attr.valueEnd });
-    if (scanned.kind === "error") return;
+    const scanned = scanLabelTextTemplate(source, { start: attr.valueStart, end: attr.valueEnd });
+    if (!scanned || scanned.kind === "error" || (!scanned.concatenated && body.textTemplateHoles.length === 0)) return;
     const segments: TextTemplateSegment[] = [];
     const dependencies: TextTemplateDependency[] = [];
     for (const segment of scanned.segments) {
@@ -6428,6 +6428,7 @@ export const compileModuleScalarRuntime = ({
       }
       const site = body.textTemplateHoles.find((candidate) => candidate.contentSpan.start === segment.contentSpan.start);
       if (!site) {
+        if (segment.stringOperand) return;
         segments.push({
           kind: "hole",
           holeKind: "numeric",
@@ -6461,7 +6462,8 @@ export const compileModuleScalarRuntime = ({
       }
       const base = { span: segment.span, contentSpan: segment.contentSpan, cookedInsertOffset: segment.cookedInsertOffset } as const;
       const loweredType = lowered.expression.type;
-      if (loweredType?.kind === "string" || loweredType?.kind === "number") {
+      if (segment.stringOperand && loweredType?.kind !== "string") return;
+      if (loweredType?.kind === "string" || loweredType?.kind === "number" || loweredType?.kind === "boolean") {
         segments.push({ kind: "hole", holeKind: loweredType.kind, ...base, expression: lowered.expression });
       } else {
         segments.push({ kind: "hole", holeKind: "numeric", ...base, raw: source.slice(segment.contentSpan.start, segment.contentSpan.end) });

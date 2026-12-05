@@ -20,6 +20,8 @@
 // two raw characters but one cooked character), so downstream tasks
 // (27, 43) can map between the two without re-scanning.
 
+import { scanDslNesting } from "../dsl/dslArgScanner";
+import { parseScalarExpression } from "./expressionParser";
 import { STRING_ESCAPES, type ScalarSpan, type ScalarStringEscape } from "./literalScanner";
 
 export type TextTemplateRawLiteralSegment = {
@@ -42,6 +44,8 @@ export type TextTemplateRawHoleSegment = {
   readonly contentSpan: ScalarSpan;
   /** Position in cooked-coordinate space where this hole's value is spliced in. */
   readonly cookedInsertOffset: number;
+  /** A concatenation operand must be string; interpolation holes may also render numbers and booleans. */
+  readonly stringOperand?: true;
 };
 
 export type TextTemplateRawSegment = TextTemplateRawLiteralSegment | TextTemplateRawHoleSegment;
@@ -207,4 +211,128 @@ export const scanTextTemplateLiteral = (source: string, span: ScalarSpan): TextT
     return scanError("unterminated-interpolation", { start: holeSpanStart, end: boundEnd }, "text template hole is missing its closing '}'");
   }
   return scanError("unterminated-string", { start, end: boundEnd }, "string literal is missing its closing quote");
+};
+
+const labelTemplatePlan = (source: string, span: ScalarSpan):
+  | { kind: "literal" | "scalar" }
+  | { kind: "concatenation"; operands: readonly ScalarSpan[] } => {
+  const value = source.slice(span.start, span.end);
+  const startsQuoted = isQuoteChar(source[span.start]);
+  if (!value.includes("+") || !/["']/.test(value)) return { kind: startsQuoted ? "literal" : "scalar" };
+
+  const { ast } = parseScalarExpression(source, span);
+  if (ast) {
+    // The language's own expression tree is authoritative. Only its immediate
+    // additive spine is a template; branches guarded by ?? or another scalar
+    // operator must remain intact in the ordinary (lazy) scalar evaluator.
+    const operands: ScalarSpan[] = [];
+    let cursor = ast;
+    while (cursor.kind === "binary" && cursor.operator === "+") {
+      operands.push(cursor.right.span);
+      cursor = cursor.left;
+    }
+    if (operands.length === 0) return { kind: ast.kind === "stringLiteral" ? "literal" : "scalar" };
+    operands.push(cursor.span);
+    operands.reverse();
+    return operands.some(operand => isQuoteChar(source[operand.start]))
+      ? { kind: "concatenation", operands }
+      : { kind: "scalar" };
+  }
+
+  // Tolerant authoring only: retain an unfinished quoted fragment or missing
+  // operand so the scanner can report it or locate the open completion hole.
+  // This never determines precedence for a complete legal scalar expression.
+  const pluses = [...scanDslNesting(source, span).topLevelPositions].filter(index => source[index] === "+");
+  if (!pluses.length) return { kind: startsQuoted ? "literal" : "scalar" };
+  let start = span.start;
+  const operands = [...pluses, span.end].map(boundary => {
+    const part = source.slice(start, boundary);
+    const operand = {
+      start: start + part.length - part.trimStart().length,
+      end: start + part.trimEnd().length
+    };
+    start = boundary + 1;
+    return operand;
+  });
+  return { kind: "concatenation", operands };
+};
+
+export const hasLabelTemplateConcatenation = (source: string): boolean =>
+  labelTemplatePlan(source, { start: 0, end: source.length }).kind === "concatenation";
+
+export const isQuotedLabelScalarExpression = (source: string): boolean =>
+  isQuoteChar(source[0]) && source.includes("+") &&
+  labelTemplatePlan(source, { start: 0, end: source.length }).kind === "scalar";
+
+type LabelTemplateScan = Omit<TextTemplateRawStringScan, "escapes"> & { readonly concatenated?: true };
+type LabelTemplateSyntaxError = {
+  readonly kind: "error";
+  readonly issueCode: "missing-operand" | "unexpected-token";
+  readonly span: ScalarSpan;
+  readonly message: string;
+};
+
+/**
+ * Keep one template per label: splice literal runs and independently typed
+ * string operands into the existing template representation. Source spans
+ * refer to authored operands, never to synthetic quotes or ${} delimiters.
+ * Unquoted ordinary property bindings continue through the scalar frontend.
+ */
+export const scanLabelTextTemplate = (
+  source: string, span: ScalarSpan
+): LabelTemplateScan | TextTemplateScanError | LabelTemplateSyntaxError | null => {
+  const plan = labelTemplatePlan(source, span);
+  if (plan.kind !== "concatenation") {
+    return plan.kind === "literal" ? scanTextTemplateLiteral(source, span) : null;
+  }
+
+  const segments: TextTemplateRawSegment[] = [];
+  let quote: LabelTemplateScan["quote"] = '"';
+  let firstQuoteSeen = false;
+  let cookedOffset = 0;
+  for (const operand of plan.operands) {
+    if (operand.start >= operand.end) {
+      const operator = operand.end < span.end ? operand.end : Math.max(span.start, operand.start - 1);
+      return {
+        kind: "error", issueCode: "missing-operand",
+        span: { start: operator, end: operator + 1 },
+        message: "expected a string expression next to '+'"
+      };
+    }
+    if (!isQuoteChar(source[operand.start])) {
+      segments.push({
+        kind: "hole", span: operand, contentSpan: operand,
+        cookedInsertOffset: cookedOffset, stringOperand: true
+      });
+      continue;
+    }
+
+    const scanned = scanTextTemplateLiteral(source, operand);
+    if (scanned.kind === "error") return scanned;
+    if (scanned.span.end !== operand.end) {
+      return {
+        kind: "error", issueCode: "unexpected-token",
+        span: { start: scanned.span.end, end: operand.end },
+        message: "expected '+' after the label string literal"
+      };
+    }
+    if (!firstQuoteSeen) {
+      quote = scanned.quote;
+      firstQuoteSeen = true;
+    }
+    const base = cookedOffset;
+    for (const segment of scanned.segments) {
+      if (segment.kind === "literal") {
+        const cookedRange = { start: base + segment.cookedRange.start, end: base + segment.cookedRange.end };
+        cookedOffset = cookedRange.end;
+        segments.push({ ...segment, cookedRange });
+      } else {
+        segments.push({ ...segment, cookedInsertOffset: base + segment.cookedInsertOffset });
+      }
+    }
+  }
+  return {
+    kind: "string", span, quote, concatenated: true,
+    raw: source.slice(span.start, span.end), segments
+  };
 };

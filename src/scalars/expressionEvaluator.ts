@@ -399,6 +399,12 @@ function* evaluateArithmeticOrComparisonOperator(
   if (left.status === "error") return propagateError(type, left);
   if (right.status === "error") return propagateError(type, right);
 
+  if (operator === "+" && type.kind === "string") {
+    return left.value.kind === "string" && right.value.kind === "string"
+      ? { status: "ok", type, value: { kind: "string", value: left.value.value + right.value.value } }
+      : { status: "error", type, issueCode: "evaluation-runtime-value-type-mismatch" };
+  }
+
   const leftNumber = numberValueOf(left.value);
   const rightNumber = numberValueOf(right.value);
 
