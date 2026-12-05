@@ -532,7 +532,7 @@ const issue1751GraphPublicationFor = async ({
   const moduleRuntimeContext = createModuleRuntimeContext(graph, semanticAnalysis);
   const rootNode = graph.nodes.get(rootDocumentId);
   if (!graph.valid || !semanticAnalysis.valid || !moduleRuntimeContext.valid || !rootNode) {
-    throw new Error("Issue 1751 Host graph could not be compiled from the synthetic library");
+    throw new Error("Host graph compilation failed: " + JSON.stringify([graph.diagnostics, semanticAnalysis.diagnostics, moduleRuntimeContext.diagnostics]));
   }
   const compiled = compileDslDocument(sourceText, {
     preparsed: rootNode.artifact.parsed,
@@ -4324,6 +4324,283 @@ line Joined = join(paths: ${paths}, closed: false)`;
       }
     }
   );
+
+  it("#1797 selects a physical generated line without making it an authored edit target", async () => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const restore = await installActualCanvasPipeline();
+    const source = [
+      "nui 1", "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
+      "  line Mark = segment(start: (i, 0), end: (i, 10))",
+      "  point P = coordinate(x: i, y: 20)",
+      "  curve C = bezier(start: (i, 30), end: (i, 40), startAngle: 90, startLength: 3, endAngle: 270, endLength: 3)",
+      "  line Coincident = segment(start: (0, 50), end: (0, 60))", "}"
+    ].join("\n");
+    const rootUri = "file:///tmp/issue-1797/root.nui";
+    const api = { postMessage: vi.fn<(message: VscodeToExtensionMessage) => void>() };
+    setVscodeWebviewApi(api);
+    const send = async (data: unknown) => {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    const view = render(<VSCodeApp api={api} />);
+    try {
+      await send({ type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri: rootUri });
+      const request = await waitFor(() => {
+        const message = api.postMessage.mock.calls.map(([call]) => call).findLast(call =>
+          call.type === "rustEvaluationRequest" && (call.input as EvaluateDocumentInput).elements.some(e => e.name === "Mark"));
+        if (message?.type !== "rustEvaluationRequest") throw Error("missing exact generated Rust input");
+        return message;
+      });
+      const payload = await rust.evaluateInput(request.input as EvaluateDocumentInput);
+      expect(payload.errors).toEqual([]);
+      const authoredGeometry = payload.computedGeometry.filter((geometry): geometry is Extract<typeof geometry, { kind: "line" }> =>
+        geometry.kind === "line" && geometry.start.y === 0 && geometry.end.y === 10 && geometry.start.x === geometry.end.x);
+      expect(authoredGeometry.map(row => row.start.x).sort((a,b) => a - b)).toEqual([10, 20, 30]);
+      const hit = authoredGeometry.find(row => row.start.x === 20)!;
+      expect(payload.forGroupGeneratedRows?.some(row => row.generatedElementId === hit.elementId)).toBe(true);
+      await send({ type: "rustEvaluationResponse", id: request.id, payload });
+      await waitFor(() => expect(canvas.productionFrames.some(frame => frame.hostRootDocumentId === rootUri &&
+        frame.documentVersion === 1 && frame.isCurrentDraw && frame.drawablePrimitiveCount === 12)).toBe(true));
+      await act(async () => useCadUiStore.getState().setCanvasViewport({ zoom: 3, panX: 0, panY: 0 }));
+      const viewport = view.container.querySelector<HTMLDivElement>("[data-canvas-viewport='true']")!;
+      expect(viewport).not.toBeNull();
+      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      // Known view transform: center (250, 200), zoom 3, world (20,5).
+      await act(async () => {
+        fireEvent.pointerDown(viewport, { pointerId: 1, button: 0, buttons: 1, clientX: 310, clientY: 185 });
+        fireEvent.pointerUp(viewport, { pointerId: 1, button: 0, buttons: 0, clientX: 310, clientY: 185 });
+      });
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({
+        kind: "generated", generatedElementId: hit.elementId, ordinal: 1
+      });
+      const highlightedLines = viewport.querySelectorAll("line.overlay-selected-line");
+      expect(highlightedLines).toHaveLength(1);
+      expect(highlightedLines[0]?.getAttribute("x1")).toBe("310");
+      expect(highlightedLines[0]?.getAttribute("x2")).toBe("310");
+      // Crossing the drag threshold and returning to the start is not a click.
+      await act(async () => {
+        fireEvent.pointerDown(viewport, { pointerId: 2, button: 0, buttons: 1, clientX: 340, clientY: 185 });
+        fireEvent.pointerMove(viewport, { pointerId: 2, buttons: 1, clientX: 371, clientY: 185 });
+        fireEvent.pointerUp(viewport, { pointerId: 2, button: 0, buttons: 0, clientX: 340, clientY: 185 });
+      });
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: hit.elementId });
+      const last = authoredGeometry.find(row => row.start.x === 30)!;
+      await act(async () => {
+        fireEvent.pointerDown(viewport, { pointerId: 3, button: 0, buttons: 1, clientX: 340, clientY: 185 });
+        fireEvent.pointerUp(viewport, { pointerId: 3, button: 0, buttons: 0, clientX: 340, clientY: 185 });
+      });
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({
+        kind: "generated", generatedElementId: last.elementId, ordinal: 2
+      });
+      await send({ type: "canvasCommand", commandId: "undo" });
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: hit.elementId });
+      await send({ type: "canvasCommand", commandId: "redo" });
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: last.elementId });
+      expect(api.postMessage.mock.calls.some(([call]) => call.type === "canvasHistoryRequest")).toBe(false);
+      const click = (pointerId: number, clientX: number, clientY: number) => act(async () => {
+        fireEvent.pointerDown(viewport, { pointerId, button: 0, buttons: 1, clientX, clientY });
+        fireEvent.pointerUp(viewport, { pointerId, button: 0, buttons: 0, clientX, clientY });
+      });
+      const point = payload.computedGeometry.find(row => row.kind === "point" && row.x === 20 && row.y === 20)!;
+      const curve = payload.computedGeometry.find(row => row.kind === "bezierCurve" && row.segments[0]?.start.x === 20)!;
+      expect(point).toBeDefined();
+      expect(curve).toBeDefined();
+      await click(4, 310, 140);
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: point.elementId });
+      await act(async () => {
+        fireEvent.pointerDown(viewport, { pointerId: 5, button: 0, buttons: 1, clientX: 310, clientY: 140 });
+        fireEvent.pointerMove(viewport, { pointerId: 5, buttons: 1, clientX: 350, clientY: 149 });
+        fireEvent.pointerUp(viewport, { pointerId: 5, button: 0, buttons: 0, clientX: 350, clientY: 149 });
+      });
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: point.elementId });
+      await click(6, 310, 95);
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: curve.elementId });
+      const overlapping = payload.computedGeometry.filter(row =>
+        row.kind === "line" && row.start.x === 0 && row.start.y === 50 && row.end.y === 60);
+      expect(overlapping).toHaveLength(3);
+      const historyBeforeOverlap = useCadDocumentStore.getState().selectionPast.length;
+      await click(7, 250, 35);
+      expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeOverlap);
+      const overlap = view.container.querySelector(".canvas-overlap-candidate-menu--ordinary");
+      expect(overlap?.querySelectorAll('[role="option"]')).toHaveLength(3);
+      const beforeCycle = useCadUiStore.getState().selectionSubject;
+      await act(async () => fireEvent.keyDown(viewport, { key: "ArrowDown" }));
+      const nextChoice = useCadUiStore.getState().selectionSubject;
+      expect(nextChoice).not.toEqual(beforeCycle);
+      expect(overlapping.some(row => nextChoice.kind === "generated" && nextChoice.generatedElementId === row.elementId)).toBe(true);
+      await act(async () => fireEvent.keyDown(viewport, { key: "Enter" }));
+      expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeOverlap + 1);
+      expect(view.container.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
+      const selectionCount = useCadDocumentStore.getState().selectionPast.length;
+      await send({ type: "canvasCommand", commandId: "deleteSelectedElement" });
+      await send({ type: "canvasCommand", commandId: "duplicateSelectedElement" });
+      expect(useCadDocumentStore.getState().selectionPast).toHaveLength(selectionCount);
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      expect(api.postMessage.mock.calls.some(([call]) => call.type === "canvasCommit")).toBe(false);
+
+      await send({ type: "canvasCommand", commandId: "clearCanvasSelection" });
+      expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+      // Modified and rectangle gestures cannot create a generated selection,
+      // even though there are several generated hits in the affected area.
+      await act(async () => {
+        fireEvent.pointerDown(viewport, { pointerId: 8, button: 0, buttons: 1, shiftKey: true, clientX: 310, clientY: 185 });
+        fireEvent.pointerUp(viewport, { pointerId: 8, button: 0, buttons: 0, shiftKey: true, clientX: 310, clientY: 185 });
+        fireEvent.pointerDown(viewport, { pointerId: 9, button: 0, buttons: 1, clientX: 275, clientY: 78 });
+        fireEvent.pointerMove(viewport, { pointerId: 9, buttons: 1, clientX: 350, clientY: 212 });
+        fireEvent.pointerUp(viewport, { pointerId: 9, button: 0, buttons: 0, clientX: 350, clientY: 212 });
+      });
+      expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      await send({ type: "canvasCommand", commandId: "selectAllElements" });
+      const generatedIds = new Set(payload.forGroupGeneratedRows?.map(row => row.generatedElementId));
+      expect(useCadUiStore.getState().selectedElementIds.some(id => generatedIds.has(id))).toBe(false);
+      await click(10, 340, 185);
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: last.elementId });
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      await act(async () => fireEvent.keyDown(viewport, { key: "Escape" }));
+      expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+      await click(11, 340, 185);
+      expect(useCadUiStore.getState().selectionSubject.kind).toBe("generated");
+
+      const movedSource = source.replace("(i, 0)", "(i + 3, 0)").replace("(i, 10)", "(i + 3, 10)");
+      await send({ type: "commitText", sourceText: movedSource, documentVersion: 2, reason: "edit", hostDocumentUri: rootUri });
+      expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+      await send({ type: "rustEvaluationResponse", id: request.id, payload });
+      expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+      const freshRequest = await waitFor(() => {
+        const message = api.postMessage.mock.calls.map(([call]) => call).findLast(call =>
+          call.type === "rustEvaluationRequest" && call.id !== request.id &&
+          (call.input as EvaluateDocumentInput).elements.some(e => e.name === "Mark"));
+        if (message?.type !== "rustEvaluationRequest") throw Error("missing moved Rust fixture request");
+        return message;
+      });
+      const freshPayload = await rust.evaluateInput(freshRequest.input as EvaluateDocumentInput);
+      const movedLast = freshPayload.computedGeometry.find(row =>
+        row.kind === "line" && row.start.x === 33 && row.start.y === 0 && row.end.y === 10);
+      expect(movedLast).toBeDefined();
+      await send({ type: "rustEvaluationResponse", id: freshRequest.id, payload: freshPayload });
+      await waitFor(() => expect(useCadUiStore.getState().generatedCanvasSelectionEligibility?.get(movedLast!.elementId)?.ordinal).toBe(2));
+      expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+      // The old local entries can be consumed but cannot select a new-frame occurrence.
+      await send({ type: "canvasCommand", commandId: "undo" });
+      expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+      expect(useCadDocumentStore.getState().sourceText).toBe(movedSource);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+
+  it.each(["nested", "imported"] as const)("#1797 selects real %s occurrences by physical position", async (fixture) => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const restore = await installActualCanvasPipeline();
+    const nested = fixture === "nested";
+    const source = (nested ? [
+      "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "    point P = coordinate(x: i * 10 + j, y: 5)", "  }", "}",
+      "line First = segment(start: P[0], end: (0, 0))",
+      "line Last = segment(start: P[3], end: (0, 0))"
+    ] : [
+      "nui 1", 'import "./library.nui" as lib', "instance A = lib::Panel(y: 40)", "instance B = lib::Panel(y: 70)",
+      "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
+      "  line Mark = segment(start: (i, 0), end: (i, 10))", "}"
+    ]).join("\n");
+    const librarySource = [
+      "nui 1", "export module Panel(y: number) {",
+      // This fixture isolates imported instance ownership: the Module graph
+      // currently refuses scalar range binders in a Module-body segment.
+      "  for i in range(min: 0, max: 0, step: 1, showGenerated: true) {",
+      "    line PrivateMark = segment(start: (20, y), end: (20, y + 10))", "  }", "}"
+    ].join("\n");
+    const rootUri = "file:///tmp/issue-1797-" + fixture + "/root.nui";
+    const api = { postMessage: vi.fn<(message: VscodeToExtensionMessage) => void>() };
+    setVscodeWebviewApi(api);
+    const send = async (data: unknown) => {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    const view = render(<VSCodeApp api={api} />);
+    try {
+      await send({ type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri: rootUri });
+      if (!nested) {
+        const publication = await issue1751GraphPublicationFor({
+          rootUri, sourceText: source, librarySource, documentVersion: 1,
+          sourceRevision: useCadDocumentStore.getState().sourceRevision, graphRevision: 1
+        });
+        expect(publication.canvasRuntime?.graphRevision).toBe(1);
+        await send(publication);
+      }
+      const request = await waitFor(() => {
+        const message = api.postMessage.mock.calls.map(([call]) => call).findLast(call =>
+          call.type === "rustEvaluationRequest" && (call.input as EvaluateDocumentInput).elements.some(e =>
+            nested ? e.name === "P" : e.name.includes("PrivateMark")));
+        if (message?.type !== "rustEvaluationRequest") throw Error("missing exact generated Rust input");
+        return message;
+      });
+      const payload = await rust.evaluateInput(request.input as EvaluateDocumentInput);
+      expect(payload.errors).toEqual([]);
+      expect(payload.forGroupGeneratedRows).toHaveLength(nested ? 4 : 5);
+      await send({ type: "rustEvaluationResponse", id: request.id, payload });
+      await waitFor(() => expect(canvas.productionFrames.some(frame => frame.hostRootDocumentId === rootUri &&
+        frame.documentVersion === 1 && frame.isCurrentDraw && (nested || frame.elementNames.some(name => name.includes("PrivateMark"))))).toBe(true));
+      const viewport = view.container.querySelector<HTMLDivElement>("[data-canvas-viewport='true']")!;
+      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      const transform = { zoom: nested ? 20 : 2, panX: 0, panY: 0 };
+      await act(async () => useCadUiStore.getState().setCanvasViewport(transform));
+      const clicks = nested
+        ? [0, 1, 10, 11].map((x, ordinal) => ({ x, y: 5, ordinal, path: [Math.floor(ordinal / 2), ordinal % 2] }))
+        : [5, 45, 75].map(y => ({ x: 20, y, ordinal: y === 5 ? 1 : 0, path: [y === 5 ? 1 : 0] }));
+      const selectedTemplateIds = new Set<string>();
+      for (const [index, { x, y, ordinal, path }] of clicks.entries()) {
+        const geometry = payload.computedGeometry.filter(row => nested
+          ? row.kind === "point" && row.x === x && row.y === y
+          : row.kind === "line" && row.start.x === x && row.end.x === x &&
+            row.start.y === y - 5 && row.end.y === y + 5);
+        expect(geometry).toHaveLength(1);
+        const id = geometry[0]!.elementId;
+        const row = payload.forGroupGeneratedRows!.find(row => row.generatedElementId === id)!;
+        const screen = worldToScreen({ x, y }, { width: 500, height: 400 }, transform);
+        await act(async () => {
+          fireEvent.pointerDown(viewport, { pointerId: index + 2, button: 0, buttons: 1, clientX: screen.x, clientY: screen.y });
+          fireEvent.pointerUp(viewport, { pointerId: index + 2, button: 0, buttons: 0, clientX: screen.x, clientY: screen.y });
+        });
+        const state = useCadUiStore.getState();
+        expect(state.selectedElementIds).toEqual([]);
+        expect(state.selectionSubject).toMatchObject({
+          kind: "generated", generatedElementId: id, templateElementId: row.templateElementId, ordinal,
+          occurrencePath: path.map(iterationIndex => expect.objectContaining({ iterationIndex }))
+        });
+        selectedTemplateIds.add(row.templateElementId);
+        if (view.container.querySelector(".canvas-overlap-candidate-menu")) {
+          await act(async () => fireEvent.keyDown(viewport, { key: "Enter" }));
+        }
+      }
+      expect(selectedTemplateIds.size).toBe(nested ? 1 : 3);
+      const kept = useCadUiStore.getState().selectionSubject;
+      await act(async () => useCadUiStore.getState().setCanvasViewport({ ...transform, panX: 10 }));
+      expect(useCadUiStore.getState().selectionSubject).toBe(kept);
+      if (nested) {
+        await act(async () => useCadUiStore.getState().setShowCanvasPoints(false));
+        expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+        await act(async () => useCadUiStore.getState().setShowCanvasPoints(true));
+        expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+      } else {
+        await send({ type: "multiDocumentGraphPublication", status: "building", documentVersion: 1, hostDocumentUri: rootUri, graph: null });
+        expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+        await send({ type: "rustEvaluationResponse", id: request.id, payload });
+        expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+      }
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      expect(api.postMessage.mock.calls.some(([call]) => call.type === "canvasCommit")).toBe(false);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
 
   it("#1952 fits normal Rust-generated geometry without changing ordinary selection", async () => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");

@@ -2509,6 +2509,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           if (last?.rootDocumentId === rootDocumentId && revision <= last.revision) return;
           lastGraphPublicationRef.current = { rootDocumentId, revision };
         }
+        useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(null);
         multiDocumentGraphPublicationRef.current = message;
         multiDocumentRuntimePresentationRef.current = null;
         setMultiDocumentGraphPublication(message);

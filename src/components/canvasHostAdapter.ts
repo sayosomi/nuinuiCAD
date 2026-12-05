@@ -1,3 +1,4 @@
+import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import type {
   ReactNode } from "react";
 import type { BezierHandleRole } from "../model/elementDragTransforms";
@@ -131,6 +132,12 @@ export type CanvasHostAdapter = {
   spacePrimaryPanEnabled?: boolean;
   publishCanvasReferenceCopyReady?: (ready: boolean) => void;
   canvasReferenceCopyPopupOpen?: boolean;
+  /** Read-only hits kept out of the ordinary edit/drag element set. */
+  generatedSelection?: {
+    eligible: GeneratedCanvasSelectionIndex;
+    highlightedElementId: ElementId | null;
+    onSelect: (id: ElementId) => void;
+  };
   /** A separate, presentation-only gesture. Never updates normal selection. */
   staleReferenceCopy?: {
     onSelect: (id: ElementId | null) => void;

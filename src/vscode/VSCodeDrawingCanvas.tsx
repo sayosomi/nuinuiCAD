@@ -1,3 +1,6 @@
+import { selectGeneratedCanvasOccurrence } from "../commands/selectionCommands";
+import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
+import { canvasGeneratedSelectionEligibility } from "../geometry/canvasDrawingBounds";
 import { canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import { referencePickCandidateForSelectedElement } from "../model/referencePickCandidates";
@@ -239,6 +242,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const ownedDragPreviewElementsRef = useRef<CadElement[] | null>(null);
     const elements = useCadDocumentStore(effectiveElements);
     const canonicalElements = useCadDocumentStore((state) => state.elements);
+    const hasPreviewElements = useCadDocumentStore((state) => state.previewElements !== null);
     const compiledDocument = useCadDocumentStore(effectiveCompiledDocument);
     const sourceText = useCadDocumentStore((state) => state.sourceText);
     const sourceMatchesLastGoodDocument = useCadDocumentStore((state) => state.sourceText === state.docText);
@@ -869,6 +873,55 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasPresentation.renderEvaluation,
       hiddenCanvasLayerIds
     ]);
+    const generatedSelectionSubject = useCadUiStore(state => state.selectionSubject);
+    const generatedFrameIsCurrent = !hasPreviewElements && !staleCanvasPresentation && !suppressUnverifiedGeometry && !rejectedGraphPresentation &&
+      !graphFramePinned && !canvasPresentation.isPinned && canvasPresentation.hasCoherentSnapshot &&
+      !compilerEditingBlocked && canvasPresentation.renderEvaluation === evaluation &&
+      evaluationStateIsCurrentFor(evaluationState, presentationCompiledDocumentRevision);
+    const generatedIndex = useMemo(() => {
+      if (!generatedFrameIsCurrent || !evaluation.forGroupGeneratedRows?.length) return null;
+      const frame = {
+        hostRootDocumentId, hostDocumentEpoch, documentVersion, sourceRevision: currentSourceRevision,
+        graphRevision: runtimeGraphRevision, evaluationRequestRevision: evaluationState?.evaluationRequestRevision,
+        incarnationId: surfaceFeedbackIncarnationId
+      };
+      return indexGeneratedCanvasSelection({ frame, evaluation, elements: canvasPresentation.elements });
+    }, [canvasPresentation.elements, currentSourceRevision, documentVersion, evaluation, evaluationState?.evaluationRequestRevision,
+      generatedFrameIsCurrent, hostDocumentEpoch, hostRootDocumentId, runtimeGraphRevision, surfaceFeedbackIncarnationId]);
+    const generatedEligibility = useMemo(() => generatedIndex ? canvasGeneratedSelectionEligibility({
+      elements: canvasPresentation.elements,
+      evaluation,
+      visibilityProfiles: canvasPresentation.visibilityProfiles,
+      activeVisibilityProfileId: canvasPresentation.activeVisibilityProfileId,
+      canvasLayerPresentation,
+      showCanvasPoints
+    }, generatedIndex) : null, [canvasLayerPresentation, canvasPresentation.activeVisibilityProfileId,
+      canvasPresentation.elements, canvasPresentation.visibilityProfiles, evaluation, generatedIndex, showCanvasPoints]);
+    const publishedGeneratedEligibility = useRef(generatedEligibility);
+    useLayoutEffect(() => {
+      publishedGeneratedEligibility.current = generatedEligibility;
+      useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(generatedEligibility);
+    }, [generatedEligibility]);
+    useLayoutEffect(() => {
+      const retire = () => {
+        const state = useCadUiStore.getState();
+        if (state.generatedCanvasSelectionEligibility === publishedGeneratedEligibility.current) {
+          state.setGeneratedCanvasSelectionEligibility(null);
+        }
+      };
+      // Retire before a Source history restore can apply another snapshot,
+      // not merely after React paints the replacement frame.
+      const stop = useCadDocumentStore.subscribe((next, previous) => {
+        if (next.sourceRevision !== previous.sourceRevision ||
+            next.compiledDocumentRevision !== previous.compiledDocumentRevision ||
+            next.previewElements !== previous.previewElements ||
+            next.evaluationLimitIndex !== previous.evaluationLimitIndex) retire();
+      });
+      return () => { stop(); retire(); };
+    }, []);
+    const generatedHighlight = generatedSelectionSubject.kind === "generated" &&
+      generatedEligibility?.get(generatedSelectionSubject.generatedElementId)?.frame === generatedSelectionSubject.frame
+      ? generatedSelectionSubject.generatedElementId : null;
     const currentReferencePickContext = useCallback(() => {
       const state = useCadDocumentStore.getState();
       if (
@@ -1554,6 +1607,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       publishCanvasPointerPosition: postCanvasPointerPosition,
       publishCanvasReferenceCopyReady: postCanvasReferenceCopy ? setReferenceCopyReady : undefined,
       canvasReferenceCopyPopupOpen: Boolean(referenceCopy.popup),
+      generatedSelection: generatedEligibility ? {
+        eligible: generatedEligibility,
+        highlightedElementId: generatedHighlight,
+        onSelect: selectGeneratedCanvasOccurrence
+      } : undefined,
       staleReferenceCopy: staleCanvasPresentation && !canvasModalMode && !commandLineSession ? {
         highlightedElementId: staleCopyHighlight,
         onSelect: selectStaleReference
@@ -1983,6 +2041,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       referenceCopy.popup,
       referenceCopy.choose,
       referenceCopy.cancel,
+      generatedEligibility,
+      generatedHighlight,
       staleCopyHighlight,
       staleCopyRefused,
       selectStaleReference,
