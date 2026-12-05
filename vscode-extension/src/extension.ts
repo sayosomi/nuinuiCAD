@@ -1659,6 +1659,9 @@ export const activate = (
     session: NuiLanguageAnalysisSession
   ): void => {
     const key = documentKey(document);
+    const version = document.version;
+    const sourceFailureIsCurrent = () => compilerFailuresByDocument.get(document)?.documentVersion === version;
+    if (sourceFailureIsCurrent()) return;
     const sourceText = document.getText();
     const multiDocumentHost = activeVscodeMultiDocumentHost();
     const capturedState = multiDocumentHost?.diagnosticsStateFor(document) ?? null;
@@ -1737,7 +1740,8 @@ export const activate = (
 
     if (
       documentKey(document) !== key ||
-      !isOpenDocument(document) ||
+      document.version !== version || sourceFailureIsCurrent() ||
+      !openDocumentAnalysis.isOpen(document) ||
       document.version !== capturedState?.documentVersion && capturedState?.status === "current" ||
       openDocumentAnalysis.peek(document) !== session ||
       session.getSource() !== sourceText ||
@@ -1791,6 +1795,17 @@ export const activate = (
       return;
     }
     publishCurrentDiagnostics(document, session);
+    if (recoveredAtCurrentVersion) {
+      const canvas = sessions.get(key, "canvas");
+      if (canvas?.document === document && canvas.webviewReady && document.version === capturedVersion &&
+          openDocumentAnalysis.peek(document) === session &&
+          compilerFailuresByDocument.get(document)?.documentVersion !== capturedVersion) {
+        // The previous send could not authorize graph-owned image resources.
+        // Revalidate them through the same current-graph and saved-file path.
+        canvas.authoritativeDocumentVersion = null;
+        postAuthoritativeDocument(canvas.panel, document, imageResourcesFor(canvas.panel, document));
+      }
+    }
   };
 
   const multiDocumentDiagnosticsHost = activeVscodeMultiDocumentHost();
@@ -1838,6 +1853,7 @@ export const activate = (
       session.panel === panel &&
       documentKey(document) === documentUri &&
       document.version === documentVersion &&
+      compilerFailuresByDocument.get(document)?.documentVersion !== documentVersion &&
       normalizedSourceFor(document.getText()) === normalizedDocumentSource &&
       openDocumentAnalysis.isOpen(document)
     );
@@ -1922,7 +1938,8 @@ export const activate = (
   ): void => {
     if (
       sessions.get(session.documentUri, "canvas") !== session ||
-      !isOpenDocument(session.document) ||
+      !openDocumentAnalysis.isOpen(session.document) ||
+      compilerFailuresByDocument.get(session.document)?.documentVersion === message.documentVersion ||
       session.authoritativeDocumentVersion !== message.documentVersion ||
       session.document.version !== message.documentVersion
     ) return;
@@ -3450,8 +3467,9 @@ export const activate = (
           !panel.visible ||
           !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
           session.compilerFailureDocumentVersion === message.documentVersion ||
+          compilerFailuresByDocument.get(session.document)?.documentVersion === message.documentVersion ||
           sessions.get(session.documentUri, "canvas") !== session ||
-          !isOpenDocument(session.document)
+          !openDocumentAnalysis.isOpen(session.document)
         ) return;
         session.authoritativeDocumentVersion = message.documentVersion;
         postCurrentCanvasUpdate(session);

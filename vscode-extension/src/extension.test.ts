@@ -13239,8 +13239,8 @@ it.each([{ label: "short", points: 1 }, { label: "1506 lines", points: 375 }])(
 it.each([false, true])("#1848 recovers native diagnostics from a graph-only exception (Canvas already open: %s)", async (alreadyOpen) => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1848-graph-")));
   const path = join(folder, "pattern.nui");
-  const library = join(folder, "library.nui");
-  const source = 'nui 1\nimport "./library.nui" as lib\ninstance Piece = lib::Panel()';
+  const library = join(folder, "probe.nui");
+  const source = issue1654CaseCSource;
   const document = documentFor(path, `file://${path}`, source);
   document.languageId = "nui";
   const editor = editorFor(document);
@@ -13255,19 +13255,21 @@ it.each([false, true])("#1848 recovers native diagnostics from a graph-only exce
   };
   try {
     await writeFile(path, source);
-    await writeFile(library, "nui 1\nexport module Panel() {\n}");
+    await writeFile(library, issue1654ProbeSource);
     setup(false, editor, [document], undefined, undefined, activateProductionEntry);
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
     const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
-    const confirmCanvas = async (canvas: TestPanel) => {
+    const deliverCanvasMessage = async (canvas: TestPanel, message: unknown) => {
       // Production activation also registers a focus listener. VS Code
       // dispatches messages to both, not only the last registered callback.
-      const handlers = canvas.webview.onDidReceiveMessage.mock.calls.map(([callback]) =>
-        callback as (message: unknown) => unknown
-      );
-      await confirmRawCanvasIncarnation(canvas, async message => {
-        for (const handler of handlers) await handler(message);
-      });
+      for (const [callback] of canvas.webview.onDidReceiveMessage.mock.calls) {
+        await (callback as (message: unknown) => unknown)(message);
+      }
+    };
+    const confirmCanvas = async (canvas: TestPanel) => {
+      canvas.webview.asWebviewUri = uri => `https://file.vscode-resource.test${new URL(String(uri)).pathname}`;
+      await confirmRawCanvasIncarnation(canvas, message => deliverCanvasMessage(canvas, message));
+      if (!canvas.incarnationId) throw new Error("expected an acknowledged Canvas");
     };
     let canvas: TestPanel | undefined;
     if (alreadyOpen) {
@@ -13310,8 +13312,20 @@ it.each([false, true])("#1848 recovers native diagnostics from a graph-only exce
         message: "Unexpected internal compiler failure: The document compiler failed before publishing a current graph."
       })
     ]));
+    await deliverCanvasMessage(canvas, {
+      type: "webviewAuthoritativeDocumentReady", incarnationId: canvas.incarnationId, documentVersion: version
+    });
+    await deliverCanvasMessage(canvas, {
+      type: "runtimeDiagnosticsPublication", documentVersion: version, diagnostics: []
+    });
+    expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "unavailable", documentVersion: version });
+    expect(diagnostics.entries.get(document.uri.toString())).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "nui-internal-compiler-failure" })
+    ]));
+
+    canvas.webview.postMessage.mockClear();
     failGraph = false;
-    const { line, character } = document.positionAt(source.indexOf("Panel"));
+    const { line, character } = document.positionAt(source.lastIndexOf("Probe"));
     const definition = await host.provideDefinition(native, new vscode.Position(line, character));
     expect(definition).toMatchObject({ handled: true, value: [{
       targetUri: { fsPath: library },
@@ -13322,6 +13336,11 @@ it.each([false, true])("#1848 recovers native diagnostics from a graph-only exce
     expect(canvas.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: "multiDocumentGraphPublication", status: "current", documentVersion: version
     }));
+    await vi.waitFor(() => expect(canvas.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "replaceTextDocument", documentVersion: version,
+      imageResources: { "./reference.png": expect.stringContaining("/reference.png") }
+    })));
+    expect(mocks.panels).toEqual([canvas]);
     expect(failures).toBeGreaterThan(0);
     expect(observationInstrumentation.languageSessions).toEqual(priorSessions);
     const folding = mocks.foldingRegistrations[0]!.provider as {
