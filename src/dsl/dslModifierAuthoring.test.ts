@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { queryDslCompletion } from "@nuinuicad/nui-language";
-import { queryDslDefinition, queryDslReferences } from "@nuinuicad/nui-language";
+import { queryDslDefinition, queryDslReferences, queryDslSourceValueStepIntent } from "@nuinuicad/nui-language";
 import { planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { createModifierAuthoringIndex } from "@nuinuicad/nui-language";
@@ -215,10 +215,15 @@ describe("#1801 Style const references", () => {
   it("rejects wrong const targets at the precise property value without falling back to a Style default", () => {
     for (const [declaration, field, token, code] of [
       ["", "color", "Missing", "style-const-unresolved"],
+      ["group G {\n  const Scoped: number = 2\n}", "width", "Scoped", "style-const-unresolved"],
+      ["point Pin = coordinate(x: 0, y: 0)", "width", "Pin", "style-const-invalid-type"],
       ["const Bad: number = 2", "color", "Bad", "style-const-invalid-type"],
       ['const Bad: string = "accent"', "fill", "Bad", "style-const-invalid-color"],
       ['const Bad: string = "#123"', "color", "Bad", "style-const-invalid-color"],
+      ['const Hex: string = "#114455"\nconst Bad: string = Hex', "color", "Bad", "style-const-not-literal"],
+      ["const Fine: number = 2\nconst Bad: number = Fine", "width", "Bad", "style-const-not-literal"],
       ["const Bad: number = 1 + 1", "width", "Bad", "style-const-not-literal"],
+      [`const Bad: number = ${"9".repeat(310)}`, "width", "Bad", "style-const-invalid-width"],
       ["const Bad: number = -1", "width", "Bad", "style-const-invalid-width"],
       ["const Bad: number = 1.25", "fillOpacity", "Bad", "style-const-invalid-fill-opacity"],
       ["", "width", "2", "style-width-invalid"]
@@ -254,6 +259,80 @@ describe("#1801 Style const references", () => {
     ]);
     expect(planDslRenameEditsResult(snapshot, position, "accent").status).toBe("rejected");
     expect(queryDslDefinition({ ...snapshot, position, source: { ...snapshot.source, sourceRevision: 2 } })).toBeNull();
+  });
+
+  it("keeps reserved Style spellings even when same-name fixed-color consts exist", () => {
+    const draft = [
+      "nui 1",
+      'const none: string = "#112233"',
+      'const accent: string = "#882211"',
+      "style Swatches {",
+      "  color: accent,",
+      "  fill: none,",
+      "}",
+      "line Art [Swatches] = polyline(points: [(0, 0), (3, 0), (0, 3)], closed: true)"
+    ].join("\n");
+    const result = compiled(draft);
+    expect(result.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    expect(result.document?.modifiers).toEqual([
+      { name: "Swatches", color: { kind: "themeRole", role: "accent" }, fill: { kind: "none" } }
+    ]);
+    for (const [field, reserved] of [["color", "accent"], ["fill", "none"]] as const) {
+      const token = `${field}: ${reserved}`;
+      const pos = draft.indexOf(token) + token.length - 1;
+      const snapshot = {
+        source: { normalizedSource: draft, sourceRevision: 1 },
+        semantic: { sourceRevision: 1, compiled: result }
+      };
+      expect(queryDslDefinition({ ...snapshot, position: pos })).toBeNull();
+      expect(queryDslReferences({ ...snapshot, position: pos })).toBeNull();
+      const candidates = completion(draft, token)?.candidates ?? [];
+      expect(candidates).toContainEqual(expect.objectContaining({ label: reserved, kind: "literal" }));
+      expect(candidates).not.toContainEqual(expect.objectContaining({ label: reserved, kind: "binding" }));
+    }
+    const invalid = compiled(draft.replace("color: accent", "color: none"));
+    expect(invalid.diagnostics.map(item => item.code)).toContain("style-color-invalid");
+    expect(invalid.document).toBeNull();
+    expect(completion(draft, "color: accent")?.candidates.some(candidate => candidate.label === "none")).toBe(false);
+  });
+
+  it("binds root Style uses to the root const, never to the shadow inside a Group", () => {
+    const scoped = text + "\n" + [
+      "group Local {",
+      "  const LineWidth: number = 9",
+      "  const Hidden: number = 8",
+      "  point Probe = coordinate(x: LineWidth, y: Hidden)",
+      "}"
+    ].join("\n");
+    const result = compiled(scoped);
+    expect(result.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    const root = scoped.indexOf("LineWidth");
+    const range = (from: number) => ({ from, to: from + "LineWidth".length });
+    const rootUses = [...scoped.matchAll(/width: LineWidth/g)].map(match => range(match.index + "width: ".length));
+    const nested = scoped.indexOf("LineWidth", scoped.indexOf("group Local"));
+    const innerUse = scoped.lastIndexOf("LineWidth") + 1;
+    const pos = rootUses[0]!.from + 1;
+    const snapshot = {
+      source: { normalizedSource: scoped, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled: result }
+    };
+    expect(result.document?.modifiers?.map(style => style.widthPx)).toEqual([2, 2]);
+    expect(queryDslDefinition({ ...snapshot, position: pos })?.declarationRange).toEqual(range(root));
+    expect(queryDslDefinition({ ...snapshot, position: innerUse })?.declarationRange).toEqual(range(nested));
+    expect(queryDslReferences({ ...snapshot, position: pos })?.referenceRanges).toEqual(rootUses);
+    const rename = planDslRenameEditsResult(snapshot, pos, "RootWidth");
+    expect(rename.status, JSON.stringify(rename)).toBe("ok");
+    if (rename.status !== "ok") throw new Error("expected root rename");
+    expect(rename.plan.edits.map(({ from, to }) => ({ from, to })).sort((a, b) => a.from - b.from)).toEqual([range(root), ...rootUses]);
+    const candidates = completion(scoped, "width: LineWidth")?.candidates.filter(candidate => candidate.kind === "binding") ?? [];
+    expect(candidates.filter(candidate => candidate.label === "LineWidth")).toHaveLength(1);
+    expect(candidates.some(candidate => candidate.label === "Hidden")).toBe(false);
+    for (const token of ["width: LineWidth", "fillOpacity: Alpha"]) {
+      const start = scoped.indexOf(token) + token.indexOf(": ") + 3;
+      expect(queryDslSourceValueStepIntent({
+        ...snapshot, selections: [{ start, end: start }], direction: 1
+      })).toEqual({ kind: "none" });
+    }
   });
 
   it("offers only compatible, reachable literal consts in exact-current Style completion", () => {

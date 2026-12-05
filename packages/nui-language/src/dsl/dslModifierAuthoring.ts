@@ -77,7 +77,7 @@ export const modifierConstReference = (key: string, value: string): string | nul
   const name = value.trim();
   if (IDENTIFIER_PATTERN.exec(name)?.[0] !== name) return null;
   if ((key === "color" || key === "fill") &&
-      (themeRoles.has(name as never) || (key === "fill" && name === "none"))) return null;
+      (themeRoles.has(name as never) || name === "none")) return null;
   return name;
 };
 

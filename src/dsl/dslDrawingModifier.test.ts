@@ -587,7 +587,7 @@ describe("nui1 drawing style source model", () => {
       ["width: 1e2px,", "有限な非負の10進数"],
       ["lineType: zigzag,", "solid / dashed / dotted"],
       ["color: primary(),", "foreground / muted / accent"],
-      ["color: none,", "このスコープで解決できません"],
+      ["color: none,", "foreground / muted / accent"],
       ["color: #fff,", "#RRGGBB"],
       ["color: #gg3355,", "#RRGGBB"],
       ["fill: red(),", "fill は foreground"],
