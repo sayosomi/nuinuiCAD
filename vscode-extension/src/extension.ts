@@ -1,9 +1,10 @@
+import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { canvasReferenceCopyLeavesForCandidate } from "../../src/vscode/canvasReferenceCopy";
-import type { CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
-import { canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
+import { validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
+import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { proveStaleCanvasReference, type StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
-import { referencePickCandidateForSelectedElement, referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
+import { referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence, referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
 import { createCanvasReferenceCopyFeature } from "./canvasReferenceCopyFeature";
 import {
   ReferencePickGraphEvaluationReuse,
@@ -235,7 +236,12 @@ type CanvasGraphDiagnosticRequest = {
   id: number;
   publication: Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>;
   resultFingerprint: string | null;
-  copyResult?: { payload: EvaluationPayload; decoded?: ReturnType<typeof evaluationPayloadToResult> };
+  copyResult?: {
+    payload: EvaluationPayload;
+    decoded?: ReturnType<typeof evaluationPayloadToResult>;
+    /** Derived once in the accepted normal result's own lifetime. */
+    generatedEligibility?: GeneratedCanvasSelectionIndex;
+  };
 };
 
 type CanvasStaleCopyEvaluation = {
@@ -1731,7 +1737,8 @@ export const activate = (
   };
 
   const canvasReferenceCopyIdentityIsCurrent = (session: DocumentSession, identity: CanvasReferenceCopyIdentity): boolean => {
-    if (!session.webviewReady || !session.panel.visible ||
+    if (!validCanvasReferenceCopyGeneratedIdentity(identity) ||
+      !session.webviewReady || !session.panel.visible ||
       sessions.get(session.documentUri, "canvas") !== session ||
       !isOpenDocument(session.document) || session.inFlightCanvasHistory ||
       !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, identity.incarnationId) ||
@@ -3389,7 +3396,10 @@ export const activate = (
           const verified = await host.verifySavedPickGraph(session.document, state.snapshot);
           return Boolean(verified?.() && currentStaleCanvasReferenceCopy(session, identity));
         }
-        return Boolean(identity.graph && await host?.isCanvasGraphCommitAuthorityCurrent(session.document, identity.graph));
+        const authority = identity.graph ?? (identity.generated && identity.localGraph
+          ? { ...identity.localGraph, rootDocumentId: identity.hostDocumentUri }
+          : null);
+        return Boolean(authority && await host?.isCanvasGraphCommitAuthorityCurrent(session.document, authority));
       },
       post: message => panel.webview.postMessage(message),
       availabilityChanged: updateCanvasReferenceCopyContext
@@ -3790,11 +3800,30 @@ export const activate = (
           if (authority) {
             const { compiled, result } = authority;
             result.decoded ??= evaluationPayloadToResult(result.payload);
-            const candidate = referencePickCandidateForSelectedElement({
-              compiled, evaluation: result.decoded, selectedElementId: identity.runtimeElementId,
-              canvasEligibleElementIds: new Set([identity.runtimeElementId])
-            });
-            if (candidate && candidate.identity.sourceDocumentId === identity.graph.sourceDocumentId &&
+            const evaluation = result.decoded;
+            const generated = identity.generated;
+            const document = compiled.document;
+            if (generated && document) {
+              result.generatedEligibility ??= canvasGeneratedSelectionEligibility({
+                elements: document.elements, visibilityProfiles: document.visibilityProfiles,
+                activeVisibilityProfileId: document.activeVisibilityProfileId, evaluation, showCanvasPoints: true
+              }, indexGeneratedCanvasSelection({ elements: document.elements, evaluation, frame: {} }));
+            }
+            const selectionInput = { compiled, evaluation, selectedElementId: identity.runtimeElementId };
+            const candidate = generated
+              ? result.generatedEligibility && referencePickCandidateForSelectedGeneratedOccurrence({
+                  ...selectionInput, eligibleOccurrences: result.generatedEligibility
+                })
+              : referencePickCandidateForSelectedElement({
+                  ...selectionInput, canvasEligibleElementIds: new Set([identity.runtimeElementId])
+                });
+            const occurrence = candidate?.identity.generated;
+            const occurrenceMatches = !generated || Boolean(occurrence &&
+              occurrence.templateElementId === generated.templateElementId && occurrence.ordinal === generated.ordinal &&
+              occurrence.occurrencePath.length === generated.occurrencePath.length &&
+              occurrence.occurrencePath.every((step, i) => step.iterationIndex === generated.occurrencePath[i]?.iterationIndex &&
+                step.templateForGroupId === generated.occurrencePath[i]?.templateForGroupId));
+            if (candidate && occurrenceMatches && candidate.identity.sourceDocumentId === identity.graph.sourceDocumentId &&
               (candidate.identity.sourceStatementId === identity.graph.sourceStatementId ||
                 (identity.graph.sourceStatementId === undefined && candidate.identity.instancePath.length === 0 &&
                   identity.graph.sourceDocumentId === identity.graph.rootDocumentId)) &&

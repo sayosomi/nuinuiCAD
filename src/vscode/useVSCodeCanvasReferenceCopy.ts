@@ -9,6 +9,7 @@ export type CanvasReferenceCopyPreparation = {
   identity: Omit<CanvasReferenceCopyIdentity, "generation">;
   localLeaves?: readonly CanvasReferenceCopyLeaf[];
   hiddenLayerIds: ReadonlySet<string>;
+  generatedVisibilityToken?: object;
 };
 
 export const canvasReferenceCopyPopupFits = (viewport: ViewportSize, top: number): boolean =>

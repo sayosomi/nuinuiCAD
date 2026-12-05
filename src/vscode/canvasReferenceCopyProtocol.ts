@@ -1,5 +1,33 @@
 import type { VscodeCanvasStaleRustIdentity } from "./protocol";
+import type { GeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
+
+export type CanvasReferenceCopyGeneratedIdentity = Pick<
+  GeneratedCanvasSelection, "templateElementId" | "ordinal" | "occurrencePath"
+> & {
+  sourceStatementId: string;
+  sourceDocumentId: string;
+  evaluationRequestRevision: number;
+  sourceRevision: number;
+};
+
+export const validCanvasReferenceCopyGeneratedIdentity = (identity: CanvasReferenceCopyIdentity): boolean => {
+  const proof = identity.generated;
+  if (proof === undefined) return true;
+  return Boolean(proof && !identity.staleGraph && typeof proof.templateElementId === "string" &&
+    proof.templateElementId && proof.templateElementId !== identity.runtimeElementId &&
+    typeof proof.sourceStatementId === "string" && proof.sourceStatementId &&
+    typeof proof.sourceDocumentId === "string" && proof.sourceDocumentId === identity.hostDocumentUri &&
+    Number.isSafeInteger(proof.ordinal) && proof.ordinal >= 0 &&
+    Number.isSafeInteger(proof.evaluationRequestRevision) && proof.evaluationRequestRevision >= 0 &&
+    Number.isSafeInteger(proof.sourceRevision) && proof.sourceRevision >= 0 &&
+    Array.isArray(proof.occurrencePath) && proof.occurrencePath.length &&
+    proof.occurrencePath.every(step => step && typeof step.templateForGroupId === "string" &&
+      step.templateForGroupId && Number.isSafeInteger(step.iterationIndex) && step.iterationIndex >= 0) &&
+    (!identity.graph || (identity.graph.sourceDocumentId === proof.sourceDocumentId &&
+      identity.graph.sourceStatementId === proof.sourceStatementId && Array.isArray(identity.graph.instancePath) &&
+      identity.graph.instancePath.length === 0 && identity.graph.sourceRevision === proof.sourceRevision)));
+};
 
 /** The Webview retires the generation before publishing a replacement proof. */
 export type CanvasReferenceCopyIdentity = {
@@ -9,6 +37,7 @@ export type CanvasReferenceCopyIdentity = {
   hostDocumentUri: string;
   normalizedSource: string;
   runtimeElementId: string;
+  generated?: CanvasReferenceCopyGeneratedIdentity;
   staleGraph?: VscodeCanvasStaleRustIdentity & {
     evaluationRequestId: number;
     sourceDocumentId: string;

@@ -2458,14 +2458,25 @@ describe("VS Code production document lifecycle", () => {
   });
 
   it.each([
-    { name: "imported", imported: true, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
-    { name: "standalone", imported: false, expected: ["Straight"] }
-  ])("#1761 real Canvas and registered Host copy: $name", async ({ imported, expected }) => {
+    { name: "#1761 imported", imported: true, generated: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
+    { name: "#1761 standalone", imported: false, generated: false, expected: ["Straight"] },
+    { name: "#1797 generated local", imported: false, generated: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1797 generated with saved dependency", imported: true, generated: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] }
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const rootPath = join(folder, "root.nui");
     const libraryPath = join(folder, "library.nui");
-    const library = "nui 1\nexport module M(y: number) {\n  export line Out = segment(start: (0, y), end: (10, y))\n}\n";
-    const source = imported ? [
+    const library = generated ? [
+      "nui 1", "export module M(y: number) {",
+      "  for i in range(min: 0, max: 2, step: 1, showGenerated: true) carry xpos: number = 10 {",
+      "    line PrivateMark = segment(start: (xpos, y), end: (xpos, y + 10))",
+      "    next xpos = xpos + 10", "  }", "}", ""
+    ].join("\n") : "nui 1\nexport module M(y: number) {\n  export line Out = segment(start: (0, y), end: (10, y))\n}\n";
+    const source = generated ? [
+      "nui 1", ...(imported ? ['import "./library.nui" as lib', "instance Private = lib::M(y: 40)"] : []),
+      "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
+      "  line Mark = segment(start: (i, 0), end: (i, 10))", "}", ""
+    ].join("\n") : imported ? [
       "nui 1", 'import "./library.nui" as lib', "instance Root = lib::M(y: 0)",
       "group G1 {", "  instance I = lib::M(y: 20)", "}",
       "group G2 {", "  instance I = lib::M(y: 40)", "}", ""
@@ -2476,7 +2487,9 @@ describe("VS Code production document lifecycle", () => {
     const evaluate = vi.fn(rust.evaluateInput);
     const graphTrace: VscodeMultiDocumentGraphPhaseEvent[] = [];
     const graphObserver = observeVscodeMultiDocumentGraphPhases(event => { graphTrace.push(event); });
-    const selectedQuery = vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedElement");
+    const selectedQuery = generated
+      ? vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedGeneratedOccurrence")
+      : vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedElement");
     const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
     const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
     const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
@@ -2546,19 +2559,25 @@ describe("VS Code production document lifecycle", () => {
       type Response = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
       const normalResponse = await vi.waitFor(() => {
         const response = toView.find((m): m is Response => m.type === "rustEvaluationResponse" &&
-          (m.payload as EvaluationPayload).computedGeometry.filter(g => g.kind === "line").length === expected.length);
+          (m.payload as EvaluationPayload).computedGeometry.filter(g => g.kind === "line").length === expected.length + (generated && imported ? 3 : 0));
         if (!response) throw new Error("Missing normal Canvas Rust result");
         return response;
       });
       const geometry = (normalResponse.payload as EvaluationPayload).computedGeometry.filter(g => g.kind === "line");
       const subjects = expected.map((literal, index) => {
-        const y = 20 * index;
-        const line = geometry.find(g => g.kind === "line" && g.start.x === 0 && g.end.x === 10 && g.start.y === y && g.end.y === y);
-        if (!line) throw new Error(`Missing authored segment at y=${y}`);
-        return { id: line.elementId, literal, y };
+        const x = generated ? 10 * (index + 1) : 5;
+        const y = generated ? 5 : 20 * index;
+        const line = geometry.find(g => g.kind === "line" && (generated
+          ? g.start.x === x && g.end.x === x && g.start.y === 0 && g.end.y === 10
+          : g.start.x === 0 && g.end.x === 10 && g.start.y === y && g.end.y === y));
+        if (!line) throw new Error(`Missing actual Rust segment at (${x},${y})`);
+        return { id: line.elementId, literal, x, y };
       });
       await vi.waitFor(() => {
-        expect(subjects.every(subject => useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(subject.id))).toBe(true);
+        expect(subjects.every(subject => {
+          const state = useCadUiStore.getState();
+          return (generated ? state.generatedCanvasSelectionEligibility : state.canvasSelectionEligibleElementIds)?.has(subject.id);
+        })).toBe(true);
       });
       await act(async () => { await Promise.all([...pending]); });
       const counts = () => ({
@@ -2580,7 +2599,7 @@ describe("VS Code production document lifecycle", () => {
       };
       const select = async (id: string) => {
         const subject = subjects.find(candidate => candidate.id === id)!;
-        const point = worldToScreen({ x: 5, y: subject.y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+        const point = worldToScreen({ x: subject.x, y: subject.y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
         await act(async () => {
           fireEvent.pointerDown(viewport, { clientX: point.x, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
           fireEvent.pointerUp(viewport, { clientX: point.x, clientY: point.y, pointerId: 1, button: 0, buttons: 0 });
@@ -2595,6 +2614,7 @@ describe("VS Code production document lifecycle", () => {
         fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
         const context = JSON.parse(viewport.dataset.vscodeContext!);
         expect(context).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasCanCopyReference": true });
+        if (generated) expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
         await openAndChoose(subject.literal, context);
         await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${subject.literal}.start`));
         await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
@@ -2619,6 +2639,41 @@ describe("VS Code production document lifecycle", () => {
       const written = expected.length + 1;
       await act(async () => { await handle(alreadyConsumed); });
       expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
+
+      if (generated && imported) {
+        const last = subjects.at(-1)!;
+        const issued = toHost.findLast(m => m.type === "canvasReferenceCopyProof" && m.identity?.runtimeElementId === last.id);
+        if (!issued || issued.type !== "canvasReferenceCopyProof" || !issued.identity?.generated || !issued.identity.graph) {
+          throw Error("missing accepted graph-bound occurrence proof");
+        }
+        const forgedGeneration = issued.generation + 1;
+        const available = toView.findLast(m => m.type === "canvasReferenceCopyProofResult" && m.generation === issued.generation);
+        if (available?.type !== "canvasReferenceCopyProofResult") throw Error("missing accepted generated leaves");
+        await act(async () => { await handle({
+          ...issued, generation: forgedGeneration, localLeaves: available.leaves,
+          identity: { ...issued.identity!, generation: forgedGeneration, generated: {
+            ...issued.identity!.generated!, ordinal: 1
+          } }
+        }); });
+        expect(toView).toContainEqual({ type: "canvasReferenceCopyProofResult", generation: forgedGeneration, leaves: [] });
+        const afterForgery = toView.filter(m => m.type === "canvasReferenceCopyOpen").length;
+        await act(async () => { await command(); });
+        expect(toView.filter(m => m.type === "canvasReferenceCopyOpen")).toHaveLength(afterForgery);
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
+        const privateLine = geometry.find(g => g.kind === "line" && g.start.x === 20 && g.start.y === 40)!;
+        expect(privateLine).toBeDefined();
+        const point = worldToScreen({ x: 20, y: 45 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+        const beforePrivate = toView.filter(m => m.type === "canvasReferenceCopyOpen").length;
+        await act(async () => {
+          fireEvent.pointerDown(viewport, { clientX: point.x, clientY: point.y, pointerId: 9, button: 0, buttons: 1 });
+          fireEvent.pointerUp(viewport, { clientX: point.x, clientY: point.y, pointerId: 9, button: 0, buttons: 0 });
+        });
+        expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: privateLine.elementId });
+        await act(async () => { await command(); });
+        expect(toView.filter(m => m.type === "canvasReferenceCopyOpen")).toHaveLength(beforePrivate);
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
+        await select(subjects.at(-1)!.id);
+      }
 
       if (imported) {
         const current = subjects.at(-1)!;
@@ -2722,7 +2777,9 @@ describe("VS Code production document lifecycle", () => {
         const oldGraph = await beginConfirmation();
         const versionBefore = document.version;
         const beforeGraphUpdate = toView.length;
-        await writeFile(libraryPath, library.replace("end: (10, y)", "end: (12, y)"));
+        await writeFile(libraryPath, generated
+          ? library.replace("y + 10", "y + 12")
+          : library.replace("end: (10, y)", "end: (12, y)"));
         const savedFileChanged = graphHost as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> };
         await act(async () => { await savedFileChanged.savedFileChanged(vscode.Uri.file(libraryPath), "change"); });
         expect(document.version).toBe(versionBefore);

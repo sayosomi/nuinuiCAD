@@ -35,7 +35,10 @@ export const canvasReferenceCopyLeavesForCandidate = (
   const leaves = new Map<string, CanvasReferenceCopyLeaf>();
   for (const option of candidate.options) {
     const { reference } = option;
-    if (option.authority?.status === "incompatible" || reference.occurrenceIndex !== undefined) continue;
+    const generatedIndex = candidate.identity.generated?.ordinal;
+    if (option.authority?.status === "incompatible" ||
+        (generatedIndex !== undefined && (!Number.isSafeInteger(generatedIndex) || generatedIndex < 0)) ||
+        reference.occurrenceIndex !== generatedIndex) continue;
     const referenceKey = referencePickReferenceKey(reference);
     const optionKey = referencePickCandidateOptionKey(option);
     if (option.kind === "numericProperty") {

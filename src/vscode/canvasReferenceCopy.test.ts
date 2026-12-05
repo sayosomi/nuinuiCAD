@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
 import { evaluateElements } from "../geometry/evaluate";
+import type { ComputedGeometry } from "../types/geometry";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import { referencePickCandidateForSelectedElement, referencePickCandidates } from "../model/referencePickCandidates";
+import { referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence, referencePickCandidates } from "../model/referencePickCandidates";
+import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import { canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
 import {
   analyzeMultiDocumentModuleSemantics,
@@ -220,4 +222,63 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       }), mode).toBeNull();
     }
   });
+});
+
+describe("#1797 generated Canvas reference leaves", () => {
+  it("copies the physically located middle occurrence with Browse-compatible canonical leaves", () => {
+    const compiled = compile([
+      "nui 1",
+      "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
+      "  line Mark = segment(start: (i, 0), end: (i, 10))",
+      "}"
+    ].join("\n"));
+    const { evaluation, select, elements } = setup(compiled);
+    const match = [...evaluation.computedGeometry.values()].filter(shape =>
+      shape.kind === "line" && shape.start.x === 20 && shape.end.x === 20 &&
+      shape.start.y === 0 && shape.end.y === 10);
+    expect(match).toHaveLength(1);
+    const id = match[0]!.elementId;
+    const browse = referencePickCandidates({ compiled, evaluation, target: null }).find(candidate => candidate.elementId === id);
+    expect(browse?.options.some(option => option.reference.occurrenceIndex === 1)).toBe(true);
+    expect(canvasReferenceCopyLeavesForCandidate(select(id))).toEqual([]);
+    const eligibleOccurrences = indexGeneratedCanvasSelection({ elements, evaluation, frame: {} });
+    const candidate = referencePickCandidateForSelectedGeneratedOccurrence({
+      compiled, evaluation, selectedElementId: id, eligibleOccurrences
+    });
+    expect(candidate?.options).toEqual(browse?.options);
+    const leaves = canvasReferenceCopyLeavesForCandidate(candidate);
+    expect(leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
+      "Mark[1]", "Mark[1].start", "Mark[1].length", "Mark[1].startPoint.x"
+    ]));
+  });
+  it("copies generated points and curves without guessing geometry names or reindexing nested rows", () => {
+    const compiled = compile([
+      "nui 1",
+      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "    point P = coordinate(x: i * 10 + j, y: 5)", "  }",
+      "  curve C = bezier(start: (i * 10, 30), end: (i * 10, 40), startAngle: 90, startLength: 3, endAngle: 270, endLength: 3)",
+      "}", "line First = segment(start: P[0], end: (0, 0))",
+      "line Last = segment(start: P[3], end: (0, 0))"
+    ].join("\n"));
+    const { elements, evaluation } = setup(compiled);
+    const eligibleOccurrences = indexGeneratedCanvasSelection({ elements, evaluation, frame: {} });
+    const leavesFor = (match: (shape: ComputedGeometry) => boolean) => {
+      const shapes = [...evaluation.computedGeometry.values()].filter(match);
+      expect(shapes).toHaveLength(1);
+      const candidate = referencePickCandidateForSelectedGeneratedOccurrence({
+        compiled, evaluation, selectedElementId: shapes[0]!.elementId, eligibleOccurrences
+      });
+      expect(candidate).not.toBeNull();
+      return canvasReferenceCopyLeavesForCandidate(candidate).map(leaf => leaf.sourceText);
+    };
+    const xs = [0, 1, 10, 11];
+    for (const [ordinal, x] of xs.entries()) {
+      expect(leavesFor(shape => shape.kind === "point" && shape.x === x && shape.y === 5))
+        .toEqual(expect.arrayContaining([`P[${ordinal}]`, `P[${ordinal}].x`, `P[${ordinal}].y`]));
+    }
+    expect(leavesFor(shape => shape.kind === "bezierCurve" && shape.segments[0]?.start.x === 10))
+      .toEqual(expect.arrayContaining(["C[1]", "C[1].start", "C[1].end"]));
+  });
+
 });
