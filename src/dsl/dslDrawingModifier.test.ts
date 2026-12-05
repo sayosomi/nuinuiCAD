@@ -21,6 +21,63 @@ const asLastGoodDocument = (compiled: ReturnType<typeof compileDslDocument>): La
 };
 
 describe("nui1 drawing style source model", () => {
+  it("applies Style cascade to anonymous geometry and groups without naming them (#1715)", () => {
+    const source = sourceLines(
+      "nui 1",
+      "style Guide {", "  color: muted,", "  lineType: dashed,", "}",
+      "style Weight {", "  width: 2px,", "}",
+      "style Accent {", "  color: accent,", "}",
+      "layer Finished",
+      "group [Guide] {",
+      "  line [Weight, Accent] in Finished = segment(start: (0, 0), end: (10, 0))",
+      "  point [Accent] = coordinate(x: 2, y: 3)",
+      '  text [Accent] = label(text: "note", anchor: none, size: 3)',
+      "}",
+      "line = segment(start: (0, 1), end: (10, 1))"
+    );
+    const parsed = parseDsl(source);
+    expect(parsed.diagnostics).toEqual([]);
+    const compiled = asLastGoodDocument(compileWithIds(source));
+    expect(compiled.diagnostics).toEqual([]);
+    const [group, line, dot, text, control] = compiled.document.elements;
+    expect([group, line, dot, text, control].map(element => element.name)).toEqual(["", "", "", "", ""]);
+    expect([group, line, dot, text].map(element => element.modifierNames)).toEqual([
+      ["Guide"], ["Weight", "Accent"], ["Accent"], ["Accent"]
+    ]);
+    const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.effectiveDrawingModifierStrokes?.get(line.id)).toEqual({
+      color: { kind: "themeRole", role: "accent" }, widthPx: 2, style: "dashed"
+    });
+    expect(evaluation.effectiveDrawingModifierStrokes?.get(control.id)).toBeUndefined();
+    const serialized = serializeDocumentToDsl(compiled.document, compiled.majorVersion);
+    expect(serialized).toContain("group [Guide] {");
+    expect(serialized).toContain("line [Weight, Accent] in Finished =");
+    const reopened = asLastGoodDocument(compileDslDocument(serialized));
+    expect(reopened.diagnostics).toEqual([]);
+    expect(reopened.document.elements.map(element => [element.name, element.modifierNames]))
+      .toEqual(compiled.document.elements.map(element => [element.name, element.modifierNames]));
+  });
+
+  it("keeps names required on exports and extract parts and rejects missing Styles", () => {
+    const source = sourceLines(
+      "nui 1", "style Guide {", "  width: 2px,", "}",
+      "module M() {", "  export point [Guide] = coordinate(x: 2, y: 3)", "}",
+      "line L = segment(start: (0, 0), end: (10, 0))",
+      "extract E(source: L, parts: [[Guide]: start..end])",
+      "point [Unknown] = coordinate(x: 1, y: 2)"
+    );
+    const parsed = parseDsl(source);
+    expect(parsed.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "style-reference-name-required", line: 6 }),
+      expect.objectContaining({ code: "extract-part-name-required", line: 9 })
+    ]));
+    expect(errors("nui 1\npoint [Unknown] = coordinate(x: 1, y: 2)"))
+      .toEqual([expect.objectContaining({ message: expect.stringContaining("Unknown") })]);
+  });
+
   it.each(['"Draft"', "'Draft'", '"Draft Line"', "'Draft Line'"])(
     "rejects quoted Style selector %s at the selector span",
     (selector) => {

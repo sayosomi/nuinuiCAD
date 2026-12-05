@@ -167,7 +167,7 @@ export const parseDslExportStatement = (
   const afterExport = trimSpan(logicalText, exportSpan.end, logicalText.length);
   const category = logicalText.slice(afterExport.start).match(identifier)?.[0] ?? "";
   if (isGeometryDeclarationCategory(category)) {
-    const parsed = parseDslCallStatement(logicalText.slice(afterExport.start), options);
+    const parsed = parseDslCallStatement(logicalText.slice(afterExport.start), { ...options, requireStyleName: true });
     return {
       exportSpan,
       kind: "geometry",

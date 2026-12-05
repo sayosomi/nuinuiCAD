@@ -118,6 +118,31 @@ describe("#1761 selected reference candidates", () => {
     }
   });
 
+  it("selects anonymous styled geometry on Canvas without exposing a reference (#1715)", () => {
+    const compiled = compileSource([
+      "nui 1", "style Guide {", "  width: 2px,", "}",
+      "group [Guide] {",
+      "  line [Guide] = segment(start: (0, 0), end: (20, 0))",
+      "}",
+      "line Named = segment(start: (0, 10), end: (20, 10))"
+    ].join("\n"));
+    expect(compiled.diagnostics).toEqual([]);
+    const evaluation = evaluateSource(compiled);
+    const eligible = visibilityFor(compiled, evaluation);
+    const anonymous = compiled.document!.elements.find(element => element.type === "line" && !element.name)!;
+    const named = compiled.document!.elements.find(element => element.name === "Named")!;
+    expect(eligible.has(anonymous.id)).toBe(true);
+    expect(eligible.has(named.id)).toBe(true);
+    const select = (selectedElementId: string) => referencePickCandidateForSelectedElement({
+      compiled, evaluation, selectedElementId, canvasEligibleElementIds: eligible
+    });
+    expect(select(anonymous.id)).toBeNull();
+    expect(select(named.id)).not.toBeNull();
+    const browse = referencePickCandidates({ compiled, evaluation, target: null });
+    expect(browse.find(item => item.elementId === anonymous.id)?.options).toEqual([]);
+    expect(browse.some(item => item.elementId === named.id)).toBe(true);
+  });
+
   it("refuses noncurrent presentation, unavailable geometry and generated rows", () => {
     const source = [
       "nui 1",

@@ -54,6 +54,38 @@ const modifierNamesFor = (source: string, name: string) => {
 };
 
 describe("drawing style batch assignment", () => {
+  it("adds and removes Style on exact anonymous and named headers atomically (#1715)", () => {
+    const original = sourceLines(
+      "nui 1", "style Guide {", "  width: 2px,", "}", "layer Finished",
+      "group {",
+      "  line in Finished = segment(start: (0, 0), end: (10, 0)) // keep",
+      "  line = segment(start: (0, 1), end: (10, 1))", "}",
+      "point Named = coordinate(x: 2, y: 3)"
+    );
+    const targetsFor = (current: ReturnType<typeof setup>) => current.parsed.statements.flatMap((statement, sourceStatementIndex) =>
+      [6, 7, 10].includes(statement.line) ? [{ sourceStatementIndex, sourceRevision: current.source.sourceRevision }] : []
+    );
+    const current = setup(original);
+    const targets = targetsFor(current);
+    expect(targets).toHaveLength(3);
+    const added = planAndApply({
+      source: current.source, parsed: current.parsed, targets: [...targets, targets[1]],
+      operation: { kind: "add", modifierName: "Guide" }
+    });
+    expect(added.result.plan.changedTargetCount).toBe(3);
+    expect(added.source).toBe(original.replace("group {", "group [Guide] {")
+      .replace("line in Finished", "line [Guide] in Finished")
+      .replace("point Named =", "point Named [Guide] ="));
+    const updated = setup(added.source, 18);
+    expect(updated.parsed.diagnostics).toEqual([]);
+    expect(planAndApply({
+      source: updated.source, parsed: updated.parsed, targets: targetsFor(updated),
+      operation: { kind: "remove", modifierName: "Guide" }
+    }).source).toBe(original.replace("group {", "group [] {")
+      .replace("line in Finished", "line [] in Finished")
+      .replace("point Named =", "point Named [] ="));
+  });
+
   it("adds one bare Style reference using the existing name formatter", () => {
     const source = sourceLines(
       "nui 1",

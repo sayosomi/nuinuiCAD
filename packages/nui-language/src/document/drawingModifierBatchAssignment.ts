@@ -1,3 +1,4 @@
+import { isGeometryDeclarationCategory } from "../dsl/dslConstructions";
 import { formatDslName, scanDslSource } from "../dsl/dslTokens";
 import type { DslPhysicalSpan, SourceRevision, SourceSnapshot } from "../dsl/logicalStatementSourceMap";
 import type { DslStatement, ParseDslResult } from "../dsl/dslTypes";
@@ -67,7 +68,13 @@ export const analyzeDrawingModifierAssignmentTarget = (
   if (statement.kind !== "element" && statement.kind !== "group") {
     return { eligible: false, reason: "unsupported-statement-kind" };
   }
-  if (!statement.name) return { eligible: false, reason: "unnamed-target" };
+  if (!statement.name) {
+    const anonymousSupported = statement.kind === "group"
+      ? statement.opensBlock
+      : statement.type !== null && isGeometryDeclarationCategory(statement.category) &&
+        !statement.exported && !statement.extractPart;
+    if (!anonymousSupported) return { eligible: false, reason: "unnamed-target" };
+  }
   return { eligible: true };
 };
 

@@ -276,7 +276,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.exclusive-construction-arguments": { en: "Arguments '{arguments}' cannot be supplied together.", ja: "引数「{arguments}」は同時に指定できません。" },
   "diagnostic.missing-construction": { en: "A construction is required.", ja: "construction が必要です。" },
   "diagnostic.missing-construction-call-open": { en: "A construction must be followed by '('.", ja: "construction の後には「(」が必要です。" },
-  "diagnostic.style-reference-name-required": { en: "A style reference requires a named geometry or group.", ja: "style参照は名前付きのgeometry / groupにのみ指定できます。" },
+  "diagnostic.style-reference-name-required": { en: "A Style reference on this declaration requires a name.", ja: "この宣言でstyle参照を指定するには名前が必要です。" },
   "diagnostic.style-reference-list-unclosed": { en: "The style reference list is not closed.", ja: "style参照リストの「[」が閉じられていません。" },
   "diagnostic.style-reference-list-trailing-token": { en: "Unexpected token after the style reference list.", ja: "style参照リストの後に余分なトークンがあります。" },
   "diagnostic.style-reference-named-argument": { en: "Style reference lists accept names only.", ja: "style参照リストには名前だけを書いてください。" },

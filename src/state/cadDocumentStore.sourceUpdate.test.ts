@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import type { CadElement } from "../types/geometry";
-import { dslTextForElements } from "@nuinuicad/nui-language";
+import { dslTextForElements, parseDslSnapshot } from "@nuinuicad/nui-language";
+import { applyDrawingModifierBatchAssignment } from "@nuinuicad/nui-language/document";
 import { initialCadDocumentState, useCadDocumentStore } from "./cadDocumentStore";
 
 const onePointSource = () => dslTextForElements([
@@ -118,6 +119,39 @@ describe("cadDocumentStore source updates", () => {
       { startLine: 3, endLine: 3, replacementLines: ["const derived: number = renamed"] }
     ]);
     expect(useCadDocumentStore.getState().past.length).toBe(pastLength + 1);
+  });
+
+  it("applies anonymous Style edits in one Source history step (#1715)", () => {
+    const source = ["nui 1", "style Guide {", "  width: 2px,", "}",
+      "group {", "  point = coordinate(x: 0, y: 0) // preserve", "}", "point Named = coordinate(x: 4, y: 0)"
+    ].join("\n");
+    useCadDocumentStore.getState().commitText(source, "editor");
+    const before = useCadDocumentStore.getState();
+    const snapshot = { normalizedSource: before.sourceText, sourceRevision: before.currentSourceRevision };
+    const parsed = parseDslSnapshot(snapshot);
+    const targets = parsed.statements.flatMap((statement, sourceStatementIndex) =>
+      [5, 6, 8].includes(statement.line) ? [{ sourceStatementIndex, sourceRevision: snapshot.sourceRevision }] : []
+    );
+    let writes = 0;
+    const apply = () => applyDrawingModifierBatchAssignment({
+      source: snapshot, parsed, targets, operation: { kind: "add", modifierName: "Guide" }
+    }, splices => {
+      expect(useCadDocumentStore.getState().sourceText).toBe(snapshot.normalizedSource);
+      writes++;
+      expect(useCadDocumentStore.getState().commitLineSplices(splices)).toEqual({ status: "applied" });
+    });
+    expect(targets).toHaveLength(3);
+    expect(apply().ok).toBe(true);
+    const edited = useCadDocumentStore.getState();
+    expect(writes).toBe(1);
+    expect(edited.past).toHaveLength(before.past.length + 1);
+    expect(edited.sourceText).toBe(source.replace("group {", "group [Guide] {")
+      .replace("point =", "point [Guide] =").replace("point Named =", "point Named [Guide] ="));
+    expect(edited.diagnostics).toEqual([]);
+    edited.undo();
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    useCadDocumentStore.getState().redo();
+    expect(useCadDocumentStore.getState().sourceText).toBe(edited.sourceText);
   });
 
   it("commitLineSplices is a noop when the given splices produce identical text", () => {

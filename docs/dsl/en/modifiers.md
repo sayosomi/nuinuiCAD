@@ -29,6 +29,9 @@ blocks are rejected.
 Multiple Style owners cascade from outer group to inner group to element in
 source/list order. Each property merges independently; a later value overrides
 only the property it supplies.
+A drawable or group does not need a declaration name to use a selector list.
+For example, `line [SeamLine] = segment(...)` remains anonymous and cannot
+be referenced by name.
 
 Computation and presentation are separate from styling. `enabled: false`
 prevents evaluation/materialization; `visible: false` evaluates but is not

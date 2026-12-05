@@ -65,7 +65,7 @@ describe("DSL document symbol query", () => {
       "    color: accent,",
       "  }",
       "}",
-      "point = coordinate(x: 0, y: 0)",
+      "point [Seam] = coordinate(x: 0, y: 0)",
       "edge(end1: @A, end2: @A)",
       "move(target: @A, dx: 1, dy: 1)",
       "role Draft",

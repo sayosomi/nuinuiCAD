@@ -68,6 +68,21 @@ const compileAndEvaluate = (source: string) => {
 };
 
 describe("nui source formatting query", () => {
+  it("formats anonymous Style clauses without inventing names (#1715)", () => {
+    const source = ["nui 1", "style Guide {", "width: 2px,", "}", "layer Finished",
+      "group [Guide] {", "line [Guide] in Finished = segment(start:(0,0),end:(10,0)) // keep", "}"
+    ].join("\n");
+    const formatted = formatText(source);
+    expect(formatted).toContain("group [Guide] {");
+    expect(formatted).toContain("  line [Guide] in Finished = segment(");
+    expect(formatted).toContain("// keep");
+    const { compiled, evaluation } = compileAndEvaluate(formatted);
+    expect(compiled.document.elements.map(element => [element.name, element.modifierNames]))
+      .toEqual([["", ["Guide"]], ["", ["Guide"]]]);
+    expect(evaluation.errors).toEqual([]);
+    expect(formatText(formatted)).toBe(formatted);
+  });
+
   it("canonically indents nested hand/box groups and multiline polyline construction", () => {
     const source = [
       "nui 1",

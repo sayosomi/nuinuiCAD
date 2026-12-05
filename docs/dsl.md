@@ -155,6 +155,8 @@ reference](dsl/en/syntax.md#source-order-and-formatting) for details.
 ## Drawing styles
 
 Styles cascade property by property from groups to individual drawables.
+Use the same Style selector list for named or anonymous drawables and groups.
+Applying a Style to an anonymous declaration does not give it a reference name.
 Drawing Profiles and legacy Style override blocks are removed from nui1.
 `width` accepts a finite non-negative decimal pixel value with the required
 `px` suffix. `0px` (also `0.0px`) suppresses ordinary strokes while preserving
