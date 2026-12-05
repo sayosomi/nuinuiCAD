@@ -99,6 +99,8 @@ type ActiveNativeRequest = {
   request: CoordinatePointConversionStartRequest;
   session: CoordinatePointConversionSession;
   selection: vscode.Selection;
+  sourceAdmission: { document: vscode.TextDocument; epoch: number } | null;
+  openingCanvas: boolean;
   canvasEndpoint: CoordinatePointConversionCanvasEndpoint | null;
   canvasTargetSources: readonly CoordinatePointConversionCanvasTarget[] | null;
 };
@@ -527,6 +529,22 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     });
   };
 
+  const hasCurrentSourceProof = (current: ActiveNativeRequest): boolean => {
+    const { editor, sourceAdmission, openingCanvas, request, session } = current;
+    if (!sourceAdmission || disposed || activeNativeRequest !== current) return false;
+    const { document, epoch } = sourceAdmission;
+    const activeEditor = vscode.window.activeTextEditor;
+    // Once the validated request owns the Canvas handoff, our own explicit
+    // focus transfer can leave the Source editor temporarily unset. No other
+    // editor or document lifetime may inherit that authority.
+    const focusMatches = activeEditor === editor || (openingCanvas && !activeEditor);
+    return focusMatches && (openingCanvas || epoch === sourceInteractionEpoch) &&
+      isSupportedSourceEditor(editor) && editor.document === document &&
+      vscode.workspace.textDocuments.includes(document) && documentKey(document) === request.documentUri &&
+      document.version === request.documentVersion && document.getText() === session.sourceText &&
+      selectionEquals(editor.selection, current.selection);
+  };
+
   const revalidateNativeRequest = async (
     current: ActiveNativeRequest
   ): Promise<
@@ -544,13 +562,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       status: "rejected",
       reason: { code: "revalidation-failed", message }
     });
-    const sourceEpoch = sourceInteractionEpoch;
-    const isCurrentSource = (): boolean =>
-      !disposed && sourceEpoch === sourceInteractionEpoch &&
-      vscode.window.activeTextEditor === editor && editor.document === document &&
-      vscode.workspace.textDocuments.includes(document) && isSupportedSourceEditor(editor) &&
-      document.version === request.documentVersion && document.getText() === session.sourceText &&
-      selectionEquals(editor.selection, current.selection);
+    const isCurrentSource = (): boolean => hasCurrentSourceProof(current);
     if (
       !isFileBackedEditor(editor) ||
       documentKey(document) !== request.documentUri ||
@@ -621,10 +633,12 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     baseKey: string
   ): Promise<void> => {
     const revalidated = await revalidateNativeRequest(current);
+    if (current.sourceAdmission && activeNativeRequest !== current) return;
     if (revalidated.status === "rejected") {
       await presentResult(rejectedResultFor(current.request, revalidated.reason, current.editor.document.version));
       return;
     }
+    if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
     const base = revalidated.session.baseCandidates.find((candidate) => candidate.key === baseKey);
     if (!base) {
       const reason: CoordinatePointConversionSkip["reason"] = {
@@ -698,14 +712,18 @@ export const registerVscodeCoordinatePointConversionFeature = ({
 
   const handoffToCanvasPick = async (current: ActiveNativeRequest): Promise<void> => {
     const revalidated = await revalidateNativeRequest(current);
+    if (current.sourceAdmission && activeNativeRequest !== current) return;
     if (revalidated.status === "rejected") {
       await presentResult(rejectedResultFor(current.request, revalidated.reason, current.editor.document.version));
       return;
     }
 
+    if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
     let endpoint = current.canvasEndpoint;
+    if (current.sourceAdmission) current.openingCanvas = true;
     if (!endpoint) {
       endpoint = await ensureCanvas(current.editor.document);
+      if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
       if (!endpoint || current.editor.document.version !== current.request.documentVersion ||
           documentKey(current.editor.document) !== current.request.documentUri ||
           current.editor.document.getText() !== current.session.sourceText ||
@@ -719,7 +737,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       }
     }
     if (!endpoint || !sameDocument(endpoint.document, current.editor.document)) return;
-    if (current.request.origin === "source") {
+    if (current.sourceAdmission) {
+      if (endpoint.document !== current.sourceAdmission.document) return;
       try {
         await vscode.window.showTextDocument(current.editor.document, {
           preserveFocus: false,
@@ -730,7 +749,9 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         return;
       }
     }
+    if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
     endpoint.panel.reveal(vscode.ViewColumn.Beside, true);
+    if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
     const canvasRequest = {
       ...current.request,
       canvasBasePick: true,
@@ -806,29 +827,28 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       request,
       session: started.session,
       selection: editor.selection,
+      sourceAdmission: origin === "source" ? { document: editor.document, epoch: sourceInteractionEpoch } : null,
+      openingCanvas: false,
       canvasEndpoint,
       canvasTargetSources: origin === "canvas" ? canvasTargetSources ?? [] : null
     };
     activeNativeRequest = native;
     const displayLanguage = displayLanguageFor();
     const translator = coordinatePointConversionTranslatorFor(displayLanguage);
-    const selected = await nativeShowQuickPick(nativeQuickPickItemsFor(started.session, displayLanguage), {
-      placeHolder: mode === "xy"
-        ? translator("coordinatePointConversion.picker.xyPlaceholder")
-        : translator("coordinatePointConversion.picker.anglePlaceholder"),
-      matchOnDescription: true,
-      matchOnDetail: true
-    });
-    if (activeNativeRequest !== native) return;
-    activeNativeRequest = null;
-    if (!selected) return;
-    if (selected.kind === "canvas") {
-      activeNativeRequest = native;
-      await handoffToCanvasPick(native);
+    try {
+      const selected = await nativeShowQuickPick(nativeQuickPickItemsFor(started.session, displayLanguage), {
+        placeHolder: mode === "xy"
+          ? translator("coordinatePointConversion.picker.xyPlaceholder")
+          : translator("coordinatePointConversion.picker.anglePlaceholder"),
+        matchOnDescription: true,
+        matchOnDetail: true
+      });
+      if (activeNativeRequest !== native || !selected) return;
+      if (selected.kind === "canvas") await handoffToCanvasPick(native);
+      else await applyNativeBase(native, selected.baseKey);
+    } finally {
       if (activeNativeRequest === native) activeNativeRequest = null;
-      return;
     }
-    await applyNativeBase(native, selected.baseKey);
   };
 
   const convertFromSource = async (mode: "xy" | "angle-distance"): Promise<void> => {
@@ -885,6 +905,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       if (activeCanvasEndpoint()) {
         sourceInteractionEpoch += 1;
         pendingSource = null;
+        if (activeNativeRequest?.sourceAdmission) activeNativeRequest = null;
         convertFromCanvas("xy");
       } else return convertFromSource("xy");
     }),
@@ -892,15 +913,17 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       if (activeCanvasEndpoint()) {
         sourceInteractionEpoch += 1;
         pendingSource = null;
+        if (activeNativeRequest?.sourceAdmission) activeNativeRequest = null;
         convertFromCanvas("angle-distance");
       } else return convertFromSource("angle-distance");
     })
   ];
   const activeEditorListener = vscode.window.onDidChangeActiveTextEditor((editor) => {
     sourceInteractionEpoch += 1;
-    // Source-to-Canvas visual picking can temporarily leave the active editor
-    // unset; document and panel lifecycle handlers own request invalidation.
-    if (activeNativeRequest && (!editor || !sameDocument(editor.document, activeNativeRequest.editor.document))) {
+    if (activeNativeRequest?.sourceAdmission) {
+      const current = activeNativeRequest;
+      if (editor !== current.editor && (editor || !current.openingCanvas)) activeNativeRequest = null;
+    } else if (activeNativeRequest && (!editor || !sameDocument(editor.document, activeNativeRequest.editor.document))) {
       activeNativeRequest = null;
     }
     if (pendingSource && editor !== pendingSource.editor) pendingSource = null;

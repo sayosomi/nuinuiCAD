@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   evaluateCurrent: vi.fn(),
   showErrorMessage: vi.fn(),
   showQuickPick: vi.fn(),
+  showTextDocument: vi.fn(),
+  ensureCanvas: vi.fn(),
   applySplices: vi.fn(),
   commands: new Map<string, () => Promise<void> | void>(),
   writable: true,
@@ -24,6 +26,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("vscode", () => ({
   env: { language: "en" },
+  ViewColumn: { Beside: -2 },
   window: {
     get activeTextEditor() {
       return mocks.activeTextEditor;
@@ -33,7 +36,7 @@ vi.mock("vscode", () => ({
     },
     showErrorMessage: mocks.showErrorMessage,
     showInformationMessage: async () => undefined,
-    showTextDocument: async () => undefined,
+    showTextDocument: mocks.showTextDocument,
     onDidChangeActiveTextEditor: (listener: (editor?: TestEditor) => void) => {
       mocks.activeEditorListeners.push(listener);
       return { dispose: vi.fn() };
@@ -118,7 +121,7 @@ const featureFor = () => registerVscodeCoordinatePointConversionFeature({
     } as never;
   },
   rustProcessOwner: { get: vi.fn() },
-  ensureCanvas: () => null,
+  ensureCanvas: mocks.ensureCanvas,
   activeCanvasEndpoint: () => null,
   applySourceLineSplices: mocks.applySplices,
 });
@@ -133,6 +136,8 @@ afterEach(() => {
   mocks.commands.clear();
   mocks.showErrorMessage.mockReset();
   mocks.showQuickPick.mockReset();
+  mocks.showTextDocument.mockReset();
+  mocks.ensureCanvas.mockReset();
   mocks.applySplices.mockReset();
   mocks.textDocuments.length = 0;
   mocks.evaluateCurrent.mockReset();
@@ -283,6 +288,99 @@ describe("explicit coordinate Source conversion", () => {
     await running;
     expect(mocks.showQuickPick).toHaveBeenCalledOnce();
     expect(mocks.applySplices).not.toHaveBeenCalled();
+    feature.dispose();
+  });
+
+  it("rejects a native choice after switching to a second editor of the same document and back", async () => {
+    const { editor, snapshotFor } = fixtureFor();
+    mocks.evaluateCurrent.mockImplementation(async (request: NuiRuntimeEvaluationRequest) => snapshotFor(request));
+    let choose!: () => void;
+    mocks.showQuickPick.mockImplementation((items: Array<{ label: string }>) => new Promise(resolve => {
+      choose = () => resolve(items.find(item => item.label === "Base"));
+    }));
+    const feature = featureFor();
+    const running = mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID)!();
+    await vi.waitFor(() => expect(choose).toBeDefined());
+    mocks.activeTextEditor = { ...editor };
+    for (const listener of mocks.activeEditorListeners) listener(mocks.activeTextEditor);
+    mocks.activeTextEditor = editor;
+    for (const listener of mocks.activeEditorListeners) listener(editor);
+    choose();
+    await running;
+    expect(mocks.applySplices).not.toHaveBeenCalled();
+    expect(mocks.evaluateCurrent).toHaveBeenCalledOnce();
+    feature.dispose();
+  });
+
+  it.each(["switch", "supersede", "close", "edit", "intentional focus"] as const)(
+    "validates Canvas handoff after showTextDocument: %s", async (event) => {
+      const { document, editor, snapshotFor } = fixtureFor();
+      const panel = {
+        reveal: vi.fn(),
+        onDidDispose: vi.fn(() => ({ dispose: vi.fn() })),
+        webview: { onDidReceiveMessage: vi.fn(() => ({ dispose: vi.fn() })), postMessage: vi.fn() }
+      };
+      mocks.ensureCanvas.mockResolvedValue({ document, panel, isAuthoritativeReady: () => true });
+      mocks.evaluateCurrent.mockImplementation(async (request: NuiRuntimeEvaluationRequest) => snapshotFor(request));
+      mocks.showQuickPick.mockImplementationOnce(async (items: Array<{ kind: string }>) => items.find(item => item.kind === "canvas"));
+      let finishShow!: () => void;
+      mocks.showTextDocument.mockImplementationOnce(() => new Promise(resolve => {
+        finishShow = () => resolve(editor);
+      }));
+      const feature = featureFor();
+      const running = mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID)!();
+      await vi.waitFor(() => expect(finishShow).toBeDefined());
+      if (event === "supersede") {
+        mocks.showQuickPick.mockResolvedValueOnce(undefined);
+        await mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID)!();
+      } else if (event === "edit") {
+        document.version += 1;
+        feature.handleDocumentChange(document as never);
+      } else if (event === "close") {
+        mocks.textDocuments.splice(0, 1, documentFor(coordinateFixture));
+        feature.handleDocumentClose(document as never);
+      } else if (event === "switch") {
+        mocks.activeTextEditor = { ...editor };
+        for (const listener of mocks.activeEditorListeners) listener(mocks.activeTextEditor);
+        mocks.activeTextEditor = editor;
+        for (const listener of mocks.activeEditorListeners) listener(editor);
+      } else {
+        mocks.activeTextEditor = undefined;
+        for (const listener of mocks.activeEditorListeners) listener(undefined);
+        mocks.activeTextEditor = editor;
+        for (const listener of mocks.activeEditorListeners) listener(editor);
+      }
+      finishShow();
+      await running;
+      if (event === "intentional focus") {
+        expect(panel.reveal).toHaveBeenCalledOnce();
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+          type: "coordinatePointConversionStart", canvasBasePick: true, origin: "source"
+        }));
+      } else {
+        expect(panel.reveal).not.toHaveBeenCalled();
+        expect(panel.webview.onDidReceiveMessage).not.toHaveBeenCalled();
+      }
+      feature.dispose();
+    }
+  );
+
+  it("does not restore Source focus if the document closes while Canvas is being created", async () => {
+    const { document, snapshotFor } = fixtureFor();
+    mocks.evaluateCurrent.mockImplementation(async (request: NuiRuntimeEvaluationRequest) => snapshotFor(request));
+    mocks.showQuickPick.mockImplementationOnce(async (items: Array<{ kind: string }>) => items.find(item => item.kind === "canvas"));
+    let finishOpening!: (value: unknown) => void;
+    mocks.ensureCanvas.mockImplementationOnce(() => new Promise(resolve => { finishOpening = resolve; }));
+    const feature = featureFor();
+    const running = mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID)!();
+    await vi.waitFor(() => expect(finishOpening).toBeDefined());
+    mocks.textDocuments.splice(0, 1, documentFor(coordinateFixture));
+    feature.handleDocumentClose(document as never);
+    const panel = { reveal: vi.fn() };
+    finishOpening({ document, panel, isAuthoritativeReady: () => true });
+    await running;
+    expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    expect(panel.reveal).not.toHaveBeenCalled();
     feature.dispose();
   });
 
