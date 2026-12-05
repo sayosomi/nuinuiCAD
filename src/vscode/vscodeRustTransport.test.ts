@@ -32,6 +32,32 @@ describe("VscodeRustTransport", () => {
     await expect(latest).resolves.toEqual({ value: 3 });
   });
 
+  it("#1743 attaches only the captured stale identity to its queued Rust request", async () => {
+    const post = vi.fn();
+    const transport = new VscodeRustTransport(post);
+    const current = transport.evaluate({ elements: [] });
+    const staleInput = { elements: [] };
+    const hostDocumentUri = "file:///workspace/stage8.nui";
+    const stale = {
+      hostDocumentUri, documentVersion: 2, currentGraphRevision: 9, currentSourceRevision: 2,
+      oldGraphRevision: 4, oldSourceRevision: 1
+    };
+    transport.setCanvasStaleGraphIdentityForInput(staleInput, stale);
+    const pending = transport.evaluate(staleInput);
+    transport.setCanvasGraphIdentityForInput(staleInput, {
+      hostDocumentUri, documentVersion: 2, graphRevision: 9, sourceRevision: 2
+    });
+    // Retagging the same input cannot grant current authority to an already
+    // queued last-good request.
+    expect(transport.handleMessage({ type: "rustEvaluationResponse", id: 1, payload: {} })).toBe(true);
+    await current;
+    expect(post).toHaveBeenLastCalledWith({
+      type: "rustEvaluationRequest", id: 2, input: staleInput, canvasStaleGraphIdentity: stale
+    });
+    expect(transport.handleMessage({ type: "rustEvaluationResponse", id: 2, payload: {} })).toBe(true);
+    await pending;
+  });
+
   it("advances the latest pending request after an error response", async () => {
     const postMessage = vi.fn();
     const transport = new VscodeRustTransport(postMessage);

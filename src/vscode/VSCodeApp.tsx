@@ -582,9 +582,23 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     canvasOpenCaptureConfigRef,
     observeStaleCanvasOpenRustRequest
   );
+  const staleGraphEvaluationTransport = useCallback((input: EvaluateDocumentInput) => {
+    const stale = currentHostGraph?.canvasRuntime?.staleForCurrent;
+    if (stale && staleMultiDocumentRuntimeSnapshot && currentHostGraph.hostDocumentUri) {
+      rustTransport.setCanvasStaleGraphIdentityForInput(input, {
+        hostDocumentUri: currentHostGraph.hostDocumentUri,
+        documentVersion: currentHostGraph.documentVersion,
+        currentGraphRevision: stale.graphRevision,
+        currentSourceRevision: stale.sourceRevision,
+        oldGraphRevision: staleMultiDocumentRuntimeSnapshot.graphRevision,
+        oldSourceRevision: staleMultiDocumentRuntimeSnapshot.rootSourceRevision
+      });
+    }
+    return staleRuntimeEvaluationTransport(input);
+  }, [currentHostGraph, staleMultiDocumentRuntimeSnapshot, rustTransport, staleRuntimeEvaluationTransport]);
   const staleMultiDocumentRuntimeEvaluationState = useVscodeMultiDocumentRuntimeEvaluation(
     staleMultiDocumentRuntimeSnapshot,
-    staleRuntimeEvaluationTransport
+    staleGraphEvaluationTransport
   );
   const staleCanvasRuntimeReady = Boolean(
     staleMultiDocumentRuntimeSnapshot &&

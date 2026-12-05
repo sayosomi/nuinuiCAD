@@ -212,11 +212,23 @@ export const isVscodeWebviewSurfaceKind = (value: unknown): value is VscodeWebvi
 export const parseVscodeWebviewSurfaceKind = (value: unknown): VscodeWebviewSurfaceKind | null =>
   isVscodeWebviewSurfaceKind(value) ? value : null;
 
+/** Dual identity for the already-requested last-good Canvas frame. Never
+ * interchangeable with current evaluation/diagnostics authority. */
+export type VscodeCanvasStaleRustIdentity = {
+  hostDocumentUri: string;
+  documentVersion: number;
+  currentGraphRevision: number;
+  currentSourceRevision: number;
+  oldGraphRevision: number;
+  oldSourceRevision: number;
+};
+
 export type VscodeRustEvaluationRequest = {
   type: "rustEvaluationRequest";
   id: number;
   input: unknown;
   canvasGraphIdentity?: import("./surfaceFeedbackProtocol").VscodeCanvasFeedbackGraphIdentity & { documentVersion: number };
+  canvasStaleGraphIdentity?: VscodeCanvasStaleRustIdentity;
 };
 
 export type VscodeDocumentChangeReason = "edit" | "undo" | "redo";

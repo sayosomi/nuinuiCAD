@@ -1,3 +1,4 @@
+import type { VscodeCanvasStaleRustIdentity } from "./protocol";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 
 /** The Webview retires the generation before publishing a replacement proof. */
@@ -8,6 +9,12 @@ export type CanvasReferenceCopyIdentity = {
   hostDocumentUri: string;
   normalizedSource: string;
   runtimeElementId: string;
+  staleGraph?: VscodeCanvasStaleRustIdentity & {
+    evaluationRequestId: number;
+    sourceDocumentId: string;
+    sourceStatementId: string;
+    instancePath: readonly string[];
+  };
   localGraph?: { graphRevision: number; sourceRevision: number };
   graph?: {
     rootDocumentId: string;
@@ -35,7 +42,7 @@ export type CanvasReferenceCopyFromWebview =
   | { type: "canvasReferenceCopyCancel"; requestId: number; generation: number };
 
 export type CanvasReferenceCopyToWebview =
-  | { type: "canvasReferenceCopyProofResult"; generation: number; leaves: readonly CanvasReferenceCopyLeaf[] }
+  | { type: "canvasReferenceCopyProofResult"; generation: number; leaves: readonly CanvasReferenceCopyLeaf[]; unverified?: true }
   | { type: "canvasReferenceCopyOpen"; requestId: number; generation: number }
   | { type: "canvasReferenceCopyConfirm"; requestId: number; generation: number; leafKey: string }
   | { type: "canvasReferenceCopyFinish"; requestId: number; generation: number };
