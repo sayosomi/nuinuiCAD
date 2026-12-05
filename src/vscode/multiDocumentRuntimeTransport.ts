@@ -27,7 +27,7 @@ import type { VisibilityProfile, CadElement, ElementId } from "../types/geometry
 import type { CanvasModuleMaterialization } from "@nuinuicad/nui-language";
 import { canvasLayerSourceDocumentFor } from "../model/canvasLayerPresentation";
 import type { CanvasLayerSourceDocument } from "../model/canvasLayerPresentation";
-import type { LogicalStatement, LogicalStatementSourceMap } from "@nuinuicad/nui-language";
+import type { DslReferencePickTarget, LogicalStatement, LogicalStatementSourceMap } from "@nuinuicad/nui-language";
 import {
   anchorReferenceElementId, hasIsolatedRootTransformCopyFailure, parseDslSourceReference, physicalSpanForLogicalRange, sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
@@ -434,7 +434,8 @@ const sourceOwnershipFor = (
 
 const provenMissingSegmentEndpointsFor = (
   compiled: LastGoodDslDocument,
-  graph: MultiDocumentImportGraph<unknown>
+  graph: MultiDocumentImportGraph<unknown>,
+  target?: DslReferencePickTarget
 ): ProvenMissingSegmentEndpoints => {
   const endpoints = new Map<ElementId, "startPoint" | "endPoint">();
   const warnings = compiled.diagnostics.filter(diagnostic =>
@@ -467,6 +468,12 @@ const provenMissingSegmentEndpointsFor = (
     const argument = statement.payloadSpans[slot];
     const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
     if (!argument || !logical) continue;
+    if (target) {
+      if (owner.sourceStatementIndex !== target.sourceAnchor.statementIndex) continue;
+      const operand = physicalSpanForLogicalRange(compiled.spans.sourceMap, logical, argument);
+      const range = operand?.segments[0];
+      if (operand?.segments.length !== 1 || range?.from !== target.range.from || range?.to !== target.range.to) continue;
+    }
     const parsed = parseDslSourceReference(logical.logicalText.slice(argument.start, argument.end));
     if (parsed.kind !== "valid") continue;
     const reference = parsed.reference;
@@ -496,6 +503,20 @@ const provenMissingSegmentEndpointsFor = (
     endpoints.set(element.id, parameter);
   }
   return endpoints;
+};
+
+/** Reuse the current-partial endpoint proof; never infer repair from an
+ * unresolved spelling alone or admit a broader class of initial drafts. */
+export const isProvenVscodeMissingSegmentPickTarget = (compiled: CompiledDslDocument, target: DslReferencePickTarget): boolean => {
+  const document = exactLastGoodDocument(compiled);
+  const context = document?.moduleRuntimeContext;
+  if (!document || !context?.valid || !context.graph.valid || target.role !== "geometry" ||
+      target.multiplicity !== "single" || target.expectedGeometryInterface !== "point" || target.syntax === "transformationTarget" ||
+      target.sourceAnchor.sourceRevision !== context.graph.rootSource.sourceRevision ||
+      document.spans.sourceMap.source !== context.graph.rootSource.normalizedSource ||
+      document.spans.sourceMap.sourceRevision !== context.graph.rootSource.sourceRevision ||
+      document.statementMap.sourceRevision !== context.graph.rootSource.sourceRevision) return false;
+  return provenMissingSegmentEndpointsFor(document, context.graph, target).size === 1;
 };
 
 /**

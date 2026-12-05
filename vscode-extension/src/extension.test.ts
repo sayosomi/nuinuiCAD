@@ -3661,6 +3661,224 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
+  it.each(["start", "end"] as const)("#1743 target-bound repairs current partial Missing.%s through the registered command", async key => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-target-")));
+    const rootPath = join(directory, "stage8.nui");
+    const libraryPath = join(directory, "mini_lib.nui");
+    const repaired = issue1743Stage8.replace("segment(start: Base", "segment(start: (35, 0)");
+    const source = repaired.replace("Visible.start", `Missing.${key}`);
+    const operandFrom = source.indexOf(`Missing.${key}`);
+    const operandTo = operandFrom + `Missing.${key}`.length;
+    const host = createVscodeModuleMultiDocumentHost();
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const restore = [
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500),
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400),
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+      } as DOMRect),
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+        get: (_target, name) => name === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+        set: () => true
+      }) as CanvasRenderingContext2D)
+    ];
+    const resizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true, writable: true, value: class { observe() {} disconnect() {} }
+    });
+    const previousApi = vscodeWebviewApi();
+    const pending = new Set<Promise<unknown>>();
+    const errors: unknown[] = [];
+    let mounted: ReturnType<typeof render> | undefined;
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, source);
+      await writeFile(libraryPath, issue1743MiniLib);
+      const doc = documentFor(rootPath, `file://${rootPath}`, source);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const selectOperand = () => {
+        const position = doc.positionAt(operandFrom);
+        Object.assign(editor.selection, { anchor: position, active: position, start: position, end: position, isEmpty: true });
+      };
+      selectOperand();
+      mocks.evaluateRust = vi.fn(rust.evaluateInput);
+      setup(false, editor, [doc], undefined, () => host.start());
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const snippets: { from: number; to: number; text: string }[] = [];
+      const applySource = (text: string, reason?: number) => {
+        doc.setSourceText(text);
+        doc.version += 1;
+        doc.isDirty = true;
+        emitDocumentChange(doc, reason);
+      };
+      mocks.executeCommand.mockImplementation(async (name, args) => {
+        if (name !== "editor.action.insertSnippet") return undefined;
+        const range = args.ranges[0];
+        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: args.snippet as string };
+        snippets.push(edit);
+        const before = doc.getText();
+        applySource(before.slice(0, edit.from) + edit.text + before.slice(edit.to));
+        return true;
+      });
+      panel = openPanelFor(editor);
+      const handle = messageHandlerFor(panel);
+      const listeners = new Set<(message: unknown) => unknown>();
+      panel.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const requests: VscodeToExtensionMessage[] = [];
+      const replies: ExtensionToVscodeMessage[] = [];
+      const dispatch = async (message: VscodeToExtensionMessage) => {
+        const data = JSON.parse(JSON.stringify(message));
+        await handle(data);
+        for (const listener of [...listeners]) await listener(data);
+      };
+      panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        replies.push(message);
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { postMessage: message => {
+        requests.push(message);
+        const operation = dispatch(message).catch(error => { errors.push(error); });
+        pending.add(operation);
+        void operation.then(() => pending.delete(operation));
+      } };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?issue1743-partial-pick-real-canvas"
+      );
+      mounted = render(createElement(VSCodeApp, { api }));
+      const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
+      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      const publicationFor = (partial: boolean) => vi.waitFor(() => {
+        const p = replies.findLast(m => m.type === "multiDocumentGraphPublication" && m.status === "current" &&
+          m.documentVersion === doc.version && m.canvasRuntime && Boolean(m.canvasRuntime.partialEvaluation) === partial);
+        if (p?.type !== "multiDocumentGraphPublication" || p.status !== "current" || !p.canvasRuntime) throw new Error("no exact frame");
+        return p;
+      });
+      const first = await publicationFor(true);
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })));
+      const probe = first.canvasRuntime!.preparedRustEvaluation.input.elements.find(e => e.name === "Probe")!;
+      const startPick = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!;
+      const start = async (phase: string, expectedGraphRevision = first.graph.revision) => {
+        const from = replies.length;
+        selectOperand();
+        await act(async () => { await startPick(); });
+        const request = await vi.waitFor(() => {
+          const result = replies.slice(from).find(m => m.type === "referencePickStartRequest");
+          if (!result?.graphSnapshot) throw Error(`No current graph Pick start (${phase}): ` + JSON.stringify(mocks.showErrorMessage.mock.calls));
+          return result;
+        });
+        expect(request.mode).toBe("target-bound");
+        expect(request.initialDraftReferences).toBeUndefined();
+        expect(request.targetProof).toMatchObject({
+          role: "geometry", expectedGeometryInterface: "point", multiplicity: "single",
+          range: { from: operandFrom, to: operandTo }, oldText: `Missing.${key}`
+        });
+        expect(request.graphSnapshot!.graphRevision).toBe(expectedGraphRevision);
+        expect(request.graphSnapshot!.session.draft.draftReferences).toEqual([]);
+        expect(request.graphSnapshot!.result.candidateReferences).toContainEqual({ base: "Visible", pointKey: "start" });
+        expect(request.graphSnapshot!.result.candidateReferences.some(reference => reference.base === "Probe")).toBe(false);
+        expect(request.graphSnapshot!.session.candidates.some(candidate => candidate.elementId === probe.id)).toBe(false);
+        await vi.waitFor(() => expect(requests).toContainEqual(request.graphSnapshot!.result));
+        await vi.waitFor(() => expect(mounted!.container.querySelector("[data-reference-pick-ui]")).not.toBeNull());
+        return request.graphSnapshot!.result;
+      };
+      const confirm = async () => {
+        const point = worldToScreen({ x: 35, y: 0 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+        await act(async () => {
+          fireEvent.pointerDown(viewport, { clientX: point.x, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
+          fireEvent.pointerUp(viewport, { clientX: point.x, clientY: point.y, pointerId: 1, button: 0, buttons: 0 });
+        });
+        await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "確定" })); });
+      };
+      const cancel = await start("cancel control");
+      await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "キャンセル" })); });
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+        type: "referencePickResult", status: "canceled", requestId: cancel.requestId
+      })));
+      expect(doc.getText()).toBe(source);
+      expect(snippets).toEqual([]);
+
+      const forged = await start("forged candidate control");
+      await act(async () => dispatch({ ...forged, status: "confirmed", resultKind: "geometry",
+        references: [{ base: "Probe", pointKey: "start" }]
+      }));
+      await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
+        type: "referencePickCancelRequest", requestId: forged.requestId
+      })));
+      expect(doc.getText()).toBe(source);
+      expect(snippets).toEqual([]);
+
+      const obsolete = await start("stale saved dependency control");
+      // No watcher notification: actual saved bytes must still be revalidated
+      // immediately before the existing native edit can run.
+      await writeFile(libraryPath, issue1743MiniLib.replace("dx: 10", "dx: 11"));
+      await confirm();
+      await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
+        type: "referencePickCancelRequest", requestId: obsolete.requestId
+      })));
+      expect(doc.getText()).toBe(source);
+      expect(snippets).toEqual([]);
+      const changed = await publicationFor(true);
+      expect(changed.graph.revision).toBeGreaterThan(first.graph.revision);
+      await writeFile(libraryPath, issue1743MiniLib);
+      const watcher = mocks.savedFileWatchers[0]?.change;
+      if (!watcher) throw Error("missing real saved dependency watcher");
+      await act(async () => { watcher({ scheme: "file", fsPath: libraryPath, toString: () => `file://${libraryPath}` }); });
+      const restored = await vi.waitFor(async () => {
+        const graph = await publicationFor(true);
+        expect(graph.graph.revision).toBeGreaterThan(changed.graph.revision);
+        return graph;
+      });
+      const accepted = await start("new valid authorization after dependency restoration", restored.graph.revision);
+      await confirm();
+      await vi.waitFor(() => expect(doc.getText()).toBe(repaired));
+      expect(requests).toContainEqual(expect.objectContaining({
+        type: "referencePickResult", status: "confirmed", requestId: accepted.requestId,
+        references: [{ base: "Visible", pointKey: "start" }]
+      }));
+      expect(snippets).toEqual([{ from: operandFrom, to: operandTo, text: "Visible.start" }]);
+      const recovered = await publicationFor(false);
+      const recovery = await rust.evaluateInput(recovered.canvasRuntime!.preparedRustEvaluation.input);
+      expect(recovery.errors).toEqual([]);
+      expect(recovery.computedGeometry).toContainEqual(expect.objectContaining({
+        name: "Probe", kind: "line", start: expect.objectContaining({ x: 35, y: 0 })
+      }));
+      const beforeUndo = replies.length;
+      await act(async () => applySource(source, 1)); // Simulated VS Code Undo event; not native GUI E2E.
+      await publicationFor(true);
+      await vi.waitFor(() => expect(replies.slice(beforeUndo)).toContainEqual(expect.objectContaining({
+        type: "referencePickStartRequest", mode: "target-bound", preserveSourceFocus: true,
+        initialDraftReferences: [{ base: "Visible", pointKey: "start" }]
+      })));
+      await act(async () => applySource(repaired, 2)); // Simulated Redo event.
+      await publicationFor(false);
+      expect(snippets).toHaveLength(1);
+      expect(doc.getText()).toBe(repaired);
+      expect(errors).toEqual([]);
+    } finally {
+      mounted?.unmount();
+      setVscodeWebviewApi(previousApi);
+      panel?.dispose();
+      host.dispose();
+      rust.dispose();
+      await Promise.allSettled(pending);
+      restore.forEach(spy => spy.mockRestore());
+      if (resizeObserver) Object.defineProperty(globalThis, "ResizeObserver", resizeObserver);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 35_000);
+
   it.each(["start", "end"] as const)("#1743 keeps healthy current-partial Missing.%s references on the ordinary native copy path", async missingKey => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1743-partial-")));
     const rootPath = join(directory, "stage8.nui");
