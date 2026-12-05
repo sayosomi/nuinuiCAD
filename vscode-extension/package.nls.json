@@ -1,7 +1,5 @@
 {
   "extension.description": "2D parametric CAD for sewing pattern drafting in VS Code.",
-  "views.explorerContainer": "nuinuiCAD Explorer",
-  "views.elements": "Elements",
   "submenu.sourceContext": "nuinuiCAD",
   "submenu.convert": "Convert",
   "submenu.webview.display": "Display",

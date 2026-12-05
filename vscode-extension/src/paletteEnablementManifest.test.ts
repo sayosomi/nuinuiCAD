@@ -33,7 +33,6 @@ const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreat
 const sourceOrCanvasWhen = `(${sourceWhen}) || ${canvasWhen}`;
 const canvasSelectionEnablement = `${canvasWhen} && nuinuiCAD.canvasHasSelection`;
 const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasHasSelection`;
-const coordinatePointConversionExplorerWhen = "view == nuinuiCAD.elements && viewItem == 'nuinuiCAD.coordinatePointConversionTarget'";
 
 const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.inlineModuleInstance", `(${sourceWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.inlineModuleCanvasTarget)`],
@@ -43,8 +42,8 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.revealInCanvas", `${sourceWhen} && nuinuiCAD.revealInCanvasSourceTarget`],
   ["nuinuiCAD.revealInOutputPreview", `${sourceWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`],
   ["nuinuiCAD.pickReferenceFromCanvas", `${sourceWhen} && !editorReadonly`],
-  ["nuinuiCAD.convertPointToXYOffset", `(${sourceWhen} && nuinuiCAD.coordinatePointConversionSourceTarget) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (${coordinatePointConversionExplorerWhen})`],
-  ["nuinuiCAD.convertPointToAngleDistanceOffset", `(${sourceWhen} && nuinuiCAD.coordinatePointConversionSourceTarget) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (${coordinatePointConversionExplorerWhen})`],
+  ["nuinuiCAD.convertPointToXYOffset", `(${sourceWhen} && nuinuiCAD.coordinatePointConversionSourceTarget) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`],
+  ["nuinuiCAD.convertPointToAngleDistanceOffset", `(${sourceWhen} && nuinuiCAD.coordinatePointConversionSourceTarget) || (${canvasWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`],
   ["nuinuiCAD.replaceGeometryReferences", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.stepSourceValueForward", `${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`],
   ["nuinuiCAD.stepSourceValueBackward", `${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`],

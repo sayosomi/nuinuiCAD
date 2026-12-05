@@ -135,7 +135,7 @@ describe("coordinate point conversion session", () => {
       documentUri: "file:///tmp/pattern.nui",
       documentVersion: 10,
       mode: "xy",
-      origin: "explorer",
+      origin: "source",
       targetIds: [],
       snapshot
     })).toMatchObject({ status: "rejected", reason: { code: "target-not-found" } });
@@ -144,7 +144,7 @@ describe("coordinate point conversion session", () => {
       documentUri: "file:///tmp/pattern.nui",
       documentVersion: 10,
       mode: "xy",
-      origin: "explorer",
+      origin: "source",
       targetIds: [relationalId],
       snapshot
     })).toMatchObject({ status: "rejected", reason: { code: "target-not-eligible" } });

@@ -32,14 +32,17 @@ Run the complete deterministic matrix:
 npx vitest run test/fixtures/issue-1525/conformance.test.ts --maxWorkers=2
 ```
 
-Each primary runs direct Language Core queries, real session queries, actual
-production document-symbol/folding providers, and actual Elements tree APIs
-under deterministic VS Code DTO mocks. R2 additionally rejects obsolete A
-statements when bytes cycle A→B→A. H4 injects a controlled invalid source-map
-proof through the session query boundary and verifies provider/tree rejection
-and restoration. Host documents carry increasing versions; URI isolation and
-unsupported inputs are checked before session routing. Existing tree nodes are
-snapshots, with no invented persistent-identity promise.
+Each primary runs direct Language Core queries, real session queries, and
+production document-symbol/folding providers under deterministic VS Code DTO
+mocks. R2 additionally rejects obsolete A statements when bytes cycle A→B→A.
+H4 injects a controlled invalid source-map proof through the session query
+boundary and checks rejection and recovery. Host documents carry increasing
+versions; URI isolation and unsupported routing remain covered.
+
+The historical records below include the original custom Elements tree.
+That tree was retired in #1708; the executable matrix no longer instantiates
+it, but still checks the same frozen source, native Outline, and folding
+oracles.
 
 ## Completed matrix
 

@@ -90,7 +90,6 @@ import {
   createNuiDocumentSymbolProvider,
   nuiDocumentSymbolSelector
 } from "./documentSymbolProvider";
-import { registerNuiElementsTreeFeature } from "./elementsTreeFeature";
 import {
   registerVscodeCoordinatePointConversionFeature,
   coordinatePointConversionCanvasTargetsFor,
@@ -678,8 +677,6 @@ export const activate = (
   let nextCoordinatePointCreationStartRequestId = 1;
   let refreshNativeColorProvider: () => void = () => undefined;
   let canvasFreePointAtPointerFeature: VscodeCanvasFreePointAtPointerFeature | null = null;
-  let coordinatePointConversionExplorerContextValueFor: (node: import("./elementsTreeProvider").NuiElementsTreeNode) => string | undefined = () => undefined;
-  let refreshElementsTree = (): void => undefined;
   let coordinatePointConversionOutputChannel: vscode.OutputChannel | null = null;
   let handleCoordinatePointConversionCommitStart: (
     document: vscode.TextDocument,
@@ -2428,14 +2425,6 @@ export const activate = (
     }
   };
   refreshColorProvider();
-  const elementsTreeFeature = registerNuiElementsTreeFeature({
-    activeNuiDocument: () => activeNuiEditor()?.document,
-    languageAnalysisSessionFor,
-    treeItemContextValueFor: (node) => coordinatePointConversionExplorerContextValueFor(node),
-    onProviderReady: (provider) => {
-      refreshElementsTree = () => provider.refresh();
-    }
-  });
   context.subscriptions.push(
     compilerDiagnosticCollection,
     surfaceFeedbackDiagnostics,
@@ -2457,8 +2446,7 @@ export const activate = (
     foldingProvider,
     ...formattingProviderRegistrations,
     documentSymbolProvider,
-    documentSymbolCacheCloseListener,
-    elementsTreeFeature
+    documentSymbolCacheCloseListener
   );
   for (const document of vscode.workspace.textDocuments) publishCompilerDiagnostics(document);
 
@@ -4023,12 +4011,9 @@ export const activate = (
       };
     },
     applySourceLineSplices,
-    activeExplorerDocument: () => activeNuiEditor()?.document,
     isSourceEditorActive: () => activeNuiTextEditorForCommand() !== undefined,
-    refreshElementsTree: () => refreshElementsTree(),
     output: () => coordinatePointConversionOutputChannelFor()
   });
-  coordinatePointConversionExplorerContextValueFor = coordinatePointConversionFeature.explorerContextValueFor;
   handleCoordinatePointConversionCommitStart = coordinatePointConversionFeature.handleCommitStart;
   handleCoordinatePointConversionDocumentChange = coordinatePointConversionFeature.handleDocumentChange;
   handleCoordinatePointConversionDocumentClose = coordinatePointConversionFeature.handleDocumentClose;

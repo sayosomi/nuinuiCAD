@@ -201,8 +201,7 @@ const outputPreviewOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD
 const referencePickContextWhen = sourcePaletteWhen;
 const coordinatePointConversionSourceContextWhen = `${sourcePaletteWhen} && nuinuiCAD.coordinatePointConversionSourceTarget`;
 const coordinatePointConversionCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget";
-const coordinatePointConversionExplorerContextWhen = "view == nuinuiCAD.elements && viewItem == 'nuinuiCAD.coordinatePointConversionTarget'";
-const coordinatePointConversionEnablement = `(${coordinatePointConversionSourceContextWhen}) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (${coordinatePointConversionExplorerContextWhen})`;
+const coordinatePointConversionEnablement = `(${coordinatePointConversionSourceContextWhen}) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`;
 const outputPreviewRevealEnablement = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const sourceValueStepKeybindingWhen = `editorTextFocus && ${sourcePaletteWhen} && !editorReadonly`;
 const sourceValueStepContextWhen = `${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`;
@@ -785,14 +784,6 @@ describe("VS Code extension manifest command contributions", () => {
       when: coordinatePointConversionCanvasContextWhen,
       group: "1_modification@1"
     });
-    expect(manifest.contributes?.menus?.["view/item/context"]).toContainEqual({
-      submenu: "nuinuiCAD.convertPoint",
-      when: coordinatePointConversionExplorerContextWhen,
-      group: "1_modification@1"
-    });
-
-    expect(manifest.contributes?.menus?.["view/title"]?.some(({ command }) =>
-      conversionCommands.some((conversion) => conversion.id === command))).toBe(false);
     expect(manifest.contributes?.configuration?.properties?.["nuinuiCAD.canvasRibbon.ribbons"]).toBeUndefined();
     expect(manifest.contributes?.menus?.["nuinuiCAD.convertPoint"]).toEqual([
       {
@@ -802,14 +793,6 @@ describe("VS Code extension manifest command contributions", () => {
       {
         command: "nuinuiCAD.convertPointToAngleDistanceOffset",
         when: coordinatePointConversionSourceContextWhen
-      },
-      {
-        command: "nuinuiCAD.convertPointToXYOffset",
-        when: coordinatePointConversionExplorerContextWhen
-      },
-      {
-        command: "nuinuiCAD.convertPointToAngleDistanceOffset",
-        when: coordinatePointConversionExplorerContextWhen
       }
     ]);
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.convertPoint"]).toEqual([
@@ -894,8 +877,7 @@ describe("VS Code extension manifest command contributions", () => {
       .map(() => menu))).toEqual(["editor/context"]);
     for (const [id] of sourceContextTitles) {
       const menuIds = placements.flatMap(([menu, items]) => items.filter(({ command }) => command === id).map(() => menu));
-      const launch = id === "nuinuiCAD.openCanvas" || id === "nuinuiCAD.openOutputPreview";
-      expect(menuIds.sort(), id).toEqual(["commandPalette", sourceContextMenuId, ...(launch ? ["view/title"] : [])]);
+      expect(menuIds.sort(), id).toEqual(["commandPalette", sourceContextMenuId]);
     }
     expect(manifest.contributes?.submenus).toEqual([
       { id: sourceContextMenuId, label: "%submenu.sourceContext%" },

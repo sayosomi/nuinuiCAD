@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   executeCommand: vi.fn(),
   activeEditorListeners: [] as Array<(editor?: TestEditor) => void>,
   selectionListeners: [] as Array<(event: { textEditor: TestEditor }) => void>,
-  refreshElementsTree: vi.fn()
 }));
 
 vi.mock("vscode", () => ({
@@ -94,8 +93,6 @@ const featureFor = () => registerVscodeCoordinatePointConversionFeature({
   ensureCanvas: () => null,
   activeCanvasEndpoint: () => null,
   applySourceLineSplices: vi.fn(),
-  activeExplorerDocument: () => mocks.activeTextEditor?.document,
-  refreshElementsTree: mocks.refreshElementsTree
 });
 
 const settle = async (): Promise<void> => {
@@ -112,11 +109,10 @@ afterEach(() => {
   mocks.executeCommand.mockReset();
   mocks.activeEditorListeners.length = 0;
   mocks.selectionListeners.length = 0;
-  mocks.refreshElementsTree.mockReset();
 });
 
 describe("coordinate Source eligibility query", () => {
-  it("uses the feature-owned runtime resolution path without context or Explorer side effects", async () => {
+  it("uses the feature-owned runtime resolution path without updating context", async () => {
     const document = documentFor();
     const editor = { document, selection: { active: { line: 1, character: 0 } } };
     mocks.activeTextEditor = editor;
@@ -125,15 +121,13 @@ describe("coordinate Source eligibility query", () => {
     const feature = featureFor();
     await settle();
     mocks.executeCommand.mockReset();
-    mocks.refreshElementsTree.mockReset();
 
     expect(await feature.sourceTargetAvailableForEditor(editor)).toBe(false);
     expect(mocks.evaluateCurrent).toHaveBeenCalledTimes(1);
     expect(mocks.executeCommand).not.toHaveBeenCalled();
-    expect(mocks.refreshElementsTree).not.toHaveBeenCalled();
   });
 
-  it("keeps existing context refresh behavior routed through the reusable query", async () => {
+  it("updates Source context with one eligibility evaluation and no retired tree refresh", async () => {
     const document = documentFor();
     const editor = { document, selection: { active: { line: 1, character: 0 } } };
     mocks.activeTextEditor = editor;
@@ -147,7 +141,7 @@ describe("coordinate Source eligibility query", () => {
     feature.handleDocumentChange(document);
     await settle();
 
-    expect(mocks.evaluateCurrent).toHaveBeenCalledTimes(2);
+    expect(mocks.evaluateCurrent).toHaveBeenCalledTimes(1);
     expect(mocks.executeCommand).toHaveBeenCalledWith(
       "setContext",
       "nuinuiCAD.coordinatePointConversionSourceTarget",

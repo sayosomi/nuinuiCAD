@@ -12,7 +12,7 @@ import { pickRefKey, type PickRef } from "../model/pickReferences";
 import type { ReferenceSuggestion } from "../model/referenceSuggestions";
 import type { ElementId } from "../types/geometry";
 
-export type CoordinatePointConversionSessionOrigin = "source" | "canvas" | "explorer";
+export type CoordinatePointConversionSessionOrigin = "source" | "canvas";
 
 export type CoordinatePointConversionSession = {
   requestId: number;

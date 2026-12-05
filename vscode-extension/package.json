@@ -15,23 +15,6 @@
         "editor.wordBasedSuggestions": "off"
       }
     },
-    "viewsContainers": {
-      "activitybar": [
-        {
-          "id": "nuinuiCAD-explorer",
-          "title": "%views.explorerContainer%",
-          "icon": "media/spline.svg"
-        }
-      ]
-    },
-    "views": {
-      "nuinuiCAD-explorer": [
-        {
-          "id": "nuinuiCAD.elements",
-          "name": "%views.elements%"
-        }
-      ]
-    },
     "submenus": [
       {
         "id": "nuinuiCAD.sourceContext",
@@ -470,33 +453,6 @@
         {
           "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.coordinatePointConversionSourceTarget"
-        },
-        {
-          "command": "nuinuiCAD.convertPointToXYOffset",
-          "when": "view == nuinuiCAD.elements && viewItem == 'nuinuiCAD.coordinatePointConversionTarget'"
-        },
-        {
-          "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
-          "when": "view == nuinuiCAD.elements && viewItem == 'nuinuiCAD.coordinatePointConversionTarget'"
-        }
-      ],
-      "view/title": [
-        {
-          "command": "nuinuiCAD.openCanvas",
-          "when": "view == nuinuiCAD.elements",
-          "group": "navigation@1"
-        },
-        {
-          "command": "nuinuiCAD.openOutputPreview",
-          "when": "view == nuinuiCAD.elements",
-          "group": "navigation@2"
-        }
-      ],
-      "view/item/context": [
-        {
-          "submenu": "nuinuiCAD.convertPoint",
-          "when": "view == nuinuiCAD.elements && viewItem == 'nuinuiCAD.coordinatePointConversionTarget'",
-          "group": "1_modification@1"
         }
       ],
       "webview/context": [
@@ -803,14 +759,14 @@
         "title": "%command.convertPointToXYOffset.title%",
         "shortTitle": "%command.convertPointToXYOffset.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.coordinatePointConversionSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (view == nuinuiCAD.elements && viewItem == 'nuinuiCAD.coordinatePointConversionTarget')"
+        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.coordinatePointConversionSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)"
       },
       {
         "command": "nuinuiCAD.convertPointToAngleDistanceOffset",
         "title": "%command.convertPointToAngleDistanceOffset.title%",
         "shortTitle": "%command.convertPointToAngleDistanceOffset.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.coordinatePointConversionSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget) || (view == nuinuiCAD.elements && viewItem == 'nuinuiCAD.coordinatePointConversionTarget')"
+        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && nuinuiCAD.coordinatePointConversionSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)"
       },
       {
         "command": "nuinuiCAD.replaceGeometryReferences",

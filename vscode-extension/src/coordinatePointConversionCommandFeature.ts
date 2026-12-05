@@ -15,7 +15,6 @@ import {
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import type { CanonicalDocumentValue } from "@nuinuicad/nui-language/document";
 import { queryDslCanvasSourceTarget } from "@nuinuicad/nui-language";
-import type { NuiElementsTreeNode } from "./elementsTreeProvider";
 import type { NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
   createNuiRuntimeEvaluationService,
@@ -40,9 +39,6 @@ export const VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID =
   "nuinuiCAD.convertPointToAngleDistanceOffset";
 export const VSCODE_COORDINATE_POINT_CONVERSION_SOURCE_TARGET_CONTEXT_KEY =
   "nuinuiCAD.coordinatePointConversionSourceTarget";
-export const VSCODE_COORDINATE_POINT_CONVERSION_EXPLORER_CONTEXT_VALUE =
-  "nuinuiCAD.coordinatePointConversionTarget";
-
 export type CoordinatePointConversionCanvasTarget = {
   runtimeElementId: string;
   sourceStatementIndex: number;
@@ -68,16 +64,13 @@ export type CoordinatePointConversionFeatureHost = {
     expectedSourceText: string,
     splices: readonly LineSplice[]
   ) => Thenable<boolean> | Promise<boolean>;
-  activeExplorerDocument: () => vscode.TextDocument | undefined;
   isSourceEditorActive?: () => boolean;
-  refreshElementsTree?: () => void;
   output?: () => CoordinatePointConversionOutputTarget;
   displayLanguageFor?: () => string;
 };
 
 export type VscodeCoordinatePointConversionFeature = vscode.Disposable & {
   sourceTargetAvailableForEditor: (editor: vscode.TextEditor | undefined) => Promise<boolean>;
-  explorerContextValueFor: (node: NuiElementsTreeNode) => string | undefined;
   handleCommitStart: (document: vscode.TextDocument, requestId: number, operationId: number, sourceText?: string) => void;
   handleDocumentChange: (document: vscode.TextDocument) => void;
   handleDocumentClose: (document: vscode.TextDocument) => void;
@@ -158,26 +151,6 @@ const canvasTargetSourcesEqual = (
       target.sourceStatementIndex === other?.sourceStatementIndex;
   });
 };
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null;
-
-const isDocumentRange = (value: unknown): value is { from: number; to: number } =>
-  isRecord(value) && typeof value.from === "number" && typeof value.to === "number";
-
-const isDocumentSymbol = (value: unknown): boolean => {
-  if (!isRecord(value)) return false;
-  return typeof value.name === "string" &&
-    typeof value.detail === "string" &&
-    typeof value.kind === "string" &&
-    isDocumentRange(value.range) &&
-    isDocumentRange(value.selectionRange) &&
-    Array.isArray(value.children) &&
-    value.children.every((child) => isDocumentSymbol(child));
-};
-
-const isNuiElementsTreeNode = (value: unknown): value is NuiElementsTreeNode =>
-  isRecord(value) && isDocumentSymbol(value.symbol);
 
 const canonicalDocumentFor = (snapshot: Awaited<ReturnType<NuiRuntimeEvaluationService["evaluateCurrent"]>>): CanonicalDocumentValue | null => {
   if (!snapshot) return null;
@@ -358,9 +331,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   ensureCanvas,
   activeCanvasEndpoint,
   applySourceLineSplices,
-  activeExplorerDocument,
   isSourceEditorActive,
-  refreshElementsTree,
   output,
   displayLanguageFor = vscodeDisplayLanguage
 }: CoordinatePointConversionFeatureHost): VscodeCoordinatePointConversionFeature => {
@@ -374,7 +345,6 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   let activeNativeRequest: ActiveNativeRequest | null = null;
   let disposed = false;
   let nextRequestId = 1;
-  const explorerRangesByDocument = new Map<string, Set<number>>();
   let contextUpdate: Promise<void> = Promise.resolve();
 
   const setSourceContext = (enabled: boolean): void => {
@@ -386,32 +356,6 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         enabled
       ))
       .then(() => undefined);
-  };
-
-  const refreshExplorerTargets = async (document: vscode.TextDocument): Promise<void> => {
-    if (disposed || !isSupportedSourceEditor(vscode.window.activeTextEditor) || !sameDocument(document, vscode.window.activeTextEditor!.document)) return;
-    const session = languageAnalysisSessionFor(document);
-    const rawSource = document.getText();
-    if (session.getSource() !== rawSource) session.replaceSource(rawSource);
-    const source = { normalizedSource: normalizedSourceFor(rawSource), sourceRevision: session.getSourceRevision() };
-    const snapshot = await runtimeEvaluation.evaluateCurrent({
-      documentKey: documentKey(document),
-      documentVersion: document.version,
-      source,
-      session,
-      isCancelled: () => disposed || document.version !== vscode.window.activeTextEditor?.document.version
-    });
-    const canonical = canonicalDocumentFor(snapshot);
-    if (!snapshot || !canonical || document.version !== snapshot.proof.documentVersion) return;
-    const ranges = new Set<number>();
-    for (const element of snapshot.compiled.document.elements) {
-      const eligibility = coordinatePointConversionTargetEligibility({ document: canonical, evaluation: snapshot.evaluation }, element.id);
-      if (!eligibility.eligible) continue;
-      const statement = snapshot.compiled.statementMap.byElementId.get(element.id);
-      if (statement) ranges.add(snapshot.compiled.statements[statement.statementIndex]?.documentRange.from ?? -1);
-    }
-    explorerRangesByDocument.set(documentKey(document), ranges);
-    refreshElementsTree?.();
   };
 
   const sourceTargetAvailableForEditor = async (editor: vscode.TextEditor | undefined): Promise<boolean> => {
@@ -436,7 +380,6 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   const sourceTargetAvailable = async (editor: vscode.TextEditor | undefined): Promise<boolean> => {
     const enabled = await sourceTargetAvailableForEditor(editor);
     setSourceContext(enabled);
-    if (isSupportedSourceEditor(editor)) void refreshExplorerTargets(editor.document);
     return enabled;
   };
 
@@ -553,7 +496,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
           showWarningMessage: (message, action) => vscode.window.showWarningMessage(message, action),
           showErrorMessage: (message, action) => vscode.window.showErrorMessage(message, action)
         }, displayLanguageFor());
-        if (result.origin === "source" || result.origin === "explorer") {
+        if (result.origin === "source") {
           void vscode.window.showTextDocument(current.editor.document, {
             viewColumn: current.editor.viewColumn,
             preserveFocus: false,
@@ -765,7 +708,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       } satisfies import("../../src/vscode/protocol").ExtensionToVscodeMessage);
     }
     await presentResult(conversionResultFor(current.request, "applied", applied.plan, documentVersion));
-    if (current.request.origin === "source" || current.request.origin === "explorer") {
+    if (current.request.origin === "source") {
       void vscode.window.showTextDocument(current.editor.document, {
         preserveFocus: false,
         preview: false,
@@ -797,7 +740,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       }
     }
     if (!endpoint || !sameDocument(endpoint.document, current.editor.document)) return;
-    if (current.request.origin === "source" || current.request.origin === "explorer") {
+    if (current.request.origin === "source") {
       try {
         await vscode.window.showTextDocument(current.editor.document, {
           preserveFocus: false,
@@ -938,44 +881,13 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     void startNative(mode, "canvas", [], editor, undefined, endpoint, targetSources);
   };
 
-  const convertFromExplorer = async (mode: "xy" | "angle-distance", node?: NuiElementsTreeNode): Promise<void> => {
-    const document = activeExplorerDocument();
-    if (!document || !node) return;
-    const editor = vscode.window.visibleTextEditors.find((candidate) => sameDocument(candidate.document, document));
-    if (!editor) return;
-    const rawSource = document.getText();
-    const session = languageAnalysisSessionFor(document);
-    if (session.getSource() !== rawSource) session.replaceSource(rawSource);
-    const source = { normalizedSource: normalizedSourceFor(rawSource), sourceRevision: session.getSourceRevision() };
-    const snapshot = await runtimeEvaluation.evaluateCurrent({
-      documentKey: documentKey(document),
-      documentVersion: document.version,
-      source,
-      session
-    });
-    const canonical = canonicalDocumentFor(snapshot);
-    const target = node.symbol.range.from >= 0 && snapshot
-      ? queryDslCanvasSourceTarget({ source, compiled: snapshot.compiled, position: node.symbol.range.from })
-      : null;
-    const targetId = target && snapshot ? snapshot.compiled.statementMap.elementIdByStatementIndex.get(target.sourceStatementIndex) : undefined;
-    if (!snapshot || !canonical || !targetId || !coordinatePointConversionTargetEligibility({ document: canonical, evaluation: snapshot.evaluation }, targetId).eligible) return;
-    await startNative(mode, "explorer", [targetId], editor, snapshot);
-  };
-
-  const explorerContextValueFor = (node: NuiElementsTreeNode): string | undefined => {
-    const ranges = explorerRangesByDocument.get(documentKey(activeExplorerDocument() ?? ({ uri: { toString: () => "" } } as vscode.TextDocument)));
-    return ranges?.has(node.symbol.range.from) ? VSCODE_COORDINATE_POINT_CONVERSION_EXPLORER_CONTEXT_VALUE : undefined;
-  };
-
   const commands = [
-    vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, (invocation: unknown) => {
-      if (isNuiElementsTreeNode(invocation)) void convertFromExplorer("xy", invocation);
-      else if (activeCanvasEndpoint()) convertFromCanvas("xy");
+    vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, () => {
+      if (activeCanvasEndpoint()) convertFromCanvas("xy");
       else void convertFromSource("xy");
     }),
-    vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, (invocation: unknown) => {
-      if (isNuiElementsTreeNode(invocation)) void convertFromExplorer("angle-distance", invocation);
-      else if (activeCanvasEndpoint()) convertFromCanvas("angle-distance");
+    vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, () => {
+      if (activeCanvasEndpoint()) convertFromCanvas("angle-distance");
       else void convertFromSource("angle-distance");
     })
   ];
@@ -1015,7 +927,6 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   };
   const handleDocumentClose = (document: vscode.TextDocument): void => {
     runtimeEvaluation.closeDocument(documentKey(document));
-    explorerRangesByDocument.delete(documentKey(document));
     if (activeRequest && sameDocument(document, activeRequest.editor.document)) {
       activeRequest.disposable.dispose();
       activeRequest = null;
@@ -1044,7 +955,6 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     }
   ) as VscodeCoordinatePointConversionFeature;
   disposable.sourceTargetAvailableForEditor = sourceTargetAvailableForEditor;
-  disposable.explorerContextValueFor = explorerContextValueFor;
   disposable.handleCommitStart = (document, requestId, operationId, sourceText) => {
     if (!activeRequest || !sameDocument(document, activeRequest.editor.document)) return;
     if (activeRequest.request.requestId !== requestId) return;
@@ -1056,10 +966,3 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   disposable.handleDocumentClose = handleDocumentClose;
   return disposable;
 };
-
-export const coordinatePointConversionExplorerContextValueFor = (
-  node: NuiElementsTreeNode,
-  context: { documentUri: string; eligibleRanges: ReadonlySet<number> }
-): string | undefined => context.eligibleRanges.has(node.symbol.range.from)
-  ? VSCODE_COORDINATE_POINT_CONVERSION_EXPLORER_CONTEXT_VALUE
-  : undefined;
