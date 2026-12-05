@@ -326,18 +326,27 @@ describe("Issue 1770 Base contract reproduction", () => {
     const decomposedJapaneseText = "か\u3099";
     const decomposedJapaneseSource = placementSource(placementCases[0]!, decomposedJapaneseText);
     const decomposedJapaneseSvgPlan = await planForSource(decomposedJapaneseSource, "svg", "decomposed Japanese SVG");
-    const decomposedJapanesePrintPlan = await planForSource(decomposedJapaneseSource, "print", "decomposed Japanese PDF rejection");
+    const decomposedJapanesePrintPlan = await planForSource(decomposedJapaneseSource, "print", "decomposed Japanese PDF");
     const decomposedJapaneseSvgText = decomposedJapaneseSvgPlan.drawables.find((drawable): drawable is OutputText => drawable.kind === "text")!;
     expect(decomposedJapaneseSvgText.text).toBe(decomposedJapaneseText);
     expect(decomposedJapaneseSvgText.lineAdvancesMm).toEqual([[4, 0]]);
     expect(decomposedJapaneseSvgText.lineClusterLengths).toEqual([[2]]);
     const decomposedJapaneseSvgBytes = await exportArtifact("decomposed-japanese.svg", decomposedJapaneseSvgPlan);
     expect(decomposedJapaneseSvgBytes.length).toBeGreaterThan(0);
+    // #1795 composes this supported sequence in PDF only. Keep a distinct
+    // uncomposable input for the original rejection and destination guard.
+    const decomposedJapanesePdf = await exportArtifact("decomposed-japanese.pdf", decomposedJapanesePrintPlan);
+    const decomposedJapanesePdfText = parsePdf(decomposedJapanesePdf).pages[0]!.ops.filter(op => op.op === "TJ");
+    expect(decomposedJapanesePdfText.map(op => op.args[0])).toContainEqual(["<304C>", 0]);
+    const rejectedJapaneseText = "x\u3099";
+    const rejectedJapanesePlan = await planForSource(
+      placementSource(placementCases[0]!, rejectedJapaneseText), "print", "uncomposable Japanese PDF rejection"
+    );
     const protectedPdfPath = join(artifactDirectory, "decomposed-japanese-protected.pdf");
     writeFileSync(protectedPdfPath, "preserve-existing-destination");
     await expect(bounded(
-      rust!.exportOutput({ path: protectedPdfPath, payload: decomposedJapanesePrintPlan.rustPayload }),
-      "decomposed Japanese PDF rejection"
+      rust!.exportOutput({ path: protectedPdfPath, payload: rejectedJapanesePlan.rustPayload }),
+      "uncomposable Japanese PDF rejection"
     )).rejects.toThrow(/U\+3099/);
     expect(readFileSync(protectedPdfPath, "utf8")).toBe("preserve-existing-destination");
     const decomposedJapanesePayload = decomposedJapaneseSvgPlan.rustPayload;
@@ -355,6 +364,9 @@ describe("Issue 1770 Base contract reproduction", () => {
         baseline: { x: 120, y: 126.8 },
         characterStarts: [0, 4].map((x) => ({ x: 120 + x, y: 126.8 }))
       }],
+      pdfFile: "decomposed-japanese.pdf",
+      pdfEmittedCodepoint: "U+304C",
+      pdfRejectedText: rejectedJapaneseText,
       pdfRejectedCodepoint: "U+3099"
     };
 

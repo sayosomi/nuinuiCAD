@@ -1940,7 +1940,14 @@ text flow using the existing font. They do not force individual glyph advances.
 Lines retain spaces and empty rows; CRLF and CR are treated as line breaks for
 layout. The authored source text itself remains unchanged. Placement transforms
 apply to the baseline and glyphs exactly once. The existing PDF encoder and
-its physical text metrics are independent of browser shaping.
+its physical text metrics are independent of browser shaping. At PDF encoding
+only, a non-mark followed by zero-advance combining marks on the same line may
+be encoded as one canonically equivalent character if the entire sequence has
+a one-character NFC form supported by the PDF font mapping. The original
+combined advance, line widths, and placement are preserved. Unsupported or
+non-composable sequences keep their original encoding and coverage checks;
+unsupported characters still reject PDF export. This does not normalize source
+text or change Canvas, preview, or SVG rendering.
 
 ## Print layout source model
 

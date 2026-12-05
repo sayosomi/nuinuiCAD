@@ -49,7 +49,9 @@ Label anchors identify the top-left of the logical text block in Y-up
 coordinates. Canvas, previews, and SVG draw whole lines with natural glyph shapes
 and spacing from the current font; selection bounds remain approximate. The
 PDF encoder keeps its deterministic metrics. Placement transforms the baseline
-and text once.
+and text once. In PDF only, a supported precomposed character can represent a
+base letter and its combining marks without changing spacing, the Source text,
+or SVG. Characters still outside PDF coverage are rejected.
 See the normative [nui1 text label layout contract](nui1/spec.md#text-label-layout).
 
 ## Layer declarations
