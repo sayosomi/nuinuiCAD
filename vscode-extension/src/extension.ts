@@ -1776,9 +1776,8 @@ export const activate = (
     unusedItemsRequestByDocument.set(document, request);
     latestUnusedItemsRequest = request;
 
-    const requestIsCurrent = (): boolean =>
+    const documentIsCurrent = (): boolean =>
       !unusedItemsDisposed &&
-      unusedItemsRequestByDocument.get(document) === request &&
       openDocumentAnalysis.isOpen(document) &&
       documentKey(document) === key &&
       document.version === version &&
@@ -1787,8 +1786,9 @@ export const activate = (
     // warnings already published for a still-current document.
     const canFinishRequest = (): boolean =>
       latestUnusedItemsRequest === request &&
+      unusedItemsRequestByDocument.get(document) === request &&
       activeNuiTextEditorForCommand()?.document === document &&
-      requestIsCurrent();
+      documentIsCurrent();
     const reportUnavailable = () => {
       if (!canFinishRequest()) return;
       if (explicitUnusedItemsByUri.delete(key)) refreshDiagnosticCollectionFor(new Set([key]));
@@ -1822,8 +1822,10 @@ export const activate = (
       return;
     }
 
-    const isCurrent = (): boolean => {
-      if (!requestIsCurrent() || activeVscodeMultiDocumentHost() !== host ||
+    // Published warnings remain valid until Source authority changes.
+    // Reinspection owns only the in-flight result, not the prior publication.
+    const authorityIsCurrent = (): boolean => {
+      if (!documentIsCurrent() || activeVscodeMultiDocumentHost() !== host ||
           openDocumentAnalysis.peek(document) !== session ||
           session.getSource() !== rawSource ||
           session.getSourceRevision() !== sourceRevision ||
@@ -1843,7 +1845,7 @@ export const activate = (
         return false;
       }
     };
-    const canPublish = () => canFinishRequest() && isCurrent();
+    const canPublish = () => canFinishRequest() && authorityIsCurrent();
     if (!canPublish() || graph && (!(await proveSavedGraph()) || !canPublish())) {
       reportUnavailable();
       return;
@@ -1861,7 +1863,7 @@ export const activate = (
       reportUnavailable();
       return;
     }
-    explicitUnusedItemsByUri.set(key, { isCurrent, diagnostics });
+    explicitUnusedItemsByUri.set(key, { isCurrent: authorityIsCurrent, diagnostics });
     refreshDiagnosticCollectionFor(new Set([key]));
   });
   const unusedItemsLifecycle = {

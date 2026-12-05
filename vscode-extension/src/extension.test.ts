@@ -13416,7 +13416,7 @@ it("#1918 rejects superseded inspections and removes warnings when saved graph a
   }
 });
 
-it.each(["A→B→A", "close/reopen", "another Source", "disposal"] as const)(
+it.each(["A→B→A", "close/reopen", "another Source", "disposal", "unchanged reinspection"] as const)(
   "#1918 drops a completed-but-unpublished inspection after %s",
   async (transition) => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1918-lifetime-"));
@@ -13460,6 +13460,19 @@ it.each(["A→B→A", "close/reopen", "another Source", "disposal"] as const)(
       };
       await ready(docA);
       const inspect = commandHandlerFor("nuinuiCAD.findUnusedItems")!;
+      const originalWarning = "Declaration 'Original' is not used anywhere.";
+      const checkRequired = (doc: TestDocument) => expect(entriesFor(doc)).toContainEqual(
+        expect.objectContaining({ code: "unused-import", severity: 1 })
+      );
+      const effects = () => [
+        collection.set.mock.calls.length, collection.delete.mock.calls.length, collection.clear.mock.calls.length,
+        mocks.showWarningMessage.mock.calls.length, mocks.showErrorMessage.mock.calls.length
+      ];
+      if (transition === "unchanged reinspection") {
+        await inspect();
+        expect(warningsFor(docA)).toEqual([originalWarning]);
+        checkRequired(docA);
+      }
       const proof = host.isSavedGraphSnapshotCurrent.bind(host);
       const gated = new Promise<boolean>(resolve => { release = resolve; });
       const spy = vi.spyOn(host, "isSavedGraphSnapshotCurrent")
@@ -13467,10 +13480,43 @@ it.each(["A→B→A", "close/reopen", "another Source", "disposal"] as const)(
         .mockImplementationOnce(() => gated);
       older = Promise.resolve(inspect());
       await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
-      expect(warningsFor(docA)).toEqual([]);
+      expect(warningsFor(docA)).toEqual(transition === "unchanged reinspection" ? [originalWarning] : []);
+
+      if (transition === "disposal") {
+        // Keep this request latest and the same document active. No edit,
+        // focus change or replacement request may mask disposal.
+        expect(mocks.activeTextEditor?.document).toBe(docA);
+        await ready(docA);
+        checkRequired(docA);
+        for (const subscription of context.subscriptions.splice(0)) subscription.dispose();
+        const afterDispose = effects();
+        release!(true);
+        await older;
+        expect(effects()).toEqual(afterDispose);
+        expect(warningsFor(docA)).toEqual([]);
+        return;
+      }
+
+      if (transition === "unchanged reinspection") {
+        const native = docA as unknown as vscode.TextDocument;
+        const before = host.diagnosticsStateFor(native);
+        expect(before.owner).toBe("multi-document");
+        const writes = collection.set.mock.calls.length;
+        // An ordinary native diagnostics refresh with no document edit.
+        emitDocumentChange(docA, undefined, []);
+        expect(collection.set.mock.calls.slice(writes).some(([uri]) =>
+          uri.toString() === docA.uri.toString())).toBe(true);
+        const after = host.diagnosticsStateFor(native);
+        expect(after.rootGeneration).toBe(before.rootGeneration);
+        if (before.owner === "multi-document" && after.owner === "multi-document") {
+          expect(after.snapshot).toBe(before.snapshot);
+        }
+        expect(warningsFor(docA)).toEqual([originalWarning]);
+        checkRequired(docA);
+      }
 
       let replacement = docA;
-      let expected = "Declaration 'Original' is not used anywhere.";
+      let expected = originalWarning;
       if (transition === "A→B→A") {
         docA.version++;
         docA.setSourceText(sourceA + "\nconst Invalid: number = missing");
@@ -13500,21 +13546,18 @@ it.each(["A→B→A", "close/reopen", "another Source", "disposal"] as const)(
       await ready(replacement);
       await inspect();
       expect(warningsFor(replacement)).toEqual([expected]);
-      expect(entriesFor(replacement)).toContainEqual(expect.objectContaining({ code: "unused-import", severity: 1 }));
-      if (transition === "disposal") {
-        for (const subscription of context.subscriptions.splice(0)) subscription.dispose();
-      }
-      const effects = [collection.set.mock.calls.length, collection.delete.mock.calls.length,
-        mocks.showWarningMessage.mock.calls.length];
+      checkRequired(replacement);
+      const beforeRelease = effects();
       release!(true);
       await older;
-      expect([collection.set.mock.calls.length, collection.delete.mock.calls.length,
-        mocks.showWarningMessage.mock.calls.length]).toEqual(effects);
-      if (transition !== "disposal") {
-        expect(warningsFor(replacement)).toEqual([expected]);
-        expect(entriesFor(replacement)).toContainEqual(expect.objectContaining({ code: "unused-import", severity: 1 }));
-      }
+      expect(effects()).toEqual(beforeRelease);
+      expect(warningsFor(replacement)).toEqual([expected]);
+      checkRequired(replacement);
       if (transition === "another Source") expect(warningsFor(docA)).toEqual([]);
+      if (transition === "unchanged reinspection") {
+        expect(warningsFor(docA)).toEqual([originalWarning]);
+        checkRequired(docA);
+      }
     } finally {
       release?.(false);
       await older;
