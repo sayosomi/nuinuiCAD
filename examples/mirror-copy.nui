@@ -3,6 +3,7 @@ nui 1
 // 半身パターンの線を個別に鏡映する表示専用ライブプレビュー
 // reachを変更すると元の線とプレビューが追従する
 // Expected: Pattern places the source half and its independent live reflection.
+// 各鏡映プレビューは元図形の実効Styleを保ち、鏡映宣言の明示Styleだけが上書きする。
 const reach: number = 70
 
 point AxisBottom = coordinate(x: 0, y: -20)

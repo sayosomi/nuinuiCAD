@@ -1814,17 +1814,23 @@ adding segments. `baseLines` accepts individual line-like references and named
 `path[]` values. In this argument only, a literal `@Group` selector recursively
 collects line-like descendants of that lexical group and may be mixed with
 individual inputs. It does not make a group into a `path` or `path[]` value.
-The declaration is the single preview owner. Its Canvas stroke uses the
-declaration's ordinary effective Style, with each property cascading from the
-outer group through inner groups to the declaration. The default is a 1px solid
-foreground stroke at opacity 1; the preview remains unfilled. When Geometry
+The declaration is the single preview owner. Each reflected element takes the
+effective stroke and fill of its own source. Only paint properties specified by
+a Style assigned directly to the mirror declaration override the source;
+inherited paint on the destination Group does not. An explicit `fill: none`
+clears the fill. A source-less path value instead uses the owner's ordinary
+effective Style, including its Group inheritance. Separate contours retain
+their semantic closedness. Open, non-fillable, and self-intersecting paths
+are not filled. A self-intersecting closed contour with requested fill retains
+its stroke and reports a fill warning on the mirror declaration.
+
+The Canvas uses the same per-source stroke and remains unfilled. When Geometry
 Names is enabled, one display-only label shows the declaration name at the
-start of the first visible nonempty reflected group. Its evaluated live
-reflection also participates in Output Preview and SVG/PDF/print when the
-declaration owner belongs to a placed Group and its effective output Layer is
-selected. Output uses the owner's effective Style and semantic activity, and
-applies each source group's semantic visibility gate where that group has a
-source element identity. It does not use the source element's output Layer or
+start of the first visible nonempty reflected group. Output Preview and
+SVG/PDF/print fill eligible closed contours in the existing fill path; a
+`width: 0px` stroke is not drawn. The declaration owner must belong to a placed
+Group with a selected output Layer. Owner activity and every source element's
+semantic visibility still gate the reflection. It does not use the source element's output Layer or
 Canvas-only filters. Reflected primitives have no geometry identity and are
 unavailable to geometry references, `path` values, transformations, selection,
 dragging, Reference Pick, or geometry completion. The obsolete pure initializer `const X: path =

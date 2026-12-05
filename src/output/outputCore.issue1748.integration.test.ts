@@ -14,6 +14,15 @@ import type { EvaluationResult } from "../types/geometry";
 import { PX_TO_MM, buildOutputPlan, type OutputPlan } from "./outputCore";
 import { parsePdf } from "../../test/pdfArtifactInspector";
 
+import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import {
+  analyzeMultiDocumentModuleSemantics,
+  buildMultiDocumentImportGraph,
+  documentIdFromHost,
+  moduleDeclarationContributor,
+  savedSourceFingerprintFromHost
+} from "@nuinuicad/nui-language/workspace";
+
 import exampleOutput from "../../test/fixtures/issue-1760/output.nui?raw";
 
 const source = [
@@ -268,4 +277,169 @@ describe("#1760 formal output through Rust artifacts", () => {
     expect(ops.map(entry => entry.op)).toEqual(["m", "l", "S"]);
     compare(ops.slice(0, 2).flatMap(entry => (entry.args as number[]).map(value => value * 25.4 / 72)), [0, 0, 100, 0]);
   }, 30_000);
+});
+
+describe("#1796 source paint and semantic closed fill", () => {
+  it("refreshes imported source paint and mirror axis across successive evaluations", async () => {
+    for (const [revision, x, sourceX, color, opacity, startX] of [
+      [1, 20, 2, "#238946", 0.4, 38],
+      [2, 25, 3, "#2244bb", 0.7, 47],
+      [3, 20, 2, "#238946", 0.4, 38]
+    ] as const) {
+      const dependency = [
+        "nui 1",
+        "export module Piece() {",
+        `  export line Ear [EarPaint] = polyline(points: [(${sourceX}, 3), (6, 3), (6, 7), (${sourceX}, 7)], closed: true)`,
+        "}"
+      ].join("\n");
+      const root = [
+        "nui 1",
+        'import "./piece.nui" as piece',
+        "style EarPaint {",
+        "  width: 0px,",
+        `  fill: ${color},`,
+        `  fillOpacity: ${opacity},`,
+        "}",
+        "group Placed {",
+        "  instance Panel = piece::Piece()",
+        `  line Reflected = mirrorCopy(axis1: (${x}, 0), axis2: (${x}, 100), baseLines: [Panel::Ear])`,
+        "}",
+        "layout L {",
+        "  place Placed(at: (0, 0))",
+        "}",
+        "svg Vector(layout: L, layers: [default], margin: 1)"
+      ].join("\n");
+      const documentId = documentIdFromHost("file:///mirror-copy/root.nui");
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId, normalizedSource: root, sourceRevision: revision },
+        declarationContributors: [moduleDeclarationContributor],
+        loader: {
+          loadSavedDependency: async () => ({
+            status: "loaded",
+            snapshot: {
+              kind: "dependency-saved",
+              documentId: documentIdFromHost("file:///mirror-copy/piece.nui"),
+              normalizedSource: dependency,
+              savedSourceFingerprint: savedSourceFingerprintFromHost(`saved:${dependency}`)
+            }
+          })
+        }
+      });
+      const artifact = graph.nodes.get(documentId)!.artifact;
+      const compiled = compileDslDocument(root, {
+        preparsed: artifact.parsed,
+        assignedStatementIds: artifact.statementIdByStatementIndex,
+        sourceRevision: revision,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      });
+      expect(graph.valid).toBe(true);
+      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const output = compileFormalOutputFor(compiled);
+      if (!isLastGoodDslDocument(output)) throw new Error("expected an accepted imported output document");
+      const options = buildEvaluationOptions({ compiledDocument: output, evaluationLimitIndex: output.document.evaluationLimitIndex });
+      const prepared = prepareRustEvaluation(output.document.elements, options);
+      expect(prepared.rustEligible).toBe(true);
+      const reference = evaluateElementsReference(output.document.elements, options);
+      const native = evaluationPayloadToResult(await bounded(rust!.request(prepared.input) as Promise<EvaluationPayload>, "#1796 imported Rust evaluation"));
+      const owner = output.document.elements.find(element => element.name === "Reflected")!;
+      const ear = output.document.elements.find(element => element.name === "Ear")!;
+      for (const evaluation of [reference, native]) {
+        expect(evaluation.errors).toEqual([]);
+        expect(evaluation.mirrorCopyPreviews?.get(owner.id)?.groups).toMatchObject([
+          { closed: true, sourceElementId: ear.id, stroke: { widthPx: 0 }, fill: { color: { kind: "fixed", hex: color }, opacity } }
+        ]);
+        const plan = buildOutputPlan({ compiledDocument: output, output: output.document.svgOutputs[0]!, evaluation });
+        expect(plan.drawables.find(drawable => drawable.elementId === ear.id)).toMatchObject({
+          kind: "polyline", stroke: { widthMm: 0 }, fill: { colorHex: color, opacity }
+        });
+        const reflected = plan.drawables.find(drawable => drawable.name === "Reflected");
+        expect(reflected).toMatchObject({ kind: "joinedPath", stroke: { widthMm: 0 }, fill: { colorHex: color, opacity } });
+        if (reflected?.kind !== "joinedPath") throw new Error("expected a reflected contour");
+        expect(reflected.segments[0]).toMatchObject({ kind: "line", start: { x: expect.closeTo(startX, 10), y: 3 } });
+      }
+    }
+  });
+
+  it("keeps a fill-only reflected contour separate from a stroked source", async () => {
+    const source1796 = [
+      "nui 1",
+      "style Green {",
+      "  width: 0px,",
+      "  fill: #238946,",
+      "  fillOpacity: 0.4,",
+      "}",
+      "style Ink {",
+      "  width: 3px,",
+      "  color: #181818,",
+      "  lineType: dashed,",
+      "}",
+      "group Placed {",
+      "  line Ear [Green] = polyline(points: [(2, 3), (6, 3), (6, 7), (2, 7)], closed: true)",
+      "  line Eye [Ink] = segment(start: (12, 4), end: (16, 4))",
+      "  line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear, Eye])",
+      "}",
+      "layout L {",
+      "  place Placed(at: (0, 0))",
+      "}",
+      "svg Vector(layout: L, layers: [default], margin: 1)",
+      "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
+    ].join("\n");
+    const compiled = compileFreshCanonicalText(source1796);
+    expect(compiled.status).not.toBe("fatal");
+    expect(compiled.diagnostics).toEqual([]);
+    const doc = compiled.doc;
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    const prepared = prepareRustEvaluation(doc.document.elements, options);
+    expect(prepared.rustEligible).toBe(true);
+    const ts = evaluateElementsReference(doc.document.elements, options);
+    const native = evaluationPayloadToResult(await bounded(rust!.request(prepared.input) as Promise<EvaluationPayload>, "#1796 Rust evaluation"));
+    const owner = doc.document.elements.find(element => element.name === "Reflected")!;
+    const ear = doc.document.elements.find(element => element.name === "Ear")!;
+    const eye = doc.document.elements.find(element => element.name === "Eye")!;
+    const contour = [
+      { start: { x: -2, y: 3 }, end: { x: -6, y: 3 } },
+      { start: { x: -6, y: 3 }, end: { x: -6, y: 7 } },
+      { start: { x: -6, y: 7 }, end: { x: -2, y: 7 } },
+      { start: { x: -2, y: 7 }, end: { x: -2, y: 3 } }
+    ];
+    const stable = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_key, item) =>
+      typeof item === "number" ? Math.round(item * 1e10) / 1e10 : item
+    ));
+    for (const [engine, evaluation] of [["TypeScript", ts], ["Rust", native]] as const) {
+      expect(evaluation.errors, engine).toEqual([]);
+      expect(evaluation.computedGeometry.has(owner.id), engine).toBe(false);
+      const groups = evaluation.mirrorCopyPreviews?.get(owner.id)?.groups;
+      expect(stable(groups), engine).toMatchObject([
+        { sourceElementId: ear.id, segments: contour },
+        { sourceElementId: eye.id, segments: [{ start: { x: -12, y: 4 }, end: { x: -16, y: 4 } }] }
+      ]);
+      for (const output of [doc.document.svgOutputs[0]!, doc.document.printOutputs[0]!]) {
+        const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
+        expect(plan.drawables.find(x => x.name === "Ear"), engine).toMatchObject({
+          kind: "polyline", fill: { colorHex: "#238946", opacity: 0.4 }, stroke: { widthMm: 0 }
+        });
+        expect.soft(stable(plan.drawables.filter(x => x.name === "Reflected")), engine + " " + plan.kind).toMatchObject([
+          { kind: "joinedPath", segments: contour, stroke: { widthMm: 0 }, fill: { colorHex: "#238946", opacity: 0.4 } },
+          { kind: "joinedPath", stroke: { widthMm: Math.round(3 * PX_TO_MM * 1e10) / 1e10, colorHex: "#181818", style: "dashed" } }
+        ]);
+      }
+    }
+    const nativeSvg = buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[0]!, evaluation: native });
+    const nativePrint = buildOutputPlan({ compiledDocument: doc, output: doc.document.printOutputs[0]!, evaluation: native });
+    const svgPath = join(artifactDirectory, "per-source-mirror.svg");
+    const pdfPath = join(artifactDirectory, "per-source-mirror.pdf");
+    for (const [path, plan] of [[svgPath, nativeSvg], [pdfPath, nativePrint]] as const) {
+      expect(await bounded(rust!.exportOutput({ path, payload: plan.rustPayload }), "#1796 artifact export")).toEqual({ exported: true });
+    }
+    const svgDocument = new DOMParser().parseFromString(readFileSync(svgPath, "utf8"), "image/svg+xml");
+    expect(svgDocument.querySelector("parsererror")).toBeNull();
+    const filledPaths = [...svgDocument.querySelectorAll('path[fill="#238946"][fill-opacity="0.4"][stroke="none"]')];
+    const dashedInk = [...svgDocument.querySelectorAll('path[stroke="#181818"][stroke-dasharray][fill="none"]')];
+    expect(filledPaths).toHaveLength(2);
+    expect(dashedInk).toHaveLength(2);
+    expect(filledPaths.every(path => /Z$/.test(path.getAttribute("d") ?? ""))).toBe(true);
+    const operations = parsePdf(readFileSync(pdfPath)).pages[0]!.ops;
+    expect(operations.filter(op => op.op === "f")).toHaveLength(2);
+    expect(operations.filter(op => op.op === "S")).toHaveLength(2);
+  });
 });

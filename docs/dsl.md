@@ -273,10 +273,12 @@ to `0` and `mirrorX` defaults to `false`. Use named parts for all copies.
 `mirrorCopy(axis1: ..., axis2: ..., baseLines: ...)` is a drawable declaration
 that owns a live, display-only symmetric preview. Each input line-like source
 is reflected independently, preserving segment order, orientation, Bezier
-controls, arc radius, and signed sweep. Its Canvas stroke uses the declaration's
-ordinary effective Style, cascading property by property from outer group to
-inner groups to the declaration; the default is 1px solid foreground at
-opacity 1. The preview remains unfilled. With Geometry Names enabled, one
+controls, arc radius, and signed sweep. Its stroke and fill come from the
+individual source; only paint explicitly set by a Style on the mirror
+declaration overrides the source. A path value without a source element uses
+the owner's effective Style. Canvas shows stroke only; closed eligible
+contours also fill in Output Preview, SVG, and PDF. With Geometry Names
+enabled, one
 display-only label shows the declaration name at the first visible nonempty
 reflected group. The source list accepts individual line-like references and
 named `path[]` values. In this argument only, `[@Group]` recursively selects
@@ -284,7 +286,7 @@ line-like descendants, and individual references may be mixed with group
 selectors. Group selectors do not become `path[]` values. The evaluated live
 reflection appears in Output Preview, SVG, PDF, and printing when its owner is
 inside a placed Group and the owner's effective output Layer is selected. The
-owner supplies the output layer and stroke, and each source group's semantic
+owner supplies the output layer, and each source group's semantic
 visibility is respected when it has a source element identity. Canvas-only
 filters do not affect output. A mirror preview cannot be referenced as
 geometry or a path value, selected, edited, or used by Reference Pick or

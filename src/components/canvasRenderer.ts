@@ -198,6 +198,7 @@ const applyGeometryStroke = ({
   ctx,
   elementId,
   effectiveDrawingModifierStrokes,
+  resolvedStroke,
   defaultColor,
   isSelected,
   isPrimarySelected,
@@ -209,6 +210,7 @@ const applyGeometryStroke = ({
   ctx: CanvasRenderingContext2D;
   elementId: ElementId;
   effectiveDrawingModifierStrokes?: ReadonlyMap<ElementId, DrawingModifierStroke>;
+  resolvedStroke?: DrawingModifierStroke;
   defaultColor: string;
   isSelected: boolean;
   isPrimarySelected: boolean;
@@ -217,7 +219,7 @@ const applyGeometryStroke = ({
   isLinePickActive: boolean;
   canvasTheme: CanvasTheme;
 }) => {
-  const modifierStroke = effectiveDrawingModifierStrokes?.get(elementId);
+  const modifierStroke = resolvedStroke ?? effectiveDrawingModifierStrokes?.get(elementId);
   const lineWidth = lineWidthForGeometry({
     isSelected,
     isPrimarySelected,
@@ -608,21 +610,21 @@ export const renderCanvasGeometry = ({
     try {
       for (const [ownerElementId, preview] of mirrorCopyPreviews) {
         const groups = visibleMirrorCopyPreviewGroups(ownerElementId, preview, visibleElementIds);
-        if (groups.length === 0) continue;
-        const shouldStroke = applyGeometryStroke({
-          ctx,
-          elementId: ownerElementId,
-          effectiveDrawingModifierStrokes,
-          defaultColor: canvasTheme.foreground,
-          isSelected: false,
-          isPrimarySelected: false,
-          isPointPickActive: false,
-          isNumericReferencePickActive: false,
-          isLinePickActive: false,
-          canvasTheme
-        });
-        if (!shouldStroke) continue;
         for (const group of groups) {
+          if (!group.stroke) continue;
+          const shouldStroke = applyGeometryStroke({
+            ctx,
+            elementId: ownerElementId,
+            resolvedStroke: group.stroke,
+            defaultColor: canvasTheme.foreground,
+            isSelected: false,
+            isPrimarySelected: false,
+            isPointPickActive: false,
+            isNumericReferencePickActive: false,
+            isLinePickActive: false,
+            canvasTheme
+          });
+          if (!shouldStroke) continue;
           ctx.beginPath();
           group.segments.forEach((segment, index) => {
             const start = worldToScreen(segment.start, size, viewport);

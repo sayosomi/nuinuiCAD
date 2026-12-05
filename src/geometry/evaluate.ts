@@ -33,6 +33,8 @@ import {
 import type { EvaluationResultWithDrawingModifierInspection } from "../model/drawingModifierInspection";
 import { geometryError, numericError } from "./evaluationContext";
 import { evaluateElement } from "./elementEvaluators";
+import { resolveMirrorCopyGroupPaint, type MirrorCopyPreviewEvaluationContext } from "./symmetricCopyLineEvaluator";
+import type { MirrorCopyPreview } from "./evaluationTypes";
 import {
   expandForGroupIteration,
   forGroupRangeValues,
@@ -297,7 +299,7 @@ export const evaluateElements = (
     : eligibleElements;
   const evaluatedElementIds = new Set(evaluatedElements.map((element) => element.id));
   const computedGeometry = new Map<ElementId, ComputedGeometry>();
-  const mirrorCopyPreviews = new Map<ElementId, import("./evaluationTypes").MirrorCopyPreview>();
+  const mirrorCopyPreviews: MirrorCopyPreviewEvaluationContext["mirrorCopyPreviews"] = new Map();
   const computedGeometryValues = new Map<import("@nuinuicad/nui-language").GeometryValueOccurrenceKey, ComputedGeometryValueEntry>();
   const lazyFrameGeometryValues = new Map(options.geometryValueProgram?.filter(entry => entry.lazy && entry.occurrence.mappedMemberIndex === undefined)
     .map(entry => [geometryValueOccurrenceKey(entry.occurrence), entry]));
@@ -4192,6 +4194,31 @@ export const evaluateElements = (
     });
   }
 
+  const resolvedMirrorCopyPreviews = new Map<ElementId, MirrorCopyPreview>();
+  const mirrorCopyTemplates = new Map(forGroupGeneratedRows.map(row => [row.generatedElementId, row.templateElementId]));
+  for (const [ownerId, preview] of mirrorCopyPreviews) {
+    const ownerDeclarationId = mirrorCopyTemplates.get(ownerId) ?? ownerId;
+    const owner = effectiveDrawingModifierResolutions.get(ownerId);
+    const declaration = elementsById.get(ownerDeclarationId);
+    if (!owner || !declaration) continue;
+    const groups = preview.groups.map(group => {
+      const source = group.sourceElementId === undefined ? owner : effectiveDrawingModifierResolutions.get(group.sourceElementId);
+      return source && resolveMirrorCopyGroupPaint(group, source, owner, ownerDeclarationId);
+    });
+    if (groups.some(group => !group)) {
+      errors.push(geometryError(declaration, `${declaration.name} の鏡映元のスタイルを解決できません。`));
+      continue;
+    }
+    if (groups.some(group => group?.suppressedFill)) {
+      warnings.push({
+        elementId: ownerId,
+        elementName: declaration.name,
+        message: `${declaration.name} の塗りつぶしは自己交差する閉じたパスでは表示されません。`
+      });
+    }
+    resolvedMirrorCopyPreviews.set(ownerId, { groups: groups.flatMap(group => group ? [group.group] : []) });
+  }
+
   const computedGeometryValuesInProgramOrder = new Map(computedGeometryValues);
   computedGeometryValuesInProgramOrder.clear();
   for (const entry of geometryValueProgram) {
@@ -4221,7 +4248,7 @@ export const evaluateElements = (
 
   return {
     computedGeometry,
-    mirrorCopyPreviews,
+    mirrorCopyPreviews: resolvedMirrorCopyPreviews,
     computedGeometryValues,
     transformationStageGeometry,
     geometryValueErrors,

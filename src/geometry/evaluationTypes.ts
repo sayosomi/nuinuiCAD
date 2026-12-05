@@ -6,6 +6,7 @@ import type { ConditionEvaluationTrace } from "../scalars/conditionEvaluationTra
 import type {
   CadElementType,
   DrawingModifierStroke,
+  DrawingModifierStrokeColor,
   ElementId
 } from "@nuinuicad/nui-language";
 import type { GeometryValueOccurrence } from "@nuinuicad/nui-language";
@@ -110,9 +111,15 @@ export type ComputedGeometryValueOffsetLine = {
 };
 
 /** One disconnected source primitive group in a display-only mirrorCopy preview. */
-export type MirrorCopyPreviewGroup = {
+export type MirrorCopyPreviewSourceGroup = {
   sourceElementId?: ElementId;
+  closed: boolean;
   segments: ComputedGeometryValueOffsetLineSegment[];
+};
+
+export type MirrorCopyPreviewGroup = MirrorCopyPreviewSourceGroup & {
+  stroke: DrawingModifierStroke;
+  fill: { color: DrawingModifierStrokeColor; opacity: number } | null;
 };
 
 /** Render-only reflection data. It is intentionally not a ComputedGeometry. */

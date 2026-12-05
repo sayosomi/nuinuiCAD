@@ -212,9 +212,95 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     }
   }, 30000);
 
+  it("preserves mirrorCopy paint provenance and suppresses intersecting fill across the wire", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "style Original {",
+      "  color: #238946,",
+      "  width: 5px,",
+      "  lineType: dashed,",
+      "  fill: #238946,",
+      "  fillOpacity: 0.4,",
+      "}",
+      "style Parent {",
+      "  color: #1133ee,",
+      "  width: 8px,",
+      "}",
+      "style DefaultWidth {",
+      "  width: 1px,",
+      "}",
+      "style Clear {",
+      "  width: 0px,",
+      "  fill: none,",
+      "}",
+      "group Shapes [Parent] {",
+      "  for i in range(min: 1, max: 2, step: 1, showGenerated: true) {",
+      "    line Ear [Original] = polyline(points: [(i, 0), (i + 4, 0), (i + 4, 4), (i, 4)], closed: true)",
+      "    line Cross [Original] = polyline(points: [(i, 0), (i + 4, 4), (i + 4, 0), (i, 4)], closed: true)",
+      "    line Open [Original] = polyline(points: [(i, 0), (i + 4, 0), (i + 4, 4), (i, 0)], closed: false)",
+      "    line Keep [DefaultWidth] = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Ear, Cross, Open])",
+      "    line Erase [Clear] = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Ear, Cross])",
+      "  }",
+      "}"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+    // These wire rows decode to a map. The per-owner group array retains
+    // authored order; row order across owner IDs is not part of that contract.
+    const withKeyedPreviews = (payload: typeof tsPayload) => ({
+      ...payload,
+      mirrorCopyPreviews: Object.fromEntries((payload.mirrorCopyPreviews ?? []).map(row => [row.elementId, row.preview]))
+    });
+    expect(normalizeParityPayload(withKeyedPreviews(rustPayload))).toEqual(normalizeParityPayload(withKeyedPreviews(tsPayload)));
+
+    for (const payload of [tsPayload, rustPayload]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const rows = (name: string) => {
+        const template = fixture.elements.find(element => element.name === name)!;
+        const matching = result.forGroupGeneratedRows!.filter(row => row.templateElementId === template.id);
+        expect(matching.map(row => row.iterationIndex)).toEqual([0, 1]);
+        return matching.map(row => row.generatedElementId);
+      };
+      const ears = rows("Ear");
+      const crosses = rows("Cross");
+      const opens = rows("Open");
+      const kept = rows("Keep");
+      const erased = rows("Erase");
+      const warningsFor = (elementId: string) => result.warnings.filter(warning => warning.elementId === elementId);
+      for (const index of [0, 1]) {
+        const keep = kept[index]!;
+        const erase = erased[index]!;
+        const stroke = { widthPx: 1, style: "dashed", color: { kind: "fixed", hex: "#238946" } };
+        const groups = result.mirrorCopyPreviews?.get(keep)?.groups;
+        expect(groups).toMatchObject([
+          { sourceElementId: ears[index], closed: true, stroke, fill: { color: stroke.color, opacity: 0.4 } },
+          { sourceElementId: crosses[index], closed: true, stroke, fill: null },
+          { sourceElementId: opens[index], closed: false, stroke, fill: null }
+        ]);
+        expect(groups?.[0]?.segments[0]).toMatchObject({ start: { x: -(index + 1), y: 0 }, end: { x: -(index + 5), y: 0 } });
+        expect(result.mirrorCopyPreviews?.get(erase)?.groups).toMatchObject([
+          { sourceElementId: ears[index], closed: true, stroke: { ...stroke, widthPx: 0 }, fill: null },
+          { sourceElementId: crosses[index], closed: true, stroke: { ...stroke, widthPx: 0 }, fill: null }
+        ]);
+        expect(warningsFor(keep)).toEqual([expect.objectContaining({ message: expect.stringContaining("自己交差") })]);
+        expect(warningsFor(erase)).toEqual([]);
+        expect(result.computedGeometry.has(keep)).toBe(false);
+        expect(result.computedGeometry.has(erase)).toBe(false);
+      }
+    }
+  }, 30000);
+
   it("expands mirrorCopy group inputs in the owning Module identically in TypeScript and Rust", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
+      "style Filled {",
+      "  fill: #238946,",
+      "  fillOpacity: 0.3,",
+      "}",
       "module Piece() {",
       "  point Axis1 = coordinate(x: 0, y: 0)",
       "  point Axis2 = coordinate(x: 0, y: 10)",
@@ -223,6 +309,10 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       "    line Shoulder = segment(start: (20, 0), end: (25, 0))",
       "    group Detail {",
       "      line Dart = segment(start: (30, 0), end: (33, 3))",
+      "      arc Round = arc(center: (40, 0), radius: 5, start: 0, end: 180, direction: @counterclockwise)",
+      "      curve Return = bezier(start: (35, 0), end: (45, 0), startAngle: 270, startLength: 3, endAngle: 90, endLength: 3)",
+      "      line Ear [Filled] = join(paths: [Round, Return], closed: true)",
+      "      line Border [Filled] = offset(sources: [Ear], distance: 0.1, side: @right, closed: true, suppressTrimWarnings: false)",
       "    }",
       "  }",
       "  line FullPattern = mirrorCopy(axis1: Axis1, axis2: Axis2, baseLines: [Individual, @HalfPattern])",
@@ -240,7 +330,17 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     for (const payload of [tsPayload, rustPayload]) {
       const result = evaluationPayloadToResult(payload);
       expect(result.computedGeometry.has(owner.id)).toBe(false);
-      expect(result.mirrorCopyPreviews?.get(owner.id)?.groups.map((group) => group.segments.length)).toEqual([1, 1, 1]);
+      expect(result.errors).toEqual([]);
+      const groups = result.mirrorCopyPreviews?.get(owner.id)?.groups;
+      expect(groups?.map(group => group.closed)).toEqual([false, false, false, false, false, true, true]);
+      const ear = fixture.elements.find(element => element.name === "Ear")!;
+      const border = fixture.elements.find(element => element.name === "Border")!;
+      const fill = { color: { kind: "fixed", hex: "#238946" }, opacity: 0.3 };
+      expect(groups?.[5]).toMatchObject({ sourceElementId: ear.id, fill });
+      expect(groups?.[5]?.segments.map(segment => segment.kind)).toEqual(["arc", "bezier"]);
+      expect(groups?.[5]?.segments[0]).toMatchObject({ center: { x: -40, y: 0 }, radius: 5, sweepAngleDeg: -180 });
+      expect(groups?.[6]).toMatchObject({ sourceElementId: border.id, fill });
+      expect(groups?.slice(0, 5).map(group => group.fill)).toEqual([null, null, null, null, null]);
     }
   }, 30000);
 

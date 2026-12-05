@@ -123,9 +123,15 @@ const mirrorPreviewStrokeContext = () => {
   return { ctx, strokes, currentState: () => state };
 };
 
-const previewLine = (sourceElementId = "source") => ({
+const previewLine = (
+  sourceElementId = "source",
+  stroke: DrawingModifierStroke = { widthPx: 1, style: "solid", color: { kind: "themeRole", role: "foreground" } }
+): MirrorCopyPreview => ({
   groups: [{
     sourceElementId,
+    closed: false,
+    stroke,
+    fill: null,
     segments: [{ kind: "line" as const, start: { x: 2, y: 3 }, end: { x: 8, y: 3 }, length: 6 }]
   }]
 });
@@ -444,6 +450,9 @@ describe("renderCanvasGeometry", () => {
     const preview: MirrorCopyPreview = {
       groups: [{
         sourceElementId: "hidden-source",
+        closed: false,
+        stroke: { widthPx: 1, style: "solid", color: { kind: "themeRole", role: "foreground" } },
+        fill: null,
         segments: [{
           kind: "bezier",
           start: { x: 1, y: 2 },
@@ -484,7 +493,7 @@ describe("renderCanvasGeometry", () => {
     expect(visibleSource.setLineDash).toHaveBeenCalledWith([]);
   });
 
-  it("uses foreground solid defaults and isolates each preview owner's normal effective Style", () => {
+  it("uses foreground solid defaults and isolates each preview group's resolved Style", () => {
     const theme: CanvasTheme = { ...LEGACY_CANVAS_THEME, foreground: "#135724", info: "#2468ac" };
     const defaultPreview = renderMirrorPreviews({
       previews: new Map([["default-owner", previewLine()]]),
@@ -503,9 +512,9 @@ describe("renderCanvasGeometry", () => {
     ]);
     const styled = renderMirrorPreviews({
       previews: new Map([
-        ["solid-owner", previewLine()],
-        ["dashed-owner", previewLine()],
-        ["dotted-owner", previewLine()]
+        ["solid-owner", previewLine("source", styles.get("solid-owner")!)],
+        ["dashed-owner", previewLine("source", styles.get("dashed-owner")!)],
+        ["dotted-owner", previewLine("source", styles.get("dotted-owner")!)]
       ]),
       visibleElementIds: new Set(["solid-owner", "dashed-owner", "dotted-owner", "source"]),
       strokes: styles,
@@ -957,9 +966,8 @@ describe("renderCanvasGeometry", () => {
     expect(pointContext.ctx.stroke).not.toHaveBeenCalled();
 
     const preview = renderMirrorPreviews({
-      previews: new Map([["owner", previewLine()]]),
-      visibleElementIds: new Set(["owner", "source"]),
-      strokes: new Map([["owner", zero]])
+      previews: new Map([["owner", previewLine("source", zero)]]),
+      visibleElementIds: new Set(["owner", "source"])
     });
     expect(preview.strokes).toEqual([]);
     expect(preview.ctx.fill).not.toHaveBeenCalled();
