@@ -45,10 +45,8 @@ import {
   type CompilerDiagnostic,
   type CompilerDiagnosticRange
 } from "./compilerDiagnostics";
-import {
-  createLanguageAnalysisSession,
-  type NuiLanguageAnalysisSession
-} from "./languageAnalysisSession";
+import type { NuiLanguageAnalysisSession } from "./languageAnalysisSession";
+import { createOpenDocumentAnalysisRegistry, type OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import {
   createNuiCompletionProvider,
   nuiCompletionSelector,
@@ -595,11 +593,16 @@ export const currentCanvasThemeGeneration = (): number => activeCanvasThemeGener
 
 export const activate = (
   context: vscode.ExtensionContext,
-  webviewEditableFocusContext?: WebviewEditableFocusContext
+  webviewEditableFocusContext?: WebviewEditableFocusContext,
+  sharedOpenDocumentAnalysis?: OpenDocumentAnalysisRegistry
 ): void => {
   activeCanvasThemeGeneration = 0;
   const sessions = new VscodeWebviewSessionRegistry<WebviewSession>();
-  const languageAnalysisSessions = new Map<string, NuiLanguageAnalysisSession>();
+  const openDocumentAnalysis = sharedOpenDocumentAnalysis ?? createOpenDocumentAnalysisRegistry();
+  if (!sharedOpenDocumentAnalysis) {
+    openDocumentAnalysis.start();
+    context.subscriptions.push(openDocumentAnalysis);
+  }
   const compilerDiagnosticCollection = vscode.languages.createDiagnosticCollection("nuinuiCAD");
   const surfaceFeedbackDiagnostics = new SurfaceFeedbackDiagnostics((key, parameters) =>
     webviewPresentationTextFor(key, extensionDisplayLanguage(), parameters));
@@ -671,7 +674,9 @@ export const activate = (
   const coordinatePointCreationModeRuns = new Map<DocumentSession, number>();
   const surfaceDiagnosticsByUri = new Map<string, vscode.Diagnostic[]>();
   const multiDocumentDiagnosticsByRoot = new Map<string, Map<string, vscode.Diagnostic[]>>();
-  const compilerFailuresByUri = new Map<string, { documentVersion: number; message: string }>();
+  const compilerFailuresByDocument = new WeakMap<vscode.TextDocument, {
+    documentVersion: number; message: string; graphOnly: boolean
+  }>();
   let canvasHistoryHandoffContextUpdate: Promise<void> = Promise.resolve();
   let nextNavigationRequestId = 1;
   let nextCoordinatePointCreationStartRequestId = 1;
@@ -1019,7 +1024,7 @@ export const activate = (
     extensionUri: context.extensionUri,
     webviewHtml: (panel) => webviewHtml(panel, context, "outputPreview"),
     postAuthoritativeDocument: (panel, document) => {
-      const failure = compilerFailuresByUri.get(documentKey(document));
+      const failure = compilerFailuresByDocument.get(document);
       if (failure?.documentVersion === document.version) {
         const session = sessions.forDocument(documentKey(document)).find((candidate) =>
           candidate.surfaceKind === "outputPreview" && candidate.panel === panel
@@ -1061,7 +1066,7 @@ export const activate = (
           session.surfaceKind === "outputPreview" && session.panel === panel
         ) && candidate.version === documentVersion
       );
-      const failure = document ? compilerFailuresByUri.get(documentKey(document)) : undefined;
+      const failure = document ? compilerFailuresByDocument.get(document) : undefined;
       if (document && failure?.documentVersion === documentVersion) {
         const outputSession = sessions.forDocument(documentKey(document)).find((candidate) =>
           candidate.surfaceKind === "outputPreview" && candidate.panel === panel
@@ -1096,7 +1101,7 @@ export const activate = (
     },
     activeNuiTextEditorForCommand,
     outputPreviewRevealSourceTargetForEditor: (editor) => {
-      if (compilerFailuresByUri.get(documentKey(editor.document))?.documentVersion === editor.document.version) {
+      if (compilerFailuresByDocument.get(editor.document)?.documentVersion === editor.document.version) {
         return { status: "failed", reason: "analysis-unavailable" };
       }
       return outputPreviewRevealSourceTargetForEditor(editor, languageAnalysisSessionFor(editor.document));
@@ -1173,9 +1178,8 @@ export const activate = (
     documentUri: string;
     diagnostic: unknown;
   }[] {
-    const key = documentKey(document);
     const documentUri = String(canonicalVscodeDocumentId(document.uri));
-    const analysis = languageAnalysisSessions.get(key);
+    const analysis = openDocumentAnalysis.peek(document);
     const local = analysis?.getSource() === document.getText()
       ? [
           ...analysis.getDiagnostics(),
@@ -1284,7 +1288,7 @@ export const activate = (
           canvasSession.authoritativeDocumentVersion !== document.version) {
         return { kind: "fallback", reasonKey: "surfaceFeedback.fallbackReason.canvasVersionUnconfirmed" };
       }
-      const analysis = languageAnalysisSessions.get(surfaceFeedbackSession.documentUri);
+      const analysis = openDocumentAnalysis.peek(document);
       const canonicalRuntime = analysis?.runtimeDiagnosticsSnapshotFor(
         document.version, runtimeDiagnosticGraphIdentityFor(document)
       );
@@ -1420,7 +1424,7 @@ export const activate = (
       return surfaceProjectionForRange(source, range, snapshot, String(source.documentId));
     }
 
-    const analysis = languageAnalysisSessions.get(surfaceFeedbackSession.documentUri);
+    const analysis = openDocumentAnalysis.peek(document);
     const proof = outputSession.standaloneSourceRevisionProof;
     const currentHostSourceRevision = analysis?.getSourceRevision();
     const normalizedSource = normalizedSourceFor(document.getText());
@@ -1660,7 +1664,7 @@ export const activate = (
     const capturedState = multiDocumentHost?.diagnosticsStateFor(document) ?? null;
     if (
       !isOpenDocument(document) ||
-      languageAnalysisSessions.get(key) !== session ||
+      openDocumentAnalysis.peek(document) !== session ||
       session.getSource() !== sourceText
     ) return;
 
@@ -1735,7 +1739,7 @@ export const activate = (
       documentKey(document) !== key ||
       !isOpenDocument(document) ||
       document.version !== capturedState?.documentVersion && capturedState?.status === "current" ||
-      languageAnalysisSessions.get(key) !== session ||
+      openDocumentAnalysis.peek(document) !== session ||
       session.getSource() !== sourceText ||
       !sameDiagnosticsState(capturedState, multiDocumentHost?.diagnosticsStateFor(document) ?? null)
     ) return;
@@ -1747,44 +1751,43 @@ export const activate = (
   };
 
   const publishCompilerDiagnostics = (document: vscode.TextDocument): void => {
-    if (!isSupportedNuiDocument(document)) return;
+    if (!isSupportedNuiDocument(document) || !openDocumentAnalysis.isOpen(document)) return;
 
     const key = documentKey(document);
     const capturedUri = key;
     const capturedVersion = document.version;
-    const existingFailure = compilerFailuresByUri.get(key);
-    if (existingFailure && existingFailure.documentVersion >= capturedVersion) return;
-    if (existingFailure) compilerFailuresByUri.delete(key);
+    const existingFailure = compilerFailuresByDocument.get(document);
+    const recovered = existingFailure?.graphOnly && activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document);
+    const recoveredAtCurrentVersion = recovered && recovered.status === "current" &&
+      recovered.documentVersion === capturedVersion;
+    if (existingFailure && existingFailure.documentVersion >= capturedVersion && !recoveredAtCurrentVersion) return;
+    if (existingFailure) compilerFailuresByDocument.delete(document);
     for (const session of sessions.forDocument(key)) {
-      if (session.document.version < capturedVersion && session.compilerFailureDocumentVersion !== undefined &&
-          session.compilerFailureDocumentVersion < capturedVersion) {
+      if (session.document === document && session.compilerFailureDocumentVersion !== undefined &&
+          (session.compilerFailureDocumentVersion < capturedVersion ||
+            recoveredAtCurrentVersion && session.compilerFailureDocumentVersion === capturedVersion &&
+            session.compilerFailureMessage === existingFailure?.message)) {
         session.compilerFailureDocumentVersion = undefined;
         session.compilerFailureMessage = undefined;
       }
     }
-    let session = languageAnalysisSessions.get(key);
+    let session: NuiLanguageAnalysisSession;
     try {
-      const sourceText = document.getText();
-      if (session) {
-        session.replaceSource(sourceText);
-      } else {
-        session = languageAnalysisSessions.get(key) ?? createLanguageAnalysisSession(sourceText);
-        if (!languageAnalysisSessions.has(key)) languageAnalysisSessions.set(key, session);
-      }
+      session = openDocumentAnalysis.getOrSync(document);
     } catch (error) {
-      recordCompilerFailure(document, capturedVersion, error, session);
+      recordCompilerFailure(document, capturedVersion, error);
       return;
     }
 
     if (
       documentKey(document) !== capturedUri ||
-      languageAnalysisSessions.get(key) !== session ||
+      openDocumentAnalysis.peek(document) !== session ||
       !isOpenDocument(document) ||
       document.version !== capturedVersion
     ) return;
     const hostDiagnosticsState = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document);
     if (hostDiagnosticsState?.status === "unavailable" && hostDiagnosticsState.documentVersion === capturedVersion) {
-      recordCompilerFailure(document, capturedVersion, new Error("The document compiler failed before publishing a current graph."), session);
+      recordCompilerFailure(document, capturedVersion, new Error("The document compiler failed before publishing a current graph."), true);
       return;
     }
     publishCurrentDiagnostics(document, session);
@@ -1802,22 +1805,17 @@ export const activate = (
     onPreviewThemeChanged: () => refreshNativeColorProvider(),
     onDiagnosticsChanged: (documentUri) => {
       const document = vscode.workspace.textDocuments.find((candidate) => documentKey(candidate) === documentUri);
-      const session = languageAnalysisSessions.get(documentUri);
+      const session = document ? openDocumentAnalysis.peek(document) : undefined;
       if (document && session) publishCurrentDiagnostics(document, session);
     }
   });
 
   const languageAnalysisSessionFor = (document: vscode.TextDocument): NuiLanguageAnalysisSession => {
-    const key = documentKey(document);
-    const failure = compilerFailuresByUri.get(key);
+    const failure = compilerFailuresByDocument.get(document);
     if (failure?.documentVersion === document.version) {
       throw new Error(failure.message);
     }
-    const existing = languageAnalysisSessions.get(key);
-    if (existing) return existing;
-    const session = createLanguageAnalysisSession(document.getText());
-    languageAnalysisSessions.set(key, session);
-    return session;
+    return openDocumentAnalysis.getOrSync(document);
   };
 
   const canvasImageResources = new WeakMap<vscode.WebviewPanel, CanvasImageResources>();
@@ -1845,9 +1843,9 @@ export const activate = (
     let analysis: NuiLanguageAnalysisSession;
     try {
       analysis = languageAnalysisSessionFor(document);
-      if (analysis.getSource() !== documentSource) analysis.replaceSource(documentSource);
+      if (analysis.getSource() !== documentSource || document.version !== documentVersion) return {};
     } catch (error) {
-      recordCompilerFailure(document, documentVersion, error, languageAnalysisSessions.get(documentUri));
+      recordCompilerFailure(document, documentVersion, error);
       return {};
     }
     const standaloneSnapshot = analysis.runtimeEvaluationSnapshot();
@@ -1924,7 +1922,7 @@ export const activate = (
       session.document.version !== message.documentVersion
     ) return;
 
-    const analysis = languageAnalysisSessions.get(session.documentUri);
+    const analysis = openDocumentAnalysis.peek(session.document);
     if (!analysis || analysis.getSource() !== session.document.getText()) return;
     const state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(session.document);
     const currentGraph = runtimeDiagnosticGraphIdentityFor(session.document, state);
@@ -1992,7 +1990,7 @@ export const activate = (
           current.sourceRevision !== graphIdentity.sourceRevision) return;
     }
 
-    const analysis = languageAnalysisSessions.get(session.documentUri);
+    const analysis = openDocumentAnalysis.peek(session.document);
     const currentGraph = currentMultiDocumentSnapshotFor(session.document);
     const representedDiagnostics: readonly DslDiagnostic[] = [
       ...(analysis?.getSource() === session.document.getText()
@@ -2092,19 +2090,16 @@ export const activate = (
     document: vscode.TextDocument,
     documentVersion: number,
     error: unknown,
-    failedSession?: NuiLanguageAnalysisSession
+    graphOnly = false
   ): void => {
     const documentUri = documentKey(document);
     const hostDocumentUri = String(canonicalVscodeDocumentId(document.uri));
-    if (!isOpenDocument(document) || document.version !== documentVersion || documentKey(document) !== documentUri) return;
-    const existing = compilerFailuresByUri.get(documentUri);
+    if (!openDocumentAnalysis.isOpen(document) || document.version !== documentVersion || documentKey(document) !== documentUri) return;
+    const existing = compilerFailuresByDocument.get(document);
     if (existing && existing.documentVersion > documentVersion) return;
     const details = error instanceof Error ? error.message : String(error);
     const message = `Unexpected internal compiler failure: ${details}`;
-    compilerFailuresByUri.set(documentUri, { documentVersion, message });
-    if (failedSession && languageAnalysisSessions.get(documentUri) === failedSession) {
-      languageAnalysisSessions.delete(documentUri);
-    }
+    compilerFailuresByDocument.set(document, { documentVersion, message, graphOnly });
     const previousRootDiagnostics = multiDocumentDiagnosticsByRoot.get(documentUri);
     const affectedUris = new Set<string>([
       documentUri,
@@ -2311,7 +2306,7 @@ export const activate = (
     return documents.flatMap((document) => {
       const facts = factsByUri.get(documentKey(document));
       if (!facts) return [];
-      const analysis = languageAnalysisSessions.get(facts.documentUri);
+      const analysis = openDocumentAnalysis.peek(document);
       const sourceText = document.getText();
       return [{
         ...facts,
@@ -2331,7 +2326,7 @@ export const activate = (
   const compilerDiagnosticChangeListener = vscode.workspace.onDidChangeTextDocument((event) => {
     if (isSupportedNuiDocument(event.document) && event.contentChanges.length > 0) {
       const key = documentKey(event.document);
-      languageAnalysisSessions.get(key)?.clearRuntimeDiagnostics();
+      openDocumentAnalysis.clearRuntimeDiagnostics(event.document);
       observationFeature.invalidateDocumentRuntime(key);
       handleCoordinatePointConversionDocumentChange(event.document);
       handleInlineModuleDocumentChange(event.document);
@@ -2341,6 +2336,9 @@ export const activate = (
   });
   const compilerDiagnosticCloseListener = vscode.workspace.onDidCloseTextDocument((document) => {
     if (!isSupportedNuiDocument(document)) return;
+    if (vscode.workspace.textDocuments.some(candidate =>
+      candidate !== document && documentKey(candidate) === documentKey(document)
+    )) return;
     handleInlineModuleDocumentClose(document);
     handleExtractModuleDocumentClose(document);
     const key = documentKey(document);
@@ -2351,8 +2349,7 @@ export const activate = (
     ]);
     multiDocumentDiagnosticsByRoot.delete(key);
     surfaceDiagnosticsByUri.delete(key);
-    compilerFailuresByUri.delete(key);
-    languageAnalysisSessions.delete(key);
+    compilerFailuresByDocument.delete(document);
     compilerDiagnosticCollection.delete(document.uri);
     affectedUris.delete(key);
     if ([...multiDocumentDiagnosticsByRoot.values()].some((byUri) => byUri.has(key))) {
@@ -2363,9 +2360,6 @@ export const activate = (
     observationFeature.removeDocument(key);
     handleCoordinatePointConversionDocumentClose(document);
   });
-  const disposeCompilerDiagnosticSessions = {
-    dispose: () => languageAnalysisSessions.clear()
-  };
   const completionProvider = vscode.languages.registerCompletionItemProvider(
     nuiCompletionSelector,
     createNuiCompletionProvider(languageAnalysisSessionFor),
@@ -2434,7 +2428,6 @@ export const activate = (
     compilerDiagnosticChangeListener,
     compilerDiagnosticCloseListener,
     ...(multiDocumentDiagnosticsListener ? [multiDocumentDiagnosticsListener] : []),
-    disposeCompilerDiagnosticSessions,
     hoverFeature,
     completionProvider,
     colorProviderLifecycle,
@@ -3146,7 +3139,7 @@ export const activate = (
           session.referencePickGraphReuse?.invalidateDelivery();
           clearCanvasReferenceCopy(session);
 
-          const compilerFailure = compilerFailuresByUri.get(session.documentUri);
+          const compilerFailure = compilerFailuresByDocument.get(session.document);
           if (compilerFailure?.documentVersion === event.document.version) {
             postCanvasCompilerFailure(session);
             postDocumentText(
@@ -4105,13 +4098,12 @@ export const activate = (
     rustProcessOwner,
     language: extensionDisplayLanguage,
     authorityFor: (document) => {
-      const key = documentKey(document);
       const host = activeVscodeMultiDocumentHost();
       const state = host?.diagnosticsStateFor(document);
       if (!host || state?.status !== "current" || state.owner !== "local" ||
           state.documentVersion !== document.version ||
-          compilerFailuresByUri.get(key)?.documentVersion === document.version) return null;
-      const session = languageAnalysisSessions.get(key);
+          compilerFailuresByDocument.get(document)?.documentVersion === document.version) return null;
+      const session = openDocumentAnalysis.peek(document);
       return session ? { host, rootGeneration: state.rootGeneration, session } : null;
     }
   });

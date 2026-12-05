@@ -8,6 +8,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { createElement } from "react";
 import { realpathSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
+import { Session as InspectorSession } from "node:inspector/promises";
 import * as vscode from "vscode";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -287,8 +289,31 @@ const copyCompilerTrace = vi.hoisted(() => ({ host: 0, webview: 0 }));
 const observationInstrumentation = vi.hoisted(() => ({
   diagnosticCallSites: [] as string[],
   languageSessions: [] as unknown[],
-  evaluationInspection: undefined as undefined | ((operation: "target query" | "result read") => void)
+  evaluationInspection: undefined as undefined | ((operation: "target query" | "result read") => void),
+  beforeGraphCompile: undefined as undefined | ((source: string) => void)
 }));
+
+const localCompileProbe = vi.hoisted(() => ({
+  observe: undefined as ((source: string, caller: string, elapsedMs: number) => void) | undefined
+}));
+
+vi.mock("../../packages/nui-language/src/dsl/dslDocument", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../packages/nui-language/src/dsl/dslDocument")>();
+  return {
+    ...actual,
+    compileDslDocument: (...args: Parameters<typeof actual.compileDslDocument>) => {
+      const observe = localCompileProbe.observe;
+      if (!observe) return actual.compileDslDocument(...args);
+      const caller = new Error().stack ?? "";
+      const start = performance.now();
+      try {
+        return actual.compileDslDocument(...args);
+      } finally {
+        observe(args[0], caller, performance.now() - start);
+      }
+    }
+  };
+});
 
 vi.mock("@nuinuicad/nui-language", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@nuinuicad/nui-language")>();
@@ -296,6 +321,8 @@ vi.mock("@nuinuicad/nui-language", async (importOriginal) => {
     ...actual,
     compileDslDocument: (...args: Parameters<typeof actual.compileDslDocument>) => {
       copyCompilerTrace.host += 1;
+      const hook = observationInstrumentation.beforeGraphCompile;
+      if (hook && /exactModuleRootCompile/.test(new Error().stack ?? "")) hook(args[0]);
       return actual.compileDslDocument(...args);
     },
     queryDslEvaluationResult: (...args: Parameters<typeof actual.queryDslEvaluationResult>) => {
@@ -13088,10 +13115,10 @@ it("#1760 production activation and Source events reuse the ordinary analysis se
   setup(false, editor, [document], undefined, undefined, activateProductionEntry);
   const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
   await waitFor(() => expect(diagnostics.entries.get(document.uri.toString())).toEqual([]));
-  // One native language session and one multi-document root session serve the
-  // document across initial activation, caret movement, and edits.
+  // Native diagnostics and the multi-document host borrow the same local
+  // session across initial activation, caret movement, and edits.
   const sessions = [...observationInstrumentation.languageSessions];
-  expect(sessions).toHaveLength(2);
+  expect(sessions).toHaveLength(1);
   expect([...mocks.commandHandlers.keys()].filter(name => /modulepreview/i.test(name))).toEqual([]);
   expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
 
@@ -13116,6 +13143,146 @@ it("#1760 production activation and Source events reuse the ordinary analysis se
   mocks.activeTextEditor = null;
   emitDocumentClose(document);
   expect(observationInstrumentation.languageSessions).toEqual(sessions);
+});
+
+it.each([{ label: "short", points: 1 }, { label: "1506 lines", points: 375 }])(
+  "#1848 compiles one shared local edit through the production host ($label)",
+  async ({ label, points }) => {
+    const initial = [
+      "nui 1", "// analysis-count fixture", "", "// opened through production activation",
+      ...Array.from({ length: points }, (_, i) => [
+        `point P${i} = coordinate(`, `  x: ${i},`, "  y: 0,", ")"
+      ].join("\n")),
+      "line Edge = segment(start: P0, end: (10, 0))", "// end"
+    ].join("\n");
+    expect(initial.split("\n")).toHaveLength(6 + 4 * points);
+    const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1848-")));
+    const path = join(folder, "pattern.nui");
+    const cpuProfileDir = process.env.NUI_1848_PROFILE_DIR;
+    let profiler: InspectorSession | undefined;
+    try {
+      await writeFile(path, initial);
+      const document = documentFor(path, `file://${path}`, initial);
+      document.languageId = "nui";
+      const native = document as unknown as vscode.TextDocument;
+      const trace: { source: string; caller: string; elapsedMs: number }[] = [];
+      localCompileProbe.observe = (source, caller, elapsedMs) => trace.push({ source, caller, elapsedMs });
+      setup(false, editorFor(document), [document], undefined, undefined, activateProductionEntry);
+      const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+      expect(host).toBeDefined();
+      const current = async () => {
+        await vi.waitFor(() => expect(host!.diagnosticsStateFor(native)).toMatchObject({
+          status: "current", owner: "local", documentVersion: document.version
+        }));
+      };
+      await current();
+      expect(trace.some(entry => entry.source === initial && entry.caller.includes("compileCanonicalText"))).toBe(true);
+      const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
+      expect(diagnostics.entries.get(document.uri.toString())).toEqual([]);
+      if (cpuProfileDir) {
+        profiler = new InspectorSession();
+        profiler.connect();
+        await profiler.post("Profiler.enable");
+        await profiler.post("Profiler.start");
+      }
+      const sampleCount = process.env.NUI_1848_MEASURE === "1" ? 6 : 1;
+      const counts: number[] = [];
+      for (let step = 1; step <= sampleCount; step++) {
+        const revised = initial.replace("  x: 0,", `  x: ${step},`);
+        const sessionBefore = observationInstrumentation.languageSessions[0] as ReturnType<typeof createLanguageAnalysisSession>;
+        const before = trace.length;
+        const start = performance.now();
+        document.version++;
+        document.setSourceText(revised);
+        emitDocumentChange(document);
+        await current();
+        const settledMs = performance.now() - start;
+        expect(diagnostics.entries.get(document.uri.toString())).toEqual([]);
+        const local = trace.slice(before).filter(entry =>
+          entry.source === revised && entry.caller.includes("compileCanonicalText") && entry.caller.includes("replaceSource")
+        );
+        counts.push(local.length);
+        if (process.env.NUI_1848_MEASURE === "1" || local.length !== 1) {
+          const sourceSha256 = createHash("sha256").update(revised).digest("hex");
+          const state = host!.diagnosticsStateFor(native);
+          console.info("#1848 actual local compiler entry", JSON.stringify({
+            label, sourceSha256, documentVersion: document.version, settledMs,
+            localMs: local.map(entry => entry.elapsedMs),
+            caller: local.map(entry => entry.caller.split("\n").filter(frame =>
+              /publishCompilerDiagnostics|syncSession|openDocumentAnalysisRegistry/.test(frame)).slice(0, 4)),
+            sourceRevision: sessionBefore.getSourceRevision(),
+            rootGeneration: "rootGeneration" in state ? state.rootGeneration : null
+          }));
+        }
+      }
+      const beforeNoOp = trace.length;
+      document.version++;
+      emitDocumentChange(document, undefined, []);
+      await current();
+      const noOp = trace.slice(beforeNoOp).filter(entry =>
+        entry.caller.includes("compileCanonicalText") && entry.caller.includes("replaceSource")
+      );
+      expect(noOp).toEqual([]);
+      expect(counts).toEqual(Array.from({ length: sampleCount }, () => 1));
+    } finally {
+      localCompileProbe.observe = undefined;
+      try {
+        if (profiler && cpuProfileDir) {
+          const { profile } = await profiler.post("Profiler.stop");
+          await writeFile(join(cpuProfileDir, `local-analysis-${points}.cpuprofile`), JSON.stringify(profile));
+        }
+      } finally {
+        profiler?.disconnect();
+        await rm(folder, { recursive: true, force: true });
+      }
+    }
+  },
+  30000
+);
+
+it("#1848 recovers native diagnostics from a graph-only exception without replacing local analysis", async () => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1848-graph-")));
+  const path = join(folder, "pattern.nui");
+  const library = join(folder, "library.nui");
+  const source = 'nui 1\nimport "./library.nui" as lib\ninstance Piece = lib::Panel()';
+  const document = documentFor(path, `file://${path}`, source);
+  document.languageId = "nui";
+  const native = document as unknown as vscode.TextDocument;
+  let failures = 0;
+  observationInstrumentation.beforeGraphCompile = input => {
+    if (input === source && failures === 0) {
+      failures++;
+      throw new Error("injected graph-only failure");
+    }
+  };
+  try {
+    await writeFile(path, source);
+    await writeFile(library, "nui 1\nexport module Panel() {\n}");
+    setup(false, editorFor(document), [document], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
+    await vi.waitFor(() => {
+      expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "unavailable", documentVersion: 1 });
+      expect(diagnostics.entries.get(document.uri.toString())).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: "nui-internal-compiler-failure" })
+      ]));
+    });
+    const priorSessions = [...observationInstrumentation.languageSessions];
+    expect(priorSessions).toHaveLength(1);
+    const { line, character } = document.positionAt(source.indexOf("Panel"));
+    const definition = await host.provideDefinition(native, new vscode.Position(line, character));
+    expect(definition).toMatchObject({ handled: true, value: [{
+      targetUri: { fsPath: library },
+      targetSelectionRange: { start: { line: 1, character: 14 }, end: { line: 1, character: 19 } }
+    }] });
+    await vi.waitFor(() => expect(diagnostics.entries.get(document.uri.toString())).toEqual([]));
+    expect(document.version).toBe(1);
+    expect(failures).toBe(1);
+    expect(observationInstrumentation.languageSessions).toEqual(priorSessions);
+  } finally {
+    observationInstrumentation.beforeGraphCompile = undefined;
+    await rm(folder, { recursive: true, force: true });
+  }
 });
 
 // Keep the large-source zero-work oracle independent of the authority
