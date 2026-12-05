@@ -1,4 +1,4 @@
-import type { DslDiagnosticPresentation } from "@nuinuicad/nui-language";
+import { printOrientationValues, printPaperValues, type DslDiagnosticPresentation } from "@nuinuicad/nui-language";
 import type { CompilerDiagnostic, CompilerDiagnosticRelatedInformation } from "./compilerDiagnostics";
 import { createTranslator, resolveLocale, type TranslationCatalog } from "./localization";
 
@@ -66,8 +66,8 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.output-layer-reference-inaccessible": { en: "The output layer declaration is inaccessible here.", ja: "出力レイヤー宣言はこの位置から参照できません。" },
   "diagnostic.output-layer-reference-undefined": { en: "The output layer reference is undefined.", ja: "未定義の出力レイヤー参照です。" },
   "diagnostic.output-layer-reference-not-layer": { en: "The output layer reference must resolve to a layer declaration.", ja: "出力レイヤー参照は layer 宣言を指す必要があります。" },
-  "diagnostic.invalid-print-paper": { en: "Print paper must be a4 or a3.", ja: "print paper は a4 または a3 で指定してください。" },
-  "diagnostic.invalid-print-orientation": { en: "Orientation must be portrait or landscape.", ja: "orientation は portrait / landscape で指定してください。" },
+  "diagnostic.invalid-print-paper": { en: `Print paper must be ${printPaperValues.join(" or ")}.`, ja: `print paper は ${printPaperValues.join(" または ")} で指定してください。` },
+  "diagnostic.invalid-print-orientation": { en: `Orientation must be ${printOrientationValues.join(" or ")}.`, ja: `orientation は ${printOrientationValues.join(" / ")} で指定してください。` },
   "diagnostic.invalid-print-overlap": { en: "Print overlap must be at least 0.", ja: "print overlap は 0 以上で指定してください。" },
   "diagnostic.print-overlap-too-large": { en: "Print overlap is too large. For {paper} {orientation}, overlap must be less than {maximum}mm.", ja: "print の overlap が大きすぎます。{paper} {orientation} では overlap を {maximum}mm 未満にしてください。" },
   "diagnostic.invalid-svg-margin": { en: "SVG margin must be at least 0.", ja: "svg margin は 0 以上で指定してください。" },

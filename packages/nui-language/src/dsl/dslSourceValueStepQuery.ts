@@ -8,7 +8,7 @@ import {
   type SourceRevision,
   type SourceSnapshot
 } from "./logicalStatementSourceMap";
-import { resolveDslValueStep, type DslValueStepDirection } from "./dslValueStep";
+import { choiceAfterStep, resolveDslValueStep, type DslValueStepDirection } from "./dslValueStep";
 import {
   resolveTypedValueStep,
   typedValueStepTargetForBinding,
@@ -19,6 +19,7 @@ import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 import { parseDslNumericParameterSteps } from "./dslApplyArgs";
 import { argNameForParameter, parameterKeyForArg } from "./dslConstructions";
 import { dslRequiredValueTypeOf } from "./dslValueTypes";
+import { outputChoiceOptions } from "./dslPrintLayoutAttributes";
 import { parseRecordConstructorFields, type RecordConstructorFieldSemantic } from "./recordSemanticAnalysis";
 import { dslCompletionMetadataForType } from "./dslCompletionMetadata";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
@@ -265,6 +266,45 @@ export const queryDslSourceValueStepIntent = (
   const custom = (plan: DslSourceValueStepPlan | null): DslSourceValueStepIntent =>
     plan ? { kind: "edit", plan } : { kind: "noop" };
 
+  const finiteAt = (span: DslSpan, options: readonly string[], prefix = ""): DslSourceValueStepIntent => {
+    const raw = logical.logicalText.slice(span.start, span.end);
+    const token = raw.trim();
+    const tokenStart = span.start + raw.indexOf(token);
+    const range = physicalEditRange(compiled, statement, { start: tokenStart, end: tokenStart + token.length });
+    if (!range || !containsSelection(range, selection) || hasStatementError() ||
+        !token.startsWith(prefix) || !options.includes(token.slice(prefix.length))) return { kind: "noop" };
+    const next = choiceAfterStep(token.slice(prefix.length), options, direction);
+    return custom(next === null || prefix + next === token ? null : planFor(source, range, prefix + next));
+  };
+
+  if (statement.kind === "print" || statement.kind === "place") {
+    const kind = statement.kind;
+    const authored = statement.attrs.flatMap(attr => {
+      const span = { start: attr.valueStart, end: attr.valueEnd };
+      const choices = outputChoiceOptions(kind, attr.key);
+      return choices && inSpan(span) ? [{ span, choices }] : [];
+    });
+    if (authored.length === 1) {
+      const { span, choices } = authored[0]!;
+      return finiteAt(span, choices);
+    }
+    if (authored.length > 1) return { kind: "noop" };
+  }
+
+  const typedFiniteAt = (span: DslSpan, type: Parameters<typeof dslRequiredValueTypeOf>[0]): DslSourceValueStepIntent | null => {
+    const required = dslRequiredValueTypeOf(type);
+    if (required?.kind === "choice") return finiteAt(span, required.options, "@");
+    if (required?.kind === "boolean") return finiteAt(span, ["false", "true"]);
+    return null;
+  };
+
+  if (statement.kind === "moduleDefinition") {
+    const defaults = statement.parameters.filter(parameter => parameter.defaultSpan && inSpan(parameter.defaultSpan));
+    if (defaults.length !== 1) return { kind: "none" };
+    const parameter = defaults[0]!;
+    return typedFiniteAt(parameter.defaultSpan!, parameter.valueType) ?? { kind: "none" };
+  }
+
   if (statement.kind === "typedDeclaration" && dslRequiredValueTypeOf(statement.valueType)?.kind === "number") {
     const span = statement.payloadSpans.initializer;
     if (!span || !inSpan(span)) return { kind: "none" };
@@ -272,9 +312,12 @@ export const queryDslSourceValueStepIntent = (
     return nativeAt(span);
   }
 
-  if (statement.kind === "typedDeclaration" &&
-      (statement.valueType?.kind === "boolean" || statement.valueType?.kind === "choice")) {
-    return custom(typedPlan(source, compiled, statement, index, selection, direction));
+  if (statement.kind === "typedDeclaration" && statement.payloadSpans.initializer) {
+    const span = statement.payloadSpans.initializer;
+    if (inSpan(span)) {
+      const finite = typedFiniteAt(span, statement.valueType);
+      if (finite) return finite;
+    }
   }
 
   if (statement.kind === "typedDeclaration" && dslRequiredValueTypeOf(statement.valueType)?.kind === "record") {
@@ -301,6 +344,8 @@ export const queryDslSourceValueStepIntent = (
       if (requiredType?.kind === "number") {
         return field.numericTypeOptions ? { kind: "noop" } : nativeAt(selected.valueSpan);
       }
+      const finite = typedFiniteAt(selected.valueSpan, field.type);
+      if (finite) return finite;
       if (requiredType?.kind !== "record") return { kind: "none" };
       if (!requiredType.identity) return requiredType.name.includes("::")
         ? { kind: "none", needsGraph: true }
@@ -334,7 +379,7 @@ export const queryDslSourceValueStepIntent = (
     const token = property.authoringTokens?.find(token => inSpan(token.span));
     if (!token || token.kind === "fixedColor" || token.kind === "unit") return { kind: "none" };
     if (token.kind === "width" || property.key === "fillOpacity") return nativeAt(token.span);
-    return custom(queryDslSourceValueStep(input));
+    return custom(hasStatementError() ? null : queryDslSourceValueStep(input));
   }
 
   if (statement.kind === "moduleInstance") {
@@ -351,8 +396,14 @@ export const queryDslSourceValueStepIntent = (
     const binding = instance.parameterBindings.find(binding => binding.argumentSpan?.start === authored[0]!.valueSpan.start &&
       binding.argumentSpan.end === authored[0]!.valueSpan.end);
     const parameter = binding && definition?.parameters[binding.parameterIndex];
-    if (!parameter || dslRequiredValueTypeOf(parameter.valueType)?.kind !== "number") return { kind: "none" };
-    return parameter.numericTypeOptions ? { kind: "noop" } : nativeAt(authored[0]!.valueSpan);
+    if (!definition) return { kind: "none", needsGraph: true };
+    if (!parameter) return { kind: "none" };
+    const requiredType = dslRequiredValueTypeOf(parameter.valueType);
+    const { valueSpan } = authored[0]!;
+    const finite = typedFiniteAt(valueSpan, parameter.valueType);
+    if (finite) return finite;
+    if (requiredType?.kind !== "number") return { kind: "none" };
+    return parameter.numericTypeOptions ? { kind: "noop" } : nativeAt(valueSpan);
   }
 
   if (statement.kind === "element") {
@@ -385,7 +436,8 @@ export const queryDslSourceValueStepIntent = (
     }
     if (target && element) {
       const definition = findParameterDefinition(element, target.parameterKey);
-      if (definition && definition.kind !== "number") return custom(elementPlan(source, compiled, statement, index, selection, direction));
+      if (definition && definition.kind !== "number") return custom(hasStatementError() ? null :
+        elementPlan(source, compiled, statement, index, selection, direction));
       // A compiled explicit named steps argument replaces the entire map;
       // without that source span the runtime map may contain factory defaults.
       if (statement.payloadSpans.steps && Object.hasOwn(element.numericParameterSteps ?? {}, target.parameterKey)) {

@@ -210,6 +210,116 @@ describe("#1830 Source Value Step intent", () => {
     expect(at("43", compiled).kind).toBe(explicit ? "noop" : "native");
   });
 
+  it("uses each saved Module's own parameter order, also in nested callers and after a saved change", async () => {
+    const source = [
+      "nui 1", 'import "./lib.nui" as Lib', 'import "./facade.nui" as Alias', "module M(side: choice(left, center, right)) {", "}",
+      "module Outer() {", "  instance Inner = Lib::M(side: @left)", "}",
+      "instance Local = M(side: @left)", "instance Remote = Lib::M(side: @left)",
+      "instance ReExported = Alias::M(side: @left)", "instance Check = Outer()"
+    ].join("\n");
+    const rootDocumentId = documentIdFromHost("file:///value-step/root.nui");
+    const at = (label: string, current: ReturnType<typeof compile>, direction: 1 | -1) => {
+      const start = source.indexOf("@left", source.indexOf(label));
+      return queryDslSourceValueStepIntent({
+        source: { normalizedSource: source, sourceRevision: 1 },
+        semantic: { sourceRevision: 1, compiled: current },
+        selections: [{ start, end: start + "@left".length }], direction
+      });
+    };
+    expect(at("instance Remote", compile(source), 1)).toEqual({ kind: "none", needsGraph: true });
+    for (const [options, next, previous] of [
+      ["right, left, center", "@center", "@right"],
+      ["left, added, right, center", "@added", "@center"]
+    ]) {
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId: rootDocumentId, normalizedSource: source, sourceRevision: 1 },
+        loader: { async loadSavedDependency(_documentId, importPath) {
+          const facade = importPath === "./facade.nui";
+          return { status: "loaded", snapshot: {
+            kind: "dependency-saved", documentId: documentIdFromHost(`file:///value-step/${facade ? "facade" : "lib"}.nui`),
+            savedSourceFingerprint: savedSourceFingerprintFromHost(facade ? "facade" : options!),
+            normalizedSource: facade ? 'nui 1\nimport "./lib.nui" as Hidden\nexport Hidden::M'
+              : `nui 1\nexport module M(side: choice(${options})) {\n}`
+          } };
+        } },
+        declarationContributors: [moduleDeclarationContributor]
+      });
+      expect(graph.valid).toBe(true);
+      const node = graph.nodes.get(rootDocumentId)!;
+      const compiled = compileDslDocument(source, {
+        preparsed: node.artifact.parsed, sourceRevision: 1, assignedStatementIds: node.artifact.statementIdByStatementIndex,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      });
+      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      for (const label of ["instance Inner", "instance Remote", "instance ReExported"]) {
+        expect(at(label, compiled, 1)).toMatchObject({ kind: "edit", plan: { edit: { newText: next } } });
+        expect(at(label, compiled, -1)).toMatchObject({ kind: "edit", plan: { edit: { newText: previous } } });
+      }
+      expect(at("instance Local", compiled, 1)).toMatchObject({ kind: "edit", plan: { edit: { newText: "@center" } } });
+      expect(at("instance Local", compiled, -1)).toMatchObject({ kind: "edit", plan: { edit: { newText: "@right" } } });
+    }
+  });
+
+  const settings = [
+    "group G {", "}", "layout L {", "  place G(at: (0, 0), mirror: both)", "}",
+    "print P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
+  ];
+  it.each([
+    { lines: settings.map(line => line.replace("paper: a4", "paper: a3")), token: "a3", direction: 1, expected: "a4" },
+    { lines: settings, token: "a4", direction: -1, expected: "a3" },
+    { lines: settings.map(line => line.replace("orientation: portrait", "orientation: landscape")), token: "landscape", direction: 1, expected: "portrait" },
+    { lines: settings.map(line => line.replace("mirror: both", "mirror: false")), token: "false", direction: 1, expected: "true" },
+    { lines: settings.map(line => line.replace("mirror: both", "mirror: true")), token: "true", direction: 1, expected: "both" },
+    { lines: settings, token: "both", direction: -1, expected: "true" },
+    { lines: ["module M(side: choice(left, center, right) = @left) {", "}"], token: "@left", direction: 1, expected: "@center" },
+    { lines: ["module M(flag: boolean = false) {", "}"], token: "false", direction: -1, expected: "true" },
+    { lines: ["module M() {", "  const N: choice(left, center, right) = @right", "}"], token: "@right", direction: 1, expected: "@left" },
+    { lines: ["module M(flag: boolean) {", "}", "instance V = M(flag: true)"], token: "true", direction: 1, expected: "false" },
+    { lines: ["record R(flag: boolean)", "const V: R = R(flag: false)"], token: "false", direction: -1, expected: "true" },
+    { lines: ["style S {", "  fill: none,", "}"], token: "none", direction: 1, expected: "foreground" },
+    { lines: ["style S {", "  lineType: dotted,", "}"], token: "dotted", direction: 1, expected: "solid" },
+    { lines: settings, token: "a4", direction: 1, expected: "a3" },
+    { lines: settings, token: "portrait", direction: -1, expected: "landscape" },
+    { lines: settings, token: "both", direction: 1, expected: "false" },
+    { lines: ["module M(side: choice(left, center, right)) {", "}", "instance V = M(side: @left)"], token: "@left", direction: 1, expected: "@center" },
+    { lines: ["record R(side: choice(left, center, right))", "const V: R = R(side: @left)"], token: "@left", direction: -1, expected: "@right" }
+  ] as const)("#1832 steps $token to $expected in the authored owner", ({ lines, token, direction, expected }) => {
+    const source = ["nui 1", ...lines].join("\n");
+    const compiled = compile(source);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const start = source.lastIndexOf(token);
+    expect(queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end: start + token.length }],
+      direction
+    })).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: start + token.length, newText: expected } } });
+  });
+
+  it("does not edit singleton, partial, reference, quoted, malformed, multi-selection, or stale choices", () => {
+    const source = [
+      "nui 1", "module M(side: choice(left, center, right)) {", "}",
+      "module One(side: choice(only)) {", "}", "const Pick: choice(left, center, right) = @left",
+      "instance Ref = M(side: Pick)", "instance Single = One(side: @only)", "instance Valid = M(side: @center)"
+    ].join("\n");
+    const outcomes = (text: string, token: string, partial = false, revision = 1, multi = false) => {
+      const start = text.lastIndexOf(token);
+      expect(start).toBeGreaterThan(0);
+      const selection = { start, end: start + token.length - (partial ? 1 : 0) };
+      return ([1, -1] as const).map(direction => queryDslSourceValueStepIntent({
+        source: { normalizedSource: text, sourceRevision: revision }, semantic: { sourceRevision: 1, compiled: compile(text) },
+        selections: multi ? [selection, selection] : [selection], direction
+      }).kind);
+    };
+    for (const token of ["Pick", "@only"]) expect(outcomes(source, token)).toEqual(["noop", "noop"]);
+    expect(outcomes(source, "@center", true)).toEqual(["noop", "noop"]);
+    expect(outcomes(source, "@center", false, 2)).toEqual(["none", "none"]);
+    expect(outcomes(source, "@center", false, 1, true)).toEqual(["none", "none"]);
+    for (const token of ['"@center"', "@invalid"]) {
+      expect(outcomes(source.replace("@center", token), token)).toEqual(["noop", "noop"]);
+    }
+  });
+
   const matrix = [
     { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11, steps: [fontSize: 0.1])', "}"], token: "42", kind: "none" },
     { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11, steps: [fontSize: 0.1])', "}"], token: "11", kind: "noop" },

@@ -11,6 +11,18 @@ export const placeAngleAttrKey = "angle";
 export const placeMirrorAttrKey = "mirror";
 export const placeMirrorValues = ["false", "true", "both"] as const;
 
+// Order is the authored Value Step order; dimensions are millimetres.
+export const printPaperOptions = [
+  { id: "a4", widthMm: 210, heightMm: 297 },
+  { id: "a3", widthMm: 297, heightMm: 420 }
+] as const;
+export const printPaperValues = printPaperOptions.map(option => option.id);
+export const printOrientationValues = ["portrait", "landscape"] as const;
+
+export const outputChoiceOptions = (kind: "place" | "print", key: string | null): readonly string[] | null =>
+  kind === "place" ? (key === placeMirrorAttrKey ? placeMirrorValues : null)
+    : key === "paper" ? printPaperValues : key === "orientation" ? printOrientationValues : null;
+
 export const printOverlapAttrKey = "overlap";
 export const svgMarginAttrKey = "margin";
 

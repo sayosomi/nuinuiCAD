@@ -1,5 +1,5 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { DEFAULT_SOURCE_LAYER_ID, geometryValueOccurrenceKey, propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
+import { DEFAULT_SOURCE_LAYER_ID, geometryValueOccurrenceKey, printPaperOptions, propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -242,8 +242,8 @@ export type OutputPlan = {
     viewBox: { x: number; y: number; width: number; height: number };
   };
   print?: {
-    paper: "a4" | "a3";
-    orientation: "portrait" | "landscape";
+    paper: PrintOutput["paper"];
+    orientation: PrintOutput["orientation"];
     paperWidthMm: number;
     paperHeightMm: number;
     overlapMm: number;
@@ -1330,8 +1330,8 @@ type ResolvedOutputPlanMetadata = {
   | { kind: "svg"; marginMm: number }
   | {
       kind: "print";
-      paper: "a4" | "a3";
-      orientation: "portrait" | "landscape";
+      paper: PrintOutput["paper"];
+      orientation: PrintOutput["orientation"];
       paperWidthMm: number;
       paperHeightMm: number;
       overlapMm: number;
@@ -1567,7 +1567,8 @@ export const buildOutputPlan = ({
       marginMm
     }, placements);
   }
-  const paperBase = output.paper === "a4" ? { widthMm: 210, heightMm: 297 } : { widthMm: 297, heightMm: 420 };
+  const paperBase = printPaperOptions.find(option => option.id === output.paper);
+  if (!paperBase) throw new OutputPlanError(`Unsupported print paper: ${output.paper}.`);
   const paperWidthMm = output.orientation === "landscape" ? paperBase.heightMm : paperBase.widthMm;
   const paperHeightMm = output.orientation === "landscape" ? paperBase.widthMm : paperBase.heightMm;
   const overlapMm = resolveNumeric({ value: output.overlap, occurrence: propertyBindingOccurrenceKey(outputIndex, "overlap"), compiledDocument, evaluation });

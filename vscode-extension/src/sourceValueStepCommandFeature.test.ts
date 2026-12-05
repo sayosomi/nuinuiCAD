@@ -177,6 +177,52 @@ describe("VS Code Source Value Step feature", () => {
     feature.dispose();
   });
 
+  it.each([
+    ["nui 1\ngroup G {\n}\nlayout L {\n  place G(at: (0, 0), mirror: both)\n}\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)", "a4", "a3"],
+    ["nui 1\nmodule M(side: choice(left, center, right)) {\n}\ninstance I = M(side: @left)", "@left", "@center"]
+  ])("#1832 invokes the canonical choice query only for explicit commands (%s)", async (source, token, next) => {
+    const start = source.lastIndexOf(token);
+    const { editor, document, source: currentSource } = createEditor(source, start);
+    const session = createLanguageAnalysisSession(source);
+    const sessionFor = vi.fn(() => session);
+    const plan = vi.spyOn(session, "sourceValueStepIntentForSelection");
+    const graphAuthorityFor = vi.fn(async () => null);
+    const getText = vi.spyOn(document, "getText");
+    mocks.activeTextEditor = editor;
+    const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: sessionFor, graphAuthorityFor });
+    const passive = async () => {
+      mocks.activeEditorListeners.forEach(listener => listener(editor));
+      mocks.selectionListeners.forEach(listener => listener({ textEditor: editor }));
+      mocks.documentChangeListeners.forEach(listener => listener({ document }));
+      mocks.documentCloseListeners.forEach(listener => listener(document));
+      await flush();
+    };
+    await passive();
+    expect(getText).not.toHaveBeenCalled();
+    expect(sessionFor).not.toHaveBeenCalled();
+    expect(plan).not.toHaveBeenCalled();
+    expect(graphAuthorityFor).not.toHaveBeenCalled();
+    const forward = mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)!;
+    await forward();
+    expect(plan).toHaveBeenCalledExactlyOnceWith({ start, end: start }, 1);
+    expect(currentSource()).toBe(source.slice(0, start) + next + source.slice(start + token.length));
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    await passive();
+    expect(plan).toHaveBeenCalledTimes(1);
+    expect(sessionFor).toHaveBeenCalledTimes(1);
+    editor.selections = [editor.selection]; // Mirror the real TextEditor selection setter.
+    await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID)!();
+    expect(plan).toHaveBeenNthCalledWith(2, { start, end: start + next.length }, -1);
+    expect(currentSource()).toBe(source);
+    expect(editor.edit).toHaveBeenCalledTimes(2);
+    await passive();
+    expect(plan).toHaveBeenCalledTimes(2);
+    expect(sessionFor).toHaveBeenCalledTimes(2);
+    expect(graphAuthorityFor).not.toHaveBeenCalled();
+    expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
+    feature.dispose();
+  });
+
   it("#1830 delegates a plain numeric value to the standard forward command", async () => {
     const source = "nui 1\nconst Size: number = 4";
     const { editor } = createEditor(source, source.lastIndexOf("4"));

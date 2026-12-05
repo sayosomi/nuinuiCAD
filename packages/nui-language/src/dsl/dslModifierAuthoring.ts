@@ -7,12 +7,17 @@ import type { DslSpan } from "./dslTypes";
 import { IDENTIFIER_PATTERN, scanScalarSourceLiteral } from "../scalars/literalScanner";
 import { choiceAfterStep, stepDslNumericLiteral, type DslValueStepDirection } from "./dslValueStep";
 
+const visibleOptions = ["true", "false"] as const;
+const lineTypeOptions = ["solid", "dashed", "dotted"] as const;
+const noFill = "none";
+const themeColorOptions = ["foreground", "muted", "accent", "info", "warning", "error"] as const;
+
 export const modifierPropertySchema = [
-  { key: "visible", kind: "choice", options: ["true", "false"] },
+  { key: "visible", kind: "choice", options: visibleOptions },
   { key: "width", kind: "numeric", unit: "px", step: 0.1, options: ["0px", "0.5px", "1px", "1.5px", "2px"] },
-  { key: "lineType", kind: "choice", options: ["solid", "dashed", "dotted"] },
-  { key: "color", kind: "color", options: ["foreground", "muted", "accent", "info", "warning", "error"] },
-  { key: "fill", kind: "color", options: ["foreground", "muted", "accent", "info", "warning", "error", "none"] },
+  { key: "lineType", kind: "choice", options: lineTypeOptions },
+  { key: "color", kind: "color", options: themeColorOptions },
+  { key: "fill", kind: "color", options: [...themeColorOptions, noFill] },
   { key: "fillOpacity", kind: "numeric", step: 0.1, options: ["0", "0.25", "0.5", "0.75", "1"] }
 ] as const;
 
@@ -24,8 +29,8 @@ export type ModifierValueParseFailure = { message: string; code: string };
 export const modifierPropertyMetadata = (key: string) =>
   modifierPropertySchema.find((property) => property.key === key) ?? null;
 
-const styles = new Set<DrawingModifierStrokeStyle>(["solid", "dashed", "dotted"]);
-const themeRoles = new Set(["foreground", "muted", "accent", "info", "warning", "error"] as const);
+const styles = new Set<string>(lineTypeOptions);
+const themeRoles = new Set<string>(themeColorOptions);
 const fixedColor = /^#[0-9a-fA-F]{6}$/;
 
 export const parseModifierWidthValue = (value: string): { value: number } | ModifierValueParseFailure => {
@@ -37,30 +42,30 @@ export const parseModifierWidthValue = (value: string): { value: number } | Modi
 };
 
 export const parseModifierLineTypeValue = (value: string): { value: DrawingModifierStrokeStyle } | ModifierValueParseFailure =>
-  styles.has(value as DrawingModifierStrokeStyle)
+  styles.has(value)
     ? { value: value as DrawingModifierStrokeStyle }
-    : { message: "style の lineType は solid / dashed / dotted のいずれかで指定してください。", code: "style-line-type-invalid" };
+    : { message: `style の lineType は ${lineTypeOptions.join(" / ")} のいずれかで指定してください。`, code: "style-line-type-invalid" };
 
 export const parseModifierVisibleValue = (value: string): { value: boolean } | ModifierValueParseFailure =>
-  value === "true" ? { value: true } : value === "false"
-    ? { value: false }
-    : { message: "style の visible は true / false のいずれかで指定してください。", code: "style-visible-invalid" };
+  (visibleOptions as readonly string[]).includes(value)
+    ? { value: value === "true" }
+    : { message: `style の visible は ${visibleOptions.join(" / ")} のいずれかで指定してください。`, code: "style-visible-invalid" };
 
 export const parseModifierColorValue = (value: string): { value: DrawingModifierStrokeColor } | ModifierValueParseFailure => {
-  if (themeRoles.has(value as never)) return { value: { kind: "themeRole", role: value as DrawingModifierStrokeColor & { role: never }["role"] } };
+  if (themeRoles.has(value)) return { value: { kind: "themeRole", role: value as (typeof themeColorOptions)[number] } };
   if (value.startsWith("#")) {
     return fixedColor.test(value)
       ? { value: { kind: "fixed", hex: value.toLowerCase() } }
       : { message: "style の color 固定色は #RRGGBB の形式で指定してください。", code: "style-color-fixed-invalid" };
   }
-  return { message: "style の color は foreground / muted / accent / info / warning / error または #RRGGBB で指定してください。", code: "style-color-invalid" };
+  return { message: `style の color は ${themeColorOptions.join(" / ")} または #RRGGBB で指定してください。`, code: "style-color-invalid" };
 };
 
 export const parseModifierFillValue = (value: string): { value: DrawingModifierFill } | ModifierValueParseFailure => {
-  if (value === "none") return { value: { kind: "none" } };
+  if (value === noFill) return { value: { kind: "none" } };
   const parsed = parseModifierColorValue(value);
   return "message" in parsed
-    ? { message: "style の fill は foreground / muted / accent / info / warning / error、#RRGGBB、または none で指定してください。", code: "style-fill-invalid" }
+    ? { message: `style の fill は ${themeColorOptions.join(" / ")}、#RRGGBB、または ${noFill} で指定してください。`, code: "style-fill-invalid" }
     : { value: parsed.value };
 };
 
@@ -77,7 +82,7 @@ export const modifierConstReference = (key: string, value: string): string | nul
   const name = value.trim();
   if (IDENTIFIER_PATTERN.exec(name)?.[0] !== name) return null;
   if ((key === "color" || key === "fill") &&
-      (themeRoles.has(name as never) || name === "none")) return null;
+      (themeRoles.has(name) || name === noFill)) return null;
   return name;
 };
 
@@ -140,7 +145,7 @@ export const modifierPropertyAuthoringTokens = (key: string, value: string, valu
   }
   if (key === "lineType") return [{ kind: "style", span: { start, end: start + trimmed.length } }];
   if (key === "color" || key === "fill") {
-    return [{ kind: trimmed.startsWith("#") ? "fixedColor" : trimmed === "none" ? "value" : "themeRole", span: { start, end: start + trimmed.length } }];
+    return [{ kind: trimmed.startsWith("#") ? "fixedColor" : trimmed === noFill ? "value" : "themeRole", span: { start, end: start + trimmed.length } }];
   }
   if (key === "visible") return [{ kind: "value", span: { start, end: start + trimmed.length } }];
   if (key === "fillOpacity") return [{ kind: "value", span: { start, end: start + trimmed.length } }];
@@ -181,7 +186,7 @@ export const resolveModifierValueStep = (
     return insert && insert !== value ? { insert } : null;
   }
 
-  if ((key === "color" || key === "fill") && metadata.kind === "color" && tokenKind === "themeRole") {
+  if ((key === "color" || key === "fill") && metadata.kind === "color" && (tokenKind === "themeRole" || (key === "fill" && tokenKind === "value"))) {
     const insert = choiceAfterStep(value, metadata.options, direction);
     return insert && insert !== value ? { insert } : null;
   }

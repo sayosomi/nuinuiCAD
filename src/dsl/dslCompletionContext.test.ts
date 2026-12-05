@@ -318,7 +318,15 @@ describe("dslCompletionContextAt", () => {
       const other = "line P = mirrorCopy(axis1: (0, 0), axis2: (0, 1), baseLines: [L])";
       expect(dslCompletionContextAt(other, at(other, "mirrorCopy"))).not.toMatchObject({ candidateKind: "literal" });
       const layoutLine = "print Output(layout: Layout1, layers: [default], paper: a4, overlap: 0)";
-      expect(dslCompletionContextAt(layoutLine, at(layoutLine, "a4"))).toBeNull();
+      expect(dslCompletionContextAt(layoutLine, at(layoutLine, "a4"))).toMatchObject({
+        kind: "keyword", candidateKind: "literal", options: ["a4", "a3"]
+      });
+      const orientation = "print Output(layout: Layout1, orientation: land)";
+      expect(dslCompletionContextAt(orientation, at(orientation, "land"))).toMatchObject({
+        kind: "keyword", candidateKind: "literal", options: ["portrait", "landscape"]
+      });
+      const quotedPaper = 'print Output(layout: Layout1, paper: "a4")';
+      expect(dslCompletionContextAt(quotedPaper, at(quotedPaper, "a4"))).toBeNull();
     });
   });
 
