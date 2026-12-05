@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AutomationDocument } from "@nuinuicad/nui-language/document";
-import type { DslDiagnostic } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, type DslDiagnostic } from "@nuinuicad/nui-language";
 import {
   compilerDiagnosticsForState,
   toCompilerDiagnostic
@@ -91,11 +91,13 @@ describe("VS Code compiler diagnostics adapter", () => {
     });
   });
 
-  it("flows lint warnings through the same production diagnostic adapter", () => {
+  it("projects explicitly inspected lint through the production diagnostic adapter", () => {
     const source = "nui 1\nconst Unused: number = 1\n";
     const document = AutomationDocument.fromSource(source);
 
-    expect(compilerDiagnosticsForState(document.getSource(), document.getState())).toEqual([
+    expect(compilerDiagnosticsForState(document.getSource(), document.getState())).toEqual([]);
+    expect(analyzeDslLintDiagnostics(document.getState().currentCompiled)
+      .map(warning => toCompilerDiagnostic(source, warning))).toEqual([
       expect.objectContaining({
         severity: "warning",
         code: "unused-typed-declaration",

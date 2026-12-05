@@ -35,9 +35,9 @@ import {
   outputPreviewSourceDiagnosticIdentityMatchesFor
 } from "../../src/vscode/outputPreviewDiagnostics";
 import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
-import { sourceOwnerForRuntimeElementId, type DslDiagnostic } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, sourceOwnerForRuntimeElementId, type DslDiagnostic } from "@nuinuicad/nui-language";
 import type { NormalizedSourceRange } from "@nuinuicad/nui-language";
-import { qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
+import { currentCompiledSemanticSnapshotFor, qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
 import { RustEvaluationProcess } from "./rustEvaluationProcess";
 import { RustEvaluationProcessOwner } from "./rustEvaluationProcessOwner";
 import {
@@ -673,6 +673,13 @@ export const activate = (
   let lastActiveCanvasSession: DocumentSession | null = null;
   const coordinatePointCreationModeRuns = new Map<DocumentSession, number>();
   const surfaceDiagnosticsByUri = new Map<string, vscode.Diagnostic[]>();
+  const explicitUnusedItemsByUri = new Map<string, {
+    isCurrent: () => boolean;
+    diagnostics: vscode.Diagnostic[];
+  }>();
+  const unusedItemsRequestByDocument = new WeakMap<vscode.TextDocument, object>();
+  let latestUnusedItemsRequest: object | undefined;
+  let unusedItemsDisposed = false;
   const multiDocumentDiagnosticsByRoot = new Map<string, Map<string, vscode.Diagnostic[]>>();
   const compilerFailuresByDocument = new WeakMap<vscode.TextDocument, {
     documentVersion: number; message: string; graphOnly: boolean
@@ -1555,9 +1562,13 @@ export const activate = (
       const multiDocumentDiagnostics = [...multiDocumentDiagnosticsByRoot.values()]
         .flatMap((byUri) => byUri.get(key) ?? []);
       const surfaceDiagnostics = surfaceDiagnosticsByUri.get(key) ?? [];
+      const unusedItems = explicitUnusedItemsByUri.get(key);
+      const hasCurrentUnusedItems = unusedItems?.isCurrent() ?? false;
+      if (unusedItems && !hasCurrentUnusedItems) explicitUnusedItemsByUri.delete(key);
       compilerDiagnosticCollection.set(diagnosticUriForKey(key), [
         ...surfaceDiagnostics,
-        ...multiDocumentDiagnostics
+        ...multiDocumentDiagnostics,
+        ...(hasCurrentUnusedItems ? unusedItems?.diagnostics ?? [] : [])
       ]);
     }
   };
@@ -1752,6 +1763,115 @@ export const activate = (
     surfaceDiagnosticsByUri.set(key, surfaceDiagnostics);
     refreshDiagnosticCollectionFor(affectedUris);
     surfaceFeedbackDiagnostics.refreshSourceLocations();
+  };
+
+  const findUnusedItemsCommand = vscode.commands.registerCommand("nuinuiCAD.findUnusedItems", async () => {
+    const document = activeNuiTextEditorForCommand()?.document;
+    if (!document || unusedItemsDisposed) return;
+    const key = documentKey(document);
+    const version = document.version;
+    const rawSource = document.getText();
+    const normalizedSource = normalizedSourceFor(rawSource);
+    const request = {};
+    unusedItemsRequestByDocument.set(document, request);
+    latestUnusedItemsRequest = request;
+
+    const documentIsCurrent = (): boolean =>
+      !unusedItemsDisposed &&
+      openDocumentAnalysis.isOpen(document) &&
+      documentKey(document) === key &&
+      document.version === version &&
+      document.getText() === rawSource;
+    // A newer inspection in another Source supersedes pending work, not
+    // warnings already published for a still-current document.
+    const canFinishRequest = (): boolean =>
+      latestUnusedItemsRequest === request &&
+      unusedItemsRequestByDocument.get(document) === request &&
+      activeNuiTextEditorForCommand()?.document === document &&
+      documentIsCurrent();
+    const reportUnavailable = () => {
+      if (!canFinishRequest()) return;
+      if (explicitUnusedItemsByUri.delete(key)) refreshDiagnosticCollectionFor(new Set([key]));
+      const japanese = extensionDisplayLanguage().toLowerCase().split("-")[0] === "ja";
+      void vscode.window.showWarningMessage(japanese
+        ? "現在のソースでは未使用項目を検出できません。"
+        : "Cannot find unused items in the current Source.");
+    };
+
+    // Borrow the existing Source authority; never acquire a session or ask
+    // the graph host to build one just to run this optional inspection.
+    const session = openDocumentAnalysis.peek(document);
+    const host = activeVscodeMultiDocumentHost();
+    const state = host?.diagnosticsStateFor(document);
+    if (!host || !session || session.getSource() !== rawSource ||
+        state?.status !== "current" || state.documentVersion !== version ||
+        compilerFailuresByDocument.get(document)?.documentVersion === version) {
+      reportUnavailable();
+      return;
+    }
+    const sourceRevision = session.getSourceRevision();
+    const graph = state.owner === "multi-document" ? state.snapshot : undefined;
+    const compiled = graph
+      ? graph.compiled
+      : currentCompiledSemanticSnapshotFor(session)?.compiled;
+    if (!compiled ||
+        compiled.spans.sourceMap.source !== normalizedSource ||
+        compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
+        graph?.diagnostics.some(diagnostic => diagnostic.severity === "error")) {
+      reportUnavailable();
+      return;
+    }
+
+    // Published warnings remain valid until Source authority changes.
+    // Reinspection owns only the in-flight result, not the prior publication.
+    const authorityIsCurrent = (): boolean => {
+      if (!documentIsCurrent() || activeVscodeMultiDocumentHost() !== host ||
+          openDocumentAnalysis.peek(document) !== session ||
+          session.getSource() !== rawSource ||
+          session.getSourceRevision() !== sourceRevision ||
+          compilerFailuresByDocument.get(document)?.documentVersion === version) return false;
+      const latest = host.diagnosticsStateFor(document);
+      if (latest.status !== "current" || latest.documentVersion !== version ||
+          latest.rootGeneration !== state.rootGeneration || latest.owner !== state.owner) return false;
+      return graph
+        ? latest.owner === "multi-document" && latest.snapshot === graph
+        : currentCompiledSemanticSnapshotFor(session)?.compiled === compiled;
+    };
+    const proveSavedGraph = async (): Promise<boolean> => {
+      try {
+        return !!graph && await host.isSavedGraphSnapshotCurrent(document, graph);
+      } catch {
+        // A failed saved proof must not be presented as a successful empty inspection.
+        return false;
+      }
+    };
+    const canPublish = () => canFinishRequest() && authorityIsCurrent();
+    if (!canPublish() || graph && (!(await proveSavedGraph()) || !canPublish())) {
+      reportUnavailable();
+      return;
+    }
+
+    let available = true;
+    const warnings = analyzeDslLintDiagnostics(compiled, () => { available = false; });
+    const diagnostics = warnings
+      .map(warning => toCompilerDiagnostic(rawSource, warning))
+      .filter((warning): warning is CompilerDiagnostic => warning !== null)
+      .map(warning => toVscodeDiagnostic(document, warning));
+    // Saved bytes can change while lint is computing, before VS Code's
+    // watcher publishes an invalidation. Re-prove them at the commit boundary.
+    if (!available || !canPublish() || graph && (!(await proveSavedGraph()) || !canPublish())) {
+      reportUnavailable();
+      return;
+    }
+    explicitUnusedItemsByUri.set(key, { isCurrent: authorityIsCurrent, diagnostics });
+    refreshDiagnosticCollectionFor(new Set([key]));
+  });
+  const unusedItemsLifecycle = {
+    dispose: () => {
+      unusedItemsDisposed = true;
+      latestUnusedItemsRequest = undefined;
+      explicitUnusedItemsByUri.clear();
+    }
   };
 
   const publishCompilerDiagnostics = (document: vscode.TextDocument): void => {
@@ -2353,6 +2473,8 @@ export const activate = (
     if (!isSupportedNuiDocument(event.document) || !openDocumentAnalysis.isOpen(event.document)) return;
     if (event.contentChanges.length > 0) {
       const key = documentKey(event.document);
+      unusedItemsRequestByDocument.delete(event.document);
+      if (explicitUnusedItemsByUri.delete(key)) refreshDiagnosticCollectionFor(new Set([key]));
       openDocumentAnalysis.clearRuntimeDiagnostics(event.document);
       observationFeature.invalidateDocumentRuntime(key);
       handleCoordinatePointConversionDocumentChange(event.document);
@@ -2369,6 +2491,8 @@ export const activate = (
     handleInlineModuleDocumentClose(document);
     handleExtractModuleDocumentClose(document);
     const key = documentKey(document);
+    unusedItemsRequestByDocument.delete(document);
+    explicitUnusedItemsByUri.delete(key);
     const previousMultiDocumentDiagnostics = multiDocumentDiagnosticsByRoot.get(key);
     const affectedUris = new Set<string>([
       key,
@@ -2447,6 +2571,8 @@ export const activate = (
   };
   refreshColorProvider();
   context.subscriptions.push(
+    findUnusedItemsCommand,
+    unusedItemsLifecycle,
     compilerDiagnosticCollection,
     surfaceFeedbackDiagnostics,
     observationFeature,
