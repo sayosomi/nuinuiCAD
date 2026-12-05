@@ -181,3 +181,39 @@ export const clearTextLayoutCacheForTests = () => {
   emLayoutCache.clear();
   cachedCodepointCount = 0;
 };
+
+type TextLayoutPoint = Readonly<{ x: number; y: number }>;
+
+/** Rotate a local label offset about its authored anchor in a Y-up plane. */
+export const rotateTextLayoutOffset = ({ x, y }: TextLayoutPoint, angleDeg: number): TextLayoutPoint => {
+  const angle = angleDeg % 360;
+  const negate = (value: number) => value === 0 ? 0 : -value;
+  switch (angle) {
+    case 0: return { x, y };
+    case 90:
+    case -270: return { x: negate(y), y: x };
+    case 180:
+    case -180: return { x: negate(x), y: negate(y) };
+    case 270:
+    case -90: return { x: y, y: negate(x) };
+    default: {
+      const radians = angle * Math.PI / 180;
+      const cosine = Math.cos(radians);
+      const sine = Math.sin(radians);
+      return { x: x * cosine - y * sine, y: x * sine + y * cosine };
+    }
+  }
+};
+
+export const rotatedTextBlockOffsets = (
+  layout: Pick<LogicalTextLayout, "width" | "height">,
+  angleDeg: number
+): readonly [TextLayoutPoint, TextLayoutPoint, TextLayoutPoint, TextLayoutPoint] => {
+  const { width, height } = layout;
+  return [
+    { x: 0, y: 0 },
+    rotateTextLayoutOffset({ x: width, y: 0 }, angleDeg),
+    rotateTextLayoutOffset({ x: width, y: -height }, angleDeg),
+    rotateTextLayoutOffset({ x: 0, y: -height }, angleDeg)
+  ];
+};

@@ -4,6 +4,7 @@ import { compileDslDocument } from "@nuinuicad/nui-language";
 import { documentDslRefs, serializeElementsToDsl } from "@nuinuicad/nui-language";
 import { serializeElementStatementBlock, serializeElementStatementLogical } from "@nuinuicad/nui-language";
 import { UNCLOSED_CALL_CODE } from "@nuinuicad/nui-language";
+import { compileCanonicalText, compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 
 describe("DSL compiler", () => {
   it("serializes an omitted bezierExtremePoint segmentIndex as canonical zero", () => {
@@ -82,6 +83,34 @@ describe("DSL compiler", () => {
       text: "一行目\n二行目",
       anchor: null
     });
+  });
+
+  it("preserves an omitted label angle without collapsing explicit zero", () => {
+    const source = [
+      'text DefaultOrientation = label(text: "AB", anchor: (7, 6), size: 4)',
+      'text ExplicitZero = label(text: "AB", anchor: (7, 6), size: 4, angleDeg: 0)',
+      'text MirroredAngle = label(text: "AB", anchor: (7, 6), size: 4, angleDeg: -30)'
+    ];
+    const result = compileDslToElements(source.join("\n"), { elements: [] });
+    expect(result.diagnostics).toEqual([]);
+    const [omitted, zero, negative] = result.elements;
+    expect(omitted).not.toHaveProperty("angleDeg");
+    expect(zero).toMatchObject({ angleDeg: 0 });
+    expect(negative).toMatchObject({ angleDeg: -30 });
+    const refs = documentDslRefs(result.elements);
+    expect(result.elements.map(element => serializeElementStatementLogical(element, refs))).toEqual(source);
+  });
+
+  it("clears the authored angle when a later source revision removes the argument", () => {
+    const baseline = 'nui 1\ntext Note = label(text: "AB", anchor: (7, 6), size: 4)';
+    const previous = compileFreshCanonicalText(baseline.replace("size: 4)", "size: 4, angleDeg: 90)"));
+    expect(previous.diagnostics).toEqual([]);
+    expect(previous.doc?.document.elements[0]).toMatchObject({ angleDeg: 90 });
+    if (!previous.doc) throw new Error("Expected a compiled label");
+    const next = compileCanonicalText(previous, baseline);
+    expect(next.diagnostics).toEqual([]);
+    expect(next.doc.document.elements[0]?.id).toBe(previous.doc.document.elements[0]?.id);
+    expect(next.doc.document.elements[0]).not.toHaveProperty("angleDeg");
   });
 
   it("updates existing elements by stable id", () => {

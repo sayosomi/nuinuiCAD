@@ -314,7 +314,8 @@ export const remapElementReferences = (source: CadElement, idMap: Map<ElementId,
       return {
         ...element,
         anchor: element.anchor ? remapPointAnchor(element.anchor, idMap) : null,
-        fontSize: remapNumericValue(element.fontSize, idMap)
+        fontSize: remapNumericValue(element.fontSize, idMap),
+        ...(element.angleDeg === undefined ? {} : { angleDeg: remapNumericValue(element.angleDeg, idMap) })
       };
   }
 };

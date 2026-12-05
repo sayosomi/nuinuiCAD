@@ -3,7 +3,7 @@ import { isContainerElement } from "@nuinuicad/nui-language";
 import { effectiveVisibleElementIdsForProfile, visibilityProfileById } from "@nuinuicad/nui-language";
 import { runtimeOnlyElementTypes } from "../types/geometry";
 import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
-import { resolveLogicalTextLayout } from "./textLayout";
+import { resolveLogicalTextLayout, rotatedTextBlockOffsets } from "./textLayout";
 import type {
   CadElement,
   ComputedArcLine,
@@ -340,10 +340,9 @@ export const canvasDrawingBoundsForVisibleIds = ({
         if (!geometry.anchor) break;
         const extent = canvasTextDrawableExtent(geometry);
         if (!extent) break;
-        // Authored anchors are the logical block's upper-left in drafting
-        // coordinates, so its line block extends downward along negative Y.
-        bounds = includePoint(bounds, geometry.anchor.x, geometry.anchor.y - extent.height);
-        bounds = includePoint(bounds, geometry.anchor.x + extent.width, geometry.anchor.y);
+        for (const corner of rotatedTextBlockOffsets(extent, geometry.angleDeg ?? 0)) {
+          bounds = includePoint(bounds, geometry.anchor.x + corner.x, geometry.anchor.y + corner.y);
+        }
         break;
       }
       case "image":

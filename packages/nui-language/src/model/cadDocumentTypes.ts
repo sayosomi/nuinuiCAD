@@ -521,6 +521,7 @@ export type TextElement = CadElementBase & {
   text: string;
   anchor: PointAnchor | null;
   fontSize: NumericValue;
+  angleDeg?: NumericValue;
 };
 
 export type GroupElement = CadElementBase & {

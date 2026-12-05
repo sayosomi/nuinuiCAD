@@ -403,6 +403,7 @@ fn remap_element_references(
             // already no-ops on a non-object value, so no extra guard is needed.
             remap_point_anchor_field(object, "anchor", id_map, scope);
             remap_numeric_field(object, "fontSize", id_map);
+            remap_numeric_field(object, "angleDeg", id_map);
         }
         _ => {}
     }

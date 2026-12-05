@@ -541,6 +541,7 @@ interpreted, and where its restrictions matter.
 | `text` | string | yes | no | — |
 | `anchor` | point?; coordinates allowed | no | no | — |
 | `size` | number | no | no | — |
+| `angleDeg` | number | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `steps` | — | no | no | steps |

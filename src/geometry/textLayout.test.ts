@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   clearTextLayoutCacheForTests,
   resolveLogicalTextLayout,
+  rotatedTextBlockOffsets,
+  rotateTextLayoutOffset,
   textLayoutCacheSizeForTests
 } from "./textLayout";
 
@@ -25,6 +27,24 @@ describe("shared logical text layout", () => {
     const mixed = resolveLogicalTextLayout("AB日本", 4);
     expect(mixed.lines[0]?.graphemeRuns.map((run) => run.startX)).toEqual([0, 2.48, 4.96, 8.96]);
     expect(mixed.width).toBe(12.96);
+  });
+
+  it("rotates label baselines and the full block about the upper-left anchor", () => {
+    const layout = resolveLogicalTextLayout("AB\n日本", 4);
+    expect(layout.lines.map(line => rotateTextLayoutOffset({ x: 0, y: line.baselineY }, 90))).toEqual([
+      { x: 3.2, y: 0 }, { x: 8, y: 0 }
+    ]);
+    expect(rotatedTextBlockOffsets(layout, 90)).toEqual([
+      { x: 0, y: 0 }, { x: 0, y: 8 }, { x: 8.8, y: 8 }, { x: 8.8, y: 0 }
+    ]);
+    const testPoint = { x: 8, y: -8.8 };
+    const positive = rotateTextLayoutOffset(testPoint, 30);
+    expect(positive.x).toBeCloseTo(4 * Math.sqrt(3) + 4.4);
+    expect(positive.y).toBeCloseTo(4 - 4.4 * Math.sqrt(3));
+    const negative = rotateTextLayoutOffset(testPoint, -30);
+    expect(negative.x).toBeCloseTo(4 * Math.sqrt(3) - 4.4);
+    expect(negative.y).toBeCloseTo(-4 - 4.4 * Math.sqrt(3));
+    expect(rotateTextLayoutOffset(testPoint, 360)).toEqual(testPoint);
   });
 
   it("preserves spaces, empty lines, trailing newlines, and normalized line endings", () => {

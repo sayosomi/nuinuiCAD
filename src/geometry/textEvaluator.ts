@@ -26,6 +26,23 @@ export const evaluateTextElement = (
     return true;
   }
 
+  const angleDeg = element.angleDeg === undefined ? 0 : numericError(
+    element,
+    element.angleDeg,
+    context.computedGeometry,
+    context.elementsById,
+    context.errors,
+    context.localVariables.localVariableValues,
+    context.localVariables.localVariableNames,
+    context.disabledByGroupId,
+    context.elements
+  );
+  if (angleDeg === undefined) return true;
+  if (!Number.isFinite(angleDeg)) {
+    context.errors.push(geometryError(element, `${element.name} の文字角度は有限値で指定してください。`));
+    return true;
+  }
+
   // Source-authored nui 1 text interpolation is compiled before evaluation.
   // A raw element without that compiled entry is literal text; it is never
   // interpreted through the removed document-variable expression lane.
@@ -84,7 +101,8 @@ export const evaluateTextElement = (
     name: element.name,
     text: text.text ?? "",
     anchor: anchor ?? null,
-    fontSize
+    fontSize,
+    angleDeg
   };
   context.computedGeometry.set(element.id, computed);
   return true;

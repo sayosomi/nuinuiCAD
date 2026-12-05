@@ -331,6 +331,7 @@ export type ComputedText = {
   text: string;
   anchor: ComputedPoint | null;
   fontSize: number;
+  angleDeg?: number;
 };
 
 export type ComputedGeometry =

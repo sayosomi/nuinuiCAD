@@ -1952,9 +1952,16 @@ literal braces.
 ## Text label layout
 
 A label's authored `anchor` is the top-left corner of its logical text block in
-Y-up drafting coordinates. For font size `s`, the first baseline is at
-`anchor + (0, -0.8s)`; later line baselines are each `1.2s` farther down. The
-logical block provides approximate bounds for Canvas selection and fitting.
+Y-up drafting coordinates. For font size `s`, the first baseline has local
+offset `(0, -0.8s)`; later line baselines are each `1.2s` farther down.
+The optional numeric `angleDeg` rotates the whole label about that unchanged
+anchor. Positive angles are counterclockwise in Y-up coordinates; omission is
+equivalent to zero. A supplied angle must resolve to a finite number. No
+readability correction changes the authored orientation. The rotated logical
+block provides approximate bounds for Canvas selection and fitting; selection
+uses the rotated block, not its axis-aligned enclosing rectangle. The label
+rotation applies before the existing Output placement transform (including
+its mirror, scale, and rotation).
 Canvas, previews, and SVG lay out each complete line in the renderer's normal
 text flow using the existing font. They do not force individual glyph advances.
 Lines retain spaces and empty rows; CRLF and CR are treated as line breaks for
