@@ -7,6 +7,9 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFile
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
+import * as recordSemantics from "../../packages/nui-language/src/document/multiDocumentRecordSemantics";
+import * as publicApi from "../../packages/nui-language/src/document/multiDocumentPublicApi";
+import type { MultiDocumentGraphCoordinator } from "@nuinuicad/nui-language/workspace";
 
 const mocks = vi.hoisted(() => ({
   textDocuments: [] as TestDocument[],
@@ -3172,6 +3175,60 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   );
 
+  it.each(["language", "completion", "canvas"] as const)(
+    "#1846 rejects the %s consumer after its checked root is edited before handoff",
+    async consumer => {
+      const rootPath = "/workspace/issue-1846-handoff.nui";
+      const libraryPath = "/workspace/issue-1846-handoff-library.nui";
+      let source = [
+        "nui 1",
+        'import "./issue-1846-handoff-library.nui" as lib',
+        "instance Part = lib::Panel()",
+        "point Probe = coordinate(x: 20, y: 0)"
+      ].join("\n");
+      const fake = documentFor(rootPath, source);
+      fake.getText = () => source;
+      const document = asTextDocument(fake);
+      mocks.textDocuments = [fake];
+      mocks.files.set(libraryPath, encoder.encode("nui 1\nexport module Panel() {\n}"));
+      const host = createVscodeModuleMultiDocumentHost();
+      host.start();
+      try {
+        const snapshot = await host.languageSemanticSnapshotFor(document);
+        expect(snapshot?.sourceText).toBe(source);
+        const probe = latestCurrentPublicationFor(document.uri.toString())?.canvasRuntime?.preparedRustEvaluation.input.elements.find(element => element.name === "Probe");
+        if (!probe) throw new Error("missing Probe");
+        const read = () => consumer === "language" ? host.languageSemanticSnapshotFor(document)
+          : consumer === "completion" ? host.completionSemanticSnapshotFor(document)
+          : host.canvasSourceDefinitionFor(document, probe.id);
+        const initial = await read();
+        if (consumer === "canvas") expect(initial).toMatchObject({ handled: true, value: expect.any(Object) });
+        else expect(initial).not.toBeNull();
+
+        const internals = host as unknown as {
+          activateRootForConsumer: (document: vscode.TextDocument) => Promise<unknown>;
+        };
+        const original = internals.activateRootForConsumer.bind(host);
+        const handoff = vi.spyOn(internals, "activateRootForConsumer").mockImplementationOnce(async candidate => {
+          const checked = await original(candidate);
+          expect(checked).not.toBeNull();
+          queueMicrotask(() => {
+            source = source.replace("x: 20", "x: 30");
+            fake.version += 1;
+            fake.isDirty = true;
+            mocks.changeListeners[0]?.({ document: fake });
+          });
+          return checked;
+        });
+        expect(await read()).toEqual(consumer === "canvas" ? { handled: true, value: undefined } : null);
+        expect(handoff).toHaveBeenCalled();
+        expect((await host.languageSemanticSnapshotFor(document))?.sourceText).toBe(source);
+      } finally {
+        host.dispose();
+      }
+    }
+  );
+
   it("#1846 measures a 1500-line imported root edit burst against real graph and Canvas input", async () => {
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -3202,6 +3259,20 @@ describe("VS Code multi-document host lifecycle", () => {
         mocks.files.set(first, bytes);
         mocks.files.set(second, bytes);
         const host = createVscodeModuleMultiDocumentHost();
+        const { options, coordinator } = host as unknown as {
+          options: VscodeMultiDocumentHostOptions;
+          coordinator: MultiDocumentGraphCoordinator;
+        };
+        const compile = vi.spyOn(options, "semanticRootCompiler");
+        const bind = vi.spyOn(recordSemantics, "bindDocumentRecordSemantics");
+        const catalog = vi.spyOn(publicApi, "buildMultiDocumentPublicApiCatalog");
+        const rebuildOriginal = coordinator.rebuild.bind(coordinator);
+        const statuses: string[] = [];
+        const rebuild = vi.spyOn(coordinator, "rebuild").mockImplementation(async (...args) => {
+          const result = await rebuildOriginal(...args);
+          statuses.push(result.status);
+          return result;
+        });
         const phases: string[] = [];
         const observation = observeVscodeMultiDocumentGraphPhases(event => {
           if (event.documentUri === uri) phases.push(event.name);
@@ -3244,6 +3315,16 @@ describe("VS Code multi-document host lifecycle", () => {
           expect(published?.documentVersion).toBe(11);
           expect(published?.graph.valid).toBe(true);
           expect(published?.graph.nodes).toHaveLength(3);
+          expect(latest?.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+          const targetOffset = source.indexOf("first::Panel") + "first::".length + 1;
+          const links = handledValue(await host.provideDefinition(document, fake.positionAt(targetOffset)));
+          expect(links?.[0]).toMatchObject({
+            targetUri: expect.objectContaining({ fsPath: first }),
+            targetSelectionRange: {
+              start: expect.objectContaining({ line: 1, character: 14 }),
+              end: expect.objectContaining({ line: 1, character: 19 })
+            }
+          });
           const input = published?.canvasRuntime?.preparedRustEvaluation.input;
           if (!input) throw new Error("missing current Canvas evaluation input");
           const evaluated = await rust.evaluateInput(input);
@@ -3251,21 +3332,35 @@ describe("VS Code multi-document host lifecycle", () => {
           expect(evaluated.errors).toEqual([]);
           expect(evaluated.computedGeometry).toContainEqual(expect.objectContaining({ name: "Probe", kind: "point", x: 110, y: 0 }));
           const readsBeforeRelease = reads.length;
+          const bindsBeforeRelease = bind.mock.calls.length;
+          const catalogsBeforeRelease = catalog.mock.calls.length;
+          const compilesBeforeRelease = compile.mock.calls.length;
+          expect(bindsBeforeRelease).toBeGreaterThan(0);
+          expect(compilesBeforeRelease).toBeGreaterThan(0);
+          expect(catalogsBeforeRelease).toBeGreaterThan(0);
           release();
           await old;
           const starts = phases.filter(name => name === "graphBuildStarted").length;
           const prepared = phases.filter(name => name === "currentGraphPrepared").length;
           expect(prepared).toBe(1);
-          expect(starts).toBeGreaterThan(prepared);
+          expect(statuses).toEqual(["current", "stale"]);
+          expect(starts).toBe(2);
           if (trial > 0) samples.push({
-            starts, prepared, stale: starts - prepared,
+            starts, prepared, stale: statuses.filter(status => status === "stale").length,
             reads: reads.length, readsAfterOldRelease: reads.length - readsBeforeRelease,
+            recordBinds: bind.mock.calls.length, recordBindsAfterOldRelease: bind.mock.calls.length - bindsBeforeRelease,
+            catalogs: catalog.mock.calls.length, catalogsAfterOldRelease: catalog.mock.calls.length - catalogsBeforeRelease,
+            graphCompiles: compile.mock.calls.length, graphCompilesAfterOldRelease: compile.mock.calls.length - compilesBeforeRelease,
             finalCanvasMs: Number(finalCanvasMs.toFixed(2))
           });
         } finally {
           release();
           await old;
           observation.dispose();
+          rebuild.mockRestore();
+          catalog.mockRestore();
+          bind.mockRestore();
+          compile.mockRestore();
           readFile.mockRestore();
           host.dispose();
         }
@@ -3279,6 +3374,9 @@ describe("VS Code multi-document host lifecycle", () => {
       sourceSha256: createHash("sha256").update(sourceFor(10)).digest("hex"),
       warmups: 1, measuredRuns: samples
     }) + "\n");
+    for (const sample of samples) {
+      expect(sample).toMatchObject({ readsAfterOldRelease: 0, recordBindsAfterOldRelease: 0, catalogsAfterOldRelease: 0, graphCompilesAfterOldRelease: 0 });
+    }
   }, 30000);
 
   it("keeps a matching in-flight dependency read when a watcher echoes its saved identity", async () => {
