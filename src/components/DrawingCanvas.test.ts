@@ -1622,8 +1622,8 @@ describe("DrawingCanvas rendering", () => {
     ["Meta", { metaKey: true }],
     ["Ctrl", { ctrlKey: true }],
     ["Shift", { shiftKey: true }]
-  ])("keeps selection and focuses Canvas on a blank left click with %s", (_modifierLabel, modifiers) => {
-    const hostAdapter = createFakeCanvasHostAdapter();
+  ])("finishes a blank left click with %s without a Source focus handoff", (modifierLabel, modifiers) => {
+    const hostAdapter = createFakeCanvasHostAdapter({ selectedElementId: "point-a", selectedElementIds: ["point-a"] });
     const evaluation = evaluateElements(hostAdapter.elements);
     const view = render(createElement(DrawingCanvas, {
       evaluation,
@@ -1644,7 +1644,64 @@ describe("DrawingCanvas rendering", () => {
 
     expect(hostAdapter.clearCanvasSelection).not.toHaveBeenCalled();
     expect(viewport).toBe(document.activeElement);
+
+    fireEvent.pointerUp(viewport, {
+      button: 0,
+      buttons: 0,
+      clientX: 4,
+      clientY: 1,
+      pointerId: 1,
+      ...modifiers
+    });
+
+    expect(hostAdapter.clearCanvasSelection).toHaveBeenCalledTimes(modifierLabel === "no modifier" ? 1 : 0);
+    expect(hostAdapter.commitCanvasRectangleSelection).not.toHaveBeenCalled();
+    expect(hostAdapter.focusSourceEditor).not.toHaveBeenCalled();
+    expect(viewport).toBe(document.activeElement);
   });
+
+  it.each([false, true])("clears a blank release exactly once with native fallback (React blocked: %s)", async (blockReact) => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const block = (event: Event) => event.stopImmediatePropagation();
+    if (blockReact) {
+      container.addEventListener("pointerdown", block);
+      container.addEventListener("pointerup", block);
+    }
+    try {
+      const { viewport, hostAdapter } = renderWithHostAdapter({}, { nativePointerBoundaryFallback: true, container });
+      const blank = { pointerId: 73, clientX: 1, clientY: 1, button: 0 };
+      await act(async () => { fireEvent.pointerDown(viewport, { ...blank, buttons: 1 }); });
+      expect(hostAdapter.clearCanvasSelection).not.toHaveBeenCalled();
+      await act(async () => { fireEvent.pointerUp(viewport, { ...blank, buttons: 0 }); });
+      expect(hostAdapter.clearCanvasSelection).toHaveBeenCalledTimes(1);
+      expect(hostAdapter.focusSourceEditor).not.toHaveBeenCalled();
+    } finally {
+      container.remove();
+    }
+  });
+
+  it.each(["pointercancel", "lostpointercapture", "buttonless move", "activated then returned"])(
+    "does not treat %s as an ordinary blank click",
+    (ending) => {
+      const { viewport, hostAdapter } = renderWithHostAdapter();
+      const atStart = { pointerId: 1, clientX: 1, clientY: 1 };
+      fireEvent.pointerDown(viewport, { ...atStart, button: 0, buttons: 1 });
+
+      if (ending === "activated then returned") {
+        fireEvent.pointerMove(viewport, { ...atStart, clientX: 9, buttons: 1 });
+        fireEvent.pointerMove(viewport, { ...atStart, buttons: 1 });
+      } else if (ending === "buttonless move") {
+        fireEvent.pointerMove(viewport, { ...atStart, buttons: 0 });
+      } else {
+        fireEvent(viewport, new PointerEvent(ending, { ...atStart, bubbles: true }));
+      }
+
+      fireEvent.pointerUp(viewport, { ...atStart, button: 0, buttons: 0 });
+      expect(hostAdapter.clearCanvasSelection).not.toHaveBeenCalled();
+      expect(hostAdapter.commitCanvasRectangleSelection).toHaveBeenCalledTimes(ending === "activated then returned" ? 1 : 0);
+    }
+  );
 
   it("clears selection on Canvas Escape but leaves active pick interactions to their owner", () => {
     const hostAdapter = createFakeCanvasHostAdapter();
@@ -4730,6 +4787,74 @@ describe("DrawingCanvas pending pointer intents", () => {
 
     await deliverEvaluationState();
     await waitFor(() => expect(useCadStore.getState().selectedElementId).toBe(idByName("B")));
+  });
+
+  it.each(["release before evaluation", "release after evaluation", "modified release", "cancel", "expired", "superseded", "drag returned"])(
+    "handles a deferred blank click with %s",
+    async (ending) => {
+      const hostAdapter = createFakeCanvasHostAdapter({ compiledDocumentRevision: 1 });
+      const evaluation = evaluateElements(hostAdapter.elements);
+      const canvasFocusRef = createRef<HTMLDivElement>();
+      const renderAt = (revision: number) => createElement(DrawingCanvas, {
+        evaluation,
+        evaluationState: { ...referenceEvaluationState(revision), evaluation },
+        canvasFocusRef,
+        hostAdapter
+      });
+      const view = render(renderAt(0));
+      const viewport = canvasFocusRef.current!;
+      const deliverEvaluationState = () => act(async () => view.rerender(renderAt(1)));
+      const atBlank = { pointerId: 1, clientX: 20, clientY: 20 };
+      if (ending === "expired") vi.useFakeTimers();
+      fireEvent.pointerDown(viewport, { ...atBlank, button: 0, buttons: 1 });
+      if (ending === "cancel") fireEvent.pointerCancel(viewport, atBlank);
+      if (ending === "release after evaluation") await deliverEvaluationState();
+      expect(hostAdapter.clearCanvasSelection).not.toHaveBeenCalled();
+      if (ending === "drag returned") {
+        fireEvent.pointerMove(viewport, { ...atBlank, clientX: 29, buttons: 1 });
+        fireEvent.pointerMove(viewport, { ...atBlank, buttons: 1 });
+      }
+      fireEvent.pointerUp(viewport, { ...atBlank, button: 0, buttons: 0, shiftKey: ending === "modified release" });
+      if (ending === "release before evaluation") {
+        fireEvent(viewport, new PointerEvent("lostpointercapture", { ...atBlank, bubbles: true }));
+        fireEvent.pointerMove(viewport, { ...atBlank, clientX: 100, clientY: 100, buttons: 0 });
+      } else if (ending === "expired") {
+        act(() => { vi.advanceTimersByTime(5001); });
+        vi.useRealTimers();
+      } else if (ending === "superseded") {
+        await act(async () => { await Promise.resolve(); });
+        const replacement = { ...atBlank, clientX: 30, shiftKey: true };
+        setPointerCaptureSpy().mockClear();
+        fireEvent.pointerDown(viewport, { ...replacement, button: 0, buttons: 1 });
+        expect(setPointerCaptureSpy()).toHaveBeenCalledWith(1);
+        fireEvent.pointerUp(viewport, { ...replacement, button: 0, buttons: 0 });
+      }
+      if (ending !== "release after evaluation") await deliverEvaluationState();
+      expect(hostAdapter.clearCanvasSelection).toHaveBeenCalledTimes(ending.startsWith("release") ? 1 : 0);
+      expect(hostAdapter.commitCanvasRectangleSelection).toHaveBeenCalledTimes(ending === "drag returned" ? 1 : 0);
+      expect(hostAdapter.selectElement).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ["existing target drag", false, 25],
+    ["new target drag", true, 25],
+    ["new target click", true, 0]
+  ] as const)("does not replay a deferred %s after capture loss", async (_label, added, distance) => {
+    const initialText = added ? "nui 1\npoint A = coordinate(x: 0, y: 0)" : twoPointText;
+    const { viewport, deliverEvaluationState } = renderPendingCanvas({
+      initialText,
+      flushText: twoPointFlushText
+    });
+    const start = { pointerId: 1, clientX: 350, clientY: 200 };
+    fireEvent.pointerDown(viewport, { ...start, button: 0, buttons: 1 });
+    fireEvent.pointerMove(viewport, { ...start, clientX: start.clientX + distance, buttons: 1 });
+    fireEvent.pointerUp(viewport, { ...start, clientX: start.clientX + distance, button: 0, buttons: 0 });
+    fireEvent(viewport, new PointerEvent("lostpointercapture", { ...start, bubbles: true }));
+
+    await deliverEvaluationState();
+    expect(pointByName("B")).toMatchObject({ x: 100, y: 0 });
+    expect(useCadStore.getState().selectedElementId).not.toBe(idByName("B"));
   });
 
   it("replaces a waiting intent with the next gesture and keeps the reused pointer capture", async () => {
