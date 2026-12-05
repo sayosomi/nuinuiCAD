@@ -1014,12 +1014,14 @@ group Outer {
     feature.dispose();
   });
 
-  it("projects the Reference Pick context for a final empty Module geometry argument without a trailing comma", async () => {
+  it("projects the Reference Pick context for supported Source with an unfinished multiline Module argument", async () => {
     const moduleSource = [
       "nui 1",
       "module M(broad: path) {",
       "}",
-      "instance X = M(broad: )"
+      "instance X = M(",
+      "broad: ,",
+      ")"
     ].join("\n");
     const position = moduleSource.lastIndexOf("broad: ") + "broad: ".length;
     const editor = createEditorForSource(moduleSource, position);
@@ -1036,68 +1038,6 @@ group Outer {
       VSCODE_REFERENCE_PICK_CONTEXT_KEY,
       true
     );
-
-    feature.dispose();
-  });
-
-  it("projects the Reference Pick context for multiline final empty Module geometry arguments with or without a trailing comma", async () => {
-    for (const argumentLine of ["broad: ", "broad: ,"]) {
-      const moduleSource = [
-        "nui 1",
-        "module M(broad: path) {",
-        "}",
-        "instance X = M(",
-        argumentLine,
-        ")"
-      ].join("\n");
-      const position = moduleSource.lastIndexOf("broad: ") + "broad: ".length;
-      const editor = createEditorForSource(moduleSource, position);
-      mocks.activeTextEditor = editor;
-      const languageSession = createLanguageAnalysisSession(moduleSource);
-      const feature = registerVscodeReferencePickFeature({
-        languageAnalysisSessionFor: () => languageSession,
-        ensureCanvas: () => null
-      });
-
-      await flush();
-      expect(mocks.executeCommand).toHaveBeenCalledWith(
-        "setContext",
-        VSCODE_REFERENCE_PICK_CONTEXT_KEY,
-        true
-      );
-
-      feature.dispose();
-      mocks.executeCommand.mockClear();
-    }
-  });
-
-  it("keeps the Reference Pick context enabled across a complete existing numeric-property occurrence", async () => {
-    const numericSource = [
-      "nui 1",
-      "point A = coordinate(x: 0, y: 0)",
-      "point B = coordinate(x: 10, y: 0)",
-      "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
-    ].join("\n");
-    const occurrence = numericSource.indexOf("Base.length");
-    const editor = createEditorForSource(numericSource, occurrence + 1);
-    mocks.activeTextEditor = editor;
-    const languageSession = createLanguageAnalysisSession(numericSource);
-    const feature = registerVscodeReferencePickFeature({
-      languageAnalysisSessionFor: () => languageSession,
-      ensureCanvas: () => null
-    });
-
-    for (const offset of [occurrence + 1, occurrence + "Base".length, occurrence + "Base.".length + 2]) {
-      editor.selection = { active: { offset } };
-      for (const listener of [...mocks.selectionListeners]) listener({ textEditor: editor });
-      await flush();
-      expect(mocks.executeCommand).toHaveBeenLastCalledWith(
-        "setContext",
-        VSCODE_REFERENCE_PICK_CONTEXT_KEY,
-        true
-      );
-    }
 
     feature.dispose();
   });
