@@ -887,7 +887,7 @@ describe("VS Code extension manifest command contributions", () => {
       { submenu: "nuinuiCAD.webview.convertPoint", when: coordinatePointConversionCanvasContextWhen, group: "1_modification@1" },
       { command: "nuinuiCAD.selectParentGroup", when: canvasElementWhen, group: "1_modification@2" },
       { command: "nuinuiCAD.selectInstance", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanSelectInstance", group: "1_modification@3" },
-      { command: "nuinuiCAD.copyCanvasReference", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanCopyReference", group: "1_modification@5" },
+      { command: "nuinuiCAD.copyCanvasReference", when: "webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && nuinuiCAD.canvasCanCopyReference", group: "1_modification@5" },
       { command: "nuinuiCAD.goToSourceDefinition", when: canvasElementWhen, group: "1_modification@4" },
       { command: "nuinuiCAD.inlineModuleInstance", when: inlineModuleCanvasContextWhen, group: "1_modification@7" },
       { command: "nuinuiCAD.extractModule", when: extractModuleCanvasContextWhen, group: "1_modification@8" },

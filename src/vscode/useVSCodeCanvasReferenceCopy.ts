@@ -38,6 +38,7 @@ export const useVSCodeCanvasReferenceCopy = ({
   const requestRef = useRef<CopyRequest | null>(null);
   const [available, setAvailable] = useState<Proof | null>(null);
   const [popup, setPopup] = useState<CopyRequest | null>(null);
+  const [refused, setRefused] = useState<Proof | null>(null);
 
   const stop = useCallback((notify: boolean) => {
     const request = requestRef.current;
@@ -56,6 +57,7 @@ export const useVSCodeCanvasReferenceCopy = ({
     proofRef.current = null;
     cancel();
     setAvailable(null);
+    setRefused(null);
     post?.({ type: "canvasReferenceCopyProof", generation: ++generation.current, incarnationId: previous.identity.incarnationId, identity: null });
   }, [cancel, post]);
 
@@ -107,7 +109,12 @@ export const useVSCodeCanvasReferenceCopy = ({
       return;
     }
     if (message.type === "canvasReferenceCopyProofResult") {
-      if (proof.leaves.length || !message.leaves.length) return;
+      if (proof.leaves.length) return;
+      if (!message.leaves.length || Boolean(proof.identity.staleGraph) !== (message.unverified === true)) {
+        if (proof.identity.staleGraph) setRefused(proof);
+        return;
+      }
+      setRefused(null);
       proof.leaves = message.leaves;
       setAvailable(proof);
     } else if (message.type === "canvasReferenceCopyOpen") {
@@ -129,5 +136,5 @@ export const useVSCodeCanvasReferenceCopy = ({
       post?.({ ...message, type: "canvasReferenceCopyConfirmed" });
     }
   }, [choose, isCurrent, popupFits, post, stop]);
-  return { available, popup, receive, choose, cancel, retire };
+  return { available, popup, refused, receive, choose, cancel, retire };
 };

@@ -1948,11 +1948,11 @@ line Joined = join(paths: ${paths}, closed: false)`;
             document as unknown as vscode.TextDocument, graphIdentity.graphRevision, payload
           ) : undefined;
           act(() => window.dispatchEvent(new MessageEvent("message", {
-            data: { type: "rustEvaluationResponse", id: message.id, payload, retainedErrorGeometry }
+            data: { type: "rustEvaluationResponse", id: message.id, payload, retainedErrorGeometry, staleIncarnationId: message.canvasStaleGraphIdentity?.incarnationId }
           })));
         },
         error => act(() => window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "rustEvaluationError", id: message.id, error: String(error) }
+          data: { type: "rustEvaluationError", id: message.id, error: String(error), staleIncarnationId: message.canvasStaleGraphIdentity?.incarnationId }
         })))
       );
     }) };
@@ -2090,6 +2090,25 @@ line Joined = join(paths: ${paths}, closed: false)`;
       expect(invalidPublication.canvasRuntime?.graphRevision).toBeLessThan(invalidPublication.graph.revision);
       expect(invalidPublication.canvasRuntime?.rootSourceRevision)
         .toBeLessThan(invalidPublication.graph.rootSource.sourceRevision);
+      // The existing last-good evaluation is a separate wire authority, not
+      // a current graph/diagnostic request, even though Canvas still displays it.
+      const staleWireRequest = api.postMessage.mock.calls.map(([message]) => message).find(message =>
+        message?.type === "rustEvaluationRequest" && message.canvasStaleGraphIdentity?.currentGraphRevision === invalidPublication.graph.revision
+      );
+      expect(staleWireRequest).toMatchObject({
+        type: "rustEvaluationRequest",
+        input: invalidPublication.canvasRuntime?.preparedRustEvaluation.input,
+        canvasStaleGraphIdentity: {
+          incarnationId: canvas.props?.surfaceFeedbackIncarnationId,
+          hostDocumentUri: invalidPublication.hostDocumentUri,
+          documentVersion: invalidPublication.documentVersion,
+          currentGraphRevision: invalidPublication.graph.revision,
+          currentSourceRevision: invalidPublication.graph.rootSource.sourceRevision,
+          oldGraphRevision: initialPublication.graph.revision,
+          oldSourceRevision: initialPublication.graph.rootSource.sourceRevision
+        }
+      });
+      expect(staleWireRequest?.canvasGraphIdentity).toBeUndefined();
       const reopenedCanvas = render(<realCanvasModule.VSCodeDrawingCanvas {...canvas.props as never} />);
       const reopenedSurface = drawingSurface.props;
       const presentedNames = reopenedSurface?.hostAdapter.elements.map(element => element.name) ?? [];

@@ -140,6 +140,7 @@ type DrawingCanvasProps = {
 /** Narrow command-facing boundary for Canvas state that must not survive creation-session re-entry. */
 export type DrawingCanvasHandle = {
   isCanvasReferenceCopyReady?: () => boolean;
+  isStaleReferenceCopyElementVisible?: (id: ElementId) => boolean;
   clearPendingCanvasPointerIntent: () => void;
   clearEditorFocusReservation: () => void;
   finalizeCanvasInteraction: () => void;
@@ -713,6 +714,21 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }, [canvasFocusRef, dispatchSelectedPickCandidate, pickModeSession]);
   applyPendingSpacePickRef.current = applyPendingSpacePick;
   const selectedElementIdSet = useMemo(() => new Set(selectedElementIds), [selectedElementIds]);
+  const staleCopyHighlight = hostAdapter.staleReferenceCopy?.highlightedElementId ?? null;
+  const paintedSelection = useMemo(() =>
+    staleCopyHighlight === null ? selectedElementIdSet : new Set([staleCopyHighlight]),
+  [selectedElementIdSet, staleCopyHighlight]);
+  const selectStaleReference = hostAdapter.staleReferenceCopy?.onSelect;
+  const staleReferenceClick = useRef<{
+    pointerId: number; clientX: number; clientY: number; select: NonNullable<typeof selectStaleReference>
+  } | null>(null);
+  useLayoutEffect(() => {
+    staleReferenceClick.current = null;
+    if (!selectStaleReference) return;
+    const clear = () => { staleReferenceClick.current = null; };
+    window.addEventListener("blur", clear);
+    return () => window.removeEventListener("blur", clear);
+  }, [selectStaleReference]);
   const draftLinePickElementIds = useMemo(() => {
     const draftLineIds = new Set(pickModeSession?.draft.flatMap((entry) =>
       entry.kind === "line" ? [entry.lineId] : []
@@ -1139,8 +1155,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           images: overlayImages,
           points: projectedDrawing?.points ?? points,
           visibleElementIds,
-          selectedElementIdSet,
-          selectedElementId,
+          selectedElementIdSet: paintedSelection,
+          selectedElementId: staleCopyHighlight ?? selectedElementId,
           effectiveDrawingModifierStrokes: evaluation.effectiveDrawingModifierStrokes,
           canvasTheme,
           canvasGridSettings,
@@ -1206,7 +1222,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     points,
     projectedDrawing,
     selectedElementId,
-    selectedElementIdSet,
+    paintedSelection,
+    staleCopyHighlight,
     showCanvasPoints,
     viewportSize,
     visibleElementIds,
@@ -1879,9 +1896,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }, []);
 
   useImperativeHandle(ref, () => ({
-    isCanvasReferenceCopyReady: () => canvasReferenceCopyReady &&
+    isCanvasReferenceCopyReady: () => canvasReferenceCopyReady && !staleReferenceClick.current &&
       !overlapCandidateSessionRef.current && !panDragRef.current &&
       pendingPointerStateRef.current.kind !== "waiting",
+    isStaleReferenceCopyElementVisible: id => Boolean(selectStaleReference && selectionEligibleElementIds.has(id) &&
+      !previewElementIds.has(id)),
     clearPendingCanvasPointerIntent: () => {
       applyPendingPointerTransition(cancelPendingCanvasPointer(pendingPointerStateRef.current));
     },
@@ -1895,7 +1914,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       finalizeOverlapSession();
       clearHoveredElement();
     }
-  }), [applyPendingPointerTransition, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, canvasReferenceCopyReady, clearHoveredElement, finalizeOverlapSession, renderDragProjection]);
+  }), [applyPendingPointerTransition, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, canvasReferenceCopyReady, clearHoveredElement, finalizeOverlapSession, previewElementIds, renderDragProjection, selectStaleReference, selectionEligibleElementIds]);
 
   /**
    * Resolves an intent only against the current render.  The original pointer
@@ -2452,6 +2471,17 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       return;
     }
     if (event.button === 0 && hostAdapter.spacePrimaryPanEnabled && spaceHeldRef.current) return;
+    if (event.button === 0 && selectStaleReference) {
+      staleReferenceClick.current = null;
+      if (!canvasReferenceCopyReady || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
+          !canvasPointerBoundaryFallbackShouldRun(event.nativeEvent)) return;
+      event.preventDefault();
+      event.currentTarget.focus();
+      staleReferenceClick.current = {
+        pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY, select: selectStaleReference
+      };
+      return;
+    }
     const flushResult = hostAdapter.flushSourceEditorOnCanvasPointerDown();
     if (flushResult === "blocked-composition") {
       hostAdapter.setCommandErrorMessage(
@@ -2676,7 +2706,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       return;
     }
     event.preventDefault();
-    hostAdapter.clearCanvasSelection();
+    if (selectStaleReference) selectStaleReference(null);
+    else hostAdapter.clearCanvasSelection();
   };
 
   const screenPointForPointerEvent = (event: { currentTarget: HTMLDivElement; clientX: number; clientY: number }): ScreenPoint => {
@@ -2730,6 +2761,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     markReactPointerEvent(event);
     const screen = screenPointForPointerEvent(event);
     publishWorldPointerForScreen(screen);
+    const staleClick = staleReferenceClick.current;
+    if (staleClick?.pointerId === event.pointerId) {
+      if (Math.hypot(event.clientX - staleClick.clientX, event.clientY - staleClick.clientY) >= POINT_DRAG_THRESHOLD_PX) {
+        staleReferenceClick.current = null;
+      }
+      return;
+    }
     const pointerMoveEntry = capturePointerMoveEntry();
     const pan = panDragRef.current;
     if (pan?.mode === "space-primary" && pan.pointerId === event.pointerId) {
@@ -2876,6 +2914,17 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (hostAdapter.canvasReferenceCopyPopupOpen) return;
     markReactPointerEvent(event);
     deferPointerGestureCleanup(() => recentPrimaryPointerIdsRef.current.delete(event.pointerId));
+    const staleClick = staleReferenceClick.current;
+    if (staleClick?.pointerId === event.pointerId) {
+      staleReferenceClick.current = null;
+      if (event.button === 0 && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
+          selectStaleReference === staleClick.select && canvasReferenceCopyReady &&
+          Math.hypot(event.clientX - staleClick.clientX, event.clientY - staleClick.clientY) < POINT_DRAG_THRESHOLD_PX) {
+        const first = hitCandidatesAt(screenPointForPointerEvent(event))[0];
+        staleClick.select(first?.elementId ?? null);
+      }
+      return;
+    }
     if (pendingPointerStateRef.current.kind === "waiting") {
       const released = releasePendingCanvasPointer(
         pendingPointerStateRef.current,
@@ -2904,6 +2953,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   };
 
   const handlePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (staleReferenceClick.current?.pointerId === event.pointerId) staleReferenceClick.current = null;
     markReactPointerEvent(event);
     deferPointerGestureCleanup(() => recentPrimaryPointerIdsRef.current.delete(event.pointerId));
     if (pendingPointerStateRef.current.kind === "waiting") {
@@ -2930,6 +2980,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   };
 
   const handlePointerLeave = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (staleReferenceClick.current?.pointerId === event.pointerId) staleReferenceClick.current = null;
     markReactPointerEvent(event);
     clearHoveredElement();
   };
@@ -3031,7 +3082,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             selectedBezierEditingHelper={displayBezierEditingHelper}
             selectedExtractEditingHelper={selectedExtractEditingHelper}
             overlayPointPickCandidates={overlayPointPickCandidates}
-            selectedElementIdSet={selectedElementIdSet}
+            selectedElementIdSet={paintedSelection}
             draftLinePickElementIds={draftLinePickElementIds}
             pickSelectedElementIdSet={pickSelectedElementIdSet}
             draftPointPickReferenceKeys={draftPointPickReferenceKeys}

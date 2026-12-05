@@ -582,9 +582,24 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     canvasOpenCaptureConfigRef,
     observeStaleCanvasOpenRustRequest
   );
+  const staleGraphEvaluationTransport = useCallback((input: EvaluateDocumentInput) => {
+    const stale = currentHostGraph?.canvasRuntime?.staleForCurrent;
+    if (stale && staleMultiDocumentRuntimeSnapshot && currentHostGraph.hostDocumentUri) {
+      rustTransport.setCanvasStaleGraphIdentityForInput(input, {
+        incarnationId: surfaceFeedbackIncarnationId,
+        hostDocumentUri: currentHostGraph.hostDocumentUri,
+        documentVersion: currentHostGraph.documentVersion,
+        currentGraphRevision: stale.graphRevision,
+        currentSourceRevision: stale.sourceRevision,
+        oldGraphRevision: staleMultiDocumentRuntimeSnapshot.graphRevision,
+        oldSourceRevision: staleMultiDocumentRuntimeSnapshot.rootSourceRevision
+      });
+    }
+    return staleRuntimeEvaluationTransport(input);
+  }, [currentHostGraph, staleMultiDocumentRuntimeSnapshot, rustTransport, staleRuntimeEvaluationTransport, surfaceFeedbackIncarnationId]);
   const staleMultiDocumentRuntimeEvaluationState = useVscodeMultiDocumentRuntimeEvaluation(
     staleMultiDocumentRuntimeSnapshot,
-    staleRuntimeEvaluationTransport
+    staleGraphEvaluationTransport
   );
   const staleCanvasRuntimeReady = Boolean(
     staleMultiDocumentRuntimeSnapshot &&
@@ -593,6 +608,25 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     staleMultiDocumentRuntimeEvaluationState.rustEligible &&
     staleMultiDocumentRuntimeEvaluationState.evaluation.errors.length === 0
   );
+  const staleCopyEvaluationRequestId = staleCanvasRuntimeReady && staleMultiDocumentRuntimeSnapshot
+    ? rustTransport.requestIdForInput(staleMultiDocumentRuntimeSnapshot.preparedRustEvaluation.input)
+    : null;
+  const staleCanvasReferenceCopyFrame = useMemo(() => {
+    if (!staleCanvasRuntimeReady || !staleMultiDocumentRuntimeSnapshot || !currentHostGraph?.hostDocumentUri) return null;
+    const runtime = staleMultiDocumentRuntimeSnapshot;
+    if (staleCopyEvaluationRequestId === null) return null;
+    return {
+      incarnationId: surfaceFeedbackIncarnationId,
+      hostDocumentUri: currentHostGraph.hostDocumentUri,
+      documentVersion: currentHostGraph.documentVersion,
+      currentGraphRevision: currentHostGraph.graph.revision,
+      currentSourceRevision: currentHostGraph.graph.rootSource.sourceRevision,
+      oldGraphRevision: runtime.graphRevision,
+      oldSourceRevision: runtime.rootSourceRevision,
+      evaluationRequestId: staleCopyEvaluationRequestId
+    };
+  }, [currentHostGraph, staleCanvasRuntimeReady, staleCopyEvaluationRequestId,
+    staleMultiDocumentRuntimeSnapshot, surfaceFeedbackIncarnationId]);
   const staleMultiDocumentRuntimePresentation = useMemo(
     () => staleCanvasRuntimeReady && staleMultiDocumentRuntimeSnapshot
       ? canvasRuntimePresentationFor(staleMultiDocumentRuntimeSnapshot)
@@ -1190,6 +1224,21 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     if (publication && (publication.status !== "current" || !publication.graph.valid ||
       publication.documentVersion !== identity.documentVersion || publication.hostDocumentUri !== identity.hostDocumentUri ||
       publication.graph.rootSource.normalizedSource !== identity.normalizedSource)) return false;
+    if (identity.staleGraph) {
+      const stale = identity.staleGraph;
+      const runtime = publication?.status === "current" ? publication.canvasRuntime : null;
+      return !identity.graph && !identity.localGraph && staleCanvasReferenceCopyFrame !== null &&
+        publication?.status === "current" && runtime !== null && runtime !== undefined &&
+        runtime.staleForCurrent?.graphRevision === stale.currentGraphRevision &&
+        runtime.staleForCurrent.sourceRevision === stale.currentSourceRevision &&
+        runtime.graphRevision === stale.oldGraphRevision && runtime.rootSourceRevision === stale.oldSourceRevision &&
+        runtime.rootDocumentId === identity.hostDocumentUri && stale.incarnationId === surfaceFeedbackIncarnationId &&
+        stale.documentVersion === identity.documentVersion && stale.hostDocumentUri === identity.hostDocumentUri &&
+        staleCanvasReferenceCopyFrame.currentGraphRevision === stale.currentGraphRevision &&
+        staleCanvasReferenceCopyFrame.currentSourceRevision === stale.currentSourceRevision &&
+        staleCanvasReferenceCopyFrame.evaluationRequestId === stale.evaluationRequestId &&
+        rustTransport.requestIdForInput(runtime.preparedRustEvaluation.input) === stale.evaluationRequestId;
+    }
     if (!identity.graph) {
       return Boolean(currentAuthoritativeDocument(identity.documentVersion)) && (publication
         ? (!publication.canvasRuntime || publication.canvasRuntime.identityOnly === true) &&
@@ -1202,7 +1251,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       graph.runtime.rootDocumentId === identity.graph.rootDocumentId &&
       graph.runtime.graphRevision === identity.graph.graphRevision &&
       graph.runtime.rootSourceRevision === identity.graph.sourceRevision;
-  }, [currentAuthoritativeDocument, currentCanvasReferenceCopyRuntime, currentHostSourceAuthorityFor, surfaceFeedbackIncarnationId]);
+  }, [currentAuthoritativeDocument, currentCanvasReferenceCopyRuntime, currentHostSourceAuthorityFor, rustTransport, staleCanvasReferenceCopyFrame, surfaceFeedbackIncarnationId]);
 
   const currentAuthoritativeCanvasSourceDocument = useCallback((expectedDocumentVersion: number) => {
     const hostSource = currentHostSourceAuthorityFor(expectedDocumentVersion);
@@ -3350,6 +3399,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           evaluationStateIsCurrentFor(evaluationState, activeMultiDocumentRuntimeSnapshot.graphRevision)
           ? rustTransport.requestIdForInput(activeMultiDocumentRuntimeSnapshot.preparedRustEvaluation.input)
           : null}
+        staleCanvasReferenceCopyFrame={staleCanvasReferenceCopyFrame}
         isCanvasReferenceCopyAuthorityCurrent={isCanvasReferenceCopyAuthorityCurrent}
         currentReferencePickAuthorityFor={currentReferencePickAuthorityFor}
         evaluateReferencePickCandidate={evaluateReferencePickCandidate}

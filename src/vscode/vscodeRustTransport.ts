@@ -2,7 +2,7 @@ import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type { EvaluationPayload } from "../geometry/evaluationPayload";
 import type { RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
-import type { ExtensionToVscodeMessage, VscodeToExtensionMessage } from "./protocol";
+import type { ExtensionToVscodeMessage, VscodeCanvasStaleRustIdentity, VscodeToExtensionMessage } from "./protocol";
 import type { CanvasOpenPhaseIdentityPatch } from "../performance/canvasOpenPhaseTracker";
 
 type CanvasGraphIdentity = Extract<VscodeToExtensionMessage, { type: "rustEvaluationRequest" }>["canvasGraphIdentity"];
@@ -14,6 +14,7 @@ type QueuedRequest = {
   reject: (error: Error) => void;
   sourceAutomatic: boolean;
   waitForSourceQuiet: boolean;
+  staleGraph?: VscodeCanvasStaleRustIdentity;
 };
 
 export type VscodeWebviewPostMessage = (message: VscodeToExtensionMessage) => void;
@@ -42,6 +43,7 @@ export class VscodeRustTransport {
   private readonly retainedErrorGeometryByInput = new WeakMap<EvaluateDocumentInput, readonly CanvasErrorShape[]>();
   private readonly requestIdByInput = new WeakMap<EvaluateDocumentInput, number>();
   private readonly canvasGraphIdentityByInput = new WeakMap<EvaluateDocumentInput, NonNullable<CanvasGraphIdentity>>();
+  private readonly staleGraphIdentityByInput = new WeakMap<EvaluateDocumentInput, VscodeCanvasStaleRustIdentity>();
   private readonly phaseIdentityByInput = new WeakMap<EvaluateDocumentInput, CanvasOpenPhaseIdentityPatch>();
   private readonly now: () => number;
   private onPhase: VscodeRustTransportOptions["onPhase"];
@@ -77,7 +79,13 @@ export class VscodeRustTransport {
   }
 
   setCanvasGraphIdentityForInput(input: EvaluateDocumentInput, identity: NonNullable<CanvasGraphIdentity>): void {
+    this.staleGraphIdentityByInput.delete(input);
     this.canvasGraphIdentityByInput.set(input, identity);
+  }
+
+  setCanvasStaleGraphIdentityForInput(input: EvaluateDocumentInput, identity: VscodeCanvasStaleRustIdentity): void {
+    this.canvasGraphIdentityByInput.delete(input);
+    this.staleGraphIdentityByInput.set(input, { ...identity });
   }
 
   setPhaseObserver(observer: VscodeRustTransportOptions["onPhase"] | undefined): void {
@@ -107,7 +115,10 @@ export class VscodeRustTransport {
     this.retainedErrorGeometryByInput.delete(input);
     const waitForSourceQuiet = sourceAutomatic && this.sourceQuietTimer !== null;
     const request = new Promise<EvaluationPayload>((resolve, reject) => {
-      const queuedRequest = { id, input, resolve, reject, sourceAutomatic, waitForSourceQuiet };
+      const queuedRequest: QueuedRequest = {
+        id, input, resolve, reject, sourceAutomatic, waitForSourceQuiet,
+        staleGraph: this.staleGraphIdentityByInput.get(input)
+      };
       let sendImmediately = false;
       const superseded = () => new Error("VS Code Rust transport request superseded");
       if (sourceAutomatic) {
@@ -147,19 +158,20 @@ export class VscodeRustTransport {
     const canvasGraphIdentity = this.canvasGraphIdentityByInput.get(request.input);
     this.postMessage({
       type: "rustEvaluationRequest", id: request.id, input: request.input,
-      ...(canvasGraphIdentity ? { canvasGraphIdentity } : {})
+      ...(request.staleGraph ? { canvasStaleGraphIdentity: request.staleGraph } :
+        canvasGraphIdentity ? { canvasGraphIdentity } : {})
     });
   }
 
   handleMessage(message: ExtensionToVscodeMessage): boolean {
     if (message.type !== "rustEvaluationResponse" && message.type !== "rustEvaluationError") return false;
     const request = this.inFlight;
-    if (!request || request.id !== message.id) return false;
+    if (!request || request.id !== message.id || request.staleGraph?.incarnationId !== message.staleIncarnationId) return false;
     this.observePhase("rustResponseReceived", request);
     this.inFlight = null;
     if (message.type === "rustEvaluationError") request.reject(new Error(message.error));
     else {
-      if (message.retainedErrorGeometry?.length && this.canvasGraphIdentityByInput.has(request.input)) {
+      if (!request.staleGraph && message.retainedErrorGeometry?.length && this.canvasGraphIdentityByInput.has(request.input)) {
         this.retainedErrorGeometryByInput.set(request.input, message.retainedErrorGeometry);
       } else this.retainedErrorGeometryByInput.delete(request.input);
       request.resolve(message.payload as EvaluationPayload);

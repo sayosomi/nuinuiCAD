@@ -1,7 +1,10 @@
+import issue1743Stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
+import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { dslLintCallsForTest, resetDslLintCallsForTest } from "../../packages/nui-language/test-support/mockDslLintExecution";
 import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import { setDslCompilerEntryObserverForTest } from "../../packages/nui-language/test-support/mockDslCompilerEntry";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
+import { referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
@@ -206,6 +209,8 @@ const mocks = vi.hoisted(() => ({
     recordCanvasEvaluationShapes?: ReturnType<typeof vi.fn>;
     canvasOpenMeasurementAuthorityFor?: ReturnType<typeof vi.fn>;
     isSavedGraphSnapshotCurrent?: ReturnType<typeof vi.fn>;
+    staleCanvasReferenceContinuityFor?: ReturnType<typeof vi.fn>;
+    verifySavedPickGraph?: ReturnType<typeof vi.fn>;
     languageSemanticSnapshotFor?: ReturnType<typeof vi.fn>;
     canvasSourceDefinitionFor?: ReturnType<typeof vi.fn>;
   } | null,
@@ -3113,6 +3118,949 @@ describe("VS Code production document lifecycle", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("#1743 selects proven stale geometry by left click and uses the registered native copy", async () => {
+    const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-stale-renderer-")));
+    const rootPath = join(folder, "stage8.nui");
+    const libraryPath = join(folder, "mini_lib.nui");
+    const source = issue1743Stage8.replace("(120, 0)", "(120, 40)");
+    const broken = source.replace("Visible.start", "Missing");
+    const library = issue1743MiniLib.replace("dy: 0", "dy: 20")
+      .replace("  export point Tip =", "  layer imported_markers\n  export point Tip in imported_markers =");
+    const graphHost = createVscodeModuleMultiDocumentHost();
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    type TestPoint = { x: number; y: number };
+    const strokes: { from: TestPoint; to: TestPoint; width: number }[] = [];
+    let from: TestPoint | undefined, to: TestPoint | undefined;
+    const restore = [
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500),
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400),
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+      } as DOMRect),
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({ lineWidth: 0 }, {
+        get: (target, key) => {
+          switch (key) {
+            case "measureText": return (value: string) => ({ width: value.length * 6 });
+            case "beginPath": return () => { from = undefined; to = undefined; };
+            case "moveTo": return (x: number, y: number) => { from = { x, y }; };
+            case "lineTo": return (x: number, y: number) => { to = { x, y }; };
+            case "stroke": return () => { if (from && to) strokes.push({ from, to, width: target.lineWidth }); };
+            default: return Reflect.get(target, key) ?? (() => undefined);
+          }
+        }
+      }) as unknown as CanvasRenderingContext2D)
+    ];
+    const resizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true, writable: true, value: class { observe() {} disconnect() {} }
+    });
+    const previousApi = vscodeWebviewApi();
+    let mounted: ReturnType<typeof render> | undefined;
+    let panel: TestPanel | undefined;
+    const pending = new Set<Promise<void>>();
+    const errors: unknown[] = [];
+    try {
+      await writeFile(rootPath, source);
+      await writeFile(libraryPath, library);
+      const doc = documentFor(rootPath, `file://${rootPath}`, source);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      mocks.evaluateRust = rust.evaluateInput;
+      mocks.writeReferenceClipboard.mockClear();
+      setup(false, editor, [doc], undefined, () => graphHost.start());
+      panel = openPanelFor(editor);
+      const handle = messageHandlerFor(panel);
+      const requests: VscodeToExtensionMessage[] = [];
+      const replies: ExtensionToVscodeMessage[] = [];
+      type ProofResult = Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyProofResult" }>;
+      let hold = false;
+      let heldProof: ProofResult | undefined;
+      const deliver = (message: ExtensionToVscodeMessage) => {
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+      };
+      panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        replies.push(message);
+        if (hold && message.type === "canvasReferenceCopyProofResult" && message.leaves.length) heldProof = message;
+        else deliver(message);
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { postMessage: message => {
+        requests.push(message);
+        const operation = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
+        pending.add(operation);
+        void operation.then(() => pending.delete(operation));
+      } };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?issue1743-stale-real-canvas"
+      );
+      mounted = render(createElement(VSCodeApp, { api }));
+      const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
+      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      const changeSource = async (text: string) => act(async () => {
+        doc.version += 1;
+        doc.isDirty = true;
+        doc.setSourceText(text);
+        emitDocumentChange(doc);
+      });
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version })));
+      await changeSource(broken);
+      await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
+        type: "rustEvaluationResponse", staleIncarnationId: expect.any(String)
+      })));
+      const oldPublication = replies.findLast(message => message.type === "multiDocumentGraphPublication" &&
+        message.status === "current" && message.canvasRuntime?.staleForCurrent);
+      if (oldPublication?.type !== "multiDocumentGraphPublication" || oldPublication.status !== "current") throw Error("missing stale frame");
+      const oldElements = oldPublication.canvasRuntime!.preparedRustEvaluation.input.elements;
+      const visible = oldElements.find(element => element.name === "Visible")!.id;
+      const tip = oldElements.find(element => element.name === "Tip")!.id;
+      const probe = oldElements.find(element => element.name === "Probe")!.id;
+      const before = useCadUiStore.getState();
+      const requestCount = () => requests.filter(message => message.type === "rustEvaluationRequest").length;
+      const screenPoint = (x: number, y: number) =>
+        worldToScreen({ x, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+      const visibleStroke = () => strokes.findLast(stroke =>
+        stroke.from.x === screenPoint(0, 0).x && stroke.from.y === screenPoint(0, 0).y &&
+        stroke.to.x === screenPoint(80, 0).x && stroke.to.y === screenPoint(80, 0).y);
+      const initialStrokeWidth = await vi.waitFor(() => {
+        const stroke = visibleStroke();
+        if (!stroke) throw Error("missing visible line paint");
+        return stroke.width;
+      });
+      const rustCount = requestCount();
+      const compilerCount = { ...copyCompilerTrace };
+      const click = async (x: number, y: number, dragX = 0) => {
+        const point = screenPoint(x, y);
+        await act(async () => {
+          fireEvent.pointerDown(viewport, { clientX: point.x, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
+          if (dragX) fireEvent.pointerMove(viewport, { clientX: point.x + dragX, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
+          fireEvent.pointerUp(viewport, { clientX: point.x + dragX, clientY: point.y, pointerId: 1, button: 0, buttons: 0 });
+        });
+        return point;
+      };
+      const cue = () => mounted!.container.querySelector("[data-stale-reference-copy-selection]");
+      const assertSelection = async (id: string, phase: string) => {
+        await vi.waitFor(() => expect(cue()?.getAttribute("data-stale-reference-copy-selection"), phase).toBe(id));
+        expect(cue()?.textContent).toMatch(/Unverified/i);
+        expect(useCadUiStore.getState().selectedElementIds).toEqual(before.selectedElementIds);
+      };
+      const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
+      const open = async (context?: object) => act(async () => { await (context ? command(context) : command()); });
+      const chooseReference = async (literal: string) => {
+        const popup = await screen.findByRole("tree", { name: "Copy Reference" });
+        await act(async () => { fireEvent.keyDown(popup, { key: "Enter" }); });
+        const item = await vi.waitFor(() => {
+          const leaf = screen.queryAllByRole("treeitem", { name: literal, exact: true })
+            .find(row => !row.hasAttribute("aria-expanded"));
+          if (!leaf) throw Error(`missing exact selectable leaf ${literal}`);
+          return leaf;
+        });
+        await act(async () => { fireEvent.click(item); });
+        await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
+      };
+      const point = await click(40, 0);
+      await vi.waitFor(() => expect(requests.filter(m => m.type === "canvasReferenceCopyProof").at(-1)).toMatchObject({
+        identity: { runtimeElementId: visible, staleGraph: expect.any(Object) }
+      }));
+      await assertSelection(visible, "after the first click");
+      await vi.waitFor(() => expect(visibleStroke()?.width).toBeGreaterThan(initialStrokeWidth));
+      fireEvent.contextMenu(viewport, { button: 2, clientX: point.x, clientY: point.y });
+      const context = JSON.parse(viewport.dataset.vscodeContext!);
+      expect(context).toMatchObject({ webviewSection: "staleReferenceCopy", "nuinuiCAD.canvasCanCopyReference": true,
+        "nuinuiCAD.canvasHasSelection": false, "nuinuiCAD.canvasCanSelectInstance": false });
+      await open(context);
+      await chooseReference("Visible.start");
+      await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start"));
+
+      await open();
+      await chooseReference("Visible.start");
+      await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(2));
+      await open();
+      fireEvent.keyDown(await screen.findByRole("tree", { name: "Copy Reference" }), { key: "Escape" });
+      await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(2);
+
+      viewport.focus();
+      await act(async () => { fireEvent.keyDown(viewport, { key: "Escape" }); });
+      expect(cue()).toBeNull();
+      await click(10, 20);
+      await assertSelection(tip, "after selecting the imported point");
+      await open();
+      await chooseReference("N::Tip");
+      await vi.waitFor(() => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["Visible.start"], ["Visible.start"], ["N::Tip"]]));
+
+      // This layer is declared and used only by the saved imported Module.
+      // Hiding it retires a live native invocation, not the entire stale frame.
+      const importedLayer = await screen.findByRole("checkbox", { name: "Show layer imported_markers" }) as HTMLInputElement;
+      expect(importedLayer.checked).toBe(true);
+      const importedPoint = screenPoint(10, 20);
+      fireEvent.contextMenu(viewport, { button: 2, clientX: importedPoint.x, clientY: importedPoint.y });
+      const importedContext = JSON.parse(viewport.dataset.vscodeContext!);
+      await open(importedContext);
+      await screen.findByRole("tree", { name: "Copy Reference" });
+      await act(async () => { fireEvent.click(importedLayer); });
+      expect(importedLayer.checked).toBe(false);
+      await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
+      expect(cue()).toBeNull();
+      const tipProofs = () => requests.filter(message =>
+        message.type === "canvasReferenceCopyProof" && message.identity?.runtimeElementId === tip).length;
+      const beforeHiddenClick = tipProofs();
+      await click(10, 20);
+      expect(tipProofs()).toBe(beforeHiddenClick);
+      fireEvent.contextMenu(viewport, { button: 2, clientX: importedPoint.x, clientY: importedPoint.y });
+      expect(JSON.parse(viewport.dataset.vscodeContext!)).not.toHaveProperty("nuinuiCAD.canvasCanCopyReference");
+      await open(importedContext);
+      await open();
+      expect(cue()).toBeNull();
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
+
+      // A root drawable is still provable: this was a dependency-layer filter,
+      // not a fallback that disabled all stale interaction.
+      await click(40, 0);
+      await assertSelection(visible, "while the imported layer is hidden");
+      await click(-60, 50);
+      expect(cue()).toBeNull();
+      await act(async () => { fireEvent.click(importedLayer); });
+      expect(importedLayer.checked).toBe(true);
+      expect(tipProofs()).toBe(beforeHiddenClick);
+      expect(cue()).toBeNull();
+      await open();
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
+      await click(10, 20);
+      await assertSelection(tip, "only after a new imported-point click after layer restoration");
+      expect(tipProofs()).toBe(beforeHiddenClick + 1);
+
+      await click(90, 30);
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+        type: "canvasReferenceCopyProof", identity: expect.objectContaining({ runtimeElementId: probe })
+      })));
+      await vi.waitFor(() => expect(mounted!.container.querySelector("[data-stale-reference-copy-refused]")).not.toBeNull());
+      expect(cue()).toBeNull();
+      await open();
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
+
+      await click(40, 0, 25);
+      expect(cue()).toBeNull();
+      hold = true;
+      await click(40, 0);
+      await vi.waitFor(() => expect(heldProof?.unverified).toBe(true));
+      expect(cue()).toBeNull();
+      await click(-60, 50);
+      hold = false;
+      await act(async () => { deliver(heldProof!); });
+      expect(cue()).toBeNull();
+      await open();
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
+
+      await click(40, 0);
+      await assertSelection(visible, "after invalidating the held proof");
+      await act(async () => useCadUiStore.getState().toggleCanvasLayerVisibility(DEFAULT_SOURCE_LAYER_ID));
+      expect(cue()).toBeNull();
+      await open(context);
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
+      await act(async () => useCadUiStore.getState().toggleCanvasLayerVisibility(DEFAULT_SOURCE_LAYER_ID));
+      expect(cue()).toBeNull();
+      await click(40, 0);
+      await assertSelection(visible, "after making the layer visible again");
+      const visibility = vi.spyOn(globalThis.document, "visibilityState", "get").mockReturnValue("hidden");
+      try {
+        await act(async () => { globalThis.document.dispatchEvent(new Event("visibilitychange")); });
+        expect(cue()).toBeNull();
+      } finally {
+        visibility.mockRestore();
+      }
+      await open();
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
+      await click(40, 0);
+      await assertSelection(visible, "after a new click on return to Canvas");
+      expect(requestCount()).toBe(rustCount);
+      expect(copyCompilerTrace).toEqual(compilerCount);
+      expect(doc.getText()).toBe(broken);
+      await changeSource(source);
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version })));
+      expect(cue()).toBeNull();
+      expect(useCadUiStore.getState().selectedElementIds).toEqual(before.selectedElementIds);
+      expect(requests.some(message => message.type === "canvasCommit" || message.type === "canvasHistoryRequest")).toBe(false);
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
+      expect(errors).toEqual([]);
+    } finally {
+      mounted?.unmount();
+      setVscodeWebviewApi(previousApi);
+      panel?.dispose();
+      graphHost.dispose();
+      rust.dispose();
+      await Promise.allSettled(pending);
+      restore.forEach(spy => spy.mockRestore());
+      if (resizeObserver) Object.defineProperty(globalThis, "ResizeObserver", resizeObserver);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+      await rm(folder, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it.each(["saved change before final confirmation", "Source edit during late request", "saved change during late request", "failed late request", "replacement incarnation", "error payload"] as const)(
+    "#1743 proves stale text through native copy and rejects %s", async race => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1743-copy-")));
+    const rootPath = join(directory, "stage8.nui");
+    const libraryPath = join(directory, "mini_lib.nui");
+    const source = issue1743Stage8 + "\nline Hidden = segment(start: Base, end: (30, 10), visible: false)\n";
+    const graphHost = createVscodeModuleMultiDocumentHost();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const evaluate = vi.fn(rust.evaluateInput);
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, source);
+      await writeFile(libraryPath, issue1743MiniLib);
+      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      document.languageId = "nui";
+      const editor = editorFor(document);
+      mocks.evaluateRust = evaluate;
+      mocks.writeReferenceClipboard.mockClear();
+      mocks.multiDocumentHost = {
+        diagnosticsStateFor: vi.fn(candidate => graphHost.diagnosticsStateFor(candidate)),
+        onDiagnosticsChanged: vi.fn(),
+        isCanvasEvaluationOnlyFor: vi.fn(candidate => graphHost.isCanvasEvaluationOnlyFor(candidate)),
+        staleCanvasReferenceContinuityFor: vi.fn(candidate => graphHost.staleCanvasReferenceContinuityFor(candidate)),
+        verifySavedPickGraph: vi.fn((candidate, snapshot) => graphHost.verifySavedPickGraph(candidate, snapshot))
+      };
+      setup(false, editor, [document], undefined, () => graphHost.start());
+      panel = openPanelFor(editor);
+      panel.webview.postMessage.mockResolvedValue(true);
+      const canvas = panel;
+      const handle = messageHandlerFor(canvas);
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+      await handle({ type: "webviewReady" });
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      const publicationFor = async (stale: boolean) => vi.waitFor(() => {
+        const found = messages().findLast(message => message.type === "multiDocumentGraphPublication" &&
+          message.status === "current" && message.documentVersion === document.version && message.canvasRuntime &&
+          Boolean(message.canvasRuntime.staleForCurrent) === stale);
+        if (!found || found.type !== "multiDocumentGraphPublication" || found.status !== "current" || !found.canvasRuntime) {
+          throw Error("missing exact graph publication");
+        }
+        return found;
+      });
+      await publicationFor(false);
+      const broken = source.replace("Visible.start", "Missing");
+      document.setSourceText(broken);
+      document.version += 1;
+      document.isDirty = true;
+      emitDocumentChange(document);
+      const publication = await publicationFor(true);
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      const runtime = publication.canvasRuntime!;
+      const continuity = graphHost.staleCanvasReferenceContinuityFor(document as unknown as vscode.TextDocument);
+      expect(continuity).not.toBeNull();
+      const hostDocumentUri = String(publication.graph.rootDocumentId);
+      const incarnationId = canvas.incarnationId!;
+      const envelope = {
+        incarnationId, hostDocumentUri, documentVersion: document.version,
+        currentGraphRevision: publication.graph.revision,
+        currentSourceRevision: publication.graph.rootSource.sourceRevision,
+        oldGraphRevision: runtime.graphRevision, oldSourceRevision: runtime.rootSourceRevision
+      };
+      const compiled = continuity!.oldCompiled;
+      const element = compiled.document!.elements.find(e => e.name === "Tip")!;
+      const origin = compiled.moduleMaterialization!.originByRuntimeElementId.get(element.id)!;
+      const choose = (name: string) => {
+        const row = compiled.document!.elements.find(e => e.name === name)!;
+        const owner = referencePickIdentityForSelectedElement(compiled, row.id)!.identity;
+        return { runtimeElementId: row.id, owner };
+      };
+      const identity = {
+        generation: 1, incarnationId, documentVersion: document.version, hostDocumentUri,
+        normalizedSource: broken, runtimeElementId: element.id,
+        staleGraph: {
+          ...envelope, evaluationRequestId: 42, sourceDocumentId: String(origin.sourceDocumentId),
+          sourceStatementId: origin.sourceStatementId, instancePath: origin.instancePath
+        }
+      };
+      const proofFor = async (generation: number, nextIdentity = identity) => {
+        await handle({ type: "canvasReferenceCopyProof", generation, incarnationId: nextIdentity.incarnationId, identity: { ...nextIdentity, generation } });
+        return messages().findLast(message => message.type === "canvasReferenceCopyProofResult" && message.generation === generation);
+      };
+      const input = runtime.preparedRustEvaluation.input;
+      await handle({
+        type: "rustEvaluationRequest", id: 38, canvasStaleGraphIdentity: envelope,
+        input: { ...input, evaluationLimitIndex: 0 }
+      });
+      expect(await proofFor(0, { ...identity, staleGraph: { ...identity.staleGraph, evaluationRequestId: 38 } }))
+        .toMatchObject({ leaves: [] });
+      await handle({ type: "rustEvaluationRequest", id: 39, input });
+      expect(await proofFor(1)).toMatchObject({ leaves: [] });
+      await handle({ type: "rustEvaluationRequest", id: 40, input, canvasStaleGraphIdentity: { ...envelope, oldSourceRevision: 999 } });
+      expect(await proofFor(2)).toMatchObject({ leaves: [] });
+      let releaseOlder!: () => void;
+      const olderBarrier = new Promise<void>(resolve => { releaseOlder = resolve; });
+      evaluate.mockImplementationOnce(async olderInput => {
+        await olderBarrier;
+        return rust.evaluateInput(olderInput);
+      });
+      const older = handle({ type: "rustEvaluationRequest", id: 41, input, canvasStaleGraphIdentity: envelope });
+      await vi.waitFor(() => expect(evaluate).toHaveBeenCalledTimes(4));
+      await handle({ type: "rustEvaluationRequest", id: 42, input, canvasStaleGraphIdentity: envelope });
+      releaseOlder();
+      await older;
+      await vi.waitFor(() => expect(messages().some(message => message.type === "rustEvaluationResponse" && message.id === 42)).toBe(true));
+      await handle({
+        type: "canvasReferenceCopyProof", generation: 3, incarnationId: "noncurrent-incarnation",
+        identity: { ...identity, generation: 3, incarnationId: "noncurrent-incarnation" }
+      });
+      expect(messages().some(message => message.type === "canvasReferenceCopyProofResult" && message.generation === 3)).toBe(false);
+      expect(await proofFor(3, { ...identity, staleGraph: { ...identity.staleGraph, evaluationRequestId: 41 } })).toMatchObject({ leaves: [] });
+      const proof = await proofFor(4);
+      expect(proof).toMatchObject({ unverified: true });
+      if (proof?.type !== "canvasReferenceCopyProofResult") throw Error("missing stale proof");
+      const leaf = proof.leaves.find(item => item.sourceText === "N::Tip");
+      expect(leaf).toBeDefined();
+      await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
+      const open = messages().findLast(message => message.type === "canvasReferenceCopyOpen");
+      if (open?.type !== "canvasReferenceCopyOpen") throw Error("missing native copy invocation");
+      await handle({ ...open, type: "canvasReferenceCopyLeaf", leafKey: leaf!.key });
+      expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+      await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey: leaf!.key });
+      await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey: leaf!.key });
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("N::Tip");
+      expect(evaluate).toHaveBeenCalledTimes(5);
+      const acceptedCount = messages().filter(message => message.type === "canvasReferenceCopyOpen").length;
+      // New proof generations cannot smuggle arbitrary Webview leaves or the
+      // identity of a different panel/graph into the Host-owned result.
+      await handle({ type: "canvasReferenceCopyProof", generation: 5, incarnationId,
+        identity: { ...identity, generation: 5 }, localLeaves: [leaf!] });
+      expect(messages()).toContainEqual({ type: "canvasReferenceCopyProofResult", generation: 5, leaves: [] });
+      expect(await proofFor(6, { ...identity, staleGraph: { ...identity.staleGraph, currentGraphRevision: 999 } }))
+        .toMatchObject({ leaves: [] });
+      await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
+      expect(messages().filter(message => message.type === "canvasReferenceCopyOpen")).toHaveLength(acceptedCount);
+
+      if (race === "replacement incarnation") {
+        const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
+        const selection = (name: string) => {
+          const row = choose(name);
+          return { ...identity, runtimeElementId: row.runtimeElementId, staleGraph: {
+            ...identity.staleGraph, sourceDocumentId: String(row.owner.sourceDocumentId),
+            sourceStatementId: row.owner.sourceStatementId, instancePath: row.owner.instancePath
+          } };
+        };
+        const sentinel = () => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N::Tip"]]);
+        for (const [index, refused] of [
+          selection("Hidden"),
+          { ...identity, runtimeElementId: "not-an-old-evaluation-member" },
+          { ...identity, graph: { graphRevision: envelope.currentGraphRevision, sourceRevision: envelope.currentSourceRevision,
+            rootDocumentId: hostDocumentUri, evaluationRequestId: 42, sourceDocumentId: hostDocumentUri, instancePath: [] } },
+          { ...identity, localGraph: { graphRevision: envelope.currentGraphRevision, sourceRevision: envelope.currentSourceRevision } }
+        ].entries()) {
+          expect(await proofFor(7 + index, refused)).toMatchObject({ leaves: [] });
+          await command();
+          expect(messages().filter(message => message.type === "canvasReferenceCopyOpen")).toHaveLength(acceptedCount);
+          sentinel();
+        }
+
+        let finishOld!: () => void;
+        const oldBarrier = new Promise<void>(resolve => { finishOld = resolve; });
+        evaluate.mockImplementationOnce(async oldInput => {
+          await oldBarrier;
+          return rust.evaluateInput(oldInput);
+        });
+        const old = handle({ type: "rustEvaluationRequest", id: 43, input, canvasStaleGraphIdentity: envelope });
+        await vi.waitFor(() => expect(evaluate).toHaveBeenCalledTimes(6));
+        const replacement = "replacement-1743-incarnation";
+        await handle({ type: "webviewReady", incarnationId: replacement });
+        await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+        const next = selection("Visible");
+        const replacementIdentity = { ...next, incarnationId: replacement,
+          staleGraph: { ...next.staleGraph, incarnationId: replacement, evaluationRequestId: 43 } };
+        await handle({ type: "rustEvaluationRequest", id: 43, input, canvasStaleGraphIdentity: envelope });
+        expect(evaluate).toHaveBeenCalledTimes(6);
+        expect(await proofFor(1, replacementIdentity)).toMatchObject({ leaves: [] });
+        await command();
+        sentinel();
+
+        const request = { type: "rustEvaluationRequest", id: 43, input,
+          canvasStaleGraphIdentity: { ...envelope, incarnationId: replacement } };
+        await handle(request);
+        // Replayed current ID and late completion from a retired sender must
+        // neither publish a colliding response nor replace the accepted proof.
+        await handle(request);
+        finishOld();
+        await old;
+        expect(evaluate).toHaveBeenCalledTimes(7);
+        expect(messages().filter(message => message.type === "rustEvaluationResponse" && message.id === 43)).toEqual([
+          expect.objectContaining({ staleIncarnationId: replacement })
+        ]);
+        const visibleProof = await proofFor(2, replacementIdentity);
+        expect(visibleProof).toMatchObject({ unverified: true });
+        if (visibleProof?.type !== "canvasReferenceCopyProofResult") throw Error("missing visible proof");
+        const visibleLeaf = visibleProof.leaves.find(item => item.sourceText === "Visible.start");
+        expect(visibleLeaf).toBeDefined();
+        await command();
+        const visibleOpen = messages().findLast(message => message.type === "canvasReferenceCopyOpen");
+        if (visibleOpen?.type !== "canvasReferenceCopyOpen") throw Error("missing replacement invocation");
+        await handle({ ...visibleOpen, type: "canvasReferenceCopyLeaf", leafKey: visibleLeaf!.key });
+        sentinel();
+        await handle({ ...visibleOpen, type: "canvasReferenceCopyConfirmed", leafKey: visibleLeaf!.key });
+        await handle({ ...visibleOpen, type: "canvasReferenceCopyConfirmed", leafKey: visibleLeaf!.key });
+        expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N::Tip"], ["Visible.start"]]);
+        return;
+      }
+
+      if (race === "saved change before final confirmation") {
+        expect(await proofFor(7)).toMatchObject({ unverified: true });
+        await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
+        const second = messages().findLast(message => message.type === "canvasReferenceCopyOpen");
+        if (second?.type !== "canvasReferenceCopyOpen" || second.requestId === open.requestId) throw Error("missing new invocation");
+        await handle({ ...second, type: "canvasReferenceCopyLeaf", leafKey: leaf!.key });
+        expect(messages().at(-1)).toMatchObject({ type: "canvasReferenceCopyConfirm", requestId: second.requestId });
+        await writeFile(libraryPath, issue1743MiniLib.replace("dx: 10", "dx: 11"));
+        await handle({ ...second, type: "canvasReferenceCopyConfirmed", leafKey: leaf!.key });
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(1);
+      } else {
+        let finishLate!: () => void;
+        const lateBarrier = new Promise<void>(resolve => { finishLate = resolve; });
+        evaluate.mockImplementationOnce(async lateInput => {
+          await lateBarrier;
+          if (race === "failed late request") throw new Error("simulated Rust failure");
+          const payload = await rust.evaluateInput(lateInput);
+          if (race !== "error payload") return payload;
+          // The real old response still contains usable geometry, but a
+          // returned Rust evaluation failure must not lend it any authority.
+          return { ...payload, errors: [{ elementId: element.id, message: "controlled old evaluation failure" }] };
+        });
+        const late = handle({ type: "rustEvaluationRequest", id: 43, input, canvasStaleGraphIdentity: envelope });
+        await vi.waitFor(() => expect(evaluate).toHaveBeenCalledTimes(6));
+        if (race === "Source edit during late request") {
+          document.setSourceText(broken + "\n// edit while old Rust is pending");
+          document.version += 1;
+          emitDocumentChange(document);
+        }
+        if (race === "saved change during late request") {
+          await writeFile(libraryPath, issue1743MiniLib.replace("dx: 10", "dx: 11"));
+          const watcher = mocks.savedFileWatchers[0]?.change;
+          expect(watcher).toBeDefined();
+          watcher?.({ scheme: "file", fsPath: libraryPath, toString: () => `file://${libraryPath}` });
+        }
+        finishLate();
+        await late;
+        expect(await proofFor(7, { ...identity, staleGraph: { ...identity.staleGraph, evaluationRequestId: 43 } }))
+          .toMatchObject({ leaves: [] });
+        await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
+        expect(messages().filter(message => message.type === "canvasReferenceCopyOpen")).toHaveLength(acceptedCount);
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      panel?.dispose();
+      graphHost.dispose();
+      rust.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it.each(["start", "end"] as const)("#1743 target-bound repairs current partial Missing.%s through the registered command", async key => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-target-")));
+    const rootPath = join(directory, "stage8.nui");
+    const libraryPath = join(directory, "mini_lib.nui");
+    const repaired = issue1743Stage8.replace("segment(start: Base", "segment(start: (35, 0)");
+    const source = repaired.replace("Visible.start", `Missing.${key}`);
+    const operandFrom = source.indexOf(`Missing.${key}`);
+    const operandTo = operandFrom + `Missing.${key}`.length;
+    const host = createVscodeModuleMultiDocumentHost();
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const restore = [
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500),
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400),
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+      } as DOMRect),
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+        get: (_target, name) => name === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+        set: () => true
+      }) as CanvasRenderingContext2D)
+    ];
+    const resizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true, writable: true, value: class { observe() {} disconnect() {} }
+    });
+    const previousApi = vscodeWebviewApi();
+    const pending = new Set<Promise<unknown>>();
+    const errors: unknown[] = [];
+    let mounted: ReturnType<typeof render> | undefined;
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, repaired);
+      await writeFile(libraryPath, issue1743MiniLib);
+      const doc = documentFor(rootPath, `file://${rootPath}`, repaired);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const selectOperand = () => {
+        const position = doc.positionAt(operandFrom);
+        Object.assign(editor.selection, { anchor: position, active: position, start: position, end: position, isEmpty: true });
+      };
+      selectOperand();
+      mocks.evaluateRust = vi.fn(rust.evaluateInput);
+      setup(false, editor, [doc], undefined, () => host.start());
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const snippets: { from: number; to: number; text: string }[] = [];
+      const applySource = (text: string, reason?: number) => {
+        doc.setSourceText(text);
+        doc.version += 1;
+        doc.isDirty = true;
+        emitDocumentChange(doc, reason);
+      };
+      mocks.executeCommand.mockImplementation(async (name, args) => {
+        if (name !== "editor.action.insertSnippet") return undefined;
+        const range = args.ranges[0];
+        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: args.snippet as string };
+        snippets.push(edit);
+        const before = doc.getText();
+        applySource(before.slice(0, edit.from) + edit.text + before.slice(edit.to));
+        return true;
+      });
+      panel = openPanelFor(editor);
+      const handle = messageHandlerFor(panel);
+      const listeners = new Set<(message: unknown) => unknown>();
+      panel.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const requests: VscodeToExtensionMessage[] = [];
+      const replies: ExtensionToVscodeMessage[] = [];
+      const dispatch = async (message: VscodeToExtensionMessage) => {
+        const data = JSON.parse(JSON.stringify(message));
+        await handle(data);
+        for (const listener of [...listeners]) await listener(data);
+      };
+      panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        replies.push(message);
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { postMessage: message => {
+        requests.push(message);
+        const operation = dispatch(message).catch(error => { errors.push(error); });
+        pending.add(operation);
+        void operation.then(() => pending.delete(operation));
+      } };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?issue1743-partial-pick-real-canvas"
+      );
+      mounted = render(createElement(VSCodeApp, { api }));
+      const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
+      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      const publicationFor = (partial: boolean) => vi.waitFor(() => {
+        const p = replies.findLast(m => m.type === "multiDocumentGraphPublication" && m.status === "current" &&
+          m.documentVersion === doc.version && m.canvasRuntime && Boolean(m.canvasRuntime.partialEvaluation) === partial);
+        if (p?.type !== "multiDocumentGraphPublication" || p.status !== "current" || !p.canvasRuntime) throw new Error("no exact frame");
+        return p;
+      });
+      await publicationFor(false);
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+        type: "canvasFrameDrawn", documentVersion: doc.version
+      })));
+      await act(async () => applySource(source));
+      const first = await publicationFor(true);
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })));
+      const probe = first.canvasRuntime!.preparedRustEvaluation.input.elements.find(e => e.name === "Probe")!;
+      // Require actual retained paint geometry from the registered Host, not
+      // merely an absent failed candidate in the current partial result.
+      const retainedReply = await vi.waitFor(() => {
+        const request = requests.findLast(message => message.type === "rustEvaluationRequest" &&
+          message.canvasGraphIdentity?.graphRevision === first.graph.revision);
+        if (request?.type !== "rustEvaluationRequest") throw Error("missing current partial Rust request");
+        const response = replies.findLast(message => message.type === "rustEvaluationResponse" && message.id === request.id);
+        if (response?.type !== "rustEvaluationResponse") throw Error("missing partial Rust result");
+        expect(response.retainedErrorGeometry).toEqual(expect.arrayContaining([
+          expect.objectContaining({ elementId: probe.id })
+        ]));
+        return response;
+      });
+      const currentPartial = retainedReply.payload as EvaluationPayload;
+      expect(currentPartial.errors).toContainEqual(expect.objectContaining({ elementId: probe.id }));
+      expect(currentPartial.computedGeometry.some(element => element.elementId === probe.id)).toBe(false);
+      const startPick = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!;
+      const start = async (phase: string, expectedGraphRevision = first.graph.revision) => {
+        const from = replies.length;
+        selectOperand();
+        await act(async () => { await startPick(); });
+        const request = await vi.waitFor(() => {
+          const result = replies.slice(from).find(m => m.type === "referencePickStartRequest");
+          if (!result?.graphSnapshot) throw Error(`No current graph Pick start (${phase}): ` + JSON.stringify(mocks.showErrorMessage.mock.calls));
+          return result;
+        });
+        expect(request.mode).toBe("target-bound");
+        expect(request.initialDraftReferences).toBeUndefined();
+        expect(request.targetProof).toMatchObject({
+          role: "geometry", expectedGeometryInterface: "point", multiplicity: "single",
+          range: { from: operandFrom, to: operandTo }, oldText: `Missing.${key}`
+        });
+        expect(request.graphSnapshot!.graphRevision).toBe(expectedGraphRevision);
+        expect(request.graphSnapshot!.session.draft.draftReferences).toEqual([]);
+        expect(request.graphSnapshot!.result.candidateReferences).toContainEqual({ base: "Visible", pointKey: "start" });
+        expect(request.graphSnapshot!.result.candidateReferences.some(reference => reference.base === "Probe")).toBe(false);
+        expect(request.graphSnapshot!.session.candidates.some(candidate => candidate.elementId === probe.id)).toBe(false);
+        await vi.waitFor(() => expect(requests).toContainEqual(request.graphSnapshot!.result));
+        await vi.waitFor(() => expect(mounted!.container.querySelector("[data-reference-pick-ui]")).not.toBeNull());
+        return request.graphSnapshot!.result;
+      };
+      const confirm = async () => {
+        const point = worldToScreen({ x: 35, y: 0 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+        await act(async () => {
+          fireEvent.pointerDown(viewport, { clientX: point.x, clientY: point.y, pointerId: 1, button: 0, buttons: 1 });
+          fireEvent.pointerUp(viewport, { clientX: point.x, clientY: point.y, pointerId: 1, button: 0, buttons: 0 });
+        });
+        await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "確定" })); });
+      };
+      const cancel = await start("cancel control");
+      await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "キャンセル" })); });
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+        type: "referencePickResult", status: "canceled", requestId: cancel.requestId
+      })));
+      expect(doc.getText()).toBe(source);
+      expect(snippets).toEqual([]);
+
+      const forged = await start("forged candidate control");
+      await act(async () => dispatch({ ...forged, status: "confirmed", resultKind: "geometry",
+        references: [{ base: "Probe", pointKey: "start" }]
+      }));
+      await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
+        type: "referencePickCancelRequest", requestId: forged.requestId
+      })));
+      expect(doc.getText()).toBe(source);
+      expect(snippets).toEqual([]);
+
+      const obsolete = await start("stale saved dependency control");
+      // No watcher notification: actual saved bytes must still be revalidated
+      // immediately before the existing native edit can run.
+      await writeFile(libraryPath, issue1743MiniLib.replace("dx: 10", "dx: 11"));
+      await confirm();
+      await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
+        type: "referencePickCancelRequest", requestId: obsolete.requestId
+      })));
+      expect(doc.getText()).toBe(source);
+      expect(snippets).toEqual([]);
+      const changed = await publicationFor(true);
+      expect(changed.graph.revision).toBeGreaterThan(first.graph.revision);
+      await writeFile(libraryPath, issue1743MiniLib);
+      const watcher = mocks.savedFileWatchers[0]?.change;
+      if (!watcher) throw Error("missing real saved dependency watcher");
+      await act(async () => { watcher({ scheme: "file", fsPath: libraryPath, toString: () => `file://${libraryPath}` }); });
+      const restored = await vi.waitFor(async () => {
+        const graph = await publicationFor(true);
+        expect(graph.graph.revision).toBeGreaterThan(changed.graph.revision);
+        return graph;
+      });
+      const accepted = await start("new valid authorization after dependency restoration", restored.graph.revision);
+      await confirm();
+      await vi.waitFor(() => expect(doc.getText()).toBe(repaired));
+      expect(requests).toContainEqual(expect.objectContaining({
+        type: "referencePickResult", status: "confirmed", requestId: accepted.requestId,
+        references: [{ base: "Visible", pointKey: "start" }]
+      }));
+      expect(snippets).toEqual([{ from: operandFrom, to: operandTo, text: "Visible.start" }]);
+      const recovered = await publicationFor(false);
+      const recovery = await rust.evaluateInput(recovered.canvasRuntime!.preparedRustEvaluation.input);
+      expect(recovery.errors).toEqual([]);
+      expect(recovery.computedGeometry).toContainEqual(expect.objectContaining({
+        name: "Probe", kind: "line", start: expect.objectContaining({ x: 35, y: 0 })
+      }));
+      const beforeUndo = replies.length;
+      await act(async () => applySource(source, 1)); // Simulated VS Code Undo event; not native GUI E2E.
+      await publicationFor(true);
+      await vi.waitFor(() => expect(replies.slice(beforeUndo)).toContainEqual(expect.objectContaining({
+        type: "referencePickStartRequest", mode: "target-bound", preserveSourceFocus: true,
+        initialDraftReferences: [{ base: "Visible", pointKey: "start" }]
+      })));
+      await act(async () => applySource(repaired, 2)); // Simulated Redo event.
+      await publicationFor(false);
+      expect(snippets).toHaveLength(1);
+      expect(doc.getText()).toBe(repaired);
+
+      // The same registered Source command must not be able to use the
+      // retained last-good bare-Missing frame for a Source transaction.
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+        type: "canvasFrameDrawn", documentVersion: doc.version
+      })));
+      const bare = repaired.replace("Visible.start", "Missing");
+      await act(async () => applySource(bare));
+      const stale = await vi.waitFor(() => {
+        const row = replies.findLast(message => message.type === "multiDocumentGraphPublication" &&
+          message.status === "current" && message.documentVersion === doc.version && message.canvasRuntime?.staleForCurrent);
+        if (row?.type !== "multiDocumentGraphPublication" || row.status !== "current") throw Error("missing warm stale publication");
+        return row;
+      });
+      await vi.waitFor(() => {
+        const request = requests.findLast(message => message.type === "rustEvaluationRequest" &&
+          message.canvasStaleGraphIdentity?.documentVersion === doc.version &&
+          message.canvasStaleGraphIdentity.currentGraphRevision === stale.graph.revision);
+        if (request?.type !== "rustEvaluationRequest") throw Error("missing matching stale Rust evaluation");
+        expect(replies).toContainEqual(expect.objectContaining({
+          type: "rustEvaluationResponse", id: request.id, staleIncarnationId: expect.any(String),
+          payload: expect.objectContaining({ errors: [] })
+        }));
+      });
+      const beforeStale = replies.length;
+      selectOperand();
+      await act(async () => { await startPick(); });
+      const staleStart = await vi.waitFor(() => {
+        const result = replies.slice(beforeStale).find(message => message.type === "referencePickStartRequest");
+        if (result?.type !== "referencePickStartRequest") throw Error("no registered stale target command request");
+        return result;
+      });
+      expect(staleStart.mode).toBe("target-bound");
+      expect(staleStart.targetProof).toMatchObject({ oldText: "Missing" });
+      expect(staleStart.graphSnapshot).toBeUndefined();
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+        type: "referencePickResult", requestId: staleStart.requestId, status: "canceled"
+      })));
+      expect(mounted.container.querySelector("[data-reference-pick-ui]")).toBeNull();
+      await act(async () => dispatch({
+        type: "referencePickResult", status: "confirmed", resultKind: "geometry",
+        requestId: staleStart.requestId, documentUri: staleStart.documentUri,
+        documentVersion: staleStart.documentVersion, targetProof: staleStart.targetProof,
+        references: [{ base: "Visible", pointKey: "start" }]
+      }));
+      expect(doc.getText()).toBe(bare);
+      expect(snippets).toHaveLength(1);
+      expect(errors).toEqual([]);
+    } finally {
+      mounted?.unmount();
+      setVscodeWebviewApi(previousApi);
+      panel?.dispose();
+      host.dispose();
+      rust.dispose();
+      await Promise.allSettled(pending);
+      restore.forEach(spy => spy.mockRestore());
+      if (resizeObserver) Object.defineProperty(globalThis, "ResizeObserver", resizeObserver);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 35_000);
+
+  it.each(["start", "end"] as const)("#1743 keeps healthy current-partial Missing.%s references on the ordinary native copy path", async missingKey => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1743-partial-")));
+    const rootPath = join(directory, "stage8.nui");
+    const source = issue1743Stage8.replace("Visible.start", `Missing.${missingKey}`);
+    const host = createVscodeModuleMultiDocumentHost();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, issue1743Stage8);
+      await writeFile(join(directory, "mini_lib.nui"), issue1743MiniLib);
+      const doc = documentFor(rootPath, `file://${rootPath}`, issue1743Stage8);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      mocks.evaluateRust = rust.evaluateInput;
+      mocks.writeReferenceClipboard.mockClear();
+      mocks.multiDocumentHost = {
+        diagnosticsStateFor: vi.fn(candidate => host.diagnosticsStateFor(candidate)),
+        onDiagnosticsChanged: vi.fn(),
+        isCanvasEvaluationOnlyFor: vi.fn(candidate => host.isCanvasEvaluationOnlyFor(candidate)),
+        recordCanvasEvaluationShapes: vi.fn((candidate, revision, payload) => host.recordCanvasEvaluationShapes(candidate, revision, payload)),
+        isCanvasGraphCommitAuthorityCurrent: vi.fn((candidate, authority) => host.isCanvasGraphCommitAuthorityCurrent(candidate, authority))
+      };
+      setup(false, editor, [doc], undefined, () => host.start());
+      panel = openPanelFor(editor);
+      panel.webview.postMessage.mockResolvedValue(true);
+      const canvas = panel;
+      const handle = messageHandlerFor(canvas);
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([m]) => m as ExtensionToVscodeMessage);
+      await handle({ type: "webviewReady" });
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      const graphFor = (partial: boolean) => vi.waitFor(() => {
+        const found = messages().findLast(message => message.type === "multiDocumentGraphPublication" &&
+          message.status === "current" && message.documentVersion === doc.version && message.canvasRuntime &&
+          Boolean(message.canvasRuntime.partialEvaluation) === partial);
+        if (found?.type !== "multiDocumentGraphPublication" || found.status !== "current" || !found.canvasRuntime) {
+          throw Error("expected matching graph");
+        }
+        return found;
+      });
+      const healthy = await graphFor(false);
+      const evaluatePublished = async (id: number, publication: typeof healthy) => {
+        const input = publication.canvasRuntime!.preparedRustEvaluation.input;
+        const hostDocumentUri = String(publication.graph.rootDocumentId);
+        const graph = { hostDocumentUri, documentVersion: publication.documentVersion, graphRevision: publication.graph.revision,
+          sourceRevision: publication.graph.rootSource.sourceRevision };
+        await handle({ type: "rustEvaluationRequest", id, input, canvasGraphIdentity: graph });
+        return { input, hostDocumentUri, graph };
+      };
+      await evaluatePublished(43, healthy);
+      doc.setSourceText(source);
+      doc.version += 1;
+      doc.isDirty = true;
+      emitDocumentChange(doc);
+      const publication = await graphFor(true);
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      const { input, hostDocumentUri, graph } = await evaluatePublished(44, publication);
+      const documentVersion = doc.version;
+      const incarnationId = canvas.incarnationId!;
+      const item = input.elements.find(element => element.name === "Visible")!;
+      const identity = {
+        generation: 1, incarnationId, documentVersion, hostDocumentUri, normalizedSource: source, runtimeElementId: item.id,
+        graph: { graphRevision: graph.graphRevision, sourceRevision: graph.sourceRevision, rootDocumentId: hostDocumentUri,
+          evaluationRequestId: 44, sourceDocumentId: hostDocumentUri, instancePath: [] }
+      };
+      await handle({ type: "canvasReferenceCopyProof", generation: 1, incarnationId, identity });
+      const proof = messages().findLast(message => message.type === "canvasReferenceCopyProofResult");
+      if (proof?.type !== "canvasReferenceCopyProofResult") throw Error("missing normal partial proof");
+      expect(proof.unverified).toBeUndefined();
+      expect(proof.leaves.map(leaf => leaf.sourceText)).toContain("Visible.start");
+      const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
+      await command();
+      const open = messages().findLast(message => message.type === "canvasReferenceCopyOpen");
+      if (open?.type !== "canvasReferenceCopyOpen") throw Error("missing native invocation");
+      const leafKey = proof.leaves.find(leaf => leaf.sourceText === "Visible.start")!.key;
+      await handle({ ...open, type: "canvasReferenceCopyLeaf", leafKey });
+      await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start");
+      const probe = input.elements.find(element => element.name === "Probe")!;
+      const partialRustResponse = messages().findLast(message => message.type === "rustEvaluationResponse" && message.id === 44);
+      expect(partialRustResponse).toMatchObject({
+        retainedErrorGeometry: expect.arrayContaining([expect.objectContaining({ elementId: probe.id })])
+      });
+      if (partialRustResponse?.type !== "rustEvaluationResponse") throw Error("missing Rust result");
+      expect((partialRustResponse.payload as EvaluationPayload).computedGeometry.some(entry => entry.elementId === probe.id)).toBe(false);
+      await handle({
+        type: "canvasReferenceCopyProof", generation: 2, incarnationId,
+        identity: { ...identity, generation: 2, runtimeElementId: probe.id }
+      });
+      expect(messages()).toContainEqual({ type: "canvasReferenceCopyProofResult", generation: 2, leaves: [] });
+      await command();
+      expect(messages().filter(message => message.type === "canvasReferenceCopyOpen")).toHaveLength(1);
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start");
+      // The retained error shape is real and visible to the renderer, but
+      // cannot be retagged with the last-good identity and copied as stale.
+      await handle({ type: "canvasReferenceCopyProof", generation: 3, incarnationId, identity: {
+        generation: 3, incarnationId, hostDocumentUri, documentVersion, normalizedSource: source, runtimeElementId: probe.id,
+        staleGraph: {
+          hostDocumentUri, documentVersion, currentGraphRevision: graph.graphRevision, currentSourceRevision: graph.sourceRevision,
+          oldGraphRevision: healthy.graph.revision, oldSourceRevision: healthy.graph.rootSource.sourceRevision,
+          evaluationRequestId: 44, sourceDocumentId: hostDocumentUri, instancePath: []
+        }
+      } });
+      expect(messages()).toContainEqual({ type: "canvasReferenceCopyProofResult", generation: 3, leaves: [] });
+      await command();
+      expect(messages().filter(message => message.type === "canvasReferenceCopyOpen")).toHaveLength(1);
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start");
+    } finally {
+      panel?.dispose();
+      host.dispose();
+      rust.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it("publishes native graph errors and rejects obsolete reports after a same-version saved dependency change", async () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1742-problems-")));

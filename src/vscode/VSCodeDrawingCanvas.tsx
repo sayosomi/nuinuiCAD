@@ -152,6 +152,8 @@ type VSCodeDrawingCanvasProps = {
   webviewPresentation?: VscodeWebviewPresentation | null;
   postCanvasReferenceCopy?: (message: CanvasReferenceCopyFromWebview) => void;
   canvasReferenceCopyEvaluationRequestId?: number | null;
+  staleCanvasReferenceCopyFrame?: Omit<NonNullable<CanvasReferenceCopyIdentity["staleGraph"]>,
+    "sourceDocumentId" | "sourceStatementId" | "instancePath"> | null;
   isCanvasReferenceCopyAuthorityCurrent?: (identity: Omit<CanvasReferenceCopyIdentity, "generation">) => boolean;
   currentReferencePickAuthorityFor: VscodeReferencePickAuthorityFor;
   evaluateReferencePickCandidate?: (compiled: LastGoodDslDocument) => Promise<EvaluationResult>;
@@ -214,6 +216,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     webviewPresentation = null,
     postCanvasReferenceCopy,
     canvasReferenceCopyEvaluationRequestId = null,
+    staleCanvasReferenceCopyFrame = null,
     isCanvasReferenceCopyAuthorityCurrent,
     currentReferencePickAuthorityFor,
     evaluateReferencePickCandidate,
@@ -1019,7 +1022,46 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       !compilerEditingBlocked && !graphFramePinned && !canvasPresentation.isPinned &&
       canvasPresentation.hasCoherentSnapshot && !staleCanvasPresentation && !awaitingHostGraph &&
       evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, presentationCompiledDocumentRevision);
-    const copyPreparation = useMemo<CanvasReferenceCopyPreparation | null>(() => {
+    const staleCopyFrame = stalePresentationIsCurrent && !suppressUnverifiedGeometry &&
+      canvasPresentation.renderEvaluation === evaluation && canvasPresentation.hasCoherentSnapshot && !canvasModalMode && !commandLineSession && postCanvasReferenceCopy ? staleCanvasReferenceCopyFrame : null;
+    const [staleCopySubject, setStaleCopySubject] = useState<{
+      frame: NonNullable<typeof staleCopyFrame>;
+      elementId: string;
+      hiddenLayers: typeof hiddenCanvasLayerIds;
+      showPoints: boolean;
+    } | null>(null);
+    const staleCopyMember = staleCopySubject !== null && evaluation.computedGeometry.has(staleCopySubject.elementId);
+    const staleCopyPreparation = useMemo<CanvasReferenceCopyPreparation | null>(() => {
+      if (staleCopyFrame && staleCopySubject?.frame === staleCopyFrame &&
+          staleCopySubject.hiddenLayers === hiddenCanvasLayerIds && staleCopySubject.showPoints === showCanvasPoints &&
+          referenceCopyReady && staleCopyMember && multiDocumentRuntimePresentation &&
+          documentVersion === staleCopyFrame.documentVersion && hostRootDocumentId === staleCopyFrame.hostDocumentUri &&
+          surfaceFeedbackIncarnationId === staleCopyFrame.incarnationId) {
+        const runtime = multiDocumentRuntimePresentation;
+        const id = staleCopySubject.elementId;
+        const provenance = runtime.sourceOwnership;
+        if (provenance?.rootDocumentId !== runtime.rootDocumentId || provenance.graphRevision !== runtime.graphRevision ||
+            provenance.rootSourceRevision !== runtime.rootSourceRevision) return null;
+        const owner = provenance.owners.find(entry => entry.runtimeElementId === id);
+        const origin = runtime.moduleMaterialization.originByRuntimeElementId.get(id);
+        const sourceDocumentId = owner?.sourceDocumentId ?? owner?.source?.documentId ??
+          (owner?.kind === "ordinary" && !origin ? provenance.rootDocumentId : undefined);
+        if (!owner?.sourceStatementId || !sourceDocumentId || (origin
+          ? origin.kind !== "moduleBody" || origin.sourceDocumentId !== sourceDocumentId || origin.sourceStatementId !== owner.sourceStatementId
+          : owner.kind !== "ordinary" || sourceDocumentId !== runtime.rootDocumentId)) return null;
+        return { hiddenLayerIds: hiddenCanvasLayerIds, identity: {
+          runtimeElementId: id,
+          normalizedSource: normalizedSourceFor(sourceText),
+          incarnationId: staleCopyFrame.incarnationId,
+          documentVersion: staleCopyFrame.documentVersion,
+          hostDocumentUri: staleCopyFrame.hostDocumentUri,
+          staleGraph: { ...staleCopyFrame, sourceDocumentId, sourceStatementId: owner.sourceStatementId, instancePath: origin?.instancePath ?? [] }
+        } };
+      }
+      return null;
+    }, [documentVersion, hiddenCanvasLayerIds, hostRootDocumentId, multiDocumentRuntimePresentation, referenceCopyReady,
+      showCanvasPoints, sourceText, staleCopyFrame, staleCopyMember, staleCopySubject, surfaceFeedbackIncarnationId]);
+    const currentCopyPreparation = useMemo<CanvasReferenceCopyPreparation | null>(() => {
       if (!postCanvasReferenceCopy || !copyFrameCurrent || documentVersion === null || !hostRootDocumentId || !surfaceFeedbackIncarnationId ||
         selectedElementId === null || selectedElementIds.length !== 1 || selectedElementIds[0] !== selectedElementId) return null;
       const ui = useCadUiStore.getState();
@@ -1070,6 +1112,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       multiDocumentRuntimePresentation, postCanvasReferenceCopy, selectedElementId, selectedElementIds, sourceText, surfaceFeedbackIncarnationId,
       verifiedLocalFrameGraphAssociation
     ]);
+    const copyPreparation = staleCopyPreparation ?? currentCopyPreparation;
     const copyPreparationRef = useRef(copyPreparation);
     useLayoutEffect(() => {
       copyPreparationRef.current = copyPreparation;
@@ -1081,9 +1124,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       const ui = useCadUiStore.getState();
       const state = useCadDocumentStore.getState();
       const selected = prepared.identity.runtimeElementId;
-      if (ui.activePickModeSession || ui.hiddenCanvasLayerIds !== prepared.hiddenLayerIds || ui.selectionSubject.kind !== "elements" ||
-        ui.selectedElementId !== selected || ui.selectedElementIds.length !== 1 || ui.selectedElementIds[0] !== selected ||
-        ui.canvasSelectionEligibleElementIds?.has(selected) !== true || state.previewElements !== null) return false;
+      if (ui.activePickModeSession || ui.hiddenCanvasLayerIds !== prepared.hiddenLayerIds || state.previewElements !== null) return false;
+      if (prepared.identity.staleGraph) return drawingCanvasRef.current?.isStaleReferenceCopyElementVisible?.(selected) === true;
+      if (ui.canvasSelectionEligibleElementIds?.has(selected) !== true || ui.selectionSubject.kind !== "elements" ||
+        ui.selectedElementId !== selected || ui.selectedElementIds.length !== 1 || ui.selectedElementIds[0] !== selected) return false;
       return true;
     }, [isCanvasReferenceCopyAuthorityCurrent]);
     const copyPopupFits = useCallback(() => {
@@ -1100,6 +1144,25 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       popupFits: copyPopupFits
     });
     const retireReferenceCopy = referenceCopy.retire;
+    const selectStaleReference = useCallback((elementId: string | null) => {
+      retireReferenceCopy();
+      setStaleCopySubject(elementId === null || !staleCopyFrame ? null : {
+        frame: staleCopyFrame, elementId, hiddenLayers: hiddenCanvasLayerIds, showPoints: showCanvasPoints
+      });
+    }, [hiddenCanvasLayerIds, retireReferenceCopy, showCanvasPoints, staleCopyFrame]);
+    useLayoutEffect(() => {
+      setStaleCopySubject(null);
+      if (!staleCopyFrame) return;
+      const onVisibility = () => {
+        if (document.visibilityState === "hidden") selectStaleReference(null);
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+      return () => document.removeEventListener("visibilitychange", onVisibility);
+    }, [selectStaleReference, staleCopyFrame]);
+    const staleCopyHighlight = referenceCopy.available?.identity.staleGraph &&
+      referenceCopy.available.identity === copyPreparation?.identity
+      ? referenceCopy.available.identity.runtimeElementId : null;
+    const staleCopyRefused = referenceCopy.refused !== null && referenceCopy.refused.identity === staleCopyPreparation?.identity;
     useLayoutEffect(() => {
       if (!postCanvasReferenceCopy) return;
       const stopUi = useCadUiStore.subscribe((next, previous) => {
@@ -1108,7 +1171,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           next.selectionSubject !== previous.selectionSubject ||
           next.hiddenCanvasLayerIds !== previous.hiddenCanvasLayerIds ||
           next.activePickModeSession !== previous.activePickModeSession ||
-          (copyPreparationRef.current &&
+          (copyPreparationRef.current?.identity.staleGraph && next.showCanvasPoints !== previous.showCanvasPoints) ||
+          (copyPreparationRef.current && !copyPreparationRef.current.identity.staleGraph &&
             next.canvasSelectionEligibleElementIds?.has(copyPreparationRef.current.identity.runtimeElementId) !== true)) {
           retireReferenceCopy();
         }
@@ -1490,9 +1554,24 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       publishCanvasPointerPosition: postCanvasPointerPosition,
       publishCanvasReferenceCopyReady: postCanvasReferenceCopy ? setReferenceCopyReady : undefined,
       canvasReferenceCopyPopupOpen: Boolean(referenceCopy.popup),
+      staleReferenceCopy: staleCanvasPresentation && !canvasModalMode && !commandLineSession ? {
+        highlightedElementId: staleCopyHighlight,
+        onSelect: selectStaleReference
+      } : undefined,
       publishCanvasContextMenu: ({ kind, pointer, selectionPriorityEligible }) => {
         const viewport = canvasFocusRef.current;
         if (!viewport) return;
+        if (staleCanvasPresentation) {
+          const available = referenceCopy.available;
+          const copy = selectionPriorityEligible && staleCopyHighlight && available?.identity.staleGraph &&
+            !referenceCopy.popup && copySelectionIsCurrent(available) ? available : null;
+          viewport.dataset.vscodeContext = copy
+            ? vscodeCanvasContextDataFor("staleReferenceCopy", false, undefined, false, false, undefined, {
+                generation: copy.generation, documentUri: copy.identity.hostDocumentUri, incarnationId: copy.identity.incarnationId
+              })
+            : vscodeCanvasContextDataFor("blank", false);
+          return;
+        }
         const currentSelection = useCadUiStore.getState();
         const currentDocument = useCadDocumentStore.getState();
         const hasCurrentActionableSelection =
@@ -1792,6 +1871,22 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ) : undefined,
       renderHostOverlay: (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <>
+          {staleCopyHighlight || staleCopyRefused ? (
+            <div role="status" data-stale-reference-copy-selection={staleCopyHighlight ?? undefined}
+              data-stale-reference-copy-refused={staleCopyRefused ? true : undefined} style={{
+              position: "absolute", bottom: 8, left: "50%", transform: "translateX(-50%)",
+              padding: "4px 8px", borderRadius: 4, pointerEvents: "none", zIndex: 2,
+              background: "var(--vscode-editor-background, Canvas)", color: "var(--vscode-editor-foreground, CanvasText)"
+            }}>
+              {staleCopyRefused
+                ? canvasPresentationAdapter.text("canvas.staleReferenceCopy.refused", document.documentElement.lang.startsWith("ja")
+                  ? "この図形の参照は確認できません。別の図形を選ぶか、Sourceで修正してください。"
+                  : "No proven reference for this geometry. Choose another drawable or edit the Source manually.")
+                : canvasPresentationAdapter.text("canvas.staleReferenceCopy.unverified", document.documentElement.lang.startsWith("ja")
+                  ? "参照コピー専用・旧フレームの参照（未検証）"
+                  : "Copy only · Unverified reference from the last valid frame")}
+            </div>
+          ) : null}
           <CanvasLayerPanel
             layers={canvasLayerPresentation.layers}
             hiddenLayerIds={hiddenCanvasLayerIds}
@@ -1888,6 +1983,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       referenceCopy.popup,
       referenceCopy.choose,
       referenceCopy.cancel,
+      staleCopyHighlight,
+      staleCopyRefused,
+      selectStaleReference,
       copySelectionIsCurrent,
       restoreReferenceCopyFocus,
       coordinatePointConversionSession,

@@ -18,7 +18,7 @@ type Proof = {
 type Invocation = {
   proof: Proof;
   id: number;
-  phase: "opening" | "choosing" | "checking" | "confirming";
+  phase: "opening" | "choosing" | "checking" | "confirming" | "finalizing";
   leafKey?: string;
 };
 
@@ -81,7 +81,7 @@ export const createCanvasReferenceCopyFeature = ({
   const awaitGraph = async (request: Invocation): Promise<boolean> => {
     try {
       const { identity } = request.proof;
-      return (!identity.graph || await checkGraph(identity)) && isCurrent(request);
+      return ((!identity.graph && !identity.staleGraph) || await checkGraph(identity)) && isCurrent(request);
     } catch {
       return false;
     }
@@ -122,6 +122,12 @@ export const createCanvasReferenceCopyFeature = ({
     if (request.phase !== "confirming" || request.leafKey !== message.leafKey) return;
     const leaf = request.proof.leaves.get(message.leafKey);
     if (!leaf) return;
+    if (request.proof.identity.staleGraph) {
+      // A replay of Confirmed cannot bypass the final asynchronous saved-source
+      // fence, and a rejected stale proof may not reach the OS clipboard.
+      request.phase = "finalizing";
+      if (!await awaitGraph(request) || !isCurrent(request)) { finish(request); return; }
+    }
     // Consume before starting the OS write. The final Webview confirmation
     // follows (never precedes) the asynchronous saved dependency check.
     invocation = null;

@@ -121,7 +121,7 @@ export type VscodeWebviewSurfaceKind = (typeof vscodeWebviewSurfaceKinds)[number
 
 export const vscodeWebviewSurfaceDataAttribute = "data-nuinui-surface";
 
-export type VscodeCanvasContextMenuKind = "blank" | "element" | "ribbon";
+export type VscodeCanvasContextMenuKind = "blank" | "element" | "ribbon" | "staleReferenceCopy";
 
 export type VscodeCanvasPointer = { x: number; y: number };
 
@@ -172,7 +172,7 @@ export const vscodeCanvasContextDataFor = (
   displayState?: VscodeCanvasDisplayState,
   referenceCopy?: { generation: number; documentUri: string; incarnationId: string }
 ): string => vscodeWebviewContextDataFor(kind, {
-  ...(kind === "element" && referenceCopy ? {
+  ...((kind === "element" || kind === "staleReferenceCopy") && referenceCopy ? {
     "nuinuiCAD.canvasCanCopyReference": true,
     "nuinuiCAD.canvasReferenceCopyGeneration": referenceCopy.generation,
     "nuinuiCAD.canvasReferenceCopyDocument": referenceCopy.documentUri,
@@ -212,11 +212,24 @@ export const isVscodeWebviewSurfaceKind = (value: unknown): value is VscodeWebvi
 export const parseVscodeWebviewSurfaceKind = (value: unknown): VscodeWebviewSurfaceKind | null =>
   isVscodeWebviewSurfaceKind(value) ? value : null;
 
+/** Dual identity for the already-requested last-good Canvas frame. Never
+ * interchangeable with current evaluation/diagnostics authority. */
+export type VscodeCanvasStaleRustIdentity = {
+  incarnationId: string;
+  hostDocumentUri: string;
+  documentVersion: number;
+  currentGraphRevision: number;
+  currentSourceRevision: number;
+  oldGraphRevision: number;
+  oldSourceRevision: number;
+};
+
 export type VscodeRustEvaluationRequest = {
   type: "rustEvaluationRequest";
   id: number;
   input: unknown;
   canvasGraphIdentity?: import("./surfaceFeedbackProtocol").VscodeCanvasFeedbackGraphIdentity & { documentVersion: number };
+  canvasStaleGraphIdentity?: VscodeCanvasStaleRustIdentity;
 };
 
 export type VscodeDocumentChangeReason = "edit" | "undo" | "redo";
@@ -473,9 +486,10 @@ export type ExtensionToVscodeMessage =
     }
   | {
     type: "rustEvaluationResponse"; id: number; payload: unknown;
+    staleIncarnationId?: string;
     retainedErrorGeometry?: readonly import("../model/canvasOccurrencePresentation").CanvasErrorShape[];
   }
-  | { type: "rustEvaluationError"; id: number; error: string }
+  | { type: "rustEvaluationError"; id: number; error: string; staleIncarnationId?: string }
   | { type: "benchmarkConfig"; config: VscodeBenchmarkConfig }
   | { type: "canvasOpenCaptureConfig"; config: CanvasOpenPanelConfig }
   | VscodeExtensionToOutputPreviewMessage;
