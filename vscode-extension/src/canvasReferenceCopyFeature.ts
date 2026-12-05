@@ -1,3 +1,4 @@
+import { validCanvasReferenceCopyGeneratedIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import type { CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import type {
   CanvasReferenceCopyFromWebview,
@@ -59,10 +60,11 @@ export const createCanvasReferenceCopyFeature = ({
     generation = next;
     finish();
     proof = null;
-    if (identity?.generation === next && current(identity)) {
+    if (identity?.generation === next && validCanvasReferenceCopyGeneratedIdentity(identity) && current(identity)) {
       const byKey = new Map<string, CanvasReferenceCopyLeaf>();
       for (const leaf of leaves) {
-        if (!isCanonicalReferencePickReference(leaf.reference) || leaf.reference.occurrenceIndex !== undefined) continue;
+        if (!isCanonicalReferencePickReference(leaf.reference) ||
+            leaf.reference.occurrenceIndex !== identity.generated?.ordinal) continue;
         if (leaf.kind !== "geometry" && leaf.kind !== "point" && leaf.kind !== "numericProperty") continue;
         const property = leaf.kind === "numericProperty" ? leaf.property : null;
         if (leaf.kind === "numericProperty" && (!isNumericComputedGeometryProperty(property) || leaf.reference.pointKey !== undefined)) continue;
@@ -81,7 +83,8 @@ export const createCanvasReferenceCopyFeature = ({
   const awaitGraph = async (request: Invocation): Promise<boolean> => {
     try {
       const { identity } = request.proof;
-      return ((!identity.graph && !identity.staleGraph) || await checkGraph(identity)) && isCurrent(request);
+      const graphBound = identity.graph || identity.staleGraph || (identity.generated && identity.localGraph);
+      return (!graphBound || await checkGraph(identity)) && isCurrent(request);
     } catch {
       return false;
     }

@@ -1770,17 +1770,22 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   /** Resolve a Canvas runtime identity through the exact graph-backed source owner. */
   async canvasSourceDefinitionFor(
     document: vscode.TextDocument,
-    runtimeElementId: string
+    runtimeElementId: string,
+    options?: { requireCurrentSnapshot: boolean }
   ): Promise<VscodeMultiDocumentHandled<VscodeCanvasSourceDefinitionTarget | undefined>> {
     if (!supportedDocument(document)) return { handled: false };
-    await this.activateRoot(document);
+    if (!options?.requireCurrentSnapshot) await this.activateRoot(document);
     const documentId = this.documentIdForUri(document.uri);
     const state = this.rootByDocumentId.get(documentId);
-    if (state?.pending) await state.pending;
+    if (state?.pending) {
+      if (options?.requireCurrentSnapshot) return { handled: true, value: undefined };
+      await state.pending;
+    }
     const graph = state?.graph;
     const compiled = state?.compiled;
     if (
       !state ||
+      (options?.requireCurrentSnapshot && state.diagnosticsStatus !== "current") ||
       !graph ||
       !compiled ||
       state.documentUri !== document.uri.toString() ||
@@ -1828,7 +1833,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       graph.rootSource.normalizedSource === normalizedSourceFor(document.getText());
     const dependenciesClean = () => [...graph.dependencyFingerprints.keys()].every(id =>
       !this.openDocumentFor(id)?.isDirty);
-    const revalidateSourceAuthority = redirectsImportedBody ? async () =>
+    const revalidateSourceAuthority = redirectsImportedBody || options?.requireCurrentSnapshot ? async () =>
       currentRoot() && dependenciesClean() && await this.savedGraphSourcesCurrent(graph, currentRoot) &&
       currentRoot() && dependenciesClean() : undefined;
     if (!targetSource || !sourceSnapshotMatchesIdentity(targetSource, target.source) ||

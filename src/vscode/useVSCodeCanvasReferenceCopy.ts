@@ -3,12 +3,14 @@ import { CANVAS_POPUP_MARGIN_PX } from "../components/canvasPopupPlacement";
 import type { ViewportSize } from "../components/canvasViewport";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
+import { isCanonicalReferencePickReference, referencePickReferenceKey } from "./referencePickProtocol";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 
 export type CanvasReferenceCopyPreparation = {
   identity: Omit<CanvasReferenceCopyIdentity, "generation">;
   localLeaves?: readonly CanvasReferenceCopyLeaf[];
   hiddenLayerIds: ReadonlySet<string>;
+  generatedVisibilityToken?: object;
 };
 
 export const canvasReferenceCopyPopupFits = (viewport: ViewportSize, top: number): boolean =>
@@ -22,6 +24,29 @@ type CopyRequest = {
   proof: Proof;
   id: number;
   chosen?: string;
+};
+
+/** The local Host echoes the prepared leaves; it does not establish their
+ * semantic identity. Treat that echo as acknowledgement, never authority. */
+const matchesLocalGeneratedLeaves = (
+  prepared: readonly CanvasReferenceCopyLeaf[],
+  returned: readonly CanvasReferenceCopyLeaf[],
+  ordinal: number
+): boolean => {
+  if (!prepared.length || !Array.isArray(returned) || prepared.length !== returned.length) return false;
+  const expected = new Map(prepared.map(leaf => [leaf.key, leaf]));
+  if (expected.size !== prepared.length) return false;
+  for (const leaf of returned) {
+    if (!leaf || !isCanonicalReferencePickReference(leaf.reference) ||
+        leaf.reference.occurrenceIndex !== ordinal) return false;
+    const original = expected.get(leaf.key);
+    if (!original || original.kind !== leaf.kind || original.optionKey !== leaf.optionKey ||
+        original.sourceText !== leaf.sourceText ||
+        referencePickReferenceKey(original.reference) !== referencePickReferenceKey(leaf.reference) ||
+        (original.kind === "numericProperty" && (leaf.kind !== "numericProperty" || original.property !== leaf.property))) return false;
+    expected.delete(leaf.key);
+  }
+  return expected.size === 0;
 };
 
 /** Keeps one exact-generation availability proof apart from the single-use popup request. */
@@ -110,12 +135,25 @@ export const useVSCodeCanvasReferenceCopy = ({
     }
     if (message.type === "canvasReferenceCopyProofResult") {
       if (proof.leaves.length) return;
-      if (!message.leaves.length || Boolean(proof.identity.staleGraph) !== (message.unverified === true)) {
-        if (proof.identity.staleGraph) setRefused(proof);
-        return;
+      const generated = proof.identity.generated;
+      if (generated && !proof.identity.graph) {
+        const localLeaves = proof.localLeaves;
+        if (!localLeaves || message.unverified === true ||
+            !matchesLocalGeneratedLeaves(localLeaves, message.leaves, generated.ordinal)) {
+          // A native availability advertisement may already exist for this
+          // generation. Retire it instead of leaving a command or popup live.
+          retire();
+          return;
+        }
+        proof.leaves = localLeaves;
+      } else {
+        if (!message.leaves.length || Boolean(proof.identity.staleGraph) !== (message.unverified === true)) {
+          if (proof.identity.staleGraph) setRefused(proof);
+          return;
+        }
+        proof.leaves = message.leaves;
       }
       setRefused(null);
-      proof.leaves = message.leaves;
       setAvailable(proof);
     } else if (message.type === "canvasReferenceCopyOpen") {
       if (isEditableFocusTarget(document.activeElement) || requestRef.current || !proof.leaves.length || (proof.leaves.length > 1 && !popupFits())) {
@@ -135,6 +173,6 @@ export const useVSCodeCanvasReferenceCopy = ({
       }
       post?.({ ...message, type: "canvasReferenceCopyConfirmed" });
     }
-  }, [choose, isCurrent, popupFits, post, stop]);
+  }, [choose, isCurrent, popupFits, post, retire, stop]);
   return { available, popup, refused, receive, choose, cancel, retire };
 };

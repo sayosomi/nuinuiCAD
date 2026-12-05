@@ -42,12 +42,14 @@ import type {
   VisibilityProfile,
   VisibilityRole
 } from "../types/geometry";
-import { useCadUiStore, type CadElementSelection } from "./cadUiStore";
+import { useCadUiStore, type CadElementSelection, type CadSelectionSubject } from "./cadUiStore";
+import type { GeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 
 export type SelectionSnapshot = {
   selectedElementId: ElementId | null;
   selectedElementIds: ElementId[];
   selectionAnchorElementId: ElementId | null;
+  generatedSelection?: GeneratedCanvasSelection;
 };
 
 export type TextSnapshot = {
@@ -256,12 +258,19 @@ const clearedPreviewState = () => ({
 const cloneSelection = (selection: SelectionSnapshot): SelectionSnapshot => ({
   selectedElementId: selection.selectedElementId,
   selectedElementIds: [...selection.selectedElementIds],
-  selectionAnchorElementId: selection.selectionAnchorElementId
+  selectionAnchorElementId: selection.selectionAnchorElementId,
+  ...(selection.generatedSelection ? { generatedSelection: selection.generatedSelection } : {})
 });
 
-const selectionSnapshot = (selection: CadElementSelection): SelectionSnapshot => cloneSelection(selection);
+const selectionSnapshot = (selection: CadElementSelection & { selectionSubject?: CadSelectionSubject }): SelectionSnapshot =>
+  cloneSelection(selection.selectionSubject?.kind === "generated"
+    ? { ...selection, generatedSelection: selection.selectionSubject }
+    : selection);
 
 const selectionEqual = (left: SelectionSnapshot, right: SelectionSnapshot) =>
+  left.generatedSelection?.frame === right.generatedSelection?.frame &&
+  left.generatedSelection?.visibilityToken === right.generatedSelection?.visibilityToken &&
+  left.generatedSelection?.generatedElementId === right.generatedSelection?.generatedElementId &&
   left.selectedElementId === right.selectedElementId &&
   left.selectionAnchorElementId === right.selectionAnchorElementId &&
   left.selectedElementIds.length === right.selectedElementIds.length &&

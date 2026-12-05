@@ -102,11 +102,7 @@ export type CanvasSelectionMutationOptions = {
 };
 
 const mutateCanvasSelection = (recordHistory: boolean, mutate: () => void) => {
-  const before = {
-    selectedElementId: useCadUiStore.getState().selectedElementId,
-    selectedElementIds: [...useCadUiStore.getState().selectedElementIds],
-    selectionAnchorElementId: useCadUiStore.getState().selectionAnchorElementId
-  };
+  const before = canvasSelectionSnapshot();
   mutate();
   if (recordHistory) useCadDocumentStore.getState().recordCanvasSelection(before);
 };
@@ -117,7 +113,8 @@ export const canvasSelectionSnapshot = (): SelectionSnapshot => {
   return {
     selectedElementId: state.selectedElementId,
     selectedElementIds: [...state.selectedElementIds],
-    selectionAnchorElementId: state.selectionAnchorElementId
+    selectionAnchorElementId: state.selectionAnchorElementId,
+    ...(state.selectionSubject.kind === "generated" ? { generatedSelection: state.selectionSubject } : {})
   };
 };
 
@@ -184,10 +181,23 @@ export const previewCanvasSelection = (
   activeElements?: readonly CadElement[]
 ) => {
   const elements = [...(activeElements ?? useCadDocumentStore.getState().elements)];
-  const selection = canvasSelectionForElement(elements, previousSelection, elementId, selectionMode);
+  const generated = useCadUiStore.getState().generatedCanvasSelectionEligibility?.get(elementId);
+  const selection = generated && selectionMode === "replace"
+    ? { selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null, generatedSelection: generated }
+    : canvasSelectionForElement(elements, previousSelection, elementId, selectionMode);
   if (!selection) return;
   useCadUiStore.getState().applySelection(elements, selection);
   clearTransientSelectionUi();
+};
+
+/** Generated selection does not enter the authored mutation command route. */
+export const selectGeneratedCanvasOccurrence = (elementId: ElementId): boolean => {
+  const generated = useCadUiStore.getState().generatedCanvasSelectionEligibility?.get(elementId);
+  if (!generated) return false;
+  const before = canvasSelectionSnapshot();
+  previewCanvasSelection(before, elementId);
+  useCadDocumentStore.getState().recordCanvasSelection(before);
+  return true;
 };
 
 /** Commits exactly one ephemeral candidate-session transition to the shared history owner. */

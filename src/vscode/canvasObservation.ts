@@ -98,8 +98,8 @@ const observationSelectionFor = (
     }
   : {
       selectionSubject: { kind: "elements" },
-      selectedElementIds: [...selectedElementIds],
-      selectedElementSources: selectedElementSources.filter((source) =>
+      selectedElementIds: selectionSubject.kind === "generated" ? [] : [...selectedElementIds],
+      selectedElementSources: selectionSubject.kind === "generated" ? [] : selectedElementSources.filter((source) =>
         selectedElementIds.includes(source.runtimeElementId)
       )
     };
@@ -127,7 +127,7 @@ export const canvasObservationSnapshot = (input: {
   /** Imported runtime IDs are not root-local source observations. */
   runtimePresentationActive?: boolean;
 }): VscodeCanvasObservationSnapshot => {
-  const selectedElementSources = input.runtimePresentationActive || input.selectionSubject.kind === "binding"
+  const selectedElementSources = input.runtimePresentationActive || input.selectionSubject.kind !== "elements"
     ? []
     : input.selectedElementSources ?? currentSelectedElementSources(input.selectedElementIds);
   const selection = observationSelectionFor(
@@ -137,7 +137,7 @@ export const canvasObservationSnapshot = (input: {
   );
   const errors = (input.evaluationState.evaluation.errors ?? []).map(issueSummary);
   const warnings = (input.evaluationState.evaluation.warnings ?? []).map(issueSummary);
-  const canvasCanSelectInstance = resolveOwningModuleInstanceId({
+  const canvasCanSelectInstance = input.selectionSubject.kind !== "generated" && resolveOwningModuleInstanceId({
     selectedElementId: input.selectedElementId,
     elements: input.elements ?? [],
     moduleMaterialization: input.moduleMaterialization

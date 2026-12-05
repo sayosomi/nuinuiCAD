@@ -6,6 +6,7 @@ import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
+import type { CadSelectionSubject } from "../state/cadUiStore";
 import type { CadElement } from "../types/geometry";
 import type { VscodeCanvasObservationElementSource } from "./canvasObservationProtocol";
 import {
@@ -42,7 +43,7 @@ const compileMaterializedModuleDocument = (source: string) => {
 
 const snapshot = (input: {
   state?: EvaluationEngineState;
-  selectionSubject?: { kind: "elements" } | { kind: "binding"; bindingId: string };
+  selectionSubject?: CadSelectionSubject;
   selectedElementId?: string | null;
   selectedElementIds?: readonly string[];
   selectedElementSources?: readonly VscodeCanvasObservationElementSource[];
@@ -68,6 +69,21 @@ const snapshot = (input: {
 });
 
 describe("canvasObservationSnapshot", () => {
+  it("does not expose a generated subject as an ordinary source or command target", () => {
+    const result = snapshot({
+      selectionSubject: {
+        kind: "generated", generatedElementId: "runtime-occurrence", templateElementId: "template", elementType: "freePoint",
+        occurrencePath: [{ templateForGroupId: "loop", iterationIndex: 0 }], ordinal: 0, frame: {}
+      },
+      selectedElementId: "runtime-occurrence",
+      selectedElementIds: ["runtime-occurrence"]
+    });
+    expect(result).toMatchObject({
+      selectionSubject: { kind: "elements" }, selectedElementIds: [], selectedElementSources: [],
+      coordinatePointConversionTargetIds: [], canvasCanSelectInstance: false
+    });
+  });
+
   it("publishes only eligible selected coordinate points for conversion availability", () => {
     const source = [
       "nui 1",

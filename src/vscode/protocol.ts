@@ -1,3 +1,7 @@
+import type {
+  CanvasGeneratedDefinitionConfirm, CanvasGeneratedDefinitionConfirmation,
+  CanvasGeneratedSelectionProof, CanvasGeneratedSelectionPublication
+} from "./canvasGeneratedSelectionProtocol";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import type { BenchmarkFixtureManifestEntry } from "../performance/benchmarkFixtureManifest";
 import type { BenchmarkMachine, BenchmarkRenderSurface } from "../performance/benchmarkResultSchema";
@@ -170,7 +174,8 @@ export const vscodeCanvasContextDataFor = (
   canSelectInstance = false,
   hasCoordinatePointConversionTarget = false,
   displayState?: VscodeCanvasDisplayState,
-  referenceCopy?: { generation: number; documentUri: string; incarnationId: string }
+  referenceCopy?: { generation: number; documentUri: string; incarnationId: string },
+  generatedSelection?: Pick<CanvasGeneratedSelectionProof, "generation" | "hostDocumentUri" | "incarnationId" | "canDefine">
 ): string => vscodeWebviewContextDataFor(kind, {
   ...((kind === "element" || kind === "staleReferenceCopy") && referenceCopy ? {
     "nuinuiCAD.canvasCanCopyReference": true,
@@ -179,6 +184,13 @@ export const vscodeCanvasContextDataFor = (
     "nuinuiCAD.canvasReferenceCopyIncarnation": referenceCopy.incarnationId
   } : {}),
   "nuinuiCAD.canvasHasSelection": hasSelection,
+  ...(generatedSelection ? {
+    "nuinuiCAD.canvasHasGeneratedSelection": true,
+    "nuinuiCAD.canvasCanDefineGeneratedSelection": generatedSelection.canDefine,
+    "nuinuiCAD.canvasGeneratedSelectionGeneration": generatedSelection.generation,
+    "nuinuiCAD.canvasGeneratedSelectionDocument": generatedSelection.hostDocumentUri,
+    "nuinuiCAD.canvasGeneratedSelectionIncarnation": generatedSelection.incarnationId
+  } : {}),
   "nuinuiCAD.canvasCanSelectInstance": canSelectInstance,
   ...(displayState ? {
     "nuinuiCAD.showCanvasPointNames": displayState.showCanvasPointNames,
@@ -298,6 +310,8 @@ export type VscodeToExtensionMessage =
   | VscodeSurfaceFeedbackToExtensionMessage
   | VscodeRuntimeDiagnosticsToExtensionMessage
   | VscodeCanvasObservationToExtensionMessage
+  | CanvasGeneratedSelectionPublication
+  | CanvasGeneratedDefinitionConfirmation
   | VscodeInlineModuleCanvasTargetsPublication
   | VscodeInlineModuleSelectionResult
   | VscodeCanvasThemeToExtensionMessage
@@ -305,6 +319,7 @@ export type VscodeToExtensionMessage =
   | {
       type: "canvasSourceDefinitionResult";
       requestId: number;
+      generatedGeneration?: number;
       documentVersion: number | null;
       runtimeElementId: string | null;
       range: NormalizedSourceRange | null;
@@ -435,7 +450,8 @@ export type ExtensionToVscodeMessage =
   | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources }
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
-  | { type: "canvasSourceDefinitionRequest"; requestId: number }
+  | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number }
+  | CanvasGeneratedDefinitionConfirm
   | VscodeCanvasNavigationRequest
   | VscodeInlineModuleSelectionRequest
   | { type: "focusCanvas"; requestId: number }

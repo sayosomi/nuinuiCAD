@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { GeneratedCanvasSelection, GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import type { CommandRibbonSettings } from "../commandRibbons/commandRibbonSettings";
 import type { NumericMeasurementKey } from "@nuinuicad/nui-language";
 import type { ShortcutSettings } from "../keyboard/shortcutTypes";
@@ -165,6 +166,7 @@ export type CadElementSelection = {
   selectedElementId: ElementId | null;
   selectedElementIds: ElementId[];
   selectionAnchorElementId: ElementId | null;
+  generatedSelection?: GeneratedCanvasSelection;
 };
 
 /**
@@ -177,7 +179,8 @@ export type CadElementSelection = {
  */
 export type CadSelectionSubject =
   | { kind: "elements" }
-  | { kind: "binding"; bindingId: BindingId };
+  | { kind: "binding"; bindingId: BindingId }
+  | ({ kind: "generated" } & GeneratedCanvasSelection);
 
 const normalizedSelection = (
   elements: readonly CadElement[],
@@ -277,6 +280,7 @@ export type CadUiState = CadElementSelection & {
   hiddenCanvasLayerIds: ReadonlySet<string>;
   /** Latest authoritative normal Canvas presentation boundary. */
   canvasSelectionEligibleElementIds: CanvasSelectionEligibility | null;
+  generatedCanvasSelectionEligibility: GeneratedCanvasSelectionIndex | null;
   showShortcutHelp: boolean;
   showShortcutSettings: boolean;
   showVisibilityProfileSettings: boolean;
@@ -327,6 +331,7 @@ export type CadUiState = CadElementSelection & {
   resetCanvasLayerVisibility: () => void;
   /** Invalidates the last Canvas presentation snapshot without touching selection. */
   invalidateCanvasSelectionEligibility: () => void;
+  setGeneratedCanvasSelectionEligibility: (eligibility: GeneratedCanvasSelectionIndex | null) => void;
   setCanvasSelectionEligibility: (
     elements: readonly CadElement[],
     canvasSelectionEligibleElementIds: CanvasSelectionEligibility
@@ -412,6 +417,7 @@ export const initialCadUiState = (): Omit<
   | "resetCanvasLayerVisibility"
   | "invalidateCanvasSelectionEligibility"
   | "setCanvasSelectionEligibility"
+  | "setGeneratedCanvasSelectionEligibility"
   | "setShowShortcutHelp"
   | "setShowShortcutSettings"
   | "setShowVisibilityProfileSettings"
@@ -473,6 +479,7 @@ export const initialCadUiState = (): Omit<
   showCanvasDirectionArrows: false,
   hiddenCanvasLayerIds: new Set(),
   canvasSelectionEligibleElementIds: null,
+  generatedCanvasSelectionEligibility: null,
   showShortcutHelp: false,
   showShortcutSettings: false,
   showVisibilityProfileSettings: false,
@@ -602,9 +609,34 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
       ? {}
       : { hiddenCanvasLayerIds: new Set(), canvasSelectionEligibleElementIds: null }),
   invalidateCanvasSelectionEligibility: () =>
-    set((state) => state.canvasSelectionEligibleElementIds === null
+    set((state) => state.canvasSelectionEligibleElementIds === null && state.generatedCanvasSelectionEligibility === null
       ? {}
-      : { canvasSelectionEligibleElementIds: null }),
+      : {
+          canvasSelectionEligibleElementIds: null,
+          generatedCanvasSelectionEligibility: null,
+          ...(state.selectionSubject.kind === "generated" ? { selectionSubject: { kind: "elements" as const } } : {})
+        }),
+  setGeneratedCanvasSelectionEligibility: (presentation) =>
+    set((state) => {
+      const previous = state.generatedCanvasSelectionEligibility;
+      if (presentation === null && previous === null) return {};
+      const generatedCanvasSelectionEligibility = presentation === null ? null : new Map(
+        [...presentation].map(([id, proof]) => {
+          const oldProof = previous?.get(id);
+          // Reuse the proof only if it stayed visible in the exact frame.
+          return [id, oldProof?.frame === proof.frame ? oldProof : { ...proof, visibilityToken: {} }] as const;
+        })
+      );
+      const selected = state.selectionSubject;
+      const proved = selected.kind === "generated"
+        ? generatedCanvasSelectionEligibility?.get(selected.generatedElementId)
+        : undefined;
+      return {
+        generatedCanvasSelectionEligibility,
+        ...(selected.kind === "generated" && proved?.visibilityToken !== selected.visibilityToken
+          ? { selectionSubject: { kind: "elements" as const } } : {})
+      };
+    }),
   setCanvasSelectionEligibility: (elements, canvasSelectionEligibleElementIds) =>
     set((state) => {
       const nextEligibility = new Set(canvasSelectionEligibleElementIds);
@@ -756,6 +788,15 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
     }),
   applySelection: (elements, selection, canvasEligibility) =>
     set((state) => {
+      if (selection.generatedSelection) {
+        const desired = selection.generatedSelection;
+        const proved = state.generatedCanvasSelectionEligibility?.get(desired.generatedElementId);
+        return {
+          selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null,
+          selectionSubject: proved?.visibilityToken && proved.visibilityToken === desired.visibilityToken && proved.frame === desired.frame
+            ? { kind: "generated", ...proved } : { kind: "elements" }
+        };
+      }
       if (selectionHasTargets(selection) &&
         canvasEligibility === undefined && state.canvasSelectionEligibleElementIds === null) return {};
       return {

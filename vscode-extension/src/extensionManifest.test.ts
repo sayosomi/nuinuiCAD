@@ -219,7 +219,9 @@ const webviewEditableFocusGuard = "!inputFocus && !nuinuiCAD.webviewEditableFocu
 const canvasFocusKeybindingWhen = `${canvasKeybindingWhen} && ${webviewEditableFocusGuard}`;
 const outputPreviewKeybindingWhen = `activeWebviewPanelId == 'nuinuiCAD.outputPreview' && ${webviewEditableFocusGuard}`;
 const canvasSelectionKeybindingWhen = `${canvasKeybindingWhen} && nuinuiCAD.canvasHasSelection && ${webviewEditableFocusGuard}`;
-const canvasSelectionWithoutEditableFocusKeybindingWhen = `${canvasKeybindingWhen} && nuinuiCAD.canvasHasSelection && !inputFocus`;
+const canvasDefinitionWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection)";
+const canvasDefinitionKeybindingWhen = `${canvasKeybindingWhen} && (nuinuiCAD.canvasHasSelection || (nuinuiCAD.canvasCanDefineGeneratedSelection && !nuinuiCAD.webviewEditableFocus)) && !inputFocus`;
+const canvasClearWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection)";
 const inlineModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.inlineModuleCanvasTarget && ${webviewEditableFocusGuard})`;
 const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.extractModuleCanvasTarget && ${webviewEditableFocusGuard})`;
 const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen})`;
@@ -736,7 +738,8 @@ describe("VS Code extension manifest command contributions", () => {
 
     expect(enablement("nuinuiCAD.revealInCanvas")).toBe(`${sourcePaletteWhen} && nuinuiCAD.revealInCanvasSourceTarget`);
     expect(enablement("nuinuiCAD.pickReferenceFromCanvas")).toBe(`${sourcePaletteWhen} && !editorReadonly`);
-    expect(enablement("nuinuiCAD.goToSourceDefinition")).toBe(`${canvasPaletteWhen} && nuinuiCAD.canvasHasSelection`);
+    expect(enablement("nuinuiCAD.goToSourceDefinition")).toBe(`${canvasPaletteWhen} && ${canvasDefinitionWhen}`);
+    expect(enablement("nuinuiCAD.clearCanvasSelection")).toBe(`${canvasPaletteWhen} && ${canvasClearWhen}`);
     expect(enablement("nuinuiCAD.duplicateAsSnapshot")).toBe(duplicateSnapshotEnablement);
     expect(enablement("nuinuiCAD.selectInstance")).toBe(`${canvasPaletteWhen} && nuinuiCAD.canvasCanSelectInstance`);
     expect(enablement("nuinuiCAD.inlineModuleInstance")).toBe(
@@ -883,12 +886,12 @@ describe("VS Code extension manifest command contributions", () => {
       { submenu: "nuinuiCAD.webview.canvasViewport", when: canvasBlankWhen, group: "2_view@1" },
       { submenu: "nuinuiCAD.webview.canvasDisplay", when: canvasBlankWhen, group: "2_view@2" },
       { submenu: "nuinuiCAD.webview.canvasGrid", when: canvasBlankWhen, group: "2_view@3" },
-      { command: "nuinuiCAD.clearCanvasSelection", when: `${canvasBlankWhen} && nuinuiCAD.canvasHasSelection`, group: "4_selection@1" },
+      { command: "nuinuiCAD.clearCanvasSelection", when: "webviewId == 'nuinuiCAD.canvas' && ((webviewSection == 'blank' && nuinuiCAD.canvasHasSelection) || ((webviewSection == 'blank' || webviewSection == 'element') && nuinuiCAD.canvasHasGeneratedSelection))", group: "4_selection@1" },
       { submenu: "nuinuiCAD.webview.convertPoint", when: coordinatePointConversionCanvasContextWhen, group: "1_modification@1" },
       { command: "nuinuiCAD.selectParentGroup", when: canvasElementWhen, group: "1_modification@2" },
       { command: "nuinuiCAD.selectInstance", when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanSelectInstance", group: "1_modification@3" },
       { command: "nuinuiCAD.copyCanvasReference", when: "webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && nuinuiCAD.canvasCanCopyReference", group: "1_modification@5" },
-      { command: "nuinuiCAD.goToSourceDefinition", when: canvasElementWhen, group: "1_modification@4" },
+      { command: "nuinuiCAD.goToSourceDefinition", when: `webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && ${canvasDefinitionWhen}`, group: "1_modification@4" },
       { command: "nuinuiCAD.inlineModuleInstance", when: inlineModuleCanvasContextWhen, group: "1_modification@7" },
       { command: "nuinuiCAD.extractModule", when: extractModuleCanvasContextWhen, group: "1_modification@8" },
       { command: "nuinuiCAD.duplicateAsSnapshot", when: canvasElementWhen, group: "1_modification@9" },
@@ -1145,7 +1148,7 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.clearCanvasSelection",
         key: "ctrl+shift+alt+d",
         mac: "ctrl+shift+d",
-        when: canvasSelectionKeybindingWhen
+        when: `${canvasKeybindingWhen} && ${canvasClearWhen} && ${webviewEditableFocusGuard}`
       },
       {
         command: "nuinuiCAD.clearOutputPreviewFocus",
@@ -1226,7 +1229,7 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.goToSourceDefinition",
         key: "f12",
         mac: "f12",
-        when: canvasSelectionWithoutEditableFocusKeybindingWhen
+        when: canvasDefinitionKeybindingWhen
       }
     ];
     const newBindingCommands = expectedNewBindings.map(({ command }) => command);
@@ -1267,7 +1270,7 @@ describe("VS Code extension manifest keybindings", () => {
       expect(when?.split(" || ")[0]).not.toContain("webviewEditableFocus");
     }
     expect(expectedNewBindings.find(({ command }) => command === "nuinuiCAD.goToSourceDefinition")?.when)
-      .toBe(canvasSelectionWithoutEditableFocusKeybindingWhen);
+      .toBe(canvasDefinitionKeybindingWhen);
 
     for (const platform of ["key", "mac"] as const) {
       const seen = new Set<string>();

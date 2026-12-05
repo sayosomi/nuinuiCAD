@@ -3,6 +3,7 @@ import { isContainerElement } from "@nuinuicad/nui-language";
 import { effectiveVisibleElementIdsForProfile, visibilityProfileById } from "@nuinuicad/nui-language";
 import { runtimeOnlyElementTypes } from "../types/geometry";
 import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
+import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import { resolveLogicalTextLayout, rotatedTextBlockOffsets } from "./textLayout";
 import type {
   CadElement,
@@ -242,6 +243,24 @@ export const canvasPresentationEligibleElementIds = (input: CanvasPresentationEl
     visibleIds: effectiveCanvasVisibleElementIds(input),
     drawableElementFor: (id) => elementById.get(id)
   });
+};
+
+/** Project read-only generated hits without widening authored selection or Fit. */
+export const canvasGeneratedSelectionEligibility = (
+  input: CanvasPresentationEligibilityInput,
+  index: GeneratedCanvasSelectionIndex
+): GeneratedCanvasSelectionIndex => {
+  const elementsById = new Map(input.elements.map(element => [element.id, element]));
+  const visibleRows = currentDrawableIds({
+    ...input,
+    visibleIds: effectiveCanvasVisibleElementIds(input),
+    drawableElementFor: id => {
+      const row = index.get(id);
+      return row ? elementsById.get(row.templateElementId) : undefined;
+    },
+    isProvenGeneratedOccurrence: id => index.has(id)
+  });
+  return new Map([...index].filter(([id]) => visibleRows.has(id)));
 };
 
 /** Normal Canvas Fit includes rendered occurrences without making them selectable. */

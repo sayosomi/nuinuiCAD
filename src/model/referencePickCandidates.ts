@@ -52,6 +52,8 @@ import { sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourc
 import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
+import type { GeneratedCanvasSelection, GeneratedCanvasSelectionIndex } from "./generatedCanvasSelection";
+
 export type ReferencePickPointOption = {
   kind: "point";
   label: string;
@@ -658,12 +660,13 @@ export type ReferencePickSelectedCandidate = ReferencePickCandidate & {
     sourceStatementId: string;
     sourceDocumentId?: string;
     instancePath: readonly string[];
+    generated?: Pick<GeneratedCanvasSelection, "templateElementId" | "ordinal" | "occurrencePath">;
   };
 };
 
 /** Compiler-only canonical identity of one direct authored drawable.
  * This does not establish an evaluation, Canvas eligibility or edit authority. */
-const resolveSelectedReference = (compiled: CompiledDslDocument, selectedElementId: ElementId) => {
+const resolveSelectedEntry = (compiled: CompiledDslDocument, selectedElementId: ElementId) => {
   const { document, sourceLexicalNamespace: namespace, statementMap, moduleMaterialization: materialization } = compiled;
   if (!document || !namespace || !statementMap) return null;
   const element = document.elements.find(candidate => candidate.id === selectedElementId);
@@ -700,15 +703,20 @@ const resolveSelectedReference = (compiled: CompiledDslDocument, selectedElement
       statementInfoByElementId: statementMap.byElementId
     } : null
   };
-  const reference = canonicalReferenceForEntry(entry, element, context);
-  if (!reference) return null;
   const sourceDocumentId = origin?.sourceDocumentId ?? materialization?.rootDocumentId;
   const identity: ReferencePickSelectedCandidate["identity"] = {
     runtimeElementId: selectedElementId, sourceStatementId: entry.sourceStatementId,
     ...(sourceDocumentId ? { sourceDocumentId } : {}),
     instancePath: entry.instancePath
   };
-  return { element, entry, actualGeometryInterface, reference, context, identity };
+  return { element, entry, actualGeometryInterface, context, identity };
+};
+
+const resolveSelectedReference = (compiled: CompiledDslDocument, selectedElementId: ElementId) => {
+  const resolved = resolveSelectedEntry(compiled, selectedElementId);
+  if (!resolved) return null;
+  const reference = canonicalReferenceForEntry(resolved.entry, resolved.element, resolved.context);
+  return reference ? { ...resolved, reference } : null;
 };
 
 export const referencePickIdentityForSelectedElement = (
@@ -758,6 +766,56 @@ export const referencePickCandidateForSelectedElement = ({
   );
   if (!options?.length) return null;
   return { elementId: selectedElementId, actualGeometryInterface, options, geometry, identity };
+};
+
+/** Query only the proved occurrence, with the same option builder as Browse. */
+export const referencePickCandidateForSelectedGeneratedOccurrence = ({
+  compiled, evaluation, selectedElementId, eligibleOccurrences
+}: {
+  compiled: CompiledDslDocument;
+  evaluation: EvaluationResult;
+  selectedElementId: ElementId;
+  /** The caller projects this map from the exact current evaluation. */
+  eligibleOccurrences: GeneratedCanvasSelectionIndex;
+}): ReferencePickSelectedCandidate | null => {
+  const proof = eligibleOccurrences.get(selectedElementId);
+  if (!proof || proof.generatedElementId !== selectedElementId ||
+      !Number.isSafeInteger(proof.ordinal) || proof.ordinal < 0) return null;
+  const resolved = resolveSelectedEntry(compiled, proof.templateElementId);
+  const geometry = evaluation.computedGeometry.get(selectedElementId);
+  if (!resolved || !geometry || geometry.elementId !== selectedElementId) return null;
+  const { element, entry, actualGeometryInterface, context, identity } = resolved;
+  // A generated Module-private body can be selected, but has no root-visible
+  // canonical reference. Never turn its template or instance into a copy.
+  if (element.type !== proof.elementType || entry.origin?.kind === "moduleBody" ||
+      entry.instancePath.length !== 0) return null;
+  const candidateGeometry: PickCandidateGeometry = {
+    templateElement: element, geometry, referenceElementId: element.id, generatedOccurrenceIndex: proof.ordinal
+  };
+  const direct = canonicalReferenceForEntry(entry, element, context);
+  if (!direct) {
+    const declaration = declarationByStatementId(context.namespace, entry.sourceStatementId);
+    if (!declaration || declaration.kind !== "geometry") return null;
+    const { declarations } = indexedForGroupTemplateDeclarationsAt(
+      context.namespace, compiled.statements, 0, declaration.name
+    );
+    if (declarations.length !== 1 || declarations[0]?.statementId !== entry.sourceStatementId) return null;
+  }
+  const reference = direct
+    ? { ...direct, occurrenceIndex: proof.ordinal }
+    : sourceReferenceForGeneratedRootCandidate(candidateGeometry, entry, element, context);
+  if (!reference) return null;
+  const options = valueOptionsForGeometry(
+    geometry, element, entry, actualGeometryInterface, reference, context,
+    new Map([[selectedElementId, element]]), true
+  );
+  if (!options?.length) return null;
+  const sourceDocumentId = identity.sourceDocumentId ?? compiled.moduleRuntimeContext?.rootDocumentId;
+  return { elementId: selectedElementId, actualGeometryInterface, options, geometry, identity: {
+    ...identity, runtimeElementId: selectedElementId,
+    ...(sourceDocumentId ? { sourceDocumentId } : {}),
+    generated: { templateElementId: proof.templateElementId, ordinal: proof.ordinal, occurrencePath: proof.occurrencePath }
+  } };
 };
 
 export const referencePickCandidates = ({
