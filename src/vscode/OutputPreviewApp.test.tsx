@@ -6050,7 +6050,7 @@ describe("Output Preview application", () => {
     expect(document.querySelector('[data-output-preview-layer="place-overlay"]')).not.toBeNull();
   });
 
-  it("renders zero-width output geometry with no ordinary stroke while retaining fill attributes", async () => {
+  it("renders zero-width source and mirror fills without strokes in Print and SVG previews", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const acceptedPlan: { current: OutputPlan | null } = { current: null };
     mocks.evaluateOutputPlan.mockImplementation(async ({
@@ -6081,6 +6081,7 @@ describe("Output Preview application", () => {
       "}",
       "group G {",
       "  line Pattern [FillOnly] = polyline(points: [(0, 0), (10, 0), (10, 10), (0, 10)], closed: true)",
+      "  line Mirror = mirrorCopy(axis1: (20, 0), axis2: (20, 100), baseLines: [Pattern])",
       "}",
       "layout L {",
       "  place G(at: (0, 0))",
@@ -6089,25 +6090,30 @@ describe("Output Preview application", () => {
       "svg B(layout: L, layers: [default], margin: 5)"
     ].join("\n"));
 
-    const geometryPaths = await waitFor(() => {
-      const elements = [...screen.getByLabelText("Output preview").querySelectorAll<SVGPathElement>(
+    const assertFills = (kind: "print" | "svg") => {
+      expect(acceptedPlan.current?.kind).toBe(kind);
+      const geometryPaths = [...screen.getByLabelText("Output preview").querySelectorAll<SVGPathElement>(
         'path[data-output-preview-layer="geometry"]'
       )];
-      expect(elements).toHaveLength(2);
-      return elements;
-    });
-    expect(acceptedPlan.current?.drawables[0]).toMatchObject({
-      kind: "polyline",
-      closed: true,
-      stroke: { widthMm: 0 },
-      fill: { colorHex: "#abcdef", opacity: 0.25 }
-    });
-    expect(geometryPaths[0]).toHaveAttribute("fill", "#abcdef");
-    expect(geometryPaths[0]).toHaveAttribute("fill-opacity", "0.25");
-    expect(geometryPaths[0]).toHaveAttribute("stroke", "none");
-    expect(geometryPaths[1]).toHaveAttribute("fill", "none");
-    expect(geometryPaths[1]).toHaveAttribute("stroke", "none");
-    expect(geometryPaths[1]).toHaveAttribute("stroke-width", "0");
+      expect(geometryPaths).toHaveLength(4);
+      expect(acceptedPlan.current?.drawables).toMatchObject([
+        { name: "Pattern", kind: "polyline", closed: true, stroke: { widthMm: 0 }, fill: { colorHex: "#abcdef", opacity: 0.25 } },
+        { name: "Mirror", kind: "joinedPath", stroke: { widthMm: 0 }, fill: { colorHex: "#abcdef", opacity: 0.25 } }
+      ]);
+      for (const index of [0, 2]) {
+        expect(geometryPaths[index]).toHaveAttribute("fill", "#abcdef");
+        expect(geometryPaths[index]).toHaveAttribute("fill-opacity", "0.25");
+        expect(geometryPaths[index]).toHaveAttribute("stroke", "none");
+        expect(geometryPaths[index]?.getAttribute("d")).toMatch(/\sZ$/);
+        expect(geometryPaths[index + 1]).toHaveAttribute("fill", "none");
+        expect(geometryPaths[index + 1]).toHaveAttribute("stroke", "none");
+        expect(geometryPaths[index + 1]).toHaveAttribute("stroke-width", "0");
+      }
+      expect(geometryPaths[0]?.getAttribute("d")).not.toBe(geometryPaths[2]?.getAttribute("d"));
+    };
+    await waitFor(() => assertFills("print"));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: outputKeyFor("svg", "B") } });
+    await waitFor(() => assertFills("svg"));
   });
 
   it("accepts exact physical spans for semantic diagnostic targets and fails closed otherwise", () => {

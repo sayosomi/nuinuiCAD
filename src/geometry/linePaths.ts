@@ -311,12 +311,15 @@ export const isLineLikeGeometryInput = (
   geometry?.kind === "polyline" ||
   geometry?.kind === "joinedPath";
 
-/** Fill is a semantic property of the currently supported closed path kinds.
- * Endpoint coincidence is deliberately not consulted here. */
+/** Closedness comes from the evaluated path, never endpoint coincidence. */
+export const hasSemanticClosedPath = (
+  geometry: ComputedGeometry | ComputedGeometryValue | undefined
+): boolean =>
+  (geometry?.kind === "polyline" || geometry?.kind === "offsetLine" || geometry?.kind === "joinedPath") && geometry.closed;
+
 export const isFillEligibleClosedPath = (
   geometry: ComputedGeometry | undefined
-): geometry is FillEligiblePathGeometry =>
-  (geometry?.kind === "polyline" || geometry?.kind === "offsetLine" || geometry?.kind === "joinedPath") && geometry.closed;
+): geometry is FillEligiblePathGeometry => hasSemanticClosedPath(geometry);
 
 const segmentsForLineLikeGeometry = (geometry: LineLikeGeometryInput): PathSegment[] => {
   if (geometry.kind === "line") {

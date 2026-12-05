@@ -2613,3 +2613,73 @@ describe("#1763 canonical print planning through actual Rust PDF export", () => 
     }
   }, 30_000);
 });
+
+describe("#1796 mirrorCopy paint override boundaries", () => {
+  it("retains source paint except explicit per-property mirror overrides", () => {
+    const doc = sourceFor([
+      "nui 1",
+      "style Green {",
+      "  color: #186031,",
+      "  width: 3px,",
+      "  lineType: dashed,",
+      "  fill: #238946,",
+      "  fillOpacity: 0.4,",
+      "}",
+      "style Purple {",
+      "  color: #42115A,",
+      "  width: 0px,",
+      "  fill: #B730BB,",
+      "  fillOpacity: 0.7,",
+      "}",
+      "style ParentBlue {",
+      "  color: #0022FF,",
+      "  width: 8px,",
+      "  fill: #1133EE,",
+      "}",
+      "style ColorOnly {",
+      "  color: #FF1100,",
+      "}",
+      "style Clear {",
+      "  fill: none,",
+      "}",
+      "style Zero {",
+      "  width: 0px,",
+      "}",
+      "group Placed {",
+      "  line Ear [Green] = polyline(points: [(2, 3), (6, 3), (6, 7), (2, 7)], closed: true)",
+      "  line Accent [Purple] = polyline(points: [(10, 3), (14, 3), (14, 7), (10, 7)], closed: true)",
+      "  line Open [Green] = polyline(points: [(20, 3), (26, 3), (26, 7), (20, 3)], closed: false)",
+      "  const Value: path = segment(start: (30, 3), end: (34, 3))",
+      "  group Target [ParentBlue] {",
+      "    line Natural = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear, Accent, Open, Value])",
+      "    line Colored [ColorOnly] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear])",
+      "    line Cleared [Clear] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear])",
+      "    line NoStroke [Zero] = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear])",
+      "  }",
+      "}",
+      "layout Sheet {",
+      "  place Placed(at: (0, 0))",
+      "}",
+      "svg Vector(layout: Sheet, layers: [default], margin: 0)"
+    ]);
+    const evaluation = evaluationFor(doc);
+    expect(evaluation.errors).toEqual([]);
+    const plan = buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[0]!, evaluation });
+    const greenFill = { colorHex: "#238946", opacity: 0.4 };
+    const greenStroke = { colorHex: "#186031", style: "dashed", widthMm: 3 * PX_TO_MM };
+    const matching = (name: string) => plan.drawables.filter(drawable => drawable.name === name);
+    expect(matching("Natural")).toMatchObject([
+      { stroke: greenStroke, fill: greenFill },
+      { stroke: { widthMm: 0, colorHex: "#42115a" }, fill: { colorHex: "#b730bb", opacity: 0.7 } },
+      { stroke: greenStroke },
+      { stroke: { widthMm: 8 * PX_TO_MM, colorHex: "#0022ff" } }
+    ]);
+    expect(matching("Natural")[2]).not.toHaveProperty("fill");
+    expect(matching("Natural")[3]).not.toHaveProperty("fill");
+    expect(matching("Colored")).toMatchObject([{ stroke: { ...greenStroke, colorHex: "#ff1100" }, fill: greenFill }]);
+    expect(matching("Cleared")).toMatchObject([{ stroke: greenStroke }]);
+    expect(matching("Cleared")[0]).not.toHaveProperty("fill");
+    expect(matching("NoStroke")).toMatchObject([{ stroke: { ...greenStroke, widthMm: 0 }, fill: greenFill }]);
+    expect(matching("Ear")).toMatchObject([{ stroke: greenStroke, fill: greenFill }]);
+  });
+});

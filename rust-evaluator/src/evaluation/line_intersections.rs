@@ -1394,9 +1394,15 @@ pub(crate) fn is_self_intersecting_closed_path(geometry: &Value) -> bool {
     {
         return false;
     }
-    let Some(segments) = path_segments_for_line(geometry) else {
-        return false;
-    };
+    path_segments_for_line(geometry).is_some_and(closed_segments_intersect)
+}
+
+pub(crate) fn is_self_intersecting_closed_contour(contour: &Value) -> bool {
+    contour.get("closed").and_then(Value::as_bool) == Some(true)
+        && offset_path_segments(contour).is_some_and(closed_segments_intersect)
+}
+
+fn closed_segments_intersect(segments: Vec<IntersectionSegment>) -> bool {
     let Some(last_index) = segments.len().checked_sub(1) else {
         return false;
     };

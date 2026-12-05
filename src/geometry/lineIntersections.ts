@@ -3,7 +3,7 @@ import type { LineLikeGeometryInput } from "./linePaths";
 import { cubicDerivativeAt, cubicPointAt, type BezierLikeSegment } from "./bezierMath";
 
 type Point = { x: number; y: number };
-type OffsetLine = { segments: Array<ComputedOffsetLineSegment | ComputedGeometryValueOffsetLine["segments"][number]> };
+type OffsetLine = { segments: readonly (ComputedOffsetLineSegment | ComputedGeometryValueOffsetLine["segments"][number])[] };
 type OffsetLineSegment = ComputedOffsetLineSegment | ComputedGeometryValueOffsetLine["segments"][number];
 
 type IntersectionSegment = {
@@ -960,9 +960,13 @@ const pointNear = (left: Point, right: Point) => distance(left, right) <= DEDUPE
  * chord seeds. This companion uses the same traversal for a single closed
  * contour, ignoring only its intended consecutive and first/last joins.
  */
-export const isSelfIntersectingClosedPath = (geometry: FillEligiblePathGeometry): boolean => {
-  if (!geometry.closed) return false;
-  const segments = pathSegmentsForLine(geometry);
+export const isSelfIntersectingClosedPath = (geometry: FillEligiblePathGeometry): boolean =>
+  geometry.closed && closedSegmentsIntersect(pathSegmentsForLine(geometry));
+
+export const isSelfIntersectingClosedContour = (contour: OffsetLine & { closed: boolean }): boolean =>
+  contour.closed && closedSegmentsIntersect(offsetPathSegments(contour));
+
+const closedSegmentsIntersect = (segments: IntersectionSegment[]): boolean => {
   const lastIndex = segments.length - 1;
   if (lastIndex < 1) return false;
 

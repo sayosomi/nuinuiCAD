@@ -308,7 +308,11 @@ pub(crate) fn evaluate_symmetric_copy_line(
         let Some(segments) = reflected_geometry.get("segments").and_then(Value::as_array) else {
             continue;
         };
-        let mut group = json!({ "segments": preview_segments(segments) });
+        let closed = matches!(
+            geometry.get("kind").and_then(Value::as_str),
+            Some("polyline" | "offsetLine" | "joinedPath")
+        ) && geometry.get("closed").and_then(Value::as_bool) == Some(true);
+        let mut group = json!({ "closed": closed, "segments": preview_segments(segments) });
         if state.elements_by_id.contains_key(source_id) {
             group["sourceElementId"] = json!(source_id);
         }
@@ -327,6 +331,49 @@ pub(crate) fn evaluate_symmetric_copy_line(
     state
         .mirror_copy_previews
         .insert(id, json!({ "groups": groups }));
+}
+
+/// Project paint from the existing property winners; do not resolve Style
+/// definitions or ancestry a second time.
+pub(crate) fn resolve_mirror_copy_group_paint(
+    group: &mut Value,
+    source: &Value,
+    owner: &Value,
+    owner_declaration_id: &str,
+) -> Option<bool> {
+    let value = |key: &str| {
+        let owner_property = owner.get(key)?;
+        let property = if owner_property
+            .pointer("/winner/ownerElementId")
+            .and_then(Value::as_str)
+            == Some(owner_declaration_id)
+        {
+            owner_property
+        } else {
+            source.get(key)?
+        };
+        property.get("value").cloned()
+    };
+
+    let fill = value("fill")?;
+    let active_fill = group.get("closed").and_then(Value::as_bool) == Some(true)
+        && fill
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind != "none");
+    let suppressed =
+        active_fill && super::line_intersections::is_self_intersecting_closed_contour(group);
+    group["stroke"] = json!({
+        "widthPx": value("widthPx")?,
+        "style": value("lineType")?,
+        "color": value("color")?,
+    });
+    group["fill"] = if active_fill && !suppressed {
+        json!({ "color": fill, "opacity": value("fillOpacity")? })
+    } else {
+        Value::Null
+    };
+    Some(suppressed)
 }
 
 pub(crate) fn evaluate_move(

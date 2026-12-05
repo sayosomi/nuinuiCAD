@@ -365,6 +365,17 @@ const fillColor = (fill: Exclude<DrawingModifierFillColor, { kind: "none" }>): s
   return outputPaletteColorForRole(fill.role);
 };
 
+const resolvedFillForOutput = (
+  elementId: ElementId,
+  fill: Exclude<DrawingModifierFillColor, { kind: "none" }>,
+  opacity: number
+): OutputFill => {
+  if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) {
+    throw new OutputPlanError(`Invalid fill opacity for ${elementId}: expected a finite value in the range 0..1.`);
+  }
+  return { colorHex: fillColor(fill), opacity };
+};
+
 const fillFor = (
   geometry: ComputedGeometry,
   elementId: ElementId,
@@ -375,25 +386,22 @@ const fillFor = (
   const resolution = effectiveDrawingModifierResolutionsFromResult(evaluation).get(elementId);
   const fill = resolution?.fill.value;
   if (!fill || fill.kind === "none") return undefined;
-  const opacity = resolution?.fillOpacity.value ?? 1;
-  if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) {
-    throw new OutputPlanError(`Invalid fill opacity for ${elementId}: expected a finite value in the range 0..1.`);
-  }
-  return { colorHex: fillColor(fill), opacity };
+  return resolvedFillForOutput(elementId, fill, resolution?.fillOpacity.value ?? 1);
 };
 
-const strokeFor = (
-  elementId: ElementId,
-  evaluation: EvaluationResult
-): OutputStroke => {
-  const resolved = evaluation.effectiveDrawingModifierStrokes?.get(elementId);
-  if (!resolved) return { widthMm: PX_TO_MM, style: "solid", colorHex: OUTPUT_PALETTE.foreground };
+const resolvedStrokeForOutput = (elementId: ElementId, resolved: DrawingModifierStroke): OutputStroke => {
   finiteNonNegative(resolved.widthPx, `style width for ${elementId}`);
   return {
     widthMm: resolved.widthPx * PX_TO_MM,
     style: resolved.style,
     colorHex: strokeColor(resolved)
   };
+};
+
+const strokeFor = (elementId: ElementId, evaluation: EvaluationResult): OutputStroke => {
+  const resolved = evaluation.effectiveDrawingModifierStrokes?.get(elementId);
+  return resolved ? resolvedStrokeForOutput(elementId, resolved)
+    : { widthMm: PX_TO_MM, style: "solid", colorHex: OUTPUT_PALETTE.foreground };
 };
 
 const geometryPath = (geometry: ComputedGeometry): OutputPathSegment | null => {
@@ -1068,7 +1076,7 @@ const resolvedPlacement = (
   orderedItems.sort((left, right) => compareDrawingOrder(left.order, right.order));
   const eligibleItems: Array<
     | { kind: "geometry"; geometry: ComputedGeometry; name: string; stroke: OutputStroke; fill: OutputFill | undefined }
-    | { kind: "mirrorCopy"; ownerId: ElementId; name: string; stroke: OutputStroke; segments: OutputPathSegment[] }
+    | { kind: "mirrorCopy"; ownerId: ElementId; name: string; stroke: OutputStroke; fill?: OutputFill; segments: OutputPathSegment[] }
   > = [];
   for (const item of orderedItems) {
     if (item.kind === "mirrorCopy") {
@@ -1081,7 +1089,6 @@ const resolvedPlacement = (
       }
       if (!selectedLayers.has(membership.layerIdentity)) continue;
       const name = sourceElementsById.get(ownerSourceId)?.name ?? ownerId;
-      const stroke = strokeFor(ownerId, evaluation);
       for (const group of preview.groups) {
         if (group.segments.length === 0) continue;
         if (group.sourceElementId !== undefined) {
@@ -1092,7 +1099,15 @@ const resolvedPlacement = (
         }
         const segments = offsetSegments(group);
         if (!segments.length) continue;
-        eligibleItems.push({ kind: "mirrorCopy", ownerId, name, stroke: { ...stroke }, segments });
+        if (!group.stroke || typeof group.closed !== "boolean" || group.fill === undefined || (!group.closed && group.fill)) {
+          throw new OutputPlanError(`MirrorCopy owner ${ownerId} has incomplete group paint or closure data.`);
+        }
+        const fill = group.fill ? resolvedFillForOutput(ownerId, group.fill.color, group.fill.opacity) : undefined;
+        eligibleItems.push({
+          kind: "mirrorCopy", ownerId, name, segments,
+          stroke: resolvedStrokeForOutput(ownerId, group.stroke),
+          ...(fill ? { fill } : {})
+        });
       }
       continue;
     }
@@ -1123,7 +1138,10 @@ const resolvedPlacement = (
     for (const item of eligibleItems) {
       if (item.kind === "mirrorCopy") {
         const segments = item.segments.map((segment) => transformSegment(segment, origin, at, scale, angleDeg, mirror));
-        side.push({ kind: "joinedPath", elementId: item.ownerId, name: item.name, segments, stroke: { ...item.stroke } });
+        side.push({
+          kind: "joinedPath", elementId: item.ownerId, name: item.name, segments, stroke: { ...item.stroke },
+          ...(item.fill ? { fill: { ...item.fill } } : {})
+        });
         continue;
       }
       if (omitText && item.geometry.kind === "text") continue;

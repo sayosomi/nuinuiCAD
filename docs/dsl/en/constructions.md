@@ -886,9 +886,12 @@ radius, and signed sweep. The preview has no referenceable geometry identity
 and is not editable, pickable, or referenceable. The evaluated reflection
 appears in Output Preview, SVG, PDF, and printing when its owner is inside a
 placed Group and the owner's effective output Layer is selected. The owner
-supplies the output layer and stroke; source groups with an element identity
-also follow that source's semantic visibility. Canvas filters do not affect
-output. The old pure `const X: path = mirrorCopy(...)` form is rejected.
+supplies the output layer. Each source retains its own effective paint unless
+a directly assigned mirror Style overrides a specific property. Source-less
+paths use the owner's effective Style. Semantically closed, non-intersecting
+paths can fill in Output Preview, SVG, and PDF, while Canvas remains unfilled.
+Semantic visibility of the owner and source still applies; Canvas filters do
+not affect output. The old pure `const X: path = mirrorCopy(...)` form is rejected.
 
 ### `bezier`
 

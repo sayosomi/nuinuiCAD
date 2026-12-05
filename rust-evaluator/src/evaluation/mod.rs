@@ -5260,6 +5260,60 @@ fn evaluate_document_input_with_scalar_program(
         .collect::<Vec<_>>();
     state.warnings.extend(fill_warnings);
 
+    for id in &state.mirror_copy_preview_order {
+        let declaration_id = generated_source_by_id.get(id).unwrap_or(id);
+        let (Some(declaration), Some(owner), Some(groups)) = (
+            state
+                .elements_by_id
+                .get(declaration_id)
+                .and_then(|&index| state.elements.get(index)),
+            source_effective_drawing_modifier_resolutions.get(declaration_id),
+            state
+                .mirror_copy_previews
+                .get_mut(id)
+                .and_then(|preview| preview.get_mut("groups").and_then(Value::as_array_mut)),
+        ) else {
+            state.mirror_copy_previews.remove(id);
+            continue;
+        };
+        let mut suppresses_fill = false;
+        let all_resolved = groups.iter_mut().all(|group| {
+            let source = match group.get("sourceElementId").and_then(Value::as_str) {
+                Some(source_id) => {
+                    let source_id = generated_source_by_id
+                        .get(source_id)
+                        .map_or(source_id, String::as_str);
+                    source_effective_drawing_modifier_resolutions.get(source_id)
+                }
+                None => Some(owner),
+            };
+            let resolved = source.and_then(|source| {
+                line_copy_move_evaluator::resolve_mirror_copy_group_paint(
+                    group,
+                    source,
+                    owner,
+                    declaration_id,
+                )
+            });
+            suppresses_fill |= resolved == Some(true);
+            resolved.is_some()
+        });
+        let name = element_display_name(declaration);
+        if !all_resolved {
+            state.mirror_copy_previews.remove(id);
+            state.errors.push(geometry_error(
+                declaration,
+                format!("{name} の鏡映元のスタイルを解決できません。"),
+            ));
+        } else if suppresses_fill {
+            state.warnings.push(EvaluationWarning {
+                element_id: id.clone(),
+                element_name: name.clone(),
+                message: format!("{name} の塗りつぶしは自己交差する閉じたパスでは表示されません。"),
+            });
+        }
+    }
+
     let mut transformation_stage_geometry = state
         .transformation_stage_geometry
         .iter()

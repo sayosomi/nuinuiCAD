@@ -1,15 +1,17 @@
 import type { CadElement, ElementId } from "../types/geometry";
 import { dependencyError, geometryError, getPointAnchorOrError } from "./evaluationContext";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
-import type { MirrorCopyPreview } from "./evaluationTypes";
+import type { EffectiveDrawingModifierResolution } from "@nuinuicad/nui-language";
+import type { MirrorCopyPreviewGroup, MirrorCopyPreviewSourceGroup } from "./evaluationTypes";
 import { EPSILON, lineLength } from "./offsetPathMath";
 import { copyPathGeometry } from "./copyPathGeometry";
 import { sourceSegmentsForGeometry } from "./offsetSourceSegments";
-import { isLineLikeGeometryInput } from "./linePaths";
+import { hasSemanticClosedPath, isLineLikeGeometryInput } from "./linePaths";
 import { resolveLineGeometryInputAt } from "./lineGeometryInput";
+import { isSelfIntersectingClosedContour } from "./lineIntersections";
 
 export type MirrorCopyPreviewEvaluationContext = {
-  mirrorCopyPreviews: Map<ElementId, MirrorCopyPreview>;
+  mirrorCopyPreviews: Map<ElementId, { groups: MirrorCopyPreviewSourceGroup[] }>;
 };
 
 /** Evaluates mirrorCopy into display-only primitive groups. */
@@ -66,7 +68,7 @@ export const evaluateSymmetricCopyLineElement = (
     return true;
   }
 
-  const groups: MirrorCopyPreview["groups"] = [];
+  const groups: MirrorCopyPreviewSourceGroup[] = [];
   let hasMissingBase = false;
   for (const [index, baseLineId] of element.baseLineIds.entries()) {
     const geometry = resolveLineGeometryInputAt(context, "baseLineIds", index, baseLineId);
@@ -85,6 +87,7 @@ export const evaluateSymmetricCopyLineElement = (
     if (!reflected || reflected.segments.length === 0) continue;
     groups.push({
       ...(baseLineId && elementsById.has(baseLineId) ? { sourceElementId: baseLineId } : {}),
+      closed: hasSemanticClosedPath(geometry),
       segments: reflected.segments
     });
   }
@@ -96,4 +99,33 @@ export const evaluateSymmetricCopyLineElement = (
 
   previewContext.mirrorCopyPreviews.set(element.id, { groups });
   return true;
+};
+
+// Effective values (and declaration ownership) are supplied by the existing
+// drawing modifier cascade. This does not resolve or reorder Style names.
+export const resolveMirrorCopyGroupPaint = (
+  group: MirrorCopyPreviewSourceGroup,
+  source: EffectiveDrawingModifierResolution,
+  owner: EffectiveDrawingModifierResolution,
+  ownerDeclarationId: ElementId
+): { group: MirrorCopyPreviewGroup; suppressedFill: boolean } => {
+  const value = <T>(
+    inherited: { value: T },
+    direct: { value: T; winner: { ownerElementId: ElementId } | null }
+  ): T => direct.winner?.ownerElementId === ownerDeclarationId ? direct.value : inherited.value;
+  const color = value(source.fill, owner.fill);
+  const visibleFill = group.closed && color && color.kind !== "none" ? color : null;
+  const suppressedFill = visibleFill !== null && isSelfIntersectingClosedContour(group);
+  return {
+    group: {
+      ...group,
+      stroke: {
+        widthPx: value(source.widthPx, owner.widthPx),
+        style: value(source.lineType, owner.lineType),
+        color: value(source.color, owner.color)
+      },
+      fill: visibleFill && !suppressedFill ? { color: visibleFill, opacity: value(source.fillOpacity, owner.fillOpacity) } : null
+    },
+    suppressedFill
+  };
 };

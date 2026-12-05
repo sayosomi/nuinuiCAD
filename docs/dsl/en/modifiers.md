@@ -63,3 +63,9 @@ style Name {
   fillOpacity: 0.5,
 }
 ```
+
+
+For `mirrorCopy` previews, paint is inherited from each reflected source
+element. Only paint set by a Style assigned directly to the mirror declaration
+overrides it, including explicit `fill: none` or `width: 0px`. A source-less
+path value falls back to the mirror owner's effective Style. See the [mirrorCopy reference](constructions.md#mirrorcopy).
