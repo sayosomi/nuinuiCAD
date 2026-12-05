@@ -1,9 +1,9 @@
-import { referencePickReferenceKey } from "../../src/vscode/referencePickProtocol";
 import issue1743Stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
 import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { dslLintCallsForTest, resetDslLintCallsForTest } from "../../packages/nui-language/test-support/mockDslLintExecution";
 import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import { setDslCompilerEntryObserverForTest } from "../../packages/nui-language/test-support/mockDslCompilerEntry";
+import { referencePickReferenceKey } from "../../src/vscode/referencePickProtocol";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
@@ -2481,11 +2481,12 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1761 imported", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
     { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
     { name: "#1797 generated local", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
-    { name: "#1797 generated identity-only", imported: false, generated: true, identityOnly: true, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1797 generated identity-only (graph before Rust)", imported: false, generated: true, identityOnly: true, rustBeforeGraph: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1797 generated identity-only (Rust before graph)", imported: false, generated: true, identityOnly: true, rustBeforeGraph: true, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated local Module", imported: false, generated: true, identityOnly: false, localModule: true, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated root-only graph", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, localModule, rootOnly, expected }) => {
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const rootPath = join(folder, "root.nui");
     const libraryPath = join(folder, "library.nui");
@@ -2551,6 +2552,10 @@ describe("VS Code production document lifecycle", () => {
       const handle = messageHandlerFor(panel);
       const toHost: VscodeToExtensionMessage[] = [];
       const toView: ExtensionToVscodeMessage[] = [];
+      let orderIdentityOnlyStartup = identityOnly;
+      const heldStartup: ExtensionToVscodeMessage[] = [];
+      const isIdentityOnlyGraph = (m: ExtensionToVscodeMessage) =>
+        m.type === "multiDocumentGraphPublication" && m.status === "current" && m.canvasRuntime?.identityOnly === true;
       type Confirm = Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyConfirm" }>;
       const heldConfirm: Confirm[] = [];
       let holdConfirm = false;
@@ -2562,7 +2567,9 @@ describe("VS Code production document lifecycle", () => {
       };
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
-        if (holdConfirm && message.type === "canvasReferenceCopyConfirm") heldConfirm.push(message);
+        if (orderIdentityOnlyStartup && (rustBeforeGraph ? message.type === "multiDocumentGraphPublication" : message.type === "rustEvaluationResponse")) {
+          heldStartup.push(message);
+        } else if (holdConfirm && message.type === "canvasReferenceCopyConfirm") heldConfirm.push(message);
         else if (holdDefinitionConfirm && message.type === "canvasGeneratedDefinitionConfirm") heldDefinitionConfirm = message;
         else postToView(message);
         return Promise.resolve(true);
@@ -2591,7 +2598,7 @@ describe("VS Code production document lifecycle", () => {
       expect(viewport).toBeTruthy();
       Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
       type Response = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
-      const normalResponse = await vi.waitFor(() => {
+      const readReadyResponse = () => vi.waitFor(() => {
         const state = useCadUiStore.getState();
         const eligible = generated ? state.generatedCanvasSelectionEligibility : state.canvasSelectionEligibleElementIds;
         // Initial local and graph-associated Rust replies can have the same
@@ -2608,9 +2615,42 @@ describe("VS Code production document lifecycle", () => {
         });
         if (!response) throw new Error("Missing current selectable Canvas Rust result");
         return response;
-        // Keep the readiness predicate exact; allow the real Rust process and
-        // saved graph publication to settle on a busy runner.
       }, { timeout: 3_000 });
+      let localFrameBeforeGraph: { id: string; frame: object; requestCount: number } | undefined;
+      if (identityOnly) {
+        await vi.waitFor(() => {
+          expect(toView.some(isIdentityOnlyGraph)).toBe(true);
+          expect(heldStartup.length).toBeGreaterThan(0);
+        }, { timeout: 3_000 });
+        if (rustBeforeGraph) {
+          await vi.waitFor(() => {
+            expect(toView.some(m => m.type === "rustEvaluationResponse" &&
+              (m.payload as EvaluationPayload).computedGeometry.some(shape => shape.kind === "line"))).toBe(true);
+          }, { timeout: 3_000 });
+          // Flush the already-delivered real Rust reply before publishing any
+          // Host graph messages, not merely before the next polling callback.
+          await act(async () => { await Promise.resolve(); });
+          await readReadyResponse();
+          const first = useCadUiStore.getState().generatedCanvasSelectionEligibility?.values().next().value;
+          expect(first).toBeDefined();
+          localFrameBeforeGraph = {
+            id: first!.generatedElementId, frame: first!.frame,
+            requestCount: toHost.filter(m => m.type === "rustEvaluationRequest").length
+          };
+        }
+        await act(async () => {
+          orderIdentityOnlyStartup = false;
+          for (const message of heldStartup.splice(0)) postToView(message);
+          await Promise.resolve();
+        });
+      }
+      const normalResponse = await readReadyResponse();
+      if (localFrameBeforeGraph) {
+        const current = useCadUiStore.getState().generatedCanvasSelectionEligibility?.get(localFrameBeforeGraph.id);
+        expect(current).toBeDefined();
+        expect(current!.frame).not.toBe(localFrameBeforeGraph.frame);
+        expect(toHost.filter(m => m.type === "rustEvaluationRequest")).toHaveLength(localFrameBeforeGraph.requestCount);
+      }
       const geometry = (normalResponse.payload as EvaluationPayload).computedGeometry.filter(g => g.kind === "line");
       const subjects = expected.map((literal, index) => {
         const x = generated ? 10 * (index + 1) : 5;

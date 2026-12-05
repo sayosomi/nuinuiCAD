@@ -882,20 +882,28 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       hiddenCanvasLayerIds
     ]);
     const generatedSelectionSubject = useCadUiStore(state => state.selectionSubject);
+    // A verified identity-only graph can arrive after the local Rust frame.
+    // Its publication retires existing selection without changing the geometry
+    // or the runtime presentation. Publish a new frame under that graph.
+    const generatedGraphRevision = frameGraphIdentity?.graphRevision;
+    const generatedGraphSourceRevision = frameGraphIdentity?.sourceRevision;
     const generatedFrameIsCurrent = !hasPreviewElements && !staleCanvasPresentation && !suppressUnverifiedGeometry && !rejectedGraphPresentation &&
       !graphFramePinned && !canvasPresentation.isPinned && canvasPresentation.hasCoherentSnapshot &&
       !compilerEditingBlocked && canvasPresentation.renderEvaluation === evaluation &&
+      (!hasFeedbackGraphIdentity || frameGraphIdentity !== undefined) &&
       evaluationStateIsCurrentFor(evaluationState, presentationCompiledDocumentRevision);
     const generatedIndex = useMemo(() => {
       if (!generatedFrameIsCurrent || !evaluation.forGroupGeneratedRows?.length) return null;
       const frame = {
         hostRootDocumentId, hostDocumentEpoch, documentVersion, sourceRevision: currentSourceRevision,
-        graphRevision: runtimeGraphRevision, evaluationRequestRevision: evaluationState?.evaluationRequestRevision,
+        graphRevision: generatedGraphRevision, graphSourceRevision: generatedGraphSourceRevision,
+        evaluationRequestRevision: evaluationState?.evaluationRequestRevision,
         incarnationId: surfaceFeedbackIncarnationId
       };
       return indexGeneratedCanvasSelection({ frame, evaluation, elements: canvasPresentation.elements });
     }, [canvasPresentation.elements, currentSourceRevision, documentVersion, evaluation, evaluationState?.evaluationRequestRevision,
-      generatedFrameIsCurrent, hostDocumentEpoch, hostRootDocumentId, runtimeGraphRevision, surfaceFeedbackIncarnationId]);
+      generatedFrameIsCurrent, generatedGraphRevision, generatedGraphSourceRevision,
+      hostDocumentEpoch, hostRootDocumentId, surfaceFeedbackIncarnationId]);
     const generatedEligibility = useMemo(() => generatedIndex ? canvasGeneratedSelectionEligibility({
       elements: canvasPresentation.elements,
       evaluation,
