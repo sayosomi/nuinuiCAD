@@ -860,8 +860,10 @@ const twice: number = length * 2
 text note = label(text: "length=${length}", anchor: A, size: 3)
 ```
 
-In a label, a concatenation can mix string references and quoted templates.
-Each quoted fragment may have its own interpolation holes. A source break
+In a label, an outer concatenation can mix string expressions and quoted
+templates. Each direct quoted fragment may have its own interpolation holes.
+Ordinary expression precedence and short-circuiting still apply: a present
+optional value in `value ?? "A" + "B"` skips the whole fallback. A source break
 between fragments inserts nothing into the label; use `\n` for a displayed
 new line. Quoted strings cannot contain literal source line breaks, and
 concatenation does not add interpolation to ordinary `const` strings.

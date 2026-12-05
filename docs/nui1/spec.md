@@ -1951,8 +1951,11 @@ boolean-to-string conversion in nui1. Direct `choice(...)` interpolation
 remains unsupported. A choice can be interpolated only after explicit
 conversion, for example `${string(side)}`, whose root result type is `string`.
 
-In `label(text: ...)`, each quoted operand of a concatenation is a text
-template. An unquoted operand must produce a `string`. Break long source
+When the outer expression in `label(text: ...)` is a concatenation, each
+direct quoted fragment is a text template. Other operands must produce a
+`string` and retain ordinary expression precedence and evaluation. For
+example, `fallback ?? "A" + "B"` is `fallback ?? ("A" + "B")`, not
+`(fallback ?? "A") + "B"`. Break long source
 expressions between operands, not inside quotes. Source line breaks,
 indentation, and `+` insert no displayed characters; use `\n` in a literal
 to display a line break. For example:

@@ -21,10 +21,10 @@ import { resolveReferencesAtSites, type BindingResolution, type SiteReferenceReq
 import { describeScalarType, typecheckScalarExpression } from "./expressionTypecheck";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { scanScalarSourceLiteral } from "./literalScanner";
-import { hasLabelTemplateConcatenation } from "./textTemplateScan";
+import { hasLabelTemplateConcatenation, isQuotedLabelScalarExpression } from "./textTemplateScan";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarTypeAssignable } from "./scalarAssignability";
-import { isDslOptionalValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
+import { dslRequiredValueTypeOf, isDslOptionalValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import type { ScalarType } from "./types";
 import type { TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
@@ -221,8 +221,10 @@ export const compilePropertyBindings = ({
       const expectedType = scalarTypeForParameterDefinition(definition);
       if (!definition || !expectedType || expectedType.kind === "number" || parameterKey === "variableName") continue;
       const value = attr.value.trim();
-      if (element.type === "text" && parameterKey === "text" && hasLabelTemplateConcatenation(value)) continue;
-      if (!isScalarExpressionCandidateSource(value) && parseDslSourceReference(value).kind !== "valid") continue;
+      const labelText = element.type === "text" && parameterKey === "text";
+      if (labelText && hasLabelTemplateConcatenation(value)) continue;
+      if (!(labelText && isQuotedLabelScalarExpression(value)) &&
+          !isScalarExpressionCandidateSource(value) && parseDslSourceReference(value).kind !== "valid") continue;
       const literal = scanScalarSourceLiteral(value);
       if (literal?.kind === "boolean") continue;
       if (literal?.kind === "choice" && expectedType.kind === "choice" && expectedType.options.includes(literal.raw)) continue;
@@ -275,7 +277,17 @@ export const compilePropertyBindings = ({
         return undefined;
       }
       const entry = bindingAnalysis.entriesById.get(resolution.binding.id);
-      if (scalarTypeOfDslValueType(resolution.binding.declaredType) === null || entry?.status.kind === "invalid") {
+      const declared = resolution.binding.declaredType;
+      // A label's compound expression may unwrap an optional scalar (e.g.
+      // by ??); the complete expression still has to typecheck as string.
+      // Keep the legacy direct binding gate unchanged.
+      const allowsOptionalOperand =
+        candidate.statement.kind === "element" && candidate.statement.type === "text" &&
+        candidate.parameterKey === "text" && candidate.ast.kind !== "reference";
+      const referenceType = allowsOptionalOperand && isDslOptionalValueType(declared)
+        ? dslRequiredValueTypeOf(declared)
+        : declared;
+      if (scalarTypeOfDslValueType(referenceType) === null || entry?.status.kind === "invalid") {
         diagnostics.push(diagnosticAt(
           spans,
           candidate.statement,

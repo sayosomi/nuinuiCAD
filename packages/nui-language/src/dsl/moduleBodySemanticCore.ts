@@ -11,7 +11,7 @@ import { isElementDslStatement } from "./dslParser";
 import { splitDslList, unquoteDslString } from "./dslTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
-import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
+import { isQuotedLabelScalarExpression, scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import type { DslSpan, DslStatement } from "./dslTypes";
@@ -1089,7 +1089,8 @@ export const analyzeModuleBody = ({
             const template = parameter.kind === "text" ? analyzeTextTemplate(statementIndex, bodySemantic, valueSpan) : false;
             const expression = template
               ? null
-              : parameter.kind === "text" && !isScalarExpressionCandidateSource(value) && parseDslSourceReference(value.trim()).kind !== "valid"
+              : parameter.kind === "text" && !isQuotedLabelScalarExpression(value.trim()) &&
+                  !isScalarExpressionCandidateSource(value) && parseDslSourceReference(value.trim()).kind !== "valid"
                 ? textParameterSemantic(value, valueSpan)
                 : analyzeExpression(
                   statementIndex,

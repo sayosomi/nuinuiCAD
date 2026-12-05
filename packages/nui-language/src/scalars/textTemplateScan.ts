@@ -21,6 +21,7 @@
 // (27, 43) can map between the two without re-scanning.
 
 import { scanDslNesting } from "../dsl/dslArgScanner";
+import { parseScalarExpression } from "./expressionParser";
 import { STRING_ESCAPES, type ScalarSpan, type ScalarStringEscape } from "./literalScanner";
 
 export type TextTemplateRawLiteralSegment = {
@@ -212,14 +213,56 @@ export const scanTextTemplateLiteral = (source: string, span: ScalarSpan): TextT
   return scanError("unterminated-string", { start, end: boundEnd }, "string literal is missing its closing quote");
 };
 
-const topLevelTemplatePluses = (source: string, span: ScalarSpan): number[] => {
+const labelTemplatePlan = (source: string, span: ScalarSpan):
+  | { kind: "literal" | "scalar" }
+  | { kind: "concatenation"; operands: readonly ScalarSpan[] } => {
   const value = source.slice(span.start, span.end);
-  if (!value.includes("+") || !/["']/.test(value)) return [];
-  return [...scanDslNesting(source, span).topLevelPositions].filter(index => source[index] === "+");
+  const startsQuoted = isQuoteChar(source[span.start]);
+  if (!value.includes("+") || !/["']/.test(value)) return { kind: startsQuoted ? "literal" : "scalar" };
+
+  const { ast } = parseScalarExpression(source, span);
+  if (ast) {
+    // The language's own expression tree is authoritative. Only its immediate
+    // additive spine is a template; branches guarded by ?? or another scalar
+    // operator must remain intact in the ordinary (lazy) scalar evaluator.
+    const operands: ScalarSpan[] = [];
+    let cursor = ast;
+    while (cursor.kind === "binary" && cursor.operator === "+") {
+      operands.push(cursor.right.span);
+      cursor = cursor.left;
+    }
+    if (operands.length === 0) return { kind: ast.kind === "stringLiteral" ? "literal" : "scalar" };
+    operands.push(cursor.span);
+    operands.reverse();
+    return operands.some(operand => isQuoteChar(source[operand.start]))
+      ? { kind: "concatenation", operands }
+      : { kind: "scalar" };
+  }
+
+  // Tolerant authoring only: retain an unfinished quoted fragment or missing
+  // operand so the scanner can report it or locate the open completion hole.
+  // This never determines precedence for a complete legal scalar expression.
+  const pluses = [...scanDslNesting(source, span).topLevelPositions].filter(index => source[index] === "+");
+  if (!pluses.length) return { kind: startsQuoted ? "literal" : "scalar" };
+  let start = span.start;
+  const operands = [...pluses, span.end].map(boundary => {
+    const part = source.slice(start, boundary);
+    const operand = {
+      start: start + part.length - part.trimStart().length,
+      end: start + part.trimEnd().length
+    };
+    start = boundary + 1;
+    return operand;
+  });
+  return { kind: "concatenation", operands };
 };
 
 export const hasLabelTemplateConcatenation = (source: string): boolean =>
-  topLevelTemplatePluses(source, { start: 0, end: source.length }).length > 0;
+  labelTemplatePlan(source, { start: 0, end: source.length }).kind === "concatenation";
+
+export const isQuotedLabelScalarExpression = (source: string): boolean =>
+  isQuoteChar(source[0]) && source.includes("+") &&
+  labelTemplatePlan(source, { start: 0, end: source.length }).kind === "scalar";
 
 type LabelTemplateScan = Omit<TextTemplateRawStringScan, "escapes"> & { readonly concatenated?: true };
 type LabelTemplateSyntaxError = {
@@ -238,31 +281,24 @@ type LabelTemplateSyntaxError = {
 export const scanLabelTextTemplate = (
   source: string, span: ScalarSpan
 ): LabelTemplateScan | TextTemplateScanError | LabelTemplateSyntaxError | null => {
-  const pluses = topLevelTemplatePluses(source, span);
-  if (pluses.length === 0) {
-    return isQuoteChar(source[span.start]) ? scanTextTemplateLiteral(source, span) : null;
+  const plan = labelTemplatePlan(source, span);
+  if (plan.kind !== "concatenation") {
+    return plan.kind === "literal" ? scanTextTemplateLiteral(source, span) : null;
   }
 
   const segments: TextTemplateRawSegment[] = [];
   let quote: LabelTemplateScan["quote"] = '"';
   let firstQuoteSeen = false;
   let cookedOffset = 0;
-  let start = span.start;
-  for (const boundary of [...pluses, span.end]) {
-    const part = source.slice(start, boundary);
-    const operand = {
-      start: start + part.length - part.trimStart().length,
-      end: start + part.trimEnd().length
-    };
+  for (const operand of plan.operands) {
     if (operand.start >= operand.end) {
-      const operator = boundary < span.end ? boundary : start - 1;
+      const operator = operand.end < span.end ? operand.end : Math.max(span.start, operand.start - 1);
       return {
         kind: "error", issueCode: "missing-operand",
         span: { start: operator, end: operator + 1 },
         message: "expected a string expression next to '+'"
       };
     }
-    start = boundary + 1;
     if (!isQuoteChar(source[operand.start])) {
       segments.push({
         kind: "hole", span: operand, contentSpan: operand,
