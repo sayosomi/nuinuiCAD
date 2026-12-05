@@ -8,6 +8,31 @@ import { AutomationDocument, type LastGoodDslDocument } from "@nuinuicad/nui-lan
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElements } from "../geometry/evaluate";
 
+describe("#1652 label template authored spans", () => {
+  it("resolves and renames separate holes and concatenation operands at exact physical offsets", () => {
+    const source = [
+      "nui 1",
+      'const Word: string = "AB"',
+      "text Note = label(",
+      '  text: "first ${Word}\\n" +',
+      '        Word + "last ${Word}",',
+      "  anchor: (0, 0), size: 3,",
+      ")"
+    ].join("\n");
+    const occurrences = [...source.matchAll(/\bWord\b/g)].map(match => ({ from: match.index, to: match.index + 4 }));
+    const session = createNuiLanguageSession(source);
+    for (const range of occurrences.slice(1)) {
+      expect(session.definition(range.from + 1)).toEqual({ referenceRange: range, declarationRange: occurrences[0] });
+      const rename = session.rename(range.from + 1, "Phrase");
+      expect(rename.status).toBe("ok");
+      if (rename.status === "ok") {
+        expect(rename.plan.edits.map(({ from, to, expectedText, newText }) => ({ from, to, expectedText, newText })))
+          .toEqual(occurrences.map(range => ({ ...range, expectedText: "Word", newText: "Phrase" })));
+      }
+    }
+  });
+});
+
 const PROBE_NAME = "ProbeLine";
 
 type Range = { from: number; to: number };

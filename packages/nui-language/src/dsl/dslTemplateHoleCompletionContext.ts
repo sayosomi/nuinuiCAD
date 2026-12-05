@@ -3,7 +3,7 @@
 // hole of a `label(text: "...")` value and, if so, the hole's content span -
 // nothing more.
 //
-// Reuses scanTextTemplateLiteral unmodified, bounding the scan
+// Reuses scanLabelTextTemplate, bounding the scan
 // to end exactly at the cursor (never at the value's real closing quote):
 // an in-progress hole is, by construction, not yet closed within that
 // bounded range, so the scanner reports it as its own
@@ -12,7 +12,7 @@
 // its escape/brace rules (`\{`/`\}` literal handling, one-hole-deep
 // nesting rejection, etc. all still apply exactly as scanned).
 
-import { scanTextTemplateLiteral } from "../scalars/textTemplateScan";
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import type { DslSpan } from "./dslTypes";
 
 /**
@@ -25,7 +25,7 @@ import type { DslSpan } from "./dslTypes";
  */
 export const templateHoleContentSpanAt = (lineText: string, valueSpan: DslSpan, pos: number): DslSpan | null => {
   if (pos < valueSpan.start || pos > valueSpan.end) return null;
-  const scan = scanTextTemplateLiteral(lineText, { start: valueSpan.start, end: pos });
-  if (scan.kind !== "error" || scan.issueCode !== "unterminated-interpolation" || scan.span.end !== pos) return null;
+  const scan = scanLabelTextTemplate(lineText, { start: valueSpan.start, end: pos });
+  if (scan?.kind !== "error" || scan.issueCode !== "unterminated-interpolation" || scan.span.end !== pos) return null;
   return { start: scan.span.start + 2, end: pos };
 };

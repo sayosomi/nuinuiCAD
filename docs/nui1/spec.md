@@ -1927,6 +1927,12 @@ bare target selectors shown above.
 
 ## Text interpolation
 
+Binary `+` concatenates two `string` operands in order, with the same
+precedence and left associativity as numeric addition. `number + number` is
+unchanged, and mixed string/number operands require an explicit conversion.
+A `const` string expression may use concatenation without gaining template
+interpolation.
+
 Text interpolation uses `${...}` with a typed expression. Ordinary references
 inside a hole use bare names:
 
@@ -1944,6 +1950,23 @@ This is text-template-local presentation behavior, not a general implicit
 boolean-to-string conversion in nui1. Direct `choice(...)` interpolation
 remains unsupported. A choice can be interpolated only after explicit
 conversion, for example `${string(side)}`, whose root result type is `string`.
+
+In `label(text: ...)`, each quoted operand of a concatenation is a text
+template. An unquoted operand must produce a `string`. Break long source
+expressions between operands, not inside quotes. Source line breaks,
+indentation, and `+` insert no displayed characters; use `\n` in a literal
+to display a line break. For example:
+
+```text
+const seam: number = 7
+const title: string = "縫い代"
+text note = label(
+  text: title + ": ${seam} mm\n" +
+        "前身頃",
+  anchor: (0, 0),
+  size: 3,
+)
+```
 
 The old `{@name}` interpolation is removed. Ordinary `{` and `}` in text are
 literal characters; nui1 does not require a special escape merely to write

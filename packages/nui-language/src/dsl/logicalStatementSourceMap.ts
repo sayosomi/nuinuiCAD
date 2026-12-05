@@ -1,5 +1,6 @@
 import { matchingDslDelimiter, scanDslNesting } from "./dslArgScanner";
 import {
+  dslStatementKeywordCompletions,
   isUnsafeDslContinuationFragment,
   isUnsafeDslPostDelimiterFragment
 } from "./dslStatementKeywords";
@@ -38,6 +39,7 @@ export type LogicalStatement = {
   segments: readonly DslPhysicalSegment[];
   continuationLines: readonly number[];
   structural: "open" | "close" | "else" | null;
+  physicalNewlineInString?: { line: number; offset: number };
 };
 
 export type LogicalStatementSourceMap = {
@@ -328,6 +330,7 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot): Logic
     let valueControlFlowBraceDepth = 0;
     let statementForCarryContinuation = false;
     let cursor = index;
+    let physicalNewlineInString: LogicalStatement["physicalNewlineInString"];
     while (true) {
       const line = lexicalLines[cursor]!;
       // Full-line comments and safely-contained blank lines contribute no
@@ -387,6 +390,7 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot): Logic
         !bareLine.comments.some(comment => comment.kind === "line" && comment.text.startsWith("///")) &&
         bareContinuation(rhs, bareLine.codeText.trim(), continuationIndent.startsWith(declarationIndent) && continuationIndent.length > declarationIndent.length);
       if (continuesBare) {
+        if (line.unterminatedQuote) physicalNewlineInString ??= { line: cursor + 1, offset: lineEnd };
         for (let skipped = cursor; skipped < bareNext; skipped += 1) continuationLines.push(skipped + 1);
         cursor = bareNext;
         awaitingValueControlFlowHeader = false;
@@ -408,6 +412,15 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot): Logic
         break;
       }
       const nextLine = lines[next]!;
+      // A malformed quoted fragment must not consume the next named
+      // declaration when its own delimiter cannot be recovered.
+      if (line.unterminatedQuote || physicalNewlineInString) {
+        const keyword = /^\s*([A-Za-z_][A-Za-z0-9_]*)[ \t]+\S/.exec(nextCode)?.[1];
+        if (keyword && dslStatementKeywordCompletions.some(candidate => candidate === keyword)) {
+          if (line.unterminatedQuote) physicalNewlineInString ??= { line: cursor + 1, offset: lineEnd };
+          break;
+        }
+      }
       const nextIsBlank = nextLine.trim() === "";
       const nextIsStructural = structuralKind(nextCode) !== null;
       if (activatesValueControlFlowOnNextLine) {
@@ -442,6 +455,7 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot): Logic
         invalidContinuationLines.push(cursor + 1);
         break;
       }
+      if (line.unterminatedQuote) physicalNewlineInString ??= { line: cursor + 1, offset: lineEnd };
       continuationLines.push(cursor + 1);
       cursor = next;
     }
@@ -451,7 +465,8 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot): Logic
       range: { from: starts[firstLine], to: starts[cursor] + lines[cursor].length, startLine: firstLine + 1, endLine: cursor + 1, sourceRevision: snapshot.sourceRevision },
       segments,
       continuationLines,
-      structural: null
+      structural: null,
+      ...(physicalNewlineInString ? { physicalNewlineInString } : {})
     });
   }
   return {

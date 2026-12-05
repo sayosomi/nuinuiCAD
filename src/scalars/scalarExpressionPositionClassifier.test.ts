@@ -109,6 +109,10 @@ describe("expectedOperandType", () => {
     }
   });
 
+  it("offers a string operand after + in a string expression", () => {
+    expect(expectedOperandType(opToken({ kind: "operator", value: "+", span: { start: 0, end: 1 } }), { kind: "string" })).toEqual({ kind: "string" });
+  });
+
   it("==, != fall back to root type (documented equality approximation)", () => {
     for (const value of ["==", "!="] as const) {
       expect(expectedOperandType(opToken({ kind: "operator", value, span: { start: 0, end: 2 } }), { kind: "string" })).toEqual({ kind: "string" });

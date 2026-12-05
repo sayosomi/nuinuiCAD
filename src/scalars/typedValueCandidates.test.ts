@@ -66,8 +66,8 @@ describe("scalarOperatorCandidates", () => {
   it("boolean: logical + equality", () => {
     expect(scalarOperatorCandidates({ kind: "boolean" }).map((c) => c.label)).toEqual([" and ", " or ", "==", "!="]);
   });
-  it("string/choice: equality only", () => {
-    expect(scalarOperatorCandidates({ kind: "string" }).map((c) => c.label)).toEqual(["==", "!="]);
+  it("string: concatenation and equality; choice: equality only", () => {
+    expect(scalarOperatorCandidates({ kind: "string" }).map((c) => c.label)).toEqual(["+", "==", "!="]);
     expect(scalarOperatorCandidates({ kind: "choice", options: ["a"] }).map((c) => c.label)).toEqual(["==", "!="]);
   });
   it("unknown operand type: no operators", () => {

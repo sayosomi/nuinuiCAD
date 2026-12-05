@@ -20,6 +20,7 @@
 // two raw characters but one cooked character), so downstream tasks
 // (27, 43) can map between the two without re-scanning.
 
+import { scanDslNesting } from "../dsl/dslArgScanner";
 import { STRING_ESCAPES, type ScalarSpan, type ScalarStringEscape } from "./literalScanner";
 
 export type TextTemplateRawLiteralSegment = {
@@ -42,6 +43,8 @@ export type TextTemplateRawHoleSegment = {
   readonly contentSpan: ScalarSpan;
   /** Position in cooked-coordinate space where this hole's value is spliced in. */
   readonly cookedInsertOffset: number;
+  /** A concatenation operand must be string; interpolation holes may also render numbers and booleans. */
+  readonly stringOperand?: true;
 };
 
 export type TextTemplateRawSegment = TextTemplateRawLiteralSegment | TextTemplateRawHoleSegment;
@@ -207,4 +210,93 @@ export const scanTextTemplateLiteral = (source: string, span: ScalarSpan): TextT
     return scanError("unterminated-interpolation", { start: holeSpanStart, end: boundEnd }, "text template hole is missing its closing '}'");
   }
   return scanError("unterminated-string", { start, end: boundEnd }, "string literal is missing its closing quote");
+};
+
+const topLevelTemplatePluses = (source: string, span: ScalarSpan): number[] => {
+  const value = source.slice(span.start, span.end);
+  if (!value.includes("+") || !/["']/.test(value)) return [];
+  return [...scanDslNesting(source, span).topLevelPositions].filter(index => source[index] === "+");
+};
+
+export const hasLabelTemplateConcatenation = (source: string): boolean =>
+  topLevelTemplatePluses(source, { start: 0, end: source.length }).length > 0;
+
+type LabelTemplateScan = Omit<TextTemplateRawStringScan, "escapes"> & { readonly concatenated?: true };
+type LabelTemplateSyntaxError = {
+  readonly kind: "error";
+  readonly issueCode: "missing-operand" | "unexpected-token";
+  readonly span: ScalarSpan;
+  readonly message: string;
+};
+
+/**
+ * Keep one template per label: splice literal runs and independently typed
+ * string operands into the existing template representation. Source spans
+ * refer to authored operands, never to synthetic quotes or ${} delimiters.
+ * Unquoted ordinary property bindings continue through the scalar frontend.
+ */
+export const scanLabelTextTemplate = (
+  source: string, span: ScalarSpan
+): LabelTemplateScan | TextTemplateScanError | LabelTemplateSyntaxError | null => {
+  const pluses = topLevelTemplatePluses(source, span);
+  if (pluses.length === 0) {
+    return isQuoteChar(source[span.start]) ? scanTextTemplateLiteral(source, span) : null;
+  }
+
+  const segments: TextTemplateRawSegment[] = [];
+  let quote: LabelTemplateScan["quote"] = '"';
+  let firstQuoteSeen = false;
+  let cookedOffset = 0;
+  let start = span.start;
+  for (const boundary of [...pluses, span.end]) {
+    const part = source.slice(start, boundary);
+    const operand = {
+      start: start + part.length - part.trimStart().length,
+      end: start + part.trimEnd().length
+    };
+    if (operand.start >= operand.end) {
+      const operator = boundary < span.end ? boundary : start - 1;
+      return {
+        kind: "error", issueCode: "missing-operand",
+        span: { start: operator, end: operator + 1 },
+        message: "expected a string expression next to '+'"
+      };
+    }
+    start = boundary + 1;
+    if (!isQuoteChar(source[operand.start])) {
+      segments.push({
+        kind: "hole", span: operand, contentSpan: operand,
+        cookedInsertOffset: cookedOffset, stringOperand: true
+      });
+      continue;
+    }
+
+    const scanned = scanTextTemplateLiteral(source, operand);
+    if (scanned.kind === "error") return scanned;
+    if (scanned.span.end !== operand.end) {
+      return {
+        kind: "error", issueCode: "unexpected-token",
+        span: { start: scanned.span.end, end: operand.end },
+        message: "expected '+' after the label string literal"
+      };
+    }
+    if (!firstQuoteSeen) {
+      quote = scanned.quote;
+      firstQuoteSeen = true;
+    }
+    const base = cookedOffset;
+    for (const segment of scanned.segments) {
+      if (segment.kind === "literal") {
+        const cookedRange = { start: base + segment.cookedRange.start, end: base + segment.cookedRange.end };
+        cookedOffset = cookedRange.end;
+        segments.push({ ...segment, cookedRange });
+      } else {
+        segments.push({ ...segment, cookedInsertOffset: base + segment.cookedInsertOffset });
+      }
+    }
+  }
+  return {
+    kind: "string", span, quote, concatenated: true,
+    raw: source.slice(span.start, span.end), segments
+  };
 };

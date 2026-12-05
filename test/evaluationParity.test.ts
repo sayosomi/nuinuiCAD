@@ -171,6 +171,48 @@ it("preserves selected stages through immutable geometry aliases", async () => {
 }, runRustParity ? 30000 : undefined);
 
 describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", () => {
+  it("#1652 concatenates typed string operands in both production Rust and the TS reference", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      'const Word: string = "日本"',
+      'const Joined: string = "" + Word + "\\n" + "A"',
+      'const Reversed: string = "A" + Word',
+      "const Sum: number = 1 + 2"
+    ].join("\n"));
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const rust = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
+    for (const payload of [ts, rust]) {
+      expect(scalarBindingFor(fixture, payload, "Joined")).toMatchObject({
+        status: "ok", value: { kind: "string", value: "日本\nA" }
+      });
+      expect(scalarBindingFor(fixture, payload, "Reversed")).toMatchObject({
+        status: "ok", value: { kind: "string", value: "A日本" }
+      });
+      expectScalarNumberClose(scalarBindingFor(fixture, payload, "Sum"), 3);
+    }
+  });
+
+  it("#1652 renders concatenated templates and string operands through both evaluators", async () => {
+    const source = readFileSync(join(repoRoot, "test/fixtures/issue-1652/label-concatenation.nui"), "utf8");
+    const fixture = fixtureFromSource(source);
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const rust = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
+    for (const payload of [ts, rust]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const captions = [...result.computedGeometry.values()].flatMap(geometry =>
+        geometry.kind === "text" ? [geometry.text] : []);
+      expect(captions.sort()).toEqual(["A3\n日本:true!", "日本!", "日本", "甲:5\nfalse", "乙:9\ntrue", "XY", "XY", "copy 甲:乙"].sort());
+    }
+  });
+
   it("#1780 evaluates label angles, including a forward typed reference, in TS and Rust", async () => {
     const sourceFor = (value: number) => [
       "nui 1",

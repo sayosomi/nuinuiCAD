@@ -1,3 +1,4 @@
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { scanCallArgs, scanDslNesting, type DslNestingDelimiter } from "./dslArgScanner";
 import {
   createLogicalStatementSourceMap,
@@ -263,14 +264,26 @@ const isSafeStatement = (
   invalidContinuationLines: ReadonlySet<number>
 ): boolean => {
   if (statement.structural) return true;
+  if (statement.physicalNewlineInString) return false;
   if (Array.from({ length: statement.range.endLine - statement.range.startLine + 1 }, (_, index) =>
     invalidContinuationLines.has(statement.range.startLine + index)
   ).some(Boolean)) return false;
 
   const logicalNesting = scanDslNesting(statement.logicalText);
   if (logicalNesting.unmatchedOpeners.length > 0 || logicalNesting.unmatchedClosers.length > 0) return false;
+  // The raw formatter must not turn an incomplete label operand into an
+  // apparently finished list of arguments. Preserve it until the user repairs it.
+  if (/^text\b/.test(statement.logicalText)) {
+    const call = logicalNesting.matchedDelimiters.find(pair => /^.*\blabel\s*$/.test(statement.logicalText.slice(0, pair.open.index)));
+    if (call) {
+      const text = scanCallArgs(statement.logicalText, { start: call.open.index + 1, end: call.close.index })
+        .args.find(arg => arg.key === "text");
+      if (text && scanLabelTextTemplate(statement.logicalText, text.valueSpan)?.kind === "error") return false;
+    }
+  }
 
   const lines = scanDslSource(statementText).lines;
+  if (lines.some(line => line.unterminatedQuote)) return false;
   const code = lines.map((line) => line.code).join("\n");
   const nesting = scanDslNesting(code);
   if (nesting.unmatchedOpeners.length > 0 || nesting.unmatchedClosers.length > 0) return false;

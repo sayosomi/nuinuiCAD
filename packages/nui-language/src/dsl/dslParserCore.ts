@@ -1338,6 +1338,17 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot): ParseDslResult => {
       statements.push(decorateStatement(structuralStatement(logical, "blockElse"), logical, sourceMap));
       continue;
     }
+    if (logical.physicalNewlineInString) {
+      const { line, offset } = logical.physicalNewlineInString;
+      diagnostics.push({
+        ...diagnostic(line, "文字列リテラル中にソースの改行を含めることはできません。", "physical-newline-in-string", {
+          segments: [{ from: offset, to: offset + 1 }],
+          sourceRevision: sourceMap.sourceRevision
+        }),
+        column: sourceMap.lexicalLines[line - 1]!.text.length + 1
+      });
+      continue;
+    }
     if (!logical.logicalText.trim()) continue;
     // A multi-line block header is followed by its own structural opening line.
     // An inline `{` at the header's own end is

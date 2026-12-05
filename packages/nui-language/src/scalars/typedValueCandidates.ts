@@ -41,6 +41,7 @@ export const scalarLiteralCandidates = (type: ScalarType): readonly ScalarValueC
 
 const NUMBER_OPERATORS = ["+", "-", "*", "/", "<", "<=", ">", ">=", "==", "!="] as const;
 const BOOLEAN_OPERATORS = [" and ", " or ", "==", "!="] as const;
+const STRING_OPERATORS = ["+", "==", "!="] as const;
 const EQUALITY_ONLY_OPERATORS = ["==", "!="] as const;
 
 /** `operandType === null` (unresolved/undefined preceding operand) offers no operator - a caller cannot know which matrix applies. */
@@ -48,7 +49,8 @@ export const scalarOperatorCandidates = (operandType: ScalarType | null): readon
   if (operandType === null) return [];
   if (operandType.kind === "number") return NUMBER_OPERATORS.map((label) => ({ label }));
   if (operandType.kind === "boolean") return BOOLEAN_OPERATORS.map((label) => ({ label }));
-  return EQUALITY_ONLY_OPERATORS.map((label) => ({ label })); // string | choice
+  if (operandType.kind === "string") return STRING_OPERATORS.map((label) => ({ label }));
+  return EQUALITY_ONLY_OPERATORS.map((label) => ({ label }));
 };
 
 /** Unary `!` is only ever valid ahead of a boolean operand (expressionTypecheck.ts's `unary` rule); offered at an operand-start position, never after an operand. */

@@ -21,6 +21,7 @@ import { resolveReferencesAtSites, type BindingResolution, type SiteReferenceReq
 import { describeScalarType, typecheckScalarExpression } from "./expressionTypecheck";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { scanScalarSourceLiteral } from "./literalScanner";
+import { hasLabelTemplateConcatenation } from "./textTemplateScan";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarTypeAssignable } from "./scalarAssignability";
 import { isDslOptionalValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
@@ -220,6 +221,7 @@ export const compilePropertyBindings = ({
       const expectedType = scalarTypeForParameterDefinition(definition);
       if (!definition || !expectedType || expectedType.kind === "number" || parameterKey === "variableName") continue;
       const value = attr.value.trim();
+      if (element.type === "text" && parameterKey === "text" && hasLabelTemplateConcatenation(value)) continue;
       if (!isScalarExpressionCandidateSource(value) && parseDslSourceReference(value).kind !== "valid") continue;
       const literal = scanScalarSourceLiteral(value);
       if (literal?.kind === "boolean") continue;

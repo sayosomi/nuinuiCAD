@@ -337,10 +337,9 @@ const checkBuiltinOperandType = (
   return false;
 };
 
-type SimpleBinaryOperator = Exclude<ScalarBinaryExpressionNode["operator"], "==" | "!=" | "??">;
+type SimpleBinaryOperator = Exclude<ScalarBinaryExpressionNode["operator"], "+" | "==" | "!=" | "??">;
 
 const SIMPLE_BINARY_RULES: Record<SimpleBinaryOperator, { requiredType: ScalarType; resultType: ScalarType }> = {
-  "+": { requiredType: NUMBER_TYPE, resultType: NUMBER_TYPE },
   "-": { requiredType: NUMBER_TYPE, resultType: NUMBER_TYPE },
   "*": { requiredType: NUMBER_TYPE, resultType: NUMBER_TYPE },
   "/": { requiredType: NUMBER_TYPE, resultType: NUMBER_TYPE },
@@ -691,9 +690,15 @@ const checkNode = (
         }
         return { kind: "binary", span: node.span, operator: node.operator, left, right, type: rightOk ? underlying : null };
       }
-      const rule = SIMPLE_BINARY_RULES[node.operator as SimpleBinaryOperator];
       const left = checkNode(node.left, null, state);
       const right = checkNode(node.right, null, state);
+      const additionType = left.type?.kind === "string" ? left.type
+        : left.type?.kind === "number" ? NUMBER_TYPE
+        : right.type?.kind === "string" ? right.type
+        : NUMBER_TYPE;
+      const rule = node.operator === "+"
+        ? { requiredType: additionType, resultType: additionType }
+        : SIMPLE_BINARY_RULES[node.operator as SimpleBinaryOperator];
       const leftOk = checkOperandType(state, left, rule.requiredType);
       const rightOk = checkOperandType(state, right, rule.requiredType);
       return { kind: "binary", span: node.span, operator: node.operator, left, right, type: leftOk && rightOk ? rule.resultType : null };
