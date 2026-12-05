@@ -16,11 +16,6 @@ export const nuiDocumentSymbolSelector: vscode.DocumentSelector = {
 
 export type NuiDocumentSymbolSessionFor = (document: vscode.TextDocument) => NuiLanguageSession;
 
-export type NuiDocumentSymbolSnapshot = {
-  rawSource: string;
-  symbols: DslDocumentSymbol[];
-};
-
 export type NuiDocumentSymbolProvider = vscode.DocumentSymbolProvider & {
   invalidateDocument: (document: vscode.TextDocument) => void;
 };
@@ -54,22 +49,6 @@ const toVscodeDocumentSymbol = (
   );
   result.children = symbol.children.map((child) => toVscodeDocumentSymbol(rangeFor, child));
   return result;
-};
-
-export const currentNuiDocumentSymbolSnapshot = (
-  document: vscode.TextDocument,
-  sessionFor: NuiDocumentSymbolSessionFor
-): NuiDocumentSymbolSnapshot | null => {
-  if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui")) return null;
-
-  const rawSource = document.getText();
-  const session = sessionFor(document);
-  if (session.getSource() !== rawSource) session.replaceSource(rawSource);
-
-  return {
-    rawSource,
-    symbols: [...session.documentSymbols()]
-  };
 };
 
 type CurrentNuiDocumentSymbolSource = {

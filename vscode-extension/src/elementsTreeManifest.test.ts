@@ -28,43 +28,22 @@ const packageNlsJaPath = resolve(extensionRoot, "package.nls.ja.json");
 const readManifest = async (): Promise<Manifest> =>
   JSON.parse(await readFile(resolve(extensionRoot, "package.json"), "utf8")) as Manifest;
 
-describe("nuinuiCAD Explorer manifest", () => {
-  it("contributes the Activity Bar container and source Elements view", async () => {
+describe("VS Code Outline-only manifest (#1708)", () => {
+  it("does not contribute the retired Elements view, container, or menus", async () => {
     const manifest = await readManifest();
-    const activityBarContainers = manifest.contributes?.viewsContainers?.activitybar ?? [];
-    for (const container of activityBarContainers) {
-      expect(container.id).toMatch(/^[A-Za-z0-9_-]+$/);
-    }
-    expect(activityBarContainers).toEqual([{
-      id: "nuinuiCAD-explorer",
-      title: "%views.explorerContainer%",
-      icon: "media/spline.svg"
-    }]);
-    expect(manifest.contributes?.views?.["nuinuiCAD-explorer"]).toEqual([
-      {
-        id: "nuinuiCAD.elements",
-        name: "%views.elements%"
-      }
-    ]);
+    expect(manifest.contributes?.viewsContainers?.activitybar?.map(({ id }) => id) ?? [])
+      .not.toContain("nuinuiCAD-explorer");
+    expect(Object.values(manifest.contributes?.views ?? {}).flat().map(({ id }) => id))
+      .not.toContain("nuinuiCAD.elements");
+    expect(JSON.stringify(manifest.contributes)).not.toContain("nuinuiCAD.elements");
   });
 
-  it("reuses the existing surface commands as Elements title actions", async () => {
+  it("retains shared surface commands and their localized names", async () => {
     const manifest = await readManifest();
     const english = JSON.parse(await readFile(packageNlsPath, "utf8")) as Record<string, string>;
     const japanese = JSON.parse(await readFile(packageNlsJaPath, "utf8")) as Record<string, string>;
-    expect(manifest.contributes?.menus?.["view/title"]).toEqual([
-      {
-        command: "nuinuiCAD.openCanvas",
-        when: "view == nuinuiCAD.elements",
-        group: "navigation@1"
-      },
-      {
-        command: "nuinuiCAD.openOutputPreview",
-        when: "view == nuinuiCAD.elements",
-        group: "navigation@2"
-      }
-    ]);
-
+    expect(Object.keys(english)).not.toContain("views.elements");
+    expect(Object.keys(japanese)).not.toContain("views.elements");
     const commands = manifest.contributes?.commands ?? [];
     expect(commands.find(({ command }) => command === "nuinuiCAD.openCanvas")).toMatchObject({
       title: "%command.openCanvas.title%",

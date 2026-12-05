@@ -336,7 +336,7 @@ export type VscodeToExtensionMessage =
       operationId: number;
       documentUri: string;
       documentVersion: number;
-      origin: "source" | "canvas" | "explorer";
+      origin: "source" | "canvas";
       mode: "xy" | "angle-distance";
       status: "applied" | "noop" | "rejected" | "canceled";
       classification: "all-success" | "partial-success" | "all-skipped";
@@ -455,7 +455,7 @@ export type ExtensionToVscodeMessage =
       documentVersion: number;
       mode: "xy" | "angle-distance";
       targetIds: readonly string[];
-      origin: "source" | "canvas" | "explorer";
+      origin: "source" | "canvas";
       /** The existing conversion session is being used as a Canvas base-pick adapter. */
       canvasBasePick?: boolean;
     }

@@ -71,7 +71,6 @@ import {
   canvasVisualPickSourceStatementIndexesFor,
   coordinatePointConversionCanvasTargetsFor
 } from "./coordinatePointConversionCommandFeature";
-import type { NuiElementsTreeNode } from "./elementsTreeProvider";
 import {
   canonicalVscodeDocumentId,
   VscodeMultiDocumentHost,
@@ -252,8 +251,8 @@ const mocks = vi.hoisted(() => ({
   registerFoldingRangeProvider: vi.fn(),
   registerDocumentSymbolProvider: vi.fn(),
   registerColorProvider: vi.fn(),
-  registerElementsTreeFeature: vi.fn(),
-  elementsTreeFeatures: [] as Array<{ dispose: () => void }>,
+  outlineAnalysisSessionHost: vi.fn(),
+  registerTreeDataProvider: vi.fn(),
   registerCommand: vi.fn(),
   onDidChangeActiveTextEditor: vi.fn(),
   sourceActivityTest: undefined as {
@@ -439,6 +438,7 @@ vi.mock("vscode", () => {
       }
     },
     window: {
+      registerTreeDataProvider: mocks.registerTreeDataProvider,
       get activeTextEditor() {
         return mocks.activeTextEditor;
       },
@@ -634,17 +634,15 @@ vi.mock("./multiDocumentHost", async (importOriginal) => {
   };
 });
 
-vi.mock("./elementsTreeFeature", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./elementsTreeFeature")>();
+vi.mock("./documentSymbolProvider", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./documentSymbolProvider")>();
   return {
     ...actual,
-    registerNuiElementsTreeFeature: (
-      ...args: Parameters<typeof actual.registerNuiElementsTreeFeature>
+    createNuiDocumentSymbolProvider: (
+      languageAnalysisSessionFor: Parameters<typeof actual.createNuiDocumentSymbolProvider>[0]
     ) => {
-      mocks.registerElementsTreeFeature(...args);
-      const feature = actual.registerNuiElementsTreeFeature(...args);
-      mocks.elementsTreeFeatures.push(feature);
-      return feature;
+      mocks.outlineAnalysisSessionHost({ languageAnalysisSessionFor });
+      return actual.createNuiDocumentSymbolProvider(languageAnalysisSessionFor);
     }
   };
 });
@@ -1431,7 +1429,7 @@ const mountOutputPreviewProducerFor = (
 };
 
 const elementIdFor = (document: TestDocument, name: string): string => {
-  const registrationHost = mocks.registerElementsTreeFeature.mock.calls[0]?.[0] as {
+  const registrationHost = mocks.outlineAnalysisSessionHost.mock.calls[0]?.[0] as {
     languageAnalysisSessionFor?: (document: TestDocument) => {
       getSource: () => string;
       getSourceRevision: () => number;
@@ -1492,7 +1490,6 @@ afterEach(() => {
   mocks.foldingRegistrations.length = 0;
   mocks.documentSymbolRegistrations.length = 0;
   mocks.colorRegistrations.length = 0;
-  mocks.elementsTreeFeatures.length = 0;
   mocks.showErrorMessage.mockReset();
   mocks.showWarningMessage.mockReset();
   mocks.showInformationMessage.mockReset();
@@ -1519,7 +1516,8 @@ afterEach(() => {
   mocks.registerFoldingRangeProvider.mockReset();
   mocks.registerDocumentSymbolProvider.mockReset();
   mocks.registerColorProvider.mockReset();
-  mocks.registerElementsTreeFeature.mockReset();
+  mocks.outlineAnalysisSessionHost.mockReset();
+  mocks.registerTreeDataProvider.mockReset();
   mocks.registerCommand.mockReset();
   mocks.onDidChangeActiveTextEditor.mockReset();
   mocks.sourceActivityTest = undefined;
@@ -2228,11 +2226,12 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it("registers and subscribes the Elements Tree lifecycle feature once", () => {
+  it("registers the native Outline without a custom Elements tree (#1708)", () => {
     const context = setup();
 
-    expect(mocks.registerElementsTreeFeature).toHaveBeenCalledTimes(1);
-    expect(context.subscriptions).toContain(mocks.elementsTreeFeatures[0]);
+    expect(mocks.documentSymbolRegistrations).toHaveLength(1);
+    expect(context.subscriptions).toContain(mocks.documentSymbolRegistrations[0]!.disposable);
+    expect(mocks.registerTreeDataProvider).not.toHaveBeenCalled();
   });
 
   it("registers the standard file-backed nui Signature Help provider", () => {
@@ -3702,7 +3701,7 @@ describe("VS Code production document lifecycle", () => {
       ordinaryStartupDiagnosticReads: startupDiagnosticReads.length
     };
 
-    const analysisHost = mocks.registerElementsTreeFeature.mock.calls[0]?.[0] as {
+    const analysisHost = mocks.outlineAnalysisSessionHost.mock.calls[0]?.[0] as {
       languageAnalysisSessionFor?: (document: TestDocument) => { getDiagnostics: () => readonly unknown[] };
     } | undefined;
     expect(analysisHost?.languageAnalysisSessionFor?.(documentA)).toBeDefined();
@@ -4099,7 +4098,7 @@ describe("VS Code production document lifecycle", () => {
     await handler({ type: "webviewReady" });
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
 
-    const registrationHost = mocks.registerElementsTreeFeature.mock.calls[0]?.[0] as {
+    const registrationHost = mocks.outlineAnalysisSessionHost.mock.calls[0]?.[0] as {
       languageAnalysisSessionFor: (candidate: TestDocument) => {
         getSourceRevision: () => number;
         runtimeEvaluationSnapshot: () => { compiled: CompiledDslDocument } | undefined;
@@ -4748,7 +4747,7 @@ describe("VS Code production document lifecycle", () => {
         message.type === "surfaceDiagnosticsPublication" && message.surface === "outputPreview")
       .at(-1);
     const analysisFor = (candidate: TestDocument) => {
-      const host = mocks.registerElementsTreeFeature.mock.calls[0]?.[0] as {
+      const host = mocks.outlineAnalysisSessionHost.mock.calls[0]?.[0] as {
         languageAnalysisSessionFor?: (document: TestDocument) => {
           getSource: () => string;
           getSourceRevision: () => number;
@@ -8416,10 +8415,9 @@ describe("VS Code production document lifecycle", () => {
     });
 
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "commitText" }));
-    // Diagnostics, Explorer, Reference Pick, Source Value Step, and Canvas
-    // pointer creation still observe edits. Geometry Reference Retarget is
-    // invocation-only and no longer installs a document-change listener.
-    expect(mocks.onDidChangeTextDocument).toHaveBeenCalledTimes(5);
+    // Diagnostics, Reference Pick, Source Value Step, and Canvas pointer
+    // creation still observe edits. The retired tree no longer listens.
+    expect(mocks.onDidChangeTextDocument).toHaveBeenCalledTimes(4);
     expect(mocks.activeTextEditor!.edit).not.toHaveBeenCalled();
   });
 
@@ -9858,47 +9856,6 @@ describe("VS Code production document lifecycle", () => {
     expect(editor.edit).toHaveBeenCalledTimes(1);
   });
 
-  it("refreshes Explorer conversion eligibility when the Source caret is ineligible", async () => {
-    const source = [
-      "nui 1",
-      "point Base = coordinate(x: 0, y: 0)",
-      "point Target = coordinate(x: 10, y: 5)",
-      "line Guide = segment(start: Base, end: Target)"
-    ].join("\n");
-    const document = documentFor("/tmp/explorer-conversion-context.nui", "file:///tmp/explorer-conversion-context.nui", source);
-    const editor = editorFor(document);
-    editor.selection = {
-      anchor: { line: 0, character: 0 },
-      active: { line: 0, character: 0 },
-      start: { line: 0, character: 0 },
-      end: { line: 0, character: 0 }
-    };
-    setup(false, editor, [document]);
-    emitActiveEditorChange(editor);
-
-    const treeHost = mocks.registerElementsTreeFeature.mock.calls[0]?.[0] as {
-      treeItemContextValueFor?: (node: NuiElementsTreeNode) => string | undefined;
-    };
-    const treeNodeFor = (name: string, detail: string): NuiElementsTreeNode => {
-      const from = source.indexOf(`${detail} ${name}`);
-      return {
-        symbol: {
-          name,
-          detail,
-          kind: "object",
-          range: { from, to: from + `${detail} ${name}`.length },
-          selectionRange: { from, to: from + name.length },
-          children: []
-        }
-      };
-    };
-
-    await vi.waitFor(() => expect(treeHost.treeItemContextValueFor?.(treeNodeFor("Target", "point"))).toBe(
-      "nuinuiCAD.coordinatePointConversionTarget"
-    ));
-    expect(treeHost.treeItemContextValueFor?.(treeNodeFor("Guide", "line"))).toBeUndefined();
-  });
-
   it.each([
     ["nuinuiCAD.convertPointToXYOffset", "xy"],
     ["nuinuiCAD.convertPointToAngleDistanceOffset", "angle-distance"]
@@ -10561,7 +10518,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     await receive({ type: "webviewReady" });
     await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
 
-    const sessionHost = mocks.registerElementsTreeFeature.mock.calls[0]?.[0] as {
+    const sessionHost = mocks.outlineAnalysisSessionHost.mock.calls[0]?.[0] as {
       languageAnalysisSessionFor: (candidate: TestDocument) => {
         runtimeEvaluationSnapshot: () => { compiled: CompiledDslDocument } | undefined;
       };

@@ -17,13 +17,12 @@ vi.mock("vscode", () => {
   }
   return { Range, DocumentSymbol, FoldingRange,
     SymbolKind: { File: 0, Module: 1, Namespace: 2, Property: 6, Field: 7, Enum: 9, Variable: 12, Constant: 13, String: 14, Object: 18, Struct: 22 },
-    FoldingRangeKind: { Comment: "comment" }, TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 }
+    FoldingRangeKind: { Comment: "comment" }
   };
 });
 import { createNuiLanguageSession, parseDslSnapshot, queryDslDocumentSymbols, queryDslFolding, type DslDocumentSymbol, type DslFoldingRange } from "@nuinuicad/nui-language";
 import { createNuiDocumentSymbolProvider } from "../../../vscode-extension/src/documentSymbolProvider";
 import { createNuiFoldingProvider } from "../../../vscode-extension/src/foldingProvider";
-import { createNuiElementsTreeProvider, type NuiElementsTreeNode } from "../../../vscode-extension/src/elementsTreeProvider";
 import { normalizedOffsetFromRaw, rawOffsetFromNormalized, vscodeRangeForNormalized } from "../../../vscode-extension/src/sourceOffsetAdapter";
 
 type State = { rawSource: string; normalizedSource: string; sha256: string; normalizedSha256: string; sourceRevision: number; hostVersion: number; symbols: DslDocumentSymbol[]; hostSymbols: unknown[]; folds: DslFoldingRange[]; hostFolds: { start: number; end: number; kind: string | null }[] };
@@ -49,12 +48,7 @@ const parsedInput = (state: State) => {
   const parsed = parseDslSnapshot(source);
   return { source, statements: parsed.statements, sourceMap: parsed.sourceMap };
 };
-const treeSymbols = (tree: ReturnType<typeof createNuiElementsTreeProvider>, nodes = tree.getChildren()): DslDocumentSymbol[] => nodes.map(node => {
-  expect(tree.getTreeItem(node)).toEqual({ label: node.symbol.name, description: node.symbol.detail || undefined, collapsibleState: node.symbol.children.length ? 1 : 0 });
-  return { ...node.symbol, children: treeSymbols(tree, tree.getChildren(node)) };
-});
-
-describe("Issue #1525 frozen source/Outline/folding/Elements matrix", () => {
+describe("Issue #1525 frozen source/Outline/folding matrix", () => {
   for (const scenario of oracle.scenarios) {
     it(scenario.id, () => {
       const separate = ["H2", "H3"].includes(scenario.id);
@@ -66,12 +60,6 @@ describe("Issue #1525 frozen source/Outline/folding/Elements matrix", () => {
       });
       const symbolsProvider = createNuiDocumentSymbolProvider(sessionFor);
       const foldingProvider = createNuiFoldingProvider(sessionFor);
-      let active: vscode.TextDocument | undefined;
-      const tree = createNuiElementsTreeProvider(() => active, sessionFor);
-      const refreshed = vi.fn();
-      const dispose = tree.onDidChangeTreeData(refreshed);
-      let previousNodes: NuiElementsTreeNode[] | undefined;
-      let previousState: State | undefined;
       let previousRevision = -1;
       for (const [index, state] of scenario.states.entries()) {
         const uri = separate ? scenario.uri.replace("a.nui", `${index}.nui`) : scenario.uri;
@@ -80,7 +68,7 @@ describe("Issue #1525 frozen source/Outline/folding/Elements matrix", () => {
           session = createNuiLanguageSession(state.rawSource);
           sessions.set(uri, session);
         }
-        active = doc(state, uri);
+        const active = doc(state, uri);
         const input = parsedInput(state);
         const actual = { id: scenario.id, index, directSymbols: queryDslDocumentSymbols(input), directFolds: queryDslFolding(input) };
         results.push(actual);
@@ -96,18 +84,10 @@ describe("Issue #1525 frozen source/Outline/folding/Elements matrix", () => {
         expect.soft(folds(projectedFolds)).toEqual(state.hostFolds);
         expect.soft(session.documentSymbols()).toEqual(state.symbols);
         expect.soft(session.foldingRanges()).toEqual(state.folds);
-        expect.soft(treeSymbols(tree)).toEqual(state.symbols);
         expect.soft(session.getSource()).toBe(state.rawSource);
         expect.soft(session.getSourceRevision()).toBe(lifecycle.hostSessionRevisions[scenario.id]![index]);
         if (!separate) expect.soft(session.getSourceRevision()).toBeGreaterThan(previousRevision);
         previousRevision = session.getSourceRevision();
-        tree.refresh();
-        expect.soft(refreshed).toHaveBeenLastCalledWith(undefined);
-        if (scenario.id === "H3" && previousNodes && previousState) {
-          // Existing nodes retain their snapshot; identity across refresh is not promised.
-          expect.soft(treeSymbols(tree, previousNodes)).toEqual(previousState.symbols);
-        }
-        previousNodes = tree.getChildren(); previousState = state;
         const visit = (symbols: DslDocumentSymbol[]) => {
           for (const symbol of symbols) {
             const { from, to } = symbol.selectionRange;
@@ -116,7 +96,7 @@ describe("Issue #1525 frozen source/Outline/folding/Elements matrix", () => {
             expect.soft(state.rawSource.slice(rawFrom, rawTo)).toBe(state.normalizedSource.slice(from, to));
             expect.soft(normalizedOffsetFromRaw(state.rawSource, rawFrom)).toBe(from);
             expect.soft(normalizedOffsetFromRaw(state.rawSource, rawTo)).toBe(to);
-            expect.soft(serial(vscodeRangeForNormalized(active!, state.rawSource, symbol.selectionRange))).toEqual({start: active!.positionAt(rawFrom), end: active!.positionAt(rawTo)});
+            expect.soft(serial(vscodeRangeForNormalized(active, state.rawSource, symbol.selectionRange))).toEqual({start: active.positionAt(rawFrom), end: active.positionAt(rawTo)});
             expect.soft(symbol.range.from).toBeLessThanOrEqual(from);
             expect.soft(symbol.range.to).toBeGreaterThanOrEqual(to);
             for (const child of symbol.children) {
@@ -147,16 +127,15 @@ describe("Issue #1525 frozen source/Outline/folding/Elements matrix", () => {
           const foldSpy = vi.spyOn(session, "foldingRanges").mockImplementation(() => queryDslFolding(stale));
           expect.soft(symbolsProvider.provideDocumentSymbols!(active, {} as vscode.CancellationToken)).toEqual([]);
           expect.soft(foldingProvider.provideFoldingRanges!(active, {}, {} as vscode.CancellationToken)).toEqual([]);
-          expect.soft(tree.getChildren()).toEqual([]);
           symbolSpy.mockRestore(); foldSpy.mockRestore();
-          expect.soft(treeSymbols(tree)).toEqual(state.symbols);
         }
       }
       if (scenario.id === "H2") {
         for (const [uri, session] of sessions) {
           const state = scenario.states[Number(uri.split("/").at(-1)!.split(".")[0])]!;
-          active = doc(state, uri);
-          expect.soft(treeSymbols(tree)).toEqual(state.symbols);
+          const active = doc(state, uri);
+          expect.soft(serial(symbolsProvider.provideDocumentSymbols!(active, {} as vscode.CancellationToken))).toEqual(state.hostSymbols);
+          expect.soft(folds(foldingProvider.provideFoldingRanges!(active, {}, {} as vscode.CancellationToken) as vscode.FoldingRange[])).toEqual(state.hostFolds);
           expect.soft(session.getSource()).toBe(state.rawSource);
         }
       }
@@ -164,18 +143,12 @@ describe("Issue #1525 frozen source/Outline/folding/Elements matrix", () => {
         const state = scenario.states[0]!;
         const calls = sessionFor.mock.calls.length;
         for (const uri of ["untitled:///tmp/issue-1525/a.nui", "file:///tmp/issue-1525/a.txt"]) {
-          active = doc(state, uri);
+          const active = doc(state, uri);
           expect.soft(symbolsProvider.provideDocumentSymbols!(active, {} as vscode.CancellationToken)).toEqual([]);
           expect.soft(foldingProvider.provideFoldingRanges!(active, {}, {} as vscode.CancellationToken)).toEqual([]);
-          expect.soft(tree.getChildren()).toEqual([]);
         }
         expect.soft(sessionFor.mock.calls.length).toBe(calls);
-        active = undefined;
-        expect.soft(tree.getChildren()).toEqual([]);
       }
-      dispose.dispose();
-      const count = refreshed.mock.calls.length;
-      tree.refresh(); expect.soft(refreshed).toHaveBeenCalledTimes(count);
     }, 20000);
   }
 });

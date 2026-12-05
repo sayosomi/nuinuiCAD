@@ -844,20 +844,13 @@ surface.
 The bridge does not introduce command execution, source mutation, pointer/
 keyboard automation, or a second Canvas/evaluation state model.
 
-## VS Code Explorer surface
+## VS Code Outline
 
-Primary:
-
-- `vscode-extension/src/elementsTreeFeature.ts`
-- `vscode-extension/src/elementsTreeProvider.ts`
-
-The native Elements Tree View projects exact-current document symbols into a VS
-Code tree.
-
-The feature owns host lifecycle and presentation only. Semantic hierarchy comes
-from Language Core document symbols.
-
-Explorer is not a parameter-editing or independent source-authority surface.
+The standard Outline uses the native DocumentSymbolProvider registered in
+`vscode-extension/src/extension.ts` and implemented by
+`vscode-extension/src/documentSymbolProvider.ts`. The provider projects
+Language Core document symbols for the exact current source, including
+hierarchy and navigation ranges.
 
 ## Tests and parity
 
