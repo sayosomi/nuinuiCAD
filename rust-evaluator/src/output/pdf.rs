@@ -4,6 +4,7 @@ use super::payload::{
     OUTPUT_TEXT_LINE_HEIGHT,
 };
 use std::f64::consts::PI;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 const PT_PER_MM: f64 = 72.0 / 25.4;
 const PRINT_LINE_WIDTH_MM: f64 = 0.18;
@@ -427,6 +428,51 @@ fn centered_text_anchor(
     }
 }
 
+/// Compose only a complete base-plus-Marks run that maps to one supported
+/// glyph. The payload's original advances still own glyph placement.
+fn pdf_glyphs(line: &str, advances_mm: &[f64]) -> Vec<(char, f64)> {
+    let mut glyphs = Vec::new();
+    let mut source = line
+        .char_indices()
+        .zip(advances_mm.iter().copied())
+        .peekable();
+    while let Some(((start, base), advance)) = source.next() {
+        let run_start = glyphs.len();
+        glyphs.push((base, advance));
+        if is_combining_mark(base)
+            || !source
+                .peek()
+                .is_some_and(|&((_, next), _)| is_combining_mark(next))
+        {
+            continue;
+        }
+
+        let mut zero_mark_advances = true;
+        while let Some(&((_, mark), mark_advance)) = source.peek() {
+            if !is_combining_mark(mark) {
+                break;
+            }
+            glyphs.push((mark, mark_advance));
+            zero_mark_advances &= mark_advance == 0.0;
+            source.next();
+        }
+        if !zero_mark_advances {
+            continue;
+        }
+        let end = source.peek().map_or(line.len(), |&((offset, _), _)| offset);
+        let mut composed = line[start..end].nfc();
+        if let (Some(glyph), None) = (composed.next(), composed.next()) {
+            if pdf_ucs2_cmap_supports(glyph as u32) {
+                // Every absorbed advance is zero, so the original base advance
+                // is also the sum of the run's advances.
+                glyphs.truncate(run_start);
+                glyphs.push((glyph, advance));
+            }
+        }
+    }
+    glyphs
+}
+
 fn pdf_text_array(
     line: &str,
     advances_mm: &[f64],
@@ -435,11 +481,11 @@ fn pdf_text_array(
 ) -> Result<String, String> {
     let mut values = Vec::new();
     let mut measured_width_mm = 0.0;
-    for (character, advance_mm) in line.chars().zip(advances_mm) {
+    for (character, advance_mm) in pdf_glyphs(line, advances_mm) {
         values.push(pdf_ucs2_hex(character)?);
-        let adjustment = 1000.0 - (*advance_mm / font_size_mm * 1000.0);
+        let adjustment = 1000.0 - (advance_mm / font_size_mm * 1000.0);
         values.push(pdf_number(adjustment));
-        measured_width_mm += *advance_mm;
+        measured_width_mm += advance_mm;
     }
     let correction_mm = width_mm - measured_width_mm;
     if correction_mm.abs() > 1e-9 {
@@ -1624,6 +1670,22 @@ mod tests {
         assert_eq!(
             pdf_text_array("日本", &[4.0, 4.0], 8.0, 4.0).expect("Japanese text should encode"),
             "[<65E5> 0 <672C> 0] TJ"
+        );
+    }
+
+    #[test]
+    fn only_composes_complete_mark_runs_without_advance() {
+        assert_eq!(
+            pdf_glyphs("e\u{0301}B", &[7.0, 0.0, 6.2]),
+            vec![('é', 7.0), ('B', 6.2)]
+        );
+        assert_eq!(
+            pdf_glyphs("e\u{0301}", &[7.0, 1.0]),
+            vec![('e', 7.0), ('\u{0301}', 1.0)]
+        );
+        assert_eq!(
+            pdf_glyphs("e\u{0301}\u{0308}", &[7.0, 0.0, 0.0]),
+            vec![('e', 7.0), ('\u{0301}', 0.0), ('\u{0308}', 0.0)]
         );
     }
 
