@@ -4159,7 +4159,6 @@ export const activate = (
       };
     },
     applySourceLineSplices,
-    isSourceEditorActive: () => activeNuiTextEditorForCommand() !== undefined,
     output: () => coordinatePointConversionOutputChannelFor()
   });
   handleCoordinatePointConversionCommitStart = coordinatePointConversionFeature.handleCommitStart;
@@ -4243,7 +4242,6 @@ export const activate = (
     nuiRefactorCodeActionSelector,
     createNuiRefactorCodeActionProvider({
       activeModuleSourceEditor: activeNuiTextEditorForCommand,
-      coordinatePointConversionFeature,
       displayLanguageFor: extensionDisplayLanguage
     }),
     { providedCodeActionKinds: [...nuiRefactorCodeActionKinds] }

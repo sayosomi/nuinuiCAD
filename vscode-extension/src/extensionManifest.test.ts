@@ -199,7 +199,7 @@ const canvasOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.reveal
 const outputPreviewRevealContextWhen = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const outputPreviewOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const referencePickContextWhen = sourcePaletteWhen;
-const coordinatePointConversionSourceContextWhen = `${sourcePaletteWhen} && nuinuiCAD.coordinatePointConversionSourceTarget`;
+const coordinatePointConversionSourceContextWhen = `${sourcePaletteWhen} && !editorReadonly`;
 const coordinatePointConversionCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget";
 const coordinatePointConversionEnablement = `(${coordinatePointConversionSourceContextWhen}) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`;
 const outputPreviewRevealEnablement = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
@@ -224,7 +224,7 @@ const inlineModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly 
 const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.extractModuleCanvasTarget && ${webviewEditableFocusGuard})`;
 const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen})`;
 const openOutputPreviewKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget) || (${canvasFocusKeybindingWhen})`;
-const coordinatePointConversionKeybindingWhen = `(${sourceKeybindingWhen} && nuinuiCAD.coordinatePointConversionSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})`;
+const coordinatePointConversionKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})`;
 const canvasHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.canvas' || (editorTextFocus && nuinuiCAD.canvasHistoryHandoff)";
 const outputPreviewHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const canvasBlankWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'";
@@ -785,16 +785,8 @@ describe("VS Code extension manifest command contributions", () => {
       group: "1_modification@1"
     });
     expect(manifest.contributes?.configuration?.properties?.["nuinuiCAD.canvasRibbon.ribbons"]).toBeUndefined();
-    expect(manifest.contributes?.menus?.["nuinuiCAD.convertPoint"]).toEqual([
-      {
-        command: "nuinuiCAD.convertPointToXYOffset",
-        when: coordinatePointConversionSourceContextWhen
-      },
-      {
-        command: "nuinuiCAD.convertPointToAngleDistanceOffset",
-        when: coordinatePointConversionSourceContextWhen
-      }
-    ]);
+    expect(manifest.contributes?.menus?.["nuinuiCAD.convertPoint"]).toBeUndefined();
+    expect(JSON.stringify(manifest)).not.toContain("nuinuiCAD.coordinatePointConversionSourceTarget");
     expect(manifest.contributes?.menus?.["nuinuiCAD.webview.convertPoint"]).toEqual([
       {
         command: "nuinuiCAD.convertPointToXYOffset",
@@ -881,7 +873,6 @@ describe("VS Code extension manifest command contributions", () => {
     }
     expect(manifest.contributes?.submenus).toEqual([
       { id: sourceContextMenuId, label: "%submenu.sourceContext%" },
-      { id: "nuinuiCAD.convertPoint", label: "%submenu.convert%" },
       { id: "nuinuiCAD.webview.canvasViewport", label: "%submenu.webview.viewport%" },
       { id: "nuinuiCAD.webview.canvasDisplay", label: "%submenu.webview.display%" },
       { id: "nuinuiCAD.webview.canvasGrid", label: "%submenu.webview.grid%" },

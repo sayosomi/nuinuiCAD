@@ -6,8 +6,7 @@ const mocks = vi.hoisted(() => ({
   language: "en",
   activeTextEditor: null as TestEditor | null,
   writable: true,
-  canvasActive: false,
-  coordinateAvailable: vi.fn()
+  canvasActive: false
 }));
 
 vi.mock("vscode", () => {
@@ -92,10 +91,7 @@ const editorFor = (document: TestDocument): TestEditor => ({
 const providerFor = (language = "en") => {
   mocks.language = language;
   return createNuiRefactorCodeActionProvider({
-    activeModuleSourceEditor: () => mocks.canvasActive ? undefined : mocks.activeTextEditor as unknown as vscode.TextEditor,
-    coordinatePointConversionFeature: {
-      sourceTargetAvailableForEditor: mocks.coordinateAvailable
-    }
+    activeModuleSourceEditor: () => mocks.canvasActive ? undefined : mocks.activeTextEditor as unknown as vscode.TextEditor
   });
 };
 
@@ -109,15 +105,13 @@ const actionsFor = async (
   undefined as never,
   { only: only as unknown as vscode.CodeActionKind, triggerKind } as vscode.CodeActionContext,
   undefined as never
-) as Promise<readonly vscode.CodeAction[]>;
+) as unknown as readonly vscode.CodeAction[];
 
 afterEach(() => {
   mocks.language = "en";
   mocks.activeTextEditor = null;
   mocks.writable = true;
   mocks.canvasActive = false;
-  mocks.coordinateAvailable.mockReset();
-  mocks.coordinateAvailable.mockResolvedValue(false);
 });
 
 describe("VS Code Refactor Code Action provider", () => {
@@ -133,7 +127,6 @@ describe("VS Code Refactor Code Action provider", () => {
   it("projects all five canonical Source transformations with localized titles and commands", async () => {
     const document = documentFor();
     mocks.activeTextEditor = editorFor(document);
-    mocks.coordinateAvailable.mockResolvedValue(true);
 
     const english = await actionsFor(providerFor("en"), document);
     expect(english.map((action) => [action.title, action.kind, action.command?.command])).toEqual([
@@ -153,21 +146,10 @@ describe("VS Code Refactor Code Action provider", () => {
       "nuinuiCAD: XYオフセット…",
       "nuinuiCAD: 角度と距離のオフセット…"
     ]);
-    expect(mocks.coordinateAvailable).toHaveBeenCalledWith(mocks.activeTextEditor);
+
   });
 
-  it("offers both Module commands and Replace without an exact target, while keeping other Rewrite actions target-specific", async () => {
-    const document = documentFor();
-    mocks.activeTextEditor = editorFor(document);
-    mocks.coordinateAvailable.mockResolvedValue(false);
-
-    const actions = await actionsFor(providerFor(), document);
-    expect(actions.map((action) => action.command?.command)).toEqual([
-      "nuinuiCAD.extractModule", "nuinuiCAD.inlineModuleInstance", "nuinuiCAD.replaceGeometryReferences"
-    ]);
-  });
-
-  it("lists Replace without reading or analyzing Source for automatic and explicit requests", async () => {
+  it("lists all Rewrite commands without reading or analyzing Source for automatic and explicit requests", async () => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -181,14 +163,12 @@ describe("VS Code Refactor Code Action provider", () => {
     document.offsetAt = ({ line, character }) => source.split("\n").slice(0, line).join("\n").length + (line > 0 ? 1 : 0) + character;
     const editor = editorFor(document);
     mocks.activeTextEditor = editor;
-    mocks.coordinateAvailable.mockResolvedValue(false);
 
     const snapshot = vi.spyOn(languageAnalysis, "currentCompiledSemanticSnapshotFor");
     const query = vi.spyOn(nuiLanguage, "queryDslGeometryReferenceRetargetTarget");
     const plan = vi.spyOn(nuiLanguage, "planDslGeometryReferenceRetargetEditsResult");
     const provider = createNuiRefactorCodeActionProvider({
-      activeModuleSourceEditor: () => editor as unknown as vscode.TextEditor,
-      coordinatePointConversionFeature: { sourceTargetAvailableForEditor: mocks.coordinateAvailable }
+      activeModuleSourceEditor: () => editor as unknown as vscode.TextEditor
     });
     try {
       for (const active of [{ line: 3, character: 27 }, { line: 1, character: 6 }]) {
@@ -197,7 +177,11 @@ describe("VS Code Refactor Code Action provider", () => {
           for (const only of ["refactor.rewrite", "quickfix"]) {
             const actions = await actionsFor(provider, document, only, triggerKind);
             expect.soft(actions.map(action => action.command?.command))
-              .toEqual(only === "quickfix" ? [] : ["nuinuiCAD.replaceGeometryReferences"]);
+              .toEqual(only === "quickfix" ? [] : [
+                "nuinuiCAD.replaceGeometryReferences",
+                "nuinuiCAD.convertPointToXYOffset",
+                "nuinuiCAD.convertPointToAngleDistanceOffset"
+              ]);
           }
         }
       }
@@ -213,7 +197,7 @@ describe("VS Code Refactor Code Action provider", () => {
   it("respects Refactor, Extract, Inline, Rewrite, and unrelated context.only requests", async () => {
     const document = documentFor();
     mocks.activeTextEditor = editorFor(document);
-    mocks.coordinateAvailable.mockResolvedValue(true);
+
     const provider = providerFor();
 
     expect((await actionsFor(provider, document, "refactor")).map((action) => action.kind)).toEqual([
