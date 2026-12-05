@@ -72,6 +72,7 @@ import {
 import { publishVscodeMultiDocumentGraphPublication } from "../../src/vscode/vscodeWebviewSession";
 import { reconcileStatements } from "@nuinuicad/nui-language/document";
 import { createLanguageAnalysisSession, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
+import { createOpenDocumentAnalysisRegistry, type OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
 
 const currentCompiledFor = (
@@ -222,6 +223,7 @@ export type VscodeMultiDocumentRenameProofFactory = (input: {
 }) => MultiDocumentRenameDocumentProof | null;
 
 export type VscodeMultiDocumentHostOptions = {
+  openDocumentAnalysis?: OpenDocumentAnalysisRegistry;
   declarationContributors?: readonly MultiDocumentDeclarationContributor<unknown>[];
   identityProjector?: VscodeMultiDocumentIdentityProjector;
   semanticDocumentViewProjector?: typeof projectDslSemanticDocumentView;
@@ -558,7 +560,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private readonly discoveryCache = new SavedDocumentArtifactCache<unknown>();
   private readonly rootByDocumentId = new Map<DocumentId, RootState>();
   private readonly lastGoodCanvasRuntimeByRootId = new Map<DocumentId, VscodeMultiDocumentCanvasRuntimeSnapshot>();
-  private readonly sessionByDocumentId = new Map<DocumentId, NuiLanguageAnalysisSession>();
+  private readonly openDocumentAnalysis: OpenDocumentAnalysisRegistry;
   private readonly knownDocumentIdByUri = new Map<string, DocumentId>();
   private readonly savedObservationTokenByDocumentId = new Map<DocumentId, number>();
   private readonly savedObservationTokenByUri = new Map<string, number>();
@@ -571,10 +573,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private publicationRevision = 0;
   private disposed = false;
 
-  constructor(private readonly options: VscodeMultiDocumentHostOptions = {}) {}
+  constructor(private readonly options: VscodeMultiDocumentHostOptions = {}) {
+    this.openDocumentAnalysis = options.openDocumentAnalysis ?? createOpenDocumentAnalysisRegistry();
+  }
 
   start(): void {
     if (this.disposed) return;
+    this.openDocumentAnalysis.start();
     registerActiveVscodeMultiDocumentHost(this);
     this.subscriptions.push(
       vscode.workspace.onDidOpenTextDocument((document) => {
@@ -588,6 +593,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       vscode.workspace.onDidChangeTextDocument((event) => {
         if (!supportedDocument(event.document)) return;
         const changedId = this.documentIdForUri(event.document.uri);
+        if (this.openDocumentFor(changedId) !== event.document || !this.openDocumentAnalysis.isOpen(event.document)) return;
         const state = this.rootByDocumentId.get(changedId);
         if (state) state.historyDocumentVersion = event.reason !== undefined && (
           event.reason === vscode.TextDocumentChangeReason?.Undo || event.reason === vscode.TextDocumentChangeReason?.Redo
@@ -629,7 +635,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         }
         const currentDocument = this.openDocumentFor(documentId);
         if (currentDocument && currentDocument !== document) return;
-        this.sessionByDocumentId.delete(documentId);
         void this.refreshRootsContaining(documentId, documentId);
       })
     );
@@ -664,7 +669,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     this.rootByDocumentId.clear();
     this.lastGoodCanvasRuntimeByRootId.clear();
-    this.sessionByDocumentId.clear();
+    if (!this.options.openDocumentAnalysis) this.openDocumentAnalysis.dispose();
   }
 
   onDiagnosticsChanged(listener: (documentUri: string) => void): vscode.Disposable {
@@ -686,7 +691,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     const documentId = this.documentIdForUri(document.uri);
     const state = this.rootByDocumentId.get(documentId);
-    if (!state || state.documentUri !== document.uri.toString()) {
+    if (!state || state.document !== document || state.documentUri !== document.uri.toString() ||
+        !this.openDocumentAnalysis.isOpen(document) || this.openDocumentFor(documentId) !== document) {
       return { status: "unavailable", documentVersion: null, rootGeneration: 0 };
     }
     if (state.diagnosticsStatus !== "current") {
@@ -697,6 +703,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       };
     }
     const graph = state.graph;
+    const session = this.openDocumentAnalysis.peek(document);
+    if (!session || document.version !== state.documentVersion || state.sourceText !== session.getSource() ||
+        graph?.rootSource.sourceRevision !== session.getSourceRevision()) {
+      return { status: "unavailable", documentVersion: null, rootGeneration: state.rootGeneration };
+    }
     const diagnostics = state.diagnostics;
     const rootNode = graph?.nodes.get(documentId);
     if (
@@ -730,9 +741,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const state = this.rootByDocumentId.get(documentId);
     const graph = state?.graph;
     if (
-      !state ||
-      state.diagnosticsStatus !== "current" ||
-      state.documentVersion !== document.version ||
+      !state || state.document !== document || this.openDocumentFor(documentId) !== document ||
+      this.diagnosticsStateFor(document).status !== "current" ||
       !graph ||
       graph.rootDocumentId !== documentId ||
       graph.rootSource.kind !== "root-current" ||
@@ -762,7 +772,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         document.version !== snapshot.documentVersion ||
         normalizedSourceFor(document.getText()) !== source.normalizedSource) return false;
       const state = this.diagnosticsStateFor(document);
+      const session = this.openDocumentAnalysis.peek(document);
       return state.status === "current" && state.owner === "multi-document" &&
+        session?.getSourceRevision() === source.sourceRevision &&
         (state.snapshot === snapshot || state.snapshot.formalOutput === snapshot);
     };
     if (!graph.valid || source.documentId !== graph.rootDocumentId ||
@@ -931,7 +943,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const state = this.rootByDocumentId.get(documentId);
       const graph = state?.graph;
       const rootNode = graph?.nodes.get(documentId);
-      const session = this.sessionByDocumentId.get(documentId);
+      const session = this.openDocumentAnalysis.peek(document);
       if (
         this.disposed ||
         !state ||
@@ -2449,7 +2461,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   private settledRootIsCurrent(document: vscode.TextDocument, state: RootState): boolean {
     const { documentId, graph, compiled, sourceText } = state;
-    const session = this.sessionByDocumentId.get(documentId);
+    const session = this.openDocumentAnalysis.peek(document);
     if (this.disposed || !graph || sourceText === null || !session ||
       this.rootByDocumentId.get(documentId) !== state ||
       this.openDocumentFor(documentId) !== document || state.document !== document ||
@@ -2492,7 +2504,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const dependencyGraph = state?.graph;
       const compiled = state?.compiled;
       checks.push(() => document.getText() === source &&
-        this.sessionByDocumentId.get(documentId) === session &&
+        this.openDocumentAnalysis.peek(document) === session &&
         session.getSourceRevision() === sourceRevision &&
         this.rootByDocumentId.get(documentId) === state &&
         state?.requestRevision === requestRevision &&
@@ -2530,7 +2542,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const inputsAreCurrent = () => graphIsCurrent() &&
         state.semanticIndexRevision === indexRevision && dependenciesAreCurrent();
       const cached = state.indexAuthority;
-      const session = this.sessionByDocumentId.get(state.documentId);
+      const session = this.openDocumentAnalysis.peek(document);
       const rootView = !cached && compiled
         ? this.semanticViewFor(
             graph.rootSource, compiled,
@@ -2915,15 +2927,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   }
 
   private syncSession(document: vscode.TextDocument, documentId: DocumentId): NuiLanguageAnalysisSession {
-    const rawSource = document.getText();
-    let session = this.sessionByDocumentId.get(documentId);
-    if (!session) {
-      session = createLanguageAnalysisSession(rawSource);
-      this.sessionByDocumentId.set(documentId, session);
-    } else if (session.getSource() !== rawSource) {
-      session.replaceSource(rawSource);
+    if (this.openDocumentFor(documentId) !== document) {
+      throw new Error("The graph view no longer owns the opened document.");
     }
-    return session;
+    return this.openDocumentAnalysis.getOrSync(document);
   }
 
   private statementIdsForExactSource(

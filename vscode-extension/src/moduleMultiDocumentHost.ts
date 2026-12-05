@@ -1,3 +1,4 @@
+import type { OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { knotIdsForRevision } from "@nuinuicad/nui-language/document";
 import { analyzeDslLintDiagnostics, compileDslDocument } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext, hasIsolatedRootTransformCopyFailure } from "@nuinuicad/nui-language";
@@ -394,5 +395,9 @@ const moduleMultiDocumentHostOptions: VscodeMultiDocumentHostOptions = {
 };
 
 /** Production VS Code host: one generic graph lifecycle with Module seams. */
-export const createVscodeModuleMultiDocumentHost = (): VscodeMultiDocumentHost =>
-  new VscodeMultiDocumentHost(moduleMultiDocumentHostOptions);
+export const createVscodeModuleMultiDocumentHost = (
+  openDocumentAnalysis?: OpenDocumentAnalysisRegistry
+): VscodeMultiDocumentHost => new VscodeMultiDocumentHost({
+  ...moduleMultiDocumentHostOptions,
+  openDocumentAnalysis
+});

@@ -600,8 +600,17 @@ Primary:
 Native VS Code language providers are thin host adapters over Language Core
 queries and current-document/workspace semantic products.
 
-Single-document language queries use the URI-scoped `NuiLanguageSession`.
-Imported roots may use the active graph-backed multi-document semantic view.
+One activation-owned `openDocumentAnalysisRegistry.ts` shares the
+`NuiLanguageSession` and runtime diagnostic sidecar between Source and the
+multi-document adapter for each exact open TextDocument object, URI and
+lifetime. Matching source does not share a session across different documents.
+Passive lookups never compile. Local compiler exceptions make that source
+unavailable to both consumers until a genuine edit or a new lifetime.
+
+Imported roots may use a distinct graph-backed semantic view. Saved dependency
+artifacts, graph-bound compilation and graph/index retry policy remain under
+the multi-document adapter; a graph-only failure does not discard a healthy
+local session.
 
 The host owns:
 

@@ -1,4 +1,5 @@
 import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
+import { setDslCompilerEntryObserverForTest } from "../../packages/nui-language/test-support/mockDslCompilerEntry";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -8,6 +9,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { createElement } from "react";
 import { realpathSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
+import { Session as InspectorSession } from "node:inspector/promises";
 import * as vscode from "vscode";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -287,7 +290,8 @@ const copyCompilerTrace = vi.hoisted(() => ({ host: 0, webview: 0 }));
 const observationInstrumentation = vi.hoisted(() => ({
   diagnosticCallSites: [] as string[],
   languageSessions: [] as unknown[],
-  evaluationInspection: undefined as undefined | ((operation: "target query" | "result read") => void)
+  evaluationInspection: undefined as undefined | ((operation: "target query" | "result read") => void),
+  beforeGraphCompile: undefined as undefined | ((source: string) => void)
 }));
 
 vi.mock("@nuinuicad/nui-language", async (importOriginal) => {
@@ -296,6 +300,8 @@ vi.mock("@nuinuicad/nui-language", async (importOriginal) => {
     ...actual,
     compileDslDocument: (...args: Parameters<typeof actual.compileDslDocument>) => {
       copyCompilerTrace.host += 1;
+      const hook = observationInstrumentation.beforeGraphCompile;
+      if (hook && /exactModuleRootCompile/.test(new Error().stack ?? "")) hook(args[0]);
       return actual.compileDslDocument(...args);
     },
     queryDslEvaluationResult: (...args: Parameters<typeof actual.queryDslEvaluationResult>) => {
@@ -9510,18 +9516,21 @@ describe("VS Code production document lifecycle", () => {
     const canvasStatus = canvasUpdateStatusItemFor();
     expect(canvasStatus.text).toContain("$(sync~spin)");
     expect(canvasStatus.text).toContain("2 updating");
+    mocks.textDocuments = [documentB];
     emitDocumentClose(documentA);
     expect(panelA.dispose).toHaveBeenCalledTimes(1);
     expect(panelB.dispose).not.toHaveBeenCalled();
     expect(canvasStatus.text).toContain("$(sync~spin)");
     expect(canvasStatus.text).not.toContain("2 updating");
 
-    documentA.version = 4;
-    documentA.setSourceText("nui 1\n// reopened\n");
-    mocks.activeTextEditor = editorA;
-    mocks.visibleTextEditors = [editorA];
-    mocks.textDocuments = [documentA, documentB];
-    mocks.activeTabInput = new mocks.TabInputText(editorA.document.uri);
+    const reopenedDocument = documentFor("/tmp/a.nui", "file:///tmp/a.nui", "nui 1\n// reopened\n");
+    reopenedDocument.version = 4;
+    const reopenedEditor = editorFor(reopenedDocument);
+    mocks.activeTextEditor = reopenedEditor;
+    mocks.visibleTextEditors = [reopenedEditor];
+    mocks.textDocuments = [reopenedDocument, documentB];
+    emitDocumentOpen(reopenedDocument);
+    mocks.activeTabInput = new mocks.TabInputText(reopenedDocument.uri);
     commandHandlerFor("nuinuiCAD.openCanvas")?.();
     const reopened = mocks.panels[2]!;
     const reopenedHandler = messageHandlerFor(reopened);
@@ -13088,10 +13097,10 @@ it("#1760 production activation and Source events reuse the ordinary analysis se
   setup(false, editor, [document], undefined, undefined, activateProductionEntry);
   const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
   await waitFor(() => expect(diagnostics.entries.get(document.uri.toString())).toEqual([]));
-  // One native language session and one multi-document root session serve the
-  // document across initial activation, caret movement, and edits.
+  // Native diagnostics and the multi-document host borrow the same local
+  // session across initial activation, caret movement, and edits.
   const sessions = [...observationInstrumentation.languageSessions];
-  expect(sessions).toHaveLength(2);
+  expect(sessions).toHaveLength(1);
   expect([...mocks.commandHandlers.keys()].filter(name => /modulepreview/i.test(name))).toEqual([]);
   expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
 
@@ -13116,6 +13125,270 @@ it("#1760 production activation and Source events reuse the ordinary analysis se
   mocks.activeTextEditor = null;
   emitDocumentClose(document);
   expect(observationInstrumentation.languageSessions).toEqual(sessions);
+});
+
+it.each([{ label: "short", points: 1 }, { label: "1506 lines", points: 375 }])(
+  "#1848 compiles one shared local edit through the production host ($label)",
+  async ({ label, points }) => {
+    const initial = [
+      "nui 1", "// analysis-count fixture", "", "// opened through production activation",
+      ...Array.from({ length: points }, (_, i) => [
+        `point P${i} = coordinate(`, `  x: ${i},`, "  y: 0,", ")"
+      ].join("\n")),
+      "line Edge = segment(start: P0, end: (10, 0))", "// end"
+    ].join("\n");
+    expect(initial.split("\n")).toHaveLength(6 + 4 * points);
+    const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1848-")));
+    const path = join(folder, "pattern.nui");
+    const cpuProfileDir = process.env.NUI_1848_PROFILE_DIR;
+    let profiler: InspectorSession | undefined;
+    try {
+      await writeFile(path, initial);
+      const document = documentFor(path, `file://${path}`, initial);
+      document.languageId = "nui";
+      const native = document as unknown as vscode.TextDocument;
+      const trace: { source: string; caller: string; elapsedMs: number }[] = [];
+      setDslCompilerEntryObserverForTest((source, caller, elapsedMs) => trace.push({ source, caller, elapsedMs }));
+      setup(false, editorFor(document), [document], undefined, undefined, activateProductionEntry);
+      const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+      expect(host).toBeDefined();
+      const current = async () => {
+        await vi.waitFor(() => expect(host!.diagnosticsStateFor(native)).toMatchObject({
+          status: "current", owner: "local", documentVersion: document.version
+        }));
+      };
+      await current();
+      expect(trace.some(entry => entry.source === initial && entry.caller.includes("compileCanonicalText"))).toBe(true);
+      const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
+      expect(diagnostics.entries.get(document.uri.toString())).toEqual([]);
+      if (cpuProfileDir) {
+        profiler = new InspectorSession();
+        profiler.connect();
+        await profiler.post("Profiler.enable");
+        await profiler.post("Profiler.start");
+      }
+      const localEntries = (start: number, source: string) => trace.slice(start).filter(entry =>
+        entry.source === source && entry.caller.includes("compileCanonicalText")
+      );
+      const sampleCount = process.env.NUI_1848_MEASURE === "1" ? 6 : 1;
+      const counts: number[] = [];
+      for (let step = 1; step <= sampleCount; step++) {
+        const revised = initial.replace("  x: 0,", `  x: ${step},`);
+        const sessionBefore = observationInstrumentation.languageSessions[0] as ReturnType<typeof createLanguageAnalysisSession>;
+        const before = trace.length;
+        const start = performance.now();
+        document.version++;
+        document.setSourceText(revised);
+        emitDocumentChange(document);
+        await current();
+        const settledMs = performance.now() - start;
+        expect(diagnostics.entries.get(document.uri.toString())).toEqual([]);
+        // Include fresh local sessions compiling the authored text; empty
+        // initialization and direct graph compilation are separate work.
+        const local = localEntries(before, revised);
+        counts.push(local.length);
+        if (process.env.NUI_1848_MEASURE === "1" || local.length !== 1) {
+          const sourceSha256 = createHash("sha256").update(revised).digest("hex");
+          const state = host!.diagnosticsStateFor(native);
+          console.info("#1848 actual local compiler entry", JSON.stringify({
+            label, sourceSha256, documentVersion: document.version, settledMs,
+            localMs: local.map(entry => entry.elapsedMs),
+            caller: local.map(entry => entry.caller.split("\n").filter(frame =>
+              /publishCompilerDiagnostics|syncSession|openDocumentAnalysisRegistry/.test(frame)).slice(0, 4)),
+            sourceRevision: sessionBefore.getSourceRevision(),
+            rootGeneration: "rootGeneration" in state ? state.rootGeneration : null
+          }));
+        }
+      }
+      const beforeNoOp = trace.length;
+      document.version++;
+      emitDocumentChange(document, undefined, []);
+      await current();
+      expect(localEntries(beforeNoOp, document.getText())).toEqual([]);
+      const beforeFreshControl = trace.length;
+      const duplicateConsumer = vscode.workspace.onDidChangeTextDocument(event => {
+        if (event.document === native) createLanguageAnalysisSession(event.document.getText());
+      });
+      try {
+        document.version++;
+        emitDocumentChange(document, undefined, []);
+        await current();
+        expect(localEntries(beforeFreshControl, document.getText())).toEqual([
+          expect.objectContaining({ caller: expect.stringContaining("compileFreshCanonicalText") })
+        ]);
+      } finally {
+        duplicateConsumer.dispose();
+      }
+      expect(counts).toEqual(Array.from({ length: sampleCount }, () => 1));
+    } finally {
+      setDslCompilerEntryObserverForTest();
+      try {
+        if (profiler && cpuProfileDir) {
+          const { profile } = await profiler.post("Profiler.stop");
+          await writeFile(join(cpuProfileDir, `local-analysis-${points}.cpuprofile`), JSON.stringify(profile));
+        }
+      } finally {
+        profiler?.disconnect();
+        await rm(folder, { recursive: true, force: true });
+      }
+    }
+  },
+  30000
+);
+
+it.each([false, true])("#1848 recovers native diagnostics from a graph-only exception (Canvas already open: %s)", async (alreadyOpen) => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1848-graph-")));
+  const path = join(folder, "pattern.nui");
+  const library = join(folder, "probe.nui");
+  const source = issue1654CaseCSource;
+  const document = documentFor(path, `file://${path}`, source);
+  document.languageId = "nui";
+  const editor = editorFor(document);
+  const native = document as unknown as vscode.TextDocument;
+  let failures = 0;
+  let failGraph = !alreadyOpen;
+  observationInstrumentation.beforeGraphCompile = input => {
+    if (input.startsWith(source) && failGraph) {
+      failures++;
+      throw new Error("injected graph-only failure");
+    }
+  };
+  try {
+    await writeFile(path, source);
+    await writeFile(library, issue1654ProbeSource);
+    setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
+    const deliverCanvasMessage = async (canvas: TestPanel, message: unknown) => {
+      // Production activation also registers a focus listener. VS Code
+      // dispatches messages to both, not only the last registered callback.
+      for (const [callback] of canvas.webview.onDidReceiveMessage.mock.calls) {
+        await (callback as (message: unknown) => unknown)(message);
+      }
+    };
+    const confirmCanvas = async (canvas: TestPanel) => {
+      canvas.webview.asWebviewUri = uri => `https://file.vscode-resource.test${new URL(String(uri)).pathname}`;
+      await confirmRawCanvasIncarnation(canvas, message => deliverCanvasMessage(canvas, message));
+      if (!canvas.incarnationId) throw new Error("expected an acknowledged Canvas");
+    };
+    let canvas: TestPanel | undefined;
+    if (alreadyOpen) {
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: 1
+      }));
+      canvas = openPanelFor(editor);
+      await confirmCanvas(canvas);
+      canvas.webview.postMessage.mockClear();
+      failGraph = true;
+      document.version++;
+      document.setSourceText(`${source}\n// trigger a graph rebuild`);
+      emitDocumentChange(document);
+    }
+    const version = document.version;
+    await vi.waitFor(() => {
+      expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "unavailable", documentVersion: version });
+      expect(diagnostics.entries.get(document.uri.toString())).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: "nui-internal-compiler-failure" })
+      ]));
+    });
+    const priorSessions = [...observationInstrumentation.languageSessions];
+    expect(priorSessions).toHaveLength(1);
+    if (!canvas) {
+      canvas = openPanelFor(editor);
+      await confirmCanvas(canvas);
+      expect(canvas.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "replaceTextDocument", sourceText: source, documentVersion: version
+      }));
+    }
+    expect(canvas.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "multiDocumentGraphPublication", status: "unavailable", documentVersion: version
+    }));
+    expect(canvas.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+      type: "surfaceCompilerFailure", documentVersion: version
+    }));
+    expect(diagnostics.entries.get(document.uri.toString())).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        code: "nui-internal-compiler-failure",
+        message: "Unexpected internal compiler failure: The document compiler failed before publishing a current graph."
+      })
+    ]));
+    await deliverCanvasMessage(canvas, {
+      type: "webviewAuthoritativeDocumentReady", incarnationId: canvas.incarnationId, documentVersion: version
+    });
+    await deliverCanvasMessage(canvas, {
+      type: "runtimeDiagnosticsPublication", documentVersion: version, diagnostics: []
+    });
+    expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "unavailable", documentVersion: version });
+    expect(diagnostics.entries.get(document.uri.toString())).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "nui-internal-compiler-failure" })
+    ]));
+
+    canvas.webview.postMessage.mockClear();
+    failGraph = false;
+    const { line, character } = document.positionAt(source.lastIndexOf("Probe"));
+    const definition = await host.provideDefinition(native, new vscode.Position(line, character));
+    expect(definition).toMatchObject({ handled: true, value: [{
+      targetUri: { fsPath: library },
+      targetSelectionRange: { start: { line: 1, character: 14 }, end: { line: 1, character: 19 } }
+    }] });
+    await vi.waitFor(() => expect(diagnostics.entries.get(document.uri.toString())).toEqual([]));
+    expect(document.version).toBe(version);
+    expect(canvas.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "multiDocumentGraphPublication", status: "current", documentVersion: version
+    }));
+    await vi.waitFor(() => expect(canvas.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "replaceTextDocument", documentVersion: version,
+      imageResources: { "./reference.png": expect.stringContaining("/reference.png") }
+    })));
+    expect(mocks.panels).toEqual([canvas]);
+    expect(failures).toBeGreaterThan(0);
+    expect(observationInstrumentation.languageSessions).toEqual(priorSessions);
+    const folding = mocks.foldingRegistrations[0]!.provider as {
+      provideFoldingRanges(document: TestDocument): unknown;
+    };
+    expect(() => folding.provideFoldingRanges(document)).not.toThrow();
+  } finally {
+    observationInstrumentation.beforeGraphCompile = undefined;
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("#1848 ignores stale document changes and closes after Canvas reopens at the same URI", async () => {
+  const uri = "file:///tmp/issue-1848-reopened.nui";
+  const path = "/tmp/issue-1848-reopened.nui";
+  const oldText = "nui 1\npoint Old = coordinate(x: 4, y: 0)";
+  const newText = "nui 1\npoint New = coordinate(x: 7, y: 0)";
+  const old = documentFor(path, uri, oldText);
+  const originalEditor = editorFor(old);
+  setup(false, originalEditor, [old], undefined, undefined, activateProductionEntry);
+  const oldPanel = openPanelFor(originalEditor);
+  await messageHandlerFor(oldPanel)({ type: "webviewReady" });
+  mocks.textDocuments = [];
+  mocks.activeTextEditor = null;
+  emitDocumentClose(old);
+  const reopened = documentFor(path, uri, newText);
+  const nextEditor = editorFor(reopened);
+  mocks.textDocuments = [reopened];
+  mocks.activeTextEditor = nextEditor;
+  emitDocumentOpen(reopened);
+  const nextPanel = openPanelFor(nextEditor);
+  expect(nextPanel).not.toBe(oldPanel);
+  await messageHandlerFor(nextPanel)({ type: "webviewReady" });
+
+  nextPanel.webview.postMessage.mockClear();
+  old.version++;
+  old.setSourceText(oldText.replace("x: 4", "x: 99"));
+  emitDocumentChange(old);
+  emitDocumentClose(old);
+  expect(nextPanel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "commitText" }));
+  expect(nextPanel.dispose).not.toHaveBeenCalled();
+
+  reopened.version++;
+  reopened.setSourceText(newText.replace("x: 7", "x: 8"));
+  emitDocumentChange(reopened);
+  expect(nextPanel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+    type: "commitText", sourceText: reopened.getText(), documentVersion: reopened.version
+  }));
 });
 
 // Keep the large-source zero-work oracle independent of the authority

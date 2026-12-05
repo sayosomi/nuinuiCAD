@@ -8,6 +8,7 @@ import {
   NUI_MCP_OBSERVATION_SETTING
 } from "./mcpObservationBridge";
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
+import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { vscodeObservationState } from "./vscodeObservationState";
 import { createWebviewEditableFocusContext } from "./webviewEditableFocusContext";
 
@@ -35,11 +36,14 @@ export const activate = (context: vscode.ExtensionContext): void => {
   const webviewEditableFocusContext = createWebviewEditableFocusContext(
     (key, value) => vscode.commands.executeCommand("setContext", key, value)
   );
-  const multiDocumentHost = createVscodeModuleMultiDocumentHost();
+  const openDocumentAnalysis = createOpenDocumentAnalysisRegistry();
+  openDocumentAnalysis.start();
+  context.subscriptions.push(openDocumentAnalysis);
+  const multiDocumentHost = createVscodeModuleMultiDocumentHost(openDocumentAnalysis);
   multiDocumentHost.start();
   context.subscriptions.push(multiDocumentHost);
 
-  activateExtension(context, webviewEditableFocusContext);
+  activateExtension(context, webviewEditableFocusContext, openDocumentAnalysis);
 
   const bridge = createMcpObservationBridge({
     configured: vscode.workspace.getConfiguration("nuinuiCAD").get<boolean>(NUI_MCP_OBSERVATION_SETTING, false),
