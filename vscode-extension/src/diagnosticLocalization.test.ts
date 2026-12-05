@@ -911,21 +911,21 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "style color",
-      source: "nui 1\nstyle Guide {\n  color: brand,\n}\n",
+      source: "nui 1\nstyle Guide {\n  color: brand(),\n}\n",
       code: "style-color-invalid",
       english: "Style color must be foreground, muted, accent, info, warning, error, or #RRGGBB.",
       japanese: "style の color は foreground / muted / accent / info / warning / error または #RRGGBB で指定してください。"
     },
     {
       family: "style fill",
-      source: "nui 1\nstyle Guide {\n  fill: brand,\n}\n",
+      source: "nui 1\nstyle Guide {\n  fill: brand(),\n}\n",
       code: "style-fill-invalid",
       english: "Style fill must be foreground, muted, accent, info, warning, error, #RRGGBB, or none.",
       japanese: "style の fill は foreground / muted / accent / info / warning / error、#RRGGBB、または none で指定してください。"
     },
     {
       family: "style fillOpacity number",
-      source: "nui 1\nstyle Guide {\n  fillOpacity: nope,\n}\n",
+      source: "nui 1\nstyle Guide {\n  fillOpacity: nope(),\n}\n",
       code: "style-fill-opacity-invalid-number",
       english: "Style fillOpacity must be a finite number.",
       japanese: "style の fillOpacity は有限な数値で指定してください。"

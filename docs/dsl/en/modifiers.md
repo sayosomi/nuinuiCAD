@@ -20,9 +20,35 @@ The common properties are:
 The older combined `stroke` syntax is not part of `nui 1`. The normal drawing
 defaults are `1px`, `solid`, and `foreground` when no more-specific value
 overrides them. An omitted width keeps the `1px` default, and later positive
-widths override zero normally. Negative, non-finite, unitless, and unsupported
-unit values are invalid. Legacy `profile` declarations and Profile override
+widths override zero normally. Negative and non-finite values are invalid.
+An inline width must use pixels. Legacy `profile` declarations and Profile override
 blocks are rejected.
+
+## Share values with consts
+
+Use bare const names to share the same fixed color, pixel width, or opacity
+across Styles. Change the literal once to update every reference.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const EarGreen: string = "#238946"
+const EarWidth: number = 0
+const EarOpacity: number = 0.4
+
+style Ear {
+  fill: EarGreen,
+  width: EarWidth,
+  fillOpacity: EarOpacity,
+}
+line Pattern [Ear] = polyline(points: [(0, 0), (10, 0), (8, 7)], closed: true)
+```
+
+A color or fill const must be initialized to a fixed six-digit hex string,
+not a theme-role name. Width and opacity use direct number literals, with
+pixels implied for a width const. Neither expressions nor aliases are
+accepted. Direct theme roles, `fill: none`, and inline pixel widths are
+unchanged.
 
 ## Inheritance and activity
 

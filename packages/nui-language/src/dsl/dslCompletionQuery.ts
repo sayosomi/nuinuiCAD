@@ -82,7 +82,7 @@ import type { CadElement } from "../types/geometry";
 import { getParameterDefinitions, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import { commonArgSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslModifierCompletionContextAt } from "./dslModifierCompletionContext";
-import { modifierPropertyMetadata } from "./dslModifierAuthoring";
+import { modifierConstExpectedType, modifierConstReference, modifierPropertyMetadata, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { formatDslName } from "./dslTokens";
 import { createModifierAuthoringIndex } from "./dslModifierAuthoringIndex";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
@@ -1317,7 +1317,23 @@ const queryCandidates = (
   if (context.kind === "modifierProperty") return context.options.map((label) => ({ kind: "property" as const, label }));
   if (context.kind === "modifierValue") {
     const metadata = modifierPropertyMetadata(context.property);
-    return metadata?.options.map((label) => ({ kind: "literal" as const, label })) ?? [];
+    const literals = metadata?.options.map((label) => ({ kind: "literal" as const, label })) ?? [];
+    const expected = modifierConstExpectedType(context.property);
+    const namespace = exact ? compiled?.sourceLexicalNamespace : undefined;
+    if (!expected || !namespace || !compiled) return literals;
+    const ownerIndex = compiled.statements.findIndex(statement =>
+      statement.kind === "modifierDefinition" && !statement.enclosing && statement.line === context.modifierLine);
+    if (ownerIndex < 0) return literals;
+    const constants: DslCompletionCandidate[] = namespace.allDeclarations.flatMap(declaration => {
+      const statement = declaration.statement;
+      if (statement.kind !== "typedDeclaration" || statement.valueType?.kind !== expected ||
+        !modifierConstReference(context.property, declaration.name) ||
+        parseModifierConstLiteral(context.property, statement.initializer).kind === "error") return [];
+      const resolution = resolveSourceLexicalDeclaration(namespace, ownerIndex, declaration.name);
+      if (resolution.kind !== "resolved" || resolution.declaration.statementId !== declaration.statementId) return [];
+      return [{ kind: "binding", label: declaration.name, identity: declaration.statementId }];
+    });
+    return [...literals, ...constants];
   }
   if (context.kind === "modifierReference") {
     return (compiled ? createModifierAuthoringIndex(compiled).definitions : []).map((definition) =>

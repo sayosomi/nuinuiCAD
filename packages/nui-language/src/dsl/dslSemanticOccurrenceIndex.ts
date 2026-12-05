@@ -50,6 +50,7 @@ import type { CompiledNumericBinding } from "../scalars/numericBindingCompiler";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { ElementId } from "../types/geometry";
 import { createModifierAuthoringIndex } from "./dslModifierAuthoringIndex";
+import { modifierConstExpectedType, modifierConstReference } from "./dslModifierAuthoring";
 import { numericValueSpan } from "./dslCompiledGeometryProperty";
 import { resolveParameterValueSpan } from "./dslParameterSpans";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
@@ -265,6 +266,25 @@ const addTypedOccurrences = (
         binding.id.startsWith("binding:next:") ||
         (scalarExpressionTypeOfDslValueType(binding.declaredType) === null && !isNonGeometryArray)) continue;
     addPhysicalOccurrence(add, compiled, binding.statementIndex, binding.nameSpan, { kind: "typed", bindingId: binding.id }, "declaration");
+  }
+  const namespace = compiled.sourceLexicalNamespace;
+  if (namespace) {
+    compiled.statements.forEach((statement, statementIndex) => {
+      if (statement.kind !== "modifierProperty") return;
+      const ownerIndex = statement.enclosing?.statementIndex;
+      if (ownerIndex === undefined) return;
+      const owner = compiled.statements[ownerIndex];
+      if (owner?.kind !== "modifierDefinition" || owner.enclosing) return;
+      const name = modifierConstReference(statement.property.key, statement.property.value);
+      if (!name) return;
+      const target = resolveSourceLexicalDeclaration(namespace, ownerIndex, name);
+      if (target.kind !== "resolved" || target.declaration.kind !== "typedDeclaration") return;
+      const bindingId = bindingIdForStableStatementId(target.declaration.statementId);
+      const binding = analysis.catalog.bindingsById.get(bindingId);
+      const expected = modifierConstExpectedType(statement.property.key);
+      if (binding?.kind !== "typed" || binding.declaredType?.kind !== expected) return;
+      addScalarReference(statementIndex, statement.property.valueSpan, bindingId);
+    });
   }
   const addCollectionReferences = (statementIndex: number, expression: TypedScalarExpression): void => {
     if (expression.kind === "collectionIndex") {

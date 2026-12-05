@@ -493,3 +493,61 @@ describe("#1796 source paint and semantic closed fill", () => {
     }
   });
 });
+
+describe("#1801 const-backed paint in production artifacts", () => {
+  it("emits the same SVG and PDF bytes as equivalent literal Styles", async () => {
+    const common = [
+      "nui 1",
+      'const Paint: string = "#238946"',
+      "const Width: number = 0",
+      "const Alpha: number = 0.4",
+      "style Filled {",
+      "  width: Width,",
+      "  fill: Paint,",
+      "  fillOpacity: Alpha,",
+      "}",
+      "style Outline {",
+      "  color: Paint,",
+      "  width: 2px,",
+      "}",
+      "group Placed {",
+      "  line Ear [Filled] = polyline(points: [(10, 10), (30, 10), (30, 20)], closed: true)",
+      "  line Eye [Outline] = segment(start: (10, 30), end: (30, 30))",
+      "}",
+      "layout L {",
+      "  place Placed(at: (10, 10))",
+      "}",
+      "svg S(layout: L, layers: [default], margin: 1)",
+      "print P(layout: L, layers: [default], paper: a4, overlap: 0)"
+    ].join("\n");
+    const artifacts = new Map<string, Buffer>();
+    for (const [variant, text] of [
+      ["const", common],
+      ["literal", common.replace("width: Width", "width: 0px").replace("fill: Paint", "fill: #238946")
+        .replace("fillOpacity: Alpha", "fillOpacity: 0.4").replace("color: Paint", "color: #238946")]
+    ] as const) {
+      const compiled = compileFreshCanonicalText(text);
+      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const doc = compiled.doc;
+      const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+      const prepared = prepareRustEvaluation(doc.document.elements, options);
+      expect(prepared.rustEligible).toBe(true);
+      const evaluation = evaluationPayloadToResult(await bounded(rust!.request(prepared.input) as Promise<EvaluationPayload>, "#1801 evaluation"));
+      expect(evaluation.errors).toEqual([]);
+      for (const [extension, output] of [["svg", doc.document.svgOutputs[0]!], ["pdf", doc.document.printOutputs[0]!]] as const) {
+        const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
+        const path = join(artifactDirectory, `style-const-${variant}.${extension}`);
+        expect(await bounded(rust!.exportOutput({ path, payload: plan.rustPayload }), "#1801 export")).toEqual({ exported: true });
+        const bytes = readFileSync(path);
+        expect(bytes.length).toBeGreaterThan(0);
+        if (variant === "const") artifacts.set(extension, bytes);
+        else expect(bytes).toEqual(artifacts.get(extension));
+      }
+    }
+    const svg = new DOMParser().parseFromString(artifacts.get("svg")!.toString("utf8"), "image/svg+xml");
+    expect(svg.querySelector('path[fill="#238946"][fill-opacity="0.4"][stroke="none"]')).not.toBeNull();
+    expect(svg.querySelector('path[stroke="#238946"][fill="none"]')).not.toBeNull();
+    const pdf = parsePdf(artifacts.get("pdf")!);
+    expect(pdf.pages[0]!.ops.filter(({ op }) => op === "f" || op === "S").map(({ op }) => op)).toEqual(["f", "S"]);
+  });
+});
