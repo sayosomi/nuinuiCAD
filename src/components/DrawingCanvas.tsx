@@ -193,6 +193,7 @@ type CanvasRectangleSelectionSessionState = {
   start: ScreenPoint;
   current: ScreenPoint;
   updateMode: CanvasRectangleSelectionUpdateMode;
+  canClearOnClick: boolean;
   activated: boolean;
 };
 
@@ -1862,7 +1863,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const beginRectangleSelection = useCallback((
     viewport: HTMLDivElement,
     intent: PendingCanvasPointerIntent,
-    start: ScreenPoint
+    start: ScreenPoint,
+    canClearOnClick: boolean
   ) => {
     if (intent.pointerReleased) return;
     capturePointer(viewport, intent.pointerId);
@@ -1872,7 +1874,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       start,
       current,
       updateMode: rectangleSelectionModeFor(intent),
-      activated: Math.hypot(current.x - start.x, current.y - start.y) >= POINT_DRAG_THRESHOLD_PX
+      canClearOnClick,
+      activated: Math.max(
+        intent.peakHeldDistance ?? 0, Math.hypot(current.x - start.x, current.y - start.y)
+      ) >= POINT_DRAG_THRESHOLD_PX
     } satisfies CanvasRectangleSelectionSessionState;
     rectangleSelectionRef.current = session;
     setRectangleSelectionSession(session);
@@ -1902,10 +1907,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     captureLedger.release(event.pointerId);
     rectangleSelectionRef.current = null;
     setRectangleSelectionSession(null);
-    if (commit && nextSession.activated) {
+    if (!commit) return;
+    if (nextSession.activated) {
       commitRectangleSelectionAt(nextSession.start, nextSession.current, nextSession.updateMode);
+    } else if (event.type === "pointerup" && event.button === 0 && nextSession.canClearOnClick &&
+               !event.shiftKey && !event.metaKey && !event.ctrlKey &&
+               !canvasModalMode && !isCoordinatePointCreationActive && !hasCommandLineGhost) {
+      hostAdapter.clearCanvasSelection();
     }
-  }, [captureLedger, commitRectangleSelectionAt]);
+  }, [canvasModalMode, captureLedger, commitRectangleSelectionAt, hasCommandLineGhost, hostAdapter, isCoordinatePointCreationActive]);
 
   // Normal Canvas selection reserves a Source Editor focus handoff for once the
   // gesture settles. Reference picking, blank clicks, && panning never call this,
@@ -2108,16 +2118,19 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const frontmostCandidate = hitCandidates[0];
     if (!frontmostCandidate) {
       focusCanvas();
+      const mode = rectangleSelectionModeFor(intent);
+      // Deferred/modifier paths may omit generated hits for selection. A
+      // visible generated hit still isn't empty Canvas.
+      const canClearOnClick = mode === "replace" &&
+        (includeGenerated || hitCandidatesAt(screen, true).length === 0);
       if (intent.pointerReleased) {
-        if (movement >= POINT_DRAG_THRESHOLD_PX) {
-          commitRectangleSelectionAt(
-            screen,
-            latestScreen,
-            rectangleSelectionModeFor(intent)
-          );
+        if (Math.max(intent.peakHeldDistance ?? 0, movement) >= POINT_DRAG_THRESHOLD_PX) {
+          commitRectangleSelectionAt(screen, latestScreen, mode);
+        } else if (canClearOnClick && intent.releaseAllowsBlankClick) {
+          hostAdapter.clearCanvasSelection();
         }
       } else {
-        beginRectangleSelection(viewport, intent, screen);
+        beginRectangleSelection(viewport, intent, screen, canClearOnClick);
       }
       return;
     }
@@ -3011,7 +3024,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       const released = releasePendingCanvasPointer(
         pendingPointerStateRef.current,
         event.pointerId,
-        { clientX: event.clientX, clientY: event.clientY }
+        { clientX: event.clientX, clientY: event.clientY },
+        event.button === 0 && !event.shiftKey && !event.metaKey && !event.ctrlKey
       );
       if (released.state.kind === "waiting") {
         if (released.state.intent.pointerReleased && released.state.intent.pointerId === event.pointerId) {
@@ -3042,8 +3056,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (staleReferenceClick.current?.pointerId === event.pointerId) staleReferenceClick.current = null;
     markReactPointerEvent(event);
     deferPointerGestureCleanup(() => recentPrimaryPointerIdsRef.current.delete(event.pointerId));
-    if (pendingPointerStateRef.current.kind === "waiting") {
-      applyPendingPointerTransition(cancelPendingCanvasPointer(pendingPointerStateRef.current, event.pointerId));
+    const pending = pendingPointerStateRef.current;
+    if (pending.kind === "waiting") {
+      if (pending.intent.pointerReleased && pending.intent.pointerId === event.pointerId &&
+          event.type === "lostpointercapture") return;
+      applyPendingPointerTransition(cancelPendingCanvasPointer(pending, event.pointerId));
       if (deferredPointerReleaseShiftRef.current?.pointerId === event.pointerId) {
         deferredPointerReleaseShiftRef.current = null;
       }

@@ -1023,6 +1023,52 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(edit).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("clears a real Canvas selection on blank release, multiple=%s", (multiple) => {
+    useCadDocumentStore.getState().replaceTextDocument(baseline, {
+      currentFilePath: null,
+      dirtySinceSave: false
+    });
+    const documentBefore = useCadDocumentStore.getState();
+    const { elements, compiledDocumentRevision } = documentBefore;
+    const a = elements.find((element) => element.name === "A")!.id;
+    const b = elements.find((element) => element.name === "B")!.id;
+    const before = {
+      selectedElementId: a,
+      selectedElementIds: multiple ? [b, a] : [a],
+      selectionAnchorElementId: multiple ? b : a
+    };
+    const empty = { selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null };
+    const evaluation = evaluateElements(elements);
+    const view = render(renderCurrent(evaluation, evaluationState(
+      evaluation, compiledDocumentRevision, compiledDocumentRevision
+    )));
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    act(() => useCadUiStore.getState().applySelection(elements, before));
+
+    const blank = { button: 0, clientX: 450, clientY: 350, pointerId: 19 };
+    fireEvent.pointerDown(viewport, { ...blank, buttons: 1 });
+    expect(useCadUiStore.getState()).toMatchObject(before);
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+    fireEvent.pointerUp(viewport, { ...blank, buttons: 0 });
+    expect(useCadUiStore.getState()).toMatchObject(empty);
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([before]);
+    expect(viewport).toHaveFocus();
+
+    fireEvent.contextMenu(viewport, blank);
+    expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")).toMatchObject({ webviewSection: "blank" });
+    expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")["nuinuiCAD.canvasHasSelection"]).not.toBe(true);
+    act(() => { expect(useCadDocumentStore.getState().undoCanvasSelection()).toBe(true); });
+    expect(useCadUiStore.getState()).toMatchObject(before);
+    act(() => { expect(useCadDocumentStore.getState().redoCanvasSelection()).toBe(true); });
+    expect(useCadUiStore.getState()).toMatchObject(empty);
+    fireEvent.pointerDown(viewport, { ...blank, pointerId: 20, buttons: 1 });
+    fireEvent.pointerUp(viewport, { ...blank, pointerId: 20, buttons: 0 });
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([before]);
+    expect(useCadDocumentStore.getState().past).toBe(documentBefore.past);
+    expect(useCadDocumentStore.getState().elements).toBe(elements);
+    expect(useCadDocumentStore.getState().sourceText).toBe(baseline);
+  });
+
   it("uses a committed selection for blank Canvas context without changing selection or blank pointer context after clear", () => {
     useCadDocumentStore.getState().replaceTextDocument(baseline, {
       currentFilePath: null,
