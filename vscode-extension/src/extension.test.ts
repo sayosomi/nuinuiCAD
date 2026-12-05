@@ -3694,9 +3694,9 @@ describe("VS Code production document lifecycle", () => {
     let mounted: ReturnType<typeof render> | undefined;
     let panel: TestPanel | undefined;
     try {
-      await writeFile(rootPath, source);
+      await writeFile(rootPath, repaired);
       await writeFile(libraryPath, issue1743MiniLib);
-      const doc = documentFor(rootPath, `file://${rootPath}`, source);
+      const doc = documentFor(rootPath, `file://${rootPath}`, repaired);
       doc.languageId = "nui";
       const editor = editorFor(doc);
       const selectOperand = () => {
@@ -3764,9 +3764,30 @@ describe("VS Code production document lifecycle", () => {
         if (p?.type !== "multiDocumentGraphPublication" || p.status !== "current" || !p.canvasRuntime) throw new Error("no exact frame");
         return p;
       });
+      await publicationFor(false);
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+        type: "canvasFrameDrawn", documentVersion: doc.version
+      })));
+      await act(async () => applySource(source));
       const first = await publicationFor(true);
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })));
       const probe = first.canvasRuntime!.preparedRustEvaluation.input.elements.find(e => e.name === "Probe")!;
+      // Require actual retained paint geometry from the registered Host, not
+      // merely an absent failed candidate in the current partial result.
+      const retainedReply = await vi.waitFor(() => {
+        const request = requests.findLast(message => message.type === "rustEvaluationRequest" &&
+          message.canvasGraphIdentity?.graphRevision === first.graph.revision);
+        if (request?.type !== "rustEvaluationRequest") throw Error("missing current partial Rust request");
+        const response = replies.findLast(message => message.type === "rustEvaluationResponse" && message.id === request.id);
+        if (response?.type !== "rustEvaluationResponse") throw Error("missing partial Rust result");
+        expect(response.retainedErrorGeometry).toEqual(expect.arrayContaining([
+          expect.objectContaining({ elementId: probe.id })
+        ]));
+        return response;
+      });
+      const currentPartial = retainedReply.payload as EvaluationPayload;
+      expect(currentPartial.errors).toContainEqual(expect.objectContaining({ elementId: probe.id }));
+      expect(currentPartial.computedGeometry.some(element => element.elementId === probe.id)).toBe(false);
       const startPick = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!;
       const start = async (phase: string, expectedGraphRevision = first.graph.revision) => {
         const from = replies.length;
@@ -3864,6 +3885,53 @@ describe("VS Code production document lifecycle", () => {
       await publicationFor(false);
       expect(snippets).toHaveLength(1);
       expect(doc.getText()).toBe(repaired);
+
+      // The same registered Source command must not be able to use the
+      // retained last-good bare-Missing frame for a Source transaction.
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+        type: "canvasFrameDrawn", documentVersion: doc.version
+      })));
+      const bare = repaired.replace("Visible.start", "Missing");
+      await act(async () => applySource(bare));
+      const stale = await vi.waitFor(() => {
+        const row = replies.findLast(message => message.type === "multiDocumentGraphPublication" &&
+          message.status === "current" && message.documentVersion === doc.version && message.canvasRuntime?.staleForCurrent);
+        if (row?.type !== "multiDocumentGraphPublication" || row.status !== "current") throw Error("missing warm stale publication");
+        return row;
+      });
+      await vi.waitFor(() => {
+        const request = requests.findLast(message => message.type === "rustEvaluationRequest" &&
+          message.canvasStaleGraphIdentity?.documentVersion === doc.version &&
+          message.canvasStaleGraphIdentity.currentGraphRevision === stale.graph.revision);
+        if (request?.type !== "rustEvaluationRequest") throw Error("missing matching stale Rust evaluation");
+        expect(replies).toContainEqual(expect.objectContaining({
+          type: "rustEvaluationResponse", id: request.id, staleIncarnationId: expect.any(String),
+          payload: expect.objectContaining({ errors: [] })
+        }));
+      });
+      const beforeStale = replies.length;
+      selectOperand();
+      await act(async () => { await startPick(); });
+      const staleStart = await vi.waitFor(() => {
+        const result = replies.slice(beforeStale).find(message => message.type === "referencePickStartRequest");
+        if (result?.type !== "referencePickStartRequest") throw Error("no registered stale target command request");
+        return result;
+      });
+      expect(staleStart.mode).toBe("target-bound");
+      expect(staleStart.targetProof).toMatchObject({ oldText: "Missing" });
+      expect(staleStart.graphSnapshot).toBeUndefined();
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+        type: "referencePickResult", requestId: staleStart.requestId, status: "canceled"
+      })));
+      expect(mounted.container.querySelector("[data-reference-pick-ui]")).toBeNull();
+      await act(async () => dispatch({
+        type: "referencePickResult", status: "confirmed", resultKind: "geometry",
+        requestId: staleStart.requestId, documentUri: staleStart.documentUri,
+        documentVersion: staleStart.documentVersion, targetProof: staleStart.targetProof,
+        references: [{ base: "Visible", pointKey: "start" }]
+      }));
+      expect(doc.getText()).toBe(bare);
+      expect(snippets).toHaveLength(1);
       expect(errors).toEqual([]);
     } finally {
       mounted?.unmount();
