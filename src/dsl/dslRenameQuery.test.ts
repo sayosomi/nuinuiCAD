@@ -791,12 +791,13 @@ describe("host-neutral DSL rename query", () => {
       "const width: number = 10",
       "const result: number = width + 1"
     ].join("\n");
-    const declaration = queryDslRenameTarget(snapshot(source), at(source, "width"));
+    const baseSnapshot = snapshot(source);
+    const declaration = queryDslRenameTarget(baseSnapshot, at(source, "width"));
     const referenceStart = at(source, "= width") + "= ".length;
-    const reference = queryDslRenameTarget(snapshot(source), referenceStart);
+    const reference = queryDslRenameTarget(baseSnapshot, referenceStart);
     expect(declaration?.range).toEqual({ from: at(source, "width"), to: at(source, "width") + 5 });
     expect(reference?.range).toEqual({ from: referenceStart, to: referenceStart + "width".length });
-    const plan = planDslRenameEdits(snapshot(source), at(source, "= width") + "= ".length, "横幅");
+    const plan = planDslRenameEdits(baseSnapshot, at(source, "= width") + "= ".length, "横幅");
     expect(plan?.edits.map((edit) => source.slice(edit.from, edit.to))).toEqual(["width", "width"]);
     expect(plan?.edits.every((edit) => edit.newText === "横幅")).toBe(true);
   });
@@ -1287,20 +1288,21 @@ describe("host-neutral DSL rename query", () => {
       "  y: 0,",
       ")"
     ].join("\n");
+    const baseSnapshot = snapshot(source);
     const referenceStart = at(source, "Group::A.x");
-    const group = queryDslRenameTarget(snapshot(source), referenceStart);
+    const group = queryDslRenameTarget(baseSnapshot, referenceStart);
     const elementStart = referenceStart + "Group::".length;
-    const element = queryDslRenameTarget(snapshot(source), elementStart);
+    const element = queryDslRenameTarget(baseSnapshot, elementStart);
     expect(group?.oldName).toBe("Group");
     expect(group?.range).toEqual({ from: referenceStart, to: referenceStart + "Group".length });
     expect(element?.oldName).toBe("A");
     expect(element?.range).toEqual({ from: elementStart, to: elementStart + 1 });
-    expect(queryDslRenameTarget(snapshot(source), referenceStart + "Group::A".length + 1)).toBeNull();
+    expect(queryDslRenameTarget(baseSnapshot, referenceStart + "Group::A".length + 1)).toBeNull();
 
-    const groupPlan = planDslRenameEdits(snapshot(source), referenceStart, "RenamedGroup");
+    const groupPlan = planDslRenameEdits(baseSnapshot, referenceStart, "RenamedGroup");
     expect(groupPlan).not.toBeNull();
     expect(groupPlan?.edits.map((edit) => edit.expectedText)).toEqual(["Group", "Group"]);
-    const elementPlan = planDslRenameEdits(snapshot(source), elementStart, "RenamedA");
+    const elementPlan = planDslRenameEdits(baseSnapshot, elementStart, "RenamedA");
     expect(elementPlan).not.toBeNull();
     expect(elementPlan?.edits.map((edit) => edit.expectedText)).toEqual(["A", "A"]);
     for (const plan of [groupPlan!, elementPlan!]) {
@@ -1373,11 +1375,12 @@ describe("host-neutral DSL rename query", () => {
       "  y: 0,",
       ")"
     ].join("\n");
+    const baseSnapshot = snapshot(source);
     const referenceStart = at(source, "AB.startPoint.x");
-    expect(queryDslRenameTarget(snapshot(source), referenceStart)?.oldName).toBe("AB");
-    expect(queryDslRenameTarget(snapshot(source), referenceStart + "AB.".length)).toBeNull();
-    expect(queryDslRenameTarget(snapshot(source), referenceStart + "AB.startPoint.".length)).toBeNull();
-    const plan = planDslRenameEdits(snapshot(source), referenceStart, "RenamedLine");
+    expect(queryDslRenameTarget(baseSnapshot, referenceStart)?.oldName).toBe("AB");
+    expect(queryDslRenameTarget(baseSnapshot, referenceStart + "AB.".length)).toBeNull();
+    expect(queryDslRenameTarget(baseSnapshot, referenceStart + "AB.startPoint.".length)).toBeNull();
+    const plan = planDslRenameEdits(baseSnapshot, referenceStart, "RenamedLine");
     expect(plan).not.toBeNull();
     expect(plan?.edits.map((edit) => edit.expectedText)).toEqual(["AB", "AB"]);
     expect(compile(applyEdits(source, plan!.edits)).diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
@@ -1681,13 +1684,14 @@ describe("host-neutral DSL rename query", () => {
       "  layers: [OutputLayer],",
       ")"
     ].join("\n");
+    const baseSnapshot = snapshot(source);
 
     const layoutDeclaration = source.indexOf("Layout") + 1;
     const layoutReference = source.indexOf("layout: Layout") + "layout: ".length;
     const layoutSvgReference = source.indexOf("layout: Layout", layoutReference) + "layout: ".length;
-    const layoutFromDeclaration = planDslRenameEdits(snapshot(source), layoutDeclaration, "RenamedLayout");
-    const layoutFromPrint = planDslRenameEdits(snapshot(source), layoutReference, "RenamedLayout");
-    const layoutFromSvg = planDslRenameEdits(snapshot(source), layoutSvgReference, "RenamedLayout");
+    const layoutFromDeclaration = planDslRenameEdits(baseSnapshot, layoutDeclaration, "RenamedLayout");
+    const layoutFromPrint = planDslRenameEdits(baseSnapshot, layoutReference, "RenamedLayout");
+    const layoutFromSvg = planDslRenameEdits(baseSnapshot, layoutSvgReference, "RenamedLayout");
     expect(layoutFromDeclaration).not.toBeNull();
     expect(layoutFromPrint?.edits).toEqual(layoutFromDeclaration?.edits);
     expect(layoutFromSvg?.edits).toEqual(layoutFromDeclaration?.edits);
@@ -1700,9 +1704,9 @@ describe("host-neutral DSL rename query", () => {
     const layerDeclaration = source.indexOf("OutputLayer") + 1;
     const layerReference = source.indexOf("layers: [OutputLayer") + "layers: [".length;
     const layerSvgReference = source.indexOf("layers: [OutputLayer", layerReference) + "layers: [".length;
-    const layerFromDeclaration = planDslRenameEdits(snapshot(source), layerDeclaration, "RenamedLayer");
-    const layerFromPrint = planDslRenameEdits(snapshot(source), layerReference, "RenamedLayer");
-    const layerFromSvg = planDslRenameEdits(snapshot(source), layerSvgReference, "RenamedLayer");
+    const layerFromDeclaration = planDslRenameEdits(baseSnapshot, layerDeclaration, "RenamedLayer");
+    const layerFromPrint = planDslRenameEdits(baseSnapshot, layerReference, "RenamedLayer");
+    const layerFromSvg = planDslRenameEdits(baseSnapshot, layerSvgReference, "RenamedLayer");
     expect(layerFromDeclaration).not.toBeNull();
     expect(layerFromPrint?.edits).toEqual(layerFromDeclaration?.edits);
     expect(layerFromSvg?.edits).toEqual(layerFromDeclaration?.edits);
@@ -1715,9 +1719,9 @@ describe("host-neutral DSL rename query", () => {
     const innerDeclaration = source.indexOf("Inner") + 1;
     const innerReference = source.indexOf("Outer::Inner") + "Outer::".length;
     const innerOriginReference = source.indexOf("Outer::Inner::Origin") + "Outer::".length;
-    const innerFromDeclaration = planDslRenameEdits(snapshot(source), innerDeclaration, "RenamedInner");
-    const innerFromTarget = planDslRenameEdits(snapshot(source), innerReference, "RenamedInner");
-    const innerFromOrigin = planDslRenameEdits(snapshot(source), innerOriginReference, "RenamedInner");
+    const innerFromDeclaration = planDslRenameEdits(baseSnapshot, innerDeclaration, "RenamedInner");
+    const innerFromTarget = planDslRenameEdits(baseSnapshot, innerReference, "RenamedInner");
+    const innerFromOrigin = planDslRenameEdits(baseSnapshot, innerOriginReference, "RenamedInner");
     expect(innerFromDeclaration).not.toBeNull();
     expect(innerFromTarget?.edits).toEqual(innerFromDeclaration?.edits);
     expect(innerFromOrigin?.edits).toEqual(innerFromDeclaration?.edits);
@@ -1729,8 +1733,8 @@ describe("host-neutral DSL rename query", () => {
 
     const originDeclaration = source.indexOf("Origin") + 1;
     const originReference = source.indexOf("Outer::Inner::Origin") + "Outer::Inner::".length;
-    const originFromDeclaration = planDslRenameEdits(snapshot(source), originDeclaration, "RenamedOrigin");
-    const originFromReference = planDslRenameEdits(snapshot(source), originReference, "RenamedOrigin");
+    const originFromDeclaration = planDslRenameEdits(baseSnapshot, originDeclaration, "RenamedOrigin");
+    const originFromReference = planDslRenameEdits(baseSnapshot, originReference, "RenamedOrigin");
     expect(originFromDeclaration).not.toBeNull();
     expect(originFromReference?.edits).toEqual(originFromDeclaration?.edits);
     expect(originFromDeclaration?.edits.map((edit) => source.slice(edit.from, edit.to))).toEqual(["Origin", "Origin"]);
