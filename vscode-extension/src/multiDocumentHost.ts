@@ -2,6 +2,7 @@ import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
   type CanvasErrorShape, type CanvasShapeHistory
 } from "../../src/model/canvasOccurrencePresentation";
+import type { StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
@@ -259,6 +260,7 @@ type RootState = {
   historyDocumentVersion?: number;
   canvasShapeHistory?: CanvasShapeHistory;
   canvasEvaluationOnly?: boolean;
+  staleReferenceContinuity?: StaleReferenceContinuity;
   rootStatementIdentity?: RootStatementIdentity;
   rootIdentityAuthorityRelease?: () => void;
   documentId: DocumentId;
@@ -278,6 +280,14 @@ type RootState = {
   semanticIndexRevision: number;
   pending: Promise<void> | null;
   buildRequest: RootBuildRequest | null;
+};
+
+type LastGoodCanvasRuntime = {
+  runtime: VscodeMultiDocumentCanvasRuntimeSnapshot;
+  compiled: CompiledDslDocument;
+  document: vscode.TextDocument;
+  documentVersion: number;
+  observationsAreCurrent: () => boolean;
 };
 
 type SavedDependencyLoadResult = Awaited<ReturnType<MultiDocumentSavedSourceLoader["loadSavedDependency"]>>;
@@ -559,7 +569,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private readonly coordinator = new MultiDocumentGraphCoordinator<unknown>();
   private readonly discoveryCache = new SavedDocumentArtifactCache<unknown>();
   private readonly rootByDocumentId = new Map<DocumentId, RootState>();
-  private readonly lastGoodCanvasRuntimeByRootId = new Map<DocumentId, VscodeMultiDocumentCanvasRuntimeSnapshot>();
+  private readonly lastGoodCanvasRuntimeByRootId = new Map<DocumentId, LastGoodCanvasRuntime>();
   private readonly openDocumentAnalysis: OpenDocumentAnalysisRegistry;
   private readonly knownDocumentIdByUri = new Map<string, DocumentId>();
   private readonly savedObservationTokenByDocumentId = new Map<DocumentId, number>();
@@ -796,6 +806,32 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const uri = this.savedDependencyUriFor(edge.importerDocumentId, edge.importPath);
       return !!uri && isPending(this.latestSavedObservationByUri.get(uri.toString()));
     });
+  }
+
+  private captureStaleReferenceObservations(graph: MultiDocumentImportGraph<unknown>): () => boolean {
+    const documentObservations = [...graph.dependencyFingerprints.keys()].map(id =>
+      [id, this.savedObservationTokenByDocumentId.get(id)] as const);
+    const uriKeys = new Set(graph.edges.flatMap(edge => {
+      const uri = this.savedDependencyUriFor(edge.importerDocumentId, edge.importPath);
+      return uri ? [uri.toString()] : [];
+    }));
+    const uriObservations = [...uriKeys].map(uri => [uri, this.savedObservationTokenByUri.get(uri)] as const);
+    return () => documentObservations.every(([id, token]) =>
+      this.savedObservationTokenByDocumentId.get(id) === token &&
+      !this.pendingSavedFileObservations.has(this.latestSavedObservationByDocumentId.get(id)!)) &&
+      uriObservations.every(([uri, token]) =>
+        this.savedObservationTokenByUri.get(uri) === token &&
+        !this.pendingSavedFileObservations.has(this.latestSavedObservationByUri.get(uri)!));
+  }
+
+  /** Passive S1 evidence only; never creates, reopens, or verifies a graph. */
+  staleCanvasReferenceContinuityFor(document: vscode.TextDocument): StaleReferenceContinuity | null {
+    for (const state of this.rootByDocumentId.values()) {
+      if (state.document !== document) continue;
+      const continuity = state.staleReferenceContinuity;
+      return continuity?.isCurrent() ? continuity : null;
+    }
+    return null;
   }
 
   /** Pick may not publish candidates while a saved dependency observation is unsettled. */
@@ -2239,9 +2275,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const canvasRuntime = compiled && this.options.canvasRuntimeProjector
       ? this.options.canvasRuntimeProjector({ graph, compiled, graphRevision })
       : null;
+    const lastGood = this.lastGoodCanvasRuntimeByRootId.get(state.documentId);
     const staleCanvasRuntime = !canvasRuntime && compiled
       ? staleCanvasRuntimeForUnresolvedGeometry(
-          graph, compiled, graphRevision, this.lastGoodCanvasRuntimeByRootId.get(state.documentId)
+          graph, compiled, graphRevision, lastGood?.runtime
         )
       : null;
     const canvasIdentity = !canvasRuntime && compiled && this.options.canvasRuntimeProjector
@@ -2272,6 +2309,27 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     state.graph = graph;
     state.compiled = compiled;
+    state.staleReferenceContinuity = undefined;
+    if (staleCanvasRuntime && lastGood && compiled && lastGood.document === document &&
+        documentVersion === lastGood.documentVersion + 1 &&
+        graph.rootSource.sourceRevision === lastGood.runtime.rootSourceRevision + 1 &&
+        lastGood.observationsAreCurrent()) {
+      const observationsAreCurrent = this.captureStaleReferenceObservations(graph);
+      const isCurrent = (): boolean => {
+        const session = this.openDocumentAnalysis.peek(document);
+        return !this.disposed && this.rootByDocumentId.get(state.documentId) === state &&
+          state.document === document && document.version === documentVersion &&
+          state.graph === graph && state.compiled === compiled &&
+          state.diagnosticsStatus === "current" && state.graphRevision === graphRevision &&
+          session?.getSourceRevision() === graph.rootSource.sourceRevision &&
+          normalizedSourceFor(session.getSource()) === graph.rootSource.normalizedSource &&
+          observationsAreCurrent() && lastGood.observationsAreCurrent();
+      };
+      state.staleReferenceContinuity = {
+        oldCompiled: lastGood.compiled, currentCompiled: compiled,
+        oldPrepared: lastGood.runtime.preparedRustEvaluation, isCurrent
+      };
+    }
     const rootNode = graph.nodes.get(state.documentId);
     if (rootNode?.artifact.source.kind === "root-current") {
       state.rootStatementIdentity = {
@@ -2285,7 +2343,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       state.canvasShapeHistory = shapeSource ? pruneCanvasShapeHistory(state.canvasShapeHistory, shapeSource) : undefined;
     }
     if (
-      canvasRuntime &&
+      canvasRuntime && compiled &&
       !canvasRuntime.identityOnly &&
       !canvasRuntime.partialEvaluation &&
       canvasRuntime.graphRevision === graphRevision &&
@@ -2293,7 +2351,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       canvasRuntime.rootSourceRevision === graph.rootSource.sourceRevision &&
       canvasRuntime.preparedRustEvaluation.rustEligible
     ) {
-      this.lastGoodCanvasRuntimeByRootId.set(state.documentId, canvasRuntime);
+      this.lastGoodCanvasRuntimeByRootId.set(state.documentId, {
+        runtime: canvasRuntime, compiled, document, documentVersion,
+        observationsAreCurrent: this.captureStaleReferenceObservations(graph)
+      });
     }
     // A published graph is already settled, including its Canvas edit and diagnostic authority.
     state.graphRevision = graphRevision;

@@ -661,34 +661,13 @@ export type ReferencePickSelectedCandidate = ReferencePickCandidate & {
   };
 };
 
-/**
- * Read one direct authored drawable from an exact-current Canvas frame.
- * The caller owns frame provenance and supplies its existing presentation
- * eligibility (profile, hidden layers, and normal selectable IDs); this
- * query never rebuilds those sets or traverses generated occurrence rows.
- */
-export const referencePickCandidateForSelectedElement = ({
-  compiled,
-  evaluation,
-  selectedElementId,
-  canvasEligibleElementIds
-}: {
-  compiled: CompiledDslDocument;
-  evaluation: EvaluationResult;
-  selectedElementId: ElementId;
-  canvasEligibleElementIds: ReadonlySet<ElementId>;
-}): ReferencePickSelectedCandidate | null => {
+/** Compiler-only canonical identity of one direct authored drawable.
+ * This does not establish an evaluation, Canvas eligibility or edit authority. */
+const resolveSelectedReference = (compiled: CompiledDslDocument, selectedElementId: ElementId) => {
   const { document, sourceLexicalNamespace: namespace, statementMap, moduleMaterialization: materialization } = compiled;
-  if (!document || !namespace || !statementMap || !canvasEligibleElementIds.has(selectedElementId)) return null;
-  if (
-    evaluation.effectiveEnabledElementIds?.has(selectedElementId) === false ||
-    evaluation.effectiveVisibleElementIds?.has(selectedElementId) === false ||
-    evaluation.evaluatedElementIds?.has(selectedElementId) === false ||
-    evaluation.conditionInactiveElementIds?.has(selectedElementId)
-  ) return null;
-  const geometry = evaluation.computedGeometry.get(selectedElementId);
+  if (!document || !namespace || !statementMap) return null;
   const element = document.elements.find(candidate => candidate.id === selectedElementId);
-  if (!geometry || geometry.elementId !== selectedElementId || !element || runtimeOnlyElementTypes.has(element.type)) return null;
+  if (!element || runtimeOnlyElementTypes.has(element.type)) return null;
 
   const origin = materialization?.originByRuntimeElementId.get(selectedElementId);
   let entry: ReferencePickExecutionEntry | undefined;
@@ -723,6 +702,54 @@ export const referencePickCandidateForSelectedElement = ({
   };
   const reference = canonicalReferenceForEntry(entry, element, context);
   if (!reference) return null;
+  const sourceDocumentId = origin?.sourceDocumentId ?? materialization?.rootDocumentId;
+  const identity: ReferencePickSelectedCandidate["identity"] = {
+    runtimeElementId: selectedElementId, sourceStatementId: entry.sourceStatementId,
+    ...(sourceDocumentId ? { sourceDocumentId } : {}),
+    instancePath: entry.instancePath
+  };
+  return { element, entry, actualGeometryInterface, reference, context, identity };
+};
+
+export const referencePickIdentityForSelectedElement = (
+  compiled: CompiledDslDocument,
+  elementId: ElementId
+) => {
+  const resolved = resolveSelectedReference(compiled, elementId);
+  if (!resolved) return null;
+  const { actualGeometryInterface, reference, identity } = resolved;
+  return { actualGeometryInterface, reference, identity };
+};
+
+/**
+ * Read one direct authored drawable from an exact-current Canvas frame.
+ * The caller owns frame provenance and supplies its existing presentation
+ * eligibility (profile, hidden layers, and normal selectable IDs); this
+ * query never rebuilds those sets or traverses generated occurrence rows.
+ */
+export const referencePickCandidateForSelectedElement = ({
+  compiled,
+  evaluation,
+  selectedElementId,
+  canvasEligibleElementIds
+}: {
+  compiled: CompiledDslDocument;
+  evaluation: EvaluationResult;
+  selectedElementId: ElementId;
+  canvasEligibleElementIds: ReadonlySet<ElementId>;
+}): ReferencePickSelectedCandidate | null => {
+  if (!canvasEligibleElementIds.has(selectedElementId)) return null;
+  if (
+    evaluation.effectiveEnabledElementIds?.has(selectedElementId) === false ||
+    evaluation.effectiveVisibleElementIds?.has(selectedElementId) === false ||
+    evaluation.evaluatedElementIds?.has(selectedElementId) === false ||
+    evaluation.conditionInactiveElementIds?.has(selectedElementId)
+  ) return null;
+  const geometry = evaluation.computedGeometry.get(selectedElementId);
+  if (!geometry || geometry.elementId !== selectedElementId) return null;
+  const resolved = resolveSelectedReference(compiled, selectedElementId);
+  if (!resolved) return null;
+  const { element, entry, actualGeometryInterface, reference, context, identity } = resolved;
   // Point anchors need only the selected drawable's metadata (for example its
   // Bezier intermediate points); the canonical resolvers retain the full scope.
   const options = valueOptionsForGeometry(
@@ -730,15 +757,7 @@ export const referencePickCandidateForSelectedElement = ({
     new Map([[selectedElementId, element]]), true
   );
   if (!options?.length) return null;
-  const sourceDocumentId = origin?.sourceDocumentId ?? materialization?.rootDocumentId;
-  return {
-    elementId: selectedElementId, actualGeometryInterface, options, geometry,
-    identity: {
-      runtimeElementId: selectedElementId, sourceStatementId: entry.sourceStatementId,
-      ...(sourceDocumentId ? { sourceDocumentId } : {}),
-      instancePath: entry.instancePath
-    }
-  };
+  return { elementId: selectedElementId, actualGeometryInterface, options, geometry, identity };
 };
 
 export const referencePickCandidates = ({

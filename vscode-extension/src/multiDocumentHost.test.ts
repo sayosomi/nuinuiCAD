@@ -1,3 +1,6 @@
+import issue1743Stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
+import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
+import { proveStaleCanvasReference } from "../../src/model/staleCanvasReferenceProof";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -6215,6 +6218,117 @@ describe("VS Code multi-document host lifecycle", () => {
         .toBe(semantic.compiled.document?.elements.find((element) => element.name === "top")?.type);
     } finally {
       host.dispose();
+    }
+  });
+
+  it.each(["start", "end"] as const)("#1743 keeps current partial Missing.%s separate from stale proof", async missingKey => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string") throw new Error("expected shared Rust prebuild");
+    const source = issue1743Stage8.replace("Visible.start", "Missing." + missingKey) +
+      "\nline Follower = segment(start: Probe.start, end: (140, 0))\n";
+    const root = documentFor("/workspace/issue-1743-current-partial.nui", source);
+    mocks.files.set("/workspace/mini_lib.nui", encoder.encode(issue1743MiniLib));
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    host.start();
+    try {
+      const publication = () => latestCurrentPublicationFor(root.uri.toString())?.canvasRuntime;
+      await vi.waitFor(() => expect(publication()?.partialEvaluation).toBe(true));
+      const current = publication()!;
+      expect(current.staleForCurrent).toBeUndefined();
+      expect(host.staleCanvasReferenceContinuityFor(asTextDocument(root))).toBeNull();
+      const input = current.preparedRustEvaluation.input;
+      const evaluation = evaluationPayloadToResult(await rust.evaluateInput(input));
+      const id = (name: string) => input.elements.find(element => element.name === name)!.id;
+      expect(evaluation.computedGeometry.get(id("Visible"))).toMatchObject({
+        start: { x: 0, y: 0 }, end: { x: 80, y: 0 }
+      });
+      expect(evaluation.computedGeometry.get(id("Tip"))).toMatchObject({ x: 10, y: 0 });
+      expect(evaluation.computedGeometry.has(id("Probe"))).toBe(false);
+      expect(evaluation.computedGeometry.has(id("Follower"))).toBe(false);
+      expect(evaluation.errors).toEqual(expect.arrayContaining([
+        expect.objectContaining({ elementId: id("Probe"), missingDependencyId: "Missing" }),
+        expect.objectContaining({ elementId: id("Follower"), missingDependencyId: id("Probe") })
+      ]));
+    } finally {
+      host.dispose();
+      rust.dispose();
+    }
+  });
+
+  it.each(["edit gap", "close/reopen", "saved dependency changed"] as const)("#1743 proves exact last-good Rust input, then retires it on %s", async (cause) => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string") throw new Error("expected shared Rust prebuild");
+    const rootPath = "/workspace/issue-1743-stage8.nui";
+    const libraryPath = "/workspace/mini_lib.nui";
+    let text = issue1743Stage8;
+    const root = { ...documentFor(rootPath, text), getText: () => text };
+    mocks.files.set(libraryPath, encoder.encode(issue1743MiniLib));
+    mocks.textDocuments = [root];
+    const document = asTextDocument(root);
+    const host = createVscodeModuleMultiDocumentHost();
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    host.start();
+    try {
+      await vi.waitFor(() => expect(latestCurrentPublicationFor(root.uri.toString())?.canvasRuntime?.preparedRustEvaluation.rustEligible).toBe(true));
+      const oldPrepared = latestCurrentPublicationFor(root.uri.toString())!.canvasRuntime!.preparedRustEvaluation;
+      const evaluation = evaluationPayloadToResult(await rust.evaluateInput(oldPrepared.input));
+      expect(evaluation.errors).toEqual([]);
+      const oldLine = [...evaluation.computedGeometry.values()].find(geometry =>
+        geometry.kind === "line" && geometry.start.x === 0 && geometry.end.x === 80 && geometry.start.y === 0 && geometry.end.y === 0
+      );
+      const oldPoint = [...evaluation.computedGeometry.values()].find(geometry =>
+        geometry.kind === "point" && geometry.x === 10 && geometry.y === 0
+      );
+      expect(oldLine).toBeDefined();
+      expect(oldPoint).toBeDefined();
+      text = issue1743Stage8.replace("Visible.start", "Missing");
+      root.version += 1;
+      root.isDirty = true;
+      for (const listener of mocks.changeListeners) listener({ document: root });
+      await vi.waitFor(() => expect(latestCurrentPublicationFor(root.uri.toString())?.canvasRuntime?.staleForCurrent?.status).toBe("stale"));
+      const continuity = host.staleCanvasReferenceContinuityFor(document);
+      expect(continuity).not.toBeNull();
+      if (!continuity) throw new Error("expected adjacent exact continuity");
+      expect(continuity.oldPrepared).toBe(oldPrepared);
+      for (const [elementId, literal] of [[oldLine!.elementId, "Visible.start"], [oldPoint!.elementId, "N::Tip"]] as const) {
+        const proof = proveStaleCanvasReference({
+          continuity, accepted: { prepared: oldPrepared, evaluation }, elementId,
+          oldCanvasEligibleElementIds: new Set([elementId])
+        });
+        if (proof.status !== "unverified") throw Error(proof.reason + ": " + literal);
+        expect(proof.leaves.map(leaf => leaf.sourceText)).toContain(literal);
+      }
+      if (cause === "edit gap") {
+        // Two edits returning to the same bytes must not restore the witness.
+        for (const next of [text.replaceAll("Visible", "Different"), text]) {
+          text = next;
+          root.version += 1;
+          for (const listener of mocks.changeListeners) listener({ document: root });
+        }
+        expect(continuity.isCurrent()).toBe(false);
+        await vi.waitFor(() => expect(latestCurrentPublicationFor(root.uri.toString())?.documentVersion).toBe(root.version));
+        expect(host.staleCanvasReferenceContinuityFor(document)).toBeNull();
+      } else if (cause === "close/reopen") {
+        mocks.textDocuments = [];
+        for (const listener of mocks.closeListeners) listener(root);
+        const reopened = documentFor(rootPath, text, { version: root.version, dirty: true });
+        mocks.textDocuments = [reopened];
+        for (const listener of mocks.openListeners) listener(reopened);
+        expect(continuity.isCurrent()).toBe(false);
+        await vi.waitFor(() => expect(host.diagnosticsStateFor(asTextDocument(reopened)).status).toBe("current"));
+        expect(host.staleCanvasReferenceContinuityFor(asTextDocument(reopened))).toBeNull();
+      } else {
+        mocks.files.set(libraryPath, encoder.encode(issue1743MiniLib.replace("dx: 10", "dx: 11")));
+        const uri = vscode.Uri.file(libraryPath) as unknown as TestUri;
+        for (const listener of mocks.watcherChangeListeners) listener(uri);
+        expect(continuity.isCurrent()).toBe(false);
+        expect(host.staleCanvasReferenceContinuityFor(document)).toBeNull();
+      }
+    } finally {
+      host.dispose();
+      rust.dispose();
     }
   });
 
