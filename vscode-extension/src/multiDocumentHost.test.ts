@@ -7,8 +7,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFile
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import * as recordSemantics from "../../packages/nui-language/src/document/multiDocumentRecordSemantics";
-import * as publicApi from "../../packages/nui-language/src/document/multiDocumentPublicApi";
+import { observeMultiDocumentGraphWorkForTest } from "../../packages/nui-language/test-support/observeMultiDocumentGraphWork";
 import type { MultiDocumentGraphCoordinator } from "@nuinuicad/nui-language/workspace";
 
 const mocks = vi.hoisted(() => ({
@@ -3264,8 +3263,7 @@ describe("VS Code multi-document host lifecycle", () => {
           coordinator: MultiDocumentGraphCoordinator;
         };
         const compile = vi.spyOn(options, "semanticRootCompiler");
-        const bind = vi.spyOn(recordSemantics, "bindDocumentRecordSemantics");
-        const catalog = vi.spyOn(publicApi, "buildMultiDocumentPublicApiCatalog");
+        const { bind, catalog } = observeMultiDocumentGraphWorkForTest();
         const rebuildOriginal = coordinator.rebuild.bind(coordinator);
         const statuses: string[] = [];
         const rebuild = vi.spyOn(coordinator, "rebuild").mockImplementation(async (...args) => {
