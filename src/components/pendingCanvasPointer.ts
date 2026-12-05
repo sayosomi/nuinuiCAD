@@ -29,9 +29,6 @@ export type PendingCanvasPointerIntent = {
   /** Used only to reject a deleted target; resolution always performs a new hit test. */
   staleTargetHint: ElementId | null;
   pointerReleased: boolean;
-  /** Largest held displacement, even if the pointer returns before fresh hit testing. */
-  peakHeldDistance?: number;
-  releaseAllowsBlankClick?: boolean;
 };
 
 export type PendingCanvasPointerState =
@@ -66,31 +63,20 @@ export const movePendingCanvasPointer = (
   pointerId: number,
   latest: CanvasPointerCoordinates
 ): PendingCanvasPointerTransition => {
-  if (state.kind !== "waiting" || state.intent.pointerId !== pointerId || state.intent.pointerReleased) return { state };
-  const { start, peakHeldDistance = 0 } = state.intent;
-  return {
-    state: {
-      kind: "waiting",
-      intent: {
-        ...state.intent,
-        latest,
-        peakHeldDistance: Math.max(peakHeldDistance, Math.hypot(latest.clientX - start.clientX, latest.clientY - start.clientY))
-      }
-    }
-  };
+  if (state.kind !== "waiting" || state.intent.pointerId !== pointerId) return { state };
+  return { state: { kind: "waiting", intent: { ...state.intent, latest } } };
 };
 
 export const releasePendingCanvasPointer = (
   state: PendingCanvasPointerState,
   pointerId: number,
-  latest: CanvasPointerCoordinates,
-  releaseAllowsBlankClick?: boolean
+  latest: CanvasPointerCoordinates
 ): PendingCanvasPointerTransition => {
-  if (state.kind !== "waiting" || state.intent.pointerId !== pointerId || state.intent.pointerReleased) return { state };
+  if (state.kind !== "waiting" || state.intent.pointerId !== pointerId) return { state };
   return {
     state: {
       kind: "waiting",
-      intent: { ...state.intent, latest, pointerReleased: true, releaseAllowsBlankClick }
+      intent: { ...state.intent, latest, pointerReleased: true }
     },
     releasePointerId: pointerId
   };

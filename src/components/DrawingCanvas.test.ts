@@ -4836,6 +4836,27 @@ describe("DrawingCanvas pending pointer intents", () => {
     }
   );
 
+  it.each([
+    ["existing target drag", false, 25],
+    ["new target drag", true, 25],
+    ["new target click", true, 0]
+  ] as const)("does not replay a deferred %s after capture loss", async (_label, added, distance) => {
+    const initialText = added ? "nui 1\npoint A = coordinate(x: 0, y: 0)" : twoPointText;
+    const { viewport, deliverEvaluationState } = renderPendingCanvas({
+      initialText,
+      flushText: twoPointFlushText
+    });
+    const start = { pointerId: 1, clientX: 350, clientY: 200 };
+    fireEvent.pointerDown(viewport, { ...start, button: 0, buttons: 1 });
+    fireEvent.pointerMove(viewport, { ...start, clientX: start.clientX + distance, buttons: 1 });
+    fireEvent.pointerUp(viewport, { ...start, clientX: start.clientX + distance, button: 0, buttons: 0 });
+    fireEvent(viewport, new PointerEvent("lostpointercapture", { ...start, bubbles: true }));
+
+    await deliverEvaluationState();
+    expect(pointByName("B")).toMatchObject({ x: 100, y: 0 });
+    expect(useCadStore.getState().selectedElementId).not.toBe(idByName("B"));
+  });
+
   it("replaces a waiting intent with the next gesture and keeps the reused pointer capture", async () => {
     const { viewport, deliverEvaluationState } = renderPendingCanvas({
       initialText: twoPointText,
