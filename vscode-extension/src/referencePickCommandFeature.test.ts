@@ -1652,7 +1652,7 @@ group Outer {
     line L = segment(start: Outer::Anchor, end: Outer::Other)
   }
 }
-`])("restores a fresh Pick on native Undo and closes it on Redo: %s", async (source) => {
+`])("keeps native Undo and Redo in Source without reopening Pick: %s", async (source) => {
     const { editor, setDocument } = createMutableEditor(source);
     const targetPrefix = ["move [", "reverse ", "from: ", "end: Outer::Other"].find(prefix => source.includes(prefix))!;
     editor.selection.active.offset = source.includes("end: Outer::Other")
@@ -1663,7 +1663,7 @@ group Outer {
     const languageSession = createLanguageAnalysisSession(source);
     const { panel, webviewListeners } = createPanel();
     const bridge = createBridge();
-    const restoredBridge = createBridge();
+    const nextBridge = createBridge();
     bridge.handleResult
       .mockResolvedValueOnce("started")
       .mockResolvedValueOnce("applied");
@@ -1702,7 +1702,7 @@ group Outer {
     });
     mocks.bridgeFactory
       .mockReturnValueOnce(bridge)
-      .mockReturnValueOnce(restoredBridge);
+      .mockReturnValueOnce(nextBridge);
     const feature = registerVscodeReferencePickFeature({
       languageAnalysisSessionFor: () => languageSession,
       ensureCanvas: async () => ({
@@ -1731,48 +1731,41 @@ group Outer {
     else setDocument(postSource, 8);
     initialListener({ type: "referencePickResult", status: "confirmed" });
     await flush();
-    expect(bridge.appliedHandoff).toHaveBeenCalledTimes(1);
+    expect(editor.document.getText()).toBe(postSource);
+    expect(editor.document.version).toBe(8);
     expect(webviewListeners).toHaveLength(0);
+    const revealCount = panel.reveal.mock.calls.length;
+    const showCount = mocks.showTextDocument.mock.calls.length;
+    const fireNativeHistory = async (text: string, version: number, reason: 1 | 2) => {
+      setDocument(text, version);
+      for (const listener of [...mocks.documentChangeListeners]) {
+        listener({ document: editor.document, contentChanges: [{}], reason });
+      }
+      await flush();
+      expect(editor.document.getText()).toBe(text);
+      expect(editor.document.version).toBe(version);
+      expect(webviewListeners).toHaveLength(0);
+      expect(mocks.bridgeFactory).toHaveBeenCalledTimes(1);
+      expect(bridge.start).toHaveBeenCalledTimes(1);
+      expect(nextBridge.start).not.toHaveBeenCalled();
+      expect(panel.reveal).toHaveBeenCalledTimes(revealCount);
+      expect(mocks.showTextDocument).toHaveBeenCalledTimes(showCount);
+      expect(mocks.activeTextEditor).toBe(editor);
+    };
 
-    setDocument(source, 9);
-    for (const listener of [...mocks.documentChangeListeners]) {
-      listener({
-        document: editor.document,
-        contentChanges: [{}],
-        reason: 1
-      });
-    }
-    await flush();
+    await fireNativeHistory(source, 9, 1);
+    await fireNativeHistory(postSource, 10, 2);
+    await fireNativeHistory(source, 11, 1);
 
-    await vi.waitFor(() => expect(restoredBridge.start).toHaveBeenCalledTimes(1));
-    expect(mocks.bridgeFactory.mock.calls[1]?.[0]).toMatchObject({
-      requestId: 2,
-      normalizedSourceOffset: editor.selection.active.offset,
-      initialDraftReferences: references,
-      preserveSourceFocus: true,
-      expectedTargetProof: targetProof
-    });
+    await command();
+    await vi.waitFor(() => expect(nextBridge.start).toHaveBeenCalledTimes(1));
     expect(webviewListeners).toHaveLength(1);
-    expect(panel.reveal).toHaveBeenLastCalledWith(2, true);
-
-    const restoredListener = webviewListeners[0];
-    if (!restoredListener) throw new Error("restored webview listener was not installed");
-    restoredListener({ type: "referencePickResult", status: "started" });
+    nextBridge.handleResult.mockResolvedValueOnce("canceled");
+    webviewListeners[0]?.({ type: "referencePickResult", status: "canceled" });
     await flush();
-    expect(panel.reveal).toHaveBeenLastCalledWith(2, true);
-
-    setDocument(postSource, 10);
-    for (const listener of [...mocks.documentChangeListeners]) {
-      listener({
-        document: editor.document,
-        contentChanges: [{}],
-        reason: 2
-      });
-    }
-
-    expect(restoredBridge.cancel).toHaveBeenCalledTimes(1);
     expect(webviewListeners).toHaveLength(0);
-    expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
+    expect(editor.document.getText()).toBe(source);
+    expect(editor.document.version).toBe(11);
 
     feature.dispose();
   });
