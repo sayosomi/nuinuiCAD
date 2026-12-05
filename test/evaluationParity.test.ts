@@ -7985,7 +7985,7 @@ line Extended = from(source: extended)`);
     }
   }, 30000);
 
-  it("keeps tangentOffset curveSide literal, choice binding, and pathReverse parity", () => {
+  it("keeps tangentOffset curveSide signed distance, choice binding, and pathReverse parity", () => {
     const fixture = readParityFixture(repoRoot, "nui1-tangent-offset-curve-side.nui");
     const options = optionsFor(fixture);
     const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
@@ -7995,7 +7995,7 @@ line Extended = from(source: extended)`);
     expect(ts.errors).toEqual([]);
     expect(rust.errors).toEqual([]);
     expect(rust.errors).toEqual(ts.errors);
-    for (const name of ["Convex", "Concave", "Bound", "ReverseConvex"]) {
+    for (const name of ["Convex", "Concave", "Bound", "ReverseConvex", "NegativeConvex", "NegativeConcave", "PureResult", "AngleNegative", "ReverseNegative"]) {
       const element = fixture.elements.find((candidate) => candidate.name === name)!;
       expect(ts.computedGeometry.get(element.id)).toMatchObject({ kind: "point" });
       const tsPoint = ts.computedGeometry.get(element.id);
@@ -8016,6 +8016,19 @@ line Extended = from(source: extended)`);
       expect(geometry.y).toBeCloseTo(y, 10);
     }
 
+    for (const [name, y] of [
+      ["NegativeConvex", -2.5], ["NegativeConcave", 17.5], ["PureResult", -2.5],
+      ["AngleNegative", -2.5], ["ReverseNegative", -2.5]
+    ] as const) {
+      const element = fixture.elements.find(candidate => candidate.name === name)!;
+      for (const result of [ts, rust]) {
+        expect(result.computedGeometry.get(element.id)).toMatchObject({
+          kind: "point", x: expect.closeTo(5, 10), y: expect.closeTo(y, 10)
+        });
+      }
+    }
+    expect(ts.geometryValueErrors).toEqual([]);
+    expect(rust.geometryValueErrors).toEqual([]);
     for (const name of ["Split", "TrimCurve", "ExtendCurve"]) {
       const element = fixture.elements.find((candidate) => candidate.name === name)!;
       expect(ts.computedGeometry.get(element.id)).toMatchObject({ kind: "bezierCurve" });

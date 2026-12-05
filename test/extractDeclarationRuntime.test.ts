@@ -212,22 +212,27 @@ point Convex = tangentOffset(line: E::part, base: (5,7.5), curveSide: @convex, d
 point Concave = tangentOffset(line: E::part, base: (5,7.5), curveSide: @concave, distance: 1)
 const Pure: point = tangentOffset(line: E::part, base: (5,7.5), curveSide: @concave, distance: 1)
 point PureResult = from(source: Pure)
-point Zero = tangentOffset(line: E::part, base: (5,7.5), curveSide: @convex, distance: 0)`);
+point Zero = tangentOffset(line: E::part, base: (5,7.5), curveSide: @convex, distance: 0)
+point NegativeConvex = tangentOffset(line: E::part, base: (5,7.5), curveSide: @convex, distance: -10)
+const NegativeConcave: point = tangentOffset(line: E::part, base: (5,7.5), curveSide: @concave, distance: -10)
+point NegativePureResult = from(source: NegativeConcave)`);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors).toEqual([]);
     const geometry = (name: string) => result.computedGeometry.get(fixture.elements.find(e => e.name === name)!.id);
     const part = geometry("part");
     expect(part).toMatchObject({ kind: "joinedPath", segments: [{ kind: "bezier" }] });
-    for (const [name, y] of [["Convex", 8.5], ["Concave", 6.5], ["PureResult", 6.5], ["Zero", 7.5]] as const) {
+    for (const [name, y] of [["Convex", 8.5], ["Concave", 6.5], ["PureResult", 6.5], ["Zero", 7.5], ["NegativeConvex", -2.5], ["NegativePureResult", 17.5]] as const) {
       const g = geometry(name);
       if (g?.kind !== "point") throw new Error(`missing ${name}`);
       expect(g.x).toBeCloseTo(5, 8);
       expect(g.y).toBeCloseTo(y, 8);
     }
     const purePoints = [...(result.computedGeometryValues?.values() ?? [])].filter(entry => entry.value.kind === "point");
-    expect(purePoints).toHaveLength(1);
-    expect(purePoints[0].value).toMatchObject({ x: expect.closeTo(5, 8), y: expect.closeTo(6.5, 8) });
-    expect(purePoints[0].value).not.toHaveProperty("elementId");
+    expect(purePoints).toHaveLength(2);
+    for (const [entry, y] of [[purePoints[0], 6.5], [purePoints[1], 17.5]] as const) {
+      expect(entry.value).toMatchObject({ x: expect.closeTo(5, 8), y: expect.closeTo(y, 8) });
+      expect(entry.value).not.toHaveProperty("elementId");
+    }
     // The production compiler resolves the qualified part reference, rather
     // than the test replacing its geometry input or authored declaration type.
     const convex = fixture.elements.find(e => e.name === "Convex")!;
@@ -239,6 +244,7 @@ point Zero = tangentOffset(line: E::part, base: (5,7.5), curveSide: @convex, dis
 curve C = bezier(start: (0,0), startAngle: 90, startLength: 5, intermediates: [knot(point: (5,7.5), angle: 0, incoming: 2.5, outgoing: 2.5)], end: (10,0), endAngle: 270, endLength: 5)
 extract E(source: C, parts: [part: ${reverse ? "end..start" : "start..end"}])
 point Join = tangentOffset(line: E::part, base: (5,7.5), curveSide: @concave, distance: 1)
+point NegativeJoin = tangentOffset(line: E::part, base: (5,7.5), curveSide: @concave, distance: -1)
 const Start: point = tangentOffset(line: E::part, base: (0,0), curveSide: @convex, distance: 1)
 point StartResult = from(source: Start)
 point End = tangentOffset(line: E::part, base: (10,0), curveSide: @concave, distance: 1)
@@ -250,6 +256,7 @@ point Interior = tangentOffset(line: E::part, base: (1.5625,5.625), curveSide: @
     if (part?.kind !== "joinedPath") throw new Error("missing extracted path");
     expect(part.segments.map(s => s.kind)).toEqual(["bezier", "bezier"]);
     expect(geometry("Join")).toMatchObject({ kind: "point", x: 5, y: 6.5 });
+    expect(geometry("NegativeJoin")).toMatchObject({ kind: "point", x: 5, y: 8.5 });
     expect(geometry("StartResult")).toMatchObject({ kind: "point", x: expect.closeTo(-1, 8), y: expect.closeTo(0, 8) });
     const end = geometry("End");
     if (end?.kind !== "point") throw new Error("missing endpoint");
@@ -260,30 +267,30 @@ point Interior = tangentOffset(line: E::part, base: (1.5625,5.625), curveSide: @
   });
 
   it.each([
-    ["off-curve", curveSideSource, "(5,8)", "convex", 1, "曲線上にありません"],
-    ["off-curve zero", curveSideSource, "(5,8)", "convex", 0, "曲線上にありません"],
-    ["outside tolerance", curveSideSource, "(5,7.5011)", "convex", 0, "曲線上にありません"],
-    ["negative", curveSideSource, "(5,7.5)", "concave", -1, "0以上"],
-    ["zero tangent", "curve C = bezier(start: (0,0), startAngle: 90, startLength: 0, end: (10,0), endAngle: 270, endLength: 10)", "(0,0)", "convex", 0, "接線または曲率"],
-    ["zero curvature", "curve C = bezier(start: (0,0), startAngle: 0, startLength: 3, end: (10,0), endAngle: 180, endLength: 3)", "(5,0)", "convex", 0, "接線または曲率"],
-    ["near-flat curvature", "curve C = bezier(start: (0,0), startAngle: 90, startLength: 0.0000000001, end: (10,0), endAngle: 270, endLength: 0.0000000001)", "(5,0)", "convex", 0, "接線または曲率"],
-    ["ambiguous join", "curve C = bezier(start: (0,0), startAngle: 90, startLength: 10, intermediates: [knot(point: (10,0), angle: 90, incoming: 5, outgoing: 5)], end: (20,0), endAngle: 270, endLength: 10)", "(10,0)", "convex", 0, "曖昧な内部 join"],
-    ["corner", "const A: path = bezier(start: (0,0), startAngle: 90, startLength: 10, end: (10,0), endAngle: 270, endLength: 10)\nconst B: path = bezier(start: (10,0), startAngle: 0, startLength: 10, end: (20,10), endAngle: 180, endLength: 10)\nconst C: path = join(paths: [A,B], closed: false)", "(10,0)", "convex", 0, "曖昧な内部 join"],
-    ["mixed line", "const A: path = bezier(start: (0,0), startAngle: 90, startLength: 10, end: (10,0), endAngle: 270, endLength: 10)\nconst B: path = segment(start: (10,0), end: (20,0))\nconst C: path = join(paths: [A,B], closed: false)", "(5,7.5)", "convex", 1, "ベジェ曲線"],
-    ["mixed arc", "const A: path = bezier(start: (0,0), startAngle: 90, startLength: 10, end: (10,0), endAngle: 270, endLength: 10)\nconst B: path = arc(center: (20,0), radius: 10, start: 180, end: 90, direction: @clockwise)\nconst C: path = join(paths: [A,B], closed: false)", "(5,7.5)", "concave", 1, "ベジェ曲線"]
-  ])("reports %s through the drawable and pure diagnostic channels", (_label, source, base, side, distance, message) => {
-    const { fixture, result } = run(`nui 1
+    ["off-curve", curveSideSource, "(5,8)", "convex", "曲線上にありません"],
+    ["outside tolerance", curveSideSource, "(5,7.5011)", "convex", "曲線上にありません"],
+    ["zero tangent", "curve C = bezier(start: (0,0), startAngle: 90, startLength: 0, end: (10,0), endAngle: 270, endLength: 10)", "(0,0)", "convex", "接線または曲率"],
+    ["zero curvature", "curve C = bezier(start: (0,0), startAngle: 0, startLength: 3, end: (10,0), endAngle: 180, endLength: 3)", "(5,0)", "convex", "接線または曲率"],
+    ["near-flat curvature", "curve C = bezier(start: (0,0), startAngle: 90, startLength: 0.0000000001, end: (10,0), endAngle: 270, endLength: 0.0000000001)", "(5,0)", "convex", "接線または曲率"],
+    ["ambiguous join", "curve C = bezier(start: (0,0), startAngle: 90, startLength: 10, intermediates: [knot(point: (10,0), angle: 90, incoming: 5, outgoing: 5)], end: (20,0), endAngle: 270, endLength: 10)", "(10,0)", "convex", "曖昧な内部 join"],
+    ["corner", "const A: path = bezier(start: (0,0), startAngle: 90, startLength: 10, end: (10,0), endAngle: 270, endLength: 10)\nconst B: path = bezier(start: (10,0), startAngle: 0, startLength: 10, end: (20,10), endAngle: 180, endLength: 10)\nconst C: path = join(paths: [A,B], closed: false)", "(10,0)", "convex", "曖昧な内部 join"],
+    ["mixed line", "const A: path = bezier(start: (0,0), startAngle: 90, startLength: 10, end: (10,0), endAngle: 270, endLength: 10)\nconst B: path = segment(start: (10,0), end: (20,0))\nconst C: path = join(paths: [A,B], closed: false)", "(5,7.5)", "convex", "ベジェ曲線"],
+    ["mixed arc", "const A: path = bezier(start: (0,0), startAngle: 90, startLength: 10, end: (10,0), endAngle: 270, endLength: 10)\nconst B: path = arc(center: (20,0), radius: 10, start: 180, end: 90, direction: @clockwise)\nconst C: path = join(paths: [A,B], closed: false)", "(5,7.5)", "concave", "ベジェ曲線"]
+  ])("reports %s for all distance signs through the drawable and pure channels", (_label, source, base, side, message) => {
+    for (const distance of [-1, 0, 1]) {
+      const { fixture, result } = run(`nui 1
 ${source}
 extract E(source: C, parts: [part: start..end])
 point Bad = tangentOffset(line: E::part, base: ${base}, curveSide: @${side}, distance: ${distance})
 const BadPure: point = tangentOffset(line: E::part, base: ${base}, curveSide: @${side}, distance: ${distance})`);
-    const bad = fixture.elements.find(e => e.name === "Bad")!;
-    expect(result.computedGeometry.has(bad.id)).toBe(false);
-    expect(result.errors).toHaveLength(1);
-    expect(result.errors[0].elementId).toBe(bad.id);
-    expect(result.errors[0].message).toContain(message);
-    expect(result.geometryValueErrors).toHaveLength(1);
-    expect(result.geometryValueErrors![0].message).toContain(message);
+      const bad = fixture.elements.find(e => e.name === "Bad")!;
+      expect(result.computedGeometry.has(bad.id)).toBe(false);
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0].elementId).toBe(bad.id);
+      expect(result.errors[0].message).toContain(message);
+      expect(result.geometryValueErrors).toHaveLength(1);
+      expect(result.geometryValueErrors![0].message).toContain(message);
+    }
   });
 
   it("accepts bases within 0.001 mm even at distance zero", () => {

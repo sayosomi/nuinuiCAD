@@ -80,6 +80,25 @@ describe("tangentOffset curveSide", () => {
     expect(pointResult(result, "concave").y).toBeCloseTo(6.5, 10);
   });
 
+  it("reverses the physical side with a negative distance (#1662)", () => {
+    const result = evaluateElements([
+      ...standardCurveElements(),
+      tangent("convexPositive", "curve", "base", "convex", 10),
+      tangent("concavePositive", "curve", "base", "concave", 10),
+      tangent("convexNegative", "curve", "base", "convex", -10),
+      tangent("concaveNegative", "curve", "base", "concave", -10)
+    ]);
+
+    expect(result.errors).toEqual([]);
+    for (const [id, y] of [
+      ["convexPositive", 17.5], ["concavePositive", -2.5],
+      ["convexNegative", -2.5], ["concaveNegative", 17.5]
+    ] as const) {
+      expect(pointResult(result, id).x).toBeCloseTo(5, 10);
+      expect(pointResult(result, id).y).toBeCloseTo(y, 10);
+    }
+  });
+
   it("keeps the physical curve side after pathReverse", () => {
     const result = evaluateElements([
       ...standardCurveElements(),
@@ -163,22 +182,16 @@ describe("tangentOffset curveSide", () => {
     expect(result.errors[0]).toMatchObject({ elementId: "offset" });
   });
 
-  it("rejects invalid runtime literals, negative distance, and off-curve points", () => {
+  it("rejects invalid runtime literals and off-curve points even for negative distance", () => {
     const invalidLiteral = evaluateElements([
       ...standardCurveElements(),
-      tangent("invalid", "curve", "base", "sideways", 1)
+      tangent("invalid", "curve", "base", "sideways", -1)
     ]);
     expect(invalidLiteral.errors[0].message).toContain("curveSide");
 
-    const negative = evaluateElements([
-      ...standardCurveElements(),
-      tangent("negative", "curve", "base", "convex", -1)
-    ]);
-    expect(negative.errors[0].message).toContain("0以上");
-
     const offCurve = evaluateElements([
       ...standardCurveElements(point("off", 5, 8)),
-      tangent("offCurve", "curve", "off", "convex", 1)
+      tangent("offCurve", "curve", "off", "convex", -1)
     ]);
     expect(offCurve.errors[0].message).toContain("曲線上にありません");
   });

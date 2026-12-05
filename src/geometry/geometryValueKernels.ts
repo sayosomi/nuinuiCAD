@@ -146,9 +146,6 @@ export const tangentOffsetPointGeometryKernel = (
     if (!isCurveSideGeometry(line)) {
       return { error: "curveSide はベジェ曲線の計算結果にのみ指定できます。" };
     }
-    if (distance < 0) {
-      return { error: "curveSide の距離は0以上で指定してください。" };
-    }
     return curveSidePointGeometryKernel(line, basePoint, mode.curveSide, distance);
   }
 
