@@ -1,9 +1,14 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { compileCanonicalText, compileFreshCanonicalText, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import {
+  analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost
+} from "@nuinuicad/nui-language/workspace";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElementsReferencePayload } from "../geometry/evaluationEngine";
 import type { EvaluationPayload } from "../geometry/evaluationPayload";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -40,6 +45,33 @@ const expectedPoint = (x: number, y: number, variant: Case): Point => {
   const r = rotate((q.x + 5) * (variant.mirror === true ? -1 : 1), q.y + 3, variant.phi);
   return { x: 40 + variant.scale * r.x, y: 226 + variant.scale * r.y };
 };
+const pointsBounds = (points: readonly Point[]) => {
+  const x = points.map(p => p.x), y = points.map(p => p.y);
+  return { minX: Math.min(...x), minY: Math.min(...y), maxX: Math.max(...x), maxY: Math.max(...y) };
+};
+const axisFootprint = (variant: Case): Point[] => {
+  const halfStroke = 25.4 / 96 / 2; // one default CSS pixel, converted to physical units
+  const sides = variant.mirror === "both" ? [false, true] : [variant.mirror];
+  return sides.flatMap(mirror => [[0, 0], [4, 0], [0, -4]].flatMap(([x, y]) => {
+    const point = expectedPoint(x!, y!, { ...variant, theta: 0, mirror });
+    return [-halfStroke, halfStroke].flatMap(dx => [-halfStroke, halfStroke].map(dy => ({ x: point.x + dx, y: point.y + dy })));
+  }));
+};
+const svgFrameFor = (variant: Case) => {
+  // Both lines have two positive glyph advances at size 4; the existing SVG
+  // guard protects at least two em with a quarter-em gap on each side.
+  const glyphRoom = baselines.flatMap(y => [-1, 9].flatMap(x =>
+    [y - descent - 1, y + ascent + 1].map(cornerY => expectedPoint(x, cornerY, variant))
+  ));
+  const bounds = pointsBounds([...axisFootprint(variant), ...glyphRoom]);
+  return {
+    origin: { x: bounds.minX - 1, y: bounds.minY - 1 },
+    width: bounds.maxX - bounds.minX + 2,
+    height: bounds.maxY - bounds.minY + 2
+  };
+};
+// A4 portrait with 10 mm overlap has horizontal/vertical strides 190/277.
+const pageOriginFor = (column: number, row: number): Point => ({ x: 190 * column - 10, y: 277 * row - 10 });
 const near = (actual: number, expected: number, tolerance = 1e-6) => {
   expect(Number.isFinite(actual)).toBe(true);
   expect(Math.abs(actual - expected)).toBeLessThanOrEqual(tolerance);
@@ -47,6 +79,13 @@ const near = (actual: number, expected: number, tolerance = 1e-6) => {
 const checkPoint = (actual: Point, expected: Point, tolerance?: number) => {
   near(actual.x, expected.x, tolerance);
   near(actual.y, expected.y, tolerance);
+};
+const checkA4Clip = (page: ReturnType<typeof parsePdf>["pages"][number]) => {
+  const frame = [0, 0, 210 * mmToPt, 297 * mmToPt];
+  page.box.forEach((value, i) => near(value, frame[i]!, 0.001));
+  const clip = page.ops.find((op, i) => op.op === "re" && page.ops[i + 1]?.op === "W");
+  expect(clip?.args).toHaveLength(4);
+  clip!.args.forEach((value, i) => near(Number(value), frame[i]!, 0.001));
 };
 const sourceFor = (variant: Case) =>
   fixture
@@ -69,13 +108,18 @@ describe("#1780 real label-angle output", () => {
     ownsArtifacts = !selected;
     artifacts = selected ? resolve(selected) : mkdtempSync(join(tmpdir(), "nuinui-1780-"));
     mkdirSync(artifacts, { recursive: true });
-    execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], {
-      timeout: 120_000, stdio: "inherit"
-    });
-    rust = new RustEvaluationProcess(resolve(
-      process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target",
-      "debug", process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio"
-    ));
+    const injected = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof injected !== "string" || !isAbsolute(injected)) {
+      throw new Error("#1780 requires the provisioned immutable Rust stdio snapshot");
+    }
+    const binary = realpathSync(injected);
+    const pathFromCheckout = relative(resolve(process.cwd()), binary);
+    const stat = statSync(binary);
+    expect(stat.isFile()).toBe(true);
+    expect(stat.mode & 0o111).not.toBe(0);
+    expect(stat.mode & 0o222).toBe(0);
+    expect(pathFromCheckout === ".." || pathFromCheckout.startsWith(`..${sep}`) || isAbsolute(pathFromCheckout)).toBe(true);
+    rust = new RustEvaluationProcess(binary);
   }, 130_000);
 
   afterAll(() => {
@@ -110,6 +154,128 @@ describe("#1780 real label-angle output", () => {
     expect(await rust.exportOutput({ path, payload: plan.rustPayload })).toEqual({ exported: true });
     return readFileSync(path);
   };
+
+  const evaluatedLabels = async (doc: LastGoodDslDocument) => {
+    const elements = doc.document.elements;
+    const evaluationOptions = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    const prepared = prepareRustEvaluation(elements, evaluationOptions);
+    expect(prepared.rustEligible).toBe(true);
+    const outputs = await Promise.all([
+      evaluatePreparedRust(prepared, async () => evaluateElementsReferencePayload(elements, evaluationOptions)),
+      evaluatePreparedRust(prepared, input => rust.request(input) as Promise<EvaluationPayload>)
+    ]);
+    return outputs.map(result => {
+      expect(result.errors).toEqual([]);
+      return [...result.computedGeometry.values()].filter(item => item.kind === "text").map(label => [label.elementId, label] as const);
+    });
+  };
+  const verifyUpdates = async (previous: LastGoodDslDocument, next: LastGoodDslDocument, anglesBefore: number[], anglesAfter: number[]) => {
+    const before = await evaluatedLabels(previous);
+    const after = await evaluatedLabels(next);
+    for (let evaluator = 0; evaluator < before.length; evaluator++) {
+      const original = before[evaluator]!;
+      const updated = new Map(after[evaluator]!);
+      expect(new Set(original.map(([id]) => id)).size).toBe(anglesBefore.length);
+      expect(updated.size).toBe(anglesAfter.length);
+      const ordered = [...original].sort((a, b) => (a[1].angleDeg ?? 0) - (b[1].angleDeg ?? 0));
+      ordered.forEach(([id, label], index) => {
+        expect(label.angleDeg).toBe(anglesBefore[index]);
+        expect(label.anchor).toMatchObject({ x: 7, y: 6 });
+        expect(updated.get(id)).toMatchObject({
+          kind: "text", angleDeg: anglesAfter[index],
+          anchor: expect.objectContaining({ x: 7, y: 6 })
+        });
+      });
+      expect(ordered.map(([id]) => id)).toEqual(
+        [...before[0]!].sort((a, b) => (a[1].angleDeg ?? 0) - (b[1].angleDeg ?? 0)).map(([id]) => id)
+      );
+    }
+  };
+
+  it("updates only affected nested loop occurrences through the real angle-only ancestor/current geometry dependencies", async () => {
+    const sourceFor = (bump: number) => [
+      "nui 1",
+      `const Bump: number = ${bump}`,
+      "for i in range(min: 1, max: 2, step: 1) {",
+      "  point K = coordinate(x: i * 10 + (i - 1) * Bump, y: 0)",
+      "  line OuterAxis = segment(start: (0, 0), end: K)",
+      "  for j in range(min: 1, max: 2, step: 1) {",
+      "    point Tip = coordinate(x: j, y: 0)",
+      "    line InnerAxis = segment(start: (0, 0), end: Tip)",
+      '    text Tag = label(text: "AB", anchor: (7, 6), size: 4, angleDeg: OuterAxis.length + InnerAxis.length)',
+      "  }",
+      "}"
+    ].join("\n");
+    const before = compileFreshCanonicalText(sourceFor(0));
+    expect(before.diagnostics).toEqual([]);
+    if (!before.doc) throw new Error("Missing loop proof");
+    const after = compileCanonicalText(before, sourceFor(5));
+    expect(after.diagnostics).toEqual([]);
+    // The first outer row's two siblings retain 11/12; only the second row moves 21/22 → 26/27.
+    await verifyUpdates(before.doc, after.doc, [11, 12, 21, 22], [11, 12, 26, 27]);
+  });
+
+  it("updates a saved imported Module's angle-only dependency without mixing instance identities", async () => {
+    const rootId = documentIdFromHost("file:///workspace/label-root.nui");
+    const libraryId = documentIdFromHost("file:///workspace/labels.nui");
+    const source = [
+      "nui 1",
+      'import "./labels.nui" as art',
+      'instance First = art::Panel(width: 12, adjust: 1, caption: "AB")',
+      'instance Second = art::Panel(width: 27, adjust: 0, caption: "AB")'
+    ].join("\n");
+    const imported = async (
+      adjustment: number,
+      previous?: { ids: ReadonlyMap<number, string>; library: ReturnType<typeof compileFreshCanonicalText> }
+    ) => {
+      const savedSource = [
+        "nui 1",
+        "export module Panel(width: number, adjust: number, caption: string) {",
+        `  point Tip = coordinate(x: width + adjust * ${adjustment}, y: 0)`,
+        "  line Driver = segment(start: (0, 0), end: Tip)",
+        "  point LabelAnchor = coordinate(x: 7, y: 6)",
+        "  text Tag = label(text: caption, anchor: LabelAnchor, size: 4, angleDeg: Driver.length)",
+        "}"
+      ].join("\n");
+      const library = previous
+        ? compileCanonicalText(previous.library, savedSource)
+        : compileFreshCanonicalText(savedSource);
+      expect(library.diagnostics).toEqual([]);
+      if (!library.doc) throw new Error("Missing saved dependency compiler proof");
+      const libraryIds = library.doc.statementMap.statementIdByStatementIndex;
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId: rootId, normalizedSource: source, sourceRevision: 1 },
+        ...(previous ? { rootStatementIdByStatementIndex: previous.ids } : {}),
+        savedDependencyStatementIdsForDocument: snapshot => {
+          expect(snapshot.documentId).toBe(libraryId);
+          expect(snapshot.normalizedSource).toBe(savedSource);
+          return libraryIds;
+        },
+        declarationContributors: [moduleDeclarationContributor],
+        loader: { loadSavedDependency: async () => ({
+          status: "loaded", snapshot: {
+            kind: "dependency-saved", documentId: libraryId, normalizedSource: savedSource,
+            savedSourceFingerprint: savedSourceFingerprintFromHost(`saved:${savedSource}`)
+          }
+        }) }
+      });
+      const artifact = graph.nodes.get(rootId)?.artifact;
+      if (!artifact) throw new Error("Missing graph-backed source");
+      const compiled = compileDslDocument(source, {
+        preparsed: artifact.parsed,
+        assignedStatementIds: artifact.statementIdByStatementIndex,
+        sourceRevision: 1,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      });
+      expect(compiled.diagnostics).toEqual([]);
+      if (!compiled.document || !compiled.statementMap) throw new Error("Missing imported Module label document");
+      return { compiled: compiled as LastGoodDslDocument, ids: artifact.statementIdByStatementIndex, library };
+    };
+    const before = await imported(0);
+    const after = await imported(7, before);
+    // The root bytes/revision are fixed. The saved source changes only the first occurrence's driver.
+    await verifyUpdates(before.compiled, after.compiled, [12, 27], [19, 27]);
+  });
 
   it("checks independent transformed line bounds and real SVG/PDF text operators", async () => {
     const observations = [];
@@ -147,11 +313,18 @@ describe("#1780 real label-angle output", () => {
       const pdfName = `${variant.name}.pdf`;
       const svgText = (await artifact(svgName, svg)).toString("utf8");
       if (svg.rustPayload.kind !== "svg") throw new Error("Expected SVG");
-      const origin = svg.rustPayload.contentOrigin;
+      const frame = svgFrameFor(variant);
+      const origin = frame.origin;
+      checkPoint(svg.rustPayload.contentOrigin, origin);
+      near(svg.rustPayload.widthMm, frame.width);
+      near(svg.rustPayload.heightMm, frame.height);
+      const size = /width="([-\d.]+)mm" height="([-\d.]+)mm" viewBox="0 0 ([-\d.]+) ([-\d.]+)"/.exec(svgText);
+      if (!size) throw new Error("Missing physical SVG frame");
+      [frame.width, frame.height, frame.width, frame.height].forEach((value, i) => near(Number(size[i + 1]), value, 0.001));
       const match = /transform="translate\(([-\d.]+) ([-\d.]+)\) rotate\(([-\d.]+) 0 0\) scale\(([-\d.]+) 1\)">/.exec(svgText);
       if (!match) throw new Error("Missing SVG label transform");
       near(Number(match[1]), lines[0]!.baseline.x - origin.x, 0.001);
-      near(Number(match[2]), origin.y + svg.rustPayload.heightMm - lines[0]!.baseline.y, 0.001);
+      near(Number(match[2]), origin.y + frame.height - lines[0]!.baseline.y, 0.001);
       near(Number(match[3]), -angle, 0.001);
       expect(Number(match[4])).toBe(mirrorX ? -1 : 1);
       expect(svgText).toContain(`<tspan x="0" y="0">AB</tspan><tspan x="0" y="${4.8 * variant.scale}">日本</tspan>`);
@@ -160,7 +333,11 @@ describe("#1780 real label-angle output", () => {
       expect(parsed.pages).toHaveLength(1);
       const matrices = parsed.pages[0]!.ops.filter(op => op.op === "Tm");
       expect(matrices).toHaveLength(2);
-      const pageOrigin = pdf.print!.pages[0]!.origin;
+      const pageOrigin = pageOriginFor(0, 0);
+      expect(pdf.print!.pages).toHaveLength(1);
+      checkPoint(pdf.print!.pages[0]!.origin, pageOrigin);
+      const page = parsed.pages[0]!;
+      checkA4Clip(page);
       const clip = rotate(mirrorX ? -1 : 1, 0, angle);
       const vertical = rotate(0, 1, angle);
       matrices.forEach(({ args }, row) => {
@@ -169,12 +346,13 @@ describe("#1780 real label-angle output", () => {
           (anchor.x - pageOrigin.x) * mmToPt, (anchor.y - pageOrigin.y) * mmToPt];
         args.forEach((actual, component) => near(Number(actual), expected[component]!, 0.001));
       });
-      observations.push({ svgName, pdfName, lines, svgOrigin: origin, svgHeight: svg.rustPayload.heightMm, pageOrigin });
+      observations.push({ svgName, pdfName, lines, svgOrigin: origin, svgHeight: frame.height, pageOrigin });
     }
     writeFileSync(join(artifacts, "observation.json"), JSON.stringify(observations, null, 2));
   }, 90_000);
 
   it("uses the rotated transformed line boundary to allocate real A4 pages", async () => {
+    const observations = [];
     for (const [y, rows] of [[268.999, 1], [269, 1], [269.001, 2]] as const) {
       const source = frozen.replace("anchor: (20, 30), size: 4)", `anchor: (20, ${y}), size: 4, angleDeg: 90)`);
       expect(source).not.toBe(frozen);
@@ -182,7 +360,25 @@ describe("#1780 real label-angle output", () => {
       const text = plan.drawables.find((d): d is OutputText => d.kind === "text")!;
       near(outputDrawableBounds(text).maxY, y + 8);
       expect(plan.print!.pages).toHaveLength(rows);
-      expect(parsePdf(await artifact(`a4-${y}.pdf`, plan)).pages).toHaveLength(rows);
+      const name = `a4-${y}.pdf`;
+      const parsed = parsePdf(await artifact(name, plan));
+      expect(parsed.pages).toHaveLength(rows);
+      const pageOrigins = parsed.pages.map((page, row) => {
+        const origin = pageOriginFor(0, row);
+        checkPoint(plan.print!.pages[row]!.origin, origin);
+        checkA4Clip(page);
+        const transforms = page.ops.filter(op => op.op === "Tm" && Number(op.args[1]) === 1);
+        expect(transforms).toHaveLength(2);
+        transforms.forEach(({ args }, i) => {
+          const expected = [0, 1, -1, 0, ([23.2, 28][i]! - origin.x) * mmToPt, (y - origin.y) * mmToPt];
+          args.forEach((value, component) => near(Number(value), expected[component]!, 0.001));
+        });
+        return origin;
+      });
+      observations.push({ name, pageOrigins, starts: [
+        { x: 23.2, y }, { x: 23.2, y: y + 2.48 }, { x: 28, y }, { x: 28, y: y + 4 }
+      ] });
     }
+    writeFileSync(join(artifacts, "boundary-observation.json"), JSON.stringify(observations, null, 2));
   }, 30_000);
 });

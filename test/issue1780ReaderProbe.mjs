@@ -103,7 +103,38 @@ for case in cases:
                     ink = ink or sum(samples[offset:offset + 3]) < 690
             if not ink:
                 raise RuntimeError(f"{name}: no rendered ink for {char['c']}")
-print(f"PyMuPDF {fitz.VersionBind}: {len(cases)} cases passed, 4 glyphs each")
+with open(os.path.join(root, "boundary-observation.json"), encoding="utf-8") as data:
+    boundary = json.load(data)
+if len(boundary) != 3:
+    raise RuntimeError("Missing A4 boundary controls")
+for case in boundary:
+    with fitz.open(os.path.join(root, case["name"])) as document:
+        if len(document) != len(case["pageOrigins"]):
+            raise RuntimeError(f"{case['name']}: wrong A4 page count")
+        for page, origin in zip(document, case["pageOrigins"]):
+            pt_per_mm = 72 / 25.4
+            if abs(page.rect.width / pt_per_mm - 210) > 0.001 or abs(page.rect.height / pt_per_mm - 297) > 0.001:
+                raise RuntimeError(f"{case['name']}: wrong physical size")
+            glyphs = [char for block in page.get_text("rawdict")["blocks"]
+                      for line in block.get("lines", []) for span in line.get("spans", [])
+                      for char in span.get("chars", [])]
+            indices = []
+            for character, expected in zip("AB日本", case["starts"]):
+                matched = []
+                for i, char in enumerate(glyphs):
+                    x, y = char["origin"]
+                    world = (origin["x"] + x / pt_per_mm, origin["y"] + (page.rect.height - y) / pt_per_mm)
+                    if char["c"] == character and math.hypot(world[0] - expected["x"], world[1] - expected["y"]) <= 0.01:
+                        matched.append(i)
+                if len(matched) != 1:
+                    raise RuntimeError(f"{case['name']}: missing, moved, or duplicated boundary glyph {character}")
+                left, top, right, bottom = glyphs[matched[0]]["bbox"]
+                if left < -0.001 or top < -0.001 or right > page.rect.width + 0.001 or bottom > page.rect.height + 0.001:
+                    raise RuntimeError(f"{case['name']}: boundary glyph clipped")
+                indices.extend(matched)
+            if sorted(indices) != indices:
+                raise RuntimeError(f"{case['name']}: boundary glyph order changed")
+print(f"PyMuPDF {fitz.VersionBind}: {len(cases)} transform cases and {len(boundary)} A4 controls passed")
 `;
 console.info(execFileSync(python, ["-c", pdfCheck, root], { encoding: "utf8", timeout: 30_000 }).trim());
 console.info(`Chromium SVG reader: ${observations.length} cases passed, 4 glyphs each`);
