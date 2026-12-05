@@ -492,7 +492,8 @@ const issue1751GraphPublicationFor = async ({
   librarySource = issue1751LibrarySource,
   documentVersion,
   sourceRevision,
-  graphRevision
+  graphRevision,
+  onCompiled
 }: {
   rootUri: string;
   sourceText: string;
@@ -500,6 +501,7 @@ const issue1751GraphPublicationFor = async ({
   documentVersion: number;
   sourceRevision: number;
   graphRevision: number;
+  onCompiled?: (graph: Parameters<typeof vscodeMultiDocumentGraphSnapshot>[0], compiled: ReturnType<typeof compileDslDocument>) => void;
 }): Promise<VscodeMultiDocumentGraphPublication> => {
   const rootDocumentId = documentIdFromHost(rootUri);
   const libraryDocumentId = documentIdFromHost(rootUri.replace(/root\.nui$/, "library.nui"));
@@ -542,6 +544,7 @@ const issue1751GraphPublicationFor = async ({
   });
   const canvasRuntime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision }) ??
     projectVscodeMultiDocumentCanvasIdentity({ graph, compiled, graphRevision });
+  onCompiled?.(graph, compiled);
   if (sourceText.includes('instance Bodice = lib::Panel()') && !canvasRuntime) {
     throw new Error("Issue 1751 imported Host graph has no Canvas runtime projection");
   }
@@ -4512,10 +4515,11 @@ line Joined = join(paths: ${paths}, closed: false)`;
     ]).join("\n");
     const librarySource = [
       "nui 1", "export module Panel(y: number) {",
-      // This fixture isolates imported instance ownership: the Module graph
-      // currently refuses scalar range binders in a Module-body segment.
-      "  for i in range(min: 0, max: 0, step: 1, showGenerated: true) {",
-      "    line PrivateMark = segment(start: (20, y), end: (20, y + 10))", "  }", "}"
+      // The Module graph rejects its scalar range binder in segment
+      // coordinates. Use legal carry to place the same three occurrences.
+      "  for i in range(min: 0, max: 2, step: 1, showGenerated: true) carry xpos: number = 10 {",
+      "    line PrivateMark = segment(start: (xpos, y), end: (xpos, y + 10))",
+      "    next xpos = xpos + 10", "  }", "}"
     ].join("\n");
     const rootUri = "file:///tmp/issue-1797-" + fixture + "/root.nui";
     const api = { postMessage: vi.fn<(message: VscodeToExtensionMessage) => void>() };
@@ -4524,12 +4528,52 @@ line Joined = join(paths: ${paths}, closed: false)`;
       await act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
     };
     const view = render(<VSCodeApp api={api} />);
+    const expectedOwnerByY = new Map<number, {
+      kind: "ordinary" | "moduleBody";
+      id: string;
+      statementIndex: number;
+      documentId: string;
+      callerId?: string;
+    }>();
+    let proveOwner: ((templateId: string) => ReturnType<typeof sourceOwnerForRuntimeElementId>) | undefined;
     try {
       await send({ type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri: rootUri });
       if (!nested) {
         const publication = await issue1751GraphPublicationFor({
           rootUri, sourceText: source, librarySource, documentVersion: 1,
-          sourceRevision: useCadDocumentStore.getState().sourceRevision, graphRevision: 1
+          sourceRevision: useCadDocumentStore.getState().sourceRevision, graphRevision: 1,
+          onCompiled: (graph, compiled) => {
+            const { statementMap } = compiled;
+            if (!statementMap) throw Error("missing exact Host statement map");
+            const exact = { ...compiled, statementMap };
+            proveOwner = templateId => sourceOwnerForRuntimeElementId(exact, templateId);
+            const definedIn = (uri: string, name: string, sourceSpelling: string) => {
+              const node = graph.nodes.get(documentIdFromHost(uri));
+              if (!node) throw Error("missing authored node " + uri);
+              const { parsed, statementIdByStatementIndex } = node.artifact;
+              const matches = parsed.statements.flatMap((statement, statementIndex) =>
+                statement.name === name && node.artifact.source.normalizedSource.slice(
+                  statement.documentRange.from, statement.documentRange.to
+                ).trimStart().startsWith(sourceSpelling) ? [statementIndex] : []);
+              expect(matches).toHaveLength(1);
+              const statementIndex = matches[0]!;
+              const id = statementIdByStatementIndex.get(statementIndex);
+              if (!id) throw Error("missing authored identity " + name);
+              return { id, statementIndex, documentId: uri };
+            };
+            const libraryUri = rootUri.replace(/root\.nui$/, "library.nui");
+            const privateMark = definedIn(libraryUri, "PrivateMark", "line PrivateMark");
+            expectedOwnerByY.set(5, { ...definedIn(rootUri, "Mark", "line Mark"), kind: "ordinary" });
+            expectedOwnerByY.set(45, {
+              ...privateMark, kind: "moduleBody",
+              callerId: definedIn(rootUri, "A", "instance A").id
+            });
+            expectedOwnerByY.set(75, {
+              ...privateMark, kind: "moduleBody",
+              callerId: definedIn(rootUri, "B", "instance B").id
+            });
+            expect(expectedOwnerByY.get(45)?.callerId).not.toBe(expectedOwnerByY.get(75)?.callerId);
+          }
         });
         expect(publication.canvasRuntime?.graphRevision).toBe(1);
         await send(publication);
@@ -4543,7 +4587,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       });
       const payload = await rust.evaluateInput(request.input as EvaluateDocumentInput);
       expect(payload.errors).toEqual([]);
-      expect(payload.forGroupGeneratedRows).toHaveLength(nested ? 4 : 5);
+      expect(payload.forGroupGeneratedRows).toHaveLength(nested ? 4 : 9);
       await send({ type: "rustEvaluationResponse", id: request.id, payload });
       await waitFor(() => expect(canvas.productionFrames.some(frame => frame.hostRootDocumentId === rootUri &&
         frame.documentVersion === 1 && frame.isCurrentDraw && (nested || frame.elementNames.some(name => name.includes("PrivateMark"))))).toBe(true));
@@ -4553,7 +4597,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       await act(async () => useCadUiStore.getState().setCanvasViewport(transform));
       const clicks = nested
         ? [0, 1, 10, 11].map((x, ordinal) => ({ x, y: 5, ordinal, path: [Math.floor(ordinal / 2), ordinal % 2] }))
-        : [5, 45, 75].map(y => ({ x: 20, y, ordinal: y === 5 ? 1 : 0, path: [y === 5 ? 1 : 0] }));
+        : [5, 45, 75].flatMap(y => [10, 20, 30].map((x, ordinal) => ({ x, y, ordinal, path: [ordinal] })));
       const selectedTemplateIds = new Set<string>();
       for (const [index, { x, y, ordinal, path }] of clicks.entries()) {
         const geometry = payload.computedGeometry.filter(row => nested
@@ -4574,7 +4618,27 @@ line Joined = join(paths: ${paths}, closed: false)`;
           kind: "generated", generatedElementId: id, templateElementId: row.templateElementId, ordinal,
           occurrencePath: path.map(iterationIndex => expect.objectContaining({ iterationIndex }))
         });
-        selectedTemplateIds.add(row.templateElementId);
+        const selected = state.selectionSubject;
+        if (selected.kind !== "generated") throw Error("generated subject not selected");
+        if (!nested) {
+          const expected = expectedOwnerByY.get(y);
+          if (!expected || !proveOwner) throw Error("missing independent authored oracle");
+          const owner = proveOwner(selected.templateElementId);
+          expect(owner).toMatchObject({
+            kind: expected.kind, sourceStatementId: expected.id, sourceStatementIndex: expected.statementIndex
+          });
+          if (expected.kind === "ordinary") {
+            expect(expected.documentId).toBe(rootUri);
+            expect(owner?.origin).toBeUndefined();
+          } else {
+            expect(owner).toMatchObject({
+              sourceDocumentId: expected.documentId,
+              sourceIdentity: { documentId: expected.documentId, localIdentity: expected.id },
+              origin: { instancePath: [expected.callerId], sourceDocumentId: expected.documentId }
+            });
+          }
+        }
+        selectedTemplateIds.add(selected.templateElementId);
         if (view.container.querySelector(".canvas-overlap-candidate-menu")) {
           await act(async () => fireEvent.keyDown(viewport, { key: "Enter" }));
         }
@@ -4586,8 +4650,16 @@ line Joined = join(paths: ${paths}, closed: false)`;
       if (nested) {
         await act(async () => useCadUiStore.getState().setShowCanvasPoints(false));
         expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+        const historyBeforeShow = useCadDocumentStore.getState().selectionPast.length;
         await act(async () => useCadUiStore.getState().setShowCanvasPoints(true));
         expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+        await send({ type: "canvasCommand", commandId: "undo" });
+        expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+        expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeShow - 1);
+        await send({ type: "canvasCommand", commandId: "redo" });
+        expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+        expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeShow);
+        expect(api.postMessage.mock.calls.some(([call]) => call.type === "canvasHistoryRequest")).toBe(false);
       } else {
         await send({ type: "multiDocumentGraphPublication", status: "building", documentVersion: 1, hostDocumentUri: rootUri, graph: null });
         expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");

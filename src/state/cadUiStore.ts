@@ -616,16 +616,24 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
           generatedCanvasSelectionEligibility: null,
           ...(state.selectionSubject.kind === "generated" ? { selectionSubject: { kind: "elements" as const } } : {})
         }),
-  setGeneratedCanvasSelectionEligibility: (generatedCanvasSelectionEligibility) =>
+  setGeneratedCanvasSelectionEligibility: (presentation) =>
     set((state) => {
-      if (generatedCanvasSelectionEligibility === state.generatedCanvasSelectionEligibility) return {};
+      const previous = state.generatedCanvasSelectionEligibility;
+      if (presentation === null && previous === null) return {};
+      const generatedCanvasSelectionEligibility = presentation === null ? null : new Map(
+        [...presentation].map(([id, proof]) => {
+          const oldProof = previous?.get(id);
+          // Reuse the proof only if it stayed visible in the exact frame.
+          return [id, oldProof?.frame === proof.frame ? oldProof : { ...proof, visibilityToken: {} }] as const;
+        })
+      );
       const selected = state.selectionSubject;
       const proved = selected.kind === "generated"
         ? generatedCanvasSelectionEligibility?.get(selected.generatedElementId)
         : undefined;
       return {
         generatedCanvasSelectionEligibility,
-        ...(selected.kind === "generated" && proved?.frame !== selected.frame
+        ...(selected.kind === "generated" && proved?.visibilityToken !== selected.visibilityToken
           ? { selectionSubject: { kind: "elements" as const } } : {})
       };
     }),
@@ -785,7 +793,7 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
         const proved = state.generatedCanvasSelectionEligibility?.get(desired.generatedElementId);
         return {
           selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null,
-          selectionSubject: proved && proved.frame === desired.frame
+          selectionSubject: proved?.visibilityToken && proved.visibilityToken === desired.visibilityToken && proved.frame === desired.frame
             ? { kind: "generated", ...proved } : { kind: "elements" }
         };
       }

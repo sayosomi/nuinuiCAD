@@ -897,10 +897,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       showCanvasPoints
     }, generatedIndex) : null, [canvasLayerPresentation, canvasPresentation.activeVisibilityProfileId,
       canvasPresentation.elements, canvasPresentation.visibilityProfiles, evaluation, generatedIndex, showCanvasPoints]);
-    const publishedGeneratedEligibility = useRef(generatedEligibility);
+    const currentGeneratedEligibility = useCadUiStore(state => state.generatedCanvasSelectionEligibility);
+    const generatedHits = useMemo(() => generatedEligibility && currentGeneratedEligibility
+      ? new Map([...currentGeneratedEligibility].filter(([id, proof]) => generatedEligibility.get(id)?.frame === proof.frame))
+      : null, [currentGeneratedEligibility, generatedEligibility]);
+    const publishedGeneratedEligibility = useRef<typeof generatedEligibility>(null);
     useLayoutEffect(() => {
-      publishedGeneratedEligibility.current = generatedEligibility;
       useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(generatedEligibility);
+      publishedGeneratedEligibility.current = useCadUiStore.getState().generatedCanvasSelectionEligibility;
     }, [generatedEligibility]);
     useLayoutEffect(() => {
       const retire = () => {
@@ -920,7 +924,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       return () => { stop(); retire(); };
     }, []);
     const generatedHighlight = generatedSelectionSubject.kind === "generated" &&
-      generatedEligibility?.get(generatedSelectionSubject.generatedElementId)?.frame === generatedSelectionSubject.frame
+      generatedHits?.get(generatedSelectionSubject.generatedElementId)?.visibilityToken === generatedSelectionSubject.visibilityToken
       ? generatedSelectionSubject.generatedElementId : null;
     const currentReferencePickContext = useCallback(() => {
       const state = useCadDocumentStore.getState();
@@ -1607,8 +1611,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       publishCanvasPointerPosition: postCanvasPointerPosition,
       publishCanvasReferenceCopyReady: postCanvasReferenceCopy ? setReferenceCopyReady : undefined,
       canvasReferenceCopyPopupOpen: Boolean(referenceCopy.popup),
-      generatedSelection: generatedEligibility ? {
-        eligible: generatedEligibility,
+      generatedSelection: generatedHits ? {
+        eligible: generatedHits,
         highlightedElementId: generatedHighlight,
         onSelect: selectGeneratedCanvasOccurrence
       } : undefined,
@@ -2041,7 +2045,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       referenceCopy.popup,
       referenceCopy.choose,
       referenceCopy.cancel,
-      generatedEligibility,
+      generatedHits,
       generatedHighlight,
       staleCopyHighlight,
       staleCopyRefused,

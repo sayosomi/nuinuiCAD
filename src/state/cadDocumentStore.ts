@@ -269,6 +269,7 @@ const selectionSnapshot = (selection: CadElementSelection & { selectionSubject?:
 
 const selectionEqual = (left: SelectionSnapshot, right: SelectionSnapshot) =>
   left.generatedSelection?.frame === right.generatedSelection?.frame &&
+  left.generatedSelection?.visibilityToken === right.generatedSelection?.visibilityToken &&
   left.generatedSelection?.generatedElementId === right.generatedSelection?.generatedElementId &&
   left.selectedElementId === right.selectedElementId &&
   left.selectionAnchorElementId === right.selectionAnchorElementId &&

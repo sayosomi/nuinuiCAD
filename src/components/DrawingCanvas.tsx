@@ -185,7 +185,7 @@ type BezierHandleDragState = DragBase & {
 type VisualDragAction = CanvasPointDragAction | CanvasBezierHandleDragAction;
 
 type CanvasOverlapSessionState = CanvasOverlapCandidateSession & {
-  generatedFrames?: ReadonlyMap<ElementId, object>;
+  generatedVisibilityTokens?: ReadonlyMap<ElementId, object>;
 };
 
 type CanvasRectangleSelectionSessionState = {
@@ -724,7 +724,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const generatedHitEligibility = hostAdapter.generatedSelection?.eligible;
   const generatedGesture = useRef<{
     intent: PendingCanvasPointerIntent;
-    frame: object;
+    visibilityToken: object | undefined;
     elementId: ElementId;
     cancelled?: boolean;
   } | null>(null);
@@ -1610,28 +1610,28 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     hostAdapter.finalizeCanvasSelectionSession(previousSelection);
   }, [hostAdapter]);
 
-  const overlapGeneratedFramesAreCurrent = useCallback((session: CanvasOverlapSessionState) =>
-    !session.generatedFrames || [...session.generatedFrames].every(([id, frame]) =>
-      generatedHitEligibility?.get(id)?.frame === frame
+  const overlapGeneratedProofsAreCurrent = useCallback((session: CanvasOverlapSessionState) =>
+    !session.generatedVisibilityTokens || [...session.generatedVisibilityTokens].every(([id, visibilityToken]) =>
+      generatedHitEligibility?.get(id)?.visibilityToken === visibilityToken
     ), [generatedHitEligibility]);
 
   const finalizeOverlapSession = useCallback(() => {
     const session = overlapCandidateSessionRef.current;
     if (!session) return false;
     overlapCandidateSessionRef.current = null;
-    if (overlapGeneratedFramesAreCurrent(session)) finalizeOverlapSelection(session.selectionBefore);
+    if (overlapGeneratedProofsAreCurrent(session)) finalizeOverlapSelection(session.selectionBefore);
     setOverlapCandidateSession(null);
     overlapWheelDeltaRef.current = 0;
     clearHoveredElement();
     return true;
-  }, [clearHoveredElement, finalizeOverlapSelection, overlapGeneratedFramesAreCurrent]);
+  }, [clearHoveredElement, finalizeOverlapSelection, overlapGeneratedProofsAreCurrent]);
   useEffect(() => {
     finalizeOverlapSessionRef.current = finalizeOverlapSession;
   }, [finalizeOverlapSession]);
 
   const activateOverlapCandidate = useCallback((index: number) => {
     const session = overlapCandidateSessionRef.current;
-    if (!session || session.candidates.length === 0 || !overlapGeneratedFramesAreCurrent(session)) return;
+    if (!session || session.candidates.length === 0 || !overlapGeneratedProofsAreCurrent(session)) return;
     const wrappedIndex = ((index % session.candidates.length) + session.candidates.length) % session.candidates.length;
     const candidate = session.candidates[wrappedIndex];
     if (!candidate) return;
@@ -1639,7 +1639,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const next = { ...session, activeIndex: wrappedIndex };
     overlapCandidateSessionRef.current = next;
     setOverlapCandidateSession(next);
-  }, [overlapGeneratedFramesAreCurrent, previewOverlapSelection]);
+  }, [overlapGeneratedProofsAreCurrent, previewOverlapSelection]);
 
   const confirmOverlapCandidate = useCallback((index: number) => {
     const session = overlapCandidateSessionRef.current;
@@ -1664,10 +1664,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const first = candidates[0];
     if (!first) return false;
     const before = selectionBefore ?? hostAdapter.getCanvasSelectionSnapshot();
-    const generatedFrames = new Map<ElementId, object>();
+    const generatedVisibilityTokens = new Map<ElementId, object>();
     for (const candidate of candidates) {
       const proof = generatedHitEligibility?.get(candidate.elementId);
-      if (proof) generatedFrames.set(candidate.elementId, proof.frame);
+      if (proof?.visibilityToken) generatedVisibilityTokens.set(candidate.elementId, proof.visibilityToken);
     }
     previewOverlapSelection(before, first.elementId, selectionMode);
     setOverlapSession({
@@ -1676,7 +1676,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       activeIndex: 0,
       selectionMode,
       selectionBefore: before,
-      ...(generatedFrames.size > 0 ? { generatedFrames } : {})
+      ...(generatedVisibilityTokens.size > 0 ? { generatedVisibilityTokens } : {})
     });
     clearHoveredElement();
     return true;
@@ -1777,13 +1777,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       viewportSize: { ...viewportSize }
     };
     const session = overlapCandidateSessionRef.current;
-    if (!session || (!hasChanged && overlapGeneratedFramesAreCurrent(session))) return;
+    if (!session || (!hasChanged && overlapGeneratedProofsAreCurrent(session))) return;
     finalizeOverlapSession();
   }, [
     canvasViewport,
     evaluation,
     finalizeOverlapSession,
-    overlapGeneratedFramesAreCurrent,
+    overlapGeneratedProofsAreCurrent,
     selectionEligibleElementIds,
     visibleElementIds,
     viewportSize
@@ -2125,7 +2125,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const generated = includeGenerated ? generatedHitEligibility?.get(frontmostCandidate.elementId) : undefined;
     if (generated) {
       focusCanvas();
-      generatedGesture.current = { intent, frame: generated.frame, elementId: generated.generatedElementId };
+      generatedGesture.current = { intent, visibilityToken: generated.visibilityToken, elementId: generated.generatedElementId };
       beginCapture();
       return;
     }
@@ -2985,7 +2985,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           !overlapCandidateSessionRef.current && !panDragRef.current && event.button === 0 &&
           !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
           Math.hypot(event.clientX - clientX, event.clientY - clientY) < POINT_DRAG_THRESHOLD_PX &&
-          generatedHitEligibility?.get(generated.elementId)?.frame === generated.frame) {
+          generated.visibilityToken &&
+          generatedHitEligibility?.get(generated.elementId)?.visibilityToken === generated.visibilityToken) {
         const screen = screenPointForPointerEvent({ currentTarget: event.currentTarget, clientX, clientY });
         const hits = hitCandidatesAt(screen, true);
         if (hits[0]?.elementId !== generated.elementId) return;

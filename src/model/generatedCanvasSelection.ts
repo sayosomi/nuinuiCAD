@@ -10,6 +10,8 @@ export type GeneratedCanvasSelection = Readonly<{
   occurrencePath: readonly Readonly<ForGroupGeneratedRow["occurrencePath"][number]>[];
   ordinal: number;
   frame: object;
+  /** Assigned by the UI when an occurrence becomes visible; never reused after retirement. */
+  visibilityToken?: object;
 }>;
 
 export type GeneratedCanvasSelectionIndex = ReadonlyMap<ElementId, GeneratedCanvasSelection>;

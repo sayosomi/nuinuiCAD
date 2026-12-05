@@ -5,6 +5,7 @@ import { initialCadDocumentState, useCadDocumentStore } from "./cadDocumentStore
 import { startSession } from "../commands/commandLineSession";
 import type { CreationRecipe } from "../commands/creationRecipes";
 import { replaceCanvasSelection, selectElement } from "../commands/selectionCommands";
+import type { GeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import type { CadElement } from "../types/geometry";
 import { sampleDocumentData } from "../test/fixtures/sampleData";
 
@@ -743,5 +744,43 @@ describe("cadUiStore CAD Canvas zoom safety", () => {
     useCadUiStore.getState().setCanvasViewport({ panX: 4, panY: 5, zoom: Number.NaN });
 
     expect(useCadUiStore.getState().canvasViewport).toEqual(initialCadUiState().canvasViewport);
+  });
+});
+
+describe("generated Canvas selection visibility lifetime", () => {
+  beforeEach(() => useCadUiStore.setState(initialCadUiState()));
+
+  it("retires only the hidden occurrence proof, even if the same render frame later shows it", () => {
+    const frame = {};
+    const proof = (id: string, ordinal: number): GeneratedCanvasSelection => ({
+      generatedElementId: id, templateElementId: "P", elementType: "freePoint",
+      ordinal, frame, occurrencePath: [{ templateForGroupId: "loop", iterationIndex: ordinal }]
+    });
+    const a = proof("A", 0);
+    const b = proof("B", 1);
+    const both = new Map([["A", a], ["B", b]]);
+    const get = useCadUiStore.getState;
+    get().setGeneratedCanvasSelectionEligibility(both);
+    const aBefore = get().generatedCanvasSelectionEligibility!.get("A")!;
+    const bBefore = get().generatedCanvasSelectionEligibility!.get("B")!;
+    const restore = (generatedSelection: GeneratedCanvasSelection) => get().applySelection([], {
+      selectedElementId: null, selectionAnchorElementId: null, selectedElementIds: [], generatedSelection
+    });
+
+    restore(aBefore);
+    expect(get().selectionSubject.kind).toBe("generated");
+    get().setGeneratedCanvasSelectionEligibility(new Map([["B", b]]));
+    expect(get().selectionSubject.kind).toBe("elements");
+    get().setGeneratedCanvasSelectionEligibility(both);
+    restore(aBefore);
+    expect(get().selectionSubject.kind).toBe("elements");
+    restore(bBefore);
+    expect(get().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: "B" });
+    expect(get().generatedCanvasSelectionEligibility!.get("B")).toBe(bBefore);
+    const aAfter = get().generatedCanvasSelectionEligibility!.get("A")!;
+    expect(aAfter.visibilityToken).not.toBe(aBefore.visibilityToken);
+    restore(aAfter);
+    expect(get().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: "A" });
+    expect(get().selectedElementIds).toEqual([]);
   });
 });
