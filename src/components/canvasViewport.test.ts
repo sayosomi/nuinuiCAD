@@ -6,28 +6,15 @@ import {
   visibleWorldBounds,
   worldToScreen
 } from "./canvasViewport";
+import { screenToWorld as sharedScreenToWorld, worldToScreen as sharedWorldToScreen } from "../geometry/viewport";
 
 describe("canvasViewport", () => {
   const viewport = { panX: 20, panY: -10, zoom: 2 };
   const size = { width: 500, height: 400 };
 
-  it("converts world coordinates to screen coordinates", () => {
-    expect(worldToScreen({ x: 10, y: -5 }, size, viewport)).toEqual({
-      x: 290,
-      y: 200
-    });
-  });
-
-  it("converts screen coordinates back to world coordinates with the inverse Y-up transform", () => {
-    const worldPoint = { x: 10, y: -5 };
-    const screenPoint = worldToScreen(worldPoint, size, viewport);
-
-    expect(screenToWorld(screenPoint, size, viewport)).toEqual(worldPoint);
-    expect(screenToWorld({ x: 290, y: 200 }, size, viewport)).toEqual({ x: 10, y: -5 });
-    expect(screenToWorld(worldToScreen({ x: -12.5, y: 27.25 }, size, viewport), size, viewport)).toEqual({
-      x: -12.5,
-      y: 27.25
-    });
+  it("re-exports the shared coordinate conversion functions unchanged", () => {
+    expect(worldToScreen).toBe(sharedWorldToScreen);
+    expect(screenToWorld).toBe(sharedScreenToWorld);
   });
 
   it("returns visible world bounds", () => {
