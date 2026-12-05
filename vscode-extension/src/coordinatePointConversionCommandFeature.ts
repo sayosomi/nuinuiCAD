@@ -37,8 +37,6 @@ export const VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID =
   "nuinuiCAD.convertPointToXYOffset";
 export const VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID =
   "nuinuiCAD.convertPointToAngleDistanceOffset";
-export const VSCODE_COORDINATE_POINT_CONVERSION_SOURCE_TARGET_CONTEXT_KEY =
-  "nuinuiCAD.coordinatePointConversionSourceTarget";
 export type CoordinatePointConversionCanvasTarget = {
   runtimeElementId: string;
   sourceStatementIndex: number;
@@ -64,13 +62,11 @@ export type CoordinatePointConversionFeatureHost = {
     expectedSourceText: string,
     splices: readonly LineSplice[]
   ) => Thenable<boolean> | Promise<boolean>;
-  isSourceEditorActive?: () => boolean;
   output?: () => CoordinatePointConversionOutputTarget;
   displayLanguageFor?: () => string;
 };
 
 export type VscodeCoordinatePointConversionFeature = vscode.Disposable & {
-  sourceTargetAvailableForEditor: (editor: vscode.TextEditor | undefined) => Promise<boolean>;
   handleCommitStart: (document: vscode.TextDocument, requestId: number, operationId: number, sourceText?: string) => void;
   handleDocumentChange: (document: vscode.TextDocument) => void;
   handleDocumentClose: (document: vscode.TextDocument) => void;
@@ -78,8 +74,6 @@ export type VscodeCoordinatePointConversionFeature = vscode.Disposable & {
 
 type SourceTargetResolution = {
   targetId: string;
-  documentVersion: number;
-  normalizedSource: string;
   snapshot: NonNullable<Awaited<ReturnType<NuiRuntimeEvaluationService["evaluateCurrent"]>>>;
 };
 
@@ -105,6 +99,8 @@ type ActiveNativeRequest = {
   request: CoordinatePointConversionStartRequest;
   session: CoordinatePointConversionSession;
   selection: vscode.Selection;
+  sourceAdmission: { document: vscode.TextDocument; epoch: number } | null;
+  openingCanvas: boolean;
   canvasEndpoint: CoordinatePointConversionCanvasEndpoint | null;
   canvasTargetSources: readonly CoordinatePointConversionCanvasTarget[] | null;
 };
@@ -117,8 +113,13 @@ type CoordinatePointConversionQuickPickItem = Omit<vscode.QuickPickItem, "kind">
 const sameDocument = (left: vscode.TextDocument, right: vscode.TextDocument): boolean =>
   left === right || left.uri.toString() === right.uri.toString();
 
-const isSupportedSourceEditor = (editor: vscode.TextEditor | undefined): editor is vscode.TextEditor =>
+const isFileBackedEditor = (editor: vscode.TextEditor | undefined): editor is vscode.TextEditor =>
   Boolean(editor) && editor!.document.uri.scheme === "file" && editor!.document.fileName.endsWith(".nui");
+
+const isSupportedSourceEditor = (editor: vscode.TextEditor | undefined): editor is vscode.TextEditor =>
+  isFileBackedEditor(editor) &&
+  editor.document.languageId === "nui" &&
+  vscode.workspace.fs?.isWritableFileSystem(editor.document.uri.scheme) !== false;
 
 const vscodeDisplayLanguage = (): string => {
   try {
@@ -287,11 +288,13 @@ const sourceTargetResolutionFor = async (
   editor: vscode.TextEditor,
   session: NuiLanguageAnalysisSession,
   runtimeEvaluation: NuiRuntimeEvaluationService,
-  isDocumentCurrent: (document: vscode.TextDocument, version: number) => boolean
+  isCurrent: () => boolean
 ): Promise<SourceTargetResolution | null> => {
   if (!isSupportedSourceEditor(editor)) return null;
   const document = editor.document;
+  const documentVersion = document.version;
   const rawSource = document.getText();
+  const position = normalizedOffsetFromRaw(rawSource, document.offsetAt(editor.selection.active));
   if (session.getSource() !== rawSource) session.replaceSource(rawSource);
   const source = {
     normalizedSource: normalizedSourceFor(rawSource),
@@ -299,16 +302,22 @@ const sourceTargetResolutionFor = async (
   };
   const snapshot = await runtimeEvaluation.evaluateCurrent({
     documentKey: documentKey(document),
-    documentVersion: document.version,
+    documentVersion,
     source,
     session,
-    isCancelled: () => !isDocumentCurrent(document, document.version)
+    isCancelled: () => !isCurrent()
   });
-  if (!snapshot || !isDocumentCurrent(document, snapshot.proof.documentVersion)) return null;
+  if (
+    !snapshot || !isCurrent() || document.getText() !== rawSource ||
+    snapshot.proof.documentKey !== documentKey(document) ||
+    snapshot.proof.documentVersion !== documentVersion ||
+    snapshot.proof.normalizedSource !== source.normalizedSource ||
+    snapshot.proof.sourceRevision !== source.sourceRevision
+  ) return null;
   const target = queryDslCanvasSourceTarget({
     source,
     compiled: snapshot.compiled,
-    position: normalizedOffsetFromRaw(rawSource, document.offsetAt(editor.selection.active))
+    position
   });
   if (!target) return null;
   const targetId = snapshot.compiled.statementMap.elementIdByStatementIndex.get(target.sourceStatementIndex);
@@ -317,12 +326,7 @@ const sourceTargetResolutionFor = async (
     document: canonical,
     evaluation: snapshot.evaluation
   }, targetId).eligible) return null;
-  return {
-    targetId,
-    documentVersion: document.version,
-    normalizedSource: source.normalizedSource,
-    snapshot
-  };
+  return { targetId, snapshot };
 };
 
 export const registerVscodeCoordinatePointConversionFeature = ({
@@ -331,7 +335,6 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   ensureCanvas,
   activeCanvasEndpoint,
   applySourceLineSplices,
-  isSourceEditorActive,
   output,
   displayLanguageFor = vscodeDisplayLanguage
 }: CoordinatePointConversionFeatureHost): VscodeCoordinatePointConversionFeature => {
@@ -345,43 +348,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   let activeNativeRequest: ActiveNativeRequest | null = null;
   let disposed = false;
   let nextRequestId = 1;
-  let contextUpdate: Promise<void> = Promise.resolve();
-
-  const setSourceContext = (enabled: boolean): void => {
-    contextUpdate = contextUpdate
-      .catch(() => undefined)
-      .then(() => vscode.commands.executeCommand(
-        "setContext",
-        VSCODE_COORDINATE_POINT_CONVERSION_SOURCE_TARGET_CONTEXT_KEY,
-        enabled
-      ))
-      .then(() => undefined);
-  };
-
-  const sourceTargetAvailableForEditor = async (editor: vscode.TextEditor | undefined): Promise<boolean> => {
-    if (!isSupportedSourceEditor(editor)) return false;
-    const resolution = await sourceTargetResolutionFor(
-      editor,
-      languageAnalysisSessionFor(editor.document),
-      runtimeEvaluation,
-      (document, version) => vscode.workspace.textDocuments.some((candidate) =>
-        sameDocument(candidate, document) && candidate.version === version
-      )
-    );
-    const current = vscode.window.activeTextEditor;
-    return Boolean(
-      resolution &&
-      current &&
-      current.document.version === resolution.documentVersion &&
-      sameDocument(current.document, editor.document)
-    );
-  };
-
-  const sourceTargetAvailable = async (editor: vscode.TextEditor | undefined): Promise<boolean> => {
-    const enabled = await sourceTargetAvailableForEditor(editor);
-    setSourceContext(enabled);
-    return enabled;
-  };
+  let sourceInteractionEpoch = 0;
+  let pendingSource: { editor: vscode.TextEditor; document: vscode.TextDocument } | null = null;
 
   const nativeQuickPickItemsFor = (
     session: CoordinatePointConversionSession,
@@ -455,7 +423,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   };
 
   const sendActiveRequest = (current: ActiveRequest): void => {
-    if (activeRequest !== current || disposed || !isSupportedSourceEditor(current.editor)) return;
+    if (activeRequest !== current || disposed || !isFileBackedEditor(current.editor)) return;
     if (
       current.editor.document.version !== current.request.documentVersion ||
       !sameDocument(current.editor.document, current.endpoint.document) ||
@@ -561,6 +529,22 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     });
   };
 
+  const hasCurrentSourceProof = (current: ActiveNativeRequest): boolean => {
+    const { editor, sourceAdmission, openingCanvas, request, session } = current;
+    if (!sourceAdmission || disposed || activeNativeRequest !== current) return false;
+    const { document, epoch } = sourceAdmission;
+    const activeEditor = vscode.window.activeTextEditor;
+    // Once the validated request owns the Canvas handoff, our own explicit
+    // focus transfer can leave the Source editor temporarily unset. No other
+    // editor or document lifetime may inherit that authority.
+    const focusMatches = activeEditor === editor || (openingCanvas && !activeEditor);
+    return focusMatches && (openingCanvas || epoch === sourceInteractionEpoch) &&
+      isSupportedSourceEditor(editor) && editor.document === document &&
+      vscode.workspace.textDocuments.includes(document) && documentKey(document) === request.documentUri &&
+      document.version === request.documentVersion && document.getText() === session.sourceText &&
+      selectionEquals(editor.selection, current.selection);
+  };
+
   const revalidateNativeRequest = async (
     current: ActiveNativeRequest
   ): Promise<
@@ -578,12 +562,14 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       status: "rejected",
       reason: { code: "revalidation-failed", message }
     });
+    const isCurrentSource = (): boolean => hasCurrentSourceProof(current);
     if (
-      !isSupportedSourceEditor(editor) ||
+      !isFileBackedEditor(editor) ||
       documentKey(document) !== request.documentUri ||
       document.version !== request.documentVersion ||
       document.getText() !== session.sourceText ||
-      !selectionEquals(editor.selection, current.selection)
+      !selectionEquals(editor.selection, current.selection) ||
+      (request.origin === "source" && !isCurrentSource())
     ) return stale(coordinatePointConversionTranslatorFor(displayLanguageFor())(
       "coordinatePointConversion.revalidation.documentChanged"
     ));
@@ -600,9 +586,14 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       }
     }
 
-    const snapshot = await runtimeSnapshotFor(editor);
+    const snapshot = await runtimeSnapshotFor(
+      editor,
+      undefined,
+      request.origin === "source" ? () => !isCurrentSource() : undefined
+    );
     if (
       !snapshot ||
+      (request.origin === "source" && !isCurrentSource()) ||
       snapshot.proof.documentVersion !== request.documentVersion ||
       snapshot.proof.normalizedSource !== session.sourceText ||
       snapshot.proof.sourceRevision !== session.sourceRevision
@@ -642,10 +633,12 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     baseKey: string
   ): Promise<void> => {
     const revalidated = await revalidateNativeRequest(current);
+    if (current.sourceAdmission && activeNativeRequest !== current) return;
     if (revalidated.status === "rejected") {
       await presentResult(rejectedResultFor(current.request, revalidated.reason, current.editor.document.version));
       return;
     }
+    if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
     const base = revalidated.session.baseCandidates.find((candidate) => candidate.key === baseKey);
     if (!base) {
       const reason: CoordinatePointConversionSkip["reason"] = {
@@ -719,14 +712,18 @@ export const registerVscodeCoordinatePointConversionFeature = ({
 
   const handoffToCanvasPick = async (current: ActiveNativeRequest): Promise<void> => {
     const revalidated = await revalidateNativeRequest(current);
+    if (current.sourceAdmission && activeNativeRequest !== current) return;
     if (revalidated.status === "rejected") {
       await presentResult(rejectedResultFor(current.request, revalidated.reason, current.editor.document.version));
       return;
     }
 
+    if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
     let endpoint = current.canvasEndpoint;
+    if (current.sourceAdmission) current.openingCanvas = true;
     if (!endpoint) {
       endpoint = await ensureCanvas(current.editor.document);
+      if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
       if (!endpoint || current.editor.document.version !== current.request.documentVersion ||
           documentKey(current.editor.document) !== current.request.documentUri ||
           current.editor.document.getText() !== current.session.sourceText ||
@@ -740,7 +737,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       }
     }
     if (!endpoint || !sameDocument(endpoint.document, current.editor.document)) return;
-    if (current.request.origin === "source") {
+    if (current.sourceAdmission) {
+      if (endpoint.document !== current.sourceAdmission.document) return;
       try {
         await vscode.window.showTextDocument(current.editor.document, {
           preserveFocus: false,
@@ -751,7 +749,9 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         return;
       }
     }
+    if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
     endpoint.panel.reveal(vscode.ViewColumn.Beside, true);
+    if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
     const canvasRequest = {
       ...current.request,
       canvasBasePick: true,
@@ -827,42 +827,61 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       request,
       session: started.session,
       selection: editor.selection,
+      sourceAdmission: origin === "source" ? { document: editor.document, epoch: sourceInteractionEpoch } : null,
+      openingCanvas: false,
       canvasEndpoint,
       canvasTargetSources: origin === "canvas" ? canvasTargetSources ?? [] : null
     };
     activeNativeRequest = native;
     const displayLanguage = displayLanguageFor();
     const translator = coordinatePointConversionTranslatorFor(displayLanguage);
-    const selected = await nativeShowQuickPick(nativeQuickPickItemsFor(started.session, displayLanguage), {
-      placeHolder: mode === "xy"
-        ? translator("coordinatePointConversion.picker.xyPlaceholder")
-        : translator("coordinatePointConversion.picker.anglePlaceholder"),
-      matchOnDescription: true,
-      matchOnDetail: true
-    });
-    if (activeNativeRequest !== native) return;
-    activeNativeRequest = null;
-    if (!selected) return;
-    if (selected.kind === "canvas") {
-      activeNativeRequest = native;
-      await handoffToCanvasPick(native);
+    try {
+      const selected = await nativeShowQuickPick(nativeQuickPickItemsFor(started.session, displayLanguage), {
+        placeHolder: mode === "xy"
+          ? translator("coordinatePointConversion.picker.xyPlaceholder")
+          : translator("coordinatePointConversion.picker.anglePlaceholder"),
+        matchOnDescription: true,
+        matchOnDetail: true
+      });
+      if (activeNativeRequest !== native || !selected) return;
+      if (selected.kind === "canvas") await handoffToCanvasPick(native);
+      else await applyNativeBase(native, selected.baseKey);
+    } finally {
       if (activeNativeRequest === native) activeNativeRequest = null;
-      return;
     }
-    await applyNativeBase(native, selected.baseKey);
   };
 
   const convertFromSource = async (mode: "xy" | "angle-distance"): Promise<void> => {
     const editor = vscode.window.activeTextEditor;
     if (!isSupportedSourceEditor(editor)) return;
-    const resolution = await sourceTargetResolutionFor(
-      editor,
-      languageAnalysisSessionFor(editor.document),
-      runtimeEvaluation,
-      (document, version) => vscode.workspace.textDocuments.some((candidate) => sameDocument(candidate, document) && candidate.version === version)
-    );
-    if (!resolution || editor.document.version !== resolution.documentVersion) {
-      setSourceContext(false);
+    const document = editor.document;
+    if (!vscode.workspace.textDocuments.includes(document)) return;
+    const version = document.version;
+    const caret = editor.selection.active;
+    sourceInteractionEpoch += 1;
+    activeNativeRequest = null;
+    const admission = { editor, document };
+    pendingSource = admission;
+    const stillCurrent = (): boolean =>
+      !disposed && pendingSource === admission && vscode.window.activeTextEditor === editor &&
+      isSupportedSourceEditor(editor) && editor.document === document && document.version === version &&
+      vscode.workspace.textDocuments.includes(document) && positionEquals(editor.selection.active, caret);
+
+    let current: boolean;
+    let resolution: SourceTargetResolution | null;
+    try {
+      resolution = await sourceTargetResolutionFor(
+        editor,
+        languageAnalysisSessionFor(document),
+        runtimeEvaluation,
+        stillCurrent
+      );
+      current = stillCurrent();
+    } finally {
+      if (pendingSource === admission) pendingSource = null;
+    }
+    if (!current || !resolution) {
+      if (disposed || (pendingSource !== null && pendingSource !== admission)) return;
       void vscode.window.showErrorMessage(
         coordinatePointConversionTranslatorFor(displayLanguageFor())("coordinatePointConversion.source.noTarget")
       );
@@ -883,24 +902,37 @@ export const registerVscodeCoordinatePointConversionFeature = ({
 
   const commands = [
     vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, () => {
-      if (activeCanvasEndpoint()) convertFromCanvas("xy");
-      else void convertFromSource("xy");
+      if (activeCanvasEndpoint()) {
+        sourceInteractionEpoch += 1;
+        pendingSource = null;
+        if (activeNativeRequest?.sourceAdmission) activeNativeRequest = null;
+        convertFromCanvas("xy");
+      } else return convertFromSource("xy");
     }),
     vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, () => {
-      if (activeCanvasEndpoint()) convertFromCanvas("angle-distance");
-      else void convertFromSource("angle-distance");
+      if (activeCanvasEndpoint()) {
+        sourceInteractionEpoch += 1;
+        pendingSource = null;
+        if (activeNativeRequest?.sourceAdmission) activeNativeRequest = null;
+        convertFromCanvas("angle-distance");
+      } else return convertFromSource("angle-distance");
     })
   ];
   const activeEditorListener = vscode.window.onDidChangeActiveTextEditor((editor) => {
-    // Source-to-Canvas visual picking can temporarily leave the active editor
-    // unset; document and panel lifecycle handlers own request invalidation.
-    if (activeNativeRequest && (!editor || !sameDocument(editor.document, activeNativeRequest.editor.document))) {
+    sourceInteractionEpoch += 1;
+    if (activeNativeRequest?.sourceAdmission) {
+      const current = activeNativeRequest;
+      if (editor !== current.editor && (editor || !current.openingCanvas)) activeNativeRequest = null;
+    } else if (activeNativeRequest && (!editor || !sameDocument(editor.document, activeNativeRequest.editor.document))) {
       activeNativeRequest = null;
     }
-    void sourceTargetAvailable(editor);
+    if (pendingSource && editor !== pendingSource.editor) pendingSource = null;
   });
   const selectionListener = vscode.window.onDidChangeTextEditorSelection((event) => {
-    if (event.textEditor === vscode.window.activeTextEditor) void sourceTargetAvailable(event.textEditor);
+    if (event.textEditor === vscode.window.activeTextEditor) sourceInteractionEpoch += 1;
+    if (event.textEditor === pendingSource?.editor) pendingSource = null;
+    if (activeNativeRequest?.request.origin === "source" && event.textEditor === activeNativeRequest.editor &&
+        !selectionEquals(event.textEditor.selection, activeNativeRequest.selection)) activeNativeRequest = null;
   });
   const handleDocumentChange = (document: vscode.TextDocument): void => {
     runtimeEvaluation.invalidateDocument(documentKey(document));
@@ -919,11 +951,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         activeRequest.ownedCommitChangeObserved = true;
       }
     }
-    if (sameDocument(document, vscode.window.activeTextEditor?.document ?? document) && (isSourceEditorActive?.() ?? true)) {
-      void sourceTargetAvailable(vscode.window.activeTextEditor);
-    } else {
-      setSourceContext(false);
-    }
+    if (document === pendingSource?.document) pendingSource = null;
   };
   const handleDocumentClose = (document: vscode.TextDocument): void => {
     runtimeEvaluation.closeDocument(documentKey(document));
@@ -934,10 +962,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     if (activeNativeRequest && sameDocument(document, activeNativeRequest.editor.document)) {
       activeNativeRequest = null;
     }
-    setSourceContext(false);
+    if (document === pendingSource?.document) pendingSource = null;
   };
-
-  setSourceContext(false);
 
   const disposable = vscode.Disposable.from(
     ...commands,
@@ -950,11 +976,10 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         activeRequest?.disposable.dispose();
         activeRequest = null;
         runtimeEvaluation.dispose();
-        setSourceContext(false);
+        pendingSource = null;
       }
     }
   ) as VscodeCoordinatePointConversionFeature;
-  disposable.sourceTargetAvailableForEditor = sourceTargetAvailableForEditor;
   disposable.handleCommitStart = (document, requestId, operationId, sourceText) => {
     if (!activeRequest || !sameDocument(document, activeRequest.editor.document)) return;
     if (activeRequest.request.requestId !== requestId) return;
