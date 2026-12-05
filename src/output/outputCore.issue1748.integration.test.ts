@@ -370,7 +370,7 @@ describe("#1796 source paint and semantic closed fill", () => {
       "}",
       "style Ink {",
       "  width: 3px,",
-      "  color: #181818,",
+      "  color: #182b50,",
       "  lineType: dashed,",
       "}",
       "group Placed {",
@@ -379,7 +379,7 @@ describe("#1796 source paint and semantic closed fill", () => {
       "  line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Ear, Eye])",
       "}",
       "layout L {",
-      "  place Placed(at: (0, 0))",
+      "  place Placed(at: (30, 0))",
       "}",
       "svg Vector(layout: L, layers: [default], margin: 1)",
       "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
@@ -402,6 +402,10 @@ describe("#1796 source paint and semantic closed fill", () => {
       { start: { x: -6, y: 7 }, end: { x: -2, y: 7 } },
       { start: { x: -2, y: 7 }, end: { x: -2, y: 3 } }
     ];
+    const placedContour = contour.map(({ start, end }) => ({
+      start: { x: start.x + 30, y: start.y },
+      end: { x: end.x + 30, y: end.y }
+    }));
     const stable = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_key, item) =>
       typeof item === "number" ? Math.round(item * 1e10) / 1e10 : item
     ));
@@ -410,8 +414,15 @@ describe("#1796 source paint and semantic closed fill", () => {
       expect(evaluation.computedGeometry.has(owner.id), engine).toBe(false);
       const groups = evaluation.mirrorCopyPreviews?.get(owner.id)?.groups;
       expect(stable(groups), engine).toMatchObject([
-        { sourceElementId: ear.id, segments: contour },
-        { sourceElementId: eye.id, segments: [{ start: { x: -12, y: 4 }, end: { x: -16, y: 4 } }] }
+        {
+          sourceElementId: ear.id, closed: true, segments: contour, stroke: { widthPx: 0 },
+          fill: { color: { kind: "fixed", hex: "#238946" }, opacity: 0.4 }
+        },
+        {
+          sourceElementId: eye.id, closed: false, fill: null,
+          stroke: { widthPx: 3, style: "dashed", color: { kind: "fixed", hex: "#182b50" } },
+          segments: [{ start: { x: -12, y: 4 }, end: { x: -16, y: 4 } }]
+        }
       ]);
       for (const output of [doc.document.svgOutputs[0]!, doc.document.printOutputs[0]!]) {
         const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
@@ -419,8 +430,8 @@ describe("#1796 source paint and semantic closed fill", () => {
           kind: "polyline", fill: { colorHex: "#238946", opacity: 0.4 }, stroke: { widthMm: 0 }
         });
         expect.soft(stable(plan.drawables.filter(x => x.name === "Reflected")), engine + " " + plan.kind).toMatchObject([
-          { kind: "joinedPath", segments: contour, stroke: { widthMm: 0 }, fill: { colorHex: "#238946", opacity: 0.4 } },
-          { kind: "joinedPath", stroke: { widthMm: Math.round(3 * PX_TO_MM * 1e10) / 1e10, colorHex: "#181818", style: "dashed" } }
+          { kind: "joinedPath", segments: placedContour, stroke: { widthMm: 0 }, fill: { colorHex: "#238946", opacity: 0.4 } },
+          { kind: "joinedPath", stroke: { widthMm: Math.round(3 * PX_TO_MM * 1e10) / 1e10, colorHex: "#182b50", style: "dashed" } }
         ]);
       }
     }
@@ -434,12 +445,51 @@ describe("#1796 source paint and semantic closed fill", () => {
     const svgDocument = new DOMParser().parseFromString(readFileSync(svgPath, "utf8"), "image/svg+xml");
     expect(svgDocument.querySelector("parsererror")).toBeNull();
     const filledPaths = [...svgDocument.querySelectorAll('path[fill="#238946"][fill-opacity="0.4"][stroke="none"]')];
-    const dashedInk = [...svgDocument.querySelectorAll('path[stroke="#181818"][stroke-dasharray][fill="none"]')];
+    const dashedInk = [...svgDocument.querySelectorAll('path[stroke="#182b50"][stroke-dasharray][fill="none"]')];
     expect(filledPaths).toHaveLength(2);
     expect(dashedInk).toHaveLength(2);
     expect(filledPaths.every(path => /Z$/.test(path.getAttribute("d") ?? ""))).toBe(true);
-    const operations = parsePdf(readFileSync(pdfPath)).pages[0]!.ops;
-    expect(operations.filter(op => op.op === "f")).toHaveLength(2);
-    expect(operations.filter(op => op.op === "S")).toHaveLength(2);
+    const pdf = parsePdf(readFileSync(pdfPath));
+    expect(pdf.pages).toHaveLength(1);
+    const page = pdf.pages[0]!;
+    const drawOps = page.ops.filter(({ op }) =>
+      ["m", "l", "h", "c", "f", "S", "s", "B", "b", "rg", "RG", "gs", "w", "d"].includes(op)
+    );
+    // Assert paint in stream order: original ear, original eye, reflected ear,
+    // reflected eye. Neither zero-width contour may emit a stroke or combine
+    // filling and stroking in a single operation.
+    expect(drawOps.map(({ op }) => op)).toEqual([
+      "rg", "gs", "m", "l", "l", "l", "l", "h", "f",
+      "RG", "w", "d", "m", "l", "S",
+      "rg", "gs", "m", "l", "l", "l", "l", "h", "f",
+      "RG", "w", "d", "m", "l", "S"
+    ]);
+    const millimetresPerPoint = 25.4 / 72;
+    const coords = (from: number, to: number) => drawOps.slice(from, to)
+      .flatMap(({ args }) => (args as number[]).map(value => value * millimetresPerPoint));
+    // Evaluate the artifact against independent coordinates in the physical
+    // page space, not against the OutputPlan passed into the encoder.
+    compare(coords(2, 7), [32, 3, 36, 3, 36, 7, 32, 7, 32, 3]);
+    compare(coords(12, 14), [42, 4, 46, 4]);
+    compare(coords(17, 22), [28, 3, 24, 3, 24, 7, 28, 7, 28, 3]);
+    compare(coords(27, 29), [18, 4, 14, 4]);
+    for (const start of [0, 15]) {
+      compare(drawOps[start]!.args as number[], [35 / 255, 137 / 255, 70 / 255]);
+      const stateName = drawOps[start + 1]!.args[0];
+      const resources = /\/ExtGState\s*<<([^>]*)>>/.exec(page.object)?.[1] ?? "";
+      const reference = [...resources.matchAll(/(\/\w+)\s+(\d+)\s+0\s+R/g)]
+        .find(([, name]) => name === stateName);
+      expect(reference).toBeDefined();
+      const state = pdf.objects.get(Number(reference![2]));
+      expect(state).toMatch(/\/Type\s+\/ExtGState\b/);
+      expect(Number(/\/ca\s+([\d.]+)/.exec(state ?? "")?.[1])).toBe(0.4);
+    }
+    for (const start of [9, 24]) {
+      compare(drawOps[start]!.args as number[], [24 / 255, 43 / 255, 80 / 255]);
+      compare(drawOps[start + 1]!.args as number[], [2.25]); // 3px at 96 DPI
+      const [dash, phase] = drawOps[start + 2]!.args;
+      compare(dash as number[], [4 / millimetresPerPoint, 3 / millimetresPerPoint]);
+      expect(phase).toBe(0);
+    }
   });
 });
