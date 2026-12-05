@@ -296,7 +296,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
   pendingSourceDefinitionRequest: {
     requestId: number;
     generated?: CanvasGeneratedSelectionProof;
-    focusRevision?: number;
+    focus?: ReturnType<typeof generatedDefinitionFocusFor>;
     received?: true;
     confirmGenerated?: () => Promise<void>;
   } | null;
@@ -609,6 +609,78 @@ const activeNuiTextEditorForCommand = (): vscode.TextEditor | undefined => {
   return editor && editor.document.uri.toString() === input.uri.toString() ? editor : undefined;
 };
 
+// The active text editor may be retained when a webview gets focus. Observe
+// the actual tab/group and remember every departure, even if focus comes back.
+const generatedDefinitionFocusFor = (panel: vscode.WebviewPanel) => {
+  let originGroup = vscode.window.tabGroups.activeTabGroup;
+  let originTab = originGroup.activeTab;
+  if (!panel.active || !isNuiCanvasTab(originTab?.input)) return undefined;
+  const originColumn = originGroup.viewColumn;
+  let openedBeside: vscode.TabGroup | undefined;
+  let enteredEmptySplit = false;
+  let transfer: { document: vscode.TextDocument; column: vscode.ViewColumn } | undefined;
+  let source: { group: vscode.TabGroup; tab: vscode.Tab; editor?: vscode.TextEditor } | undefined;
+  let retired = false;
+  let originDeactivated = false;
+  const observe = (changedPanel?: vscode.WebviewPanel, groupsChanged?: vscode.TabGroupChangeEvent): boolean => {
+    if (retired) return false;
+    const group = vscode.window.tabGroups.activeTabGroup;
+    const tab = group.activeTab;
+    if (transfer?.column === vscode.ViewColumn.Beside && !source && !openedBeside &&
+        groupsChanged?.opened.length === 1 && groupsChanged.closed.length === 0) {
+      // Older VS Code versions recreate every Tab/TabGroup wrapper when a
+      // group is opened. Reacquire only the still-active initiating Canvas,
+      // and only during the native Beside open that requested the new group.
+      const replacement = groupsChanged.changed.find(candidate => candidate.viewColumn === originColumn);
+      if (panel.active && !originDeactivated && replacement === group && isNuiCanvasTab(tab?.input)) {
+        originGroup = group;
+        originTab = tab;
+        openedBeside = groupsChanged.opened[0];
+      } else if (group === groupsChanged.opened[0]) {
+        openedBeside = group;
+      }
+    }
+    const onOrigin = group === originGroup && tab === originTab;
+    if (changedPanel === panel && !panel.active) originDeactivated = true;
+    if (
+      (changedPanel && changedPanel !== panel && changedPanel.active) ||
+      (changedPanel === panel && panel.active && originDeactivated)
+    ) {
+      retired = true;
+    } else if (!transfer) {
+      retired = !onOrigin || !panel.active;
+    } else if (source) {
+      retired = group !== source.group || tab !== source.tab ||
+        (source.editor !== undefined && activeNuiTextEditorForCommand() !== source.editor);
+    } else if (!onOrigin) {
+      const correctColumn = transfer.column === vscode.ViewColumn.Beside
+        ? (openedBeside ? group === openedBeside : group !== originGroup)
+        : group.viewColumn === transfer.column;
+      if (group === openedBeside && !tab) {
+        enteredEmptySplit = true;
+      } else if (tab && correctColumn && tab.input instanceof vscode.TabInputText &&
+          tab.input.uri.toString() === documentKey(transfer.document)) {
+        source = { group, tab };
+      } else retired = true;
+    } else if (enteredEmptySplit) retired = true;
+    return !retired;
+  };
+  return {
+    observe,
+    beginTransfer(document: vscode.TextDocument, column: vscode.ViewColumn): boolean {
+      if (!observe()) return false;
+      transfer = { document, column };
+      return true;
+    },
+    bindSource(editor: vscode.TextEditor): boolean {
+      if (!observe() || !source || editor.document !== transfer?.document ||
+          editor.viewColumn !== source.group.viewColumn || activeNuiTextEditorForCommand() !== editor) return false;
+      source.editor = editor;
+      return true;
+    }
+  };
+};
+
 const isOpenDocument = (document: vscode.TextDocument): boolean =>
   vscode.workspace.textDocuments.some((candidate) => sameDocument(candidate, document));
 
@@ -718,10 +790,20 @@ export const activate = (
   }>();
   let canvasHistoryHandoffContextUpdate: Promise<void> = Promise.resolve();
   let nextNavigationRequestId = 1;
-  let generatedDefinitionFocusRevision = 0;
-  const generatedDefinitionFocusListener = vscode.window.onDidChangeActiveTextEditor(() => {
-    generatedDefinitionFocusRevision++;
-  });
+  let generatedDefinitionSession: DocumentSession | undefined;
+  const observeGeneratedDefinitionFocus = (
+    changedPanel?: vscode.WebviewPanel, groupsChanged?: vscode.TabGroupChangeEvent
+  ): void => {
+    const session = generatedDefinitionSession;
+    const pending = session?.pendingSourceDefinitionRequest;
+    if (!pending?.focus?.observe(changedPanel, groupsChanged)) {
+      if (session && pending?.focus) session.pendingSourceDefinitionRequest = null;
+      generatedDefinitionSession = undefined;
+    }
+  };
+  const generatedDefinitionFocusListener = vscode.window.onDidChangeActiveTextEditor(
+    () => observeGeneratedDefinitionFocus()
+  );
   let nextCoordinatePointCreationStartRequestId = 1;
   let refreshNativeColorProvider: () => void = () => undefined;
   let canvasFreePointAtPointerFeature: VscodeCanvasFreePointAtPointerFeature | null = null;
@@ -2811,16 +2893,15 @@ export const activate = (
     pending: NonNullable<DocumentSession["pendingSourceDefinitionRequest"]>,
     message: Extract<VscodeToExtensionMessage, { type: "canvasSourceDefinitionResult" }>
   ): Promise<void> => {
-    const proof = pending.generated;
-    if (!proof || pending.received || message.generatedGeneration !== proof.generation ||
+    const { generated: proof, focus } = pending;
+    if (!proof || !focus || pending.received || message.generatedGeneration !== proof.generation ||
         message.documentVersion !== proof.documentVersion || !message.runtimeElementId) return;
     pending.received = true;
     const requestIsCurrent = () => session.pendingSourceDefinitionRequest === pending &&
       session.generatedSelection === proof && nextNavigationRequestId === message.requestId + 1 &&
       canvasHistoryHandoffSession === null && currentNativeGeneratedSelection(session) === proof;
     const host = activeVscodeMultiDocumentHost();
-    const beforeNativeFocus = () => session.panel.active &&
-      pending.focusRevision === generatedDefinitionFocusRevision;
+    const beforeNativeFocus = focus.observe;
     if (!requestIsCurrent() || !beforeNativeFocus()) return;
     const localPublication = proof.localGraph ? latestVscodeMultiDocumentGraphPublicationFor(session.documentUri) : null;
     const identityOnly = localPublication?.status === "current" && localPublication.canvasRuntime?.identityOnly === true;
@@ -2887,21 +2968,20 @@ export const activate = (
     const allAuthoritiesCurrent = async () => await graphIsCurrent() &&
       (!revalidateSourceAuthority || await revalidateSourceAuthority()) && requestIsCurrent() && targetIsCurrent();
     if (!await allAuthoritiesCurrent() || !beforeNativeFocus()) return;
-    const beforeShowFocusRevision = generatedDefinitionFocusRevision;
 
     const visible = visibleEditorFor(targetDocument) ?? visibleEditorFor(session.document);
+    const column = visible?.viewColumn ?? vscode.ViewColumn.Beside;
+    if (!focus.beginTransfer(targetDocument, column)) return;
     let editor: vscode.TextEditor;
     try {
       editor = await vscode.window.showTextDocument(targetDocument, {
-        viewColumn: visible?.viewColumn ?? vscode.ViewColumn.Beside, preserveFocus: false, preview: false
+        viewColumn: column, preserveFocus: false, preview: false
       });
     } catch {
       return;
     }
-    const editorFocusRevision = generatedDefinitionFocusRevision;
-    if (editorFocusRevision > beforeShowFocusRevision + 1) return;
-    const editorIsCurrent = () => editor?.document === targetDocument && vscode.window.activeTextEditor === editor &&
-      generatedDefinitionFocusRevision === editorFocusRevision;
+    if (!focus.bindSource(editor)) return;
+    const editorIsCurrent = focus.observe;
     if (!editorIsCurrent() || !await allAuthoritiesCurrent() || !editorIsCurrent()) return;
 
     pending.confirmGenerated = async () => {
@@ -3649,6 +3729,7 @@ export const activate = (
     }
 
     session.disposables.push(panel.onDidChangeViewState(() => {
+      observeGeneratedDefinitionFocus(panel);
       if (!panel.active) session.referenceCopy?.cancel();
       syncCanvasVisibility(session);
       updateActiveCanvasTabContext();
@@ -4748,10 +4829,11 @@ export const activate = (
         captured?.["nuinuiCAD.canvasGeneratedSelectionDocument"] !== generated.hostDocumentUri ||
         captured?.["nuinuiCAD.canvasGeneratedSelectionIncarnation"] !== generated.incarnationId)) return;
     if (session.generatedSelection && !generated?.canDefine) return;
+    const focus = generated ? generatedDefinitionFocusFor(session.panel) : undefined;
+    if (generated && !focus) return;
     const requestId = nextNavigationRequestId++;
-    session.pendingSourceDefinitionRequest = {
-      requestId, ...(generated ? { generated, focusRevision: generatedDefinitionFocusRevision } : {})
-    };
+    generatedDefinitionSession = focus ? session : undefined;
+    session.pendingSourceDefinitionRequest = { requestId, generated, focus };
     void session.panel.webview.postMessage({
       type: "canvasSourceDefinitionRequest", requestId,
       ...(generated ? { generatedGeneration: generated.generation } : {})
@@ -5011,9 +5093,13 @@ export const activate = (
     }
   }
 
+  const handleActiveCanvasTabChange = (groupsChanged?: vscode.TabGroupChangeEvent) => {
+    observeGeneratedDefinitionFocus(undefined, groupsChanged);
+    updateActiveCanvasTabContext();
+  };
   const activeCanvasTabContextListeners = vscode.Disposable.from(
-    vscode.window.tabGroups.onDidChangeTabs(updateActiveCanvasTabContext),
-    vscode.window.tabGroups.onDidChangeTabGroups(updateActiveCanvasTabContext)
+    vscode.window.tabGroups.onDidChangeTabs(() => handleActiveCanvasTabChange()),
+    vscode.window.tabGroups.onDidChangeTabGroups(handleActiveCanvasTabChange)
   );
   updateActiveCanvasTabContext();
   context.subscriptions.push(

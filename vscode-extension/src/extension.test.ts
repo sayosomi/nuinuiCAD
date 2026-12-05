@@ -189,7 +189,7 @@ const mocks = vi.hoisted(() => ({
   commandHandlers: new Map<string, (...args: unknown[]) => unknown>(),
   activeEditorListeners: [] as Array<(editor?: TestEditor) => void>,
   tabListeners: [] as Array<() => void>,
-  tabGroupListeners: [] as Array<() => void>,
+  tabGroupListeners: [] as Array<(event?: vscode.TabGroupChangeEvent) => void>,
   selectionChangeListeners: [] as Array<(event: { textEditor: TestEditor; kind?: number }) => void>,
   activeColorThemeListeners: [] as Array<() => void>,
   documentOpenListeners: [] as Array<(document: TestDocument) => void>,
@@ -281,6 +281,7 @@ const mocks = vi.hoisted(() => ({
     delete?: (uri: TestDocument["uri"]) => void;
   }>,
   activeTabInput: null as unknown,
+  activeTabColumn: 1,
   TabInputText: class {
     constructor(public readonly uri: unknown) {}
   },
@@ -356,6 +357,27 @@ const extractModuleHosts = vi.hoisted(() => ({
     navigateCanvasToSourceOffset: (endpoint: unknown, normalizedSourceOffset: number) => unknown;
   }>
 }));
+
+const mockTabGroup = vi.hoisted(() => {
+  const groups = new Map<number, { viewColumn: number; readonly activeTab: { input: unknown } | undefined }>();
+  return (viewColumn: number, recreate = false) => {
+    const existing = groups.get(viewColumn);
+    if (existing && !recreate) return existing;
+    const tabs = new WeakMap<object, { input: unknown }>();
+    const group = {
+      viewColumn,
+      get activeTab() {
+        const input = mocks.activeTabInput;
+        if (!input || typeof input !== "object") return undefined;
+        const tab = tabs.get(input) ?? { input };
+        tabs.set(input, tab);
+        return tab;
+      }
+    };
+    groups.set(viewColumn, group);
+    return group;
+  };
+});
 
 vi.mock("vscode", () => {
   class Position {
@@ -476,17 +498,13 @@ vi.mock("vscode", () => {
       showTextDocument: mocks.showTextDocument,
       tabGroups: {
         get activeTabGroup() {
-          return {
-            activeTab: mocks.activeTabInput === null
-              ? undefined
-              : { input: mocks.activeTabInput }
-          };
+          return mockTabGroup(mocks.activeTabColumn);
         },
         onDidChangeTabs: (listener: () => void) => {
           mocks.tabListeners.push(listener);
           return disposable();
         },
-        onDidChangeTabGroups: (listener: () => void) => {
+        onDidChangeTabGroups: (listener: (event?: vscode.TabGroupChangeEvent) => void) => {
           mocks.tabGroupListeners.push(listener);
           return disposable();
         }
@@ -1296,8 +1314,8 @@ const emitTabsChange = (): void => {
   for (const listener of mocks.tabListeners) listener();
 };
 
-const emitTabGroupsChange = (): void => {
-  for (const listener of mocks.tabGroupListeners) listener();
+const emitTabGroupsChange = (event?: vscode.TabGroupChangeEvent): void => {
+  for (const listener of mocks.tabGroupListeners) listener(event);
 };
 
 const openPanelFor = (editor = mocks.activeTextEditor!): TestPanel => {
@@ -1471,6 +1489,7 @@ afterEach(() => {
   mocks.activeTextEditor = null;
   mocks.displayLanguage = "en";
   mocks.activeTabInput = null;
+  mocks.activeTabColumn = 1;
   mocks.visibleTextEditors.length = 0;
   mocks.textDocuments.length = 0;
   mocks.commandHandlers.clear();
@@ -2589,7 +2608,9 @@ describe("VS Code production document lifecycle", () => {
         });
         if (!response) throw new Error("Missing current selectable Canvas Rust result");
         return response;
-      });
+        // Keep the readiness predicate exact; allow the real Rust process and
+        // saved graph publication to settle on a busy runner.
+      }, { timeout: 3_000 });
       const geometry = (normalResponse.payload as EvaluationPayload).computedGeometry.filter(g => g.kind === "line");
       const subjects = expected.map((literal, index) => {
         const x = generated ? 10 * (index + 1) : 5;
@@ -2891,8 +2912,26 @@ describe("VS Code production document lifecycle", () => {
       }
       if (generated) {
         const definition = commandHandlerFor("nuinuiCAD.goToSourceDefinition")!;
+        const canvasInput = mocks.activeTabInput;
+        const sourceInput = new mocks.TabInputText(document.uri);
+        editor.viewColumn = 3;
+        const focusCanvas = () => {
+          mocks.activeTabInput = canvasInput;
+          mocks.activeTabColumn = 1;
+          panel!.active = true;
+          emitTabsChange();
+          emitTabGroupsChange();
+          emitPanelViewState(panel!);
+        };
         const focusTarget = async () => {
           mocks.activeTextEditor = editor;
+          mocks.activeTabInput = sourceInput;
+          mocks.activeTabColumn = editor.viewColumn!;
+          panel!.active = false;
+          emitTabsChange();
+          emitTabGroupsChange();
+          emitPanelViewState(panel!);
+          emitActiveEditorChange(editor);
           return editor;
         };
         mocks.openTextDocument.mockResolvedValue(document);
@@ -2906,7 +2945,7 @@ describe("VS Code production document lifecycle", () => {
           expect(context["nuinuiCAD.canvasCanSelectInstance"]).toBe(false);
           return context;
         };
-        const navigate = async (offset: number, context?: object) => {
+        const navigate = async (offset: number, context?: object, column: number = 3) => {
           const expectedPosition = document.positionAt(offset);
           const previousReveal = editor.revealRange.mock.calls.length;
           const previousShow = mocks.showTextDocument.mock.calls.length;
@@ -2915,6 +2954,8 @@ describe("VS Code production document lifecycle", () => {
           expect(editor.selection.active).toMatchObject(expectedPosition);
           expect(mocks.showTextDocument).toHaveBeenCalledTimes(previousShow + 1);
           expect(mocks.showTextDocument.mock.lastCall?.[1]).not.toHaveProperty("selection");
+          expect(mocks.showTextDocument.mock.lastCall?.[1]).toMatchObject({ viewColumn: column });
+          focusCanvas();
         };
         if (!imported) {
           if (rootOnly) {
@@ -2930,7 +2971,7 @@ describe("VS Code production document lifecycle", () => {
           const previousReveal = editor.revealRange.mock.calls.length;
           let finishNativeOpen: (() => void) | undefined;
           mocks.showTextDocument.mockImplementationOnce(() => new Promise(resolve => {
-            finishNativeOpen = () => { mocks.activeTextEditor = editor; resolve(editor); };
+            finishNativeOpen = () => { void focusTarget().then(resolve); };
           }));
           await act(async () => { definition(oldContext); });
           await vi.waitFor(() => expect(finishNativeOpen).toBeDefined());
@@ -2944,12 +2985,68 @@ describe("VS Code production document lifecycle", () => {
           await act(async () => { finishNativeOpen!(); await Promise.all([...pending]); });
           expect(editor.selection).toBe(originalSelection);
           expect(editor.revealRange).toHaveBeenCalledTimes(previousReveal);
+          focusCanvas();
           const previousShow = mocks.showTextDocument.mock.calls.length;
           await act(async () => { definition(oldContext); await Promise.all([...pending]); });
           expect(mocks.showTextDocument).toHaveBeenCalledTimes(previousShow);
           await select(last.id);
           mocks.showTextDocument.mockImplementation(focusTarget);
           await navigate(source.indexOf("line Mark =") + "line ".length, menu());
+          if (!identityOnly && !localModule && !rootOnly) {
+            for (const focusChange of ["webview", "webview and back", "same document in another split"]) {
+              heldDefinitionConfirm = undefined;
+              holdDefinitionConfirm = true;
+              const start = document.positionAt(0);
+              editor.selection = { start, end: start, anchor: start, active: start };
+              const selection = editor.selection;
+              const reveals = editor.revealRange!.mock.calls.length;
+              const unfolds = mocks.executeCommand.mock.calls.filter(([id]) => id === "editor.unfold").length;
+              await act(async () => { definition(menu()); });
+              await vi.waitFor(() => expect(heldDefinitionConfirm).toBeDefined());
+              const held = heldDefinitionConfirm!;
+              await act(async () => {
+                // A visible webview in another group can become active while
+                // VS Code retains the last TextEditor object for the Source.
+                mocks.activeTabInput = focusChange === "same document in another split"
+                  ? new mocks.TabInputText(document.uri)
+                  : new mocks.TabInputWebview("nuinuiCAD.outputPreview");
+                mocks.activeTabColumn = 4;
+                emitTabGroupsChange();
+                if (focusChange === "webview and back") await focusTarget();
+              });
+              expect(mocks.activeTextEditor).toBe(editor);
+              holdDefinitionConfirm = false;
+              await act(async () => {
+                postToView(held);
+                await Promise.resolve();
+                await Promise.all([...pending]);
+              });
+              await vi.waitFor(() => expect(toHost).toContainEqual({
+                type: "canvasGeneratedDefinitionConfirmation", requestId: held.requestId,
+                generation: held.generation, current: true
+              }));
+              expect(editor.selection).toBe(selection);
+              expect(editor.revealRange).toHaveBeenCalledTimes(reveals);
+              expect(mocks.executeCommand.mock.calls.filter(([id]) => id === "editor.unfold")).toHaveLength(unfolds);
+              focusCanvas();
+            }
+            mocks.visibleTextEditors = [];
+            mocks.showTextDocument.mockImplementationOnce(async () => {
+              const origin = mockTabGroup(1, true);
+              const destination = mockTabGroup(editor.viewColumn!, true);
+              emitTabGroupsChange({
+                opened: [destination], closed: [], changed: [origin]
+              } as unknown as vscode.TabGroupChangeEvent);
+              mocks.activeTabInput = null;
+              mocks.activeTabColumn = editor.viewColumn!;
+              emitTabGroupsChange({
+                opened: [], closed: [], changed: [destination]
+              } as unknown as vscode.TabGroupChangeEvent);
+              return focusTarget();
+            });
+            await navigate(source.indexOf("line Mark =") + "line ".length, menu(), vscode.ViewColumn.Beside);
+            mocks.visibleTextEditors = [editor];
+          }
           if (localModule) {
             const localPrivate = geometry.find(g => g.kind === "line" && g.start.x === 20 && g.start.y === 40)!;
             const xy = worldToScreen({ x: 20, y: 45 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
@@ -2997,6 +3094,34 @@ describe("VS Code production document lifecycle", () => {
           }
           expect(mocks.showTextDocument.mock.calls.every(([opened]) => opened === document)).toBe(true);
 
+          const resolveGraph = graphHost.canvasSourceDefinitionFor.bind(graphHost);
+          let releaseGraph: (() => void) | undefined;
+          const blockedGraph = vi.spyOn(graphHost, "canvasSourceDefinitionFor").mockImplementationOnce(async (...args) => {
+            await new Promise<void>(resolve => { releaseGraph = resolve; });
+            return resolveGraph(...args);
+          });
+          try {
+            const shows = mocks.showTextDocument.mock.calls.length;
+            const selection = editor.selection;
+            await act(async () => { definition(menu()); });
+            await vi.waitFor(() => expect(releaseGraph).toBeDefined());
+            await act(async () => {
+              // Revisit the same Canvas before graph resolution completes.
+              // ActiveTextEditor never changes, so an editor-only fence misses it.
+              mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.outputPreview");
+              mocks.activeTabColumn = 4;
+              emitTabGroupsChange();
+              focusCanvas();
+              releaseGraph!();
+              await Promise.all([...pending]);
+            });
+            expect(mocks.showTextDocument).toHaveBeenCalledTimes(shows);
+            expect(editor.selection).toBe(selection);
+          } finally {
+            releaseGraph?.();
+            blockedGraph.mockRestore();
+          }
+
           // Keep the selected proof and document version unchanged, but make
           // the saved dependency dirty between native show and the final echo.
           const selectionBeforeDirty = editor.selection;
@@ -3024,7 +3149,7 @@ describe("VS Code production document lifecycle", () => {
           expect(editor.selection).toBe(selectionBeforeDirty);
           expect(editor.revealRange).toHaveBeenCalledTimes(revealsBeforeDirty);
         }
-        await act(async () => { commandHandlerFor("nuinuiCAD.clearCanvasSelection")!(); });
+        await act(async () => { focusCanvas(); commandHandlerFor("nuinuiCAD.clearCanvasSelection")!(); });
         expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
       }
       expect(errors).toEqual([]);
