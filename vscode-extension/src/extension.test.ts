@@ -4630,19 +4630,20 @@ describe("VS Code production document lifecycle", () => {
       const publicationProofStarted = new Promise<void>(resolve => { markPublicationProofStarted = resolve; });
       const hostInternals = graphHost as unknown as {
         staleDependenciesForBuild: (
-          request: { documentUri: string; documentVersion: number }
+          request: { documentUri: string; documentVersion: number },
+          isCurrent: () => boolean
         ) => Promise<unknown>;
       };
       const originalProof = hostInternals.staleDependenciesForBuild.bind(graphHost);
       let partialDocumentVersion: number | undefined;
       let partialProofCalls = 0;
-      hostInternals.staleDependenciesForBuild = async request => {
+      hostInternals.staleDependenciesForBuild = async (request, isCurrent) => {
         if (request.documentUri === document.uri.toString() && request.documentVersion === partialDocumentVersion &&
           ++partialProofCalls === 2) {
           markPublicationProofStarted();
           await publicationProofGate;
         }
-        return originalProof(request);
+        return originalProof(request, isCurrent);
       };
       await vi.waitFor(() => expect(latest()).toBeDefined());
       expect(await graphHost.isCanvasEvaluationOnlyFor(document as unknown as import("vscode").TextDocument)).toBe(false);

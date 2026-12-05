@@ -300,7 +300,10 @@ outside Language Core.
 Root documents use their current source snapshot. Imported dependency graph nodes
 use saved-source snapshots. Graph construction owns import edges, cycle/error
 reporting, artifact reuse, reverse dependency tracking, and root invalidation
-coordination.
+coordination. Coordinated builds abandon remaining traversal, cache writes, and
+installation when their request or host owner is superseded. A caller that
+joins a pending root only consumes the graph for its own captured request.
+Standalone graph construction has no active-root lifecycle.
 
 ### Public API and document-qualified identity
 

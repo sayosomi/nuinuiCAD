@@ -731,35 +731,52 @@ describe("multi-document import graph", () => {
     )).toMatchObject({ status: "failed", failureReason: "stale" });
   });
 
-  it("discards a slower previous build for the same root", async () => {
+  it("#1846 stops remaining dependency reads on a slower superseded build", async () => {
     const root = rootSource("root", [
       "nui 1",
-      "import \"./library.nui\" as library"
+      'import "./library.nui" as library',
+      'import "./second.nui" as second'
     ].join("\n"));
     const oldDependency = savedSource("library", "sha256:old", "nui 1\n");
     const newDependency = savedSource("library", "sha256:new", "nui 1\n");
+    const secondDependency = savedSource("second", "sha256:second", "nui 1\n");
     let releaseOld!: (result: SavedDependencyLoadResult) => void;
+    const oldFirstRead = new Promise<SavedDependencyLoadResult>(resolve => { releaseOld = resolve; });
+    let enterOld!: () => void;
+    const oldEntered = new Promise<void>(resolve => { enterOld = resolve; });
+    const oldReadPaths: string[] = [];
     const slowLoader: MultiDocumentSavedSourceLoader = {
-      loadSavedDependency: () => new Promise((resolve) => {
-        releaseOld = resolve;
-      })
+      async loadSavedDependency(_importer, path) {
+        oldReadPaths.push(path);
+        if (path === "./library.nui") {
+          enterOld();
+          return oldFirstRead;
+        }
+        return { status: "loaded", snapshot: secondDependency };
+      }
     };
     const coordinator = new MultiDocumentGraphCoordinator();
-
     const oldBuild = coordinator.rebuild({ root, loader: slowLoader });
-    await Promise.resolve();
-    const newBuild = await coordinator.rebuild({
-      root,
-      loader: loaderFrom(new Map([[`${root.documentId}|./library.nui`, newDependency]]))
-    });
-    releaseOld({ status: "loaded", snapshot: oldDependency });
-    const staleBuild = await oldBuild;
-
-    expect(newBuild.status).toBe("current");
-    expect(staleBuild).toEqual({ status: "stale" });
+    try {
+      await oldEntered;
+      const newBuild = await coordinator.rebuild({
+        root,
+        loader: loaderFrom(new Map([
+          [`${root.documentId}|./library.nui`, newDependency],
+          [`${root.documentId}|./second.nui`, secondDependency]
+        ]))
+      });
+      expect(newBuild.status).toBe("current");
+      expect(coordinator.graphForRoot(root.documentId)?.valid).toBe(true);
+    } finally {
+      releaseOld({ status: "loaded", snapshot: oldDependency });
+      await oldBuild;
+    }
+    expect(await oldBuild).toEqual({ status: "stale" });
     expect(coordinator.graphForRoot(root.documentId)?.dependencyFingerprints.get(newDependency.documentId)).toBe(
       newDependency.savedSourceFingerprint
     );
+    expect(oldReadPaths).toEqual(["./library.nui"]);
   });
 
   it("invalidates exactly the active roots that transitively contain a changed saved dependency", async () => {

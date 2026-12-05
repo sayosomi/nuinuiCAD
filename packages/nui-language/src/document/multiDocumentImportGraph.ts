@@ -418,9 +418,11 @@ type MutableNode<Metadata> = {
   valid: boolean;
 };
 
-export const buildMultiDocumentImportGraph = async <Metadata = unknown>(
-  input: BuildMultiDocumentImportGraphInput<Metadata>
+const buildImportGraph = async <Metadata>(
+  input: BuildMultiDocumentImportGraphInput<Metadata>,
+  assertCurrent: () => void
 ): Promise<MultiDocumentImportGraph<Metadata>> => {
+  assertCurrent();
   const cache = input.cache ?? new SavedDocumentArtifactCache<Metadata>();
   const nodes = new Map<DocumentId, MutableNode<Metadata>>();
   const edges: MutableEdge[] = [];
@@ -429,14 +431,17 @@ export const buildMultiDocumentImportGraph = async <Metadata = unknown>(
   const cycleDiagnosticKeys = new Set<string>();
 
   const artifactForSaved = (snapshot: DependencySavedSourceSnapshot) => {
+    assertCurrent();
     const cached = cache.get(snapshot.documentId, snapshot.savedSourceFingerprint);
     if (cached) return cached;
     const statementIds = cache.authoredStatementIdsForExactSource(snapshot.documentId, snapshot.normalizedSource) ??
       input.savedDependencyStatementIdsForDocument?.(snapshot);
+    assertCurrent();
     const artifact = analyzeMultiDocumentSource(snapshot, {
       declarationContributors: input.declarationContributors,
       ...(statementIds ? { statementIdByStatementIndex: statementIds } : {})
     });
+    assertCurrent();
     cache.set(artifact);
     return artifact;
   };
@@ -468,6 +473,7 @@ export const buildMultiDocumentImportGraph = async <Metadata = unknown>(
     stackDocumentIds: readonly DocumentId[],
     stackEdges: readonly MutableEdge[]
   ): Promise<MutableNode<Metadata>> => {
+    assertCurrent();
     const existing = nodes.get(artifact.source.documentId);
     if (existing) return existing;
 
@@ -500,7 +506,9 @@ export const buildMultiDocumentImportGraph = async <Metadata = unknown>(
         node.imports.push(edge);
         edges.push(edge);
 
+        assertCurrent();
         const loaded = await input.loader.loadSavedDependency(node.documentId, directive.importPath);
+        assertCurrent();
         if (loaded.status === "failed") {
           edge.status = "failed";
           edge.failureReason = loaded.reason;
@@ -558,6 +566,7 @@ export const buildMultiDocumentImportGraph = async <Metadata = unknown>(
           nextStackDocumentIds,
           [...stackEdges, edge]
         );
+        assertCurrent();
         if (edge.status === "cycle") {
           node.valid = false;
           continue;
@@ -578,6 +587,7 @@ export const buildMultiDocumentImportGraph = async <Metadata = unknown>(
       }
     }
 
+    assertCurrent();
     const publicApi = buildMultiDocumentPublicApiCatalog({
       documentId: node.documentId,
       declarations: artifact.declarations,
@@ -599,6 +609,7 @@ export const buildMultiDocumentImportGraph = async <Metadata = unknown>(
       const edge = node.imports.find(candidate => candidate.importIdentity.localIdentity === declaration.statementId && candidate.status === "resolved");
       return edge?.targetDocumentId ? nodes.get(edge.targetDocumentId)?.publicApi ?? null : null;
     });
+    assertCurrent();
     const sourceLexicalNamespace = artifact.imports.length === 0 ? artifact.sourceLexicalNamespace
       : bindDocumentRecordSemantics(artifact, dependencyArtifacts, externalNamespaceResolver);
     if (sourceLexicalNamespace !== artifact.sourceLexicalNamespace) node.artifact = { ...artifact, sourceLexicalNamespace };
@@ -612,20 +623,23 @@ export const buildMultiDocumentImportGraph = async <Metadata = unknown>(
     declarationContributors: input.declarationContributors,
     statementIdByStatementIndex: cachedRootIds ?? input.rootStatementIdByStatementIndex
   });
+  assertCurrent();
   const proposedRootIds = proposedRootArtifact.authoredStatementIds ?? proposedRootArtifact.statementIdByStatementIndex;
   const rootIdentityLease = cache.retainRootIdentityAuthority(input.root, proposedRootIds);
-  const rootArtifact = rootIdentityLease.statementIds === proposedRootIds
-    ? proposedRootArtifact
-    : analyzeMultiDocumentSource(input.root, {
-        rootPurpose: input.rootPurpose,
-        declarationContributors: input.declarationContributors,
-        statementIdByStatementIndex: rootIdentityLease.statementIds
-      });
-  const rootStatementIds = rootArtifact.authoredStatementIds ?? rootArtifact.statementIdByStatementIndex;
-  if (input.rootPurpose !== "formal-output") input.onRootIdentityAuthority?.(input.root, rootStatementIds);
   let rootNode: MutableNode<Metadata>;
   try {
+    const rootArtifact = rootIdentityLease.statementIds === proposedRootIds
+      ? proposedRootArtifact
+      : analyzeMultiDocumentSource(input.root, {
+          rootPurpose: input.rootPurpose,
+          declarationContributors: input.declarationContributors,
+          statementIdByStatementIndex: rootIdentityLease.statementIds
+        });
+    assertCurrent();
+    const rootStatementIds = rootArtifact.authoredStatementIds ?? rootArtifact.statementIdByStatementIndex;
+    if (input.rootPurpose !== "formal-output") input.onRootIdentityAuthority?.(input.root, rootStatementIds);
     rootNode = await visit(rootArtifact, [], []);
+    assertCurrent();
   } finally {
     rootIdentityLease.release();
   }
@@ -673,6 +687,11 @@ export const buildMultiDocumentImportGraph = async <Metadata = unknown>(
   };
 };
 
+// Standalone builds have no active-root owner and retain their old contract.
+export const buildMultiDocumentImportGraph = <Metadata = unknown>(
+  input: BuildMultiDocumentImportGraphInput<Metadata>
+): Promise<MultiDocumentImportGraph<Metadata>> => buildImportGraph(input, () => {});
+
 /**
  * Creates the member hook used by sourceLexicalNamespaceIndex for one importer
  * node. The source resolver has already proven alias visibility/source order;
@@ -693,6 +712,8 @@ export const createGraphExternalNamespaceResolver = <Metadata>(
   });
 };
 
+const supersededGraphBuild = Symbol("superseded import graph build");
+
 export type MultiDocumentGraphBuildResult<Metadata = unknown> =
   | { status: "current"; graph: MultiDocumentImportGraph<Metadata> }
   | { status: "stale" };
@@ -712,18 +733,27 @@ export class MultiDocumentGraphCoordinator<Metadata = unknown> {
   private readonly savedArtifactCache = new SavedDocumentArtifactCache<Metadata>();
 
   async rebuild(
-    input: BuildMultiDocumentImportGraphInput<Metadata>
+    input: BuildMultiDocumentImportGraphInput<Metadata>,
+    ownerIsCurrent?: () => boolean
   ): Promise<MultiDocumentGraphBuildResult<Metadata>> {
     const rootId = input.root.documentId;
+    if (ownerIsCurrent && !ownerIsCurrent()) return { status: "stale" };
     const requestRevision = (this.requestRevisionByRoot.get(rootId) ?? 0) + 1;
     this.requestRevisionByRoot.set(rootId, requestRevision);
-    const graph = await buildMultiDocumentImportGraph({
-      ...input,
-      cache: input.cache ?? this.savedArtifactCache
-    });
-    if (this.requestRevisionByRoot.get(rootId) !== requestRevision) return { status: "stale" };
-    this.install(graph);
-    return { status: "current", graph };
+    const isCurrent = () => this.requestRevisionByRoot.get(rootId) === requestRevision &&
+      (ownerIsCurrent === undefined || ownerIsCurrent());
+    const assertCurrent = () => {
+      if (!isCurrent()) throw supersededGraphBuild;
+    };
+    try {
+      const graph = await buildImportGraph({ ...input, cache: input.cache ?? this.savedArtifactCache }, assertCurrent);
+      assertCurrent();
+      this.install(graph);
+      return { status: "current", graph };
+    } catch (error) {
+      if (error === supersededGraphBuild || !isCurrent()) return { status: "stale" };
+      throw error;
+    }
   }
 
   graphForRoot(rootDocumentId: DocumentId): MultiDocumentImportGraph<Metadata> | undefined {
