@@ -117,7 +117,8 @@ const findModifierBrackets = (
         open = index;
         continue;
       }
-      if (char === "=" || char === "{") return null;
+      // A selector comes before group arguments, whose expressions may also contain brackets.
+      if (char === "(" || char === "=" || char === "{") return null;
       continue;
     }
     if (char === "]") return { open, close: index };

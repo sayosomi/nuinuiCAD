@@ -86,6 +86,38 @@ describe("drawing style batch assignment", () => {
       .replace("point Named =", "point Named [] ="));
   });
 
+  it.each([
+    ["group", "group [Guide]"],
+    ["group Named", "group Named [Guide]"],
+    ["group [/* keep selector comment */]", "group [/* keep selector comment */Guide]"]
+  ])("keeps indexed group arguments intact when adding a Style to %s (#1715)", (before, after) => {
+    const gate = "(visible: @numbers[0] > 0) { // keep gate comment";
+    const source = sourceLines(
+      "nui 1", "style Guide {", "  width: 2px,", "}",
+      "const numbers: number[] = [1]",
+      `${before} ${gate}`, "  point = coordinate(x: 0, y: 0)", "}"
+    );
+    const current = setup(source);
+    expect(current.parsed.diagnostics).toEqual([]);
+    const sourceStatementIndex = current.parsed.statements.findIndex((statement) => statement.kind === "group");
+    expect(sourceStatementIndex).toBeGreaterThanOrEqual(0);
+    const added = planAndApply({
+      source: current.source,
+      parsed: current.parsed,
+      targets: [{ sourceStatementIndex, sourceRevision: current.source.sourceRevision }],
+      operation: { kind: "add", modifierName: "Guide" }
+    });
+    expect(added.result.plan.changedTargetCount).toBe(1);
+    expect(added.source).toBe(source.replace(`${before} ${gate}`, `${after} ${gate}`));
+    const reparsed = setup(added.source, 18).parsed;
+    expect(reparsed.diagnostics).toEqual([]);
+    expect(reparsed.statements[sourceStatementIndex]).toMatchObject({
+      kind: "group",
+      name: before === "group Named" ? "Named" : "",
+      modifierNames: ["Guide"]
+    });
+  });
+
   it("adds one bare Style reference using the existing name formatter", () => {
     const source = sourceLines(
       "nui 1",
