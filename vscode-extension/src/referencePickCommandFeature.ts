@@ -53,7 +53,6 @@ import {
 import { referencePickTranslatorFor } from "./referencePickLocalization";
 import {
   createVscodeReferencePickSourceBridge,
-  type VscodeReferencePickAppliedHandoff,
   type VscodeReferencePickSourceBridge
 } from "./referencePickSourceBridge";
 import { normalizedOffsetFromRaw, normalizedSourceFor } from "./sourceOffsetAdapter";
@@ -105,17 +104,10 @@ type ActiveReferencePick = {
   graphPickResult?: import("../../src/vscode/referencePickProtocol").VscodeReferencePickStartedResult;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
   initialNumericPropertyDraft?: VscodeReferencePickNumericPropertyDraft;
-  preserveSourceFocus?: true;
   expectedTargetProof?: VscodeReferencePickTargetProof;
   browse?: true;
   webviewDisposable: vscode.Disposable;
   panelDisposable: vscode.Disposable;
-};
-
-type ReferencePickHistoryHandoff = VscodeReferencePickAppliedHandoff & {
-  editor: vscode.TextEditor;
-  endpoint: VscodeReferencePickCanvasEndpoint;
-  state: "confirmed" | "restored";
 };
 
 export type VscodeSourceTargetAvailability = {
@@ -885,7 +877,6 @@ export const registerVscodeReferencePickFeature = ({
 }): vscode.Disposable => {
   let nextRequestId = 1;
   let active: ActiveReferencePick | null = null;
-  let historyHandoff: ReferencePickHistoryHandoff | null = null;
   let contextUpdate: Promise<void> = Promise.resolve();
   let contextRefreshRevision = 0;
   let contextUpdateScheduled = false;
@@ -1051,10 +1042,6 @@ export const registerVscodeReferencePickFeature = ({
     if (disposeBridge) current.bridge?.dispose();
   };
 
-  const clearHistoryHandoff = (): void => {
-    historyHandoff = null;
-  };
-
   const cancelActive = (): void => {
     const current = active;
     if (!current) return;
@@ -1127,13 +1114,12 @@ export const registerVscodeReferencePickFeature = ({
       requestId: current.requestId,
       ...(current.browse ? { browse: true } : {}),
       normalizedSourceOffset: current.normalizedSourceOffset,
-      ...((!partialRepair || current.preserveSourceFocus) && current.initialDraftReferences !== undefined
+      ...(!partialRepair && current.initialDraftReferences !== undefined
         ? { initialDraftReferences: current.initialDraftReferences }
         : {}),
       ...(current.initialNumericPropertyDraft
         ? { initialNumericPropertyDraft: current.initialNumericPropertyDraft }
         : {}),
-      ...(current.preserveSourceFocus ? { preserveSourceFocus: true } : {}),
       ...(current.expectedTargetProof ? { expectedTargetProof: current.expectedTargetProof } : {}),
       ...(graphSemantic ? {
         semanticSnapshot: graphSemantic,
@@ -1194,7 +1180,6 @@ export const registerVscodeReferencePickFeature = ({
     current.bridge = bridge;
     if (!bridge.start()) {
       clearActive(true);
-      clearHistoryHandoff();
       void vscode.window.showErrorMessage(referencePickStartRejectedMessageFor(displayLanguageFor()));
       refreshContext(current.editor);
     }
@@ -1220,7 +1205,6 @@ export const registerVscodeReferencePickFeature = ({
     current.panelDisposable = current.endpoint.panel.onDidDispose(() => {
       if (active === current) {
         clearActive(true);
-        clearHistoryHandoff();
       }
     });
     void tryStartActive().catch(() => { if (active === current) cancelActive(); });
@@ -1251,29 +1235,19 @@ export const registerVscodeReferencePickFeature = ({
     const outcome = await bridge.handleResult(result);
     if (active !== current) return;
     if (outcome === "started") {
-      current.endpoint.panel.reveal(vscode.ViewColumn.Beside, current.preserveSourceFocus === true);
+      current.endpoint.panel.reveal(vscode.ViewColumn.Beside, false);
       return;
     }
     if (outcome === "ignored" || outcome === "active") return;
     if (outcome === "applied") {
-      const applied = bridge.appliedHandoff();
+      // The successful edit already belongs to native Source history.
+      // Completing Pick must not leave a session for Undo or Redo to replay.
       clearActive(false);
-      if (applied) {
-        historyHandoff = {
-          ...applied,
-          editor: current.editor,
-          endpoint: current.endpoint,
-          state: "confirmed"
-        };
-      } else {
-        clearHistoryHandoff();
-      }
       refreshContext(vscode.window.activeTextEditor);
       return;
     }
     if (outcome === "canceled") {
       clearActive(false);
-      clearHistoryHandoff();
       try {
         await vscode.window.showTextDocument(current.editor.document, {
           viewColumn: current.editor.viewColumn,
@@ -1289,7 +1263,6 @@ export const registerVscodeReferencePickFeature = ({
     }
     if (outcome === "rejected") {
       clearActive(false);
-      clearHistoryHandoff();
       void vscode.window.showErrorMessage(
         referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable")
       );
@@ -1297,45 +1270,12 @@ export const registerVscodeReferencePickFeature = ({
       return;
     }
     clearActive(false);
-    clearHistoryHandoff();
     const unchangedGraphSource = current.graphSemantic && current.editor.document.version === current.documentVersion &&
       normalizedSourceFor(current.editor.document.getText()) === current.graphSemantic.sourceText;
     void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())(
       unchangedGraphSource ? "referencePick.candidateUnavailable" : "referencePick.sourceChanged"
     ));
     refreshContext(vscode.window.activeTextEditor);
-  };
-
-  const startRestoredReferencePick = (handoff: ReferencePickHistoryHandoff): void => {
-    if (historyHandoff !== handoff || active) return;
-    if (
-      !isSupportedSourceEditor(handoff.editor) ||
-      !sameDocument(handoff.editor.document, handoff.endpoint.document) ||
-      handoff.editor.document.getText() !== handoff.preConfirmSource
-    ) {
-      clearHistoryHandoff();
-      return;
-    }
-
-    const documentVersion = handoff.editor.document.version;
-    const sourceSelection = handoff.editor.selection;
-    const current: ActiveReferencePick = {
-      editor: handoff.editor,
-      sourceSelection,
-      normalizedSourceOffset: handoff.normalizedSourceOffset,
-      documentVersion,
-      requestId: nextRequestId++,
-      endpoint: handoff.endpoint,
-      bridge: null,
-      ...(handoff.numericProperty ? {} : { initialDraftReferences: handoff.references }),
-      ...(handoff.numericProperty ? { initialNumericPropertyDraft: handoff.numericProperty } : {}),
-      preserveSourceFocus: true,
-      expectedTargetProof: handoff.targetProof,
-      webviewDisposable: { dispose: () => undefined },
-      panelDisposable: { dispose: () => undefined }
-    };
-    handoff.endpoint.panel.reveal(vscode.ViewColumn.Beside, true);
-    attachActive(current);
   };
 
   const command = vscode.commands.registerCommand(VSCODE_REFERENCE_PICK_COMMAND_ID, async () => {
@@ -1396,7 +1336,6 @@ export const registerVscodeReferencePickFeature = ({
     const initialNumericPropertyDraft = targetProof ? referencePickNumericPropertyDraftFor(targetProof) : null;
 
     cancelActive();
-    clearHistoryHandoff();
     const sourceSelection = editor.selection;
     const endpoint = await ensureCanvas(editor.document);
     if (!endpoint) {
@@ -1447,45 +1386,13 @@ export const registerVscodeReferencePickFeature = ({
   const documentChangeListener = vscode.workspace.onDidChangeTextDocument((event) => {
     if (event.contentChanges.length > 0) {
       const current = active;
-      const handoff = historyHandoff;
-      const sameActiveDocument = current && sameDocument(event.document, current.editor.document);
-      const sameHandoffDocument = handoff && sameDocument(event.document, handoff.editor.document);
-
-      if (sameActiveDocument && typeof current.bridge?.isApplying === "function" && current.bridge.isApplying()) {
-        // The bridge owns exactly this one edit. Its freshness listener is
-        // likewise suppressed while the native editor transaction is in flight.
-      } else if (sameHandoffDocument && handoff) {
-        const sourceText = event.document.getText();
-        const isOwnConfirmChange = event.document.version === handoff.documentVersion &&
-          sourceText === handoff.postConfirmSource;
-        const isMatchingUndo = handoff.state === "confirmed" &&
-          event.reason === vscode.TextDocumentChangeReason.Undo &&
-          event.document.version > handoff.documentVersion &&
-          sourceText === handoff.preConfirmSource;
-        const isMatchingRedo = handoff.state === "restored" &&
-          event.reason === vscode.TextDocumentChangeReason.Redo &&
-          event.document.version > handoff.documentVersion &&
-          sourceText === handoff.postConfirmSource;
-
-        if (isOwnConfirmChange) {
-          // The successful bridge edit may be observed after the bridge result
-          // is delivered. Keep the one-step handoff eligible in that case.
-        } else if (isMatchingUndo) {
-          historyHandoff = { ...handoff, state: "restored" };
-          startRestoredReferencePick(historyHandoff);
-        } else if (isMatchingRedo) {
+      if (current && sameDocument(event.document, current.editor.document)) {
+        // The bridge owns exactly this one edit. Ignore its native change
+        // while the transaction is in flight; other edits cancel active Pick.
+        if (typeof current.bridge?.isApplying !== "function" || !current.bridge.isApplying()) {
           cancelActive();
-          clearHistoryHandoff();
-        } else {
-          cancelActive();
-          clearHistoryHandoff();
+          void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.sourceChanged"));
         }
-      } else if (sameActiveDocument) {
-        cancelActive();
-        clearHistoryHandoff();
-        void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.sourceChanged"));
-      } else if (handoff) {
-        clearHistoryHandoff();
       }
     }
     const editor = vscode.window.activeTextEditor;
@@ -1493,7 +1400,6 @@ export const registerVscodeReferencePickFeature = ({
   });
   const closeListener = vscode.workspace.onDidCloseTextDocument((document) => {
     if (active && sameDocument(document, active.editor.document)) cancelActive();
-    if (historyHandoff && sameDocument(document, historyHandoff.editor.document)) clearHistoryHandoff();
     refreshContext(vscode.window.activeTextEditor);
   });
   const graphListener = activeVscodeMultiDocumentHost()?.onDiagnosticsChanged?.((uri) => {
@@ -1514,7 +1420,6 @@ export const registerVscodeReferencePickFeature = ({
       dispose: () => {
         contextRefreshRevision += 1;
         cancelActive();
-        clearHistoryHandoff();
         setSourceTargetContexts(unavailableSourceTargets());
       }
     }

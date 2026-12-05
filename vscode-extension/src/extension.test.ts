@@ -4334,17 +4334,36 @@ describe("VS Code production document lifecycle", () => {
       expect(recovery.computedGeometry).toContainEqual(expect.objectContaining({
         name: "Probe", kind: "line", start: expect.objectContaining({ x: 35, y: 0 })
       }));
-      const beforeUndo = replies.length;
-      await act(async () => applySource(source, 1)); // Simulated VS Code Undo event; not native GUI E2E.
-      await publicationFor(true);
-      await vi.waitFor(() => expect(replies.slice(beforeUndo)).toContainEqual(expect.objectContaining({
-        type: "referencePickStartRequest", mode: "target-bound", preserveSourceFocus: true,
-        initialDraftReferences: [{ base: "Visible", pointKey: "start" }]
-      })));
-      await act(async () => applySource(repaired, 2)); // Simulated Redo event.
-      await publicationFor(false);
-      expect(snippets).toHaveLength(1);
-      expect(doc.getText()).toBe(repaired);
+      // Simulate native document history reasons; this is not Human E2E.
+      // The same graph can become partial or healthy again, but neither
+      // transition is authority to reopen the now-completed Pick.
+      const applyHistoryWithoutPick = async (text: string, reason: 1 | 2, partial: boolean) => {
+        const before = replies.length;
+        const beforeRequests = requests.length;
+        const revealCount = panel!.reveal.mock.calls.length;
+        const showCount = mocks.showTextDocument.mock.calls.length;
+        const expectedVersion = doc.version + 1;
+        await act(async () => applySource(text, reason));
+        const current = await publicationFor(partial);
+        await vi.waitFor(() => expect(requests.slice(beforeRequests)).toContainEqual(expect.objectContaining({
+          type: "runtimeDiagnosticsPublication",
+          documentVersion: expectedVersion,
+          graphIdentity: expect.objectContaining({ graphRevision: current.graph.revision }),
+          runtimeGeometry: expect.objectContaining({
+            errors: partial ? expect.arrayContaining([expect.objectContaining({ elementName: "Probe" })]) : []
+          })
+        })));
+        await vi.waitFor(() => expect(pending.size).toBe(0));
+        expect(doc.version).toBe(expectedVersion);
+        expect(doc.getText()).toBe(text);
+        expect(replies.slice(before)).not.toContainEqual(expect.objectContaining({ type: "referencePickStartRequest" }));
+        expect(mounted!.container.querySelector("[data-reference-pick-ui]")).toBeNull();
+        expect(panel!.reveal).toHaveBeenCalledTimes(revealCount);
+        expect(mocks.showTextDocument).toHaveBeenCalledTimes(showCount);
+        expect(snippets).toHaveLength(1);
+      };
+      await applyHistoryWithoutPick(source, 1, true);
+      await applyHistoryWithoutPick(repaired, 2, false);
 
       // The same registered Source command must not be able to use the
       // retained last-good bare-Missing frame for a Source transaction.
