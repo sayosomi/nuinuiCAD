@@ -36,7 +36,8 @@ describe("DSL Canvas navigation queries", () => {
     const source = [
       "nui 1",
       "point Named = coordinate(x: 0, y: 0)",
-      "point = coordinate(x: 1, y: 1)"
+      "style Guide {", "  width: 2px,", "}",
+      "point [Guide] = coordinate(x: 1, y: 1)"
     ].join("\n");
     const compiled = compiledFor(source);
     const snapshot = snapshotFor(compiled);
@@ -57,8 +58,8 @@ describe("DSL Canvas navigation queries", () => {
       compiled,
       runtimeElementId: unnamed.id
     })).toEqual({
-      from: source.indexOf("point ="),
-      to: source.indexOf("point =") + "point".length
+      from: source.indexOf("point [Guide]"),
+      to: source.indexOf("point [Guide]") + "point".length
     });
     expect(owners.get(named.id)?.sourceStatementIndex).toBeDefined();
   });

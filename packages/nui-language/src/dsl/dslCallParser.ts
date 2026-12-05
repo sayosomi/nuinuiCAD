@@ -93,7 +93,7 @@ export type ParseDslConstructionInvocationOptions = {
   spec?: import("./dslConstructions").DslConstructionSpec;
 };
 
-export type ParseDslCallOptions = { opensBlock?: boolean };
+export type ParseDslCallOptions = { opensBlock?: boolean; requireStyleName?: boolean };
 
 export const CONSTRUCTION_CATEGORY_MISMATCH_CODE = "construction-category-mismatch";
 
@@ -368,7 +368,8 @@ export const parseNameWithModifiers = (
   source: string,
   span: DslSpan,
   diagnostics: DslCallDiagnostic[],
-  allowLayerMembership = false
+  allowLayerMembership = false,
+  allowAnonymousStyle = false
 ): ParsedNameWithModifiers => {
   const layerAt = allowLayerMembership ? topLevelWordIndex(source, "in", span.start, span.end) : -1;
   const nameAndStyleEnd = layerAt >= 0 ? layerAt : span.end;
@@ -382,8 +383,8 @@ export const parseNameWithModifiers = (
   }
 
   const nameSpan = trimSpan(source, span.start, listOpen);
-  if (nameSpan.start === nameSpan.end) {
-    diagnostic(diagnostics, "style参照は名前付きのgeometry / groupにのみ指定できます。", { start: listOpen, end: listOpen + 1 }, "style-reference-name-required");
+  if (!allowAnonymousStyle && nameSpan.start === nameSpan.end) {
+    diagnostic(diagnostics, "この宣言でstyle参照を指定するには名前が必要です。", { start: listOpen, end: listOpen + 1 }, "style-reference-name-required");
   }
   const close = matchingSquareClose(source, listOpen);
   if (close < 0 || close > nameAndStyleEnd) {
@@ -934,7 +935,7 @@ export const parseDslCallStatement = (
     }
     const name = category === "if"
       ? { ...parseName(logicalText, beforeCall), modifierNames: [], modifierNameSpans: [] }
-      : parseNameWithModifiers(logicalText, beforeCall, diagnostics, category === "group");
+      : parseNameWithModifiers(logicalText, beforeCall, diagnostics, category === "group", category === "group");
     const close = open >= 0 ? matchingClose(logicalText, open) : -1;
     const tail = close >= 0 ? trimSpan(logicalText, close + 1, headerEnd) : { start: headerEnd, end: headerEnd };
     if (close >= headerEnd && close >= 0) diagnostic(diagnostics, "呼び出しの「)」の後に余分なトークンがあります。", { start: headerEnd, end: close + 1 }, "trailing-token-after-call");
@@ -991,7 +992,8 @@ export const parseDslCallStatement = (
     logicalText,
     trimSpan(logicalText, afterCategory.start, equals),
     diagnostics,
-    isGeometryDeclarationCategory(category)
+    isGeometryDeclarationCategory(category),
+    isGeometryDeclarationCategory(category) && !options.requireStyleName
   );
   if (isGeometryDeclarationCategory(category) && isQuotedName(logicalText, name.nameSpan)) {
     diagnostic(

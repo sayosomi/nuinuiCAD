@@ -1,0 +1,23 @@
+nui 1
+style Guide {
+  color: muted,
+  lineType: dashed,
+}
+style Weight {
+  width: 2px,
+}
+style Accent {
+  color: accent,
+}
+style NoStroke {
+  width: 0px,
+}
+layer Finished
+group [Guide] {
+  line [Weight, Accent] in Finished = segment(start: (0, 0), end: (10, 0))
+  line [NoStroke] in Finished = segment(start: (0, 2), end: (10, 2))
+  line = segment(start: (0, 4), end: (10, 4), visible: false)
+  point [Accent] = coordinate(x: 2, y: 3)
+  text [Accent] = label(text: "note", anchor: none, size: 3)
+}
+line = segment(start: (0, 6), end: (10, 6))

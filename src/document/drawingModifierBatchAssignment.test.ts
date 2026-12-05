@@ -54,6 +54,70 @@ const modifierNamesFor = (source: string, name: string) => {
 };
 
 describe("drawing style batch assignment", () => {
+  it("adds and removes Style on exact anonymous and named headers atomically (#1715)", () => {
+    const original = sourceLines(
+      "nui 1", "style Guide {", "  width: 2px,", "}", "layer Finished",
+      "group {",
+      "  line in Finished = segment(start: (0, 0), end: (10, 0)) // keep",
+      "  line = segment(start: (0, 1), end: (10, 1))", "}",
+      "point Named = coordinate(x: 2, y: 3)"
+    );
+    const targetsFor = (current: ReturnType<typeof setup>) => current.parsed.statements.flatMap((statement, sourceStatementIndex) =>
+      [6, 7, 10].includes(statement.line) ? [{ sourceStatementIndex, sourceRevision: current.source.sourceRevision }] : []
+    );
+    const current = setup(original);
+    const targets = targetsFor(current);
+    expect(targets).toHaveLength(3);
+    const added = planAndApply({
+      source: current.source, parsed: current.parsed, targets: [...targets, targets[1]],
+      operation: { kind: "add", modifierName: "Guide" }
+    });
+    expect(added.result.plan.changedTargetCount).toBe(3);
+    expect(added.source).toBe(original.replace("group {", "group [Guide] {")
+      .replace("line in Finished", "line [Guide] in Finished")
+      .replace("point Named =", "point Named [Guide] ="));
+    const updated = setup(added.source, 18);
+    expect(updated.parsed.diagnostics).toEqual([]);
+    expect(planAndApply({
+      source: updated.source, parsed: updated.parsed, targets: targetsFor(updated),
+      operation: { kind: "remove", modifierName: "Guide" }
+    }).source).toBe(original.replace("group {", "group [] {")
+      .replace("line in Finished", "line [] in Finished")
+      .replace("point Named =", "point Named [] ="));
+  });
+
+  it.each([
+    ["group", "group [Guide]"],
+    ["group Named", "group Named [Guide]"],
+    ["group [/* keep selector comment */]", "group [/* keep selector comment */Guide]"]
+  ])("keeps indexed group arguments intact when adding a Style to %s (#1715)", (before, after) => {
+    const gate = "(visible: @numbers[0] > 0) { // keep gate comment";
+    const source = sourceLines(
+      "nui 1", "style Guide {", "  width: 2px,", "}",
+      "const numbers: number[] = [1]",
+      `${before} ${gate}`, "  point = coordinate(x: 0, y: 0)", "}"
+    );
+    const current = setup(source);
+    expect(current.parsed.diagnostics).toEqual([]);
+    const sourceStatementIndex = current.parsed.statements.findIndex((statement) => statement.kind === "group");
+    expect(sourceStatementIndex).toBeGreaterThanOrEqual(0);
+    const added = planAndApply({
+      source: current.source,
+      parsed: current.parsed,
+      targets: [{ sourceStatementIndex, sourceRevision: current.source.sourceRevision }],
+      operation: { kind: "add", modifierName: "Guide" }
+    });
+    expect(added.result.plan.changedTargetCount).toBe(1);
+    expect(added.source).toBe(source.replace(`${before} ${gate}`, `${after} ${gate}`));
+    const reparsed = setup(added.source, 18).parsed;
+    expect(reparsed.diagnostics).toEqual([]);
+    expect(reparsed.statements[sourceStatementIndex]).toMatchObject({
+      kind: "group",
+      name: before === "group Named" ? "Named" : "",
+      modifierNames: ["Guide"]
+    });
+  });
+
   it("adds one bare Style reference using the existing name formatter", () => {
     const source = sourceLines(
       "nui 1",

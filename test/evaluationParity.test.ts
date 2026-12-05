@@ -8076,6 +8076,32 @@ line Extended = from(source: extended)`);
     expect(rust.computedGeometry.has(disabled!.id)).toBe(false);
   }, 30000);
 
+  it("matches TS/Rust explicit Style cascade for anonymous geometry (#1715)", () => {
+    const fixture = readParityFixture(repoRoot, "nui1-anonymous-drawing-modifiers.nui");
+    const options = optionsFor(fixture);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+    expect(fixture.elements.every(element => element.name === "")).toBe(true);
+    expect(new Set(fixture.elements.map(element => element.id)).size).toBe(fixture.elements.length);
+    const [styled, noStroke, hidden, control] = fixture.elements.filter(element => element.type === "line");
+    for (const payload of [tsPayload, rustPayload]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.effectiveDrawingModifierStrokes?.get(styled.id)).toEqual({
+        widthPx: 2, style: "dashed", color: { kind: "themeRole", role: "accent" }
+      });
+      expect(result.effectiveDrawingModifierStrokes?.get(noStroke.id)).toEqual({
+        widthPx: 0, style: "dashed", color: { kind: "themeRole", role: "muted" }
+      });
+      expect(result.computedGeometry.has(noStroke.id)).toBe(true);
+      expect(result.effectiveVisibleElementIds).not.toContain(hidden.id);
+      expect(result.computedGeometry.has(hidden.id)).toBe(true);
+      expect(result.effectiveDrawingModifierStrokes?.get(control.id)).toBeUndefined();
+    }
+  }, 30000);
+
   it("asserts nui1 builtin scalar values and runtime errors in both evaluators", () => {
     const fixture = readParityFixture(repoRoot, "nui1-builtin-functions.nui");
     const options = optionsFor(fixture);

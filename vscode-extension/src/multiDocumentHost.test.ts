@@ -5745,7 +5745,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const rootSource = [
       "nui 1",
       "import \"./missing.nui\" as missing",
-      "group [ {"
+      "for [ {"
     ].join("\n");
     const root = documentFor(rootPath, rootSource);
     mocks.textDocuments = [root];
@@ -5760,11 +5760,13 @@ describe("VS Code multi-document host lifecycle", () => {
 
     const state = host.diagnosticsStateFor(root);
     if (state.status === "current" && state.owner === "multi-document") {
-      const groupOpenOffset = rootSource.indexOf("[");
-      const atGroup = state.snapshot.diagnostics.filter((diagnostic) => diagnostic.location.range.from === groupOpenOffset);
-      expect(atGroup).toHaveLength(2);
-      expect(new Set(atGroup.map((diagnostic) => diagnostic.message)).size).toBe(2);
-      expect(atGroup.every((diagnostic) => diagnostic.code !== undefined && diagnostic.presentation !== undefined)).toBe(true);
+      const headerOpenOffset = rootSource.indexOf("[");
+      const atHeader = state.snapshot.diagnostics.filter((diagnostic) => diagnostic.location.range.from === headerOpenOffset);
+      expect(atHeader.map(diagnostic => diagnostic.code).sort()).toEqual([
+        "invalid-for-header", "style-reference-list-unclosed", "style-reference-name-required"
+      ]);
+      expect(new Set(atHeader.map(diagnostic => diagnostic.message)).size).toBe(3);
+      expect(atHeader.every((diagnostic) => diagnostic.code !== undefined && diagnostic.presentation !== undefined)).toBe(true);
     }
     host.dispose();
   });

@@ -1447,6 +1447,9 @@ the parser.
 Effective properties cascade from outer group to inner group to element. Within
 each owner, assigned Styles are applied left to right. The cascade merges each
 property independently and starts from `1px solid foreground`.
+The selector list may follow the category keyword directly on an anonymous
+drawable or group, for example `line [Guide] = segment(...)` or
+`group [Guide] { ... }`. It never gives the declaration a reference name.
 
 An explicit width of `0px` (including decimal zero such as `0.0px`) is retained
 as the effective width and suppresses ordinary geometry strokes in Canvas,
