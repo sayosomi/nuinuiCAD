@@ -131,6 +131,11 @@ export type CanvasHostAdapter = {
   spacePrimaryPanEnabled?: boolean;
   publishCanvasReferenceCopyReady?: (ready: boolean) => void;
   canvasReferenceCopyPopupOpen?: boolean;
+  /** A separate, presentation-only gesture. Never updates normal selection. */
+  staleReferenceCopy?: {
+    onSelect: (id: ElementId | null) => void;
+    highlightedElementId: ElementId | null;
+  };
   /** Optional host projection for the semantic context of the latest right click. */
   canvasContextMenuData?: string;
   publishCanvasContextMenu?: (context: {

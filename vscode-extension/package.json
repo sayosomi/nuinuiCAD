@@ -488,7 +488,7 @@
         },
         {
           "command": "nuinuiCAD.copyCanvasReference",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasCanCopyReference",
+          "when": "webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && nuinuiCAD.canvasCanCopyReference",
           "group": "1_modification@5"
         },
         {

@@ -4636,7 +4636,8 @@ export const activate = (
     if (!session?.referenceCopy || benchmarkConfig) return;
     if (context === undefined) return session.referenceCopy.open();
     if (typeof context !== "object" || context === null || !("webviewSection" in context) ||
-      context.webviewSection !== "element" || !("nuinuiCAD.canvasReferenceCopyGeneration" in context) ||
+      (context.webviewSection !== "element" && context.webviewSection !== "staleReferenceCopy") ||
+      !("nuinuiCAD.canvasReferenceCopyGeneration" in context) ||
       typeof context["nuinuiCAD.canvasReferenceCopyGeneration"] !== "number" ||
       !("nuinuiCAD.canvasReferenceCopyDocument" in context) ||
       context["nuinuiCAD.canvasReferenceCopyDocument"] !== session.hostDocumentUri ||

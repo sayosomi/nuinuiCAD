@@ -121,7 +121,7 @@ export type VscodeWebviewSurfaceKind = (typeof vscodeWebviewSurfaceKinds)[number
 
 export const vscodeWebviewSurfaceDataAttribute = "data-nuinui-surface";
 
-export type VscodeCanvasContextMenuKind = "blank" | "element" | "ribbon";
+export type VscodeCanvasContextMenuKind = "blank" | "element" | "ribbon" | "staleReferenceCopy";
 
 export type VscodeCanvasPointer = { x: number; y: number };
 
@@ -172,7 +172,7 @@ export const vscodeCanvasContextDataFor = (
   displayState?: VscodeCanvasDisplayState,
   referenceCopy?: { generation: number; documentUri: string; incarnationId: string }
 ): string => vscodeWebviewContextDataFor(kind, {
-  ...(kind === "element" && referenceCopy ? {
+  ...((kind === "element" || kind === "staleReferenceCopy") && referenceCopy ? {
     "nuinuiCAD.canvasCanCopyReference": true,
     "nuinuiCAD.canvasReferenceCopyGeneration": referenceCopy.generation,
     "nuinuiCAD.canvasReferenceCopyDocument": referenceCopy.documentUri,
