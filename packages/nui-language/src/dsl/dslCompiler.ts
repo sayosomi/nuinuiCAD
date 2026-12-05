@@ -18,7 +18,6 @@ import type {
   NumericValue,
   PointAnchor,
   PrintOutput,
-  PrintPaperSizeId,
   OutputLayerReference,
   SvgOutput,
   VisibilityProfile,
@@ -53,7 +52,7 @@ import type { TransformationOperation, TransformationRecipe, TransformationStage
 import { transformationElementType, transformationPrefixName, resolveTransformationStageSelection } from "./transformationRecipes";
 import { isKnownNumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import { encodeIdentityTuple } from "../document/identityTuple";
-import { placeMirrorAttrKey } from "./dslPrintLayoutAttributes";
+import { normalizePlaceMirrorValue, placeMirrorAttrKey, placeMirrorValues, printOrientationValues, printPaperOptions, printPaperValues } from "./dslPrintLayoutAttributes";
 
 const attr = (attrs: DslAttribute[], key: string) =>
   attrs.find((item) => item.key === key)?.value;
@@ -1796,12 +1795,10 @@ export const buildSourceOutputModel = ({
         ? angleValue
         : ((angleLiteral.value % 360) + 360) % 360;
       const mirrorToken = attr(member.attrs, placeMirrorAttrKey) ?? "false";
-      const mirrorValue = mirrorToken === "both"
-        ? "both"
-        : booleanValue(mirrorToken);
+      const mirrorValue = normalizePlaceMirrorValue(mirrorToken);
       if (mirrorValue === null) diagnostics.push(diagnostic(
         member.line,
-        "place mirror は false / true / both で指定してください。",
+        `place mirror は ${placeMirrorValues.join(" / ")} で指定してください。`,
         "invalid-place-mirror"
       ));
       const scaleLiteral = scaleSource === undefined ? null : numericLiteral(scaleSource);
@@ -1846,10 +1843,6 @@ export const buildSourceOutputModel = ({
   }
 
   const layoutById = new Map(layouts.map((layout) => [layout.id, layout]));
-  const paperDimensions: Record<PrintPaperSizeId, { width: number; height: number }> = {
-    a4: { width: 210, height: 297 },
-    a3: { width: 297, height: 420 }
-  };
   for (const [statementIndex, statement] of statements.entries()) {
     if (!includeStatement(statement, statementIndex) || (statement.kind !== "print" && statement.kind !== "svg")) continue;
     const outputId = sourceIdAt(stableStatementIdByIndex, statementIndex);
@@ -1863,16 +1856,17 @@ export const buildSourceOutputModel = ({
     const layers = outputLayerReferences(statement, statementIndex, sourceNamespace, diagnostics);
     if (statement.kind === "print") {
       const paperSource = attr(statement.attrs, "paper") ?? "a4";
-      const paper = paperSource as PrintPaperSizeId;
-      if (paper !== "a4" && paper !== "a3") diagnostics.push(diagnostic(
+      const paper = printPaperOptions.find(option => option.id === paperSource);
+      if (!paper) diagnostics.push(diagnostic(
         statement.line,
-        "print paper は a4 または a3 で指定してください。",
+        `print paper は ${printPaperValues.join(" または ")} で指定してください。`,
         "invalid-print-paper"
       ));
       const orientationSource = attr(statement.attrs, "orientation") ?? "portrait";
-      if (orientationSource !== "portrait" && orientationSource !== "landscape") diagnostics.push(diagnostic(
+      const orientation = printOrientationValues.find(option => option === orientationSource);
+      if (!orientation) diagnostics.push(diagnostic(
         statement.line,
-        "orientation は portrait / landscape で指定してください。",
+        `orientation は ${printOrientationValues.join(" / ")} で指定してください。`,
         "invalid-print-orientation"
       ));
       const overlapAttribute = statement.attrs.find((item) => item.key === "overlap");
@@ -1883,14 +1877,13 @@ export const buildSourceOutputModel = ({
         "print overlap は 0 以上で指定してください。",
         "invalid-print-overlap"
       ));
-      if (overlapLiteral !== null && overlapLiteral.finite && (paper === "a4" || paper === "a3")) {
-        const base = paperDimensions[paper];
-        const width = orientationSource === "landscape" ? base.height : base.width;
-        const height = orientationSource === "landscape" ? base.width : base.height;
+      if (overlapLiteral !== null && overlapLiteral.finite && paper) {
+        const width = orientation === "landscape" ? paper.heightMm : paper.widthMm;
+        const height = orientation === "landscape" ? paper.widthMm : paper.heightMm;
         if (width - overlapLiteral.value * 2 <= 0 || height - overlapLiteral.value * 2 <= 0) {
           const overlapUpperBound = Math.min(width, height) / 2;
-          const paperLabel = paper === "a4" ? "A4" : "A3";
-          const orientationLabel = orientationSource === "landscape" ? "landscape" : "portrait";
+          const paperLabel = paper.id.toUpperCase();
+          const orientationLabel = orientation ?? "portrait";
           diagnostics.push({
             ...diagnostic(
               statement.line,
@@ -1910,8 +1903,8 @@ export const buildSourceOutputModel = ({
         name: statement.name,
         layoutId,
         layers,
-        paper: paper === "a3" ? "a3" : "a4",
-        orientation: orientationSource === "landscape" ? "landscape" : "portrait",
+        paper: paper?.id ?? "a4",
+        orientation: orientation ?? "portrait",
         overlap: normalizedNumeric(overlapSource, elements, nameContext)
       });
     } else {

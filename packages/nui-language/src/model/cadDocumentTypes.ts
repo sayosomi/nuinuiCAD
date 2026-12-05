@@ -1,6 +1,7 @@
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { ScalarType } from "../scalars/types";
 import type { DslNonArrayValueType } from "../dsl/dslValueTypes";
+import type { printOrientationValues, printPaperOptions } from "../dsl/dslPrintLayoutAttributes";
 
 export type ElementId = string;
 
@@ -91,7 +92,8 @@ export type NumericExpression = {
 
 export type NumericValue = number | NumericExpression;
 
-export type PrintPaperSizeId = "a4" | "a3";
+export type PrintPaperSizeId = (typeof printPaperOptions)[number]["id"];
+export type PrintOrientation = (typeof printOrientationValues)[number];
 
 export type LayoutOrigin =
   | { kind: "localOrigin" }
@@ -123,7 +125,7 @@ export type PrintOutput = {
   layoutId: string;
   layers: OutputLayerReference[];
   paper: PrintPaperSizeId;
-  orientation: "portrait" | "landscape";
+  orientation: PrintOrientation;
   overlap: NumericValue;
 };
 
