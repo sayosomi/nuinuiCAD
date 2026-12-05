@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { isAbsolute, join, resolve } from "node:path";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { parsePdf } from "../../test/pdfArtifactInspector";
 import type { EvaluationPayload } from "../geometry/evaluationPayload";
@@ -83,8 +83,12 @@ describe("PDF-only canonical composition (#1795)", () => {
   beforeAll(() => {
     artifacts = retain ? resolve(retain) : mkdtempSync(join(tmpdir(), "nuinui-1795-"));
     mkdirSync(artifacts, { recursive: true });
-    execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], { timeout: 120_000, stdio: "inherit" });
-    binary = resolve(process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target", "debug", process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio");
+    const snapshot = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof snapshot !== "string" || !isAbsolute(snapshot) || !statSync(snapshot).isFile()) {
+      throw new Error("#1795 requires the provisioned Rust stdio snapshot executable");
+    }
+    accessSync(snapshot, constants.X_OK);
+    binary = snapshot;
   }, 130_000);
   afterAll(() => {
     if (artifacts && !retain) rmSync(artifacts, { recursive: true, force: true });
