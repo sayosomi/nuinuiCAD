@@ -13131,7 +13131,7 @@ it("#1760 production activation and Source events reuse the ordinary analysis se
   expect(observationInstrumentation.languageSessions).toEqual(sessions);
 });
 
-it.each([false, true])("#1918 native open does not run quality lint (import=%s)", async (imported) => {
+it.each([false, true])("#1918 native open, Canvas authority and live Observation do not run quality lint (import=%s)", async (imported) => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1918-"));
   try {
     const singleton = "nui 1\nconst Unused: number = 42\n";
@@ -13160,6 +13160,19 @@ it.each([false, true])("#1918 native open does not run quality lint (import=%s)"
       });
       expect(mocks.diagnosticCollections[0]?.entries.has(document.uri.toString())).toBe(true);
     });
+    expect(dslLintCallsForTest(source)).toEqual([0, 0]);
+    const native = document as unknown as vscode.TextDocument;
+    const panel = openPanelFor();
+    await messageHandlerFor(panel)({ type: "webviewReady" });
+    expect(host!.canvasOpenMeasurementAuthorityFor(native)).toMatchObject({
+      graphValid: true, resolvedImportCount: imported ? 1 : 0, documentVersion: document.version
+    });
+    observationInstrumentation.diagnosticCallSites.length = 0;
+    expect(vscodeObservationState.snapshot().documents).toContainEqual(expect.objectContaining({
+      documentUri: document.uri.toString()
+    }));
+    expect(observationInstrumentation.diagnosticCallSites.some(site => site.includes("observationHostDocuments")))
+      .toBe(true);
     expect(dslLintCallsForTest(source)).toEqual([0, 0]);
   } finally {
     await rm(folder, { recursive: true, force: true });
@@ -13246,12 +13259,33 @@ it.each([false, true])("#1918 publishes only explicit current warnings and prese
     expect(codes()).toContain("unused-drawing-style");
     if (imported) expect(codes()).toContain("unused-import");
 
+    // Use a distinct valid edited Source too. A broken Source alone could
+    // skip lint for an unrelated error-recovery reason.
+    const validEdit = "// A valid edit of the current Source";
     doc.version++;
-    doc.setSourceText(source + "\r\nconst broken: number = 8 + missing");
+    doc.setSourceText(source + "\r\n" + validEdit);
+    emitDocumentChange(doc);
+    await ready();
+    await vi.waitFor(() => expect(codes()).toContain("unused-drawing-style"));
+    expect(lint()).toEqual([]);
+    expect(dslLintCallsForTest(normalized + "\n" + validEdit)).toEqual([0, 0]);
+    if (imported) expect(codes()).toContain("unused-import");
+
+    doc.version++;
+    const brokenLine = "const broken: number = 8 + missing";
+    doc.setSourceText(source + "\r\n" + brokenLine);
     emitDocumentChange(doc);
     expect(lint()).toEqual([]);
     await ready();
-    expect(codes()).toContain("undefined-binding");
+    await vi.waitFor(() => expect(entries()).toContainEqual(expect.objectContaining({
+      code: "undefined-binding", severity: 0,
+      range: expect.objectContaining({
+        start: expect.objectContaining({ line: lines.length, character: brokenLine.indexOf("missing") }),
+        end: expect.objectContaining({ line: lines.length, character: brokenLine.length })
+      })
+    })));
+    expect(dslLintCallsForTest(normalized + "\n" + brokenLine)).toEqual([0, 0]);
+    expect(dslLintCallsForTest(normalized)).toEqual([2, 2]);
     await inspect!();
     expect(mocks.showWarningMessage).toHaveBeenCalledWith("Cannot find unused items in the current Source.");
     expect(codes()).toContain("undefined-binding");
@@ -13263,6 +13297,7 @@ it.each([false, true])("#1918 publishes only explicit current warnings and prese
     await ready();
     expect(codes()).not.toContain("undefined-binding");
     expect(lint()).toEqual([]);
+    expect(dslLintCallsForTest(normalized)).toEqual([2, 2]);
     await inspect!();
     expect(lint().map(warning => warning.code)).toEqual(lintCodes);
     mocks.textDocuments = [unrelated];
@@ -13380,6 +13415,113 @@ it("#1918 rejects superseded inspections and removes warnings when saved graph a
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+it.each(["A→B→A", "close/reopen", "another Source", "disposal"] as const)(
+  "#1918 drops a completed-but-unpublished inspection after %s",
+  async (transition) => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1918-lifetime-"));
+    let release: ((valid: boolean) => void) | undefined;
+    let older: Promise<unknown> | undefined;
+    try {
+      const library = join(folder, "library.nui");
+      const otherLibrary = join(folder, "other.nui");
+      await writeFile(library, "nui 1\nexport module Public() {\n}\n");
+      await writeFile(otherLibrary, "nui 1\nexport module Other() {\n}\n");
+      const sourceFor = (name: string) => [
+        "nui 1", 'import "./library.nui" as lib', 'import "./other.nui" as other',
+        `const ${name}: number = 42`, "instance Use = lib::Public()"
+      ].join("\n");
+      const pathA = join(folder, "a.nui");
+      const pathB = join(folder, "b.nui");
+      const sourceA = sourceFor("Original");
+      const sourceB = sourceFor("Replacement");
+      await writeFile(pathA, sourceA);
+      await writeFile(pathB, sourceB);
+      const docA = documentFor(pathA, `file://${pathA}`, sourceA);
+      const docB = documentFor(pathB, `file://${pathB}`, sourceB);
+      const context = setup(false, editorFor(docA), [docA, docB], undefined, undefined, activateProductionEntry);
+      const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+      const collection = mocks.diagnosticCollections[0]!;
+      const entriesFor = (doc: TestDocument) =>
+        (collection.entries.get(doc.uri.toString()) ?? []) as vscode.Diagnostic[];
+      const warningsFor = (doc: TestDocument) =>
+        entriesFor(doc).filter(item => item.code === "unused-typed-declaration").map(item => item.message);
+      const ready = async (doc: TestDocument) => {
+        await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument)).toMatchObject({
+          status: "current", owner: "multi-document", documentVersion: doc.version
+        }));
+      };
+      const show = (doc: TestDocument) => {
+        const editor = editorFor(doc);
+        mocks.activeTextEditor = editor;
+        mocks.visibleTextEditors = [editor];
+        mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+        for (const listener of mocks.activeEditorListeners) listener(editor);
+      };
+      await ready(docA);
+      const inspect = commandHandlerFor("nuinuiCAD.findUnusedItems")!;
+      const proof = host.isSavedGraphSnapshotCurrent.bind(host);
+      const gated = new Promise<boolean>(resolve => { release = resolve; });
+      const spy = vi.spyOn(host, "isSavedGraphSnapshotCurrent")
+        .mockImplementationOnce(proof)
+        .mockImplementationOnce(() => gated);
+      older = Promise.resolve(inspect());
+      await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+      expect(warningsFor(docA)).toEqual([]);
+
+      let replacement = docA;
+      let expected = "Declaration 'Original' is not used anywhere.";
+      if (transition === "A→B→A") {
+        docA.version++;
+        docA.setSourceText(sourceA + "\nconst Invalid: number = missing");
+        emitDocumentChange(docA);
+        await ready(docA);
+        await vi.waitFor(() => expect(entriesFor(docA)).toContainEqual(expect.objectContaining({
+          code: "undefined-binding", severity: 0
+        })));
+        docA.version++;
+        docA.setSourceText(sourceA);
+        emitDocumentChange(docA);
+      } else if (transition === "close/reopen") {
+        mocks.textDocuments = [docB];
+        emitDocumentClose(docA);
+        replacement = documentFor(pathA, `file://${pathA}`, sourceB);
+        await writeFile(pathA, sourceB);
+        mocks.textDocuments = [replacement, docB];
+        show(replacement);
+        emitDocumentOpen(replacement);
+        expected = "Declaration 'Replacement' is not used anywhere.";
+      } else {
+        replacement = docB;
+        show(docB);
+        expected = "Declaration 'Replacement' is not used anywhere.";
+      }
+
+      await ready(replacement);
+      await inspect();
+      expect(warningsFor(replacement)).toEqual([expected]);
+      expect(entriesFor(replacement)).toContainEqual(expect.objectContaining({ code: "unused-import", severity: 1 }));
+      if (transition === "disposal") {
+        for (const subscription of context.subscriptions.splice(0)) subscription.dispose();
+      }
+      const effects = [collection.set.mock.calls.length, collection.delete.mock.calls.length,
+        mocks.showWarningMessage.mock.calls.length];
+      release!(true);
+      await older;
+      expect([collection.set.mock.calls.length, collection.delete.mock.calls.length,
+        mocks.showWarningMessage.mock.calls.length]).toEqual(effects);
+      if (transition !== "disposal") {
+        expect(warningsFor(replacement)).toEqual([expected]);
+        expect(entriesFor(replacement)).toContainEqual(expect.objectContaining({ code: "unused-import", severity: 1 }));
+      }
+      if (transition === "another Source") expect(warningsFor(docA)).toEqual([]);
+    } finally {
+      release?.(false);
+      await older;
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+);
 
 it.each([{ label: "short", points: 1 }, { label: "1506 lines", points: 375 }])(
   "#1848 compiles one shared local edit through the production host ($label)",

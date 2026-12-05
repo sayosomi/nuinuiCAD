@@ -678,6 +678,7 @@ export const activate = (
     diagnostics: vscode.Diagnostic[];
   }>();
   const unusedItemsRequestByDocument = new WeakMap<vscode.TextDocument, object>();
+  let latestUnusedItemsRequest: object | undefined;
   let unusedItemsDisposed = false;
   const multiDocumentDiagnosticsByRoot = new Map<string, Map<string, vscode.Diagnostic[]>>();
   const compilerFailuresByDocument = new WeakMap<vscode.TextDocument, {
@@ -1773,6 +1774,7 @@ export const activate = (
     const normalizedSource = normalizedSourceFor(rawSource);
     const request = {};
     unusedItemsRequestByDocument.set(document, request);
+    latestUnusedItemsRequest = request;
 
     const requestIsCurrent = (): boolean =>
       !unusedItemsDisposed &&
@@ -1781,8 +1783,14 @@ export const activate = (
       documentKey(document) === key &&
       document.version === version &&
       document.getText() === rawSource;
+    // A newer inspection in another Source supersedes pending work, not
+    // warnings already published for a still-current document.
+    const canFinishRequest = (): boolean =>
+      latestUnusedItemsRequest === request &&
+      activeNuiTextEditorForCommand()?.document === document &&
+      requestIsCurrent();
     const reportUnavailable = () => {
-      if (!requestIsCurrent()) return;
+      if (!canFinishRequest()) return;
       if (explicitUnusedItemsByUri.delete(key)) refreshDiagnosticCollectionFor(new Set([key]));
       const japanese = extensionDisplayLanguage().toLowerCase().split("-")[0] === "ja";
       void vscode.window.showWarningMessage(japanese
@@ -1835,7 +1843,8 @@ export const activate = (
         return false;
       }
     };
-    if (!isCurrent() || graph && (!(await proveSavedGraph()) || !isCurrent())) {
+    const canPublish = () => canFinishRequest() && isCurrent();
+    if (!canPublish() || graph && (!(await proveSavedGraph()) || !canPublish())) {
       reportUnavailable();
       return;
     }
@@ -1848,7 +1857,7 @@ export const activate = (
       .map(warning => toVscodeDiagnostic(document, warning));
     // Saved bytes can change while lint is computing, before VS Code's
     // watcher publishes an invalidation. Re-prove them at the commit boundary.
-    if (!available || !isCurrent() || graph && (!(await proveSavedGraph()) || !isCurrent())) {
+    if (!available || !canPublish() || graph && (!(await proveSavedGraph()) || !canPublish())) {
       reportUnavailable();
       return;
     }
@@ -1858,6 +1867,7 @@ export const activate = (
   const unusedItemsLifecycle = {
     dispose: () => {
       unusedItemsDisposed = true;
+      latestUnusedItemsRequest = undefined;
       explicitUnusedItemsByUri.clear();
     }
   };
