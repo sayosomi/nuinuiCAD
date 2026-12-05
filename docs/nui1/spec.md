@@ -1823,9 +1823,11 @@ two-point axis reflects every line-like source independently. Each source keeps
 its own segment order and orientation; line endpoints, Bezier controls, arc
 radius, and signed sweep are reflected without connecting different sources or
 adding segments. `baseLines` accepts individual line-like references and named
-`path[]` values. In this argument only, a literal `@Group` selector recursively
-collects line-like descendants of that lexical group and may be mixed with
-individual inputs. It does not make a group into a `path` or `path[]` value.
+`path[]` values. In this argument only, an ordinary Group reference recursively
+collects line-like descendants of that lexical group. The inline list may mix
+group references, individual paths, and named path arrays in the authored
+order. Prefixing a Group with `@` is invalid. An ordinary Group reference does
+not make the group into a `path` or `path[]` value.
 The declaration is the single preview owner. Each reflected element takes the
 effective stroke and fill of its own source. Only paint properties specified by
 a Style assigned directly to the mirror declaration override the source;
@@ -2239,9 +2241,10 @@ const sources: path[] = [肩線, 脇線]
 
 `mirrorCopy.baseLines` also accepts individual line-like references and named
 `path[]` values. Its inline list has one additional mirrorCopy-only form:
-`@Group` recursively selects line-like descendants and may be mixed with
-individual references. This selector is not a `path[]` member and is rejected
-in every other geometry-array consumer.
+a bare Group reference recursively selects line-like descendants and may be
+mixed with individual paths and named path arrays there. It remains invalid to
+put a Group into a `path[]` declaration or pass it to another geometry-array
+consumer.
 
 A named array reference remains a named reference in source; canonical
 formatting does not flatten it into an inline literal. Transformation target

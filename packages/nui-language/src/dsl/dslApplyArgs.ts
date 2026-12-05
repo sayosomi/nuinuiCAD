@@ -25,8 +25,7 @@ import {
 } from "./dslReferences";
 import type { RuntimeGeometryInputTarget } from "./moduleGeometryRuntimeLowering";
 import { parseDslSourceReference } from "./dslReferenceTokens";
-import { parseDslReferenceToken } from "./dslReferenceTokens";
-import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { splitDslList, splitDslRecords, unquoteDslString } from "./dslTokens";
 import type { DslDiagnostic, DslSpan } from "./dslTypes";
 import type { ScannedArg } from "./dslArgScanner";
@@ -458,49 +457,68 @@ export const applyArgs = (
   const mirrorCopyGroupReferenceList = (value: string, sourceSpan: DslSpan): string[] | null => {
     if (next.type !== "symmetricCopyLine") return null;
     const items = referenceListItems(value);
-    if (!items.some((item) => item.text.trim().startsWith("@"))) return null;
     const lexical = resolvers.index.sourceLexicalResolution;
     const statementIndex = lexical?.statementIndexByElementId.get(next.id);
-    if (!lexical || statementIndex === undefined) return null;
+    const groups = items.map(({ text }) => lexical && statementIndex !== undefined
+      ? resolveMirrorCopyGroupReference(lexical.sourceNamespace, statementIndex, text)
+      : null);
+    if (!groups.some(Boolean) && !items.some(item => item.text.trim().startsWith("@"))) return null;
     const ids: string[] = [];
-    for (const item of items) {
-      const token = item.text.trim();
+    const targets: RuntimeGeometryInputTarget[] = [];
+    let hasInputTargets = false;
+    const appendDrawable = (id: string) => {
+      ids.push(id);
+      targets.push({ kind: "drawable", elementId: id, geometryType: "line" });
+    };
+    for (const [index, item] of items.entries()) {
+      const selector = item.text.trim();
       const itemSpan = {
         start: sourceSpan.start + item.offset,
         end: sourceSpan.start + item.offset + item.text.length
       };
-      if (!token.startsWith("@")) {
-        ids.push(lineReferenceId(item.text, "baseLineIds", itemSpan));
-        continue;
-      }
-      const selector = token.slice(1).trim();
-      const path = parseDslReferenceToken(selector);
-      const lookup = resolveSourceLexicalPath(lexical.sourceNamespace, statementIndex, path);
-      if (lookup.kind !== "resolved" || lookup.declaration.kind !== "group") {
-        const code = lookup.kind === "ambiguous"
-          ? "mirror-copy-group-ambiguous"
-          : lookup.kind === "forward"
-            ? "mirror-copy-group-forward"
-            : lookup.kind === "undefined"
-              ? "mirror-copy-group-undefined"
-              : "mirror-copy-selector-not-group";
+      const group = groups[index];
+      if (selector.startsWith("@") || (group && !group.bare)) {
         diagnostics.push({
+          ...(group && !group.bare ? invalidMirrorCopyGroupReference : legacyMirrorCopyGroupSelector),
           severity: "error",
           line: resolvers.line,
           column: itemSpan.start + 1,
-          code,
-          message: lookup.kind === "resolved"
-            ? `「@${selector}」はgroup declarationを指していません。`
-            : `mirrorCopy group selector「@${selector}」を現在の lexical scope で解決できません。`,
-          presentation: { key: `diagnostic.${code}`, parameters: { reference: `@${selector}` } },
           logicalSpan: itemSpan
         });
         continue;
       }
-      const groupId = lexical.sourceNamespace.allDeclarations
-        .some((declaration) => declaration.statementId === lookup.declaration.statementId && declaration.kind === "group")
-        ? lexical.elementIdByStatementIndex.get(lookup.declaration.statementIndex)
-        : undefined;
+      if (!group) {
+        const collection = resolvers.resolveLineReferenceList?.(
+          selector, resolvers.index, resolvers.line, diagnostics, next, itemSpan
+        ) ?? lowerSourceGeometryArrayLineReferenceList(selector, resolvers.index, next);
+        if (Array.isArray(collection)) {
+          for (const target of collection) {
+            if (typeof target === "string") appendDrawable(target);
+            else {
+              targets.push(target);
+              ids.push(target.kind === "drawable" ? target.elementId : "");
+              hasInputTargets = true;
+            }
+          }
+          continue;
+        }
+        if (collection && isDeferredGeometryInputTarget(collection)) {
+          targets.push(collection);
+          ids.push(collection.kind === "drawable" ? collection.elementId : "");
+          hasInputTargets = true;
+          continue;
+        }
+        if (canDeferSourceLineCollection(selector, resolvers.index, next)) continue;
+        const first = targets.length;
+        const id = lineReferenceId(item.text, "baseLineIds", itemSpan, targets);
+        if (targets.length === first) appendDrawable(id);
+        else {
+          ids.push(id);
+          hasInputTargets = true;
+        }
+        continue;
+      }
+      const groupId = lexical?.elementIdByStatementIndex.get(group.declaration.statementIndex);
       if (!groupId || !resolvers.index.elementsById.has(groupId)) {
         diagnostics.push({
           severity: "error",
@@ -529,8 +547,9 @@ export const applyArgs = (
         });
         continue;
       }
-      ids.push(...members);
+      for (const member of members) appendDrawable(member);
     }
+    if (hasInputTargets) resolvers.recordGeometryInputTarget?.(next.id, "baseLineIds", targets);
     return ids;
   };
   const rejectUntypedNumericExpression = (source: string, sourceSpan: DslSpan): boolean => {

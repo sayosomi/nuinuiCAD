@@ -5,6 +5,7 @@ import {
   planDslRenameEdits,
   queryDslCompletion,
   queryDslDefinition,
+  queryDslFormatting,
   queryDslReferences,
   queryDslRenameTarget
 } from "@nuinuicad/nui-language";
@@ -63,7 +64,7 @@ describe("mirrorCopy preview language and pick boundaries", () => {
       "group Piece {",
       "  line Base = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [@Piece])",
+      "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Piece])",
       "transformCopy Moved(startPoint: (0, 0), endPoint: (10, 0), parts: [moved: Piece])"
     ].join("\n"));
 
@@ -75,4 +76,127 @@ describe("mirrorCopy preview language and pick boundaries", () => {
     expect(ordinaryConsumerError).toBeDefined();
     expect(ordinaryConsumerError?.code?.startsWith("mirror-copy-group-")).toBe(false);
   });
+});
+
+describe("#1741 bare mirrorCopy Group references", () => {
+  const specimen = [
+    "nui 1",
+    "group Shell {",
+    "  group Piece {",
+    "    line First = segment(start: (2, 3), end: (7, 11))",
+    "    group Inner {",
+    "      line Second = segment(start: (4, 6), end: (8, 10))",
+    "    }",
+    "  }",
+    "}",
+    "line Extra = segment(start: (3, 0), end: (8, 0))",
+    "line Copied = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Shell::Piece, Extra])"
+  ].join("\n");
+
+  it("lowers a bare qualified Group in authored order without making a referenceable drawable", () => {
+    const compiled = compile(specimen);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const copied = compiled.document!.elements.find(element => element.name === "Copied")!;
+    const evaluation = evaluateElements(
+      compiled.document!.elements,
+      buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })
+    );
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.has(copied.id)).toBe(false);
+    const groups = evaluation.mirrorCopyPreviews?.get(copied.id)?.groups;
+    const sources = compiled.document!.elements.filter(element => ["First", "Second", "Extra"].includes(element.name));
+    expect(groups?.map(group => group.sourceElementId)).toEqual(sources.map(element => element.id));
+    expect(groups?.map(group => group.segments[0]?.start)).toEqual([
+      { x: -2, y: 3 }, { x: -4, y: 6 }, { x: -3, y: 0 }
+    ]);
+  });
+
+  it("reports the deprecated spelling on its own source token", () => {
+    const legacy = specimen.replace("Shell::Piece, Extra", "@Shell::Piece, Extra");
+    const c = compile(legacy);
+    const diagnostic = c.diagnostics.find(d => d.code === "mirror-copy-legacy-group-selector");
+    const from = legacy.indexOf("@Shell::Piece");
+    expect(diagnostic?.severity).toBe("error");
+    expect(diagnostic?.physicalSpan?.segments).toEqual([{ from, to: from + "@Shell::Piece".length }]);
+  });
+
+  it("navigates the authored Group rather than its expanded member and completes bare names", () => {
+    const qualified = specimen.indexOf("Shell::Piece") + "Shell::".length;
+    const piece = specimen.indexOf("group Piece") + "group ".length;
+    expect(queryDslDefinition({ source: snapshot(specimen), position: qualified + 1, semantic: semantic(specimen) })?.declarationRange)
+      .toEqual({ from: piece, to: piece + "Piece".length });
+    const qualifiedChoices = queryDslCompletion({ source: snapshot(specimen), position: qualified, semantic: semantic(specimen) });
+    expect(qualifiedChoices?.candidates).toContainEqual(expect.objectContaining({ label: "Piece", sourceText: "Piece" }));
+    const bare = specimen.replace("Shell::Piece, Extra", "Shell, Extra");
+    const start = bare.lastIndexOf("baseLines: [") + "baseLines: [".length;
+    const choices = queryDslCompletion({ source: snapshot(bare), position: start, semantic: semantic(bare) });
+    expect(choices?.candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: "Shell", sourceText: "Shell" }),
+      expect.objectContaining({ label: "Extra" })
+    ]));
+    expect(choices?.candidates.some(candidate => candidate.label === "Piece")).toBe(false);
+  });
+
+
+  it("preserves independent shadowed Group identities through formatting and reload", () => {
+    const source = [
+      "nui 1",
+      "group Members {",
+      "line Root = segment(start: (2, 3), end: (8, 3))",
+      "}",
+      "group Local {",
+      "group Members {",
+      "line Inner = segment(start: (6, 7), end: (10, 7))",
+      "}",
+      "line LocalMirror = mirrorCopy(axis1:(0,0), axis2:(0,100), baseLines:[Members])",
+      "}",
+      "line RootMirror = mirrorCopy(axis1:(0,0), axis2:(0,100), baseLines:[Members])"
+    ].join("\n");
+    const edits = queryDslFormatting({ normalizedSource: source, options: { tabSize: 2, insertSpaces: true } });
+    const formatted = [...edits].sort((left, right) => right.range.from - left.range.from)
+      .reduce((text, edit) => text.slice(0, edit.range.from) + edit.newText + text.slice(edit.range.to), source);
+    expect(formatted.match(/baseLines:\s*\[Members\]/g)).toHaveLength(2);
+    expect(formatted).not.toContain("@Members");
+
+    const compiled = compile(formatted);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const evaluation = evaluateElements(
+      compiled.document!.elements,
+      buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })
+    );
+    expect(evaluation.errors).toEqual([]);
+    for (const [mirror, expected] of [["LocalMirror", "Inner"], ["RootMirror", "Root"]] as const) {
+      const e = compiled.document!.elements.find(element => element.name === mirror)!;
+      const sourceElement = compiled.document!.elements.find(element => element.name === expected)!;
+      expect(evaluation.mirrorCopyPreviews?.get(e.id)?.groups.map(group => group.sourceElementId)).toEqual([sourceElement.id]);
+    }
+    const uses = [...formatted.matchAll(/\[Members\]/g)].map(match => match.index + 1);
+    const declarations = [...formatted.matchAll(/group Members/g)].map(match => match.index + "group ".length);
+    for (const [use, target] of [[uses[0]!, declarations[1]!], [uses[1]!, declarations[0]!]]) {
+      const input = { source: snapshot(formatted), semantic: semantic(formatted), position: use + 1 };
+      expect(queryDslDefinition(input)?.declarationRange).toEqual({ from: target, to: target + 7 });
+      expect(queryDslReferences(input)?.referenceRanges).toEqual([{ from: use, to: use + 7 }]);
+    }
+  });
+
+
+  it("rejects unresolved and non-path members rather than drawing a partial mirror", () => {
+    for (const invalid of ["Unknown", "Count", "Shell[0]", "Paths[99]"]) {
+      const source = specimen.replace("line Copied", "const Count: number = 3\nconst Paths: path[] = [Extra]\nline Copied")
+        .replace("Shell::Piece, Extra", `Shell::Piece, ${invalid}`);
+      const result = compile(source);
+      if (!result.document) {
+        expect(result.diagnostics.some(diagnostic => diagnostic.severity === "error"), invalid).toBe(true);
+        continue;
+      }
+      const evaluation = evaluateElements(
+        result.document.elements,
+        buildEvaluationOptions({ compiledDocument: result as LastGoodDslDocument, evaluationLimitIndex: undefined })
+      );
+      const copied = result.document.elements.find(element => element.name === "Copied")!;
+      expect(evaluation.errors.some(error => error.elementId === copied.id), invalid).toBe(true);
+      expect(evaluation.mirrorCopyPreviews?.has(copied.id) ?? false, invalid).toBe(false);
+    }
+  });
+
 });

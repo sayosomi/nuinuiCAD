@@ -125,7 +125,7 @@ const sourceLineCollectionFor = (token: string, index: NameIndex, currentElement
   if (statementIndex === undefined) return null;
 
   const parsed = parseDslSourceReference(token.trim());
-  if (parsed.kind !== "valid" || parsed.reference.property) return null;
+  if (parsed.kind !== "valid" || parsed.reference.property || parsed.reference.occurrenceIndex !== null) return null;
   const path = parseDslReferenceToken(parsed.reference.pathText);
   const lookup = resolveSourceLexicalPath(sourceResolution.sourceNamespace, statementIndex, path);
   if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration") return null;
@@ -135,7 +135,7 @@ const sourceLineCollectionFor = (token: string, index: NameIndex, currentElement
 
 export const canDeferSourceLineCollection = (token: string, index: NameIndex, element: CadElement): boolean =>
   index.sourceLexicalResolution?.deferLineCollections === true &&
-  (element.type === "joinedPath" || element.type === "offsetLine") &&
+  (element.type === "joinedPath" || element.type === "offsetLine" || element.type === "symmetricCopyLine") &&
   sourceLineCollectionFor(token, index, element) !== null;
 
 /**

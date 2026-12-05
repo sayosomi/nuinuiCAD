@@ -1,3 +1,5 @@
+import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
+import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -1900,6 +1902,38 @@ const addDrawingModifierOccurrences = (compiled: CompiledDslDocument, add: AddOc
   }
 };
 
+/** Authored Group names are ordinary declarations. Expanded member sites
+ * belong only to lowering and must not appear as references to descendants. */
+const addMirrorCopyGroupOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  if (!namespace) return;
+  compiled.statements.forEach((statement, statementIndex) => {
+    if (statement.kind !== "element" || statement.type !== "symmetricCopyLine") return;
+    const input = statement.attrs.find(attribute => attribute.key === "baseLines");
+    if (!input) return;
+    const { expression } = parseGeometryArrayExpression(input.value);
+    if (!expression || (expression.kind !== "literal" && expression.kind !== "reference")) return;
+    const members = expression.kind === "literal" ? expression.members : [{ text: input.value, span: expression.span }];
+    for (const member of members) {
+      const span = { start: input.valueStart + member.span.start, end: input.valueStart + member.span.end };
+      const declaration = expression.kind === "literal" ? mirrorCopyGroupDeclarationAt(namespace, statementIndex, member.text) : null;
+      if (declaration) {
+        addQualifiedPathOccurrences(compiled, add, statementIndex, span, declarationIdentity(compiled, declaration));
+        continue;
+      }
+      const reference = parseDslSourceReference(member.text);
+      if (reference.kind !== "valid" || reference.reference.property || reference.reference.occurrenceIndex !== null) continue;
+      const { path } = reference.reference;
+      const resolved = resolveSourceLexicalPathSegments(namespace, statementIndex, path);
+      const target = resolved.segments.length === path.segments.length ? resolved.segments.at(-1) : undefined;
+      const analysis = namespace.geometryArraySemanticAnalysis;
+      if (target?.kind === "typedDeclaration" && analysis?.valuesByStatementIndex.has(target.statementIndex)) {
+        addQualifiedPathOccurrences(compiled, add, statementIndex, span, geometryArrayValueIdentity(compiled, target.statementId));
+      }
+    }
+  });
+};
+
 const addSourceOutputOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return;
@@ -2056,6 +2090,7 @@ export const createDslSemanticOccurrenceIndex = (
   addSourceOutputOccurrences(compiled, add);
   addTransformationOccurrences(compiled, add);
   addDrawingModifierOccurrences(compiled, add);
+  addMirrorCopyGroupOccurrences(compiled, add);
 
   const occurrences = [...byKey.values()].sort((left, right) =>
     left.from - right.from || left.to - right.to || (left.kind === "declaration" ? -1 : 1) ||

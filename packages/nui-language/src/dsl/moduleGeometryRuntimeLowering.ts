@@ -968,6 +968,7 @@ export const resolverForBody = ({
   rootRecordValuesByStatementId,
   recordCollectionLookup,
   resolveLineReferenceTargetAt,
+  resolveLineCollectionAt,
   resolvePointReferenceAt
 }: {
   statement: DslStatement;
@@ -979,6 +980,8 @@ export const resolverForBody = ({
   exportsByPath: ReadonlyMap<string, ReadonlyMap<string, ExportEntry>>;
   rootRecordValuesByStatementId?: ReadonlyMap<string, ModuleRecordValueSemantic>;
   recordCollectionLookup?: RecordCollectionLookup;
+  resolveLineCollectionAt?: (token: string, statementIndex: number, currentPath: readonly string[]) =>
+    readonly ElementId[] | RuntimeGeometryInputTarget | null;
   resolveLineReferenceTargetAt?: (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometrySourceTarget) => RuntimeGeometryInputTarget | null;
   resolvePointReferenceAt?: (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometrySourceTarget) => PointAnchor | RuntimeGeometryInputTarget | null;
 }): DslGeometryResolverOverrides => {
@@ -995,7 +998,7 @@ export const resolverForBody = ({
       if (statement.kind !== "element" || statement.type !== "symmetricCopyLine") return null;
       const parsed = parseGeometryArrayExpression(token);
       if (!parsed.expression || parsed.diagnostics.length > 0 || parsed.expression.kind !== "literal") return null;
-      if (!parsed.expression.members.some((member) => member.text.trim().startsWith("@"))) return null;
+      if (!sites.some(site => site.reference.role === "lineReferenceList" && (site.runtimeOnly || site.reference.valueType?.kind === "array"))) return null;
       if (!sourceSpan) return null;
       const targets: RuntimeGeometryInputTarget[] = [];
       for (const member of parsed.expression.members) {
@@ -1008,10 +1011,31 @@ export const resolverForBody = ({
           site.span.start === occurrenceSpan.start &&
           site.span.end === occurrenceSpan.end
         );
+        // An unlowered member must reach ordinary validation. Never publish
+        // the rest of a list as a valid partial reflection.
+        if (selected.length === 0) return null;
         for (const site of selected) {
+          if (site.reference.valueType?.kind === "array") {
+            const lowered = resolveLineCollectionAt?.(member.text, statementIndex, currentPath);
+            if (!lowered) return null;
+            if (Array.isArray(lowered)) {
+              for (const elementId of lowered) targets.push({ kind: "drawable", elementId, geometryType: "line" });
+            } else {
+              targets.push(lowered as RuntimeGeometryInputTarget);
+            }
+            continue;
+          }
+          if (site.reference.target?.kind === "collectionIndex") {
+            const indexed = resolveLineReferenceTargetAt?.(member.text, statementIndex, currentPath, site.reference.target);
+            if (indexed) {
+              targets.push(indexed);
+              continue;
+            }
+          }
           const alias = lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
           const target = alias ? geometryInputTargetSourceForAlias(alias) : null;
-          if (target) targets.push(target as RuntimeGeometryInputTarget);
+          if (!target) return null;
+          targets.push(target.kind === "collectionIndex" ? { ...target, currentPath } : target as RuntimeGeometryInputTarget);
         }
       }
       return targets;
