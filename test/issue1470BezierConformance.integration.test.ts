@@ -24,6 +24,31 @@ type Checkpoint = {
 };
 type Unit = { id: string; checkpoints: Checkpoint[] };
 const units = [...manifest.units.map(unit => equivalents.units.find(e => e.id === unit.id) ?? unit), ...counterfactuals.units] as unknown as Unit[];
+// The archived inputs and manifest remain historical evidence. For the two
+// exact inputs that used a legal curve with a negative distance, #1662 makes
+// the existing sealed analytic point B + d*N_side the current oracle.
+const signedDistancePoint = { kind: "point", x: 11.649916437843995, y: 15.97821912778089 };
+function currentCheckpoint(unit: string, archived: Checkpoint): Checkpoint {
+  if (unit === "C5" && archived.file === "C5-4.nui") {
+    expect(archived.sha256).toBe("0e4db0aeaf89d082e7633a1e66ea1eb0ed72518be71ea2cae668a5a9007232f0");
+    const { Result: historicalFailure, ...errors } = archived.errors;
+    expect(historicalFailure).toBe("0以上");
+    return { ...archived, errors, expected: { ...archived.expected, Result: signedDistancePoint } };
+  }
+  if (unit === "X2" && archived.file === "X2-2.nui") {
+    expect(archived.sha256).toBe("4baf6d5e6b1779619363ef5d95854a91d4db7a212b3ce8e8676b1fd3167a8009");
+    const { Result: historicalFailure, ...valueErrors } = archived.valueErrors ?? {};
+    expect(historicalFailure).toBe("0以上");
+    expect(archived.expectedValues?.Result).toBeNull();
+    return {
+      ...archived,
+      expectedValues: { ...archived.expectedValues, Result: signedDistancePoint },
+      valueErrors,
+      geometryValueErrorCount: archived.geometryValueErrorCount - 1
+    };
+  }
+  return archived;
+}
 const observations: Shape[] = [];
 let rust: RustEvaluationProcess;
 let closed: Promise<void> | undefined;
@@ -92,8 +117,10 @@ describe("#1470 independently sealed source → normally eligible persistent Rus
   it.each(units)("$id ordered mathematical trace", async unit => {
     let current = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), "nui 1\n// #1470 initial revision\n");
     const failures: string[] = [];
-    for (const checkpoint of unit.checkpoints) {
+    for (const archived of unit.checkpoints) {
+      const checkpoint = currentCheckpoint(unit.id, archived);
       const record: Shape = { unit: unit.id, file: checkpoint.file, expectedSha256: checkpoint.sha256 };
+      if (checkpoint !== archived) record.specification = "#1662";
       observations.push(record);
       try {
         const archivedSource = readFileSync(`test/fixtures/issue-1470/${checkpoint.file}`, "utf8");
