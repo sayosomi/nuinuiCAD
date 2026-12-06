@@ -239,6 +239,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     const source = (hole: string) => [
       "nui 1",
       "point Base = coordinate(x: 9, y: 0)",
+      "const N: number = 5",
       'text T = label(text: "n=${' + hole + '}", anchor: none, size: 3)'
     ].join("\n");
     for (const [hole, suffix] of [
@@ -251,7 +252,9 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       ["3(step: 1)(step:)", "(step:)"],
       ["3(step: 1) 4", "(step: 1)"],
       ["3(step: 1)[0]", "(step: 1)"],
-      ["Base.x(typo: 1)", "typo"]
+      ["Base.x(typo: 1)", "typo"],
+      ["N(step: 1)", "(step: 1)"],
+      ["Base.x + $ + 3(step: 1)()", "(step: 1)"]
     ]) {
       const authored = source(hole);
       const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), authored);
@@ -261,7 +264,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
         .toEqual([{ from: offset, to: offset + suffix.length }]);
       const opening = authored.indexOf('"');
       const end = authored.indexOf('"', opening + 1) + 1;
-      expect(analyzeTextTemplate(authored, { start: opening, end }, undefined, undefined, 2, undefined).template, hole).toBeNull();
+      expect(analyzeTextTemplate(authored, { start: opening, end }, undefined, undefined, 3, undefined).template, hole).toBeNull();
     }
     const control = fixtureFromSource(source("Base.x"));
     const options = optionsFor(control);
@@ -272,6 +275,22 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       const evaluated = evaluationPayloadToResult(payload);
       expect(evaluated.errors).toEqual([]);
       expect(evaluated.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "n=9" });
+    }
+
+    const edgeSource = source("distance(Edge:start, Edge:end)").replace(
+      "const N: number = 5", "line Edge = segment(start: (0, 0), end: (9, 0))"
+    );
+    const edge = fixtureFromSource(edgeSource);
+    expect(buildRustEvaluationInput(edge.elements, optionsFor(edge)).textTemplates?.flatMap(entry => entry.segments))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ kind: "hole", holeKind: "numeric" })]));
+    const named = fixtureFromSource(source("spreadAngle(length: 20, spread: 10(step: 1))"));
+    const namedOptions = optionsFor(named);
+    const namedLabel = named.elements.find(element => element.name === "T")!;
+    const namedWire = buildRustEvaluationInput(named.elements, namedOptions).textTemplates?.find(entry => entry.elementId === namedLabel.id);
+    expect(namedWire?.segments[1]).toMatchObject({ kind: "hole", holeKind: "number", expression: { kind: "call" } });
+    expect(JSON.stringify(namedWire)).not.toContain("step:");
+    for (const payload of [evaluateElementsReferencePayload(named.elements, namedOptions), await rustStdio!.evaluate(named.elements, namedOptions)]) {
+      expect(evaluationPayloadToResult(payload).computedGeometry.get(namedLabel.id)).toMatchObject({ kind: "text", text: "n=28.955" });
     }
   });
 

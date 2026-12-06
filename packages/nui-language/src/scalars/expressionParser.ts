@@ -74,28 +74,31 @@ export const isScalarExpressionCandidateSource = (source: string): boolean => {
 };
 
 /** Syntax-only guard for consumers that still own legacy named-call syntax. */
-export const containsScalarNamedCall = (ast: ScalarExpressionAst): boolean => {
+export const containsScalarNamedCall = (
+  ast: ScalarExpressionAst,
+  matches: (call: Extract<ScalarExpressionAst, { kind: "call" }>) => boolean = () => true
+): boolean => {
   switch (ast.kind) {
     case "call":
-      return true;
+      return matches(ast) || ast.args.some(arg => containsScalarNamedCall(arg.expression, matches));
     case "unary":
-      return containsScalarNamedCall(ast.operand);
+      return containsScalarNamedCall(ast.operand, matches);
     case "binary":
-      return containsScalarNamedCall(ast.left) || containsScalarNamedCall(ast.right);
+      return containsScalarNamedCall(ast.left, matches) || containsScalarNamedCall(ast.right, matches);
     case "group":
-      return containsScalarNamedCall(ast.expression);
+      return containsScalarNamedCall(ast.expression, matches);
     case "collectionIndex":
-      return containsScalarNamedCall(ast.index);
+      return containsScalarNamedCall(ast.index, matches);
     case "geometryProperty":
-      return ast.occurrenceIndex ? containsScalarNamedCall(ast.occurrenceIndex) : false;
+      return ast.occurrenceIndex ? containsScalarNamedCall(ast.occurrenceIndex, matches) : false;
     case "recordFieldCollectionIndex":
-      return Boolean(ast.receiver.occurrenceIndex && containsScalarNamedCall(ast.receiver.occurrenceIndex)) || containsScalarNamedCall(ast.index);
+      return Boolean(ast.receiver.occurrenceIndex && containsScalarNamedCall(ast.receiver.occurrenceIndex, matches)) || containsScalarNamedCall(ast.index, matches);
     case "optionalMember":
-      return containsScalarNamedCall(ast.receiver);
+      return containsScalarNamedCall(ast.receiver, matches);
     case "valueIf":
-      return containsScalarNamedCall(ast.condition) || containsScalarNamedCall(ast.thenBranch) || (ast.elseBranch ? containsScalarNamedCall(ast.elseBranch) : false);
+      return containsScalarNamedCall(ast.condition, matches) || containsScalarNamedCall(ast.thenBranch, matches) || (ast.elseBranch ? containsScalarNamedCall(ast.elseBranch, matches) : false);
     case "valueMatch":
-      return containsScalarNamedCall(ast.scrutinee) || ast.arms.some((arm) => containsScalarNamedCall(arm.expression));
+      return containsScalarNamedCall(ast.scrutinee, matches) || ast.arms.some((arm) => containsScalarNamedCall(arm.expression, matches));
     default:
       return false;
   }
