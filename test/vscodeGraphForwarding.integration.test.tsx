@@ -1595,10 +1595,21 @@ line Joined = join(paths: ${paths}, closed: false)`;
       expect(statusItem.visible).toBe(false);
       expect(progressDiagnosticExists()).toBe(false);
 
+      holdRust = true;
       const invalidUpdate = updateFor(2);
       const invalidGraph = await currentGraphFor(2, invalidSource, invalidUpdate);
       await waitFor(() => expect(useCadDocumentStore.getState().bindingIssueDiagnostics)
         .toContainEqual(expect.objectContaining({ code: "undefined-binding", severity: "error" })));
+      await waitFor(() => expect(heldRustDeliveries.length).toBeGreaterThan(0));
+      await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({ status: "evaluating" }));
+      renderCurrentSurface();
+      expect(feedback.currentCanvasUpdate(session)).toMatchObject({
+        documentVersion: 2, generation: invalidUpdate.generation
+      });
+      expect(statusItem.visible).toBe(true);
+      expect(progressDiagnosticExists()).toBe(true);
+      holdRust = false;
+      for (const deliver of heldRustDeliveries.splice(0)) deliver();
       await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({
         status: "ready", source: "rust", rustEligible: true, isStale: false,
         evaluationRevision: useCadDocumentStore.getState().compiledDocumentRevision
@@ -1647,6 +1658,12 @@ line Joined = join(paths: ${paths}, closed: false)`;
         statusVisible: statusItem.visible,
         progressDiagnostic: progressDiagnosticExists()
       })}\n`);
+      expect.soft(errorPublication).toMatchObject({
+        canvasUpdate: { outcome: "terminal" },
+        diagnostics: expect.arrayContaining([expect.objectContaining({ id: "canvas-update-stale" })])
+      });
+      expect(errorPublication?.canvasUpdate?.frameIdentity).toBeUndefined();
+      expect(completions.some(item => item.message.documentVersion === 2)).toBe(false);
       expect.soft(feedback.currentCanvasUpdate(session)).toBeNull();
       expect.soft(statusItem.visible).toBe(false);
       expect.soft(progressDiagnosticExists()).toBe(false);

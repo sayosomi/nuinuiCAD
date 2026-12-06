@@ -15048,8 +15048,15 @@ it("#2032 registers actual Canvas runtime diagnostics and Find Unused Items pres
     })));
     const beforeCommand = mandatory();
     expect(beforeCommand.map(diagnostic => diagnostic.code).sort()).toEqual(["poisoned-binding", "undefined-binding"]);
+    await vi.waitFor(() => expect(emissions).toContainEqual(expect.objectContaining({
+      type: "surfaceDiagnosticsPublication", documentVersion: 2,
+      canvasUpdate: expect.objectContaining({ outcome: "terminal" }),
+      diagnostics: expect.arrayContaining([expect.objectContaining({ id: "canvas-update-stale" })])
+    })));
+    await vi.waitFor(() => expect(progress()).toBe(false));
     const progressBeforeCommand = progress();
     const spinnerBeforeCommand = canvasUpdateStatusItemFor().visible;
+    expect(spinnerBeforeCommand).toBe(false);
     mocks.activeTabInput = new mocks.TabInputText(doc.uri);
     await act(async () => { await findUnused!(); });
     expect(mocks.showWarningMessage).toHaveBeenCalledWith("Cannot find unused items in the current Source.");
