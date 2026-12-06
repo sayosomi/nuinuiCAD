@@ -89,6 +89,8 @@ import { collectionLengthForValueId, collectionValueSemanticForStatement } from 
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { DEFAULT_SOURCE_LAYER_ID, sourceLayerDeclarationsInScope, sourceStyleDeclarationsInScope } from "./sourceLexicalNamespaceIndex";
 import { resolveTransformationStageSelection, type TransformationRecipe } from "./transformationRecipes";
+import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { createOrdinaryConstructionInputOwnerResolver } from "./rootNumericConstructionInputs";
 
 export type DslCompletionCandidateKind =
   | "keyword"
@@ -632,6 +634,43 @@ const sourceConstructionInputCandidates = (
       identity: candidate.identity,
       sourceText: `${ownerToken}.input.${candidate.label}`
     }));
+};
+
+const sourceNumericConstructionInputCandidates = (
+  compiled: CompiledDslDocument,
+  statementIndex: number,
+  context: Extract<DslCompletionContext, { kind: "elementParameter" }>,
+  memberPrefix: string
+): DslCompletionCandidate[] | null => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const consuming = compiled.statements[statementIndex];
+  if (!namespace || context.sigil || context.expectedScalarType.kind !== "number" ||
+      (consuming?.kind !== "typedDeclaration" &&
+        (consuming?.kind !== "element" || !isGeometryDeclarationCategory(consuming.category)))) return null;
+  if (!"input".startsWith(memberPrefix) && !memberPrefix.startsWith("input.")) return null;
+  const owner = createOrdinaryConstructionInputOwnerResolver(compiled.statements, namespace)(
+    context.elementToken, context.occurrenceIndex !== undefined, statementIndex
+  );
+  const declaring = owner?.declaration.statement;
+  if (!owner || declaring?.kind !== "element" || !isGeometryDeclarationCategory(declaring.category)) return null;
+  const element = compiled.sourceElementsByStatementIndex.get(owner.declaration.statementIndex);
+  const spec = constructionFor(declaring.category, declaring.construction);
+  const authored = (spec?.args ?? []).filter(argument => {
+    const input = constructionInputMetadata(declaring, argument.arg, element);
+    return input.kind === "number" && input.authored !== undefined;
+  });
+  if (authored.length === 0) return [];
+  if (!memberPrefix.startsWith("input.")) {
+    return [{ kind: "property", label: "input", identity: `${owner.declaration.statementId}:input` }];
+  }
+  const prefix = memberPrefix.slice("input.".length);
+  return authored.filter(argument => argument.arg.startsWith(prefix)).map(argument => ({
+    kind: "property",
+    label: argument.arg,
+    detail: "number",
+    identity: `${owner.declaration.statementId}:input:${argument.arg}`,
+    sourceText: `input.${argument.arg}`
+  }));
 };
 
 const sourceGeometryQualifiedMembers = (
@@ -1483,6 +1522,9 @@ const queryCandidates = (
         context.expectedGeometryEndpointStageMembers
       );
     }
+    const propertyPrefix = input.lineText.slice(context.from, input.localPosition);
+    const numericInputs = sourceNumericConstructionInputCandidates(compiled, statementIndex, context, propertyPrefix);
+    if (numericInputs && propertyPrefix.startsWith("input.")) return numericInputs;
     const recordCandidates = sourceRecordPropertyCandidates(compiled, statementIndex, context.elementToken, position);
     if (recordCandidates.length > 0) return recordCandidates;
     const qualifiedCollectionCandidates = moduleQualifiedCollectionLengthCandidates(compiled, statementIndex, context.elementToken, undefined, statementIndex);
@@ -1521,7 +1563,7 @@ const queryCandidates = (
     const collectionCandidates = sourceCollectionLengthCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType);
     return collectionCandidates.length > 0
       ? collectionCandidates
-      : sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType);
+      : [...sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType), ...(numericInputs ?? [])];
   }
   if (context.kind === "typedInitializer" || context.kind === "conditionExpression" || context.kind === "propertyScalarValue" || context.kind === "templateHole") {
     return scalarCandidatesAt(context, input, position, semantic, compiled, exact, statementIndex);

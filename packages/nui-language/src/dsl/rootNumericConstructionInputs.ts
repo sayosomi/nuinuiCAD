@@ -16,17 +16,11 @@ import { scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
 const ROOT_NUMERIC_INPUT_BINDING_PREFIX = "binding:numeric-construction-input:";
 export const isRootNumericConstructionInputBinding = (id: string): boolean => id.startsWith(ROOT_NUMERIC_INPUT_BINDING_PREFIX);
 
-/** Document scalar backing slots for referenced authored numeric constructor args.
- * The declaration owns the initializer and lexical scope; the consuming
- * expression references the slot through the existing binding graph. */
-export const rootNumericConstructionInputs = ({
-  statements, namespace, elementForStatement, include
-}: {
-  statements: readonly DslStatement[];
-  namespace: SourceLexicalNamespaceIndex;
-  elementForStatement: (index: number) => CadElement | undefined;
-  include: (statement: DslStatement, index: number) => boolean;
-}) => {
+/** The lexical/frame owner proof shared by document lowering and completion. */
+export const createOrdinaryConstructionInputOwnerResolver = (
+  statements: readonly DslStatement[],
+  namespace: SourceLexicalNamespaceIndex
+) => {
   const { scopeIndex } = namespace;
   const rootScopeId = scopeIndex.rootScopeId;
   type InputScope = { frameId: ScopeId | null };
@@ -60,6 +54,34 @@ export const rootNumericConstructionInputs = ({
     }
     return scopeInfo ? { scopeId, frameId: scopeInfo.frameId } : null;
   };
+  return (elementName: string, indexed: boolean, index: number) => {
+    const use = inputScopeFor(index);
+    if (!use || (indexed && use.frameId !== null)) return null;
+    const path = parseDslReferenceToken(elementName);
+    const lookup = resolveSourceLexicalPath(namespace, index, path);
+    const candidates = indexed && lookup.kind === "undefined" && path.segments.length === 1
+      ? indexedForGroupTemplateDeclarationsAt(namespace, statements, index, path.segments[0]!, null).declarations
+      : [];
+    const declaration = lookup.kind === "resolved" ? lookup.declaration : candidates.length === 1 ? candidates[0] : undefined;
+    if (!declaration || declaration.kind !== "geometry") return null;
+    const owner = inputScopeFor(declaration.statementIndex);
+    if (!owner || (indexed ? owner.frameId === null : owner.frameId !== use.frameId)) return null;
+    return { declaration, ownerScopeId: owner.scopeId, frameId: owner.frameId };
+  };
+};
+
+/** Document scalar backing slots for referenced authored numeric constructor args.
+ * The declaration owns the initializer and lexical scope; the consuming
+ * expression references the slot through the existing binding graph. */
+export const rootNumericConstructionInputs = ({
+  statements, namespace, elementForStatement, include
+}: {
+  statements: readonly DslStatement[];
+  namespace: SourceLexicalNamespaceIndex;
+  elementForStatement: (index: number) => CadElement | undefined;
+  include: (statement: DslStatement, index: number) => boolean;
+}) => {
+  const resolveOwner = createOrdinaryConstructionInputOwnerResolver(statements, namespace);
   let requiresFrameExecution = false;
   const bindingSeeds = new Map<string, BindingSeed>();
   const elementByStatement = new Map<number, CadElement | undefined>();
@@ -73,25 +95,18 @@ export const rootNumericConstructionInputs = ({
     node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
   };
   const resolve = (elementName: string, property: string, indexed: boolean, index: number) => {
-    const use = inputScopeFor(index);
     const argument = /^input\.([A-Za-z_][A-Za-z0-9_]*)$/u.exec(property)?.[1];
-    if (!use || !argument || (indexed && use.frameId !== null)) return null;
-    const path = parseDslReferenceToken(elementName);
-    const lookup = resolveSourceLexicalPath(namespace, index, path);
-    const candidates = indexed && lookup.kind === "undefined" && path.segments.length === 1
-      ? indexedForGroupTemplateDeclarationsAt(namespace, statements, index, path.segments[0]!, null).declarations
-      : [];
-    const declaration = lookup.kind === "resolved" ? lookup.declaration : candidates.length === 1 ? candidates[0] : undefined;
-    if (!declaration || declaration.kind !== "geometry") return null;
+    if (!argument) return null;
+    const resolved = resolveOwner(elementName, indexed, index);
+    if (!resolved) return null;
+    const { declaration, ownerScopeId, frameId } = resolved;
     const statement = statements[declaration.statementIndex];
-    const owner = inputScopeFor(declaration.statementIndex);
-    if (!statement || !owner || (indexed ? owner.frameId === null : owner.frameId !== use.frameId) ||
-        !include(statement, declaration.statementIndex)) return null;
+    if (!statement || !include(statement, declaration.statementIndex)) return null;
     const element = schemaElementFor(declaration.statementIndex);
-    const slotOwnerId = owner.frameId === null ? declaration.statementId : element?.id;
+    const slotOwnerId = frameId === null ? declaration.statementId : element?.id;
     if (!slotOwnerId) return null;
     const metadata = constructionInputMetadata(statement, argument, element);
-    return { declaration, metadata, ownerScopeId: owner.scopeId, frameId: owner.frameId, argument, element, slotOwnerId };
+    return { declaration, metadata, ownerScopeId, frameId, argument, element, slotOwnerId };
   };
   // Frame slots use the compiled author's template id, not the generated
   // clone id, so each evaluator can verify the same member-owner tuple.
@@ -136,7 +151,7 @@ export const rootNumericConstructionInputs = ({
     statement?.kind === "typedDeclaration" && scalarExpressionTypeOfDslValueType(statement.valueType) !== null;
 
   statements.forEach((statement, index) => {
-    if (!inputScopeFor(index) || !include(statement, index)) return;
+    if (!include(statement, index)) return;
     if (statement.kind === "element") {
       for (const attr of statement.attrs) {
         if (attr.value.includes(".input.") && constructionInputMetadata(statement, attr.key, schemaElementFor(index)).kind === "number") {
