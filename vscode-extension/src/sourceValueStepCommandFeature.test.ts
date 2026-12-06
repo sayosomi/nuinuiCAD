@@ -155,6 +155,38 @@ beforeEach(() => {
 });
 
 describe("VS Code Source Value Step feature", () => {
+  it.each([
+    ["5", "5.1", VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID],
+    ["5.1", "5", VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID]
+  ])("#1831 the registered command updates only %s, one undoable edit on CRLF", async (oldValue, next, commandId) => {
+    const source = `nui 1\r\nconst Size: number = ${oldValue}(step: 0.1, max: 10) // preserve`;
+    const start = source.indexOf(oldValue);
+    const { editor, source: currentSource } = createEditor(source, start);
+    const session = createLanguageAnalysisSession(source);
+    mocks.activeTextEditor = editor;
+    const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session });
+    await mocks.commands.get(commandId)?.();
+    expect(currentSource()).toBe(`nui 1\r\nconst Size: number = ${next}(step: 0.1, max: 10) // preserve`);
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
+    feature.dispose();
+  });
+
+  it("#1831 the registered command never delegates from a suffix number or explicit bound", async () => {
+    const source = "nui 1\nconst Size: number = 10(step: 0.1, max: 10)";
+    for (const selection of [source.indexOf("10"), source.indexOf("0.1"), source.lastIndexOf("10")]) {
+      const { editor, source: currentSource } = createEditor(source, selection);
+      const session = createLanguageAnalysisSession(source);
+      mocks.activeTextEditor = editor;
+      const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session });
+      await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)?.();
+      expect(currentSource()).toBe(source);
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
+      feature.dispose();
+    }
+  });
+
   it("#1830 never requests a semantic plan on passive editor events", async () => {
     const source = "nui 1\nconst Size: number(step: 0.1) = 4";
     const { editor, document } = createEditor(source, source.lastIndexOf("4"));

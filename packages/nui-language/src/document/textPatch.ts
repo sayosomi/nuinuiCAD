@@ -23,6 +23,8 @@ import { mergeStatementComments, preserveDslLineComments } from "./statementComm
 import type { CadElement, ElementId } from "../types/geometry";
 import { getParameterValue } from "../parameters/parameterAccess";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
+import { numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
+import { findNumericExpressionLiteralSpans } from "../geometry/numericExpressionLiteralSpan";
 import { isScalarExpressionCandidateSource } from "../scalars/expressionParser";
 
 // textPatch — モデル差分を「行スプライス」列に変換するパッチ生成器。
@@ -365,17 +367,42 @@ const preserveUnchangedAuthoredValues = (
   changedKeys: ReadonlySet<string>,
   preserveReferences: boolean
 ) => {
-  if (!preserveReferences) return next;
   const args = [...next.args];
   const specs = [...constructionForElementType(oldElement.type).args, ...commonArgSpecs];
   for (const attribute of oldStatement.attrs) {
-    if (!isScalarExpressionCandidateSource(attribute.value)) continue;
+    const projection = numericLiteralSourceProjection(attribute.value);
+    const annotation = projection.annotations[0];
+    const annotated = annotation !== undefined && !projection.error;
+    if (!annotated && (!preserveReferences || !isScalarExpressionCandidateSource(attribute.value))) continue;
     const spec = specs.find((candidate) => candidate.arg === attribute.key);
     const parameterKey = spec?.parameterKey ?? spec?.arg;
-    if (!parameterKey || changedKeys.has(parameterKey) || parameterKey === "activity") continue;
-    if (!sameModelValue(getParameterValue(oldElement, parameterKey), getParameterValue(newElement, parameterKey))) continue;
-    const preserved = `${attribute.key}: ${attribute.value}`;
+    if (!parameterKey || parameterKey === "activity") continue;
+    const oldValue = getParameterValue(oldElement, parameterKey);
+    const newValue = getParameterValue(newElement, parameterKey);
+    const unchanged = !changedKeys.has(parameterKey) && sameModelValue(oldValue, newValue);
     const existingIndex = args.findIndex((arg) => arg.key === attribute.key);
+    let authored = attribute.value;
+    if (annotated) {
+      const prefix = authored.slice(0, annotation.span.start);
+      const literalSpans = findNumericExpressionLiteralSpans(prefix);
+      const direct = projection.annotations.length === 1 && annotation.span.end === authored.length &&
+        literalSpans?.length === 1 && literalSpans[0]!.start === 0 && literalSpans[0]!.end === prefix.length &&
+        typeof oldValue === "number" && Number(prefix) === oldValue;
+      if (!unchanged) {
+        if (!direct || typeof newValue !== "number" || !Number.isFinite(newValue) || existingIndex < 0) {
+          throw new UnappliedTextPatchError(`数値の設定を安全に引き継げません (${attribute.key})。`);
+        }
+        const canonical = args[existingIndex]!.text.slice(args[existingIndex]!.text.indexOf(":") + 1).trim();
+        const target = findNumericExpressionLiteralSpans(canonical);
+        if (target?.length !== 1 || target[0]!.start !== 0 || target[0]!.end !== canonical.length || Number(canonical) !== newValue) {
+          throw new UnappliedTextPatchError(`数値の設定を安全に引き継げません (${attribute.key})。`);
+        }
+        authored = canonical + authored.slice(annotation.span.start);
+      } else if (!preserveReferences && !direct) {
+        throw new UnappliedTextPatchError(`スコープ変更後の数値の設定を安全に引き継げません (${attribute.key})。`);
+      }
+    } else if (!unchanged) continue;
+    const preserved = `${attribute.key}: ${authored}`;
     if (existingIndex >= 0) args[existingIndex] = { ...args[existingIndex], text: preserved };
     else args.push({ key: attribute.key, text: preserved });
   }

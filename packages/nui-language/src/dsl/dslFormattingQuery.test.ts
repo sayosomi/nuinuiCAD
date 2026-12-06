@@ -19,6 +19,19 @@ import {
 import { evaluateElementsReference } from "../../../../src/geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../../../../src/geometry/productionEvaluationContext";
 
+it("#1831 keeps authored suffixes intact while formatting their enclosing statements", () => {
+  const source = [
+    "nui 1", "point P = coordinate(x: 5(step: 0.1, max: 10), y: -2(min: -4, max: 0))",
+    "style S {", "width: 1.5px(step: .1, max: 3),", "}"
+  ].join("\n");
+  const formatted = applyEdits(source, format(source));
+  expect(formatted).not.toBe(source);
+  expect(formatted).toContain("5(step: 0.1, max: 10)");
+  expect(formatted).toContain("-2(min: -4, max: 0)");
+  expect(formatted).toContain("1.5px(step: .1, max: 3)");
+  expect(compileDslDocument(formatted).diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+});
+
 const defaultOptions: DslFormattingOptions = { tabSize: 2, insertSpaces: true };
 
 const format = (

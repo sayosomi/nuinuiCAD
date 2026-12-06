@@ -1,3 +1,4 @@
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { transformationElementType } from "./transformationRecipes";
 import { bezierKnotAuthoringAt, bezierKnotFields, knotSpans, knotField } from "./dslBezierKnots";
 import { parseDsl, dslStatementKeywordCompletions } from "./dslParser";
@@ -33,7 +34,7 @@ import {
   type GeometryArrayCompletionContext
 } from "./dslGeometryArrayCompletionContext";
 import { declaredTypeCompletionContextAt } from "./dslDeclaredTypeCompletionContext";
-import { numericTypeOptionCompletionContextAt } from "./dslNumericTypeOptionsCompletionContext";
+import { numericLiteralOptionCompletionContextAt } from "./dslNumericTypeOptionsCompletionContext";
 import { propertyScalarValueCompletionContext, type PropertyScalarValueCompletionContext } from "./dslPropertyScalarCompletionContext";
 import { templateHoleContentSpanAt } from "./dslTemplateHoleCompletionContext";
 import { dslModuleCompletionContextAt, dslModuleParameterTypeCompletionContextAt } from "./dslModuleCompletionContext";
@@ -555,6 +556,20 @@ export const dslCompletionContextAt = (
     )
   ))) return null;
   const code = lexedLine.code;
+  let numericOptions = numericLiteralOptionCompletionContextAt(code, pos);
+  if (!numericOptions && /^\s*(?:export\s+)?text\b/.test(code)) {
+    const text = dslLineLabeledValueSpans(code).find(span => span.key === "text" && pos >= span.start && pos <= span.end);
+    const template = text ? scanLabelTextTemplate(code, text) : null;
+    const segment = template?.kind === "string" ? template.segments.find(
+      part => part.kind === "hole" && pos >= part.contentSpan.start && pos <= part.contentSpan.end
+    ) : null;
+    if (segment?.kind === "hole") {
+      const { start, end } = segment.contentSpan;
+      const options = numericLiteralOptionCompletionContextAt(code.slice(start, end), pos - start);
+      if (options) numericOptions = { ...options, from: start + options.from, to: start + options.to };
+    }
+  }
+  if (numericOptions) return { kind: "numericTypeOption", ...numericOptions };
   const layer = layerReferenceContextAt(code, pos);
   if (layer) return layer;
   if (/^(extract|transformCopy)\b/.test(code.trimStart())) {
@@ -662,9 +677,6 @@ export const dslCompletionContextAt = (
     }
   }
   if (callContext) return callContext;
-
-  const numericTypeOptionContext = numericTypeOptionCompletionContextAt(code, pos);
-  if (numericTypeOptionContext) return { kind: "numericTypeOption", ...numericTypeOptionContext };
 
   const declaredTypeContext = declaredTypeCompletionContextAt(code, pos);
   if (declaredTypeContext) return { kind: "declaredType", ...declaredTypeContext };

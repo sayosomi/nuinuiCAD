@@ -87,7 +87,7 @@ const finiteDslNumericLiteral = (value: number): string | null => {
   return `${sign}${digits.slice(0, decimalIndex)}.${digits.slice(decimalIndex)}`;
 };
 
-const steppedNumberWithinBounds = (
+export const steppedNumberWithinBounds = (
   literal: string,
   step: number,
   direction: DslValueStepDirection,

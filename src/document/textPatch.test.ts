@@ -56,6 +56,20 @@ const expectLinesUntouched = (splices: LineSplice[], lines: number[]) => {
   }
 };
 
+it("#1831 preserves the suffix when the model edits the same direct literal or a neighboring value", () => {
+  const source = "nui 1\npoint P = coordinate(x: 5(step: 0.1, max: 10), y: 0) // retain";
+  for (const [parameter, value, expected] of [
+    ["y", 3, "x: 5(step: 0.1, max: 10)"],
+    ["x", 7, "x: 7(step: 0.1, max: 10)"]
+  ] as const) {
+    const { patched } = applyChange(source, document => ({
+      ...document, elements: document.elements.map(element => ({ ...element, [parameter]: value } as CadElement))
+    }));
+    expect(patched).toContain(expected);
+    expect(patched).toContain("// retain");
+  }
+});
+
 const canonicalFrom = (source: string): CanonicalDocumentValue => {
   const parsed = parseDsl(source);
   expect(parsed.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);

@@ -1,4 +1,5 @@
 import { resolveParameterValueSpan } from "../dsl/dslParameterSpans";
+import { authoredNumericLiteralParts } from "../dsl/dslNumericLiteralMetadata";
 import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
 import { argNameForParameter, constructionFor } from "../dsl/dslConstructions";
 import type { CompiledDslDocument, DslDocumentData, StatementInfo } from "../dsl/dslDocument";
@@ -178,7 +179,6 @@ const parameterKeysChanged = (before: CadElement, after: CadElement) => {
   return changed.filter((key) => !syntheticCoordinateParents.has(key));
 };
 
-const numericLiteral = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const booleanLiteral = /^(?:true|false)$/;
 
 const literalForValue = (kind: ParameterValueKind, value: unknown): string | null => {
@@ -212,8 +212,10 @@ const safeLiteralFor = (
   const replacement = literalForValue(kind, value);
   if (replacement === null) return null;
   switch (kind) {
-    case "number":
-      return numericLiteral.test(sourceValue) ? replacement : null;
+    case "number": {
+      const literal = authoredNumericLiteralParts(sourceValue);
+      return literal ? replacement + sourceValue.slice(literal.raw.length) : null;
+    }
     case "boolean":
       return booleanLiteral.test(sourceValue) ? replacement : null;
     case "choice":

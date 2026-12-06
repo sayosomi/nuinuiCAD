@@ -301,6 +301,20 @@ describe("planInlineModule Checkpoint 1", () => {
     });
   });
 
+  it("#1831 carries authored actual numeric options into the inlined declaration", () => {
+    const source = [
+      "nui 1",
+      "module Width(width: number) {",
+      "  point P = coordinate(x: width, y: 0)",
+      "}",
+      "instance Copy = Width(width: 10(step: 5, max: 200))"
+    ].join("\n");
+    const planned = plan(source, ["Copy"]).result;
+    expect(planned.status).toBe("planned");
+    if (planned.status !== "planned") return;
+    expect(applyLineSplices(source, planned.splices)).toContain("const width: number = 10(step: 5, max: 200)");
+  });
+
   it("lowers required supplied scalar parameters in callee order and preserves authored types", () => {
     const source = [
       "nui 1",

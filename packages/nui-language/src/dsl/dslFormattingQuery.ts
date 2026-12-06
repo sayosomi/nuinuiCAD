@@ -110,6 +110,8 @@ const precedingIdentifierEnd = (code: string, open: number): number | null => {
   if (cursor < 0 || !/[\p{ID_Continue}_]/u.test(code[cursor]!)) return null;
   let start = cursor;
   while (start > 0 && /[\p{ID_Continue}_]/u.test(code[start - 1]!)) start -= 1;
+  // A numeric literal (including a Style unit) does not begin a call.
+  if (!/[\p{ID_Start}_]/u.test(code[start]!)) return null;
   if (start > 0 && code[start - 1] === "@") {
     const callPrefix = code.slice(0, open);
     return /\b(?:move|mirrorMove)\s+@[A-Za-z_][A-Za-z0-9_:]*\s*$/.test(callPrefix)

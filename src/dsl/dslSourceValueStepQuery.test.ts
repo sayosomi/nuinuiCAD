@@ -6,6 +6,8 @@ import {
 } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslSourceValueStep, queryDslSourceValueStepIntent } from "@nuinuicad/nui-language";
+import numericOptionsRoot from "../../test/fixtures/issue-1831/main.nui?raw";
+import numericOptionsLibrary from "../../test/fixtures/issue-1831/library.nui?raw";
 
 const compile = (source: string, revision = 1) => {
   const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: revision });
@@ -340,6 +342,117 @@ describe("#1830 Source Value Step intent", () => {
     for (const token of ['"@center"', "@invalid"]) {
       expect(outcomes(source.replace("@center", token), token)).toEqual(["noop", "noop"]);
     }
+  });
+
+  it("#1831 applies literal-owned options through the real saved graph and both fixture owners", async () => {
+    const rootDocumentId = documentIdFromHost("file:///issue-1831/main.nui");
+    const depId = documentIdFromHost("file:///issue-1831/library.nui");
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: rootDocumentId, normalizedSource: numericOptionsRoot, sourceRevision: 1 },
+      loader: { async loadSavedDependency() {
+        return { status: "loaded", snapshot: { kind: "dependency-saved", documentId: depId,
+          savedSourceFingerprint: savedSourceFingerprintFromHost("issue-1831-B"), normalizedSource: numericOptionsLibrary } };
+      } },
+      declarationContributors: [moduleDeclarationContributor]
+    });
+    expect(graph.valid).toBe(true);
+    const node = graph.nodes.get(rootDocumentId)!;
+    const root = compileDslDocument(numericOptionsRoot, {
+      preparsed: node.artifact.parsed, sourceRevision: 1, assignedStatementIds: node.artifact.statementIdByStatementIndex,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+    });
+    const library = compile(numericOptionsLibrary);
+    for (const compiled of [root, library]) {
+      expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    }
+    const at = (source: string, compiled: ReturnType<typeof compile>, line: string, literal: string, direction: 1 | -1) => {
+      const lineStart = source.indexOf(line);
+      expect(lineStart, line).toBeGreaterThanOrEqual(0);
+      const start = lineStart + line.lastIndexOf(literal);
+      const end = start + literal.length;
+      const intent = queryDslSourceValueStepIntent({
+        source: { normalizedSource: source, sourceRevision: 1 },
+        semantic: { sourceRevision: 1, compiled },
+        selections: [{ start, end }], direction
+      });
+      return { intent, start, end };
+    };
+    for (const [line, literal, direction, expected] of [
+      ["const N: number = 5", "5", 1, "5.1"],
+      ["[4(step: 1), 9", "9", -1, "8"],
+      ["Values[1", "1", -1, "0"],
+      ["2(step: 1) + 5", "5", 1, "7"],
+      ["2(step: 1) + 5", "2", 1, "3"],
+      ["Base.x - 11", "11", -1, "10.9"],
+      ["y: -5", "-5", 1, "-4.9"],
+      ["distance: 3.3", "3.3", 1, "3.4"],
+      ["distance: 3.3", "3.3", -1, "3.2"],
+      ["width: 1.5px", "1.5", 1, "1.6"],
+      ['ValueLabel = label(text: "n=${3', "3", 1, "4"],
+      ["layout L(scale: 2.4", "2.4", 1, "2.5"],
+      ["place G(at: (7", "7", 1, "7.1"],
+      ["margin: 18", "18", 1, "19"],
+      ["overlap: 19", "19", 1, "20"],
+      ["count: number = 0", "0", 1, "1"],
+      ["next count = count + 1", "1", 1, "2"],
+      ["Explicit = lib::Triangle(base: Base, width: 80", "80", 1, "85"]
+    ] as const) {
+      const { intent, start, end } = at(numericOptionsRoot, root, line, literal, direction);
+      expect(intent, line).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: end, newText: expected } } });
+    }
+    const plain = at(numericOptionsRoot, root, "Plain = lib::Triangle(base: Base, width: 45", "45", -1);
+    expect(plain.intent).toMatchObject({ kind: "native", range: { from: plain.start, to: plain.end } });
+    for (const line of ["width: number = 60", "Sample = Triangle(base: Origin, width: 60"]) {
+      const { intent, start, end } = at(numericOptionsLibrary, library, line, "60", 1);
+      expect(intent, line).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: end, newText: "60.1" } } });
+    }
+  });
+
+  it.each([
+    { lines: ["const V: number = 5(step: 0.1, max: 10)"], token: "5(", expected: "5.1" },
+    { lines: ["const V: number = 5(step: 0.1)"], token: "5(", direction: -1, expected: "4.9" },
+    { lines: ["const V: number = 8 - 3(step: 0.5)"], token: "3(", expected: "3.5" },
+    { lines: ["const V: number = -2(step: 0.5)"], token: "-2(", expected: "-1.5" },
+    { lines: ["const V: number = 9.8(step: 0.5, max: 10)"], token: "9.8(", expected: "10" },
+    { lines: ["const V: number = 12(max: 10)"], token: "12(", direction: -1, expected: "10" },
+    { lines: ["const V: number = 5(min: 2)"], token: "5(", direction: -1, expected: "4" },
+    { lines: ["const V: number = 5(max: 10)"], token: "5(", expected: "6" },
+    { lines: ["point P = coordinate(x: 5(step: 0.1), y: 0)"], token: "5(", expected: "5.1" },
+    { lines: ["style S {", "  width: 1.5px(step: 0.1),", "}"], token: "1.5px", trim: 2, expected: "1.6" },
+    { lines: ["style S {", "  fillOpacity: 0.5(step: 0.05),", "}"], token: "0.5(", expected: "0.55" },
+    { lines: ["module M(n: number = 5(step: 0.1)) {", "}"], token: "5(", expected: "5.1" },
+    { lines: ["module M(n: number) {", "}", "instance V = M(n: 5(step: 0.1))"], token: "5(", expected: "5.1" },
+    { lines: ["record R(n: number)", "const V: R = R(n: 5(step: 0.1))"], token: "5(", expected: "5.1" }
+  ] as const)("#1831 edits only the numeric literal in $lines", ({ lines, token, direction = 1, trim = 1, expected }: { lines: readonly string[]; token: string; direction?: 1 | -1; trim?: number; expected: string }) => {
+    const source = ["nui 1", ...lines].join("\n");
+    const compiled = compile(source);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const start = source.lastIndexOf(token), end = start + token.length - trim;
+    expect(queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end }], direction
+    })).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: end, newText: expected } } });
+  });
+
+  it.each([
+    ["const V: number = 5(step: 0.1)", "0.1", 1],
+    ["const V: number = 15(step: 0.1)", "5", 1],
+    ["const V: number = 5(step: 0)", "5", 1],
+    ["const V: number = 10(max: 10)", "10", 1],
+    ["const V: number = 12(max: 10)", "12", 1],
+    ["style S {\n  width: 0px(step: 0.1),\n}", "0px", -1],
+    ["style S {\n  fillOpacity: 1(step: 0.1),\n}", "1(step", 1]
+  ] as const)("#1831 does not edit or delegate an ineligible numeric target: %s", (line, token, direction) => {
+    const source = "nui 1\n" + line;
+    const compiled = compile(source);
+    const start = source.indexOf(token, 6), end = start + (token.match(/^\d+(?:\.\d+)?/)?.[0].length ?? token.length);
+    const intent = queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end }], direction
+    });
+    expect(["noop", "none"]).toContain(intent.kind);
   });
 
   const matrix = [
