@@ -1173,6 +1173,15 @@ describe("Output Preview application", () => {
       clientX: 790,
       clientY: 590
     });
+    expect(currentPreviewSvg().querySelectorAll('[data-output-preview-layer="reveal-highlight"]')).toHaveLength(9);
+    const beforeDismiss = {
+      sourceRevision: useCadDocumentStore.getState().currentSourceRevision,
+      output: (screen.getByRole("combobox") as HTMLSelectElement).value,
+      geometry: [...currentPreviewSvg().querySelectorAll('[data-output-preview-layer="geometry"]')].map(node => node.outerHTML),
+      page: [...currentPreviewSvg().querySelectorAll('[data-output-preview-layer="page-fill"], [data-output-preview-layer="output-fill"]')].map(node => node.outerHTML),
+      plans: outputPreviewPlanRequests().length,
+      hostMessages: vi.mocked(api.postMessage).mock.calls.length
+    };
     fireEvent.pointerUp(revealViewport, {
       button: 0,
       buttons: 0,
@@ -1182,13 +1191,18 @@ describe("Output Preview application", () => {
     });
     await waitFor(() => expect(document.querySelector(".output-preview-place-popover")).toBeNull());
     expect(currentPreviewSvg().querySelectorAll('[data-output-preview-layer="place-highlight"]')).toHaveLength(0);
-    expect([...currentPreviewSvg().querySelectorAll('path[data-output-preview-layer="reveal-highlight"]')])
-      .toEqual(revealHighlightPaths);
-    expect([...currentPreviewSvg().querySelectorAll('text[data-output-preview-layer="reveal-highlight"]')])
-      .toEqual(revealHighlightTexts);
-
-    postWindowMessage({ type: "outputPreviewClearFocus" });
-    await waitFor(() => expect(currentPreviewSvg().querySelectorAll('[data-output-preview-layer="reveal-highlight"]')).toHaveLength(0));
+    expect(currentPreviewSvg().querySelectorAll('[data-output-preview-layer="reveal-highlight"]')).toHaveLength(0);
+    expect(useCadDocumentStore.getState().sourceText).toBe(revealSourceSnapshot);
+    expect({
+      sourceRevision: useCadDocumentStore.getState().currentSourceRevision,
+      output: (screen.getByRole("combobox") as HTMLSelectElement).value,
+      geometry: [...currentPreviewSvg().querySelectorAll('[data-output-preview-layer="geometry"]')].map(node => node.outerHTML),
+      page: [...currentPreviewSvg().querySelectorAll('[data-output-preview-layer="page-fill"], [data-output-preview-layer="output-fill"]')].map(node => node.outerHTML),
+      plans: outputPreviewPlanRequests().length,
+      hostMessages: vi.mocked(api.postMessage).mock.calls.length
+    }).toEqual(beforeDismiss);
+    expect(mocks.evaluateOutputPlan).toHaveBeenCalledTimes(revealLocalPlanCount);
+    expect(vi.mocked(documentCompiler.compileCanonicalText)).toHaveBeenCalledTimes(revealCompileCount);
     const placeHandles = [...document.querySelectorAll<HTMLButtonElement>("button[data-place-id]")];
     expect(placeHandles).toHaveLength(3);
     fireEvent.pointerEnter(placeHandles[0]!);
@@ -6320,6 +6334,108 @@ describe("Output Preview application", () => {
 
     postWindowMessage({ type: "outputPreviewClearFocus" });
     expect(document.querySelector('[data-output-preview-layer="reveal-highlight"]')).toBeNull();
+  });
+
+  it.each(["paper", "geometry"] as const)("clears Reveal on a %s background click and accepts the next Reveal", async (surface) => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    mocks.evaluateOutputPlan.mockImplementation(async ({ output }: { output: TestOutput }) => planFor(output));
+    renderFixture();
+    postWindowMessage({ type: "replaceTextDocument", sourceText: source, documentVersion: 15 });
+    await waitFor(() => expect(screen.getByRole("combobox")).toHaveValue(outputKeyFor("print", "A")));
+    const reveal = (requestId: number) => postWindowMessage({
+      type: "outputPreviewReveal", requestId, documentVersion: 15,
+      normalizedSourceOffset: source.indexOf("print A(") + 2
+    });
+    const highlight = () => document.querySelector('[data-output-preview-layer="reveal-highlight"]');
+    const show = async (requestId: number) => {
+      reveal(requestId);
+      await waitFor(() => expect(revealResultMessages()).toContainEqual(expect.objectContaining({ requestId, status: "resolved" })));
+      expect(highlight()).not.toBeNull();
+    };
+    await show(20270);
+    const viewport = document.querySelector<HTMLElement>(".output-preview-viewport")!;
+    const target = surface === "paper" ? pageFill()
+      : screen.getByLabelText("Output preview").querySelector('[data-output-preview-layer="geometry"]')!;
+    expect(target).not.toBeNull();
+    const pointer = { pointerId: 20271, button: 0, clientX: 200, clientY: 200 };
+    fireEvent.pointerDown(target, { ...pointer, buttons: 1 });
+    expect(highlight()).not.toBeNull();
+    fireEvent.pointerUp(target, { ...pointer, pointerId: 20272, buttons: 0 });
+    expect(highlight()).not.toBeNull();
+    fireEvent.pointerMove(target, { ...pointer, clientX: 203, buttons: 1 });
+    fireEvent.pointerUp(target, { ...pointer, buttons: 0 });
+    expect(highlight()).not.toBeNull();
+    for (const cancel of [fireEvent.pointerCancel, fireEvent.lostPointerCapture, fireEvent.pointerLeave]) {
+      fireEvent.pointerDown(target, { ...pointer, buttons: 1 });
+      cancel(viewport, pointer);
+      fireEvent.pointerUp(target, { ...pointer, buttons: 0 });
+      expect(highlight()).not.toBeNull();
+    }
+    fireEvent.pointerDown(target, { ...pointer, button: 2, buttons: 2 });
+    fireEvent.pointerUp(target, { ...pointer, button: 2, buttons: 0 });
+    expect(highlight()).not.toBeNull();
+    viewport.focus();
+    fireEvent.keyDown(viewport, { key: " ", code: "Space" });
+    fireEvent.pointerDown(target, { ...pointer, buttons: 1 });
+    fireEvent.keyUp(window, { key: " ", code: "Space" });
+    fireEvent.pointerUp(target, { ...pointer, buttons: 0 });
+    expect(highlight()).not.toBeNull();
+
+    // Non-bubbling pointer events exercise the existing native boundary fallback.
+    await act(async () => {
+      fireEvent.pointerDown(viewport, { ...pointer, buttons: 1, bubbles: false });
+      await Promise.resolve();
+      fireEvent.pointerUp(viewport, { ...pointer, buttons: 0, bubbles: false });
+      await Promise.resolve();
+    });
+    expect(highlight()).toBeNull();
+    await show(20272);
+    fireEvent.pointerDown(target, { ...pointer, buttons: 1 });
+    fireEvent.pointerUp(target, { ...pointer, buttons: 0 });
+    expect(highlight()).toBeNull();
+    await show(20273);
+  });
+
+  it("ignores a pending Reveal result after clearing by background click", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const evaluate = ({ output }: { output: TestOutput }) => Promise.resolve(planFor(output));
+    mocks.evaluateOutputPlan.mockImplementation(evaluate);
+    renderFixture();
+    postWindowMessage({ type: "replaceTextDocument", sourceText: source, documentVersion: 15 });
+    const selector = screen.getByRole("combobox");
+    const printKey = outputKeyFor("print", "A");
+    const svgKey = outputKeyFor("svg", "B");
+    await waitFor(() => expect(selector).toHaveValue(printKey));
+    await waitFor(() => expect(pageFill()).not.toBeNull());
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const startCount = mocks.evaluateOutputPlan.mock.calls.length;
+    mocks.evaluateOutputPlan.mockImplementationOnce(async ({ output }: { output: TestOutput }) => {
+      await hold;
+      return planFor(output);
+    });
+    const reveal = (requestId: number) => postWindowMessage({
+      type: "outputPreviewReveal", requestId, documentVersion: 15,
+      normalizedSourceOffset: source.indexOf("svg B(") + 2
+    });
+    reveal(20274);
+    await waitFor(() => expect(mocks.evaluateOutputPlan).toHaveBeenCalledTimes(startCount + 1));
+    const viewport = document.querySelector<HTMLElement>(".output-preview-viewport")!;
+    const pointer = { pointerId: 20274, button: 0, clientX: 790, clientY: 590 };
+    const geometryBefore = screen.getByLabelText("Output preview").outerHTML;
+    fireEvent.pointerDown(viewport, { ...pointer, buttons: 1 });
+    fireEvent.pointerUp(viewport, { ...pointer, buttons: 0 });
+    await act(async () => { release(); await hold; });
+    expect(revealResultMessages().some(({ requestId }) => requestId === 20274)).toBe(false);
+    expect(selector).toHaveValue(printKey);
+    expect(screen.getByLabelText("Output preview").outerHTML).toBe(geometryBefore);
+
+    reveal(20275);
+    await waitFor(() => expect(revealResultMessages()).toContainEqual(expect.objectContaining({
+      requestId: 20275, status: "resolved", outputKey: svgKey
+    })));
+    expect(selector).toHaveValue(svgKey);
+    expect(document.querySelector('[data-output-preview-layer="reveal-highlight"]')).not.toBeNull();
   });
 
   it("ignores a replacement Reveal result and only resolves the current request", async () => {
