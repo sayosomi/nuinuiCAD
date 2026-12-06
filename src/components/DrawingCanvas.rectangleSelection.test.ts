@@ -95,8 +95,8 @@ const createHostAdapter = (
     evaluationLimitIndex: undefined,
     compiledDocumentRevision: 0,
     canvasTheme: LEGACY_CANVAS_THEME,
-    visibilityProfiles: [],
-    activeVisibilityProfileId: null,
+
+
     moduleSemanticContext: {},
     selectedElementId: selectionBefore.selectedElementId,
     selectedElementIds: [...selectionBefore.selectedElementIds],

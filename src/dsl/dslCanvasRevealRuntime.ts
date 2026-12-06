@@ -22,7 +22,6 @@ export type DslCanvasRevealRuntimeInput = {
   elements: readonly CadElement[];
   effectiveVisibleElementIds: ReadonlySet<ElementId>;
   effectiveEnabledElementIds: ReadonlySet<ElementId>;
-  profileVisibleElementIds: ReadonlySet<ElementId>;
   selectionEligibleElementIds: ReadonlySet<ElementId>;
 };
 
@@ -55,7 +54,6 @@ const filterRevealable = ({
   elements,
   effectiveVisibleElementIds,
   effectiveEnabledElementIds,
-  profileVisibleElementIds,
   selectionEligibleElementIds
 }: DslCanvasRevealRuntimePresentationInput & {
   candidates: readonly RuntimeCandidate[];
@@ -71,7 +69,6 @@ const filterRevealable = ({
     if (!candidate || !elementsById.has(candidate)) cause = "runtime-target-unavailable";
     else if (!effectiveEnabledElementIds.has(candidate)) cause = "disabled";
     else if (!effectiveVisibleElementIds.has(candidate)) cause = "hidden";
-    else if (!profileVisibleElementIds.has(candidate)) cause = "profile-excluded";
     else if (!selectionEligibleElementIds.has(candidate)) cause = "runtime-target-unavailable";
 
     if (cause) {
@@ -153,7 +150,6 @@ const ownerFallback = ({
     elements: input.elements,
     effectiveVisibleElementIds: input.effectiveVisibleElementIds,
     effectiveEnabledElementIds: input.effectiveEnabledElementIds,
-    profileVisibleElementIds: input.profileVisibleElementIds,
     selectionEligibleElementIds: input.selectionEligibleElementIds
   });
   if (ownerSet.ids.length === 0) return { status: "failed", reason: "no-revealable-runtime-target" };

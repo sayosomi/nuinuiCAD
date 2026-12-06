@@ -49,10 +49,6 @@ const specialArgText = (element: CadElement, arg: DslArgSpec, refs: DslSerialize
         : null;
     case "id":
       return refs.includeRecordIds ? formatDslName(element.id) : null;
-    case "roles":
-      return element.type === "group" && element.visibilityRoleIds?.length
-        ? `[${element.visibilityRoleIds.map(formatDslName).join(", ")}]`
-        : null;
     case "parent":
       return refs.includeRecordIds && element.parentGroupId
         ? refs.token(element.parentGroupId, element)

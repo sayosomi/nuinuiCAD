@@ -2079,8 +2079,6 @@ export class SourceEditorController implements SourceEditorHandle {
       elements: state.elements,
       evaluation: this.appliedEvaluation?.evaluation ?? null,
       groupFoldById: this.uiStore.getState().groupFoldById,
-      visibilityProfiles: state.visibilityProfiles,
-      activeVisibilityProfileId: state.activeVisibilityProfileId,
       pickCandidates: this.currentPickCandidates()
     });
     if (!this.destroyed && !this.protocol.composing) this.view.dispatch({ effects: evaluationChanged.of(null) });

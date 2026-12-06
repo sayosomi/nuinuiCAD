@@ -29,14 +29,14 @@ const compile = (source: string) => {
 
 const setup = (compiled: CompiledDslDocument) => {
   if (!compiled.document || !compiled.statementMap || !compiled.majorVersion) throw new Error("invalid copy fixture");
-  const { elements, visibilityProfiles, activeVisibilityProfileId } = compiled.document;
+  const { elements } = compiled.document;
   const evaluation = evaluateElements(elements, buildEvaluationOptions({
     compiledDocument: { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion },
     evaluationLimitIndex: undefined
   }));
   expect(evaluation.errors).toEqual([]);
   const eligible = canvasPresentationEligibleElementIds({
-    elements, visibilityProfiles, activeVisibilityProfileId, evaluation, showCanvasPoints: true
+    elements, evaluation, showCanvasPoints: true
   });
   const select = (id: string) => referencePickCandidateForSelectedElement({
     compiled, evaluation, selectedElementId: id, canvasEligibleElementIds: eligible

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
-import { defaultVisibilityProfile } from "@nuinuicad/nui-language";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import type { CadElement, EvaluationResult } from "../types/geometry";
 import { moduleInstanceSelectionFrameOverlays } from "./moduleInstanceSelectionFrame";
@@ -61,7 +60,6 @@ const layerPresentation = (hiddenLayerIds: ReadonlySet<string>): CanvasLayerPres
   unmappedModuleDrawableIds: new Set()
 });
 
-const profile = defaultVisibilityProfile();
 
 describe("container selection frame presentation", () => {
   it("keeps a Module instance as the only presentation identity and gives zero-area bounds a visible frame", () => {
@@ -73,8 +71,8 @@ describe("container selection frame presentation", () => {
       ],
       evaluation: evaluationForPoint("child"),
       moduleMaterialization: materialization("instance", ["child"]),
-      visibilityProfiles: [profile],
-      activeVisibilityProfileId: profile.id,
+
+
       viewportSize: { width: 200, height: 100 },
       canvasViewport: { panX: 0, panY: 0, zoom: 2 }
     });
@@ -97,8 +95,8 @@ describe("container selection frame presentation", () => {
         element("child", "Child", "freePoint", "group")
       ],
       evaluation: evaluationForPoint("child"),
-      visibilityProfiles: [profile],
-      activeVisibilityProfileId: profile.id,
+
+
       viewportSize: { width: 200, height: 100 },
       canvasViewport: { panX: 0, panY: 0, zoom: 2 }
     });
@@ -118,8 +116,8 @@ describe("container selection frame presentation", () => {
       selectedElementIds: ["child"],
       elements: [element("child", "Child", "freePoint")],
       evaluation: evaluationForPoint("child"),
-      visibilityProfiles: [profile],
-      activeVisibilityProfileId: profile.id,
+
+
       viewportSize: { width: 200, height: 100 },
       canvasViewport: { panX: 0, panY: 0, zoom: 2 }
     })).toEqual([]);
@@ -140,8 +138,8 @@ describe("container selection frame presentation", () => {
         elements,
         evaluation,
         moduleMaterialization: materialization("container", ["front-child", "back-child"]),
-        visibilityProfiles: [profile],
-        activeVisibilityProfileId: profile.id,
+
+
         viewportSize: { width: 200, height: 100 },
         canvasViewport: { panX: 0, panY: 0, zoom: 2 }
       };

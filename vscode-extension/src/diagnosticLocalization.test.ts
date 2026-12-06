@@ -63,9 +63,7 @@ const say369DiagnosticOwnerInventory = {
     "duplicate-transformation-stage",
     "invalid-transformation-enabled",
     "module-geometry-parameter-mutation",
-    "undefined-visibility-role",
-    "invalid-visibility-role-value",
-    "undefined-visibility-profile",
+    "retired-visibility-statement",
     "place-target-not-group",
     "place-origin-namespace-unavailable",
     "place-origin-unresolved",
@@ -1256,33 +1254,13 @@ describe("diagnostic presentation localization", () => {
       diagnostics: automationDiagnosticsFor
     },
     {
-      family: "undefined visibility role",
-      source: "nui 1\nview Draft (default: true, ghost: nope)",
-      code: "undefined-visibility-role",
-      parameters: { role: "ghost" },
-      fallback: "未定義の表示ロールです: ghost",
-      english: "Visibility role 'ghost' is undefined.",
-      japanese: "未定義の表示ロールです: ghost",
-      diagnostics: automationDiagnosticsFor
-    },
-    {
-      family: "invalid visibility role value",
-      source: "nui 1\nview Draft (default: true, ghost: nope)",
-      code: "invalid-visibility-role-value",
-      parameters: { role: "ghost" },
-      fallback: "ghost は true/false で指定してください。",
-      english: "Visibility role 'ghost' must be true or false.",
-      japanese: "ghost は true/false で指定してください。",
-      diagnostics: automationDiagnosticsFor
-    },
-    {
-      family: "undefined visibility profile",
+      family: "retired Canvas visibility syntax",
       source: "nui 1\nactiveView Missing",
-      code: "undefined-visibility-profile",
-      parameters: { profile: "Missing" },
-      fallback: "未定義の表示プロファイルです: Missing",
-      english: "Visibility profile 'Missing' is undefined.",
-      japanese: "未定義の表示プロファイルです: Missing",
+      code: "retired-visibility-statement",
+      parameters: { keyword: "activeView" },
+      fallback: "「activeView」は廃止されました。Canvas の表示分類には layer と in を使用してください。",
+      english: "activeView was removed. Use layer and in for Canvas visibility grouping.",
+      japanese: "「activeView」は廃止されました。Canvas の表示分類には layer と in を使用してください。",
       diagnostics: automationDiagnosticsFor
     },
     {

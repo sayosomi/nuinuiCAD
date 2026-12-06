@@ -262,23 +262,6 @@ describe("serializeElementsToDsl flat output", () => {
     `);
   });
 
-  it("keeps visibility settings output byte-stable", () => {
-    const elements = buildElements();
-    const output = serializeElementsToDsl(elements.slice(0, 1), {
-      visibilityRoles: [{ id: "外周", name: "外周" }],
-      visibilityProfiles: [
-        { id: "完成", name: "完成", defaultRoleVisible: true, roleVisibility: { 外周: true } }
-      ],
-      activeVisibilityProfileId: "完成"
-    });
-    expect(output).toMatchInlineSnapshot(`
-      "role 外周 (name: "外周")
-      view 完成 (default: true, 外周: true)
-      activeView 完成
-
-      group 前身頃 (id: g1)"
-    `);
-  });
 
 });
 

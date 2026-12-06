@@ -69,18 +69,6 @@ export type CadElementBase = {
   conditionalBranch?: ConditionalBranch;
 };
 
-export type VisibilityRole = {
-  id: string;
-  name: string;
-};
-
-export type VisibilityProfile = {
-  id: string;
-  name: string;
-  defaultRoleVisible: boolean;
-  roleVisibility: Record<string, boolean>;
-};
-
 export type NumericExpression = {
   kind: "expression";
   expression: string;
@@ -531,7 +519,6 @@ export type TextElement = CadElementBase & {
 
 export type GroupElement = CadElementBase & {
   type: "group";
-  visibilityRoleIds?: string[];
 };
 
 export type ConditionalGroupElement = CadElementBase & {

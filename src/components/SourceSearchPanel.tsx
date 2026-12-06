@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { elementSearchResults } from "../model/elementSearch";
-import { visibilityRoleNamesById } from "@nuinuicad/nui-language";
 import { effectiveElements, useCadDocumentStore } from "../state/cadDocumentStore";
 import { useCadUiStore } from "../state/cadUiStore";
 import type { SourceEditorHandle } from "../editor/sourceEditorTypes";
@@ -16,13 +15,12 @@ type SourceSearchPanelProps = {
 
 /**
  * Plain React, no `@codemirror/*` import. Reuses elementSearchResults for
- * name/ID/type/role search, && delegates to the handle's plain
+ * name/ID/type search, && delegates to the handle's plain
  * openTextSearch/closeTextSearch for CodeMirror's own text search — this
  * component never touches CM itself.
  */
 export const SourceSearchPanel = ({ handle, isOpen, onClose }: SourceSearchPanelProps) => {
   const elements = useCadDocumentStore(effectiveElements);
-  const visibilityRoles = useCadDocumentStore((state) => state.visibilityRoles);
   const query = useCadUiStore((state) => state.elementSearchQuery);
   const cursorId = useCadUiStore((state) => state.elementSearchCursorId);
   const setElementSearchQuery = useCadUiStore((state) => state.setElementSearchQuery);
@@ -39,15 +37,14 @@ export const SourceSearchPanel = ({ handle, isOpen, onClose }: SourceSearchPanel
   )));
   const [mode, setMode] = useState<"element" | "text">("element");
 
-  const roleNamesById = useMemo(() => visibilityRoleNamesById(visibilityRoles), [visibilityRoles]);
   const results = useMemo(
     () => {
       if (mode !== "element" || !query.trim()) return [];
       const pickable = new Set(handle?.pickCandidateElementIds() ?? []);
-      return elementSearchResults(elements, query, roleNamesById)
+      return elementSearchResults(elements, query)
         .filter((result) => !elementSearchPickableOnly || pickable.has(result.element.id));
     },
-    [mode, elements, query, roleNamesById, elementSearchPickableOnly, handle]
+    [mode, elements, query, elementSearchPickableOnly, handle]
   );
   const activeCursorId = results.some((result) => result.element.id === cursorId)
     ? cursorId

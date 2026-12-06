@@ -82,9 +82,6 @@ const callCategoryKeywords = new Set<string>([
 
 const settingsKeywords = new Set<string>([
   dslStatementKeywords.version,
-  dslStatementKeywords.role,
-  dslStatementKeywords.view,
-  dslStatementKeywords.activeView,
   dslStatementKeywords.layout,
   dslStatementKeywords.print,
   dslStatementKeywords.svg,
@@ -108,11 +105,8 @@ const mutationKeywords = new Set<string>([
 
 const nonElementKinds = new Set<DslStatement["kind"]>([
   "example",
-  "role",
   "extract",
   "layerDeclaration",
-  "view",
-  "activeView",
   "layout",
   "print",
   "svg",
@@ -142,6 +136,7 @@ const attrValue = (attrs: DslAttribute[], key: string) =>
 
 const exactUnknownNameDiagnosticCodes = new Set([
   "unknown-dsl-keyword",
+  "retired-visibility-statement",
   "unknown-type",
   "unknown-construction",
   CONSTRUCTION_CATEGORY_MISMATCH_CODE,
@@ -325,12 +320,6 @@ const settingsStatementToDslStatement = (settings: DslSettingsStatement, line: n
       const group = settings.args.find((arg) => arg.key === null)?.value ?? "";
       return { ...base, kind: "place", group };
     }
-    case "role":
-      return { ...base, kind: "role" };
-    case "view":
-      return { ...base, kind: "view" };
-    case "activeView":
-      return { ...base, kind: "activeView" };
     case "layout":
       return { ...base, kind: "layout" };
     case "print":
@@ -1004,6 +993,15 @@ const parseLine = (
       statement: modifierPropertyToDslStatement(parsed, line, endLine),
       diagnostics: propertyDiagnostics
     };
+  }
+  if (keyword === "role" || keyword === "view" || keyword === "activeView") {
+    return { diagnostics: [diagnostic(
+      line,
+      `「${keyword}」は廃止されました。Canvas の表示分類には layer と in を使用してください。`,
+      "retired-visibility-statement",
+      project({ start: 0, end: keyword.length }) ?? undefined,
+      { key: "diagnostic.retired-visibility-statement", parameters: { keyword } }
+    )] };
   }
   if (callCategoryKeywords.has(keyword) || mutationKeywords.has(keyword)) {
     return fromCall(parseDslCallStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);

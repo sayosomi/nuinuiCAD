@@ -26,8 +26,8 @@ const indexFor = (ranges: ReturnType<typeof rangesFor>["ranges"], elements: CadE
     elements,
     evaluation,
     groupFoldById: folds,
-    visibilityProfiles: [],
-    activeVisibilityProfileId: "",
+
+
     pickCandidates: []
   });
 
@@ -170,8 +170,8 @@ describe("pick candidate index", () => {
       elements,
       evaluation: baseEvaluation(elements),
       groupFoldById: new Map(),
-      visibilityProfiles: [],
-      activeVisibilityProfileId: "",
+
+
       pickCandidates: [
         { elementId: pointA.id, options: [] },
         { elementId: pointB.id, options: [] }

@@ -302,8 +302,8 @@ group Local {
     canvasTheme: LEGACY_CANVAS_THEME,
     elements: compiled.document!.elements,
     evaluation,
-    visibilityProfiles: [],
-    activeVisibilityProfileId: null,
+
+
     session: { ...wire.session, request },
     onSelect: noop, onHover: noop, onConfirm: noop, onCancel: noop,
     rankPointHits: clickHits => {

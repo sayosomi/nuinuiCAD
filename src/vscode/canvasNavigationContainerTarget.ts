@@ -8,7 +8,6 @@ import type {
   CadElement,
   ElementId,
   EvaluationResult,
-  VisibilityProfile
 } from "../types/geometry";
 
 export type CanvasNavigationContainerTarget =
@@ -32,8 +31,6 @@ export const canvasNavigationContainerTarget = ({
   evaluationIsCurrent,
   moduleMaterialization,
   canvasLayerPresentation,
-  visibilityProfiles,
-  activeVisibilityProfileId
 }: {
   runtimeElementIds: readonly ElementId[];
   elements: readonly CadElement[];
@@ -41,8 +38,6 @@ export const canvasNavigationContainerTarget = ({
   evaluationIsCurrent: boolean;
   moduleMaterialization?: ModuleMaterialization;
   canvasLayerPresentation?: CanvasLayerPresentation;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
 }): CanvasNavigationContainerTarget => {
   const elementById = new Map(elements.map((element) => [element.id, element]));
   const moduleInstanceId = runtimeElementIds.find(
@@ -66,16 +61,12 @@ export const canvasNavigationContainerTarget = ({
         evaluation,
         moduleMaterialization,
         canvasLayerPresentation,
-        visibilityProfiles,
-        activeVisibilityProfileId
       })
     : groupCanvasGeometry({
         groupId: containerId,
         elements,
         evaluation,
         canvasLayerPresentation,
-        visibilityProfiles,
-        activeVisibilityProfileId
       });
 
   if (!geometry?.bounds || geometry.renderableDescendantIds.length === 0) {

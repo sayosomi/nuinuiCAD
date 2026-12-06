@@ -9,16 +9,14 @@ import type {
   ElementId,
   LineEndpointReference,
   NumericValue,
-  PointAnchor,
-  VisibilityProfile,
-  VisibilityRole
+  PointAnchor
 } from "../types/geometry";
 import type { GeometryInputTarget } from "../model/cadDocumentTypes";
 import { formatNumericValueForDsl } from "./dslExpressionFormat";
 import { formatDslReferencePath, formatDslReferenceToken } from "./dslReferenceTokens";
 import { serializeElementStatementBlock, type SerializedStatement } from "./dslSerializeElement";
-import type { DslStatement, SerializeDslOptions } from "./dslTypes";
-import { DSL_INDENT, formatDslName, quoteDslString } from "./dslTokens";
+import type { DslStatement } from "./dslTypes";
+import { DSL_INDENT, formatDslName } from "./dslTokens";
 import type { TransformationRecipe } from "./transformationRecipes";
 
 /** Formats one source-owned extract declaration. Callers patch that statement;
@@ -227,66 +225,11 @@ export const serializeTransformationRecipeLines = (
 // ゴールデン比較専用)。グループ/if/for のブレース構造(子の入れ子)は
 // 出力しない — 階層は id=/parent=/branch= のフラット属性で表現する。
 export const serializeElementsToDsl = (
-  elements: CadElement[],
-  options: SerializeDslOptions = {}
+  elements: CadElement[]
 ) => {
   // Test-fixture-only helper predating version-aware output; always v2 flat form.
   const refs = flatRefs();
   return [
-    ...visibilitySettingsDsl(options),
     ...elements.flatMap((element) => serializedStatementLines(serializeElementStatementBlock(element, refs), ""))
   ].join("\n");
-};
-
-// role/view/activeView の行単位シリアライザ。フラット出力
-// (visibilitySettingsDsl)・文書グラマー(dslDocument.ts)・行パッチ
-// (src/document/textPatch.ts)から共有される。
-export const serializeRoleLine = (role: VisibilityRole): string =>
-  `role ${formatDslName(role.id)} (name: ${quoteDslString(role.name)})`;
-
-export const serializeViewLine = (
-  profile: VisibilityProfile,
-  roles: VisibilityRole[]
-): string => {
-  const knownRoleIds = new Set(roles.map((role) => role.id));
-  const roleArgs = [
-    ...roles.map((role) =>
-      `${formatDslName(role.id)}: ${profile.roleVisibility[role.id] ?? profile.defaultRoleVisible}`
-    ),
-    ...Object.entries(profile.roleVisibility)
-      .filter(([roleId]) => !knownRoleIds.has(roleId))
-      .map(([roleId, visible]) => `${formatDslName(roleId)}: ${visible}`)
-  ];
-  // トークンは表示名を優先するため、id が表示名から再導出できない場合は
-  // 明示的な id: を添えて往復させる(v1 の id= フォールバックと同じ契約)。
-  const args = [
-    ...(profile.id === profile.name ? [] : [`id: ${formatDslName(profile.id)}`]),
-    `default: ${profile.defaultRoleVisible}`,
-    ...roleArgs
-  ];
-  return `view ${formatDslName(profile.name || profile.id)} (${args.join(", ")})`;
-};
-
-export const serializeActiveViewLine = (activeProfileId: string): string =>
-  `activeView ${formatDslName(activeProfileId)}`;
-
-export const serializeVisibilitySettingsLines = (
-  roles: VisibilityRole[],
-  profiles: VisibilityProfile[],
-  activeProfileId: string | undefined
-): string[] => [
-  ...roles.map(serializeRoleLine),
-  ...profiles.map((profile) => serializeViewLine(profile, roles)),
-  ...(activeProfileId ? [serializeActiveViewLine(activeProfileId)] : [])
-];
-
-const visibilitySettingsDsl = (options: SerializeDslOptions) => {
-  const lines: string[] = [
-    ...serializeVisibilitySettingsLines(
-      options.visibilityRoles ?? [],
-      options.visibilityProfiles ?? [],
-      options.activeVisibilityProfileId
-    )
-  ];
-  return lines.length > 0 ? [...lines, ""] : [];
 };

@@ -17,7 +17,7 @@ import type {
   ElementId,
   EvaluationResult
 } from "../types/geometry";
-import type { VisibilityProfile } from "../types/geometry";
+
 import { effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
 import { canvasSelectionEligibleElementIds } from "../geometry/canvasSelectionEligibility";
 import { imageWorldCorners } from "../geometry/imageGeometry";
@@ -97,8 +97,6 @@ export const useCanvasOverlayData = ({
   excludedInteractionElementIds,
   viewportSize,
   canvasViewport,
-  visibilityProfiles,
-  activeVisibilityProfileId,
   canvasLayerPresentation,
   moduleMaterialization,
   showCanvasPoints = true,
@@ -112,8 +110,6 @@ export const useCanvasOverlayData = ({
   excludedInteractionElementIds?: ReadonlySet<ElementId>;
   viewportSize: ViewportSize;
   canvasViewport: CanvasViewport;
-  visibilityProfiles: VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   canvasLayerPresentation?: CanvasLayerPresentation;
   moduleMaterialization?: Pick<ModuleMaterialization, "instanceBaseGeometrySnapshots">;
   showCanvasPoints?: boolean;
@@ -124,17 +120,13 @@ export const useCanvasOverlayData = ({
       return effectiveCanvasVisibleElementIds({
         elements,
         evaluation,
-        visibilityProfiles,
-        activeVisibilityProfileId,
         canvasLayerPresentation
       });
     },
     [
-      activeVisibilityProfileId,
       canvasLayerPresentation,
       elements,
       evaluation,
-      visibilityProfiles
     ]
   );
   const selectionEligibleElementIds = useMemo(
@@ -142,19 +134,15 @@ export const useCanvasOverlayData = ({
       elements,
       evaluation,
       moduleMaterialization,
-      visibilityProfiles,
-      activeVisibilityProfileId,
       showCanvasPoints,
       canvasLayerPresentation
     }),
     [
-      activeVisibilityProfileId,
       canvasLayerPresentation,
       elements,
       evaluation,
       moduleMaterialization,
       showCanvasPoints,
-      visibilityProfiles
     ]
   );
   const geometries = useMemo(

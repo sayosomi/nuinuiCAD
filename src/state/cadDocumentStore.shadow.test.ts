@@ -96,17 +96,6 @@ describe("cadDocumentStore 影テキスト: 代表的なコミット経路", () 
   });
 
 
-  it("可視性ロール・プロファイル操作で警告が出ない", () => {
-    useCadDocumentStore.getState().addVisibilityRole("ガイド");
-    const roleId = useCadDocumentStore.getState().visibilityRoles.at(-1)!.id;
-    useCadDocumentStore.getState().updateVisibilityRole(roleId, { name: "ガイド線" });
-    useCadDocumentStore.getState().addVisibilityProfile("印刷用");
-    const profileId = useCadDocumentStore.getState().visibilityProfiles.at(-1)!.id;
-    useCadDocumentStore.getState().setVisibilityProfileRoleVisible(profileId, roleId, false);
-    useCadDocumentStore.getState().deleteVisibilityRole(roleId);
-    expectShadowConsistent();
-    expectNoShadowWarnings();
-  });
 
   it("group化に相当する一括コミット(グループ要素の挿入+親付け替え)で警告が出ない", () => {
     seedFromSource(twoPointSource());

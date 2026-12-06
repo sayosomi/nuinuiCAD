@@ -40,7 +40,7 @@ import {
   type ReferencePickHover
 } from "../model/referencePickSession";
 import type { CanvasViewport } from "../state/cadUiStore";
-import type { CadElement, EvaluationResult, VisibilityProfile } from "../types/geometry";
+import type { CadElement, EvaluationResult } from "../types/geometry";
 import type { CanvasPresentation } from "../components/canvasPresentation";
 import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import {
@@ -60,8 +60,6 @@ type VSCodeReferencePickOverlayProps = {
   canvasTheme: CanvasTheme;
   elements: CadElement[];
   evaluation: EvaluationResult;
-  visibilityProfiles: VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   canvasLayerPresentation?: CanvasLayerPresentation;
   session: VscodeReferencePickCanvasSessionLike;
   showCanvasGeometryNames?: boolean;
@@ -230,8 +228,6 @@ export const VSCodeReferencePickOverlay = ({
   canvasTheme,
   elements,
   evaluation,
-  visibilityProfiles,
-  activeVisibilityProfileId,
   canvasLayerPresentation,
   session,
   showCanvasGeometryNames = false,
@@ -315,8 +311,6 @@ export const VSCodeReferencePickOverlay = ({
     pointPickCandidates: [],
     viewportSize,
     canvasViewport,
-    visibilityProfiles,
-    activeVisibilityProfileId,
     canvasLayerPresentation,
     resolveImageSourceUrl: (sourcePath) => sourcePath
   });

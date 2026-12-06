@@ -20,8 +20,6 @@ import { assertReconcileSane,
   assertShadowEquivalent,
   shadowAssertEnabled } from "../document/shadowTextAssert";
 import { initialGroupFoldForLoadedDocument } from "@nuinuicad/nui-language";
-import { defaultVisibilityProfile,
-  visibilityIdFromName } from "@nuinuicad/nui-language";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import type { SourceUpdate } from "../editor/sourceEditorTypes";
 import { normalizeSourceTextForEditor } from "../editor/sourceTextFormat";
@@ -39,8 +37,6 @@ import type {
   Layout,
   PrintOutput,
   SvgOutput,
-  VisibilityProfile,
-  VisibilityRole
 } from "../types/geometry";
 import { useCadUiStore, type CadElementSelection, type CadSelectionSubject } from "./cadUiStore";
 import type { GeneratedCanvasSelection } from "../model/generatedCanvasSelection";
@@ -103,13 +99,6 @@ export type CadDocumentState = {
   /** @deprecated Derived compatibility view. sourceText remains canonical. */
   modifiers?: DrawingModifierDefinition[];
   /** @deprecated Derived compatibility views. sourceText remains canonical. */
-  visibilityRoles: VisibilityRole[];
-  /** @deprecated Derived compatibility views. sourceText remains canonical. */
-  visibilityProfiles: VisibilityProfile[];
-  /** @deprecated Derived compatibility views. sourceText remains canonical. */
-  activeVisibilityProfileId: string;
-  /** @deprecated Derived compatibility views. sourceText remains canonical. */
-  /** @deprecated Derived compatibility views. sourceText remains canonical. */
   layouts: Layout[];
   printOutputs: PrintOutput[];
   svgOutputs: SvgOutput[];
@@ -164,14 +153,6 @@ export type CadDocumentState = {
   ) => DocumentMutationResult;
   setElements: (elements: CadElement[]) => void;
   updateElement: (id: ElementId, patch: Partial<CadElement>) => void;
-  setActiveVisibilityProfileId: (id: string) => void;
-  addVisibilityRole: (name?: string) => void;
-  updateVisibilityRole: (id: string, patch: Partial<VisibilityRole>) => void;
-  deleteVisibilityRole: (id: string) => void;
-  addVisibilityProfile: (name?: string) => void;
-  updateVisibilityProfile: (id: string, patch: Partial<VisibilityProfile>) => void;
-  deleteVisibilityProfile: (id: string) => void;
-  setVisibilityProfileRoleVisible: (profileId: string, roleId: string, visible: boolean) => void;
   replaceDocument: (document: DslDocumentData, filePath: string | null) => void;
   replaceTextDocument: (
     sourceText: string,
@@ -196,9 +177,6 @@ type DocumentCompatibilityView = Pick<
   | "transformationRecipes"
   | "modifiers"
   | "doc"
-  | "visibilityRoles"
-  | "visibilityProfiles"
-  | "activeVisibilityProfileId"
   | "layouts"
   | "printOutputs"
   | "svgOutputs"
@@ -209,10 +187,10 @@ const documentOf = (state: DocumentCompatibilityView): DslDocumentData => ({
   elements: state.elements,
   transformationRecipes: state.transformationRecipes,
   modifiers: state.modifiers ?? [],
+  sourceLayerDeclarations: state.doc.document.sourceLayerDeclarations,
+  sourceLayerMembershipsBySourceStatementId: state.doc.document.sourceLayerMembershipsBySourceStatementId,
+  sourceLayerMembershipsByElementId: state.doc.document.sourceLayerMembershipsByElementId,
   ...(state.doc.document.sourceStylePlacements ? { sourceStylePlacements: state.doc.document.sourceStylePlacements } : {}),
-  visibilityRoles: state.visibilityRoles,
-  visibilityProfiles: state.visibilityProfiles,
-  activeVisibilityProfileId: state.activeVisibilityProfileId,
   layouts: state.layouts,
   printOutputs: state.printOutputs,
   svgOutputs: state.svgOutputs,
@@ -224,9 +202,6 @@ const compatibilityViewMatchesDoc = (state: CadDocumentState) => {
   return state.elements === document.elements &&
     state.transformationRecipes === (document.transformationRecipes ?? []) &&
     state.modifiers === document.modifiers &&
-    state.visibilityRoles === document.visibilityRoles &&
-    state.visibilityProfiles === document.visibilityProfiles &&
-    state.activeVisibilityProfileId === document.activeVisibilityProfileId &&
     state.layouts === document.layouts &&
     state.printOutputs === document.printOutputs &&
     state.svgOutputs === document.svgOutputs &&
@@ -317,9 +292,6 @@ const canonicalFields = (value: CanonicalDocumentValue | TextCompileResult) => {
     elements: document.elements,
     transformationRecipes: document.transformationRecipes ?? [],
     modifiers: document.modifiers ?? [],
-    visibilityRoles: document.visibilityRoles,
-    visibilityProfiles: document.visibilityProfiles,
-    activeVisibilityProfileId: document.activeVisibilityProfileId,
     layouts: document.layouts,
     printOutputs: document.printOutputs,
     svgOutputs: document.svgOutputs,
@@ -365,9 +337,9 @@ const documentFromChange = (
     transformationRecipes: change.transformationRecipes ?? before.transformationRecipes ?? [],
     modifiers: change.modifiers ?? before.modifiers ?? [],
     sourceStylePlacements: change.sourceStylePlacements ?? before.sourceStylePlacements,
-    visibilityRoles: change.visibilityRoles ?? before.visibilityRoles,
-    visibilityProfiles: change.visibilityProfiles ?? before.visibilityProfiles,
-    activeVisibilityProfileId: change.activeVisibilityProfileId ?? before.activeVisibilityProfileId,
+    sourceLayerDeclarations: before.sourceLayerDeclarations,
+    sourceLayerMembershipsBySourceStatementId: before.sourceLayerMembershipsBySourceStatementId,
+    sourceLayerMembershipsByElementId: before.sourceLayerMembershipsByElementId,
     layouts: change.layouts ?? before.layouts,
     printOutputs: change.printOutputs ?? before.printOutputs,
     svgOutputs: change.svgOutputs ?? before.svgOutputs,
@@ -494,9 +466,6 @@ const modelCommit = (
 const initialSnapshot = (): DslDocumentData => ({
   elements: [],
   modifiers: [],
-  visibilityRoles: [],
-  visibilityProfiles: [defaultVisibilityProfile()],
-  activeVisibilityProfileId: defaultVisibilityProfile().id,
   layouts: [],
   printOutputs: [],
   svgOutputs: [],
@@ -534,14 +503,6 @@ type CadDocumentActions = Pick<
   | "commitAuthoritativeSourceInsertion"
   | "setElements"
   | "updateElement"
-  | "setActiveVisibilityProfileId"
-  | "addVisibilityRole"
-  | "updateVisibilityRole"
-  | "deleteVisibilityRole"
-  | "addVisibilityProfile"
-  | "updateVisibilityProfile"
-  | "deleteVisibilityProfile"
-  | "setVisibilityProfileRoleVisible"
   | "replaceDocument"
   | "replaceTextDocument"
   | "markDocumentSaved"
@@ -552,25 +513,6 @@ type CadDocumentActions = Pick<
   | "undo"
   | "redo"
 >;
-
-const visibilityRoleId = (name: string, roles: VisibilityRole[]) => {
-  const base = visibilityIdFromName(name, `role-${roles.length + 1}`);
-  const used = new Set(roles.map((role) => role.id));
-  if (!used.has(base)) return base;
-  let index = 2;
-  while (used.has(`${base}-${index}`)) index += 1;
-  return `${base}-${index}`;
-};
-
-const visibilityProfileId = (name: string, profiles: VisibilityProfile[]) => {
-  const base = visibilityIdFromName(name, `profile-${profiles.length + 1}`);
-  const used = new Set(profiles.map((profile) => profile.id));
-  if (!used.has(base)) return base;
-  let index = 2;
-  while (used.has(`${base}-${index}`)) index += 1;
-  return `${base}-${index}`;
-};
-
 
 const rejectDocumentMutation = (
   reason: Extract<DocumentMutationResult, { status: "rejected" }>["reason"]
@@ -853,87 +795,6 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
       )
     });
   },
-  setActiveVisibilityProfileId: (activeVisibilityProfileId) =>
-    get().commitDocumentChange({ activeVisibilityProfileId }),
-  addVisibilityRole: (name) => {
-    const document = documentOf(get());
-    const roleName = name?.trim() || `ロール${document.visibilityRoles.length + 1}`;
-    get().commitDocumentChange({
-      visibilityRoles: [...document.visibilityRoles, {
-        id: visibilityRoleId(roleName, document.visibilityRoles),
-        name: roleName
-      }]
-    });
-  },
-  updateVisibilityRole: (id, patch) => {
-    const roles = documentOf(get()).visibilityRoles;
-    if (!roles.some((role) => role.id === id)) return;
-    get().commitDocumentChange({
-      visibilityRoles: roles.map((role) => role.id === id ? { ...role, ...patch, id } : role)
-    });
-  },
-  deleteVisibilityRole: (id) => {
-    const document = documentOf(get());
-    if (!document.visibilityRoles.some((role) => role.id === id)) return;
-    get().commitDocumentChange({
-      visibilityRoles: document.visibilityRoles.filter((role) => role.id !== id),
-      visibilityProfiles: document.visibilityProfiles.map((profile) => {
-        const roleVisibility = { ...profile.roleVisibility };
-        delete roleVisibility[id];
-        return { ...profile, roleVisibility };
-      }),
-      elements: document.elements.map((element) =>
-        element.type === "group"
-          ? { ...element, visibilityRoleIds: (element.visibilityRoleIds ?? []).filter((roleId) => roleId !== id) }
-          : element
-      )
-    });
-  },
-  addVisibilityProfile: (name) => {
-    const document = documentOf(get());
-    const profileName = name?.trim() || `表示${document.visibilityProfiles.length + 1}`;
-    const profile = {
-      id: visibilityProfileId(profileName, document.visibilityProfiles),
-      name: profileName,
-      defaultRoleVisible: true,
-      roleVisibility: {}
-    };
-    get().commitDocumentChange({
-      visibilityProfiles: [...document.visibilityProfiles, profile],
-      activeVisibilityProfileId: profile.id
-    });
-  },
-  updateVisibilityProfile: (id, patch) => {
-    const profiles = documentOf(get()).visibilityProfiles;
-    if (!profiles.some((profile) => profile.id === id)) return;
-    get().commitDocumentChange({
-      visibilityProfiles: profiles.map((profile) => profile.id === id ? { ...profile, ...patch, id } : profile)
-    });
-  },
-  deleteVisibilityProfile: (id) => {
-    const document = documentOf(get());
-    if (document.visibilityProfiles.length <= 1 || !document.visibilityProfiles.some((profile) => profile.id === id)) return;
-    const visibilityProfiles = document.visibilityProfiles.filter((profile) => profile.id !== id);
-    get().commitDocumentChange({
-      visibilityProfiles,
-      activeVisibilityProfileId:
-        document.activeVisibilityProfileId === id
-          ? visibilityProfiles[0].id
-          : document.activeVisibilityProfileId,
-    });
-  },
-  setVisibilityProfileRoleVisible: (profileId, roleId, visible) => {
-    const document = documentOf(get());
-    if (!document.visibilityProfiles.some((profile) => profile.id === profileId)) return;
-    if (!document.visibilityRoles.some((role) => role.id === roleId)) return;
-    get().commitDocumentChange({
-      visibilityProfiles: document.visibilityProfiles.map((profile) =>
-        profile.id === profileId
-          ? { ...profile, roleVisibility: { ...profile.roleVisibility, [roleId]: visible } }
-          : profile
-      )
-    });
-  },
   replaceDocument: (snapshot, currentFilePath) => {
     if (rejectExternalDocumentReset()) return;
     let selectionElements: CadElement[] | null = null;
@@ -1204,8 +1065,6 @@ useCadDocumentStore.subscribe((state, previous) => {
     state.doc !== previous.doc ||
     state.elements !== previous.elements ||
     state.modifiers !== previous.modifiers ||
-    state.visibilityProfiles !== previous.visibilityProfiles ||
-    state.activeVisibilityProfileId !== previous.activeVisibilityProfileId ||
     state.evaluationLimitIndex !== previous.evaluationLimitIndex ||
     state.compiledDocumentRevision !== previous.compiledDocumentRevision ||
     state.previewElements !== previous.previewElements ||

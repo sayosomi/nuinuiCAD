@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { defaultVisibilityProfile } from "@nuinuicad/nui-language";
 import type { CadElement, ComputedGeometry, EvaluationResult } from "../types/geometry";
 import {
   canvasElementDrawingBounds,
@@ -80,13 +79,12 @@ describe("visibleCanvasDrawingBounds", () => {
       endHandleAngleDeg: 0,
       endHandleLength: 0
     };
-    const profiles = [defaultVisibilityProfile()];
     expect(canvasElementDrawingBounds({
       elementId: "curve",
       elements: [element("curve", "bezierCurve")],
       evaluation: evaluationFor([curve], ["curve"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id
+
+
     })).toEqual({ minX: 0, minY: 0, maxX: 100, maxY: 75 });
   });
   it("uses actual cubic extrema and excludes hidden, disabled, and image geometry", () => {
@@ -144,7 +142,6 @@ describe("visibleCanvasDrawingBounds", () => {
       widthMm: 1000,
       heightMm: 1000
     };
-    const profiles = [defaultVisibilityProfile()];
     const bounds = visibleCanvasDrawingBounds({
       elements: [
         element("curve", "bezierCurve"),
@@ -153,8 +150,8 @@ describe("visibleCanvasDrawingBounds", () => {
         element("image", "image")
       ],
       evaluation: evaluationFor([curve, hiddenPoint, disabledPoint, image], ["curve", "hidden", "disabled", "image"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id
+
+
     });
 
     expect(bounds).toEqual({ minX: 0, minY: 0, maxX: 100, maxY: 75 });
@@ -177,13 +174,12 @@ describe("visibleCanvasDrawingBounds", () => {
       sweepAngleDeg: 90,
       length: 0
     };
-    const profiles = [defaultVisibilityProfile()];
 
     expect(visibleCanvasDrawingBounds({
       elements: [element("arc", "arcLine")],
       evaluation: evaluationFor([arc], ["arc"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id
+
+
     })).toEqual({ minX: 0, minY: 0, maxX: 10, maxY: 10 });
   });
 
@@ -202,65 +198,59 @@ describe("visibleCanvasDrawingBounds", () => {
       startTangentAngleDeg: null,
       endTangentAngleDeg: null
     };
-    const profiles = [defaultVisibilityProfile()];
 
     expect(visibleCanvasDrawingBounds({
       elements: [element("polyline", "polyline")],
       evaluation: evaluationFor([polyline], ["polyline"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id
+
+
     })).toEqual({ minX: -5, minY: 2, maxX: 10, maxY: 20 });
   });
 
   it("includes the drawable extent of visible text instead of only its anchor", () => {
-    const profiles = [defaultVisibilityProfile()];
 
     expect(visibleCanvasDrawingBounds({
       elements: [element("text", "text")],
       evaluation: evaluationFor([textGeometry()], ["text"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id
+
+
     })).toEqual({ minX: 10, minY: 15, maxX: 13.1, maxY: 20 });
   });
 
   it("uses fixed physical advances for ASCII-heavy text", () => {
-    const profiles = [defaultVisibilityProfile()];
     const bounds = visibleCanvasDrawingBounds({
       elements: [element("text", "text")],
       evaluation: evaluationFor([textGeometry({ text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", fontSize: 4 })], ["text"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id
+
+
     });
 
     expect(bounds).toEqual({ minX: 10, minY: 16, maxX: 74.48, maxY: 20 });
   });
 
   it("uses the shared longest logical line for mixed ASCII and CJK text", () => {
-    const profiles = [defaultVisibilityProfile()];
     const bounds = visibleCanvasDrawingBounds({
       elements: [element("text", "text")],
       evaluation: evaluationFor([textGeometry({ text: "ASCII\n日本語", fontSize: 4 })], ["text"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id
+
+
     });
 
     expect(bounds).toEqual({ minX: 10, minY: 11.2, maxX: 22.4, maxY: 20 });
   });
 
   it("uses the CanvasOverlay line advance for multiline text", () => {
-    const profiles = [defaultVisibilityProfile()];
     const bounds = visibleCanvasDrawingBounds({
       elements: [element("text", "text")],
       evaluation: evaluationFor([textGeometry({ text: "first\nsecond\nthird", fontSize: 10 })], ["text"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id
+
+
     });
 
     expect(bounds).toEqual({ minX: 10, minY: -14, maxX: 47.2, maxY: 20 });
   });
 
   it("excludes hidden and disabled text from Fit Drawing bounds", () => {
-    const profiles = [defaultVisibilityProfile()];
     const bounds = visibleCanvasDrawingBounds({
       elements: [
         element("visible", "text"),
@@ -272,15 +262,14 @@ describe("visibleCanvasDrawingBounds", () => {
         textGeometry({ elementId: "hidden", x: -1000, y: 1000, text: "hidden" }),
         textGeometry({ elementId: "disabled", x: 1000, y: -1000, text: "disabled" })
       ], ["visible", "hidden", "disabled"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id
+
+
     });
 
     expect(bounds).toEqual({ minX: 0, minY: -5, maxX: 3.1, maxY: 0 });
   });
 
   it("ignores malformed text geometry without producing non-finite bounds", () => {
-    const profiles = [defaultVisibilityProfile()];
     const malformed = {
       ...textGeometry({ elementId: "malformed" }),
       anchor: { kind: "point", elementId: "malformed-anchor", name: "malformed-anchor", x: Number.NaN, y: 20 },
@@ -292,8 +281,8 @@ describe("visibleCanvasDrawingBounds", () => {
         { kind: "point", elementId: "valid", name: "valid", x: 3, y: 4 },
         malformed
       ], ["valid", "malformed"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id
+
+
     });
 
     expect(bounds).toEqual({ minX: 3, minY: 4, maxX: 3, maxY: 4 });
@@ -301,24 +290,22 @@ describe("visibleCanvasDrawingBounds", () => {
   });
 
   it("fits the rotated multiline label about its unchanged top-left anchor", () => {
-    const profile = defaultVisibilityProfile();
     const label = { ...textGeometry({ x: 7, y: 6, text: "AB\n日本", fontSize: 4 }), angleDeg: 90 };
     expect(visibleCanvasDrawingBounds({
       elements: [element("text", "text")],
       evaluation: evaluationFor([label], ["text"]),
-      visibilityProfiles: [profile],
-      activeVisibilityProfileId: profile.id
+
+
     })).toEqual({ minX: 7, minY: 6, maxX: 15.8, maxY: 14 });
   });
 
   it("resolves text bounds without browser measurement capability", () => {
-    const profiles = [defaultVisibilityProfile()];
 
     expect(visibleCanvasDrawingBounds({
       elements: [element("text", "text")],
       evaluation: evaluationFor([textGeometry()], ["text"]),
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id
+
+
     })).toEqual({ minX: 10, minY: 15, maxX: 13.1, maxY: 20 });
   });
 });
@@ -353,7 +340,7 @@ describe("currentCanvasFitDrawingBounds", () => {
       ]
     };
     const input = {
-      elements, evaluation, visibilityProfiles: [], activeVisibilityProfileId: null,
+      elements, evaluation,
       showCanvasPoints: true,
       canvasLayerPresentation: {
         layers: [], hiddenLayerIds: new Set(["hidden-layer"]),
@@ -376,7 +363,7 @@ describe("canvasPresentationEligibleElementIds", () => {
     y
   });
 
-  it("prunes hidden, disabled, profile-excluded, condition-inactive, limited, and absent presentations", () => {
+  it("prunes hidden, disabled, Layer-hidden, condition-inactive, limited, and absent presentations", () => {
     const elements = [
       element("visible", "freePoint"),
       element("hidden", "freePoint", "hidden"),
@@ -386,18 +373,12 @@ describe("canvasPresentationEligibleElementIds", () => {
       element("limited", "freePoint"),
       element("absent", "freePoint")
     ];
-    const profile = {
-      id: "draft",
-      name: "Draft",
-      defaultRoleVisible: true,
-      roleVisibility: { construction: false }
-    };
     const profileGroup = {
       id: "profile-group",
       name: "Profile group",
       type: "group" as const,
       activity: "visible" as const,
-      visibilityRoleIds: ["construction"]
+
     };
     const profileChild = {
       id: "profile-child",
@@ -429,8 +410,14 @@ describe("canvasPresentationEligibleElementIds", () => {
         enabledIds: ["visible", "hidden", "profile", "condition", "profile-child"],
         conditionInactiveIds: ["condition"]
       }),
-      visibilityProfiles: [profile],
-      activeVisibilityProfileId: "draft",
+
+
+      canvasLayerPresentation: {
+        layers: [],
+        hiddenLayerIds: new Set(["layer:hidden"]),
+        layerIdByElementId: new Map([["profile", "layer:hidden"], ["profile-child", "layer:hidden"]]),
+        unmappedModuleDrawableIds: new Set()
+      },
       showCanvasPoints: true
     });
 
@@ -451,8 +438,8 @@ describe("canvasPresentationEligibleElementIds", () => {
     const ids = canvasPresentationEligibleElementIds({
       elements,
       evaluation: evaluationFor([anchoredText, unanchoredText, staleContainerGeometry, staleRuntimeGeometry], elements.map((item) => item.id)),
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       showCanvasPoints: true
     });
 
@@ -466,8 +453,8 @@ describe("canvasPresentationEligibleElementIds", () => {
     expect(canvasPresentationEligibleElementIds({
       elements,
       evaluation,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       showCanvasPoints: true
     })).toEqual(new Set());
   });
@@ -496,15 +483,15 @@ describe("canvasPresentationEligibleElementIds", () => {
     expect(canvasPresentationEligibleElementIds({
       elements,
       evaluation,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       showCanvasPoints: false
     })).toEqual(new Set(["image"]));
     expect(visibleCanvasDrawingBounds({
       elements,
       evaluation,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null
+
+
     })).toEqual({
       minX: 1_000_000,
       minY: 1_000_000,
@@ -518,8 +505,8 @@ describe("canvasPresentationEligibleElementIds", () => {
     expect(canvasPresentationEligibleElementIds({
       elements: [element("offscreen", "freePoint")],
       evaluation: evaluationFor([offscreen], ["offscreen"]),
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       showCanvasPoints: true
     })).toEqual(new Set(["offscreen"]));
   });

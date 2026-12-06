@@ -114,8 +114,8 @@ const multiDocumentRuntimePresentationFor = (
   rootSourceRevision: graphRevision,
   elements,
   evaluationLimitIndex: elements.length,
-  visibilityProfiles: [],
-  activeVisibilityProfileId: "",
+
+
   layerSourceDocuments: [],
   moduleMaterialization: {
     instanceBaseGeometrySnapshots: [],
@@ -282,8 +282,8 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
       rootSourceRevision: currentSourceRevision,
       elements,
       evaluationLimitIndex: elements.length,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: "",
+
+
       layerSourceDocuments: [],
       moduleMaterialization: { instanceBaseGeometrySnapshots: [], originByRuntimeElementId: new Map() }
     } : undefined;

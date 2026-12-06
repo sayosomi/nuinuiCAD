@@ -3,9 +3,7 @@ import type {
   CadElement,
   ComputedGeometry,
   EvaluationResult,
-  VisibilityProfile
 } from "../types/geometry";
-import { defaultVisibilityProfile } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import { canvasPresentationEligibleElementIds } from "./canvasDrawingBounds";
 import { canvasSelectionEligibleElementIds } from "./canvasSelectionEligibility";
@@ -93,7 +91,6 @@ const evaluationFor = (
   };
 };
 
-const profiles = [defaultVisibilityProfile()];
 
 const sharedEligibilityFor = ({
   elements,
@@ -101,8 +98,6 @@ const sharedEligibilityFor = ({
   materialization,
   canvasLayerPresentation,
   showCanvasPoints,
-  visibilityProfiles = profiles,
-  activeVisibilityProfileId = visibilityProfiles[0]!.id,
   ...evaluationOptions
 }: {
   elements: readonly CadElement[];
@@ -114,14 +109,12 @@ const sharedEligibilityFor = ({
   conditionInactive?: readonly string[];
   evaluated?: readonly string[];
   showCanvasPoints?: boolean;
-  visibilityProfiles?: readonly VisibilityProfile[];
-  activeVisibilityProfileId?: string | null;
 }) => canvasSelectionEligibleElementIds({
   elements,
   evaluation: evaluationFor(geometry, evaluationOptions),
   moduleMaterialization: materialization,
-  visibilityProfiles,
-  activeVisibilityProfileId,
+
+
   showCanvasPoints: showCanvasPoints ?? true,
   canvasLayerPresentation
 });
@@ -194,16 +187,16 @@ describe("canvasSelectionEligibleElementIds", () => {
     const base = canvasPresentationEligibleElementIds({
       elements,
       evaluation,
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id,
+
+
       showCanvasPoints: true
     });
 
     expect(canvasSelectionEligibleElementIds({
       elements,
       evaluation,
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id,
+
+
       showCanvasPoints: true
     })).toEqual(new Set(["point", "group"]));
     expect(base).toEqual(new Set(["point"]));
@@ -284,16 +277,16 @@ describe("canvasSelectionEligibleElementIds", () => {
     expect(canvasPresentationEligibleElementIds({
       elements,
       evaluation,
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id,
+
+
       showCanvasPoints: true
     })).toEqual(new Set(["child"]));
     expect(canvasSelectionEligibleElementIds({
       elements,
       evaluation,
       moduleMaterialization: materialization,
-      visibilityProfiles: profiles,
-      activeVisibilityProfileId: profiles[0]!.id,
+
+
       showCanvasPoints: true
     })).toEqual(new Set(["child", "instance"]));
   });
@@ -312,7 +305,7 @@ describe("canvasSelectionEligibleElementIds", () => {
     })).toEqual(new Set());
   });
 
-  it("does not qualify an instance from hidden, disabled, profile-excluded, or inactive descendants", () => {
+  it("does not qualify an instance from hidden, disabled, Layer-hidden, or inactive descendants", () => {
     const elements = [
       element("hidden-instance", "moduleInstance"),
       element("hidden-child", "freePoint"),
@@ -320,7 +313,7 @@ describe("canvasSelectionEligibleElementIds", () => {
       element("disabled-child", "freePoint"),
       element("profile-instance", "moduleInstance"),
       element("profile-child", "freePoint", { parentGroupId: "profile-group" }),
-      element("profile-group", "group", { visibilityRoleIds: ["construction"] }),
+      element("profile-group", "group", {  }),
       element("inactive-instance", "moduleInstance"),
       element("inactive-child", "freePoint")
     ];
@@ -336,12 +329,6 @@ describe("canvasSelectionEligibleElementIds", () => {
       { instanceId: "profile-instance", endRuntimeIndex: 1, descendantIds: ["profile-child"] },
       { instanceId: "inactive-instance", endRuntimeIndex: 1, descendantIds: ["inactive-child"] }
     ]);
-    const profile = {
-      id: "draft",
-      name: "Draft",
-      defaultRoleVisible: true,
-      roleVisibility: { construction: false }
-    };
     const ids = sharedEligibilityFor({
       elements,
       geometry,
@@ -349,8 +336,14 @@ describe("canvasSelectionEligibleElementIds", () => {
       visible: ["disabled-child", "profile-child", "inactive-child"],
       enabled: ["hidden-child", "profile-child", "inactive-child"],
       conditionInactive: ["inactive-child"],
-      visibilityProfiles: [profile],
-      activeVisibilityProfileId: profile.id
+      canvasLayerPresentation: {
+        layers: [],
+        hiddenLayerIds: new Set(["layer:hidden"]),
+        layerIdByElementId: new Map([["profile-child", "layer:hidden"]]),
+        unmappedModuleDrawableIds: new Set()
+      }
+
+
     });
 
     expect(ids).toEqual(new Set());

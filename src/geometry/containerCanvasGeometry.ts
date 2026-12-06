@@ -4,7 +4,6 @@ import type {
   ComputedImage,
   ElementId,
   EvaluationResult,
-  VisibilityProfile
 } from "../types/geometry";
 import {
   canvasDrawingBoundsForVisibleIds,
@@ -23,8 +22,6 @@ type ContainerCanvasGeometryInput = {
   descendantIds: readonly ElementId[];
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
 };
 
 const includePoint = (
@@ -80,14 +77,10 @@ export const containerCanvasGeometry = ({
   descendantIds: structuralDescendantIds,
   elements,
   evaluation,
-  visibilityProfiles,
-  activeVisibilityProfileId
 }: ContainerCanvasGeometryInput): ContainerCanvasGeometry => {
   const visibleIds = effectiveCanvasVisibleElementIds({
     elements,
     evaluation,
-    visibilityProfiles: [...visibilityProfiles],
-    activeVisibilityProfileId
   });
   const elementById = new Map(elements.map((element) => [element.id, element]));
   const staticDescendantIds = new Set(structuralDescendantIds);

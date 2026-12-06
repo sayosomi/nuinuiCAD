@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { sampleDocumentData, sampleElements } from "../test/fixtures/sampleData";
 import { dslTextForElements } from "@nuinuicad/nui-language";
 import { commitDocumentChangeAndSelect } from "../commands/commitDocumentChangeAndSelect";
-import { defaultVisibilityProfile } from "@nuinuicad/nui-language";
 import { isGroupElement, isGroupExpanded } from "@nuinuicad/nui-language";
 import {
   effectiveCompiledDocument,
@@ -281,9 +280,9 @@ describe("cadDocumentStore file state", () => {
     useCadDocumentStore.getState().replaceDocument(
       {
         elements: [sampleElements[1]],
-        visibilityRoles: [],
-        visibilityProfiles: [defaultVisibilityProfile()],
-        activeVisibilityProfileId: defaultVisibilityProfile().id,
+
+
+
         layouts: [],
         printOutputs: [],
         svgOutputs: [],

@@ -21,9 +21,7 @@ import type {
   PointAnchor,
   PrintOutput,
   OutputLayerReference,
-  SvgOutput,
-  VisibilityProfile,
-  VisibilityRole
+  SvgOutput
 } from "../types/geometry";
 import { applyArgs, createDefaultIntermediateId, type DslGeometryResolverOverrides } from "./dslApplyArgs";
 import { MISSING_ATTRIBUTE_VALUE_CODE, scanDslNesting, type ScannedArg } from "./dslArgScanner";
@@ -63,7 +61,6 @@ const attr = (attrs: DslAttribute[], key: string) =>
 // name: 引数の生値は(P2/P3のscanCallArgsが)quoteを含んだ生スライスで返るため、
 // 設定文(color/role/view/layout/print/svg)の name 属性はここで明示的に unquote する
 // (要素側の text kind パラメータは dslApplyArgs.ts 側で既に unquote 済み)。
-const unquoteName = (value: string | undefined) => value === undefined ? undefined : unquoteDslString(value);
 
 export const statementTypeOf = (statement: DslStatement): CadElementType => {
   if (statement.kind === "element") return statement.type ?? "group";
@@ -240,16 +237,6 @@ const normalizedTransformationNumeric = (
   return { ...value, resolvedReferences };
 };
 
-const roleIdByToken = (roles: VisibilityRole[], token: string) => {
-  const normalized = unquoteDslString(token);
-  return roles.find((role) => role.id === normalized || role.name === normalized)?.id ?? normalized;
-};
-
-const visibilityProfileIdByToken = (profiles: VisibilityProfile[], token: string) => {
-  const normalized = unquoteDslString(token);
-  return profiles.find((profile) => profile.id === normalized || profile.name === normalized)?.id ?? normalized;
-};
-
 const sourceReferencePath = (token: string, line: number, diagnostics: DslDiagnostic[]) => {
   const parsed = parseDslSourceReference(token);
   if (parsed.kind !== "valid" || parsed.reference.property) {
@@ -342,7 +329,6 @@ export const applyStatement = (
   diagnostics: DslDiagnostic[],
   elementsForExpressions: CadElement[],
   nameContext: ElementNameContext,
-  visibilityRoles: VisibilityRole[] = [],
   majorVersion?: DslMajorVersion,
   geometryResolvers?: DslGeometryResolverOverrides,
   statementIndex?: number
@@ -376,7 +362,6 @@ export const applyStatement = (
     line: statement.line,
     elementsForExpressions,
     nameContext,
-    visibilityRoles,
     createIntermediateId: createDefaultIntermediateId,
     majorVersion,
     ...geometryResolvers
@@ -1307,109 +1292,6 @@ const compileModuleTransformationRecipes = ({
   return { sourceRecipes, runtimeRecipes };
 };
 
-export const applyVisibilitySettings = ({
-  statements,
-  context,
-  diagnostics,
-  includeStatement
-}: {
-  statements: DslStatement[];
-  context: CompileDslContext;
-  diagnostics: DslDiagnostic[];
-  includeStatement: DslStatementInclusion;
-}) => {
-  let visibilityRoles = [...(context.visibilityRoles ?? [])];
-  let visibilityProfiles = [...(context.visibilityProfiles ?? [])];
-  let activeVisibilityProfileId = context.activeVisibilityProfileId;
-
-  const upsertRole = (statement: Extract<DslStatement, { kind: "role" }>) => {
-    const id = attr(statement.attrs, "id") ?? statement.name;
-    const name = unquoteName(attr(statement.attrs, "name")) ?? statement.name;
-    const existing = visibilityRoles.find((role) => role.id === id || role.name === statement.name);
-    if (existing) {
-      visibilityRoles = visibilityRoles.map((role) =>
-        role.id === existing.id ? { ...role, name } : role
-      );
-      return;
-    }
-    visibilityRoles = [...visibilityRoles, { id, name }];
-  };
-
-  const upsertProfile = (statement: Extract<DslStatement, { kind: "view" }>) => {
-    const id = attr(statement.attrs, "id") ?? statement.name;
-    const name = unquoteName(attr(statement.attrs, "name")) ?? statement.name;
-    const existing = visibilityProfiles.find((profile) => profile.id === id || profile.name === statement.name);
-    const defaultAttr = attr(statement.attrs, "default") ?? attr(statement.attrs, "defaultRoleVisible");
-    const defaultRoleVisible =
-      defaultAttr === undefined
-        ? existing?.defaultRoleVisible ?? true
-        : booleanValue(defaultAttr) ?? true;
-    const roleVisibility = { ...(existing?.roleVisibility ?? {}) };
-
-    for (const { key, value } of statement.attrs) {
-      if (key === "id" || key === "name" || key === "default" || key === "defaultRoleVisible") continue;
-      const roleId = roleIdByToken(visibilityRoles, key);
-      if (!visibilityRoles.some((role) => role.id === roleId)) {
-        diagnostics.push(warning(
-          statement.line,
-          `未定義の表示ロールです: ${key}`,
-          "undefined-visibility-role",
-          { role: key }
-        ));
-      }
-      const parsed = booleanValue(value);
-      if (parsed === null) {
-        diagnostics.push(diagnostic(
-          statement.line,
-          `${key} は true/false で指定してください。`,
-          "invalid-visibility-role-value",
-          { role: key }
-        ));
-        continue;
-      }
-      roleVisibility[roleId] = parsed;
-    }
-
-    const profile = { id, name, defaultRoleVisible, roleVisibility };
-    visibilityProfiles = existing
-      ? visibilityProfiles.map((item) => item.id === existing.id ? { ...profile, id: existing.id } : item)
-      : [...visibilityProfiles, profile];
-  };
-
-  for (const [statementIndex, statement] of statements.entries()) {
-    if (!includeStatement(statement, statementIndex)) continue;
-    if (statement.kind === "role") upsertRole(statement);
-  }
-  for (const [statementIndex, statement] of statements.entries()) {
-    if (!includeStatement(statement, statementIndex)) continue;
-    if (statement.kind === "view") upsertProfile(statement);
-  }
-  for (let statementIndex = 0; statementIndex < statements.length; statementIndex += 1) {
-    const statement = statements[statementIndex];
-    if (!includeStatement(statement, statementIndex)) continue;
-    if (statement.kind === "activeView") {
-      const profileId = visibilityProfileIdByToken(visibilityProfiles, statement.name);
-      if (visibilityProfiles.some((profile) => profile.id === profileId)) {
-        activeVisibilityProfileId = profileId;
-      } else {
-        diagnostics.push(warning(
-          statement.line,
-          `未定義の表示プロファイルです: ${statement.name}`,
-          "undefined-visibility-profile",
-          { profile: statement.name }
-        ));
-        activeVisibilityProfileId = profileId;
-      }
-    }
-  }
-
-  return {
-    visibilityRoles,
-    visibilityProfiles,
-    activeVisibilityProfileId
-  };
-};
-
 type SourceOutputModel = {
   layouts: Layout[];
   printOutputs: PrintOutput[];
@@ -1987,9 +1869,6 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       modifiers,
       selectedElementId: null,
       selectedElementIds: [],
-      visibilityRoles: context.visibilityRoles,
-      visibilityProfiles: context.visibilityProfiles,
-      activeVisibilityProfileId: context.activeVisibilityProfileId,
       layouts: context.layouts,
       printOutputs: context.printOutputs,
       svgOutputs: context.svgOutputs,
@@ -2000,12 +1879,6 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
 
   const includeStatement: DslStatementInclusion = (_statement, statementIndex) =>
     isCompilableDslStatement(parsed.statements, statementIndex);
-  const visibilitySettings = applyVisibilitySettings({
-    statements: parsed.statements,
-    context,
-    diagnostics,
-    includeStatement
-  });
   const documentMode = context.mode === "document";
   if (!documentMode) {
     const modifierNames = new Set(modifiers.map((modifier) => modifier.name));
@@ -2068,7 +1941,6 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       statements: parsed.statements,
       context,
       diagnostics,
-      visibilitySettings,
       materialization: moduleMaterialization,
       moduleGeometryRuntime,
       applyStatement,
@@ -2277,7 +2149,6 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
         diagnostics,
         elementsForExpressions,
         index.nameContext,
-        visibilitySettings.visibilityRoles,
         context.majorVersion,
         { resolveAnchor: stageAwareAnchorResolver({ stageDeclarations, statementIndex: statementIndexOf.get(statement)! }), assignedIntermediateIds: context.assignedIntermediateIds?.get(statementIndexOf.get(statement)!) },
         statementIndexOf.get(statement)
@@ -2349,9 +2220,6 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     modifiers,
     selectedElementId: selectedElementIds[0] ?? null,
     selectedElementIds,
-    visibilityRoles: visibilitySettings.visibilityRoles,
-    visibilityProfiles: visibilitySettings.visibilityProfiles,
-    activeVisibilityProfileId: visibilitySettings.activeVisibilityProfileId,
     layouts: outputModel.layouts,
     printOutputs: outputModel.printOutputs,
     svgOutputs: outputModel.svgOutputs,

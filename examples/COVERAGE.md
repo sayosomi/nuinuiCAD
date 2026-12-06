@@ -51,7 +51,7 @@ The old [inventory](https://github.com/sayosomi/nuinuiCAD/issues/1596#issuecomme
 | [Modules](../docs/dsl/en/modules.md) | Params, instances, exports, relative imports/re-exports and bundled dependencies, geometry interfaces, nested scopes and Module documentation locale rules |
 | [Constructions](../docs/dsl/en/constructions.md) | Image with bundled non-private asset; between/onLine distance modes; intersection index/extensions; curved/closed offsets and trim settings; transform scale/rotation/mirror; clockwise arcs; multiple knots and non-default segment/direction; tangentOffset curveSide; supported concrete arc/Bezier split/extend/edge variants |
 | [Modifiers](../docs/dsl/en/modifiers.md) | Layers/default membership, style cascade, fill/opacity and visible/enabled distinctions, including ancestor/instance gates |
-| [Output](../docs/dsl/en/output.md) | role/view/activeView, layout/place and output observations, layer selection, print paper/orientation/overlap, SVG/print variants and `mirror: both` |
+| [Output](../docs/dsl/en/output.md) | layout/place and output observations, layer selection, print paper/orientation/overlap, SVG/print variants and `mirror: both` |
 | [Normative geometry properties and recipes](../docs/nui1/spec.md) | Numeric properties, input-member references, explicit generated selectors and immutable recipe-prefix capture before/after transformations |
 
 No specific mode is silently removed from scope because a normal example has not been demonstrated. Unsupported or contradictory behavior discovered in a future slice must be reported, not repaired inside sample authoring without its own authorization.

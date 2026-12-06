@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
-import type { CadElement, EvaluationResult, VisibilityProfile } from "../types/geometry";
+import type { CadElement, EvaluationResult } from "../types/geometry";
 import {
   resolveRevisionCoherentCanvasPresentation,
   useRevisionCoherentCanvasPresentation,
@@ -22,8 +22,8 @@ const inputs = (id: string): CanvasRevisionPresentationInputs => ({
   elements: [point(id, id.toUpperCase(), id === "old" ? 0 : 10)],
   canonicalElements: [point(id, id.toUpperCase(), id === "old" ? 0 : 10)],
   evaluationLimitIndex: undefined,
-  visibilityProfiles: [] as VisibilityProfile[],
-  activeVisibilityProfileId: null,
+
+
   moduleSemanticContext: {},
   canvasLayerSourceDocuments: []
 });

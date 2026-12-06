@@ -164,8 +164,8 @@ const renderOverlay = (
       canvasTheme: nextSurface.canvasTheme ?? LEGACY_CANVAS_THEME,
       elements: nextSurface.elements ?? [],
       evaluation: nextSurface.evaluation ?? emptyEvaluationResult(nextSurface.elements ?? []),
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       canvasLayerPresentation: nextSurface.canvasLayerPresentation,
       session: nextSession,
       onHover: callbacks.onHover,

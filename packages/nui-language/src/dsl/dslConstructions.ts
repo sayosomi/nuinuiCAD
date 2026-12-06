@@ -1,7 +1,6 @@
 import type { CadElement, CadElementType } from "../types/geometry";
 
 export type DslArgSpecial =
-  | "roles"
   | "intermediates"
   | "points"
   | "id"
@@ -86,7 +85,6 @@ export const commonArgSpecs: DslArgSpec[] = [
   arg("enabled"),
   arg("visible"),
   special("id", "id"),
-  special("roles", "roles"),
   special("parent", "parent"),
   special("branch", "branch"),
 ];
@@ -289,7 +287,7 @@ const constructionSpecs: DslConstructionSpec[] = [
       arg("mirrorX"),
     ],
   },
-  { category: "group", construction: "", elementType: "group", args: [special("roles", "roles")] },
+  { category: "group", construction: "", elementType: "group", args: [] },
   { category: "if", construction: "", elementType: "conditionalGroup", args: [{ ...positional("condition"), required: true }] },
   {
     category: "for",

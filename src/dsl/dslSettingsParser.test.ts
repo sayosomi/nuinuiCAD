@@ -7,14 +7,11 @@ const messages = (source: string) => parse(source).diagnostics.map((diagnostic) 
 describe("nui1 settings parser", () => {
   it("parses every short-form settings statement", () => {
     expect(parse("nui 2").statement).toMatchObject({ kind: "version", value: "2", payloadSpans: { value: { start: 4, end: 5 } } });
-    expect(parse("activeView 通常").statement).toMatchObject({ kind: "activeView", name: "通常" });
     expect(parse("layout A4 {", true).statement).toMatchObject({ kind: "layout", name: "A4", opensBlock: true });
     expect(parse("stop").statement).toBeNull();
   });
 
   it("parses call settings with positional and named arguments", () => {
-    expect(parse('role seam (name: "縫い代")').statement).toMatchObject({ kind: "role", name: "seam" });
-    expect(parse("view 通常 (default: true ,seam: false)").statement?.attrs.map((attr) => attr.key)).toEqual(["default", "seam"]);
     expect(parse("place @前身頃(at: (0, margin),angle: 0,mirrorX: false)").statement).toMatchObject({ kind: "place", name: "", payloadSpans: { group: { start: 6, end: 10 } } });
   });
 
@@ -26,13 +23,13 @@ describe("nui1 settings parser", () => {
   });
 
   it("requires commas for settings calls", () => {
-    const strict = parseDslSettingsStatement("view 印刷 (default: true seam: false)");
+    const strict = parseDslSettingsStatement("print A4 (layout: L layers: [default], paper: a4)");
     expect(strict.diagnostics).toContainEqual(expect.objectContaining({
       code: "missing-argument-comma",
-      span: { start: 23, end: 27 },
-      presentation: { key: "diagnostic.missing-argument-comma", parameters: { parameter: "seam" } }
+      span: { start: 20, end: 26 },
+      presentation: { key: "diagnostic.missing-argument-comma", parameters: { parameter: "layers" } }
     }));
-    expect(parseDslSettingsStatement("view 印刷 (default: true, seam: false,)").diagnostics).toEqual([]);
+    expect(parseDslSettingsStatement("print A4 (layout: L, layers: [default], paper: a4, overlap: 5,)").diagnostics).toEqual([]);
   });
 
   it("keeps version values available without deciding supported versions", () => {
@@ -42,26 +39,26 @@ describe("nui1 settings parser", () => {
 
   it("reports recoverable argument and statement diagnostics with spans", () => {
     expect(messages("place (at: (0, 0))").join("\n")).toContain("必須の位置引数「group」");
-    expect(messages("role seam (name: a ,name: b)").join("\n")).toContain("重複");
-    expect(messages("view 通常 (default: )").join("\n")).toContain("値がありません");
+    expect(messages("layout L (scale: 1 ,scale: 2) {").join("\n")).toContain("重複");
+    expect(messages("layout L (scale: ) {").join("\n")).toContain("値がありません");
     expect(messages("print A4 (paper: a4, overlap: 10)").join("\n")).toContain("必須引数「layout」");
     expect(messages("stop extra").join("\n")).toContain("有効な構文ではありません");
   });
 
   it("attaches structured identities and parameters to settings diagnostics", () => {
     const cases = [
-      ["role seam (extra)", "settings-positional-argument-not-accepted", { keyword: "role" }],
+      ["print A4 (extra)", "settings-positional-argument-not-accepted", { keyword: "print" }],
       ["place @Group (@Other)", "settings-duplicate-positional-argument", { keyword: "place", parameter: "group" }],
       ["place (group: @Group)", "settings-positional-argument-named", { keyword: "place", parameter: "group" }],
       ["print A4 (unknown: true)", "settings-unknown-argument", { keyword: "print", argument: "unknown", candidates: "layout, layers, paper, orientation, overlap" }],
-      ["role seam (name: a, name: b)", "settings-duplicate-argument", { keyword: "role", argument: "name" }],
+      ["print A4 (paper: a4, paper: a3)", "settings-duplicate-argument", { keyword: "print", argument: "paper" }],
       ["place (at: (0, 0))", "settings-missing-positional-argument", { keyword: "place", parameter: "group" }],
       ["print A4 (paper: a4)", "settings-missing-named-argument", { keyword: "print", parameter: "layout" }],
-      ["view (default: true)", "settings-missing-statement-name", { keyword: "view" }],
+      ["print (paper: a4)", "settings-missing-statement-name", { keyword: "print" }],
       ["stop", "settings-invalid-stop", { token: "stop" }],
-      ["view View", "settings-missing-call-open", { keyword: "view" }],
-      ["view View (", "unclosed-call", undefined],
-      ["view View () trailing", "settings-trailing-token-after-call", { keyword: "view" }],
+      ["print Output", "settings-missing-call-open", { keyword: "print" }],
+      ["print Output (", "unclosed-call", undefined],
+      ["print Output () trailing", "settings-trailing-token-after-call", { keyword: "print" }],
       ["print Output () {", "settings-block-not-allowed", { keyword: "print" }],
       ["layout A4 (scale: 1)", "settings-layout-block-required", { keyword: "layout" }],
     ] as const;
@@ -76,9 +73,9 @@ describe("nui1 settings parser", () => {
       expect(diagnostic?.message).toContain("。");
     }
 
-    const source = "role seam (name: a, name: b)";
+    const source = "print A4 (paper: a4, paper: a3)";
     const duplicate = parse(source).diagnostics.find((candidate) => candidate.code === "settings-duplicate-argument");
-    expect(duplicate?.span).toEqual({ start: source.indexOf("name: b"), end: source.indexOf("name: b") + 4 });
-    expect(duplicate?.message).toBe("引数「name」が重複しています。");
+    expect(duplicate?.span).toEqual({ start: source.indexOf("paper: a3"), end: source.indexOf("paper: a3") + 5 });
+    expect(duplicate?.message).toBe("引数「paper」が重複しています。");
   });
 });

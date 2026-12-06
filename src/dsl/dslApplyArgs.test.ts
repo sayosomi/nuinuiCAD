@@ -24,7 +24,7 @@ const resolvers: DslApplyArgsResolvers = {
   line: 7,
   elementsForExpressions: references,
   nameContext: createElementNameContext(references),
-  visibilityRoles: [{ id: "seam", name: "縫い代" }],
+
   createIntermediateId: () => "generated-mid",
 };
 
@@ -68,7 +68,6 @@ it("preserves an incomplete arithmetic field for evaluation", () => {
 const populatedArgs = (spec: DslConstructionSpec, element: CadElement) =>
   spec.args.flatMap((definition) => {
     if (definition.special === "intermediates") return [arg(definition.arg, "[knot(point: C, angle: 45, incoming: 20, outgoing: 25)]")];
-    if (definition.special === "roles") return [arg(definition.arg, "[縫い代]")];
     if (definition.special) return [];
     if (definition.arg === "ratio" && spec.exclusiveGroups?.some((group) => group.includes("distance"))) return [];
     return [arg(definition.positional ? null : definition.arg, valueFor(element, definition.parameterKey ?? definition.arg))];
@@ -156,8 +155,6 @@ describe("DSL nui 1 compiler argument application", () => {
       intermediatePoints: [expect.objectContaining({ id: "generated-mid", point: referenceAnchor("p3"), handleAngleDeg: 45 })],
     });
 
-    const group = applyArgs(sample("group"), constructionFor("group", "")!, [arg("roles", "[縫い代]")], resolvers);
-    expect(group.element).toMatchObject({ visibilityRoleIds: ["seam"] });
   });
 
   it("characterizes DivisionPlacement: applyArgs resolves both distance/ratio to distance in isolation", () => {

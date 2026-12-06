@@ -38,7 +38,6 @@ const randomOpArbitrary: fc.Arbitrary<RandomOp> = fc.record({
     "move",
     "reparent",
     "evaluationLimitMove",
-    "profileToggle",
     "layoutEdit"
   ) as fc.Arbitrary<RandomOp["kind"]>,
   a: fc.nat(1000),
@@ -122,8 +121,8 @@ describe("cadDocumentStore 影テキスト: ランダム操作プロパティテ
           document = applied.document;
           useCadDocumentStore.getState().commitDocumentChange({
             elements: document.elements,
-            visibilityRoles: document.visibilityRoles,
-            visibilityProfiles: document.visibilityProfiles,
+
+
             layouts: document.layouts,
             printOutputs: document.printOutputs,
             svgOutputs: document.svgOutputs,

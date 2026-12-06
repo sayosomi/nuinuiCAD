@@ -552,8 +552,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     evaluationLimitIndex,
     compiledDocumentRevision,
     canvasTheme,
-    visibilityProfiles,
-    activeVisibilityProfileId,
     moduleSemanticContext,
     canvasModuleMaterialization,
     selectedElementId,
@@ -827,8 +825,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     excludedInteractionElementIds: previewElementIds,
     viewportSize,
     canvasViewport,
-    visibilityProfiles,
-    activeVisibilityProfileId,
     canvasLayerPresentation: hostAdapter.canvasLayerPresentation,
     moduleMaterialization: canvasModuleMaterialization ?? moduleSemanticContext.moduleMaterialization,
     showCanvasPoints,
@@ -894,12 +890,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     evaluation,
     moduleMaterialization: canvasModuleMaterialization ?? moduleSemanticContext.moduleMaterialization,
     canvasLayerPresentation: hostAdapter.canvasLayerPresentation,
-    visibilityProfiles,
-    activeVisibilityProfileId,
     viewportSize,
     canvasViewport
   }), [
-    activeVisibilityProfileId,
     canvasViewport,
     elements,
     evaluation,
@@ -908,7 +901,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     moduleSemanticContext.moduleMaterialization,
     selectedElementIds,
     viewportSize,
-    visibilityProfiles
   ]);
   const interactiveOverlayLines = useMemo(
     () => overlayLines.filter(({ line }) =>

@@ -24,8 +24,8 @@ const drawingHost = (elements: CadElement[]): CanvasHostAdapter => ({
   evaluationLimitIndex: undefined,
   compiledDocumentRevision: 0,
   canvasTheme: LEGACY_CANVAS_THEME,
-  visibilityProfiles: [],
-  activeVisibilityProfileId: null,
+
+
   moduleSemanticContext: {},
   selectedElementId: null,
   selectedElementIds: [],

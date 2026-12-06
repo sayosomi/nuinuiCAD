@@ -15,7 +15,6 @@ import type {
   ElementId,
   EvaluationResult,
   PointAnchor,
-  VisibilityProfile
 } from "../types/geometry";
 import type { NumericValue } from "../types/geometry";
 import type { SourceCreationCursor } from "./sourceCreationInsertion";
@@ -27,8 +26,6 @@ export type { BezierHandleRole };
 
 export type CanvasFitDrawingPresentation = {
   elements: readonly CadElement[];
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   /** Current Canvas layer visibility projected for the same presentation. */
   canvasLayerPresentation?: CanvasLayerPresentation;
 };
@@ -159,8 +156,6 @@ export type CommandId =
   | "closeCommandPalette"
   | "openShortcutSettings"
   | "closeShortcutSettings"
-  | "openVisibilityProfileSettings"
-  | "closeVisibilityProfileSettings"
   | "openCommandRibbonSettings"
   | "closeCommandRibbonSettings"
   | "renameSelectedElement"
@@ -251,8 +246,6 @@ export type CommandContext = {
   duplicateSnapshotAuthorityIsCurrent?: () => boolean;
   /** Current Canvas presentation gates used to reject targets that are not currently drawable. */
   duplicateSnapshotCanvasPresentation?: {
-    visibilityProfiles: readonly VisibilityProfile[];
-    activeVisibilityProfileId: string | null;
     showCanvasPoints: boolean;
     canvasLayerPresentation?: CanvasLayerPresentation;
   };

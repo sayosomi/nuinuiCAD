@@ -17,7 +17,6 @@ import type {
   CadElement,
   ElementId,
   EvaluationResult,
-  VisibilityProfile
 } from "../types/geometry";
 
 /** Document-owned Canvas inputs that must travel with one evaluation request. */
@@ -31,8 +30,6 @@ export type CanvasRevisionPresentationInputs = {
   /** Compiler metadata paired with the document elements and evaluation. */
   compiledDocument?: CompiledDslDocument;
   evaluationLimitIndex: number | undefined;
-  visibilityProfiles: VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   moduleSemanticContext: ModuleSemanticCandidateContext;
   /** Imported lexical layer sources and provenance paired with this evaluation revision. */
   canvasLayerSourceDocuments: readonly CanvasLayerSourceDocument[];
@@ -59,8 +56,6 @@ const EMPTY_CANVAS_PRESENTATION: CanvasRevisionPresentationInputs = {
   elements: [],
   canonicalElements: [],
   evaluationLimitIndex: 0,
-  visibilityProfiles: [],
-  activeVisibilityProfileId: null,
   moduleSemanticContext: {},
   canvasLayerSourceDocuments: []
 };

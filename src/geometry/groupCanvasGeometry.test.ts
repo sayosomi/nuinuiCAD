@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { defaultVisibilityProfile } from "@nuinuicad/nui-language";
 import type { CadElement, ComputedGeometry, EvaluationResult } from "../types/geometry";
 import { groupCanvasGeometry } from "./groupCanvasGeometry";
 
@@ -56,7 +55,6 @@ const image = (elementId: string): ComputedGeometry => ({
   heightMm: 10
 });
 
-const profile = defaultVisibilityProfile();
 const geometryFor = ({
   groupId = "group",
   elements,
@@ -69,8 +67,8 @@ const geometryFor = ({
   groupId,
   elements,
   evaluation,
-  visibilityProfiles: [profile],
-  activeVisibilityProfileId: profile.id
+
+
 });
 
 describe("groupCanvasGeometry", () => {

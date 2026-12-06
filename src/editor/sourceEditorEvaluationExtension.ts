@@ -20,7 +20,6 @@ const lineClassFor = (status: IndexedLineStatus, isLastGood: boolean) => {
   if (status.hasWarning) classes.push("cm-eval-warning");
   if (status.hiddenSelf) classes.push("cm-eval-hidden-self");
   if (status.hiddenByGroup) classes.push("cm-eval-hidden-by-group");
-  if (status.hiddenByProfile) classes.push("cm-eval-hidden-by-profile");
   if (status.disabledSelf) classes.push("cm-eval-disabled-self");
   if (status.disabledByGroup) classes.push("cm-eval-disabled-by-group");
   if (status.conditionInactive) classes.push("cm-eval-condition-inactive");

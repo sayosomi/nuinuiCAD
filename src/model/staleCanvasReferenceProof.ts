@@ -240,12 +240,7 @@ export const proveStaleCanvasReference = ({
       old.root.sourceRevision + 1 !== current.root.sourceRevision) return refuse("invalid-compile");
   const oldDocument = old.compiled.document;
   const currentDocument = current.compiled.document;
-  if (!oldDocument || !currentDocument ||
-      oldDocument.activeVisibilityProfileId !== currentDocument.activeVisibilityProfileId ||
-      JSON.stringify(oldDocument.visibilityProfiles.find(profile => profile.id === oldDocument.activeVisibilityProfileId)) !==
-      JSON.stringify(currentDocument.visibilityProfiles.find(profile => profile.id === currentDocument.activeVisibilityProfileId))) {
-    return refuse("contradicted-reference");
-  }
+  if (!oldDocument || !currentDocument) return refuse("contradicted-reference");
   if (accepted.prepared !== continuity.oldPrepared || !accepted.prepared.rustEligible ||
       accepted.evaluation.errors.length !== 0 || (accepted.evaluation.geometryValueErrors?.length ?? 0) !== 0 ||
       accepted.evaluation.forGroupGeneratedRows?.some(row => row.generatedElementId === elementId)) {

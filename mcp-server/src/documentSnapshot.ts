@@ -286,7 +286,7 @@ const diagnosticDto = (
 };
 
 const declarationSummary = (statement: DslStatement): DeclarationSummaryDto | null => {
-  if (["version", "set", "atStop", "activeView", "place", "modifierProfileBlock", "modifierProperty", "blockEnd", "blockElse"].includes(statement.kind)) {
+  if (["version", "set", "atStop", "place", "modifierProfileBlock", "modifierProperty", "blockEnd", "blockElse"].includes(statement.kind)) {
     return null;
   }
 

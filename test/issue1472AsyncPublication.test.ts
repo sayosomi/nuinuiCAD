@@ -217,7 +217,7 @@ describe("#1472 frozen real React publication traces",()=>{
         // Existing Canvas presentation policy also removes authority for fatal editor text.
         const presentation=resolveRevisionCoherentCanvasPresentation({
           current:{elements:props!.elements,canonicalElements:props!.elements,evaluationLimitIndex:options.evaluationLimitIndex,
-            visibilityProfiles:[],activeVisibilityProfileId:null,moduleSemanticContext:{}},
+            moduleSemanticContext:{}},
           evaluation:actual.evaluation,compiledDocumentRevision:current.compiledDocumentRevision,evaluationState:actual,lastStable:null,
           holdLastStable:current.sourceText!==current.docText
         });

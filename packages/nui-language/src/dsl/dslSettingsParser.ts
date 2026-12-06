@@ -13,9 +13,6 @@ export type DslSettingsDiagnostic = {
 
 export type DslSettingsKind =
   | "version"
-  | "role"
-  | "view"
-  | "activeView"
   | "layout"
   | "print"
   | "svg"
@@ -42,8 +39,8 @@ export type ParseDslSettingsOptions = { opensBlock?: boolean };
 
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*/;
 const whitespace = /\s/;
-const callKeywords = new Set(["role", "view", "layout", "print", "svg", "place"]);
-const namedCallKeywords = new Set(["role", "view", "layout", "print", "svg"]);
+const callKeywords = new Set(["layout", "print", "svg", "place"]);
+const namedCallKeywords = new Set(["layout", "print", "svg"]);
 
 const trimSpan = (source: string, start: number, end: number): DslSpan => {
   while (start < end && whitespace.test(source[start])) start += 1;
@@ -218,28 +215,6 @@ const validateArgs = (
   }
 };
 
-const simpleStatement = (
-  source: string,
-  keyword: DslSettingsKind,
-  keywordSpan: DslSpan,
-  rest: DslSpan,
-  diagnostics: DslSettingsDiagnostic[],
-): DslSettingsStatement => {
-  const name = parseName(source, rest);
-  if (!name.nameSpan) {
-    addDiagnostic(diagnostics, `${keyword}には名前が必要です。`, keywordSpan, "settings-missing-statement-name", { keyword });
-  }
-  return {
-    kind: keyword,
-    ...name,
-    keywordSpan,
-    args: [],
-    attrs: [],
-    payloadSpans: name.nameSpan ? { name: name.nameSpan } : {},
-    opensBlock: false,
-  };
-};
-
 export const parseDslSettingsStatement = (
   logicalText: string,
   options: ParseDslSettingsOptions = {},
@@ -275,9 +250,6 @@ export const parseDslSettingsStatement = (
       },
       diagnostics,
     };
-  }
-  if (keyword === "activeView") {
-    return { statement: simpleStatement(logicalText, keyword, keywordSpan, rest, diagnostics), diagnostics };
   }
   if (!callKeywords.has(keyword)) return { statement: null, diagnostics };
 
@@ -364,7 +336,7 @@ export const parseDslSettingsStatement = (
   validateArgs(keyword, spec, scanned.args, diagnostics, payloadSpans);
   return {
     statement: {
-      kind: keyword as Extract<DslSettingsKind, "role" | "view" | "layout" | "print" | "svg" | "place">,
+      kind: keyword as Extract<DslSettingsKind, "layout" | "print" | "svg" | "place">,
       ...name,
       keywordSpan,
       args: scanned.args,

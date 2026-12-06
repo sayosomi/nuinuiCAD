@@ -601,13 +601,9 @@ describe("compileDslDocument facade", () => {
     const map = compiled.statementMap!;
 
     expect(map.byKey.get("version")).toMatchObject({ line: 1 });
-    expect(map.byKey.get("role:seam")).toMatchObject({ line: 7 });
-    expect(map.byKey.get("view:通常")).toMatchObject({ line: 8 });
-    expect(map.byKey.get("view:印刷")).toMatchObject({ line: 9 });
-    expect(map.byKey.get("activeView")).toMatchObject({ line: 10 });
     expect(map.byKey.has("atStop")).toBe(false);
 
-    expect(map.sectionEnds).toEqual({ version: 1, visibility: 10, elements: 57 });
+    expect(map.sectionEnds).toEqual({ version: 1, layers: 7, elements: 57 });
   });
 
   it("rejects a trailing stop instead of adding a statement-map boundary", () => {
@@ -641,7 +637,6 @@ describe("dslDocument golden fixture", () => {
     const parsed = parseDslDocument(sampleFixture);
     expect(parsed.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
     const document = parsed.document!;
-    expect(document.visibilityRoles).toEqual([{ id: "seam", name: "縫い代" }]);
     expect(document.elements.some((element) => element.name === "前身頃" && element.type === "group")).toBe(true);
     expect(document.evaluationLimitIndex).toBeUndefined();
   });

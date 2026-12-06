@@ -54,7 +54,7 @@ describe("revealInCanvasNotificationFor", () => {
       status: "resolved",
       degradations: [
         { kind: "owner-fallback", cause: "hidden", referenceText: "@input" },
-        { kind: "partial-targets", omittedCount: 2, causes: ["disabled", "profile-excluded"] }
+        { kind: "partial-targets", omittedCount: 2, causes: ["disabled", "hidden"] }
       ]
     }, "ja");
 
@@ -63,6 +63,6 @@ describe("revealInCanvasNotificationFor", () => {
     expect(notification?.message).toContain("@input");
     expect(notification?.message).toContain("2 件");
     expect(notification?.message).toContain("無効");
-    expect(notification?.message).toContain("表示プロファイルで除外");
+    expect(notification?.message).toContain("非表示");
   });
 });

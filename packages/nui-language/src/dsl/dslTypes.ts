@@ -9,8 +9,6 @@ import type {
   Layout,
   PrintOutput,
   SvgOutput,
-  VisibilityProfile,
-  VisibilityRole
 } from "../types/geometry";
 import type { DocumentRange, DslPhysicalSpan, LogicalStatement, LogicalStatementSourceMap, SourceRevision } from "./logicalStatementSourceMap";
 import type { DslMajorVersion } from "./dslVersion";
@@ -288,10 +286,7 @@ export type DslExtractPart = {
 
 export type DslStatement =
   | (DslStatementBase & { kind: "example" })
-  | (DslStatementBase & { kind: "role" })
   | (DslStatementBase & { kind: "layerDeclaration" })
-  | (DslStatementBase & { kind: "view" })
-  | (DslStatementBase & { kind: "activeView" })
   | (DslStatementBase & { kind: "layout" })
   | (DslStatementBase & { kind: "print" })
   | (DslStatementBase & { kind: "svg" })
@@ -450,9 +445,6 @@ export type CompileDslContext = {
    * 既存呼び出し元(numeric expression/creation recipeテスト等)を壊さないための
    * 既定であり、実文書のcompileは常に実際のmajorVersionを明示で渡す。 */
   majorVersion?: DslMajorVersion;
-  visibilityRoles?: VisibilityRole[];
-  visibilityProfiles?: VisibilityProfile[];
-  activeVisibilityProfileId?: string;
   layouts?: Layout[];
   printOutputs?: PrintOutput[];
   svgOutputs?: SvgOutput[];
@@ -498,9 +490,6 @@ export type CompileDslResult = {
   modifiers?: DrawingModifierDefinition[];
   selectedElementId: ElementId | null;
   selectedElementIds: ElementId[];
-  visibilityRoles?: VisibilityRole[];
-  visibilityProfiles?: VisibilityProfile[];
-  activeVisibilityProfileId?: string;
   layouts?: Layout[];
   printOutputs?: PrintOutput[];
   svgOutputs?: SvgOutput[];
@@ -520,12 +509,6 @@ export type CompileDslResult = {
   moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
   /** Host-neutral immutable geometry value execution program. */
   geometryValueProgram?: import("./moduleGeometryValueProgram").GeometryValueProgram;
-};
-
-export type SerializeDslOptions = {
-  visibilityRoles?: VisibilityRole[];
-  visibilityProfiles?: VisibilityProfile[];
-  activeVisibilityProfileId?: string;
 };
 
 export type DslTokenKind =

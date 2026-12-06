@@ -80,7 +80,7 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
     const { result, rerender, unmount } = renderHook(({ hidden }) => useCanvasOverlayData({
       compiledDocument, evaluation, elements, selectedElementId: borders[0]!.id,
       pointPickCandidates: [], viewportSize, canvasViewport,
-      visibilityProfiles: [], activeVisibilityProfileId: null,
+
       canvasLayerPresentation: presentation(hidden), resolveImageSourceUrl: path => path
     }), { initialProps: { hidden: false } });
     for (const hidden of [false, true, false]) {

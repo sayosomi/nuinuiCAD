@@ -72,10 +72,6 @@ const revealInCanvasTranslationCatalog = {
     en: "The referenced geometry {reference} is disabled, so its containing geometry was revealed instead.",
     ja: "参照先のジオメトリ {reference} が無効のため、代わりにそれを含むジオメトリを表示しました。"
   },
-  "reveal.warning.owner-fallback.profile-excluded": {
-    en: "The referenced geometry {reference} is excluded by the active visibility profile, so its containing geometry was revealed instead.",
-    ja: "参照先のジオメトリ {reference} が現在の表示プロファイルで除外されているため、代わりにそれを含むジオメトリを表示しました。"
-  },
   "reveal.warning.owner-fallback.runtime-target-unavailable": {
     en: "The referenced geometry {reference} has no current runtime target, so its containing geometry was revealed instead.",
     ja: "参照先のジオメトリ {reference} に現在の実行時対象がないため、代わりにそれを含むジオメトリを表示しました。"
@@ -86,7 +82,6 @@ const revealInCanvasTranslationCatalog = {
   },
   "reveal.cause.hidden": { en: "hidden", ja: "非表示" },
   "reveal.cause.disabled": { en: "disabled", ja: "無効" },
-  "reveal.cause.profile-excluded": { en: "excluded by the active visibility profile", ja: "表示プロファイルで除外" },
   "reveal.cause.runtime-target-unavailable": { en: "runtime target unavailable", ja: "実行時対象なし" },
   "reveal.reference.unknown": { en: "the reference", ja: "参照" }
 } satisfies TranslationCatalog;

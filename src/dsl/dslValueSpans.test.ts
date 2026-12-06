@@ -223,7 +223,7 @@ describe("adjacentDslValueSpan", () => {
   });
 
   it("cycles to itself when there is only one editable value", () => {
-    const spans = dslLineValueSpans("group G (roles: [seam]) {");
+    const spans = dslLineValueSpans("group G (visible: true) {");
     expect(spans).toHaveLength(1);
     expect(adjacentDslValueSpan(spans, spans[0].start, "next")).toEqual(spans[0]);
     expect(adjacentDslValueSpan(spans, spans[0].start, "previous")).toEqual(spans[0]);

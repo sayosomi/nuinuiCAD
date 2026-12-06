@@ -344,7 +344,7 @@ describe("#1743 stale Canvas reference proof", () => {
     expect(evaluation.errors).toEqual([]);
     const eligible = canvasPresentationEligibleElementIds({
       elements: document.elements, evaluation, showCanvasPoints: true,
-      visibilityProfiles: document.visibilityProfiles, activeVisibilityProfileId: document.activeVisibilityProfileId
+
     });
     const oldLine = [...evaluation.computedGeometry.values()].find(value =>
       value.kind === "line" && value.start.x === 0 && value.end.x === 80 && value.start.y === 0 && value.end.y === 0

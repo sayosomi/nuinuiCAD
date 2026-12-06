@@ -42,7 +42,7 @@ const statusLabels = (status: ElementPresentationStatus) =>
     status.hasError ? "エラー" : null,
     status.hasWarning ? "警告" : null,
     status.disabledSelf || status.disabledByGroup ? "無効" : null,
-    status.hiddenSelf || status.hiddenByGroup || status.hiddenByProfile
+    status.hiddenSelf || status.hiddenByGroup
       ? "非表示"
       : null,
     status.conditionInactive ? "条件外" : null,
@@ -83,10 +83,6 @@ export const InspectorPanel = ({
       line: state.activeLinePickTarget
     }
   ));
-  const profiles = useCadDocumentStore((state) => state.visibilityProfiles);
-  const activeProfileId = useCadDocumentStore(
-    (state) => state.activeVisibilityProfileId,
-  );
   const diagnostics = useCadDocumentStore((state) => state.diagnostics);
   const doc = useCadDocumentStore((state) => state.doc);
   const docText = useCadDocumentStore((state) => state.docText);
@@ -135,10 +131,8 @@ export const InspectorPanel = ({
         elements,
         evaluation,
         groupFoldById,
-        visibilityProfiles: profiles,
-        activeVisibilityProfileId: activeProfileId,
       }),
-    [activeProfileId, elements, evaluation, groupFoldById, profiles],
+    [elements, evaluation, groupFoldById],
   );
   const status = element
     ? (presentationStatusIndex.get(element.id) ?? null)

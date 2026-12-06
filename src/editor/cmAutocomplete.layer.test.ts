@@ -69,7 +69,7 @@ describe("CodeMirror Layer completion (#1581)", () => {
   it("completes complete and incomplete Group layer headers through the shared classifier", () => {
     for (const marked of [
       "nui 1\nlayer seam\ngroup G in | {",
-      "nui 1\nlayer seam\ngroup G [Ink] in se|am (roles: [seam]) {"
+      "nui 1\nlayer seam\ngroup G [Ink] in se|am (visible: true) {"
     ]) {
       const pos = marked.indexOf("|");
       const doc = marked.replace("|", "");

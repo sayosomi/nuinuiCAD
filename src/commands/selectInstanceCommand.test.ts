@@ -57,8 +57,8 @@ const publishModuleCanvasSelectionEligibility = (state: ReturnType<typeof loadDo
     elements: state.elements,
     evaluation: evaluateElements(state.elements),
     moduleMaterialization: state.doc.moduleMaterialization,
-    visibilityProfiles: state.visibilityProfiles,
-    activeVisibilityProfileId: state.activeVisibilityProfileId,
+
+
     showCanvasPoints: true
   }));
 };

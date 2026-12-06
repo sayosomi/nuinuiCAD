@@ -25,7 +25,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -42,7 +41,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -63,7 +61,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -84,7 +81,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -106,7 +102,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -127,7 +122,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -149,7 +143,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -172,7 +165,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -193,7 +185,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -213,7 +204,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -233,7 +223,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -250,7 +239,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -271,7 +259,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -293,7 +280,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -316,7 +302,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -336,7 +321,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -356,7 +340,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -374,7 +357,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -393,7 +375,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -410,7 +391,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -435,7 +415,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -458,7 +437,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -481,7 +459,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -501,7 +478,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -521,7 +497,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 
@@ -546,7 +521,6 @@ interpreted, and where its restrictions matter.
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
-| `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
 | `branch` | — | no | no | branch |
 

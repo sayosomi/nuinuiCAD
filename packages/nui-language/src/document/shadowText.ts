@@ -15,8 +15,6 @@ import type {
   Layout,
   PrintOutput,
   SvgOutput,
-  VisibilityProfile,
-  VisibilityRole
 } from "../types/geometry";
 import { applyLineSplices, buildTextPatch } from "./textPatch";
 
@@ -50,9 +48,6 @@ export type ModelSnapshotForShadow = {
   transformationRecipes?: DslDocumentData["transformationRecipes"];
   modifiers?: DrawingModifierDefinition[];
   sourceStylePlacements?: DslDocumentData["sourceStylePlacements"];
-  visibilityRoles: VisibilityRole[];
-  visibilityProfiles: VisibilityProfile[];
-  activeVisibilityProfileId: string;
   layouts: Layout[];
   printOutputs: PrintOutput[];
   svgOutputs: SvgOutput[];
@@ -71,9 +66,6 @@ export const snapshotToDslData = (snapshot: ModelSnapshotForShadow): DslDocument
   transformationRecipes: snapshot.transformationRecipes ?? [],
   modifiers: snapshot.modifiers ?? [],
   ...(snapshot.sourceStylePlacements ? { sourceStylePlacements: snapshot.sourceStylePlacements } : {}),
-  visibilityRoles: snapshot.visibilityRoles,
-  visibilityProfiles: snapshot.visibilityProfiles,
-  activeVisibilityProfileId: snapshot.activeVisibilityProfileId,
   layouts: snapshot.layouts,
   printOutputs: snapshot.printOutputs,
   svgOutputs: snapshot.svgOutputs,

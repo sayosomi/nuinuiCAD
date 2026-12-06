@@ -45,8 +45,6 @@ const resolveLexicalReference = (source: string, token: string) => {
 
 const sourceWithAllDanglingKinds = [
   "nui 1",
-  "view Draft (default: true, ghost: false)",
-  'activeView Missing_View',
   "point A = coordinate(x: 0, y: 0)",
   "point AnchorUser = offset(from: MissingPoint, dx: 1, dy: 2)",
   'point DotAnchorUser = offset(from: Missing_Point, dx: 1, dy: 2)',
@@ -74,9 +72,6 @@ describe("dangling reference diagnostics and retention", () => {
     expect((byName.get("ListRefUser") as Extract<CadElement, { type: "symmetricCopyLine" }>).baseLineIds)
       .toEqual(["MissingLine", 'Missing_Line_2', 'Outer_Group::Missing_Line']);
     expect(byName.get("ParentUser")?.parentGroupId).toBe('Outer_Group::Missing_Parent_1');
-    expect(document.visibilityProfiles.find((profile) => profile.name === "Draft")?.roleVisibility)
-      .toMatchObject({ ghost: false });
-    expect(document.activeVisibilityProfileId).toBe("Missing_View");
   });
 
   it("preserves all dangling semantics across compile -> serialize -> recompile", () => {
@@ -89,7 +84,6 @@ describe("dangling reference diagnostics and retention", () => {
     expect(serialized).toContain('baseLines: [MissingLine, Missing_Line_2, Outer_Group::Missing_Line]');
     expect(serialized).not.toContain('"Outer_Group::Missing');
     expect(serializeDocumentToDsl(second.document!, 1)).toBe(serialized);
-    expect(second.document!.activeVisibilityProfileId).toBe("Missing_View");
   });
 
   it("reports ambiguous resolveId references as recoverable warnings", () => {
