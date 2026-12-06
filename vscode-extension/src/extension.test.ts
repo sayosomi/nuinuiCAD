@@ -15101,6 +15101,202 @@ it("#2032 registers actual Canvas runtime diagnostics and Find Unused Items pres
   }
 }, 25_000);
 
+it("#2038 settles cold imported bare-Missing Canvas progress and draws on repair", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2038-cold-"));
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const graphHost = createVscodeModuleMultiDocumentHost();
+  const previousApi = vscodeWebviewApi();
+  const pending = new Set<Promise<void>>();
+  const bridgeErrors: unknown[] = [];
+  const toHost: VscodeToExtensionMessage[] = [];
+  const toCanvas: ExtensionToVscodeMessage[] = [];
+  type Graph = Extract<ExtensionToVscodeMessage, { type: "multiDocumentGraphPublication" }>;
+  const heldColdGraphs: Graph[] = [];
+  let holdColdGraph = true;
+  let holdRepairRust = false;
+  type RustResponse = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
+  const heldRepairRust: RustResponse[] = [];
+  const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+    "../../src/vscode/VSCodeApp.tsx?issue2038-cold-real-canvas"
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  const drawingContext = new Proxy({ measureText: (value: string) => ({ width: value.length * 6 }) }, {
+    get: (target, key) => Reflect.get(target, key) ?? (() => undefined), set: () => true
+  }) as unknown as CanvasRenderingContext2D;
+  const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(drawingContext);
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+  } as DOMRect);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+  try {
+    const validSource = [
+      "nui 1", "", 'import "./mini_lib.nui" as lib', "",
+      "point Base = coordinate(x: 0, y: 0)",
+      "instance N = lib::Marker(origin: Base)",
+      "line Visible = segment(start: Base, end: (80, 0))",
+      "line Probe = segment(start: Visible.start, end: (120, 0))"
+    ].join("\n");
+    const invalidSource = validSource.replace("start: Visible.start", "start: Missing");
+    const path = join(folder, "stage8.nui");
+    await writeFile(path, invalidSource);
+    await writeFile(join(folder, "mini_lib.nui"), [
+      "nui 1", "", "export module Marker(origin: point) {",
+      "  export point Tip = offset(from: origin, dx: 10, dy: 20)", "}"
+    ].join("\n"));
+    const doc = documentFor(path, `file://${path}`, invalidSource);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    mocks.evaluateRust = rust.evaluateInput;
+    setup(false, editor, [doc], undefined, () => graphHost.start());
+    mocks.showTextDocument.mockResolvedValue(editor);
+    mocks.writeReferenceClipboard.mockClear();
+    const panel = openPanelFor(editor);
+    const inbound = messageHandlerFor(panel);
+    const postToCanvas = (message: ExtensionToVscodeMessage) => {
+      const data = JSON.parse(JSON.stringify(message));
+      queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+    };
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      toCanvas.push(message);
+      if (holdColdGraph && message.type === "multiDocumentGraphPublication" && message.status === "current") {
+        heldColdGraphs.push(message);
+      } else if (holdRepairRust && message.type === "rustEvaluationResponse") {
+        heldRepairRust.push(message);
+      } else postToCanvas(message);
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = { postMessage: message => {
+      toHost.push(message);
+      const delivery = Promise.resolve().then(() => inbound(JSON.parse(JSON.stringify(message))))
+        .catch(error => { bridgeErrors.push(error); });
+      pending.add(delivery);
+      void delivery.then(() => pending.delete(delivery));
+    } };
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    setVscodeWebviewApi(api);
+    mounted = render(createElement(VSCodeApp, { api }));
+    const native = doc as unknown as vscode.TextDocument;
+    const diagnosticEntries = () =>
+      (mocks.diagnosticCollections[0]!.entries.get(doc.uri.toString()) ?? []) as vscode.Diagnostic[];
+    const progress = () => (surfaceFeedbackCollectionFor().entries.get(
+      surfaceFeedbackVirtualUriFor(doc.uri.toString(), "canvas")
+    ) ?? []).some(item => item && typeof item === "object" && "code" in item && item.code === "canvas-update-progress");
+    const version = doc.version;
+    await vi.waitFor(() => expect(heldColdGraphs).not.toHaveLength(0), { timeout: 3500 });
+    expect(graphHost.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: "multi-document", documentVersion: version
+    });
+    const from = invalidSource.split("\n")[7]!.indexOf("Missing");
+    expect(diagnosticEntries()).toContainEqual(expect.objectContaining({
+      code: "undefined-geometry-reference",
+      range: expect.objectContaining({
+        start: expect.objectContaining({ line: 7, character: from }),
+        end: expect.objectContaining({ line: 7, character: from + "Missing".length })
+      })
+    }));
+    await vi.waitFor(() => {
+      expect(progress()).toBe(true);
+      expect(canvasUpdateStatusItemFor().visible).toBe(true);
+    });
+    const cold = heldColdGraphs.at(-1);
+    if (cold?.status !== "current") throw new Error("No actual cold current Host graph");
+    expect(cold.graph.rootSource.normalizedSource).toBe(invalidSource);
+    await act(async () => {
+      holdColdGraph = false;
+      heldColdGraphs.splice(0).forEach(postToCanvas);
+      await Promise.allSettled([...pending]);
+    });
+    expect(bridgeErrors).toEqual([]);
+    const viewEvents = () => toCanvas.map(m => m.type === "multiDocumentGraphPublication" ? {
+      type: m.type, status: m.status, ...(m.status === "current" ? {
+        version: m.documentVersion, graph: m.graph.revision, source: m.graph.rootSource.sourceRevision,
+        runtime: m.canvasRuntime ? { identityOnly: m.canvasRuntime.identityOnly, stale: m.canvasRuntime.staleForCurrent,
+          rustEligible: m.canvasRuntime.preparedRustEvaluation?.rustEligible } : null
+      } : {})
+    } : m.type === "canvasUpdateProgress" ? m : m.type);
+    const webEvents = () => toHost.map(m => m.type === "surfaceDiagnosticsPublication" ? {
+      type: m.type, version: m.documentVersion, canvasUpdate: m.canvasUpdate, diagnostics: m.diagnostics.map(d => d.id)
+    } : m.type === "canvasFrameDrawn" ? m : m.type);
+    const trace = () => ({ context: graphHost.canvasOpenMeasurementAuthorityFor(native), view: viewEvents(),
+      host: webEvents(), progress: progress(), spinner: canvasUpdateStatusItemFor().visible });
+    process.stdout.write(`[#2038 cold] ${JSON.stringify(trace())}\n`);
+    const coldOutcome = await vi.waitFor(() => {
+      expect({ progress: progress(), spinner: canvasUpdateStatusItemFor().visible }, JSON.stringify(trace()))
+        .toEqual({ progress: false, spinner: false });
+      return webEvents();
+    }, { timeout: 1500 }).catch(error => error);
+    expect(toHost.some(message => message.type === "canvasFrameDrawn")).toBe(false);
+    expect(toHost.some(message => message.type === "rustEvaluationRequest")).toBe(false);
+    const coldFeedback = toHost.findLast(message =>
+      message.type === "surfaceDiagnosticsPublication" && message.documentVersion === version);
+    if (!coldFeedback) throw new Error("Missing actual cold Canvas feedback");
+    mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+    await act(async () => { await commandHandlerFor("nuinuiCAD.copyCanvasReference")!(); });
+    expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+
+    holdRepairRust = true;
+    doc.version++;
+    doc.setSourceText(validSource);
+    await act(async () => emitDocumentChange(doc));
+    await vi.waitFor(() => {
+      expect(heldRepairRust).not.toHaveLength(0);
+      expect(progress()).toBe(true);
+      expect(canvasUpdateStatusItemFor().visible).toBe(true);
+    }, { timeout: 3500 });
+    expect(toHost.some(message => message.type === "canvasFrameDrawn")).toBe(false);
+    await act(async () => { await inbound(JSON.parse(JSON.stringify(coldFeedback))); });
+    expect(progress()).toBe(true);
+    expect(canvasUpdateStatusItemFor().visible).toBe(true);
+
+    const repaired = heldRepairRust.at(-1)!;
+    const geometry = (repaired.payload as EvaluationPayload).computedGeometry;
+    const lines = [80, 120].map(x => geometry.find(shape => shape.kind === "line" &&
+      shape.start.x === 0 && shape.start.y === 0 && shape.end.x === x && shape.end.y === 0));
+    const tip = geometry.find(shape => shape.kind === "point" && shape.x === 10 && shape.y === 20);
+    expect(lines.every(Boolean)).toBe(true);
+    expect(tip).toBeDefined();
+    await act(async () => {
+      holdRepairRust = false;
+      heldRepairRust.splice(0).forEach(postToCanvas);
+    });
+    await vi.waitFor(() => {
+      expect(toHost).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version }));
+      expect(diagnosticEntries().map(diagnostic => diagnostic.code)).not.toContain("undefined-geometry-reference");
+      expect(progress()).toBe(false);
+      expect(canvasUpdateStatusItemFor().visible).toBe(false);
+      const eligibility = useCadUiStore.getState().canvasSelectionEligibleElementIds;
+      expect([...lines, tip].every(shape => shape && eligibility?.has(shape.elementId))).toBe(true);
+    }, { timeout: 3500 });
+    expect(bridgeErrors).toEqual([]);
+    process.stdout.write(`[#2038 recovery] ${JSON.stringify(trace())}\n`);
+    if (coldOutcome instanceof Error) throw coldOutcome;
+    expect(toHost).toContainEqual(expect.objectContaining({
+      type: "surfaceDiagnosticsPublication", documentVersion: version,
+      graphIdentity: expect.objectContaining({ graphRevision: cold.graph.revision, sourceRevision: cold.graph.rootSource.sourceRevision }),
+      canvasUpdate: expect.objectContaining({ outcome: "terminal" }),
+      diagnostics: expect.arrayContaining([expect.objectContaining({ id: "canvas-update-unavailable" })])
+    }));
+  } finally {
+    mounted?.unmount();
+    await Promise.allSettled(pending);
+    setVscodeWebviewApi(previousApi);
+    graphHost.dispose();
+    context.mockRestore();
+    width.mockRestore();
+    height.mockRestore();
+    bounds.mockRestore();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    rust.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+}, 25_000);
+
 it.each([false, true])("#1918 publishes only explicit current warnings and preserves required diagnostics (import=%s)", async (imported) => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1918-command-"));
   try {
