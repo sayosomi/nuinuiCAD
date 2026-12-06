@@ -48,6 +48,8 @@ export type TypedDependencyActivationGuard = {
   staticSelection?: "selected" | "unselected";
   /** The compiler-owned controller AST for dynamic runtime activation. */
   controllerExpression?: TypedScalarExpression;
+  /** Compiler-owned local introduced by the selected optional-match arm. */
+  controllerBinderId?: BindingId;
 };
 
 export type TypedDependencyActivation = {
@@ -220,6 +222,21 @@ const appendActivationGuard = (
   guards: [...(activation?.guards ?? []), guard]
 });
 
+const scalarMatchArmGuard = (
+  node: Extract<TypedScalarExpression, { kind: "valueMatch" }>,
+  arm: Extract<TypedScalarExpression, { kind: "valueMatch" }>["arms"][number]
+): TypedDependencyActivationGuard => {
+  const selected = node.scrutinee.kind === "choiceLiteral" ? node.scrutinee.value : undefined;
+  return {
+    controllerId: `scalar:${node.span.start}`,
+    branch: `match:${arm.label}`,
+    ...(arm.label === "some" && arm.binderId ? { controllerBinderId: arm.binderId } : {}),
+    ...(selected === undefined
+      ? { controllerExpression: node.scrutinee }
+      : { staticSelection: arm.label === selected ? "selected" : "unselected" })
+  };
+};
+
 const scopeActivationToSource = (
   activation: TypedDependencyActivation | undefined,
   source: TypedDependencyEndpoint,
@@ -279,18 +296,11 @@ export const referencesIn = (
     }
     else if (node.kind === "valueMatch") {
       visit(node.scrutinee, lazy, activation, localBindingIds);
-      const selectedLabel = node.scrutinee.kind === "choiceLiteral" ? node.scrutinee.value : undefined;
       node.arms.forEach((arm) => {
         const armLocalBindingIds = arm.binderId
           ? new Set([...localBindingIds, arm.binderId])
           : localBindingIds;
-        visit(arm.expression, true, appendActivationGuard(activation, {
-          controllerId: `scalar:${node.span.start}`,
-          branch: `match:${arm.label}`,
-          ...(selectedLabel === undefined
-            ? { controllerExpression: node.scrutinee }
-            : { staticSelection: arm.label === selectedLabel ? "selected" : "unselected" })
-        }), armLocalBindingIds);
+        visit(arm.expression, true, appendActivationGuard(activation, scalarMatchArmGuard(node, arm)), armLocalBindingIds);
       });
     }
     else if (node.kind === "collectionIndex") {
@@ -452,14 +462,7 @@ export const geometryPropertiesIn = (expression: TypedScalarExpression): readonl
     }
     else if (node.kind === "valueMatch") {
       visit(node.scrutinee, lazy, activation);
-      const selectedLabel = node.scrutinee.kind === "choiceLiteral" ? node.scrutinee.value : undefined;
-      node.arms.forEach((arm) => visit(arm.expression, true, appendActivationGuard(activation, {
-        controllerId: `scalar:${node.span.start}`,
-        branch: `match:${arm.label}`,
-        ...(selectedLabel === undefined
-          ? { controllerExpression: node.scrutinee }
-          : { staticSelection: arm.label === selectedLabel ? "selected" : "unselected" })
-      })));
+      node.arms.forEach((arm) => visit(arm.expression, true, appendActivationGuard(activation, scalarMatchArmGuard(node, arm))));
     }
     else if (node.kind === "collectionIndex") visit(node.index, lazy, activation);
     else if (node.kind === "call") node.args.forEach((argument) => {
@@ -943,14 +946,7 @@ const geometryMeasurementArgumentsIn = (expression: TypedScalarExpression): Geom
       }]);
     } else if (node.kind === "valueMatch") {
       visit(node.scrutinee, guards);
-      const selectedLabel = node.scrutinee.kind === "choiceLiteral" ? node.scrutinee.value : undefined;
-      node.arms.forEach((arm) => visit(arm.expression, [...guards, {
-        controllerId: `scalar:${node.span.start}`,
-        branch: `match:${arm.label}`,
-        ...(selectedLabel === undefined
-          ? { controllerExpression: node.scrutinee }
-          : { staticSelection: arm.label === selectedLabel ? "selected" : "unselected" })
-      }]));
+      node.arms.forEach((arm) => visit(arm.expression, [...guards, scalarMatchArmGuard(node, arm)]));
     }
   };
   visit(expression);

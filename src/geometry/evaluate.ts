@@ -2967,22 +2967,38 @@ export const evaluateElements = (
         const outcome = linearMutationResolver.runForGroup({
           ownerStatementId: mutationOwner.ownerStatementId,
           ...(frameInputs && options.typedDependencyGraph ? {
-            activeBindingPrerequisites: (endpointId: string, evaluateController: (expression: TypedScalarExpression) => ScalarEvaluation) => {
+            activeBindingPrerequisites: (
+              endpointId: string,
+              evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
+            ) => {
               const bindings: BindingId[] = [];
               let pending = false;
               for (const edge of options.typedDependencyGraph!.directByEndpointId.get(endpointId) ?? []) {
                 if (edge.to.kind !== "binding") continue;
                 let active = true;
                 if (edge.requiredness === "conditional") {
+                  // Each guard path owns its lexical introductions. Neither
+                  // sibling paths nor the next iteration inherit its values.
+                  const locals = new Map<BindingId, ScalarEvaluation>();
                   for (const guard of edge.activation?.guards ?? []) {
                     if (guard.staticSelection === "selected") continue;
                     if (guard.staticSelection === "unselected") { active = false; break; }
                     let branch: string | undefined;
                     if (guard.controllerExpression && guard.controllerKind !== "geometry-value-coalesce") {
-                      const evaluation = evaluateController(guard.controllerExpression);
-                      if (evaluation.status === "ok") branch = branchForController(evaluation.value,
-                        guard.branch === "left" || guard.branch === "right" ? ["right"] : [guard.branch]);
-                      else pending = true;
+                      const evaluation = evaluateController(guard.controllerExpression, locals);
+                      if (evaluation.status === "ok") {
+                        const { type, value } = evaluation;
+                        branch = type.kind === "optional" && guard.branch.startsWith("match:")
+                          ? (value.kind === "none" ? "match:none" : "match:some")
+                          : branchForController(value, guard.branch === "left" || guard.branch === "right" ? ["right"] : [guard.branch]);
+                        if (guard.controllerBinderId && guard.branch === "match:some" &&
+                            branch === guard.branch && type.kind === "optional" && value.kind !== "none") {
+                          const inner = type.valueType;
+                          if (inner.kind === "number" || inner.kind === "boolean" || inner.kind === "string" || inner.kind === "choice") {
+                            locals.set(guard.controllerBinderId, { status: "ok", type: inner, value });
+                          }
+                        }
+                      } else pending = true;
                     } else branch = conditionalBranchSelections.get(guard.controllerId);
                     if (branch !== guard.branch) { active = false; break; }
                   }

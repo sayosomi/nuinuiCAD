@@ -85,7 +85,7 @@ export type ForGroupExecutionStatement = {
 export type ForGroupExecutionExecutionPlan = {
   ownerStatementId: string;
   activeBindingPrerequisites?: (
-    endpointId: string, evaluateController: (expression: TypedScalarExpression) => ScalarEvaluation
+    endpointId: string, evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
   ) => { bindings: readonly BindingId[]; pending: boolean };
   loopScopeId: string;
   iterationBindingId: BindingId;
@@ -509,10 +509,13 @@ export const createIncrementalLinearMutationEvaluator = (
     return index >= 0 && !owners.slice(index + 1).some((owner) => owner.kind === "forGroup");
   });
 
-  const evaluateFrameExpression = (expression: TypedScalarExpression, sourceOrder: number): ScalarEvaluation =>
+  const evaluateFrameExpression = (
+    expression: TypedScalarExpression, sourceOrder: number,
+    locals?: ReadonlyMap<BindingId, ScalarEvaluation>
+  ): ScalarEvaluation =>
     evaluateTypedExpression(expression, {
-      lookupBinding: resolveCurrent,
       ...(collectionResolver ? collectionResolver.environmentFor(sourceOrder) : {}),
+      lookupBinding: bindingId => locals?.get(bindingId) ?? resolveCurrent(bindingId),
       ...(resolveCollectionLength ? {
         lookupCollectionLength: (collectionValueId: string) =>
           resolveCollectionLength(collectionValueId, sourceOrder) ??
@@ -695,7 +698,7 @@ export const createIncrementalLinearMutationEvaluator = (
         while (stack.length) {
           const step = stack.pop()!;
           if (step.kind === "dependencies") {
-            const prerequisites = activeBindingPrerequisites(step.endpoint, expression => evaluateFrameExpression(expression, step.order));
+            const prerequisites = activeBindingPrerequisites(step.endpoint, (expression, locals) => evaluateFrameExpression(expression, step.order, locals));
             adjacency.set(step.endpoint, prerequisites);
             for (let i = prerequisites.bindings.length - 1; i >= 0; i--) {
               const version = loopBindingVersions.get(prerequisites.bindings[i]!);

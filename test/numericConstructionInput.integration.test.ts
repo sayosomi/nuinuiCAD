@@ -487,6 +487,19 @@ describe("numeric construction inputs", () => {
     ["controller reading one forward input and its selected arm reading another", [
       "  point Use = coordinate(x: if (Lower.input.x == 7) { Lower.input.y } else { 200 }, y: 0)"
     ], [20, 200]],
+    ["some arm of an optional boolean", [
+      "  const Maybe: boolean? = if (i == 2) { true }",
+      "  point Use = coordinate(x: match Maybe { none => 200 some value => Lower.input.x }, y: 0)"
+    ], [7, 200]],
+    ["nested if reading an optional number match binder", [
+      "  const Maybe: number? = if (i == 2) { i }",
+      "  point Use = coordinate(x: match Maybe { none => 200 some value => if (value == 2) { Lower.input.x } else { 100 } }, y: 0)"
+    ], [7, 200]],
+    ["two nested matches with shadowed binder names", [
+      "  const Outer: number? = if (i == 2) { i }",
+      "  const Inner: number? = if (i == 2) { i + 1 }",
+      "  point Use = coordinate(x: match Outer { none => 200 some value => match Inner { none => 300 some value => if (value == 3) { Lower.input.x } else { 100 } } }, y: 0)"
+    ], [7, 200]],
     ["selected arm via a forward const", [
       "  const Selected: number = if (i == 2) { Later } else { 200 }",
       "  point Use = coordinate(x: Selected, y: 0)",

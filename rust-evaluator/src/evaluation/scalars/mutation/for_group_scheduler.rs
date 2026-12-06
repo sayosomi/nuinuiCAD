@@ -658,12 +658,13 @@ impl ScalarMutationResolver<'_> {
                         let (bindings, pending) = graph.frame_direct_binding_dependencies(
                             &endpoint,
                             branch_selections,
-                            |expression| {
+                            |expression, locals| {
                                 self.evaluate_frame_expression(
                                     expression,
                                     order,
                                     environment,
                                     state,
+                                    Some(locals),
                                 )
                             },
                         );
@@ -1065,7 +1066,7 @@ impl ScalarMutationResolver<'_> {
         state: &mut EvaluationState,
     ) -> ScalarEvaluation {
         let evaluation =
-            self.evaluate_frame_expression(expression, source_order, environment, state);
+            self.evaluate_frame_expression(expression, source_order, environment, state, None);
         result_for_declared_type(evaluation, declared_type, binding_id)
     }
 
@@ -1075,6 +1076,7 @@ impl ScalarMutationResolver<'_> {
         source_order: usize,
         environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
+        locals: Option<&HashMap<String, ScalarEvaluation>>,
     ) -> ScalarEvaluation {
         let resolver = ForGroupExecutionBindingResolver {
             resolver: self,
@@ -1091,6 +1093,7 @@ impl ScalarMutationResolver<'_> {
                     environment,
                     state,
                     source_order,
+                    locals,
                 };
                 execution.resume(&lookup)
             },
@@ -1953,6 +1956,7 @@ struct ForGroupExecutionEvaluationEnvironment<'a, 'b> {
     environment: &'b ForGroupExecutionEnvironment<ScalarEvaluation>,
     state: &'b EvaluationState,
     source_order: usize,
+    locals: Option<&'b HashMap<String, ScalarEvaluation>>,
 }
 
 impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, '_> {
@@ -1987,9 +1991,14 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
     }
 
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
-        self.environment
-            .read(binding_id)
-            .map(scalar_evaluation_for_loop_read)
+        self.locals
+            .and_then(|locals| locals.get(binding_id))
+            .cloned()
+            .or_else(|| {
+                self.environment
+                    .read(binding_id)
+                    .map(scalar_evaluation_for_loop_read)
+            })
             .unwrap_or_else(|| self.resolver.resolve(binding_id, self.state))
     }
 
