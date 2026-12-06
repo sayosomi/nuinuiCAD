@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, createNuiLanguageSession, parseDsl, parseDslSnapshot } from "@nuinuicad/nui-language";
+import { compileDslDocument, createNuiLanguageSession, parseDsl, parseDslSnapshot, queryDslCompletion, queryDslDefinition, queryDslReferences, planDslRenameEditsResult, queryDslFormatting } from "@nuinuicad/nui-language";
 import { AutomationDocument, compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import {
   analyzeMultiDocumentModuleSemantics,
@@ -14,6 +14,56 @@ const compile = (source: string) => {
   const assignedStatementIds = new Map(parsed.statements.map((_, index) => [index, `stable-${index}`]));
   return compileDslDocument(source, { preparsed: parsed, assignedStatementIds });
 };
+
+it("#1659 projects computed declaration and self references to one authored identity", () => {
+  const source = [
+    "nui 1",
+    "const allowance: number = 5",
+    "record Seam(wide: number) {",
+    "const double: number = self.notch * 2",
+    "  // preserve this comment",
+    " const notch: number = self.wide + allowance",
+    "}",
+    "const first: Seam = Seam(wide: 7)",
+    "const value: number = first.notch"
+  ].join("\n");
+  const compiled = compile(source);
+  expect(compiled.diagnostics).toEqual([]);
+  const snapshot = { normalizedSource: source, sourceRevision: 0 };
+  const input = { source: snapshot, semantic: { compiled, sourceRevision: 0 } };
+  const selfUse = source.indexOf("self.notch") + "self.".length;
+  const decl = source.indexOf("notch: number");
+  const memberUse = source.indexOf("first.notch") + "first.".length;
+  const declarationRange = { from: decl, to: decl + "notch".length };
+  expect(queryDslDefinition({ ...input, position: selfUse })).toMatchObject({ declarationRange });
+  expect(queryDslDefinition({ ...input, position: memberUse })).toMatchObject({ declarationRange });
+  expect(queryDslReferences({ ...input, position: decl })).toMatchObject({
+    declarationRange, referenceRanges: [{ from: selfUse, to: selfUse + 5 }, { from: memberUse, to: memberUse + 5 }]
+  });
+  const allowanceDecl = source.indexOf("allowance: number");
+  const allowanceUse = source.lastIndexOf("allowance");
+  expect(queryDslDefinition({ ...input, position: allowanceUse })).toMatchObject({
+    declarationRange: { from: allowanceDecl, to: allowanceDecl + "allowance".length }
+  });
+  const plan = planDslRenameEditsResult(input, decl, "height");
+  expect(plan.status, JSON.stringify(plan)).toBe("ok");
+  if (plan.status !== "ok") return;
+  expect(plan.plan.edits.map(edit => edit.from)).toEqual([selfUse, decl, memberUse]);
+  const completion = queryDslCompletion({ ...input, position: memberUse });
+  expect(completion?.candidates.map(candidate => candidate.label)).toContain("notch");
+  const selfCompletion = queryDslCompletion({ ...input, position: selfUse });
+  expect(selfCompletion?.candidates.map(candidate => candidate.label)).toEqual(expect.arrayContaining(["wide", "notch"]));
+  const constructorCompletion = queryDslCompletion({ ...input, position: source.indexOf("Seam(wide: 7)") + "Seam(".length });
+  expect(constructorCompletion?.candidates.map(candidate => candidate.label) ?? []).not.toContain("notch");
+  const session = createNuiLanguageSession(source);
+  expect(session.computedRecordHover(memberUse)?.markdown).toContain("Seam.notch: number");
+  const edits = queryDslFormatting({ normalizedSource: source, options: { tabSize: 2, insertSpaces: true } });
+  const formatted = [...edits].sort((a, b) => b.range.from - a.range.from).reduce(
+    (text, edit) => text.slice(0, edit.range.from) + edit.newText + text.slice(edit.range.to), source);
+  expect(formatted).toContain("// preserve this comment");
+  expect(formatted).toContain("\n  const double");
+  expect(compile(formatted).diagnostics).toEqual([]);
+});
 
 const declarationFixture = (declaration: "extract" | "transformCopy", record: "none" | "before" | "after") => {
   const source = [

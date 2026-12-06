@@ -172,6 +172,14 @@ export const createNuiHoverProvider = (
       );
     }
 
+    const computedField = session.computedRecordHover(normalizedOffset);
+    if (computedField) {
+      return new vscode.Hover(
+        new vscode.MarkdownString(computedField.markdown),
+        vscodeRangeForNormalized(document, rawSource, computedField.range)
+      );
+    }
+
     const transformation = session.transformationHover(normalizedOffset);
     if (transformation) {
       return new vscode.Hover(

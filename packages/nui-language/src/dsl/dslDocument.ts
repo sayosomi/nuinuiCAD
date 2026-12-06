@@ -1,3 +1,4 @@
+import { readableRecordFields } from "./recordSemanticAnalysis";
 import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
 import { createGraphExternalNamespaceResolver } from "../document/multiDocumentImportGraph";
 import { numericGeometryPropertySupportedByStaticTarget } from "../geometry/numericGeometryProperties";
@@ -3185,7 +3186,7 @@ export const compileDslDocument = (
         if (collectionValue.kind !== "literal") return;
         const definition = recordDefinitionForValueType(collectionRecordType);
         if (!definition) return;
-        const leafFields = (current: typeof definition, prefix: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[] = []): Array<{ path: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[]; field: import("./recordSemanticAnalysis").RecordFieldSemantic; type: ScalarExpressionType }> => current.fields.flatMap((field) => {
+        const leafFields = (current: typeof definition, prefix: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[] = []): Array<{ path: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[]; field: import("./recordSemanticAnalysis").RecordFieldSemantic; type: ScalarExpressionType }> => readableRecordFields(current).flatMap((field) => {
           const path = [...prefix, field.identity];
           const nested = field.type.kind === "record" && field.type.identity
             ? sourceLexicalNamespace!.recordSemanticAnalysis?.definitionsByStatementId.get(field.type.identity)
@@ -3465,7 +3466,7 @@ export const compileDslDocument = (
       if (!isDslRecordValueType(required)) return undefined;
       return recordDefinitionForValueType(required);
     };
-    const recordFieldsFor = (definition: NonNullable<ReturnType<typeof recordDefinitionFor>>, prefix: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[] = []): Array<{ path: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[]; type: ScalarExpressionType }> => definition.fields.flatMap((field) => {
+    const recordFieldsFor = (definition: NonNullable<ReturnType<typeof recordDefinitionFor>>, prefix: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[] = []): Array<{ path: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[]; type: ScalarExpressionType }> => readableRecordFields(definition).flatMap((field) => {
       const path = [...prefix, field.identity];
       const nested = recordDefinitionFor(field.type);
       return nested
@@ -3847,6 +3848,8 @@ export const compileDslDocument = (
     .some(definition => definition.fields.some(field => scalarTypeOfDslValueType(field.type) === null));
   const hasBezierKnots = parsed.statements.some(statement => statement.kind === "element" && statement.type === "bezierCurve" && statement.payloadSpans.intermediates !== undefined);
   const hasDeferredRecordDefaults = Boolean(documentScalarAnalysis?.foreignRecordDefaultSlots?.length || documentScalarAnalysis?.deferredRecordDefaultProjections?.length);
+  const hasComputedRecordMembers = [...sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.values() ?? []]
+    .some(definition => definition.computedFields?.length);
   const moduleSemanticCompilation = hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
@@ -4444,7 +4447,7 @@ export const compileDslDocument = (
           const resolved = qualifiedModuleExportFor(value.statementIndex, path);
           if (!resolved || resolved.exported?.kind !== "record" || resolved.exported.typeIdentity !== value.typeIdentity) return null;
           const fieldBindingIdsByFieldIndex = new Map<number, BindingId>();
-          for (const field of resolved.exported.definition.fields) {
+          for (const field of readableRecordFields(resolved.exported.definition)) {
             const bindingId = moduleRecordExportFieldBindingIdFor({
               moduleSemanticAnalysis: moduleSemanticCompilation,
               sourceNamespace: sourceLexicalNamespace,
@@ -4995,7 +4998,8 @@ export const compileDslDocument = (
       moduleMaterialization: compiled.moduleMaterialization,
       documentBindingAnalysis: documentScalarAnalysis?.bindingAnalysis,
       documentScalarProgram,
-      ...(hasDeferredRecordDefaults && documentScalarAnalysis ? { documentRecordDefaultAnalysis: documentScalarAnalysis } : {}),
+      ...((hasDeferredRecordDefaults || hasComputedRecordMembers) && documentScalarAnalysis
+        ? { documentRecordDefaultAnalysis: documentScalarAnalysis } : {}),
       geometryCarryNextValues: locallyAnalyzedSourceSemanticCompilation?.geometryCarryNextValues,
       collectionCarryInputs: moduleCollectionCarryInputs,
       geometryCollectionCarryInputs: moduleGeometryCollectionCarryInputs,

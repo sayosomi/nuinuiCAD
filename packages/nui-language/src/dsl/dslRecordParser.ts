@@ -15,7 +15,8 @@ export type DslRecordDefinitionStatement = {
   fields: readonly DslRecordField[];
   payloadSpans: Record<string, DslSpan>;
   attrs: [];
-  opensBlock: false;
+  opensBlock: boolean;
+  inlineBodySpan?: DslSpan;
 };
 
 export type DslRecordParseResult = {
@@ -129,7 +130,9 @@ const fieldFromArg = (
   };
 };
 
-export const parseDslRecordDefinitionStatement = (logicalText: string): DslRecordParseResult => {
+export const parseDslRecordDefinitionStatement = (
+  logicalText: string, options: { opensBlock?: boolean } = {}
+): DslRecordParseResult => {
   const diagnostics: DslRecordDiagnostic[] = [];
   const head = /^(export\s+)?record(?:\s|$)/.exec(logicalText);
   if (!head) {
@@ -170,9 +173,16 @@ export const parseDslRecordDefinitionStatement = (logicalText: string): DslRecor
       code: "record-unclosed-field-list"
     });
   }
+  let opensBlock = false;
+  let inlineBodySpan: DslSpan | undefined;
   if (close >= 0) {
     const trailing = trimSpan(logicalText, close + 1, logicalText.length);
-    if (trailing.start < trailing.end) {
+    if (logicalText.slice(trailing.start, trailing.end) === "{" ||
+      options.opensBlock && trailing.start === trailing.end) {
+      opensBlock = true;
+    } else if (logicalText[trailing.start] === "{" && logicalText[trailing.end - 1] === "}") {
+      inlineBodySpan = trimSpan(logicalText, trailing.start + 1, trailing.end - 1);
+    } else if (trailing.start < trailing.end) {
       diagnostics.push({
         message: "record definition の field list の後に余分なトークンがあります。",
         span: trailing,
@@ -220,7 +230,8 @@ export const parseDslRecordDefinitionStatement = (logicalText: string): DslRecor
         ...(open >= 0 && close >= 0 ? { fields: fieldsSpan } : {})
       },
       attrs: [],
-      opensBlock: false
+      opensBlock,
+      ...(inlineBodySpan ? { inlineBodySpan } : {})
     },
     diagnostics
   };

@@ -1,3 +1,4 @@
+import { readableRecordFields } from "./recordSemanticAnalysis";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalToLogicalOffset } from "./logicalStatementSourceMap";
 import { resolveModuleLexicalDeclaration, isModuleLookupVisibleWithinBody } from "./moduleLexicalResolution";
@@ -241,11 +242,11 @@ export const moduleRecordFieldCompletions = (
       ? compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.get(resolved.lookup.declaration.statementId)?.typeIdentity ?? null
       : null;
   const definition = recordTypeDefinition(compiled, typeIdentity);
-  return definition?.fields.map((field) => ({
+  return (definition ? readableRecordFields(definition) : []).map((field) => ({
     kind: "property" as const,
     label: field.name,
-    identity: `${definition.statementId}:${field.fieldIndex}`
-  })) ?? [];
+    identity: `${field.identity.recordStatementId}:${field.fieldIndex}`
+  }));
 };
 
 /** Completes canonical numeric properties for a Module geometry parameter.
@@ -430,7 +431,7 @@ export const moduleQualifiedRecordFieldCompletions = (
   if (!definition) return [];
   const exported = definition.exports.find((entry) => entry.kind === "record" && entry.name === exportName);
   return exported?.kind === "record"
-    ? exported.definition.fields.map((field) => ({
+    ? readableRecordFields(exported.definition).map((field) => ({
         kind: "property" as const,
         label: field.name,
         identity: `${exportIdentityForCandidate(compiled, definition, exported)}:${field.fieldIndex}`

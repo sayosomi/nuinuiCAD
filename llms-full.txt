@@ -2705,6 +2705,28 @@ const narrow: number = wider.narrow
 A record definition's original defining-document identity is its nominal type
 identity: two definitions with the same name and fields are still different types.
 
+## Computed fields
+
+A record body may declare read-only numeric fields with
+`const name: number = expression`. They are read like other fields but cannot
+be passed to a constructor. Inside these expressions, `self.field` refers to
+the current instance. Computed fields may depend on other computed fields
+regardless of declaration order; cycles are errors. Other names use the record
+definition's scope, including when the type is used from a saved import.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+record SeamSize(wide: number = 7) {
+  const doubleNotch: number = self.notchHeight * 2
+  const notchHeight: number = self.wide + 5
+}
+const usual: SeamSize = SeamSize()
+const wider: SeamSize = SeamSize(wide: 10)
+const usualHeight: number = usual.notchHeight
+const widerDouble: number = wider.doubleNotch
+```
+
 ## Sharing types between saved documents
 
 A top-level `export record` publishes a type. A plain `record` remains private.

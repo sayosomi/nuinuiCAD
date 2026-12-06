@@ -36,12 +36,20 @@ export type RecordFieldSemantic = {
   defaultInitializer?: NonNullable<DslRecordField["defaultInitializer"]>;
 };
 
+export type RecordComputedFieldSemantic = RecordFieldSemantic & {
+  source: Extract<DslStatement, { kind: "recordComputedField" }>;
+};
+
 export type RecordDefinitionSemantic = {
   statementId: RecordTypeIdentity;
   statementIndex: number;
   name: string;
   fields: readonly RecordFieldSemantic[];
+  computedFields?: readonly RecordComputedFieldSemantic[];
 };
+
+export const readableRecordFields = (definition: RecordDefinitionSemantic): readonly RecordFieldSemantic[] =>
+  definition.computedFields?.length ? [...definition.fields, ...definition.computedFields] : definition.fields;
 
 export type RecordTypeReferenceSemantic = {
   sourceName: string;
@@ -397,6 +405,14 @@ export const parseRecordConstructorFields = ({
     firstLabel.add(argument.key);
     const field = knownFields.get(argument.key);
     if (!field) {
+      if (definition.computedFields?.some(candidate => candidate.name === argument.key)) {
+        issues.push({
+          code: "record-constructor-readonly-field", span: labelSpan,
+          message: `計算フィールド「${argument.key}」は constructor 引数に指定できません。`,
+          presentation: { key: "diagnostic.record-constructor-readonly-field", parameters: { field: argument.key } }
+        });
+        continue;
+      }
       issues.push({
         code: "record-constructor-unknown-field",
         span: labelSpan,
@@ -629,6 +645,11 @@ const analyzeRecordValueLeaf = ({
     firstLabel.add(argument.key);
     const field = knownFields.get(argument.key);
     if (!field) {
+      if (targetDefinition?.computedFields?.some(candidate => candidate.name === argument.key)) {
+        diagnostics.push(diagnostic(statement, labelSpan, "record-constructor-readonly-field",
+          `計算フィールド「${argument.key}」は constructor 引数に指定できません。`, { field: argument.key }));
+        continue;
+      }
       if (targetDefinition) diagnostics.push(diagnostic(statement, labelSpan, "record-constructor-unknown-field", `record「${targetDefinition.name}」に field「${argument.key}」はありません。`, { record: targetDefinition.name, field: argument.key }));
       continue;
     }
@@ -693,7 +714,15 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
           }]
         : []
     );
-    const definition: RecordDefinitionSemantic = { statementId, statementIndex, name: statement.name, fields };
+    const computedFields = statement.computedFields?.flatMap((source, computedIndex): RecordComputedFieldSemantic[] => {
+      const typeSpan = source.payloadSpans.type;
+      if (!source.nameSpan || !typeSpan) return [];
+      const fieldIndex = statement.fields.length + computedIndex;
+      return [{ identity: { recordStatementId: statementId, fieldIndex }, fieldIndex,
+        name: source.name, type: { kind: "number" }, nameSpan: source.nameSpan, typeSpan, source }];
+    });
+    const definition: RecordDefinitionSemantic = { statementId, statementIndex, name: statement.name, fields,
+      ...(computedFields?.length ? { computedFields } : {}) };
     definitionsByStatementId.set(statementId, definition);
     definitionsByStatementIndex.set(statementIndex, definition);
     if (statement.enclosing) {
@@ -1059,7 +1088,8 @@ export const resolveRecordMember = (
         ? recordDefinition
         : definitionFor(valueType.identity ?? "") ?? null;
       if (!definition) return null;
-      field = definition.fields.find((candidate) => candidate.name === part.name) ?? null;
+      field = definition.fields.find((candidate) => candidate.name === part.name)
+        ?? definition.computedFields?.find((candidate) => candidate.name === part.name) ?? null;
       if (!field) return null;
       fieldPath.push(field.identity);
       valueType = field.type;

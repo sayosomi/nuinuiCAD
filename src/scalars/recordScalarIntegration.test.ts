@@ -23,6 +23,49 @@ const statementIndexOfElementType = (
 ) => compiled.statements.findIndex((statement) => statement.kind === "element" && statement.type === type);
 
 describe("SAY-128 record scalar integration", () => {
+  it("#1659 evaluates forward computed dependencies independently for each record value", () => {
+    const compiled = compileCanonical([
+      "nui 1",
+      "const allowance: number = 5",
+      "record Seam(wide: number = 7) {",
+      "  const double: number = self.notch * 2",
+      "  const notch: number = self.wide + allowance",
+      "}",
+      "const first: Seam = Seam()",
+      "const second: Seam = Seam(wide: 10)",
+      "const alias: Seam = first",
+      "const a: number = first.notch",
+      "const b: number = alias.double",
+      "const c: number = second.notch",
+      "const d: number = second.double"
+    ].join("\n"));
+    const catalog = compiled.bindingAnalysis!.catalog;
+    const evaluated = evaluateScalarProgram(compiled.scalarProgram!);
+    for (const [name, value] of Object.entries({ a: 12, b: 24, c: 15, d: 30 })) {
+      const binding = catalog.bindings.find(candidate => candidate.name === name);
+      expect(binding, name).toBeDefined();
+      expect(evaluated.resultsByBindingId.get(binding!.id), name)
+        .toMatchObject({ status: "ok", value: { kind: "number", value } });
+    }
+  });
+
+  it.each([
+    ["  const a: number = self.a", "binding-cycle"],
+    ["  const a: number = self.b\n  const b: number = self.a", "binding-cycle"],
+    ["  const a: number = self.missing", "record-computed-invalid-self-member"],
+    ["  const a: number = self", "record-computed-bare-self"],
+    ["  const a: number = true", "scalar-type-mismatch"]
+  ])("#1659 statically rejects an invalid computed definition (%s)", (body, code) => {
+    const source = `nui 1\nconst self: number = 99\nrecord Seam(wide: number) {\n${body}\n}`;
+    const baseline = regenerateCanonicalFromModel(emptyDocument(), 1);
+    const result = compileCanonicalText(baseline, source);
+    const issue = result.diagnostics.find(issue => issue.code === code);
+    expect(issue, JSON.stringify(result.diagnostics)).toBeDefined();
+    const span = issue?.physicalSpan?.segments[0];
+    expect(span && source.slice(span.from, span.to)).toBeTruthy();
+    expect(issue?.line).toBeGreaterThan(3);
+  });
+
   it("lowers constructor fields once, reuses them through aliases, and preserves source program order", () => {
     const compiled = compileCanonical([
       "nui 1",
