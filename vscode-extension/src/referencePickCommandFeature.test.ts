@@ -596,7 +596,7 @@ group Outer {
       ...(imports ? ['import "./library.nui" as parts', "instance A = parts::Panel(x: 10)", "instance B = parts::Panel(x: 50)"] : []),
       "point Root = coordinate(x: 0, y: 40)",
       "module Local(x: number) {",
-      "  point LocalPoint = coordinate(x: x, y: 40)",
+      "  point LocalPoint = coordinate(x: x, y: 40) // owner fallback",
       "}",
       ...values.map((value, index) => `instance LocalUse${index} = Local(x: ${value})`)
     ].join("\n");
@@ -650,30 +650,49 @@ group Outer {
       });
     }
     const query = vi.spyOn(nuiLanguage, "queryDslCanvasRevealSourceTarget");
+    const resolveOwner = vi.spyOn(nuiLanguage, "sourceOwnerForRuntimeElementId");
     const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor: () => session, ensureCanvas: () => null });
     try {
       const context = () => mocks.executeCommand.mock.calls.filter(
         ([command, key]) => command === "setContext" && key === VSCODE_REVEAL_IN_CANVAS_SOURCE_TARGET_CONTEXT_KEY
       ).at(-1)?.[2];
-      const availability = await sourceTargetAvailabilityForEditorAsync(textEditor, session);
-      await vi.waitFor(() => expect(context()).not.toBeUndefined());
-      if (snapshot) {
-        expect(requestGraph).not.toHaveBeenCalled();
-        expect(query.mock.calls.filter(([args]) => args.compiled === compiled)).toHaveLength(0);
-      }
-      expect.soft(context()).toBe(values.length > 0);
-      expect.soft(availability.revealInCanvas).toBe(values.length > 0);
-      const result = await revealInCanvasSourceTargetForEditor(textEditor, session);
-      if (values.length > 0) {
-        expect(result).toMatchObject({
-          status: "resolved", value: {
-            target: { kind: "statement-owner", sourceStatementIndex: bodyIndex },
-            graphRevision: snapshot?.graphRevision ?? null,
-            ...(snapshot ? { runtimeProjection: { candidates: expectedIds } } : {})
-          }
-        });
-      } else {
-        expect(result).toMatchObject({ status: "failed" });
+      if (snapshot) expect.soft(resolveOwner).not.toHaveBeenCalled();
+      const positions = [
+        sourceText.indexOf("LocalPoint") + 1,
+        sourceText.indexOf("y: 40) //") + 3,
+        sourceText.indexOf(", y: 40) //"),
+        sourceText.indexOf(" y: 40) //"),
+        sourceText.indexOf("owner fallback") + 2
+      ];
+      for (const offset of positions) {
+        query.mockClear();
+        resolveOwner.mockClear();
+        requestGraph.mockClear();
+        editor.selection = { active: { offset } };
+        for (const listener of mocks.selectionListeners) listener({ textEditor: editor });
+        const availability = await sourceTargetAvailabilityForEditorAsync(textEditor, session);
+        await vi.waitFor(() => expect(context()).not.toBeUndefined());
+        if (snapshot) {
+          expect.soft(requestGraph).not.toHaveBeenCalled();
+          expect.soft(query.mock.calls.filter(([args]) => args.compiled === compiled)).toHaveLength(0);
+          // Availability must not resolve runtime owners or populate a new
+          // index. Exact ordered runtime projection belongs to invocation.
+          expect.soft(resolveOwner).not.toHaveBeenCalled();
+        }
+        expect.soft(context(), `context at offset ${offset}`).toBe(values.length > 0);
+        expect.soft(availability.revealInCanvas, `availability at offset ${offset}`).toBe(values.length > 0);
+        const result = await revealInCanvasSourceTargetForEditor(textEditor, session);
+        if (values.length > 0) {
+          expect.soft(result, `owner at offset ${offset}`).toMatchObject({
+            status: "resolved", value: {
+              target: { kind: "statement-owner", sourceStatementIndex: bodyIndex },
+              graphRevision: snapshot?.graphRevision ?? null,
+              ...(snapshot ? { runtimeProjection: { candidates: expectedIds } } : {})
+            }
+          });
+        } else {
+          expect.soft(result).toMatchObject({ status: "failed" });
+        }
       }
       if (snapshot && values.length === 2) {
         publishVscodeMultiDocumentGraphPublication(snapshot.rootDocumentId, {
@@ -686,8 +705,62 @@ group Outer {
       }
     } finally {
       feature.dispose();
+      resolveOwner.mockRestore();
       query.mockRestore();
       if (snapshot) publishVscodeMultiDocumentGraphPublication(snapshot.rootDocumentId, {
+        type: "multiDocumentGraphPublication", status: "unavailable", documentVersion: null, graph: null
+      });
+    }
+  });
+
+  it("#2048 keeps semantic-reference precedence within a same-document Module body", async () => {
+    const sourceText = [
+      "nui 1", 'import "./library.nui" as lib', "instance Foreign = lib::Panel(value: 90)",
+      "module Local(x: number) {",
+      "  point Anchor = coordinate(x: x, y: 40)",
+      "  point LocalPoint = offset(from: Anchor, dx: 0, dy: 10)",
+      "}", "instance A = Local(x: 30)", "instance B = Local(x: 70)"
+    ].join("\n");
+    const editor = createEditorForSource(sourceText, sourceText.lastIndexOf("Anchor") + 1);
+    const textEditor = editor as unknown as import("vscode").TextEditor;
+    const session = createLanguageAnalysisSession(sourceText);
+    mocks.activeTextEditor = editor;
+    const snapshot = await graphSemanticSnapshotFor(editor, session);
+    const { graph, compiled, rootDocumentId, graphRevision } = snapshot;
+    const diagnostic = {
+      status: "current", owner: "multi-document", documentVersion: editor.document.version, rootGeneration: 1,
+      snapshot: { documentVersion: editor.document.version, rootGeneration: 1, graphRevision, graph, compiled, diagnostics: [] }
+    };
+    mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => snapshot, diagnosticsStateFor: () => diagnostic };
+    publishVscodeMultiDocumentGraphPublication(rootDocumentId, {
+      type: "multiDocumentGraphPublication", status: "current", hostDocumentUri: rootDocumentId,
+      documentVersion: editor.document.version, graph: vscodeMultiDocumentGraphSnapshot(graph, graphRevision),
+      canvasRuntime: projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision })
+    });
+    try {
+      const declaredIds = ["A", "B"].map(name => {
+        const index = compiled.statements.findIndex(statement => statement.kind === "moduleInstance" && statement.name === name);
+        return compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      });
+      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      expect(declaredIds.every(Boolean)).toBe(true);
+      const authoredBodyIds = (index: number) => declaredIds.map(instanceId => {
+        const id = compiled.moduleMaterialization?.executionStatements.find(entry =>
+          entry.origin?.kind === "moduleBody" && String(entry.origin.sourceDocumentId) === rootDocumentId &&
+          entry.sourceStatementIndex === index && entry.instancePath.length === 1 && entry.instancePath[0] === instanceId
+        )?.runtimeElementId;
+        if (!id) throw new Error("missing independently identified authored owner");
+        return id;
+      });
+      expect((await sourceTargetAvailabilityForEditorAsync(textEditor, session)).revealInCanvas).toBe(true);
+      expect(await revealInCanvasSourceTargetForEditor(textEditor, session)).toMatchObject({
+        status: "resolved", value: {
+          graphRevision, target: { kind: "semantic", semantic: { referenceText: "Anchor" }, ownerSourceStatementIndex: 5 },
+          runtimeProjection: { candidates: authoredBodyIds(4), ownerCandidates: authoredBodyIds(5) }
+        }
+      });
+    } finally {
+      publishVscodeMultiDocumentGraphPublication(rootDocumentId, {
         type: "multiDocumentGraphPublication", status: "unavailable", documentVersion: null, graph: null
       });
     }

@@ -12588,7 +12588,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     })));
   });
 
-  it("#2048 dispatches a qualified same-document Module body Reveal on the live Host graph", async () => {
+  it.each(["LocalPoint", "30"] as const)("#2048 dispatches a qualified same-document Module body Reveal on the live Host graph (%s)", async token => {
     const directory = await mkdtemp(join(realpathSync(tmpdir()), "nuinui-2045-reveal-"));
     const root = join(directory, "root.nui");
     const parts = join(directory, "parts.nui");
@@ -12605,7 +12605,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const doc = documentFor(root, `file://${root}`, source);
     doc.languageId = "nui";
     const editor = editorFor(doc);
-    const caret = doc.positionAt(source.indexOf("LocalPoint") + 1);
+    const caret = doc.positionAt(source.indexOf(token) + 1);
     editor.selection = { start: caret, end: caret, active: caret, anchor: caret };
     const host = createVscodeModuleMultiDocumentHost();
     let panel: TestPanel | undefined;
