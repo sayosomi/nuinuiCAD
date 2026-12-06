@@ -1166,6 +1166,19 @@ describe("Output Preview application", () => {
     await waitFor(() => expect(currentPreviewSvg().querySelectorAll('[data-output-preview-layer="place-highlight"]'))
       .not.toHaveLength(0));
     expect(document.querySelector(".output-preview-place-popover")).not.toBeNull();
+    const revealPlacePopover = document.querySelector(".output-preview-place-popover")!;
+    const expectInteractiveClickToKeepReveal = (target: Element, pointerId: number) => {
+      const pointer = { pointerId, button: 0, clientX: 250, clientY: 150 };
+      fireEvent.pointerDown(target, { ...pointer, buttons: 1 });
+      fireEvent.pointerUp(target, { ...pointer, buttons: 0 });
+      expect(document.querySelector(".output-preview-place-popover")).toBe(revealPlacePopover);
+      expect([...currentPreviewSvg().querySelectorAll('path[data-output-preview-layer="reveal-highlight"]')])
+        .toEqual(revealHighlightPaths);
+      expect([...currentPreviewSvg().querySelectorAll('text[data-output-preview-layer="reveal-highlight"]')])
+        .toEqual(revealHighlightTexts);
+    };
+    expectInteractiveClickToKeepReveal(revealDismissHandle, 17644);
+    expectInteractiveClickToKeepReveal(revealPlacePopover, 17645);
     fireEvent.pointerDown(revealViewport, {
       button: 0,
       buttons: 1,
@@ -1378,20 +1391,66 @@ describe("Output Preview application", () => {
     expect(placeCommitMessages()).toHaveLength(0);
   });
 
-  it("keeps a standalone overlap candidate menu open after a viewport background click", async () => {
+  it("keeps Reveal on candidate pointer interaction and clears it on background without dismissing the menu", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
-    const { publication, plan } = await planForOverlappingPlacements("print");
+    const { publication, compiled, plan } = await planForOverlappingPlacements("print");
     await renderPublishedOutputPlan(overlappingOutputRoot, publication, plan);
+    const svgOutput = compiled.document.svgOutputs[0]!;
+    const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
+    const svgPlan = await actual.evaluateOutputPlan({ compiledDocument: compiled, output: svgOutput });
+    const activeRequest = outputPreviewPlanRequests()[0]!;
+    const requestId = 175551;
+    postWindowMessage({
+      type: "outputPreviewReveal",
+      requestId,
+      documentVersion: publication.documentVersion,
+      graphAuthority: activeRequest.graphAuthority,
+      normalizedSourceOffset: 0,
+      runtimeTarget: {
+        kind: "geometry",
+        sourceStatementIndex: 0,
+        runtimeElementIds: [...new Set(plan.placements[0]!.drawables.map(({ elementId }) => elementId))]
+      }
+    });
+    for (const [index, candidatePlan] of [plan, svgPlan].entries()) {
+      await waitFor(() => expect(outputPreviewPlanRequests()).toHaveLength(index + 2));
+      const request = outputPreviewPlanRequests().at(-1)!;
+      postWindowMessage({
+        type: "outputPreviewPlanResult",
+        requestId: request.requestId,
+        graphAuthority: request.graphAuthority,
+        plan: candidatePlan
+      });
+    }
+    await waitFor(() => expect(revealResultMessages()).toContainEqual(expect.objectContaining({
+      requestId, status: "resolved", outputKey: activeRequest.outputKey
+    })));
+    const highlight = () => document.querySelector('[data-output-preview-layer="reveal-highlight"]');
+    const originalHighlight = highlight();
+    expect(originalHighlight).not.toBeNull();
+
     const handle = document.querySelector<HTMLButtonElement>("button[data-place-id]");
     if (!handle) throw new Error("missing overlapping place handle");
     fireEvent.click(handle);
-    expect(screen.getByRole("listbox", { name: "Overlapping place handles" })).toBeInTheDocument();
+    const menu = screen.getByRole("listbox", { name: "Overlapping place handles" });
+    const options = screen.getAllByRole("option", { hidden: true }).filter(option => menu.contains(option));
+    expect(options.length).toBeGreaterThan(1);
+    const candidate = options[1]!;
     const viewport = document.querySelector(".output-preview-viewport");
     if (!(viewport instanceof HTMLElement)) throw new Error("missing Output Preview viewport");
-    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, pointerId: 17555, clientX: 790, clientY: 590 });
-    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, pointerId: 17555, clientX: 790, clientY: 590 });
+    const pointer = { button: 0, pointerId: 17555, clientX: 790, clientY: 590 };
+    fireEvent.pointerDown(candidate, { ...pointer, buttons: 1 });
+    fireEvent.pointerUp(candidate, { ...pointer, buttons: 0 });
+    expect(highlight()).toBe(originalHighlight);
+    expect(menu).toBeInTheDocument();
 
-    expect(screen.getByRole("listbox", { name: "Overlapping place handles" })).toBeInTheDocument();
+    fireEvent.pointerDown(viewport, { ...pointer, buttons: 1 });
+    fireEvent.pointerUp(viewport, { ...pointer, buttons: 0 });
+    expect(highlight()).toBeNull();
+    expect(menu).toBeInTheDocument();
+    fireEvent.click(candidate);
+    expect(screen.queryByRole("listbox", { name: "Overlapping place handles" })).toBeNull();
+    expect(screen.getByLabelText("Place details for G")).toBeInTheDocument();
     expect(placeCommitMessages()).toHaveLength(0);
   });
 
