@@ -1,3 +1,4 @@
+import { scanScalarLiteral } from "../scalars/literalScanner";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { transformationElementType } from "./transformationRecipes";
 import { bezierKnotAuthoringAt, bezierKnotFields, knotSpans, knotField } from "./dslBezierKnots";
@@ -121,11 +122,6 @@ export const dslGeometryReferenceKindForParameter = (
   }
 };
 
-/**
- * Task 51 / Issue 1697: the shared cursor classifier narrows a bare scalar
- * reference to typed bindings and a bare `Element.property` to geometry
- * property candidates. `@` remains reserved for choice literals.
- */
 /** Completion replaces only the key, but duplicate detection needs the
  * rest of the recoverable hole even when its closing brace is missing. */
 const numericOptionsInTemplateHole = (code: string, hole: DslSpan, pos: number) => {
@@ -135,6 +131,23 @@ const numericOptionsInTemplateHole = (code: string, hole: DslSpan, pos: number) 
   return options ? { ...options, from: hole.start + options.from, to: hole.start + options.to } : null;
 };
 
+/** Recover the value past the caret but not the enclosing quote. Scanning
+ * the current quoted operand also covers single quotes and concatenations. */
+const recoverableTemplateHole = (code: string, text: DslSpan, open: DslSpan, pos: number): DslSpan => {
+  const plus = [...scanDslNesting(code, text).topLevelPositions]
+    .filter(index => index < open.start && code[index] === "+").at(-1);
+  let operandStart = plus === undefined ? text.start : plus + 1;
+  while (operandStart < open.start && /\s/.test(code[operandStart])) operandStart++;
+  const quoted = scanScalarLiteral(code, { start: operandStart, end: text.end });
+  const quoteEnd = quoted.kind === "string" ? quoted.span.end - 1 : null;
+  return { start: open.start, end: quoteEnd !== null && pos <= quoteEnd ? quoteEnd : text.end };
+};
+
+/**
+ * Task 51 / Issue 1697: the shared cursor classifier narrows a bare scalar
+ * reference to typed bindings and a bare `Element.property` to geometry
+ * property candidates. `@` remains reserved for choice literals.
+ */
 const numberFieldCompletionContext = (
   code: string,
   pos: number,
@@ -330,7 +343,7 @@ const scalarPropertyOrHoleCompletionContext = (
 
   const openHole = definition.kind === "text" ? templateHoleContentSpanAt(code, span, pos) : null;
   if (openHole) {
-    const options = numericOptionsInTemplateHole(code, { start: openHole.start, end: span.end }, pos);
+    const options = numericOptionsInTemplateHole(code, recoverableTemplateHole(code, span, openHole, pos), pos);
     if (options) return { kind: "numericTypeOption", ...options };
   }
   const propertyContext = propertyScalarValueCompletionContext(code, span, pos, definition);
@@ -578,7 +591,7 @@ export const dslCompletionContextAt = (
       part => part.kind === "hole" && pos >= part.contentSpan.start && pos <= part.contentSpan.end
     ) : null;
     const open = text ? templateHoleContentSpanAt(code, text, pos) : null;
-    const hole = segment?.kind === "hole" ? segment.contentSpan : open && text ? { start: open.start, end: text.end } : null;
+    const hole = segment?.kind === "hole" ? segment.contentSpan : open && text ? recoverableTemplateHole(code, text, open, pos) : null;
     if (hole) numericOptions = numericOptionsInTemplateHole(code, hole, pos);
   }
   if (numericOptions) return { kind: "numericTypeOption", ...numericOptions };

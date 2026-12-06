@@ -53,6 +53,17 @@ describe("queryDslCompletion", () => {
       expect(result?.replacementRange).toEqual({ from: prefix.length - 1, to: prefix.length });
     }
   });
+  it("#1831 bounds an unfinished interpolation at its existing closing quote", () => {
+    for (const quote of ['"', "'"]) for (const opener of ["", '"prefix" + ']) {
+      const prefix = `nui 1\ntext T = label(text: ${opener}${quote}\${5(step: 1, m`;
+      for (const [tail, expected] of [["", ["min", "max"]], [", max: 10", ["min"]]] as const) {
+        const source = prefix + tail + quote + ", anchor: none, size: 3)";
+        const result = queryIncomplete(source, prefix.length);
+        expect(labels(result).map(label => label.replace(/:.*/, "")), source).toEqual(expected);
+        expect(result?.replacementRange).toEqual({ from: prefix.length - 1, to: prefix.length });
+      }
+    }
+  });
   it("keeps incomplete bare RHS references in the owning initializer (#1535)", () => {
     const source = "nui 1\nconst amount: number = 8\nconst result: number =\n  am";
     const result = exactQuery(source, "\n  am");
