@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import {
+  analyzeTextTemplate,
   compileDslDocument,
   emptyDocument,
   geometryValueOccurrenceKey,
@@ -15,7 +16,6 @@ import {
 } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
-import { analyzeTextTemplate } from "../packages/nui-language/src/scalars/textTemplate";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import type { ComputedJoinedPath, GeometryInputTarget } from "../src/types/geometry";
 import {

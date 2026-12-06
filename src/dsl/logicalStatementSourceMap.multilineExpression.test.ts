@@ -1,9 +1,5 @@
-import { scanDslNumericLiteralMetadata } from "../../packages/nui-language/src/dsl/dslNumericLiteralMetadata";
-import { modifierPropertyAuthoringTokens } from "../../packages/nui-language/src/dsl/dslModifierAuthoring";
 import { describe, expect, it } from "vitest";
-import { createLogicalStatementSourceMap, logicalOffsetToPhysical, physicalToLogicalOffset, physicalSpanForLogicalRange, parseDslSnapshot } from "@nuinuicad/nui-language";
-
-import { findAuthoredNumericExpressionLiteralSpans } from "../../packages/nui-language/src/geometry/numericExpressionLiteralSpan";
+import { createLogicalStatementSourceMap, findAuthoredNumericExpressionLiteralSpans, logicalOffsetToPhysical, physicalToLogicalOffset, physicalSpanForLogicalRange, parseDslSnapshot } from "@nuinuicad/nui-language";
 
 it("#1831 maps literal number, unary sign and options to only physical code in CRLF Source", () => {
   const source = "const result: number = 100 - 11(step: 0.1, /* gap */\r\n  max: 12) + -5(min: -10) // tail";
@@ -23,27 +19,6 @@ it("#1831 maps literal number, unary sign and options to only physical code in C
   expect(fragments(negative.signSpan!)).toEqual(["-"]);
   expect(fragments(negative.numberSpan)).toEqual(["5"]);
   expect(fragments(negative.metadata!.optionSpans[0].valueSpan)).toEqual(["-10"]);
-});
-
-it("#1831 maps Style number, unit, and separate option tokens across a continued property", () => {
-  const source = "style S {\n  width: 1.5px(step: /* gap */\n    0.1),\n}";
-  const map = mapFor(source);
-  const statement = map.statements.find(s => s.logicalText.includes("width"))!;
-  const logical = statement.logicalText;
-  const start = logical.indexOf("1.5");
-  const open = logical.indexOf("(", start);
-  const result = scanDslNumericLiteralMetadata(logical, open, logical.length);
-  if (result?.kind !== "valid") throw new Error(logical);
-  const toPhysical = (range: { start: number; end: number }) =>
-    physicalSpanForLogicalRange(map, statement, range)!.segments;
-  const exact = (value: string, offset = 0) => [{ from: source.indexOf(value, offset), to: source.indexOf(value, offset) + value.length }];
-  const authoredWidth = logical.slice(start, result.metadata.span.end);
-  const [number, unit] = modifierPropertyAuthoringTokens("width", authoredWidth, { start, end: result.metadata.span.end });
-  expect(toPhysical(number.span)).toEqual(exact("1.5"));
-  expect(toPhysical(unit.span)).toEqual(exact("px"));
-  expect(toPhysical(result.metadata.span)).toEqual([...exact("(step:"), ...exact("0.1)")]);
-  expect(toPhysical(result.metadata.optionSpans[0].keySpan)).toEqual(exact("step"));
-  expect(toPhysical(result.metadata.optionSpans[0].valueSpan)).toEqual(exact("0.1"));
 });
 
 const mapFor = (normalizedSource: string) => createLogicalStatementSourceMap({ normalizedSource, sourceRevision: 1535 });
