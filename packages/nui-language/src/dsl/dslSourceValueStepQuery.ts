@@ -25,6 +25,7 @@ import { dslRequiredValueTypeOf } from "./dslValueTypes";
 import { isPlaceMirrorNumericAlias, outputChoiceOptions, placeMirrorAttrKey } from "./dslPrintLayoutAttributes";
 import { parseRecordConstructorFields, type RecordConstructorFieldSemantic } from "./recordSemanticAnalysis";
 import { dslCompletionMetadataForType } from "./dslCompletionMetadata";
+import { parseScalarExpression } from "../scalars/expressionParser";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { resolveParameterTargetAt } from "./dslParameterSpans";
 import { findParameterDefinition } from "../parameters/parameterDefinitions";
@@ -238,11 +239,11 @@ export const queryDslSourceValueStepIntent = (
 
   const inSpan = (span: DslSpan) => caret.start >= span.start && caret.end <= span.end;
   type NumericTarget = { range: DslPhysicalSegment; options: DslNumericTypeOptions | null };
-  const numericAt = (span: DslSpan): NumericTarget | null => {
+  const numericAt = (span: DslSpan, scalarPlain = false): NumericTarget | null => {
     if (!inSpan(span)) return null;
     const expression = logical.logicalText.slice(span.start, span.end);
     const selectionInExpression = { start: caret.start - span.start, end: caret.end - span.start };
-    const needsLexicalProof = (expression.includes("(") && expression.includes(":")) ||
+    const needsLexicalProof = scalarPlain || (expression.includes("(") && expression.includes(":")) ||
       expression.includes('"') || expression.includes("'");
     const lexical = needsLexicalProof ? tokenizeScalarExpression(expression, { start: 0, end: expression.length }) : null;
     if (lexical?.error) return null;
@@ -251,18 +252,23 @@ export const queryDslSourceValueStepIntent = (
     const selectsValue = (literal: DslSpan) => collapsed
       ? selectionInExpression.start >= literal.start && selectionInExpression.start < literal.end
       : selectionInExpression.start === literal.start && selectionInExpression.end === literal.end;
-    // Use the scalar lexer's actual number tokens for annotated arrays, indices,
-    // conditions and named arguments. The geometry lexer still owns plain
-    // numeric/native eligibility. Annotation options are never tokens here.
+    // The scalar lexer retains literals in indexed and typed operands that
+    // the geometry lexer cannot see. Plain literals in this route additionally
+    // require the bounded scalar expression to parse; a valid authored suffix
+    // is carried only by its owning number token.
     const authored = tokens.flatMap((token, tokenIndex) => {
-      if (token.kind !== "literal" || !token.numericMetadata) return [];
+      if (token.kind !== "literal" || token.literal.kind !== "number" ||
+          !/^[.0-9]/.test(token.literal.raw) || (!token.numericMetadata && !scalarPlain)) return [];
       const sign = tokens[tokenIndex - 1];
       const previous = tokens[tokenIndex - 2];
       const unarySign = sign?.kind === "operator" && (sign.value === "+" || sign.value === "-") &&
         sign.span.end === token.literal.span.start && (!previous ||
           ["operator", "leftParen", "leftBracket", "leftBrace", "comma", "colon", "arrow"].includes(previous.kind));
       const literal = { start: unarySign ? sign.span.start : token.literal.span.start, end: token.literal.span.end };
-      return selectsValue(literal) ? [{ literal, options: token.numericMetadata.options }] : [];
+      if (!selectsValue(literal)) return [];
+      if (!token.numericMetadata &&
+          !parseScalarExpression(expression, { start: 0, end: expression.length }).ast) return [];
+      return [{ literal, options: token.numericMetadata?.options ?? null }];
     });
     if (authored.length > 1) return null;
     const literal = authored[0]?.literal ?? findNumericExpressionLiteralSpanAt(expression, selectionInExpression);
@@ -333,7 +339,7 @@ export const queryDslSourceValueStepIntent = (
     const defaults = statement.parameters.filter(parameter => parameter.defaultSpan && inSpan(parameter.defaultSpan));
     if (defaults.length !== 1) return { kind: "none" };
     const parameter = defaults[0]!;
-    const numeric = numericAt(parameter.defaultSpan!);
+    const numeric = numericAt(parameter.defaultSpan!, true);
     if (numeric && dslRequiredValueTypeOf(parameter.valueType)?.kind !== "record") return numericIntent(numeric);
     return typedFiniteAt(parameter.defaultSpan!, parameter.valueType) ?? { kind: "none" };
   }
@@ -341,10 +347,10 @@ export const queryDslSourceValueStepIntent = (
   if (statement.kind === "typedDeclaration" && dslRequiredValueTypeOf(statement.valueType)?.kind === "number") {
     const span = statement.payloadSpans.initializer;
     if (!span || !inSpan(span)) return { kind: "none" };
-    const literal = numericAt(span);
+    const literal = numericAt(span, true);
     if (literal?.options) return numericIntent(literal);
     if (statement.numericTypeOptions) return custom(typedPlan(source, compiled, statement, index, selection, direction));
-    return nativeAt(span);
+    return numericIntent(literal);
   }
 
   if (statement.kind === "typedDeclaration" && statement.payloadSpans.initializer) {
@@ -352,7 +358,7 @@ export const queryDslSourceValueStepIntent = (
     if (inSpan(span)) {
       const declared = dslRequiredValueTypeOf(statement.valueType);
       if (declared?.kind === "boolean" || declared?.kind === "choice") {
-        const numeric = numericAt(span);
+        const numeric = numericAt(span, true);
         if (numeric) return numericIntent(numeric);
       }
       const finite = typedFiniteAt(span, statement.valueType);
@@ -387,10 +393,10 @@ export const queryDslSourceValueStepIntent = (
       const field = definition?.fields.find(field => field.fieldIndex === selected.field.fieldIndex);
       if (!field) return { kind: "none", needsGraph: true };
       const requiredType = dslRequiredValueTypeOf(field.type);
-      const numeric = requiredType?.kind === "record" ? null : numericAt(selected.valueSpan);
+      const numeric = requiredType?.kind === "record" ? null : numericAt(selected.valueSpan, true);
       if (numeric && (numeric.options || requiredType?.kind === "boolean" || requiredType?.kind === "choice")) return numericIntent(numeric);
       if (requiredType?.kind === "number") {
-        return field.numericTypeOptions ? { kind: "noop" } : nativeAt(selected.valueSpan);
+        return field.numericTypeOptions ? { kind: "noop" } : numericIntent(numeric);
       }
       const finite = typedFiniteAt(selected.valueSpan, field.type);
       if (finite) return finite;
@@ -457,19 +463,19 @@ export const queryDslSourceValueStepIntent = (
     if (!parameter) return { kind: "none" };
     const requiredType = dslRequiredValueTypeOf(parameter.valueType);
     const { valueSpan } = authored[0]!;
-    const numeric = requiredType?.kind === "record" ? null : numericAt(valueSpan);
+    const numeric = requiredType?.kind === "record" ? null : numericAt(valueSpan, true);
     if (numeric && (numeric.options || requiredType?.kind === "boolean" || requiredType?.kind === "choice")) return numericIntent(numeric);
     const finite = typedFiniteAt(valueSpan, parameter.valueType);
     if (finite) return finite;
     if (requiredType?.kind !== "number") return { kind: "none" };
-    return parameter.numericTypeOptions ? { kind: "noop" } : nativeAt(valueSpan);
+    return parameter.numericTypeOptions ? { kind: "noop" } : numericIntent(numeric);
   }
 
   if (statement.kind === "element") {
     const textTemplate = compiled.textTemplates?.get(propertyBindingOccurrenceKey(index, "text"));
     const matchingHole = textTemplate?.segments.find(segment => segment.kind === "hole" && inSpan(segment.contentSpan));
     if (matchingHole?.kind === "hole") {
-      return numericIntent(numericAt(matchingHole.contentSpan));
+      return numericIntent(numericAt(matchingHole.contentSpan, true));
     }
     const carries = statement.forCarries?.filter(carry => inSpan(carry.initializerSpan));
     if (carries?.length === 1 && dslRequiredValueTypeOf(carries[0]!.valueType)?.kind === "number") {
@@ -518,7 +524,7 @@ export const queryDslSourceValueStepIntent = (
       ...statement.attrs.map(attr => ({ start: attr.valueStart, end: attr.valueEnd })),
       ...(statement.kind === "element" && statement.forSourceSpan ? [statement.forSourceSpan] : [])
     ];
-    const numeric = regions.map(numericAt).filter((target): target is NumericTarget => target !== null);
+    const numeric = regions.map(span => numericAt(span)).filter((target): target is NumericTarget => target !== null);
     const unique = [...new Map(numeric.map(target => [`${target.range.from}:${target.range.to}`, target])).values()];
     if (unique.length === 1) return numericIntent(unique[0]!);
   }

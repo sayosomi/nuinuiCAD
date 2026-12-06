@@ -361,6 +361,17 @@ describe("#1830 Source Value Step intent", () => {
     expect(intent).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: start + 1, newText: "5.1" } } });
   });
 
+  it("#1831 uses native Step for a plain array index in a verified Boolean initializer", () => {
+    const source = "nui 1\nconst Values: number[] = [4, 9]\nconst Flag: boolean = Values[1] > 2";
+    const compiled = compile(source);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const start = source.indexOf("1]");
+    expect(queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 }, semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end: start + 1 }], direction: 1
+    })).toMatchObject({ kind: "native", range: { from: start, to: start + 1 } });
+  });
+
   it("#1831 permits native dispatch from a plain numeric operand in a real template hole", () => {
     const source = 'nui 1\ntext T = label(text: "n=${5(step: 0.1) + 2}", anchor: none, size: 3)';
     const compiled = compile(source);

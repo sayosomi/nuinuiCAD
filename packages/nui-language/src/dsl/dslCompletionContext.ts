@@ -126,6 +126,15 @@ export const dslGeometryReferenceKindForParameter = (
  * reference to typed bindings and a bare `Element.property` to geometry
  * property candidates. `@` remains reserved for choice literals.
  */
+/** Completion replaces only the key, but duplicate detection needs the
+ * rest of the recoverable hole even when its closing brace is missing. */
+const numericOptionsInTemplateHole = (code: string, hole: DslSpan, pos: number) => {
+  const closer = scanDslNesting(code, hole).unquotedBracePositions.find(index => code[index] === "}" && index >= pos);
+  const end = closer ?? hole.end;
+  const options = numericLiteralOptionCompletionContextAt(code.slice(hole.start, end), pos - hole.start);
+  return options ? { ...options, from: hole.start + options.from, to: hole.start + options.to } : null;
+};
+
 const numberFieldCompletionContext = (
   code: string,
   pos: number,
@@ -321,8 +330,8 @@ const scalarPropertyOrHoleCompletionContext = (
 
   const openHole = definition.kind === "text" ? templateHoleContentSpanAt(code, span, pos) : null;
   if (openHole) {
-    const options = numericLiteralOptionCompletionContextAt(code.slice(openHole.start, openHole.end), pos - openHole.start);
-    if (options) return { kind: "numericTypeOption", ...options, from: openHole.start + options.from, to: openHole.start + options.to };
+    const options = numericOptionsInTemplateHole(code, { start: openHole.start, end: span.end }, pos);
+    if (options) return { kind: "numericTypeOption", ...options };
   }
   const propertyContext = propertyScalarValueCompletionContext(code, span, pos, definition);
   if (propertyContext?.kind === "geometryProperty") {
@@ -568,12 +577,9 @@ export const dslCompletionContextAt = (
     const segment = template?.kind === "string" ? template.segments.find(
       part => part.kind === "hole" && pos >= part.contentSpan.start && pos <= part.contentSpan.end
     ) : null;
-    const hole = segment?.kind === "hole" ? segment.contentSpan : text ? templateHoleContentSpanAt(code, text, pos) : null;
-    if (hole) {
-      const { start, end } = hole;
-      const options = numericLiteralOptionCompletionContextAt(code.slice(start, end), pos - start);
-      if (options) numericOptions = { ...options, from: start + options.from, to: start + options.to };
-    }
+    const open = text ? templateHoleContentSpanAt(code, text, pos) : null;
+    const hole = segment?.kind === "hole" ? segment.contentSpan : open && text ? { start: open.start, end: text.end } : null;
+    if (hole) numericOptions = numericOptionsInTemplateHole(code, hole, pos);
   }
   if (numericOptions) return { kind: "numericTypeOption", ...numericOptions };
   const layer = layerReferenceContextAt(code, pos);

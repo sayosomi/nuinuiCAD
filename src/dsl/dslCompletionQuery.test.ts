@@ -44,6 +44,15 @@ describe("queryDslCompletion", () => {
     expect(labels(completion).map(label => label.replace(/:.*/, ""))).toEqual(expect.arrayContaining(["min", "max"]));
     expect(completion?.replacementRange).toEqual({ from: source.length - 1, to: source.length });
   });
+  it("#1831 excludes used suffix options after the caret in an unfinished hole", () => {
+    const prefix = 'nui 1\ntext T = label(text: "${5(step: 1, m';
+    const source = prefix + ", max: 10";
+    for (const text of [source, source + ')}", anchor: none, size: 3)']) {
+      const result = queryIncomplete(text, prefix.length);
+      expect(labels(result).map(label => label.replace(/:.*/, ""))).toEqual(["min"]);
+      expect(result?.replacementRange).toEqual({ from: prefix.length - 1, to: prefix.length });
+    }
+  });
   it("keeps incomplete bare RHS references in the owning initializer (#1535)", () => {
     const source = "nui 1\nconst amount: number = 8\nconst result: number =\n  am";
     const result = exactQuery(source, "\n  am");
