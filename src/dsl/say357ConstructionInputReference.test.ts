@@ -120,6 +120,92 @@ describe("numeric construction-input completion", () => {
 
 });
 
+describe("numeric construction-input source navigation", () => {
+  it.each([
+    [
+      [
+        "point Origin = coordinate(x: 0, y: 0)",
+        "group G {",
+        "  point Mark = offset(from: Origin, dx: 5, dy: 0)",
+        "}",
+        "const Read: number = G::Mark.input.dx + 1"
+      ],
+      "G::Mark.input.dx"
+    ],
+    [
+      [
+        "point Origin = coordinate(x: 0, y: 0)",
+        "point Mark = offset(",
+        "  from: Origin,",
+        "  dx: 5,",
+        "  dy: 0",
+        ")",
+        "point Read = coordinate(",
+        "  x: Mark.input.dx + 1,",
+        "  y: 0",
+        ")"
+      ],
+      "Mark.input.dx"
+    ],
+    [
+      [
+        "module Pattern(width: number) {",
+        "  point Origin = coordinate(x: 0, y: 0)",
+        "  point Mark = offset(from: Origin, dx: width * 2, dy: 0)",
+        "  export point Read = coordinate(x: Mark.input.dx, y: 0)",
+        "}",
+        "instance I = Pattern(width: 5)"
+      ],
+      "Mark.input.dx"
+    ],
+    [
+      [
+        "point Origin = coordinate(x: 0, y: 0)",
+        "for i in range(min: 0, max: 1, step: 1) {",
+        "  point Mark = offset(from: Origin, dx: i + 5, dy: 0)",
+        "}",
+        "point Read = coordinate(x: Mark[0].input.dx, y: 0)"
+      ],
+      "Mark[0].input.dx"
+    ]
+  ])("jumps from the argument member to its authored key (%s)", (lines, token) => {
+    const source = ["nui 1", ...lines].join("\n");
+    const compiled = compile(source);
+    expect(errorCodes(compiled)).toEqual([]);
+    const referenceFrom = source.indexOf(token) + token.length - "dx".length;
+    const declarationFrom = source.indexOf("dx: ");
+    const query = { source: { normalizedSource: source, sourceRevision: 7 }, position: referenceFrom + 1, semantic: { sourceRevision: 7, compiled } };
+    expect(queryDslDefinition(query)).toEqual({
+      referenceRange: { from: referenceFrom, to: referenceFrom + 2 },
+      declarationRange: { from: declarationFrom, to: declarationFrom + 2 }
+    });
+    expect(queryDslDefinition({ ...query, source: { ...query.source, sourceRevision: 8 } })).toBeNull();
+    expect(queryDslDefinition({ ...query, source: { ...query.source, normalizedSource: source.replace("dx: ", "dy: ") } })).toBeNull();
+  });
+
+  it("does not navigate to an exported geometry's private input or an omitted input", () => {
+    const source = [
+      "nui 1",
+      "module Pattern() {",
+      "  export point Private = coordinate(x: 5, y: 0)",
+      "}",
+      "instance I = Pattern()",
+      "line Guide = segment(start: (0, 0), end: (100, 0))",
+      "point Lower = onLine(from: Guide.end, ratio: 0.5)",
+      "const Leaked: number = I::Private.input.x",
+      "const Omitted: number = Lower.input.distance"
+    ].join("\n");
+    const compiled = compile(source);
+    for (const member of ["input.x", "input.distance"]) {
+      expect(queryDslDefinition({
+        source: { normalizedSource: source, sourceRevision: 7 },
+        position: source.indexOf(member) + "input.".length,
+        semantic: { sourceRevision: 7, compiled }
+      })).toBeNull();
+    }
+  });
+});
+
 describe("SAY-357 construction-input references", () => {
   it("parses input as a member after an optional generated occurrence", () => {
     expect(parseDslSourceReference("B[0].input.from")).toMatchObject({

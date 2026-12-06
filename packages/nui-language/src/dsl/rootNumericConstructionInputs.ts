@@ -6,7 +6,7 @@ import type { BindingSeed, SourceNamespaceBindingResolver } from "../scalars/bin
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import type { AdditionalScalarInitializer } from "../scalars/typedDeclarationAnalysis";
 import type { CadElement } from "../types/geometry";
-import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
 import { parseDslReferenceToken } from "./dslReferenceTokens";
 import { indexedForGroupTemplateDeclarationsAt } from "./moduleSemanticAnalysis";
 import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
@@ -90,6 +90,7 @@ export const rootNumericConstructionInputs = ({
     return elementByStatement.get(index);
   };
   const initializers = new Map<string, AdditionalScalarInitializer>();
+  const sourceSites: NumericConstructionInputSourceSite[] = [];
   type PropertySite = {
     statementIndex: number;
     node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
@@ -113,12 +114,18 @@ export const rootNumericConstructionInputs = ({
   const idFor = (owner: NonNullable<ReturnType<typeof resolve>>, parameterKey: string) =>
     ROOT_NUMERIC_INPUT_BINDING_PREFIX + JSON.stringify([owner.slotOwnerId, parameterKey]);
 
-  const recognize = (expression: string, index: number) => {
+  const recognize = (expression: string, index: number, start: number | undefined) => {
     if (!expression.includes(".input.")) return;
     const { ast } = parseScalarExpression(expression, { start: 0, end: expression.length });
     const add = (node: PropertySite["node"]) => {
       const owner = resolve(node.elementName, node.property, node.occurrenceIndex !== undefined, index);
       if (owner?.metadata.kind !== "number" || !owner.metadata.authored?.source) return;
+      if (start !== undefined) sourceSites.push({
+        statementIndex: index,
+        memberSpan: { start: start + node.propertySpan.end - owner.argument.length, end: start + node.propertySpan.end },
+        ownerStatementIndex: owner.declaration.statementIndex,
+        argument: owner.argument
+      });
       const id = idFor(owner, owner.metadata.parameterKey);
       if (bindingSeeds.has(id)) return;
       const statementIndex = owner.declaration.statementIndex;
@@ -155,11 +162,11 @@ export const rootNumericConstructionInputs = ({
     if (statement.kind === "element") {
       for (const attr of statement.attrs) {
         if (attr.value.includes(".input.") && constructionInputMetadata(statement, attr.key, schemaElementFor(index)).kind === "number") {
-          recognize(attr.value, index);
+          recognize(attr.value, index, attr.valueStart);
         }
       }
     } else if (isScalarConst(statement)) {
-      recognize(statement.initializer, index);
+      recognize(statement.initializer, index, statement.payloadSpans.initializer?.start);
     }
   });
 
@@ -234,5 +241,5 @@ export const rootNumericConstructionInputs = ({
       nextOrder.set(seed.statementIndex, sourceOrder + 1);
       return { ...seed, sourceOrder };
     });
-  return { bindings, initializers: [...initializers.values()], resolver, initializerPropertyResolver, occurrenceProperty, propertyIssue, requiresFrameExecution };
+  return { bindings, initializers: [...initializers.values()], resolver, initializerPropertyResolver, occurrenceProperty, propertyIssue, requiresFrameExecution, sourceSites };
 };

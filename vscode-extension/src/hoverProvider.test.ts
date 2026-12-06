@@ -217,6 +217,40 @@ describe("VS Code native nui Hover provider", () => {
     expect(evaluateCurrent).not.toHaveBeenCalled();
   });
 
+  it("shows the authored numeric input, not evaluated geometry, at its exact member range", async () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = offset(from: A, dx: 2 + 3, dy: 0)",
+      "const Width: number = B.input.dx"
+    ].join("\r\n");
+    const document = documentFor(source);
+    const session = createLanguageAnalysisSession(source);
+    const evaluateCurrent = vi.fn();
+    const provider = createNuiHoverProvider(
+      () => session,
+      { evaluateCurrent } as unknown as NuiHoverRuntimeEvaluationService
+    );
+    const start = source.lastIndexOf("dx");
+    const hover = await provider.provideHover(
+      document as unknown as vscode.TextDocument,
+      document.positionAt(start + 1),
+      tokenFor()
+    ) as vscode.Hover | undefined;
+    expect(hover?.range).toMatchObject({ start: document.positionAt(start), end: document.positionAt(start + 2) });
+    expect((hover?.contents as unknown as vscode.MarkdownString).value).toContain("dx: 2 + 3");
+    expect(evaluateCurrent).not.toHaveBeenCalled();
+
+    document.setSource(source.replace("dx: 2 + 3", "dx: 7"));
+    const updated = await provider.provideHover(
+      document as unknown as vscode.TextDocument,
+      document.positionAt(document.getText().lastIndexOf("dx") + 1),
+      tokenFor()
+    ) as vscode.Hover | undefined;
+    expect((updated?.contents as unknown as vscode.MarkdownString).value).toContain("dx: 7");
+    expect(evaluateCurrent).not.toHaveBeenCalled();
+  });
+
   it("shows static place mirror documentation without runtime evaluation", async () => {
     const source = "nui 1\nlayout L {\n  place G(at: (0, 0), mirror: both)\n}";
     const document = documentFor(source);

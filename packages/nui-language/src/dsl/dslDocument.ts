@@ -58,7 +58,7 @@ import { formatNumericValueForDsl } from "./dslExpressionFormat";
 import { isCompilableDslStatement, isCanonicalValueBindingDeclaration, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
 import { compilePropertyReferenceSyntax } from "./dslPropertyReferenceSyntax";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
-import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { constructionInputMetadata, projectNumericConstructionInputReferences, type NumericConstructionInputSourceReference } from "./dslConstructionInputMetadata";
 import { rootNumericConstructionInputs } from "./rootNumericConstructionInputs";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, isDslValueTypeAssignable, nominalRecordTypeOfDslValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType, type DslArrayValueType } from "./dslValueTypes";
@@ -306,6 +306,8 @@ export type CompiledDslDocument = {
   typedDependencyGraph?: TypedDependencyGraph;
   /** Task 2 source-only lexical declarations, including inert module bodies. */
   sourceLexicalNamespace?: SourceLexicalNamespaceIndex;
+  /** Exact authored numeric input member sites for Hover and Definition. */
+  numericConstructionInputReferences?: ReadonlyMap<number, NumericConstructionInputSourceReference>;
   /** Source-only semantic projection used by host-neutral Definition Query. */
   sourceSemanticAnalysis?: ModuleSemanticAnalysis;
   /** Task 3 source-only module semantic result; never contains runtime geometry || instance IDs. */
@@ -6267,8 +6269,15 @@ export const compileDslDocument = (
   };
 
   const statementMap = currentSourceStatementMap();
+  const numericConstructionInputReferences = projectNumericConstructionInputReferences(
+    parsed.statements, spans, [
+      ...numericConstructionInputs?.sourceSites ?? [],
+      ...moduleSemanticCompilation?.numericConstructionInputSites ?? []
+    ]
+  );
 
   return {
+    ...(numericConstructionInputReferences.size ? { numericConstructionInputReferences } : {}),
     document,
     majorVersion: versionValidation.majorVersion,
     statements: parsed.statements,

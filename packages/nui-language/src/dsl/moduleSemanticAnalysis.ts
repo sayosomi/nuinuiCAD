@@ -1,7 +1,7 @@
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
 import { knotSpans, knotField } from "./dslBezierKnots";
-import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import { commonArgSpecs, constructionFor, constructionSpecsFor, isGeometryDeclarationCategory, type DslGeometryDeclarationCategory } from "./dslConstructions";
 import {
@@ -4357,6 +4357,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   type NumericInputSlot = Extract<ModuleGeometryPropertySourceTarget, { kind: "constructionInputScalarSlot" }>;
   const numericInputSlotsByDefinition = new Map<number, Map<string, NumericInputSlot>>();
+  const numericConstructionInputSites: NumericConstructionInputSourceSite[] = [];
   const resolveGeometryProperty = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -5000,6 +5001,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const slots = numericInputSlotsByDefinition.get(ownerIndex) ?? new Map<string, NumericInputSlot>();
       slots.set(statementId, target);
       numericInputSlotsByDefinition.set(ownerIndex, slots);
+      numericConstructionInputSites.push({
+        statementIndex,
+        memberSpan: { start: reference.propertySpan.end - inputMember.length, end: reference.propertySpan.end },
+        ownerStatementIndex: declaration.statementIndex,
+        argument: inputMember
+      });
       return { target, type: { kind: "number" }, resolution: "resolved" };
     }
     if (lookup.kind === "resolved" && lookup.declaration.kind === "geometry" &&
@@ -8373,6 +8380,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     definitionsByStatementId,
     instancesByStatementId,
     mappedRecordCollectionBodies: rootMappedRecordCollectionBodies,
+    ...(numericConstructionInputSites.length ? { numericConstructionInputSites } : {}),
     callEdges,
     rootScalarExpressionsByStatementId,
     rootElementScalarExpressionsByStatementId,
