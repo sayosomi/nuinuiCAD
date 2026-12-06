@@ -6956,7 +6956,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           if (retained.length > 0) diagnostics.push(...retained);
           if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
         }
-        if (expression?.type?.kind === "number") {
+        // Keep the Module half of a mixed expression even when this pass
+        // cannot type its document-owned input. The runtime overlay must
+        // still resolve the exact input slot and typecheck the whole tree.
+        if (expression && (expression.type?.kind === "number" ||
+            (raw.includes(".input.") && expression.geometryProperties.some(property =>
+              property.target?.kind === "deferredModuleExportProperty")))) {
           scalarSites.push({ parameterKey, span: valueSpan, expression });
         }
       }

@@ -125,6 +125,43 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it.each([
+    ["Module property in the authored input",
+      "point A = coordinate(x: I::Tip.x, y: 0)", "A.input.x", 7],
+    ["indexed authored input beside a Module property",
+      "for i in range(min: 0, max: 2, step: 1) {\n  point Mark = coordinate(x: i + 5, y: 0)\n}",
+      "Mark[0].input.x + I::Tip.x", 12],
+    ["Module property used to compute a generated ordinal",
+      "for i in range(min: 0, max: 3, step: 1) {\n  point Mark = coordinate(x: i + 5, y: 0)\n}",
+      "Mark[I::Tip.x - 6].input.x + I::Tip.x", 13],
+    ["an authored input combining an indexed input and a Module property",
+      "for i in range(min: 0, max: 3, step: 1) {\n  point Mark = coordinate(x: i + 5, y: 0)\n}\npoint A = coordinate(x: (Mark[1].input.x + I::Tip.x), y: 0)",
+      "A.input.x", 13]
+  ] as const)("reads %s in a drawable and const", async (_name, declaration, input, x) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Shape() {",
+      "  export point Tip = coordinate(x: 7, y: 0)",
+      "}",
+      "instance I = Shape()",
+      declaration,
+      `point Direct = coordinate(x: ${input}, y: 0)`,
+      `const Reused: number = ${input}`,
+      "point Indirect = coordinate(x: Reused, y: 0)"
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      for (const name of ["Direct", "Indirect"]) {
+        const id = fixture.elements.find(element => element.name === name)?.id;
+        if (!id) throw new Error("Missing " + name);
+        expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x, y: 0 });
+      }
+    }
+  });
+
   it("binds producer expressions in their source context and does not read resulting geometry", async () => {
     const result = await evaluate("Width / 4", "Lower.input.distance + Lower.input.distance + 23", {
       prefix: "const Width: number = 20", producerOptions: ", enabled: false, visible: false"
