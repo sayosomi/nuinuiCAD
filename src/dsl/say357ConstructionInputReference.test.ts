@@ -114,6 +114,29 @@ describe("numeric construction-input completion", () => {
     expect(completionLabels(local, "I::Result.input.x", "I::Result.input.".length)).toEqual([]);
   });
 
+  it.each(["Lower", "G::Lower"])("does not offer numeric input members through optional traversal of %s", (owner) => {
+    const source = [
+      "nui 1",
+      "module M() {",
+      "  line Guide = segment(start: (0, 0), end: (100, 0))",
+      "  point Lower = onLine(from: Guide.end, distance: 5)",
+      "  group G {",
+      "    point Lower = onLine(from: Guide.end, distance: 7)",
+      "  }",
+      `  const Use: number = ${owner}?.input.d ?? 0`,
+      "  export point Pick = coordinate(x: Use, y: 0)",
+      "}",
+      "instance I = M()"
+    ].join("\n");
+    expect(completionLabels(source, `${owner}?.input.d`)).toEqual([]);
+    expect(completionLabels(source, `${owner}?.input.d`, owner.length + 2)).not.toContain("input");
+    const optional = source.replace(`${owner}?.input.d`, `${owner}?.input.distance`);
+    expect(errorCodes(compile(optional))).toContain("module-unknown-geometry-property");
+    const ordinary = source.replace(`${owner}?.input.d ?? 0`, `${owner}.input.distance + 1`);
+    expect(errorCodes(compile(ordinary))).toEqual([]);
+    expect(completionLabels(ordinary, `${owner}.input.distance`, owner.length + 7)).toEqual(["distance"]);
+  });
+
   it("does not capture outer input metadata or invent parameters for Module interfaces", () => {
     const source = [
       "nui 1",

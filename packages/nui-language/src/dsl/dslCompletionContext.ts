@@ -65,6 +65,7 @@ export type DslCompletionContext =
       sigil: boolean;
       expectedScalarType: ScalarType;
       occurrenceIndex?: string;
+      optional?: true;
       expectedGeometryEndpoint?: true;
       expectedGeometryEndpointStageMembers?: readonly string[];
     }
@@ -180,6 +181,7 @@ const numberFieldCompletionContext = (
     elementToken: match.elementToken,
     tokenStart: match.tokenStart,
     sigil: match.sigil,
+    ...(match.optional ? { optional: true as const } : {}),
     expectedScalarType: { kind: "number" }
   };
 };
@@ -354,6 +356,7 @@ const scalarPropertyOrHoleCompletionContext = (
       to: propertyContext.geometryProperty.to,
       elementToken: propertyContext.geometryProperty.elementToken,
       tokenStart: propertyContext.geometryProperty.tokenStart,
+      ...(propertyContext.geometryProperty.optional ? { optional: true as const } : {}),
       sigil: false,
       expectedScalarType: propertyContext.expectedType
     };
@@ -720,6 +723,7 @@ export const dslCompletionContextAt = (
         to: typedDeclarationContext.geometryProperty.to,
         elementToken: typedDeclarationContext.geometryProperty.elementToken,
         tokenStart: typedDeclarationContext.geometryProperty.tokenStart,
+        ...(typedDeclarationContext.geometryProperty.optional ? { optional: true as const } : {}),
         sigil: false,
         expectedScalarType: typedDeclarationContext.declaredType,
         ...(typedDeclarationContext.geometryProperty.occurrenceIndex !== undefined

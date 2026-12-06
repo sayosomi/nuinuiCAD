@@ -651,6 +651,8 @@ const sourceNumericConstructionInputCandidates = (
       (consuming?.kind !== "typedDeclaration" &&
         (consuming?.kind !== "element" || !isGeometryDeclarationCategory(consuming.category)))) return null;
   if (!"input".startsWith(memberPrefix) && !memberPrefix.startsWith("input.")) return null;
+  // Authored construction inputs require a direct owner, not optional traversal.
+  if (context.optional) return memberPrefix.startsWith("input.") ? [] : null;
   const moduleOwner = moduleOwnerIndexOf(compiled.statements, statementIndex);
   const declaration = moduleOwner === null
     ? createOrdinaryConstructionInputOwnerResolver(compiled.statements, namespace)(

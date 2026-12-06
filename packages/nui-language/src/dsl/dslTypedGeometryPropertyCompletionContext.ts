@@ -13,6 +13,7 @@ export type TypedGeometryPropertyCompletionContext = {
   tokenStart: number;
   elementToken: string;
   occurrenceIndex?: string;
+  optional?: true;
   expectedGeometryEndpoint?: true;
   expectedGeometryEndpointStageMembers?: readonly string[];
 };
@@ -44,6 +45,7 @@ export const typedGeometryPropertyCompletionContextAt = (
     to: endpointStageMembers ? pos : reference.to,
     tokenStart: reference.tokenStart,
     elementToken: reference.elementToken,
+    ...(reference.optional ? { optional: true as const } : {}),
     ...(reference.occurrenceIndex !== undefined ? { occurrenceIndex: reference.occurrenceIndex } : {}),
     ...(prefix.expectedGeometryEndpoint ? { expectedGeometryEndpoint: true as const } : {}),
     ...(endpointStageMembers ? { expectedGeometryEndpointStageMembers: endpointStageMembers } : {})
