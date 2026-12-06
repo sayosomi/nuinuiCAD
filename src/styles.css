@@ -4869,6 +4869,12 @@ textarea {
   color: var(--canvas-foreground);
 }
 
+/* The ordinary list lives directly in its viewport, above the floating ribbon
+   (6) but below the Canvas mode chrome (10) and layer panel (24). */
+.canvas-viewport > .canvas-overlap-candidate-menu--ordinary {
+  z-index: 7;
+}
+
 .canvas-overlap-candidate-menu--ordinary {
   min-width: min(150px, max(0px, calc(100% - 16px)));
   max-width: min(360px, max(0px, calc(100% - 16px)));

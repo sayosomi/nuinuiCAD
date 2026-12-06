@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { createPortal } from "react-dom";
 import { createElementNameContext, type ElementNameContext } from "@nuinuicad/nui-language";
 import type { CadElement } from "../types/geometry";
 import type { LineMeasurementCandidate } from "./DrawingCanvasHitTest";
@@ -24,6 +25,7 @@ type CanvasCandidateMenusProps = {
   linePickCandidateMenu: LinePickCandidateMenu | null;
   overlapCandidateSession: CanvasOverlapCandidateSession | null;
   overlapElements?: CadElement[];
+  overlapPopupViewport?: HTMLDivElement | null;
   hoverIdentityCandidatePopup: CanvasHoverIdentityPopup | null;
   viewportSize: ViewportSize;
   onApplyMeasurementCandidate: (candidate: LineMeasurementCandidate) => void;
@@ -60,6 +62,7 @@ export const CanvasCandidateMenus = ({
   linePickCandidateMenu,
   overlapCandidateSession,
   overlapElements,
+  overlapPopupViewport,
   hoverIdentityCandidatePopup,
   viewportSize,
   onApplyMeasurementCandidate,
@@ -78,6 +81,26 @@ export const CanvasCandidateMenus = ({
     const placement = placeCanvasPopup(screen, size, viewportSize);
     return { left: placement.left, top: placement.top };
   };
+
+  const ordinaryOverlapMenu = overlapCandidateSession ? (
+    <CanvasOverlapCandidateMenu
+      anchor={overlapCandidateSession.anchor}
+      candidates={overlapCandidateSession.candidates.map(({ elementId, name, kind }) => ({
+        id: elementId,
+        name,
+        detail: kind,
+        groupPath: overlapGroupPathFor(elementId, overlapNameContext)
+      }))}
+      className="canvas-overlap-candidate-menu--ordinary"
+      activeIndex={overlapCandidateSession.activeIndex}
+      viewportSize={viewportSize}
+      idPrefix="canvas-overlap-candidate"
+      ariaLabel={presentation?.text("canvas.candidate.overlapSelection", "重なった要素の選択候補") ?? "重なった要素の選択候補"}
+      unnamedLabel={presentation?.text("canvas.candidate.unnamed", "(unnamed)") ?? "(unnamed)"}
+      onFocusViewport={onFocusCanvas}
+      onActivate={onActivateOverlapCandidate}
+    />
+  ) : null;
 
   return (
   <>
@@ -145,25 +168,10 @@ export const CanvasCandidateMenus = ({
         ))}
       </div>
     ) : null}
-    {overlapCandidateSession ? (
-      <CanvasOverlapCandidateMenu
-        anchor={overlapCandidateSession.anchor}
-        candidates={overlapCandidateSession.candidates.map(({ elementId, name, kind }) => ({
-          id: elementId,
-          name,
-          detail: kind,
-          groupPath: overlapGroupPathFor(elementId, overlapNameContext)
-        }))}
-        className="canvas-overlap-candidate-menu--ordinary"
-        activeIndex={overlapCandidateSession.activeIndex}
-        viewportSize={viewportSize}
-        idPrefix="canvas-overlap-candidate"
-        ariaLabel={presentation?.text("canvas.candidate.overlapSelection", "重なった要素の選択候補") ?? "重なった要素の選択候補"}
-        unnamedLabel={presentation?.text("canvas.candidate.unnamed", "(unnamed)") ?? "(unnamed)"}
-        onFocusViewport={onFocusCanvas}
-        onActivate={onActivateOverlapCandidate}
-      />
-    ) : null}
+    {/* Ordinary overlap must escape the drawing stack, not the Canvas viewport. */}
+    {ordinaryOverlapMenu && overlapPopupViewport
+      ? createPortal(ordinaryOverlapMenu, overlapPopupViewport)
+      : ordinaryOverlapMenu}
     {hoverIdentityCandidatePopup ? (
       <CanvasMeasuredPopup
         className="canvas-hover-identity-candidate-menu"
