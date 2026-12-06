@@ -2920,6 +2920,7 @@ fn evaluate_document_input_with_scalar_program(
             .map(|(value_id, node)| (value_id, std::sync::Arc::new(node)))
             .collect(),
         geometry_value_binders: HashMap::new(),
+        generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
         for_group_expected_occurrence_count_by_template_id: HashMap::new(),
         computed_geometry_order: Vec::new(),

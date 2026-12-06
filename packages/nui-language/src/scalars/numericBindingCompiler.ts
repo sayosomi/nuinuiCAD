@@ -37,7 +37,8 @@ import { createElementNameContext } from "../model/elementNames";
 import type { ScalarExpressionAst } from "./expressionAst";
 import type { ScalarExpressionResolvedGeometryTarget, ScalarExpressionResolvedReference, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationOperation, TransformationRecipe, TransformationStageSelection } from "../dsl/transformationRecipes";
-import { prepareRecordScalarExpressionFromCatalog } from "./recordScalarLowering";
+import { prepareRecordScalarExpressionFromCatalog, type RecordScalarPropertyIssue } from "./recordScalarLowering";
+import { isRootNumericConstructionInputBinding } from "../dsl/rootNumericConstructionInputs";
 import { scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput } from "./builtinGeometryArgumentResolution";
 import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
@@ -51,11 +52,13 @@ export type CompiledNumericBindingReference = {
   nameSpan: DslSpan;
   /** Exact parser-projected bare-name source span; absent means fail closed for rename/cursor. */
   physicalNameSpan: DslPhysicalSpan | null;
-  /** Offsets in the normalized NumericValue.expression, never source text. */
-  expressionStart: number;
-  expressionEnd: number;
   site: BindingReferenceSite;
-};
+} & (
+  /** Offsets in the normalized NumericValue.expression, never source text. */
+  | { expressionStart: number; expressionEnd: number }
+  /** Authored dependency present only in the canonical typed expression. */
+  | { expressionStart: null; expressionEnd: null }
+);
 
 export type CompiledNumericBinding = {
   parameterKey: string;
@@ -351,7 +354,7 @@ const attributeValueSpan = (statement: DslStatement, attrKey: string): DslSpan |
 
 export const compileNumericBindings = ({
   statements, elementIdByStatementIndex, elements, bindingAnalysis, spans,
-  layouts, layoutIdsByStatementIndex, includeStatement, additionalGeometryPropertyResolver,
+  layouts, layoutIdsByStatementIndex, includeStatement, additionalGeometryPropertyResolver, additionalPropertyIssue,
   resolveGeometryStageSelection, transformationRecipes, materializedNumericBindings, sourceNamespace, additionalGeometryResolver
 }: {
   statements: readonly DslStatement[];
@@ -371,6 +374,10 @@ export const compileNumericBindings = ({
     statementIndex: number;
     node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
   }) => import("./typedExpressionAst").ScalarExpressionResolvedGeometryProperty | null;
+  additionalPropertyIssue?: (input: {
+    statementIndex: number;
+    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  }) => RecordScalarPropertyIssue | null;
   resolveGeometryStageSelection?: (input: { elementId: ElementId; useStatementIndex: number; members: readonly string[] }) => TransformationStageSelection;
   /** Root recipes are supplied after transformation lowering has established
    * stable ids and operation paths. Module recipes use per-instance semantic
@@ -703,14 +710,17 @@ export const compileNumericBindings = ({
           ast: typedParsed.ast,
           statementIndex: candidate.statementIndex,
           catalog: bindingAnalysis.catalog,
-          referenceResolutions: scalarTypecheckReferences
+          referenceResolutions: scalarTypecheckReferences,
+          additionalPropertyIssue: additionalPropertyIssue
+            ? node => additionalPropertyIssue({ statementIndex: candidate.statementIndex, node })
+            : undefined
         });
         if (prepared.issues.length > 0) {
           diagnostics.push(...prepared.issues.map((issue) => diagnosticAt(
             spans,
             candidate.statement,
             { start: candidate.valueSpan.start + issue.span.start, end: candidate.valueSpan.start + issue.span.end },
-            NUMERIC_BINDING_UNRESOLVED_CODE,
+            issue.code.startsWith("construction-input-") ? issue.code : NUMERIC_BINDING_UNRESOLVED_CODE,
             issue.message,
             issue.presentation
           )));
@@ -819,6 +829,17 @@ export const compileNumericBindings = ({
     }
     const references: CompiledNumericBindingReference[] = [];
     for (const { reference, bindingId } of typedRefs) {
+      if (typedExpression && isRootNumericConstructionInputBinding(bindingId)) {
+        references.push({
+          bindingId, name: reference.name, span: reference.span, nameSpan: reference.nameSpan,
+          physicalNameSpan: null, expressionStart: null, expressionEnd: null,
+          site: {
+            scopeId: bindingAnalysis.catalog.scopeIndex.scopeOfStatement.get(candidate.statementIndex) ?? bindingAnalysis.catalog.scopeIndex.rootScopeId,
+            statementIndex: candidate.statementIndex
+          }
+        });
+        continue;
+      }
       const typedReference = typedReferenceSpans.find((candidateReference) =>
         candidateReference.name === reference.name &&
         !references.some((used) => used.expressionStart === candidateReference.span.start)

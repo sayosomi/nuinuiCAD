@@ -414,6 +414,8 @@ pub(crate) struct EvaluationState {
         HashMap<ElementId, HashMap<String, Vec<GeometryInputTarget>>>,
     pub(crate) geometry_collection_nodes: HashMap<String, Arc<GeometryInputCollectionNode>>,
     pub(crate) geometry_value_binders: HashMap<String, GeometryInputTarget>,
+    pub(crate) generated_input_values:
+        HashMap<(ElementId, usize), HashMap<String, super::scalars::ScalarEvaluation>>,
     pub(crate) for_group_generated_rows: Vec<ForGroupGeneratedRow>,
     pub(crate) for_group_expected_occurrence_count_by_template_id: HashMap<ElementId, usize>,
     pub(crate) pre_mutation_geometry: HashMap<ElementId, Value>,

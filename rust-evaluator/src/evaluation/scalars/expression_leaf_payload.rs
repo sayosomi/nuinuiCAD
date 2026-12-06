@@ -403,6 +403,7 @@ pub(crate) fn decode_geometry_property<'a>(
             "geometryCarryPointKey",
             "forGroupOccurrenceTemplateElementId",
             "forGroupOccurrenceIndex",
+            "forGroupInputBindingId",
             "forGroupOccurrencePointKey",
             "geometryCollectionPropertyArgument",
             "geometryCollectionDeclaredMemberType",
@@ -606,6 +607,13 @@ pub(crate) fn decode_geometry_property<'a>(
                 .map_err(|payload_issue| issue(Code::InvalidFieldType, format!("geometryProperty node forGroupOccurrenceIndex is invalid: {payload_issue:?}")))?,
         )),
     };
+    const GENERATED_INPUT_PREFIX: &str = "binding:numeric-construction-input:";
+    let for_group_input_binding_id = match object.get("forGroupInputBindingId") {
+        None => None,
+        Some(value) => Some(value.as_str()
+            .filter(|id| id.starts_with(GENERATED_INPUT_PREFIX) && id.len() > GENERATED_INPUT_PREFIX.len())
+            .ok_or_else(|| issue(Code::InvalidFieldType, "geometryProperty node forGroupInputBindingId must be a numeric construction input binding id"))?),
+    };
     let for_group_point_key = match object.get("forGroupOccurrencePointKey") {
         None | Some(Value::Null) => None,
         Some(value) => Some(
@@ -747,6 +755,70 @@ pub(crate) fn decode_geometry_property<'a>(
             "forGroup occurrence geometryProperty nodes must not carry elementId",
         ));
     }
+    if property.starts_with(GENERATED_INPUT_PREFIX) {
+        return Err(issue(
+            Code::LiteralTypeMismatch,
+            "construction input slot ids are not authored property names",
+        ));
+    }
+    let property = if let Some(slot_id) = for_group_input_binding_id {
+        let shape_issue = || {
+            issue(
+                Code::LiteralTypeMismatch,
+                "invalid indexed construction input target shape",
+            )
+        };
+        let template_id = for_group_template_element_id
+            .as_ref()
+            .ok_or_else(shape_issue)?;
+        let member = property.strip_prefix("input.").ok_or_else(shape_issue)?;
+        let mut chars = member.bytes();
+        let valid_member = chars
+            .next()
+            .is_some_and(|c| c == b'_' || c.is_ascii_alphabetic())
+            && chars.all(|c| c == b'_' || c.is_ascii_alphanumeric());
+        let numeric_index = object
+            .get("forGroupOccurrenceIndex")
+            .and_then(|value| value.get("type"))
+            .and_then(|value| value.get("kind"))
+            .and_then(Value::as_str)
+            == Some("number");
+        if !valid_member
+            || !numeric_index
+            || for_group_index.is_none()
+            || scalar_type != ScalarType::Number
+            || !element_id.is_empty()
+            || stage_path.is_some()
+            || geometry_value_point_key.is_some()
+            || geometry_value_occurrence.is_some()
+            || geometry_value_binder_id.is_some()
+            || collection_value_id.is_some()
+            || collection_length.is_some()
+            || collection_argument.is_some()
+            || collection_declared_member_type.is_some()
+            || collection_point_key.is_some()
+            || ["geometryCarryBindingId", "geometryCarryPointKey"]
+                .iter()
+                .any(|key| object.get(*key).is_some_and(|value| !value.is_null()))
+        {
+            return Err(shape_issue());
+        }
+        let expected_id = format!(
+            "{GENERATED_INPUT_PREFIX}{}",
+            serde_json::json!([template_id, member])
+        );
+        if slot_id != expected_id {
+            return Err(issue(
+                Code::LiteralTypeMismatch,
+                "indexed construction input slot identity does not match its template and member",
+            ));
+        }
+        // The runtime takes the validated slot identity, not an authored
+        // geometry-property spelling or a separately supplied alternate slot.
+        expected_id
+    } else {
+        property
+    };
     Ok(GeometryPropertyPayload {
         expression: TypedScalarExpression::GeometryProperty {
             span,

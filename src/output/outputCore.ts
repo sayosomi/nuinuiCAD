@@ -995,7 +995,7 @@ const resolveNumeric = ({
     const scalar = evaluation.computedScalarBindings?.get(reference.bindingId);
     if (!scalar || scalar.status !== "ok" || scalar.value.kind !== "number") throw new OutputPlanError(`Cannot resolve ${occurrence}.`);
     const literal = finite(scalar.value.value, reference.bindingId).toString();
-    if (expression.slice(reference.expressionStart, reference.expressionEnd) !== reference.name) {
+    if (reference.expressionStart === null || expression.slice(reference.expressionStart, reference.expressionEnd) !== reference.name) {
       throw new OutputPlanError(`Cannot map compiled numeric binding ${occurrence}.`);
     }
     expression = `${expression.slice(0, reference.expressionStart)}${literal}${expression.slice(reference.expressionEnd)}`;

@@ -27,6 +27,7 @@ import type { ScalarEvaluation, ScalarExpressionResolvedOptionalMemberTarget, Sc
 import type { ScalarExpressionResolvedGeometryTarget, TypedScalarGeometryPropertyReferenceNode, TypedScalarExpression } from "@nuinuicad/nui-language";
 import {
   evaluateTypedExpression,
+  indexedConstructionInputTarget,
   GeometryMaterializationDemand,
   type GeometryMaterializationService,
   type GeometryBuiltinTargetLookupResult,
@@ -112,6 +113,7 @@ export type DocumentGeometryRuntime = {
   geometryCollectionNodesByValueId?: ReadonlyMap<string, GeometryInputCollectionNode>;
   elementsById: ReadonlyMap<ElementId, CadElement>;
   activities: ReadonlyMap<ElementId, EffectiveElementActivity>;
+  generatedInputValues?: ReadonlyMap<string, ReadonlyMap<BindingId, ScalarEvaluation>>;
   forGroupGeneratedRows?: readonly import("./evaluationTypes").ForGroupGeneratedRow[];
   /** Expected total occurrences for a source/template drawable once the
    * enclosing statement-for expansion has been materialized. This lets bare
@@ -136,25 +138,33 @@ const geometrySnapshotFor = (
 
 type OccurrenceIndexResolver = (expression: TypedScalarExpression, sourceOrder: number) => ScalarEvaluation;
 
-export const generatedOccurrenceRowFor = (
+const selectGeneratedOccurrenceRow = (
   geometry: DocumentGeometryRuntime,
   templateElementId: ElementId,
   index: TypedScalarExpression | null,
   sourceOrder: number,
   resolveIndex?: OccurrenceIndexResolver
-): import("./evaluationTypes").ForGroupGeneratedRow | undefined => {
+): { row?: import("./evaluationTypes").ForGroupGeneratedRow; error?: Extract<ScalarEvaluation, { status: "error" }> } => {
   const rows = geometry.forGroupGeneratedRows?.filter((row) => row.templateElementId === templateElementId) ?? [];
+  const error = (issueCode: Extract<ScalarEvaluation, { status: "error" }>["issueCode"]) =>
+    ({ status: "error" as const, type: { kind: "number" as const }, issueCode });
   if (!index) {
     const expectedCount = geometry.forGroupExpectedOccurrenceCountByTemplateId?.get(templateElementId);
-    return (expectedCount ?? rows.length) === 1 && rows.length === 1 ? rows[0] : undefined;
+    return { row: (expectedCount ?? rows.length) === 1 && rows.length === 1 ? rows[0] : undefined };
   }
-  if (!resolveIndex) return undefined;
+  if (!resolveIndex) return { error: error("evaluation-collection-index-unavailable") };
   const evaluated = resolveIndex(index, sourceOrder);
-  if (evaluated.status !== "ok" || evaluated.value.kind !== "number") return undefined;
+  if (evaluated.status !== "ok") return { error: evaluated };
+  if (evaluated.value.kind !== "number") return { error: error("evaluation-collection-index-invalid") };
   const ordinal = evaluated.value.value;
-  if (!Number.isFinite(ordinal) || !Number.isInteger(ordinal) || ordinal < 0) return undefined;
-  return rows[ordinal];
+  if (!Number.isFinite(ordinal) || !Number.isInteger(ordinal) || ordinal < 0 || !rows[ordinal]) {
+    return { error: error("evaluation-collection-index-invalid") };
+  }
+  return { row: rows[ordinal] };
 };
+
+export const generatedOccurrenceRowFor = (...args: Parameters<typeof selectGeneratedOccurrenceRow>) =>
+  selectGeneratedOccurrenceRow(...args).row;
 
 export const resolveDocumentGeometryProperty = (
   geometry: DocumentGeometryRuntime,
@@ -174,6 +184,18 @@ export const resolveDocumentGeometryProperty = (
   }
   if (reference.type.kind !== "number" && reference.type.kind !== "choice") {
     return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
+  }
+  if (reference.forGroupInputBindingId !== undefined) {
+    const target = indexedConstructionInputTarget(reference);
+    if (!target) return { status: "error", type: reference.type, issueCode: "evaluation-collection-index-unavailable" };
+    const { templateId, index, bindingId } = target;
+    const { row, error } = selectGeneratedOccurrenceRow(
+      geometry, templateId, index, sourceOrder, resolveOccurrenceIndex
+    );
+    if (error) return error;
+    const result = row && geometry.generatedInputValues?.get(JSON.stringify([row.forGroupId, row.iterationIndex]))
+      ?.get(bindingId);
+    return result || { status: "error", type: reference.type, issueCode: "evaluation-collection-index-unavailable", bindingId };
   }
   const collectionPropertyArgument = reference.geometryCollectionPropertyArgument;
   if (collectionPropertyArgument) {

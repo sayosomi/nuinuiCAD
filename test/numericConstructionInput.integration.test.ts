@@ -1,0 +1,329 @@
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
+import { emptyDocument } from "@nuinuicad/nui-language";
+import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
+import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
+
+describe("numeric construction inputs", () => {
+  let rust: ReturnType<typeof createRustStdioParityClient>;
+
+  beforeAll(() => {
+    const prebuiltBinaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof prebuiltBinaryPath !== "string" || !prebuiltBinaryPath) throw new Error("Missing Rust stdio prebuild");
+    rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
+  });
+  afterAll(() => rust?.dispose());
+
+  const evaluate = async (authoredLower: string, authoredUpper: string, optionsForSource: {
+    prefix?: string; producerOptions?: string; forward?: boolean; between?: string
+  } = {}) => {
+    const producer = "point Lower = onLine(from: Center.end, distance: " + authoredLower + (optionsForSource.producerOptions ?? "") + ")";
+    const consumer = "point Upper = onLine(from: Center.end, distance: " + authoredUpper + ")";
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      optionsForSource.prefix ?? "",
+      ...(optionsForSource.forward ? [consumer, producer] : [producer, optionsForSource.between ?? "", consumer]),
+      ""
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const id = fixture.elements.find(element => element.name === "Upper")?.id;
+    if (!id) throw new Error("Missing Upper declaration");
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    return {
+      points: [ts.computedGeometry.get(id), native.computedGeometry.get(id)],
+      errors: [ts.errors, native.errors]
+    };
+  };
+
+  it.each([[5, 67], [10, 62]])("reads the authored %s mm input through both evaluators", async (lower, x) => {
+    const expected = [{ kind: "point", x, y: 0 }, { kind: "point", x, y: 0 }];
+    const literalControl = await evaluate(String(lower), lower + " + 28");
+    expect(literalControl.errors).toEqual([[], []]);
+    expect(literalControl.points).toMatchObject(expected);
+
+    const inputAlias = await evaluate(String(lower), "Lower.input.distance + 28");
+    expect(inputAlias.points).toMatchObject(expected);
+    expect(inputAlias.errors).toEqual([[], []]);
+  });
+
+  it("binds producer expressions in their source context and does not read resulting geometry", async () => {
+    const result = await evaluate("Width / 4", "Lower.input.distance + Lower.input.distance + 23", {
+      prefix: "const Width: number = 20", producerOptions: ", enabled: false, visible: false"
+    });
+    expect(result.errors).toEqual([[], []]);
+    expect(result.points).toMatchObject([{ kind: "point", x: 67, y: 0 }, { kind: "point", x: 67, y: 0 }]);
+  });
+
+  it("evaluates a chained input in the author scope through both engines", async () => {
+    const result = await evaluate("5", "Middle.input.distance + 1", {
+      between: "point Middle = onLine(from: Center.end, distance: Lower.input.distance + 1)"
+    });
+    expect(result.errors).toEqual([[], []]);
+    expect(result.points).toMatchObject([{ kind: "point", x: 93, y: 0 }, { kind: "point", x: 93, y: 0 }]);
+  });
+
+  it("resolves local, ancestor and qualified group inputs in each producer's lexical scope", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "const Width: number = 25",
+      "point RootInput = onLine(from: Center.end, distance: Width)",
+      "group Pattern {",
+      "  const Width: number = 5",
+      "  point Lower = onLine(from: Center.end, distance: Width)",
+      "  point Local = onLine(from: Center.end, distance: Lower.input.distance + 1)",
+      "  group Inner {",
+      "    point InnerInput = onLine(from: Center.end, distance: Local.input.distance + RootInput.input.distance)",
+      "  }",
+      "}",
+      "group Other {",
+      "  point Lower = onLine(from: Center.end, distance: 4)",
+      "}",
+      "point Outer = onLine(from: Center.end, distance: Pattern::Inner::InnerInput.input.distance + 1)",
+      "point Across = onLine(from: Center.end, distance: Pattern::Lower.input.distance + Other::Lower.input.distance)",
+      ""
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      for (const [name, x] of [["Local", 94], ["InnerInput", 69], ["Outer", 68], ["Across", 91]] as const) {
+        const id = fixture.elements.find(element => element.name === name)?.id;
+        if (!id) throw new Error("Missing declaration: " + name);
+        expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x, y: 0 });
+      }
+    }
+  });
+
+  it("reads a measurement-backed numeric input from ordinary typed const initializers", async () => {
+    for (const [gaugeLength, expected] of [[10, 93], [20, 88]] as const) {
+      const fixture = fixtureFromSource([
+        "nui 1",
+        "line Center = segment(start: (0, 0), end: (100, 0))",
+        `line Gauge = segment(start: (0, 0), end: (${gaugeLength}, 0))`,
+        "group Pattern {",
+        "  point Lower = onLine(from: Center.end, distance: Gauge.length / 2)",
+        "  const LocalDistance: number = Lower.input.distance + 2",
+        "  point Inside = onLine(from: Center.end, distance: LocalDistance)",
+        "}",
+        "const QualifiedDistance: number = Pattern::Lower.input.distance + 2",
+        "point Outside = onLine(from: Center.end, distance: QualifiedDistance)",
+        ""
+      ].join("\n"));
+      expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const options = optionsFor(fixture);
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+      for (const engine of [ts, native]) {
+        expect(engine.errors).toEqual([]);
+        for (const name of ["Inside", "Outside"]) {
+          const id = fixture.elements.find(element => element.name === name)?.id;
+          if (!id) throw new Error("Missing declaration: " + name);
+          expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x: expected, y: 0 });
+        }
+      }
+    }
+  });
+
+  it.each([
+    ["noSuchArg", "construction-input-unknown"],
+    ["enabled", "construction-input-unsupported"],
+    ["distance", "construction-input-omitted"]
+  ])("reports %s distinctly in a drawable and in a typed const", (argument, code) => {
+    for (const consumer of [
+      `point Use = onLine(from: Center.end, distance: Lower.input.${argument})`,
+      `const Use: number = Lower.input.${argument}`
+    ]) {
+      const source = [
+        "nui 1",
+        "line Center = segment(start: (0, 0), end: (100, 0))",
+        "point Lower = onLine(from: Center.end, ratio: 0.5, enabled: true)",
+        consumer,
+        ""
+      ].join("\n");
+      const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+      expect(result.status).toBe("fatal");
+      const errors = result.diagnostics.filter(d => d.severity === "error");
+      expect(errors.map(d => d.code)).toEqual([code]);
+      const member = errors[0]?.physicalSpan?.segments.map(segment => source.slice(segment.from, segment.to)).join("");
+      expect(member).toBe(argument);
+    }
+  });
+
+  it.each(["direct control", "drawable read", "const read"])(
+    "%s reads the values of the generated producer's current frame",
+    async (kind) => {
+      const fixture = fixtureFromSource([
+        "nui 1",
+        "line Center = segment(start: (0, 0), end: (100, 0))",
+        "point Forward = onLine(from: Center.end, distance: Later.input.distance + 1)",
+        "point Later = onLine(from: Center.end, distance: 5)",
+        "for i in range(min: 2, max: 4, step: 2) {",
+        "  point Lower = onLine(from: Center.end, distance: i + 5)",
+        ...(kind === "const read" ? ["  const Authored: number = Lower.input.distance"] : []),
+        `  point Upper = onLine(from: Center.end, distance: ${kind === "direct control"
+          ? "i + 5" : kind === "drawable read" ? "Lower.input.distance" : "Authored"} + 1)`,
+        "}",
+        ""
+      ].join("\n"));
+      const options = optionsFor(fixture);
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+      const template = fixture.elements.find(element => element.name === "Upper");
+      if (!template) throw new Error("Missing Upper template");
+      for (const engine of [ts, native]) {
+        expect(engine.errors).toEqual([]);
+        const forward = fixture.elements.find(element => element.name === "Forward");
+        if (!forward) throw new Error("Missing Forward declaration");
+        expect(engine.computedGeometry.get(forward.id)).toMatchObject({ kind: "point", x: 94, y: 0 });
+        const rows = engine.forGroupGeneratedRows?.filter(row => row.templateElementId === template.id);
+        expect(rows?.map(row => engine.computedGeometry.get(row.generatedElementId))).toMatchObject([
+          { kind: "point", x: 92, y: 0 }, { kind: "point", x: 90, y: 0 }
+        ]);
+      }
+    }
+  );
+
+  it("uses the selected generated input, not the index or resulting geometry", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "point First = onLine(from: Center.end, distance: Lower[0].input.distance + 1)",
+      "for i in range(min: 2, max: 4, step: 2) {",
+      "  point Lower = onLine(from: Center.end, distance: i + 5, enabled: false)",
+      "}",
+      "const Pick: number = 1",
+      "const Selected: number = Lower[Pick].input.distance",
+      "point Second = onLine(from: Center.end, distance: Selected + 1)",
+      ""
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      for (const [name, x] of [["First", 92], ["Second", 90]] as const) {
+        const id = fixture.elements.find(element => element.name === name)?.id;
+        if (!id) throw new Error("Missing " + name);
+        expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x, y: 0 });
+      }
+    }
+  });
+
+  it.each(["-1", "0.5", "2"])("rejects generated input ordinal %s in both engines", async (ordinal) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "for i in range(min: 2, max: 4, step: 2) {",
+      "  point Lower = onLine(from: Center.end, distance: i + 5)",
+      "}",
+      `point Bad = onLine(from: Center.end, distance: Lower[${ordinal}].input.distance + 1)`,
+      ""
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    const id = fixture.elements.find(element => element.name === "Bad")?.id;
+    if (!id) throw new Error("Missing Bad declaration");
+    for (const engine of [ts, native]) {
+      expect(engine.computedGeometry.has(id)).toBe(false);
+      expect(engine.errors).toEqual([expect.objectContaining({ elementId: id, elementName: "Bad" })]);
+    }
+  });
+
+  it("rejects indexed input targets forged with another valid slot in the same frame", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "for i in range(min: 2, max: 4, step: 2) {",
+      "  point A = offset(from: Origin, dx: i + 5, dy: 25)",
+      "  point B = offset(from: Origin, dx: i + 50, dy: 0)",
+      "}",
+      "point Test = coordinate(x: A[0].input.dx, y: 0)",
+      "point Other = coordinate(x: B[0].input.dx, y: A[0].input.dy)",
+      ""
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const target = fixture.elements.find(element => element.name === "Test");
+    const other = fixture.elements.find(element => element.name === "Other");
+    if (!target || !other) throw new Error("Missing Test or Other declaration");
+    const occurrence = (id: string, key: string) => {
+      const binding = options.numericBindingEntries?.find(entry => entry.elementId === id && entry.parameterKey === key);
+      const ast = binding?.typedExpression;
+      if (!binding || ast?.kind !== "geometryProperty" || !ast.forGroupInputBindingId) {
+        throw new Error("Missing exact indexed input sidecar");
+      }
+      return { binding, ast, slot: ast.forGroupInputBindingId };
+    };
+    const good = occurrence(target.id, "x");
+    const wrongOwner = occurrence(other.id, "x");
+    const wrongParameter = occurrence(other.id, "y");
+
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    expect(native.errors).toEqual([]);
+    expect(native.computedGeometry.get(target.id)).toMatchObject({ kind: "point", x: 7, y: 0 });
+    expect(native.computedGeometry.get(other.id)).toMatchObject({ kind: "point", x: 52, y: 25 });
+
+    const forge = (fields: Partial<typeof good.ast>) => ({
+      ...options,
+      numericBindingEntries: options.numericBindingEntries?.map(entry => entry === good.binding
+        ? { ...entry, typedExpression: { ...good.ast, ...fields } } : entry)
+    });
+    for (const foreignSlot of [wrongOwner.slot, wrongParameter.slot]) {
+      const forged = forge({ forGroupInputBindingId: foreignSlot });
+      await expect(rust.evaluate(fixture.elements, forged)).rejects.toThrow(/indexed construction input slot identity/u);
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, forged));
+      expect(ts.computedGeometry.has(target.id)).toBe(false);
+      expect(ts.errors).toEqual([expect.objectContaining({ elementId: target.id })]);
+    }
+    // A static collection length must not win before indexed-input validation.
+    const mixedCollection = forge({ collectionValueId: "conflicting-collection", collectionLength: 52 });
+    const tsMixed = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, mixedCollection));
+    expect(tsMixed.computedGeometry.has(target.id)).toBe(false);
+    expect(tsMixed.errors).toEqual([expect.objectContaining({ elementId: target.id })]);
+    await expect(rust.evaluate(fixture.elements, mixedCollection)).rejects.toThrow(/collection length geometryProperty/u);
+    for (const conflicting of [
+      { geometryValueBinderId: "conflicting-binder" },
+      { geometryCarryBindingId: "conflicting-carry" },
+      { geometryValueOccurrence: { sourceStatementId: "conflicting-value", instancePath: [] } }
+    ]) {
+      const forged = forge(conflicting);
+      await expect(rust.evaluate(fixture.elements, forged)).rejects.toThrow(/indexed construction input target shape/u);
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, forged));
+      expect(ts.computedGeometry.has(target.id)).toBe(false);
+      expect(ts.errors).toEqual([expect.objectContaining({ elementId: target.id })]);
+    }
+  });
+
+  it("diagnoses cyclic authored inputs via the binding graph", () => {
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+      "nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "point Lower = onLine(from: Center.end, distance: Upper.input.distance + 1)",
+      "point Upper = onLine(from: Center.end, distance: Lower.input.distance + 1)",
+      ""
+    ].join("\n"));
+    expect(result.status).toBe("fatal");
+    const errors = result.diagnostics.filter(d => d.severity === "error");
+    expect(errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        code: "dependency-cycle",
+        message: expect.stringMatching(/binding:numeric-construction-input:.* -> binding:numeric-construction-input:/u)
+      })
+    ]));
+    expect(errors.map(d => d.code)).not.toContain("geometry-property-invalid");
+  });
+
+  it("reads a later authored root input without requiring its geometry", async () => {
+    const result = await evaluate("5", "Lower.input.distance + 28", { forward: true });
+    expect(result.errors).toEqual([[], []]);
+    expect(result.points).toMatchObject([{ kind: "point", x: 67, y: 0 }, { kind: "point", x: 67, y: 0 }]);
+  });
+});

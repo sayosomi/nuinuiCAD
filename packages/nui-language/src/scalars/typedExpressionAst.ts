@@ -206,6 +206,7 @@ export type ScalarExpressionResolvedGeometryProperty = {
 } | {
   readonly kind: "forGroupOccurrence";
   readonly templateElementId: ElementId;
+  readonly inputBindingId?: BindingId;
   readonly property: string;
   readonly targetSourceOrder: number;
   readonly index: TypedScalarExpression | null;
@@ -297,6 +298,7 @@ export interface TypedScalarGeometryPropertyReferenceNode {
   readonly geometryCarryPointKey?: string;
   readonly geometryValueBinderId?: BindingId;
   readonly forGroupOccurrenceTemplateElementId?: ElementId;
+  readonly forGroupInputBindingId?: BindingId;
   readonly forGroupOccurrenceIndex?: TypedScalarExpression | null;
   readonly forGroupOccurrencePointKey?: string;
   /** Compiler-resolved collection target for a property read on one selected

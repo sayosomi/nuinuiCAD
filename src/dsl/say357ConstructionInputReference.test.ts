@@ -54,6 +54,70 @@ const applyCompletion = (source: string, result: NonNullable<ReturnType<typeof c
   return source.slice(0, result.replacementRange.from) + insertion + source.slice(result.replacementRange.to);
 };
 
+describe("numeric construction-input completion", () => {
+  const source = [
+    "nui 1",
+    "line Guide = segment(start: (0, 0), end: (100, 0))",
+    "point Lower = onLine(from: Guide.end, distance: 5)",
+    "point Omitted = onLine(from: Guide.end, ratio: 0.5)",
+    "const Chosen: number = Lower.input.distance",
+    "const Ratio: number = Omitted.input.ratio",
+    "point Next = onLine(from: Guide.end, distance: Lower.input.distance + 1)",
+    "point Geo = offset(from: Lower.input.from, dx: 1, dy: 0)"
+  ].join("\n");
+
+  it("offers authored number inputs in numeric contexts without polluting geometry completions", () => {
+    expect(completionLabels(source, "Lower.input.distance", "Lower.".length)).toContain("input");
+    const result = completionResult(source, "Lower.input.distance", "Lower.input.".length);
+    expect(result?.candidates.map(c => c.label)).toEqual(["distance"]);
+    if (!result) throw new Error("Missing numeric input completion");
+    const partial = source.replace("Lower.input.distance", "Lower.input.di");
+    const partialResult = completionResult(partial, "Lower.input.di");
+    if (!partialResult) throw new Error("Missing partial numeric input completion");
+    expect(applyCompletion(partial, partialResult, "distance")).toContain("const Chosen: number = Lower.input.distance");
+    expect(completionLabels(source, "Omitted.input.ratio", "Omitted.input.".length)).toEqual(["ratio"]);
+    expect(completionLabels(source, "Lower.input.from", "Lower.input.".length)).toEqual(["from"]);
+  });
+
+  it("offers indexed numeric inputs on visible generated owners", () => {
+    const indexed = [
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "for i in range(min: 0, max: 1, step: 1) {",
+      "  point Mark = offset(from: Origin, dx: i + 5, dy: 0)",
+      "}",
+      "point Result = coordinate(x: Mark[0].input.dx, y: 0)"
+    ].join("\n");
+    const result = completionResult(indexed, "Mark[0].input.dx", "Mark[0].input.".length);
+    expect(result?.candidates.map(c => c.label)).toEqual(["dx", "dy"]);
+  });
+  it("uses the lexical owner of a qualified input and does not expose Module exports", () => {
+    const qualified = [
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "group G {",
+      "  point Lower = offset(from: Origin, dx: 5, dy: 0)",
+      "}",
+      "const Read: number = G::Lower.input.dx"
+    ].join("\n");
+    const result = completionResult(qualified, "G::Lower.input.dx", "G::Lower.input.".length);
+    expect(result?.candidates.map(c => c.label)).toEqual(["dx", "dy"]);
+    if (!result) throw new Error("Missing qualified numeric input completion");
+    expect(applyCompletion(qualified, result, "dy")).toContain("const Read: number = G::Lower.input.dy");
+
+    const exported = [
+      "nui 1",
+      "module M() {",
+      "  export point Private = coordinate(x: 5, y: 0)",
+      "}",
+      "instance I = M()",
+      "const Read: number = I::Private.input.x"
+    ].join("\n");
+    expect(completionLabels(exported, "I::Private.input.x", "I::Private.input.".length)).toEqual([]);
+  });
+
+});
+
 describe("SAY-357 construction-input references", () => {
   it("parses input as a member after an optional generated occurrence", () => {
     expect(parseDslSourceReference("B[0].input.from")).toMatchObject({

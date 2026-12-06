@@ -34,6 +34,11 @@ const legacyCompilerDiagnosticsFor = (source: string) => {
 // SAY-369 post-parse compiler/semantic owner inventory. A new user-visible
 // identity in one of these owners must update this inventory.
 const say369DiagnosticOwnerInventory = {
+  "rootNumericConstructionInputs.ts": [
+    "construction-input-unknown",
+    "construction-input-unsupported",
+    "construction-input-omitted"
+  ],
   "dslDocument.ts": [
     "missing-version-declaration",
     "version-declaration-not-first",
@@ -688,6 +693,22 @@ describe("diagnostic presentation localization", () => {
     expect(diagnostic.presentation).toEqual({ key: "diagnostic.array-value-for-source-invalid" });
     expect(diagnosticTextFor(diagnostic, "en")).toBe("The value-for source must be a visible whole-value collection.");
     expect(diagnosticTextFor(diagnostic, "ja-JP")).toBe("value-forのsourceには可視のwhole-value collectionが必要です。");
+  });
+
+  it("localizes omitted numeric construction inputs through the production compiler path", () => {
+    const diagnostic = automationDiagnosticsFor([
+      "nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "point Lower = onLine(from: Center.end, ratio: 0.5)",
+      "const Read: number = Lower.input.distance"
+    ].join("\n")).find(candidate => candidate.code === "construction-input-omitted");
+    if (!diagnostic) throw new Error("missing production construction input diagnostic");
+    expect(diagnostic.presentation).toEqual({
+      key: "diagnostic.construction-input-omitted",
+      parameters: { target: "Lower.input.distance" }
+    });
+    expect(diagnosticTextFor(diagnostic, "en")).toBe("Construction argument 'Lower.input.distance' is not explicitly specified.");
+    expect(diagnosticTextFor(diagnostic, "ja-JP")).toBe("構築引数「Lower.input.distance」は明示的に指定されていません。");
   });
 
   it("keeps a property binding reference name through the production compiler path", () => {
