@@ -1456,6 +1456,8 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const publications: VscodeMultiDocumentGraphPublication[] = [];
     const acceptedByPresentationId = new Map<number, boolean>();
     const completions: Array<{ message: Record<string, unknown>; accepted: boolean }> = [];
+    const heldRustDeliveries: Array<() => void> = [];
+    let holdRust = false;
     const send = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data }));
     const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
       if (message.type === "webviewReady" && "incarnationId" in message && typeof message.incarnationId === "string") {
@@ -1465,7 +1467,11 @@ line Joined = join(paths: ${paths}, closed: false)`;
         feedback.confirmIncarnation(session, message);
       } else if (message.type === "rustEvaluationRequest") {
         void rust.evaluateInput(message.input).then(
-          payload => act(() => send({ type: "rustEvaluationResponse", id: message.id, payload })),
+          payload => {
+            const deliver = () => act(() => send({ type: "rustEvaluationResponse", id: message.id, payload }));
+            if (holdRust) heldRustDeliveries.push(deliver);
+            else deliver();
+          },
           error => act(() => send({ type: "rustEvaluationError", id: message.id, error: String(error) }))
         );
       } else if (message.type === "surfaceDiagnosticsPublication") {
@@ -1645,13 +1651,44 @@ line Joined = join(paths: ${paths}, closed: false)`;
       expect.soft(statusItem.visible).toBe(false);
       expect.soft(progressDiagnosticExists()).toBe(false);
 
+      holdRust = true;
       const recoveryUpdate = updateFor(3);
       const recoveryGraph = await currentGraphFor(3, recoveredSource, recoveryUpdate);
+      await waitFor(() => expect(heldRustDeliveries.length).toBeGreaterThan(0));
+      await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({ status: "evaluating" }));
+      renderCurrentSurface();
+      expect(completions.some(item => item.message.documentVersion === 3)).toBe(false);
+
+      // Deliver the actual old messages, rather than attaching stale metadata to a
+      // fabricated completion. The previous revision must not settle this generation.
+      if (!errorPublication) throw new Error("Expected v2 Canvas evidence");
+      const delayedErrorAccepted = feedback.accept(session, errorPublication);
+      const priorFrame = api.postMessage.mock.calls.map(([message]) => message)
+        .find(message => message.type === "canvasFrameDrawn" && message.documentVersion === 1);
+      if (!priorFrame || priorFrame.type !== "canvasFrameDrawn") throw new Error("Expected v1 frame");
+      const delayedFrameAccepted = feedback.completeCanvasUpdate(session, priorFrame);
+      expect(delayedErrorAccepted).toBe(false);
+      expect(delayedFrameAccepted).toBe(false);
+      expect(feedback.currentCanvasUpdate(session)).toMatchObject({
+        documentVersion: 3, generation: recoveryUpdate.generation
+      });
+      expect(statusItem.visible).toBe(true);
+      expect(progressDiagnosticExists()).toBe(true);
+      process.stdout.write(`[#2032 ${variant} recovery] held Rust and stale v2 publication/v1 completion rejected; v3 pending\n`);
+
+      holdRust = false;
+      for (const deliver of heldRustDeliveries.splice(0)) deliver();
       await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({
         status: "ready", source: "rust", rustEligible: true, isStale: false
       }));
       await waitFor(() => expect(presentedPoint()).toMatchObject({ kind: "point", x: 8, y: 0 }));
       expect(useCadDocumentStore.getState().bindingIssueDiagnostics).toEqual([]);
+      expect(feedback.currentCanvasUpdate(session)).toMatchObject({
+        documentVersion: 3, generation: recoveryUpdate.generation
+      });
+      expect(statusItem.visible).toBe(true);
+      expect(progressDiagnosticExists()).toBe(true);
+      expect(completions.some(item => item.message.documentVersion === 3)).toBe(false);
       renderCurrentSurface();
       await waitFor(() => expect(completions).toContainEqual(expect.objectContaining({
         accepted: true,
