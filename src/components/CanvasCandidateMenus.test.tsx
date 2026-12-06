@@ -124,6 +124,59 @@ describe("#1834 ordinary overlap group paths", () => {
     expect(props.onActivateOverlapCandidate).toHaveBeenCalledExactlyOnceWith(3);
   });
 
+  it("places only the ordinary overlap list above the drawing layer in its own viewport", () => {
+    const leftViewport = document.createElement("div");
+    leftViewport.className = "canvas-viewport";
+    const drawingLayer = document.createElement("div");
+    drawingLayer.className = "canvas-drawing-layer";
+    const otherViewport = document.createElement("div");
+    otherViewport.className = "canvas-viewport";
+    const ribbon = document.createElement("div");
+    ribbon.className = "command-ribbon-layer";
+    leftViewport.append(drawingLayer, ribbon);
+    document.body.append(leftViewport, otherViewport);
+    const props = menuProps(
+      [group("a", "A"), group("b", "B"), point("top-a", "a"), point("top-b", "b")],
+      [{ id: "top-a" }, { id: "top-b" }]
+    );
+    const pointPickCandidateMenu = {
+      screen: { x: 10, y: 20 },
+      candidates: [{
+        anchor: { mode: "coordinate" as const, x: 1, y: 2 },
+        label: "Separate point candidate",
+        screen: { x: 10, y: 20 }
+      }]
+    };
+    const { rerender, unmount } = render(
+      <CanvasCandidateMenus {...props} pointPickCandidateMenu={pointPickCandidateMenu} overlapPopupViewport={leftViewport} />,
+      { container: drawingLayer }
+    );
+    try {
+      const list = within(leftViewport).getByRole("listbox");
+      expect(list.parentElement).toBe(leftViewport);
+      expect(within(drawingLayer).queryByRole("listbox")).toBeNull();
+      expect(within(otherViewport).queryByRole("listbox")).toBeNull();
+      expect(within(drawingLayer).getByRole("menuitem", { name: "Separate point candidate" })).toBeInTheDocument();
+      expect(ribbon.parentElement).toBe(leftViewport);
+      const options = within(list).getAllByRole("option");
+      expect(options.map(option => option.querySelector(pathSelector)?.textContent)).toEqual(["A", "B"]);
+      expect(list).toHaveAttribute("aria-activedescendant", "canvas-overlap-candidate-top-b");
+      fireEvent.pointerDown(options[0]!);
+      fireEvent.click(options[0]!);
+      expect(props.onFocusCanvas).toHaveBeenCalled();
+      expect(props.onActivateOverlapCandidate).toHaveBeenCalledExactlyOnceWith(0);
+
+      rerender(<CanvasCandidateMenus {...props} overlapCandidateSession={null}
+        pointPickCandidateMenu={pointPickCandidateMenu} overlapPopupViewport={leftViewport} />);
+      expect(within(leftViewport).queryByRole("listbox")).toBeNull();
+      expect(within(drawingLayer).getByRole("menuitem", { name: "Separate point candidate" })).toBeInTheDocument();
+    } finally {
+      unmount();
+      leftViewport.remove();
+      otherViewport.remove();
+    }
+  });
+
   it("remeasures a longer group path while preserving the active row", () => {
     const elements = [group("g", "short"), point("a", "g"), point("b")];
     const props = menuProps(elements, [{ id: "a" }, { id: "b" }]);

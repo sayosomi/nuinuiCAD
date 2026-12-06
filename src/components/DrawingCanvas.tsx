@@ -523,6 +523,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     useState<PointPickCandidateMenu | null>(null);
   const [linePickCandidateMenu, setLinePickCandidateMenu] =
     useState<LinePickCandidateMenu | null>(null);
+  const [overlapPopupViewport, setOverlapPopupViewport] = useState<HTMLDivElement | null>(null);
+  const bindCanvasViewport = useCallback((viewport: HTMLDivElement | null) => {
+    canvasFocusRef.current = viewport;
+    setOverlapPopupViewport(viewport);
+  }, [canvasFocusRef]);
   const [overlapCandidateSession, setOverlapCandidateSession] =
     useState<CanvasOverlapSessionState | null>(null);
   const [rectangleSelectionSession, setRectangleSelectionSession] =
@@ -3174,7 +3179,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           isCoordinatePointCreationActive ? "is-coordinate-point-creation" : ""
         ].filter(Boolean).join(" ")}
         style={canvasThemeCssVariables(canvasTheme)}
-        ref={canvasFocusRef}
+        ref={bindCanvasViewport}
         tabIndex={-1}
         data-canvas-viewport="true"
         data-vscode-context={hostAdapter.canvasContextMenuData}
@@ -3276,6 +3281,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             linePickCandidateMenu={linePickCandidateMenu}
             overlapCandidateSession={overlapCandidateSession}
             overlapElements={elements}
+            overlapPopupViewport={overlapPopupViewport}
             hoverIdentityCandidatePopup={hoverIdentityCandidatePopup}
             viewportSize={viewportSize}
             onApplyMeasurementCandidate={applyMeasurementCandidate}
