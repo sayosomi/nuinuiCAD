@@ -282,7 +282,7 @@ describe("#1776 lexical Style authoring", () => {
     [["  instance Use[", "    |", "    , Other] = Shape()"], "first"],
     [["  instance Use[Ink,", "    |", "    , Other,", "    Ink] = Shape()"], "middle"],
     [["  instance Use[Ink,", "    |", "    ] = Shape()"], "last"]
-  ] as const)("completes a split list with existing entries (%s, %s)", (header) => {
+  ] as const)("completes a split list with existing entries (%s, %s)", (header, slot) => {
     const source = [
       "nui 1", "style RootOnly {", "  width: 1px,", "}",
       "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
@@ -292,7 +292,7 @@ describe("#1776 lexical Style authoring", () => {
     const caret = source.indexOf("|");
     const text = source.replace("|", "");
     const result = completionAt(text, caret);
-    expect(result?.category).toBe("modifierReference");
+    expect(result?.category, slot).toBe("modifierReference");
     expect(result?.replacementRange).toEqual({ from: caret, to: caret });
     expect(result?.candidates.map(item => [item.label, item.identity])).toEqual(
       compiled(text).sourceLexicalNamespace?.styleDeclarations.map(item => [item.name, item.statementId])

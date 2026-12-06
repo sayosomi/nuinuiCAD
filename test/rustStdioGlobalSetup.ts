@@ -45,6 +45,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue1426MutationSensitiveRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1428TargetedStage7Rust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1515PatternEvaluation.integration.test.ts"),
+  resolve(repositoryRoot, "src/dsl/moduleMultiDocumentRuntime.integration.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue1748.integration.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue1780.integration.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue1795.integration.test.ts"),

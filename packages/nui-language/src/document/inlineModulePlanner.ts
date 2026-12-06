@@ -3781,6 +3781,21 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
     if (!body) {
       return reject("unsafe-source-span", "Module body の exact-current source range を解決できません。", target);
     }
+    // Replacing an explicit instance with a Group lowers the priority of its
+    // Layer. A descendant Group or an enclosing instance could now win.
+    // Do not assume what nested calls materialize or what a Module's caller assigns.
+    const memberships = compiled.sourceLexicalNamespace?.layerMembershipsByStatementIndex;
+    const layer = memberships?.get(statementIndex);
+    if (statement.layerReference !== undefined && (
+      !layer?.explicit ||
+      instance.callerModuleDefinitionStatementId !== null ||
+      body.entries.some(({ statement: child, statementIndex: childIndex }) =>
+        child.kind === "moduleInstance" ||
+        (child.kind === "group" && memberships?.get(childIndex)?.explicit === true &&
+          memberships?.get(childIndex)?.layerIdentity !== layer.layerIdentity))
+    )) {
+      return reject("unsafe-rewrite", "Inline 後に子要素の Layer 継承が変わらないことを証明できません。", target);
+    }
     const info = statementMap.statements[statementIndex];
     const targetPhysical = singlePhysicalRange(statement.physicalSpan, snapshot.sourceRevision);
     if (

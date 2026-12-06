@@ -1,3 +1,5 @@
+import { evaluateElements } from "../geometry/evaluate";
+import { canvasLayerVisibilityKeyForName, projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { describe, expect, it, vi } from "vitest";
 import { dslDocument } from "@nuinuicad/nui-language";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
@@ -95,6 +97,36 @@ describe("planInlineModule Checkpoint 1", () => {
     const index = next.sourceLexicalNamespace!;
     expect(index.styleSelectorsByStatementIndex.get(group)?.[0]?.declaration?.statement.line).toBe(3);
     expect(index.styleSelectorsByStatementIndex.get(drawable)?.[0]?.declaration?.statement.enclosing?.statementIndex).toBe(group);
+  });
+
+  it("rejects converting an assigned instance when a deeper Group could take its Layer", () => {
+    const source = [
+      "nui 1", "layer Finished", "style Ink {", "  color: #6F2F00,", "}",
+      "module Shape() {", "  group Inner in default {",
+      "    line Edge = segment(start: (0, 0), end: (10, 0))", "  }", "}",
+      "instance Copy[Ink] in Finished = Shape()"
+    ].join("\n");
+    const visibleLayer = (compiled: CompiledDslDocument) => {
+      const elements = compiled.document!.elements;
+      const edge = elements.find(element => element.name === "Edge");
+      if (!edge) throw new Error("missing materialized Edge");
+      return projectCanvasLayerPresentation({
+        compiledDocument: compiled, elements, evaluation: evaluateElements(elements),
+        ...(compiled.moduleMaterialization ? { moduleMaterialization: compiled.moduleMaterialization } : {})
+      }).layerIdByElementId.get(edge.id);
+    };
+    const attempted = plan(source, ["Copy"]);
+    expect(visibleLayer(attempted.compiled)).toBe(canvasLayerVisibilityKeyForName("Finished"));
+    const hypothetical = compileCurrent(source.replace("instance Copy[Ink] in Finished = Shape()", [
+      "group Copy[Ink] in Finished {", "  group Inner in default {",
+      "    line Edge = segment(start: (0, 0), end: (10, 0))", "  }", "}"
+    ].join("\n")));
+    expect(visibleLayer(hypothetical)).toBe(canvasLayerVisibilityKeyForName("default"));
+    expect(attempted.result).toMatchObject({ status: "rejected", code: "unsafe-rewrite" });
+    const unassigned = source.replace("Copy[Ink] in Finished", "Copy[Ink]");
+    expect(plan(unassigned, ["Copy"]).result.status).toBe("planned");
+    const withoutInnerAssignment = source.replace("Inner in default", "Inner");
+    expect(plan(withoutInnerAssignment, ["Copy"]).result.status).toBe("planned");
   });
 
   it("inlines a parameterless local instance as a same-named group and preserves source layout", () => {
