@@ -5284,6 +5284,36 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
+  it("keeps exact local numeric input Hover while the graph builds, but not after adding an import", async () => {
+    const before = "nui 1\npoint A = coordinate(x: 2 + 3, y: 0)\nconst Read: number = A.input.x";
+    const after = before.replace("2 + 3", "7");
+    const imported = after.replace("nui 1", 'nui 1\nimport "./library.nui" as lib');
+    const root = documentFor("/workspace/local-input-hover/main.nui", after);
+    const importedRoot = documentFor("/workspace/local-input-hover/main.nui", imported);
+    const session = createLanguageAnalysisSession(before);
+    const host = createVscodeModuleMultiDocumentHost();
+    const diagnostics = vi.spyOn(host, "diagnosticsStateFor").mockReturnValue({
+      status: "building", documentVersion: root.version, rootGeneration: 2
+    });
+    host.start();
+    try {
+      const evaluateCurrent = vi.fn();
+      const provider = createNuiHoverProvider(() => session, { evaluateCurrent });
+      const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
+      const positionFor = (document: TestDocument) => document.positionAt(document.getText().lastIndexOf("input.x") + "input.".length);
+      expect(await provider.provideHover(asTextDocument(root), positionFor(root), cancellation)).toMatchObject({
+        contents: { value: expect.stringContaining("x: 7") }
+      });
+      expect(diagnostics).not.toHaveBeenCalled();
+      expect(await provider.provideHover(asTextDocument(importedRoot), positionFor(importedRoot), cancellation)).toBeUndefined();
+      expect(diagnostics).toHaveBeenCalledTimes(1);
+      expect(evaluateCurrent).not.toHaveBeenCalled();
+    } finally {
+      diagnostics.mockRestore();
+      host.dispose();
+    }
+  });
+
   it("hovers a numeric input whose authored value depends on the current saved import graph", async () => {
     const rootSource = [
       "nui 1",
