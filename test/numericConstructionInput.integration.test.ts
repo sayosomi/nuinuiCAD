@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
+import { emptyDocument } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
@@ -14,7 +16,7 @@ describe("numeric construction inputs", () => {
   afterAll(() => rust?.dispose());
 
   const evaluate = async (authoredLower: string, authoredUpper: string, optionsForSource: {
-    prefix?: string; producerOptions?: string; forward?: boolean
+    prefix?: string; producerOptions?: string; forward?: boolean; between?: string
   } = {}) => {
     const producer = "point Lower = onLine(from: Center.end, distance: " + authoredLower + (optionsForSource.producerOptions ?? "") + ")";
     const consumer = "point Upper = onLine(from: Center.end, distance: " + authoredUpper + ")";
@@ -22,7 +24,7 @@ describe("numeric construction inputs", () => {
       "nui 1",
       "line Center = segment(start: (0, 0), end: (100, 0))",
       optionsForSource.prefix ?? "",
-      ...(optionsForSource.forward ? [consumer, producer] : [producer, consumer]),
+      ...(optionsForSource.forward ? [consumer, producer] : [producer, optionsForSource.between ?? "", consumer]),
       ""
     ].join("\n"));
     expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
@@ -54,6 +56,33 @@ describe("numeric construction inputs", () => {
     });
     expect(result.errors).toEqual([[], []]);
     expect(result.points).toMatchObject([{ kind: "point", x: 67, y: 0 }, { kind: "point", x: 67, y: 0 }]);
+  });
+
+  it("evaluates a chained input in the author scope through both engines", async () => {
+    const result = await evaluate("5", "Middle.input.distance + 1", {
+      between: "point Middle = onLine(from: Center.end, distance: Lower.input.distance + 1)"
+    });
+    expect(result.errors).toEqual([[], []]);
+    expect(result.points).toMatchObject([{ kind: "point", x: 93, y: 0 }, { kind: "point", x: 93, y: 0 }]);
+  });
+
+  it("diagnoses cyclic authored inputs via the binding graph", () => {
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+      "nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "point Lower = onLine(from: Center.end, distance: Upper.input.distance + 1)",
+      "point Upper = onLine(from: Center.end, distance: Lower.input.distance + 1)",
+      ""
+    ].join("\n"));
+    expect(result.status).toBe("fatal");
+    const errors = result.diagnostics.filter(d => d.severity === "error");
+    expect(errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        code: "dependency-cycle",
+        message: expect.stringMatching(/binding:numeric-construction-input:.* -> binding:numeric-construction-input:/u)
+      })
+    ]));
+    expect(errors.map(d => d.code)).not.toContain("geometry-property-invalid");
   });
 
   it("reads a later authored root input without requiring its geometry", async () => {

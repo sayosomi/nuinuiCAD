@@ -1,3 +1,5 @@
+import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import type { AdditionalRecordScalarPropertyResolution } from "../scalars/recordScalarLowering";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import type { BindingSeed, SourceNamespaceBindingResolver } from "../scalars/bindingCatalog";
 import type { AdditionalScalarInitializer } from "../scalars/typedDeclarationAnalysis";
@@ -86,6 +88,21 @@ export const rootNumericConstructionInputs = ({
     const id = idFor(owner);
     return bindingSeeds.has(id) ? { kind: "resolved", bindingId: id } : null;
   };
+  // The initializer is authored by the producer, but its property use binds
+  // to exactly the same private slot as an ordinary geometry consumer.
+  const initializerPropertyResolver = ({ statementIndex, node }: {
+    statementIndex: number;
+    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  }): AdditionalRecordScalarPropertyResolution | null => {
+    if (node.occurrenceIndex) return null;
+    const name = `${node.elementName}.${node.property}`;
+    const lookup = resolver(name, statementIndex, scopeId);
+    if (lookup?.kind !== "resolved") return null;
+    return {
+      resolution: { kind: "resolvedType", bindingId: lookup.bindingId, type: { kind: "number" } },
+      dependency: { name, bindingId: lookup.bindingId, span: node.span }
+    };
+  };
   const nextOrder = new Map<number, number>();
   const bindings = [...bindingSeeds.values()].sort((a, b) => a.statementIndex - b.statementIndex || a.sourceOrder - b.sourceOrder)
     .map(seed => {
@@ -93,5 +110,5 @@ export const rootNumericConstructionInputs = ({
       nextOrder.set(seed.statementIndex, sourceOrder + 1);
       return { ...seed, sourceOrder };
     });
-  return { bindings, initializers: [...initializers.values()], resolver };
+  return { bindings, initializers: [...initializers.values()], resolver, initializerPropertyResolver };
 };

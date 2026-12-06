@@ -3639,10 +3639,11 @@ export const compileDslDocument = (
           ...(numericConstructionInputs?.initializers ?? []),
           ...geometryCarryControllerInitializers
         ],
-        ...(iterationRecordPropertyResolver || immutableCarryCompilation?.recordPropertyResolver
+        ...(numericConstructionInputs || iterationRecordPropertyResolver || immutableCarryCompilation?.recordPropertyResolver
           ? {
               additionalRecordPropertyResolver: (input: { statementIndex: number; node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }> }) =>
-                iterationRecordPropertyResolver?.(input) ?? immutableCarryCompilation?.recordPropertyResolver?.(input) ?? null
+                numericConstructionInputs?.initializerPropertyResolver(input)
+                ?? iterationRecordPropertyResolver?.(input) ?? immutableCarryCompilation?.recordPropertyResolver?.(input) ?? null
             }
           : {}),
         nonProgramBindingIds: geometryCarryControllerNonProgramBindingIds
@@ -4448,6 +4449,8 @@ export const compileDslDocument = (
           };
         },
         additionalRecordPropertyResolver: ({ statementIndex, node }) => {
+          const constructionInput = numericConstructionInputs?.initializerPropertyResolver({ statementIndex, node });
+          if (constructionInput) return constructionInput;
           const carryResolution = immutableCarryCompilation?.recordPropertyResolver?.({ statementIndex, node });
           if (carryResolution) return carryResolution;
           const selectedRecordLookup = resolveSourceLexicalDeclaration(sourceLexicalNamespace, statementIndex, node.elementName);
