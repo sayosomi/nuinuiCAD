@@ -59,7 +59,7 @@ describe("parseScalarExpression / literal nodes", () => {
   });
 
   it.each(['"5"(step: 1)', "Base.x(step: 1)"])("#1831 forbids a numeric suffix on %s", source => {
-    expect(parseErr(source)).toMatchObject({ code: "trailing-token", span: { start: source.indexOf("(") } });
+    expect(parseErr(source)).toMatchObject({ code: "invalid-number-literal-options", span: { start: source.indexOf("("), end: source.length } });
   });
 
   it("#1831 leaves annotation-like spelling inside a quoted scalar", () => {

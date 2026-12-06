@@ -235,6 +235,41 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     });
   });
 
+  it("#1831 rejects template suffixes on nonliteral values without disabling numeric fallback", async () => {
+    const source = (hole: string) => [
+      "nui 1",
+      "point Base = coordinate(x: 9, y: 0)",
+      'text T = label(text: "n=${' + hole + '}", anchor: none, size: 3)'
+    ].join("\n");
+    for (const [hole, suffix] of [
+      ["Base.x(step: 1)", "(step: 1)"],
+      ["(3)(step: 1)", "(step: 1)"],
+      ["pi(step: 1)", "(step: 1)"],
+      ["3(step: 1)(max: 8)", "(max: 8)"],
+      ["Base.x(typo: 1)", "typo"]
+    ]) {
+      const authored = source(hole);
+      const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), authored);
+      const offset = authored.indexOf(suffix);
+      expect(compiled.status, hole).toBe("fatal");
+      expect(compiled.diagnostics.find(d => d.code === "invalid-number-literal-options")?.physicalSpan?.segments, hole)
+        .toEqual([{ from: offset, to: offset + suffix.length }]);
+      const opening = authored.indexOf('"');
+      const end = authored.indexOf('"', opening + 1) + 1;
+      expect(analyzeTextTemplate(authored, { start: opening, end }, undefined, undefined, 2, undefined).template, hole).toBeNull();
+    }
+    const control = fixtureFromSource(source("Base.x"));
+    const options = optionsFor(control);
+    const label = control.elements.find(element => element.name === "T")!;
+    expect(buildRustEvaluationInput(control.elements, options).textTemplates?.find(entry => entry.elementId === label.id)?.segments)
+      .toEqual([{ kind: "literal", cooked: "n=" }, expect.objectContaining({ kind: "hole", holeKind: "numeric" })]);
+    for (const payload of [evaluateElementsReferencePayload(control.elements, options), await rustStdio!.evaluate(control.elements, options)]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "n=9" });
+    }
+  });
+
   it("#1652 concatenates typed string operands in both production Rust and the TS reference", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

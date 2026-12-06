@@ -125,6 +125,12 @@ export const containsScalarWordOperator = (source: string): boolean => {
 const remapLiteralIssueCode = (issueCode: string): ScalarExpressionIssueCode =>
   issueCode === "invalid-literal-token" ? "unexpected-token" : (issueCode as ScalarExpressionIssueCode);
 
+const isNonCallableValueTail = (token: ScalarExpressionToken | undefined): boolean => {
+  if (token?.kind === "literal") return token.literal.kind !== "choice" || token.choiceMarker === true || token.literal.raw === "none";
+  return token?.kind === "geometryProperty" || token?.kind === "postfixProperty" || token?.kind === "optionalPostfixProperty" ||
+    token?.kind === "rightParen" || token?.kind === "rightBracket" || token?.kind === "rightBrace";
+};
+
 /**
  * Tokenizes exactly the range `[span.start, span.end)` of `source`, never
  * reading past `span.end`. All token spans are absolute offsets into
@@ -143,6 +149,24 @@ export const tokenizeScalarExpression = (source: string, span: ScalarSpan): Scal
     }
 
     if (char === "(") {
+      // Bare names can still open ordinary named calls. A completed, non-callable
+      // value cannot take an options list (including a second numeric suffix).
+      if (isNonCallableValueTail(tokens.at(-1))) {
+        const keyStart = skipWhitespace(source, index + 1, end);
+        const key = IDENTIFIER_PATTERN.exec(source.slice(keyStart, end))?.[0];
+        const colon = key ? skipWhitespace(source, keyStart + key.length, end) : end;
+        if (colon < end && source[colon] === ":" && source[colon + 1] !== ":") {
+          const suffix = scanDslNumericLiteralMetadata(source, index, end);
+          return {
+            tokens,
+            error: {
+              code: "invalid-number-literal-options",
+              span: suffix?.kind === "valid" ? suffix.metadata.span : suffix?.span ?? { start: index, end: index + 1 },
+              message: "数値リテラルの設定は数値の直後に1回だけ指定してください。"
+            }
+          };
+        }
+      }
       tokens.push({ kind: "leftParen", span: { start: index, end: index + 1 } });
       index += 1;
       continue;
