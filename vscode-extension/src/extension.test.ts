@@ -14937,6 +14937,65 @@ it.each([false, true])("#1918 native open, Canvas authority and live Observation
   }
 });
 
+it("#2032 Find Unused Items refuses the H3 edit without clearing its native diagnostic", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2032-command-"));
+  try {
+    const validSource = [
+      "nui 1",
+      "const OtherSpare: number = 42",
+      "export module Showing(extra: number) {",
+      "}",
+      "module Private() {",
+      "}",
+      "const used: number = 5",
+      "point P = coordinate(x: used, y: 0)"
+    ].join("\n");
+    const path = join(folder, "local.nui");
+    await writeFile(path, validSource);
+    const doc = documentFor(path, `file://${path}`, validSource);
+    setup(false, editorFor(doc), [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const native = doc as unknown as vscode.TextDocument;
+    const ready = () => vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: "local", documentVersion: doc.version
+    }));
+    const entries = () =>
+      (mocks.diagnosticCollections[0]!.entries.get(doc.uri.toString()) ?? []) as vscode.Diagnostic[];
+    const mandatory = () => entries().filter(diagnostic => diagnostic.severity === 0);
+    const findUnused = commandHandlerFor("nuinuiCAD.findUnusedItems");
+    expect(findUnused).toBeDefined();
+
+    await ready();
+    expect(mandatory()).toEqual([]);
+    const brokenLine = "const broken: number = 8 + missing";
+    const invalidSource = `${validSource}\n${brokenLine}`;
+    doc.version++;
+    doc.setSourceText(invalidSource);
+    emitDocumentChange(doc);
+    await ready();
+    await vi.waitFor(() => expect(mandatory()).toContainEqual(expect.objectContaining({
+      code: "undefined-binding",
+      range: expect.objectContaining({
+        start: expect.objectContaining({ line: 8, character: brokenLine.indexOf("missing") }),
+        end: expect.objectContaining({ line: 8, character: brokenLine.length })
+      })
+    })));
+    const beforeCommand = mandatory();
+    await findUnused!();
+    expect(mocks.showWarningMessage).toHaveBeenCalledWith("Cannot find unused items in the current Source.");
+    expect(mandatory()).toEqual(beforeCommand);
+    expect(doc.getText()).toBe(invalidSource);
+
+    doc.version++;
+    doc.setSourceText(validSource.replace("used: number = 5", "used: number = 8"));
+    emitDocumentChange(doc);
+    await ready();
+    await vi.waitFor(() => expect(mandatory()).toEqual([]));
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 it.each([false, true])("#1918 publishes only explicit current warnings and preserves required diagnostics (import=%s)", async (imported) => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1918-command-"));
   try {
