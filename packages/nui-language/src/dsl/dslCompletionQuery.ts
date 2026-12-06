@@ -117,7 +117,9 @@ export type DslCompletionCandidate = {
   detail?: string;
   identity?: string;
   documentation?: ModuleDocumentation;
-  /** Canonical source spelling when a semantic label requires quoting. */
+  /** Authored construction inputs are source-only, not evaluated properties. */
+  authoredNumericInput?: "namespace" | "argument";
+  /** Canonical source spelling when a semantic label requires quoting or qualification. */
   sourceText?: string;
 };
 
@@ -661,13 +663,14 @@ const sourceNumericConstructionInputCandidates = (
   });
   if (authored.length === 0) return [];
   if (!memberPrefix.startsWith("input.")) {
-    return [{ kind: "property", label: "input", identity: `${owner.declaration.statementId}:input` }];
+    return [{ kind: "property", label: "input", identity: `${owner.declaration.statementId}:input`, authoredNumericInput: "namespace" }];
   }
   const prefix = memberPrefix.slice("input.".length);
   return authored.filter(argument => argument.arg.startsWith(prefix)).map(argument => ({
     kind: "property",
     label: argument.arg,
     detail: "number",
+    authoredNumericInput: "argument",
     identity: `${owner.declaration.statementId}:input:${argument.arg}`,
     sourceText: `input.${argument.arg}`
   }));
@@ -1802,7 +1805,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   const statementIndex = strictStatementIndex >= 0
     ? strictStatementIndex
     : statementIndexForAuthoring(compiled, authoring ?? undefined, exact);
-  let candidates = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery);
+  let candidates: DslCompletionCandidate[] = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery);
 
   // Module scalar references are intentionally additive to ordinary scalar
   // candidates, but only through the existing source semantic Module owner.
@@ -1854,6 +1857,12 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   );
 
   const logicalRange = replacementRangeInLogicalText(input.lineText, context);
+  if (candidates.some((candidate) => candidate.authoredNumericInput)) {
+    // The prefix ends at the caret for candidate selection. Applying the
+    // candidate replaces the rest of that identifier, not adjacent syntax.
+    const suffix = input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];
+    logicalRange.to += suffix?.length ?? 0;
+  }
   const replacementRange = input.authoring
     ? projectDslCallAuthoringRange(input.authoring, logicalRange)
     : projectReplacementRange(input, logicalRange);

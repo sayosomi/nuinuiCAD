@@ -103,7 +103,9 @@ describe("numeric construction-input completion", () => {
     const result = completionResult(qualified, "G::Lower.input.dx", "G::Lower.input.".length);
     expect(result?.candidates.map(c => c.label)).toEqual(["dx", "dy"]);
     if (!result) throw new Error("Missing qualified numeric input completion");
-    expect(applyCompletion(qualified, result, "dy")).toContain("const Read: number = G::Lower.input.dy");
+    const memberStart = qualified.indexOf("input.dx");
+    expect(result.replacementRange).toEqual({ from: memberStart, to: memberStart + "input.dx".length });
+    expect(applyCompletion(qualified, result, "dy")).toBe(qualified.replace("input.dx", "input.dy"));
 
     const exported = [
       "nui 1",

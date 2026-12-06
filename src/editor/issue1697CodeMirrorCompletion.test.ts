@@ -92,6 +92,34 @@ describe("Issue #1697 CodeMirror completion cutover", () => {
     expect(completed.includes("@width")).toBe(false);
   });
 
+  it.each([
+    ["const Read: number = G::Lower.input.dx + 1", "G::Lower.input."],
+    ["point Read = coordinate(x: G::Lower.input.dx, y: 0)", "G::Lower.input.d"]
+  ])("applies authored numeric input in the Source Editor: %s", async (consumer, prefix) => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "group G {",
+      "  point Lower = offset(from: Origin, dx: 5, dy: 0)",
+      "}",
+      consumer
+    ].join("\n");
+    const cursor = source.indexOf(prefix) + prefix.length;
+    const completed = await applyNativeCompletion(source, cursor, "dy", ["dx", "dy"]);
+    expect(completed).toBe(source.replace("G::Lower.input.dx", "G::Lower.input.dy"));
+  });
+
+  it("offers the input namespace from source semantics even without evaluated geometry", async () => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "point Lower = offset(from: Origin, dx: 5, dy: 0)",
+      "const Read: number = Lower.input.dx"
+    ].join("\n");
+    const cursor = source.lastIndexOf("Lower.in") + "Lower.in".length;
+    expect(await applyNativeCompletion(source, cursor, "input", ["input"])).toBe(source);
+  });
+
   it("applies a schema-typed @choice while keeping the marker outside the editable range", async () => {
     const source = "nui 1\nconst selected: choice(left, right) = @le";
     const completed = await applyNativeCompletion(source, source.length, "left", ["left"]);

@@ -279,7 +279,13 @@ const asQueryCompletions = (
     }
     if (candidate.kind === "type") return { label: candidate.label, type: "type" };
     if (candidate.kind === "construction" || candidate.kind === "recordConstructor") return { label: candidate.label, apply: candidate.kind === "recordConstructor" ? `${candidate.label}(` : candidate.label, detail: candidate.detail, type: "function" };
-    if (candidate.kind === "property") return { label: candidate.label, type: "constant" };
+    if (candidate.kind === "property") {
+      return {
+        label: candidate.label,
+        type: "constant",
+        ...(candidate.authoredNumericInput ? { apply: insertion, detail: candidate.detail } : {})
+      };
+    }
     if (candidate.kind === "module") return { label: candidate.label, type: "class" };
     if (candidate.kind === "operator") return { label: candidate.label, type: "keyword" };
     if (candidate.kind === "layer") return { label: candidate.label, apply: insertion, type: "constant" };
@@ -921,6 +927,13 @@ export const createDslCompletionSource = (options: DslAutocompleteOptions): Comp
     completions = neutralCompletions;
     usesNeutralQuery = neutralQuery !== null;
     disablesCompletionFiltering = true;
+  } else if (completionContext.kind === "elementParameter" && neutralSemanticIsCurrent &&
+      neutralQuery?.candidates.some((candidate) => candidate.authoredNumericInput === "argument")) {
+    completions = neutralCompletions;
+    usesNeutralQuery = true;
+    // The shared query filters the argument prefix. CodeMirror would filter
+    // the label (e.g. dx) against the whole editable run (input.d).
+    disablesCompletionFiltering = true;
   } else if (completionContext.kind === "elementParameter") {
     // Rust evaluation is asynchronous (useEvaluationEngine.ts): while it
     // hasn't caught up with the live document, computedGeometry/
@@ -941,6 +954,15 @@ export const createDslCompletionSource = (options: DslAutocompleteOptions): Comp
       errors: options.evaluationErrors() ?? [],
       evaluationIsCurrent: options.evaluationIsCurrent?.() ?? true
     });
+    if (neutralSemanticIsCurrent && neutralQuery) {
+      const namespaceOptions = neutralCompletions.filter((_, index) =>
+        neutralQuery.candidates[index]?.authoredNumericInput === "namespace"
+      );
+      if (namespaceOptions.length > 0) {
+        completions = [...completions, ...namespaceOptions];
+        usesNeutralQuery = true;
+      }
+    }
   } else if (completionContext.kind === "geometryArrayValue") {
     if (neutralQuery && neutralCompletions.length > 0 &&
       (!semanticInput.semantic || neutralSemanticIsCurrent || neutralHasSourceCandidates)) {
