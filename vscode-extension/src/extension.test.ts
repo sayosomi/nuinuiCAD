@@ -2596,12 +2596,22 @@ describe("VS Code production document lifecycle", () => {
       let holdConfirm = false;
       let holdDefinitionConfirm = false;
       let heldDefinitionConfirm: Extract<ExtensionToVscodeMessage, { type: "canvasGeneratedDefinitionConfirm" }> | undefined;
+      type ProofResult = Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyProofResult" }>;
+      let heldProofResults: ProofResult[] | undefined;
+      const deliveredProofGenerations: number[] = [];
       const postToView = (message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
-        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+        queueMicrotask(() => act(() => {
+          window.dispatchEvent(new MessageEvent("message", { data }));
+          if (message.type === "canvasReferenceCopyProofResult") deliveredProofGenerations.push(message.generation);
+        }));
       };
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
+        if (heldProofResults && message.type === "canvasReferenceCopyProofResult" && message.leaves.length > 0) {
+          heldProofResults.push(message);
+          return Promise.resolve(true);
+        }
         if (orderIdentityOnlyStartup && (rustBeforeGraph ? message.type === "multiDocumentGraphPublication" : message.type === "rustEvaluationResponse")) {
           heldStartup.push(message);
         } else if (holdConfirm && message.type === "canvasReferenceCopyConfirm") heldConfirm.push(message);
@@ -2760,7 +2770,7 @@ describe("VS Code production document lifecycle", () => {
       // Replay even a previously successful confirmation through the real Host.
       const alreadyConsumed = toHost.find(message => message.type === "canvasReferenceCopyConfirmed");
       if (!alreadyConsumed) throw new Error("Missing normal copy confirmation");
-      const written = expected.length + 1;
+      let written = expected.length + 1;
       await act(async () => { await handle(alreadyConsumed); });
       expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
 
@@ -2942,35 +2952,140 @@ describe("VS Code production document lifecycle", () => {
         await replayLate(panelChanged);
 
         const oldSource = await beginConfirmation();
-        await act(async () => {
-          document.version += 1;
-          document.setSourceText(source + "// changed while the leaf was pending\n");
-          emitDocumentChange(document);
-        });
-        await replayLate(oldSource);
+        const afterEditHostOffset = toHost.length;
+        const afterEditViewOffset = toView.length;
+        const afterEditDeliveryOffset = deliveredProofGenerations.length;
+        let phase = "edit";
+        const summarizeCopyMessage = (message: VscodeToExtensionMessage | ExtensionToVscodeMessage) => {
+          if (message.type === "canvasReferenceCopyProof") {
+            const identity = message.identity;
+            return {
+              type: message.type, generation: message.generation, incarnation: message.incarnationId,
+              version: identity?.documentVersion, graph: identity?.graph?.graphRevision,
+              source: identity?.graph?.sourceRevision, evaluation: identity?.graph?.evaluationRequestId,
+              runtimeElement: identity?.runtimeElementId, ordinal: identity?.generated?.ordinal
+            };
+          }
+          if (message.type === "canvasReferenceCopyProofResult") {
+            return { type: message.type, generation: message.generation, leafCount: message.leaves.length, unverified: message.unverified };
+          }
+          if (message.type === "canvasFrameDrawn") {
+            return { type: message.type, version: message.documentVersion, graph: message.graphIdentity?.graphRevision, evaluation: message.evaluationRequestRevision };
+          }
+          if (message.type === "multiDocumentGraphPublication") {
+            return { type: message.type, status: message.status, version: message.documentVersion,
+              graph: message.status === "current" ? message.graph.revision : undefined };
+          }
+          if (message.type === "canvasReferenceCopyOpen" || message.type === "canvasReferenceCopyFinish" ||
+              message.type === "canvasReferenceCopyCancel" || message.type === "canvasReferenceCopyLeaf" ||
+              message.type === "canvasReferenceCopyConfirm" || message.type === "canvasReferenceCopyConfirmed") {
+            return { type: message.type, generation: message.generation, requestId: message.requestId };
+          }
+          return null;
+        };
+        const oldGraph = await (async () => {
+          // Only the generated saved-dependency case deliberately delays delivery.
+          const held = generated ? [] as ProofResult[] : undefined;
+          heldProofResults = held;
+          try {
+            await act(async () => {
+              document.version += 1;
+              document.setSourceText(source + "// changed while the leaf was pending\n");
+              emitDocumentChange(document);
+            });
+            await replayLate(oldSource);
 
-        const refreshedGraph = await vi.waitFor(() => {
-          const next = toView.findLast(message => message.type === "multiDocumentGraphPublication" &&
-            message.status === "current" && message.documentVersion === document.version);
-          if (!next || next.status !== "current") throw new Error("Missing current graph after edit");
-          return next;
-        });
-        // A published graph is not yet a current rendered frame or copy proof.
-        await vi.waitFor(() => expect(toHost).toContainEqual(expect.objectContaining({
-          type: "canvasFrameDrawn", documentVersion: document.version,
-          graphIdentity: expect.objectContaining({ graphRevision: refreshedGraph.graph.revision })
-        })));
-        await select(current.id);
-        await vi.waitFor(() => {
-          const proof = toHost.findLast(message => message.type === "canvasReferenceCopyProof" &&
-            message.identity?.documentVersion === document.version && message.identity.runtimeElementId === current.id);
-          if (!proof) throw new Error("Missing copy proof for the refreshed selection");
-          expect(toView).toContainEqual(expect.objectContaining({
-            type: "canvasReferenceCopyProofResult", generation: proof.generation,
-            leaves: expect.arrayContaining([expect.objectContaining({ sourceText: `${current.literal}.start` })])
-          }));
-        });
-        const oldGraph = await beginConfirmation();
+            phase = "drawn graph";
+            const refreshedGraph = await vi.waitFor(() => {
+              const next = toView.slice(afterEditViewOffset).findLast(message => message.type === "multiDocumentGraphPublication" &&
+                message.status === "current" && message.documentVersion === document.version);
+              if (!next || next.status !== "current") throw new Error("Missing current graph after edit");
+              return next;
+            });
+            await vi.waitFor(() => expect(toHost.slice(afterEditHostOffset)).toContainEqual(expect.objectContaining({
+              type: "canvasFrameDrawn", documentVersion: document.version,
+              graphIdentity: expect.objectContaining({ graphRevision: refreshedGraph.graph.revision })
+            })));
+            await select(current.id);
+
+            phase = "matching Host proof";
+            const currentProof = () => {
+              const proof = toHost.slice(afterEditHostOffset).findLast(message => message.type === "canvasReferenceCopyProof");
+              if (!proof || proof.type !== "canvasReferenceCopyProof") throw new Error("Missing copy proof for the refreshed selection");
+              expect(proof.identity).toMatchObject({
+                documentVersion: document.version, runtimeElementId: current.id,
+                graph: { graphRevision: refreshedGraph.graph.revision }
+              });
+              return proof;
+            };
+            const proof = await vi.waitFor(() => {
+              const found = currentProof();
+              expect(toView.slice(afterEditViewOffset)).toContainEqual(expect.objectContaining({
+                type: "canvasReferenceCopyProofResult", generation: found.generation,
+                leaves: expect.arrayContaining([expect.objectContaining({ sourceText: `${current.literal}.start` })])
+              }));
+              return found;
+            });
+
+            if (held) {
+              phase = "not delivered: negative control";
+              const result = held.find(message => message.generation === proof.generation);
+              expect(result).toBeDefined();
+              expect(deliveredProofGenerations.slice(afterEditDeliveryOffset)).not.toContain(proof.generation);
+              const viewOffset = toView.length;
+              const hostOffset = toHost.length;
+              await act(async () => { await command(); });
+              const open = toView.slice(viewOffset).find(message => message.type === "canvasReferenceCopyOpen");
+              expect(open).toMatchObject({ type: "canvasReferenceCopyOpen", generation: proof.generation });
+              if (!open || open.type !== "canvasReferenceCopyOpen") throw new Error("Host did not emit Open");
+              await vi.waitFor(() => {
+                expect(toHost.slice(hostOffset)).toContainEqual({
+                  type: "canvasReferenceCopyCancel", requestId: open.requestId, generation: proof.generation
+                });
+                expect(toView.slice(viewOffset)).toContainEqual({
+                  type: "canvasReferenceCopyFinish", requestId: open.requestId, generation: proof.generation
+                });
+              });
+              expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+              expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
+              heldProofResults = undefined;
+              await act(async () => { postToView(result!); });
+            }
+
+            phase = "accepted by Webview";
+            await vi.waitFor(() => {
+              expect(currentProof().generation).toBe(proof.generation);
+              expect(deliveredProofGenerations.slice(afterEditDeliveryOffset)).toContain(proof.generation);
+              // Resample the Webview's public context, not the previous menu's dataset.
+              fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
+              expect(JSON.parse(viewport.dataset.vscodeContext!)).toMatchObject({
+                "nuinuiCAD.canvasCanCopyReference": true,
+                "nuinuiCAD.canvasReferenceCopyGeneration": proof.generation
+              });
+            });
+            phase = "current clipboard write";
+            await openAndChoose(current.literal);
+            written += 1;
+            await vi.waitFor(() => {
+              expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
+              expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${current.literal}.start`);
+              expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+            });
+            phase = "hold confirmation for saved-graph invalidation";
+            return await beginConfirmation();
+          } catch (error) {
+            process.stderr.write(`[Copy Reference after root edit] ${JSON.stringify({
+              phase, version: document.version, selectedRuntimeElement: current.id,
+              panelActive: panel?.active, host: toHost.slice(afterEditHostOffset).map(summarizeCopyMessage).filter(Boolean).slice(-16),
+              webview: toView.slice(afterEditViewOffset).map(summarizeCopyMessage).filter(Boolean).slice(-16),
+              held: held?.map(message => message.generation),
+              delivered: deliveredProofGenerations.slice(afterEditDeliveryOffset).slice(-10)
+            })}\n`);
+            throw error;
+          } finally {
+            heldProofResults = undefined;
+          }
+        })();
         const versionBefore = document.version;
         const beforeGraphUpdate = toView.length;
         await writeFile(libraryPath, generated
