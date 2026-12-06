@@ -4986,7 +4986,7 @@ describe("VS Code production document lifecycle", () => {
     expect(vscodeObservationState.snapshot().documents[0]?.canvas).toBeNull();
   });
 
-  it("does not revive a selected Canvas point through current-version publications after invalid Source edits", async () => {
+  it("does not revive a selected Canvas point through current-version publications after invalid Source edits", async ({ onTestFinished }) => {
     const validSource = "nui 1\npoint A = coordinate(x: 5, y: 0)\n";
     const invalidSource = "nui 1\npoint A = coordinate(x: , y: 0)\n";
     const document = documentFor(
@@ -4997,6 +4997,11 @@ describe("VS Code production document lifecycle", () => {
     const editor = editorFor(document);
     setup(false, editor, [document]);
     const panel = openPanelFor(editor);
+    // Keep these runtime mocks local to the observation test; later tests mount the real Canvas.
+    onTestFinished(() => {
+      vi.doUnmock("../../src/vscode/VSCodeDrawingCanvas");
+      vi.doUnmock("../../src/geometry/useEvaluationEngine");
+    });
     vi.doMock("../../src/vscode/VSCodeDrawingCanvas", () => ({
       VSCodeDrawingCanvas: () => null
     }));
