@@ -166,7 +166,9 @@ it.each(["plain", "annotated"])("#1831 %s local and saved imported Source have f
     }
     const label = compiled.document!.elements.find(element => element.name === "ValueLabel")!;
     expect(result.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "n=7" });
-    const marks = result.forGroupGeneratedRows.filter(row => row.elementName.includes("CarryMark"));
+    const generatedRows = result.forGroupGeneratedRows;
+    if (!generatedRows) throw new Error("Expected generated carry rows from the evaluator");
+    const marks = generatedRows.filter(row => row.elementName.includes("CarryMark"));
     expect(marks.map(row => result.computedGeometry.get(row.generatedElementId)).map(g => g?.kind === "point" ? [g.x, g.y] : null))
       .toEqual([[0, 0], [1, 1], [2, 2]]);
     for (const [name, value] of [["N", 5], ["V", 17], ["RecordWidth", 30], ["Selected", 9]] as const) {
