@@ -31,8 +31,13 @@ const zeroBigInt = BigInt(0);
 const tenBigInt = BigInt(10);
 
 const decimalFromText = (text: string): Decimal | null => {
-  const match = text.match(/^([+-]?)(?:(\d+)(?:\.(\d+))?|\.(\d+))(?:e([+-]?\d+))?$/i);
+  const match = text.match(/^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?$/i);
   if (!match) return null;
+  const number = Number(text);
+  if (!Number.isFinite(number)) return null;
+  // Output accepts exponent notation. A value that evaluates to zero
+  // needs no exponent expansion, even for an underflowed literal.
+  if (number === 0) return { sign: 1, digits: "0", scale: 0 };
 
   const sign = match[1] === "-" ? -1 : 1;
   const integer = match[2] ?? "0";
@@ -67,13 +72,11 @@ const formatDecimal = (value: bigint, scale: number) => {
   return `${sign}${digits}`;
 };
 
-/** Adds a positive finite step without introducing binary floating-point artifacts. */
-export const stepDslNumericLiteral = (
+const stepDecimal = (
   literal: string,
   step: number,
   direction: DslValueStepDirection
 ) => {
-  if (!numericLiteral.test(literal)) return null;
   const value = decimalFromText(literal);
   const amount = decimalFromStep(step);
   if (!value || !amount) return null;
@@ -84,6 +87,10 @@ export const stepDslNumericLiteral = (
   const next = formatDecimal(scaledValue + BigInt(direction) * scaledAmount, scale);
   return Number.isFinite(Number(next)) ? next : null;
 };
+
+/** Adds a positive finite step to an ordinary DSL expression literal. */
+export const stepDslNumericLiteral = (literal: string, step: number, direction: DslValueStepDirection) =>
+  numericLiteral.test(literal) ? stepDecimal(literal, step, direction) : null;
 
 /** Formats a finite JavaScript number as the exponent-free DSL numeric grammar requires. */
 const finiteDslNumericLiteral = (value: number): string | null => {
@@ -115,12 +122,15 @@ export const steppedNumberWithinBounds = (
   const current = Number(literal);
   if (!Number.isFinite(current)) return null;
 
+  // An outward step at a bound is a true no-op, not a spelling normalization.
+  if ((direction < 0 && current === min) || (direction > 0 && current === max)) return null;
+
   // An initially out-of-range value may only move toward the allowed interval.
   // This prevents a right step from decreasing || a left step from increasing.
   if (min !== undefined && current < min) return direction > 0 ? finiteDslNumericLiteral(min) : null;
   if (max !== undefined && current > max) return direction < 0 ? finiteDslNumericLiteral(max) : null;
 
-  const stepped = stepDslNumericLiteral(literal, step, direction);
+  const stepped = stepDecimal(literal, step, direction);
   if (stepped === null) return null;
   const next = Number(stepped);
   if (!Number.isFinite(next)) return null;

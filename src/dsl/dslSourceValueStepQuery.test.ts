@@ -542,3 +542,72 @@ describe("#1830 Source Value Step intent", () => {
     if (replacement) expect(intent).toMatchObject({ plan: { edit: { newText: replacement } } });
   });
 });
+
+describe("#1831 final literal Step regressions", () => {
+  const intentAt = (source: string, token: string, direction: 1 | -1 = 1) => {
+    const compiled = compile(source);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const start = source.indexOf(token);
+    expect(start).toBeGreaterThanOrEqual(0);
+    return queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end: start + token.length }],
+      direction
+    });
+  };
+
+  it.each([
+    { statement: "const V: number = 10.0(max: 10)", token: "10.0", direction: 1 as const },
+    { statement: "const V: number = +10(max: 10)", token: "+10", direction: 1 as const },
+    { statement: "const V: number = 0.00(min: 0)", token: "0.00", direction: -1 as const },
+    { statement: "style S {\n  width: 1.50px(max: 1.5),\n}", token: "1.50", direction: 1 as const }
+  ])("leaves the authored spelling at an outward bound ($token)", ({ statement, token, direction }) => {
+    expect(intentAt(`nui 1\n${statement}`, token, direction)).toEqual({ kind: "noop" });
+  });
+
+  it("edits the whole exponent or trailing-dot literal, but not the option or a partial selection", () => {
+    const source = [
+      "nui 1", "group G {", "  point P = coordinate(x: 0, y: 0)", "}",
+      "layout L(scale: 1e2(step: 5)) {", "  place G(at: (0, 0), scale: 2.(step: 0.1))", "}"
+    ].join("\n");
+    expect(intentAt(source, "1e2")).toMatchObject({
+      kind: "edit", plan: { edit: { from: source.indexOf("1e2"), to: source.indexOf("1e2") + 3, expectedText: "1e2", newText: "105" } }
+    });
+    expect(intentAt(source, "2.")).toMatchObject({
+      kind: "edit", plan: { edit: { from: source.indexOf("2."), to: source.indexOf("2.") + 2, expectedText: "2.", newText: "2.1" } }
+    });
+    expect(intentAt(source, "1e").kind).toBe("none");
+    expect(intentAt(source, "0.1").kind).toBe("none");
+  });
+
+  it.each(["number[]", "number?[]", "number[]?"])("delegates a plain numeric array member of %s", (type) => {
+    const source = `nui 1\nconst Values: ${type} = [4, 9]`;
+    const from = source.indexOf("4");
+    expect(intentAt(source, "4")).toMatchObject({ kind: "native", range: { from, to: from + 1 } });
+    const annotated = source.replace("[4,", "[4(step: 0.1),");
+    expect(intentAt(annotated, "4")).toMatchObject({ kind: "edit", plan: { edit: { expectedText: "4", newText: "4.1" } } });
+    expect(intentAt(annotated, "0.1").kind).toBe("none");
+  });
+  it.each([
+    ["module M(values: number[]) {", "}", "instance Item = M(values: [48, 9])"],
+    ["record R(values: number[])", "const Item: R = R(values: [48, 9])"]
+  ])("delegates only after resolving the numeric collection owner (%s)", (...lines) => {
+    const source = ["nui 1", ...lines].join("\n");
+    expect(intentAt(source, "48")).toMatchObject({ kind: "native" });
+    expect(intentAt(source.replace("48", "48(step: 0.1)"), "48")).toMatchObject({
+      kind: "edit", plan: { edit: { expectedText: "48", newText: "48.1" } }
+    });
+  });
+
+  it("uses the evaluator's zero value without expanding an extreme exponent", () => {
+    const source = [
+      "nui 1", "group G {", "  point P = coordinate(x: 0, y: 0)", "}",
+      "layout L {", "  place G(at: (0, 0), angle: 0e999999999(step: 5))", "}"
+    ].join("\n");
+    expect(intentAt(source, "0e999999999")).toMatchObject({
+      kind: "edit", plan: { edit: { expectedText: "0e999999999", newText: "5" } }
+    });
+  });
+
+});
