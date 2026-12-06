@@ -1,3 +1,5 @@
+import { isRootNumericConstructionInputBinding } from "../dsl/rootNumericConstructionInputs";
+import { geometryPropertiesIn } from "./typedDependencyGraph";
 import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
 import { scalarExpressionCollection } from "./scalarExpressionCollection";
 import { encodeIdentityTuple } from "../document/identityTuple";
@@ -17,6 +19,7 @@ import type {
   ModuleRecordValueSemantic,
   ModuleRecordValueExpressionSemantic,
   ModuleScalarExpressionSemantic,
+  ModuleScalarReference,
   ModuleScalarSourceTarget,
   ModuleGeometrySourceTarget,
   ModuleSemanticAnalysis
@@ -1012,10 +1015,15 @@ export const indexedRecordFieldPaths = (
   return { contents: fieldPath.slice(0, boundary), member: fieldPath.slice(boundary) };
 };
 
+type RootNumericInputSlotTarget = (elementName: string, property: string) =>
+  Extract<ModuleScalarSourceTarget, { kind: "documentBinding" }> | null;
+
 const lowerScalarPropertyAst = (
   ast: ModuleScalarExpressionSemantic["ast"],
   semantic: ModuleScalarExpressionSemantic,
-  hasBinding: (target: import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget) => boolean
+  hasBinding: (target: import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget) => boolean,
+  rootInputTarget: RootNumericInputSlotTarget | undefined,
+  rootInputReferences: Map<number, ModuleScalarReference>
 ): ModuleScalarExpressionSemantic["ast"] => {
   const scalarPropertyAt = (spanStart: number) => semantic.geometryProperties.find((property) =>
     property.span.start === spanStart && (property.target?.kind === "constructionInputScalarSlot" ||
@@ -1024,6 +1032,17 @@ const lowerScalarPropertyAst = (
   const visit = (node: ModuleScalarExpressionSemantic["ast"]): ModuleScalarExpressionSemantic["ast"] => {
     switch (node.kind) {
       case "geometryProperty": {
+        // Keep the exact source binding chosen by the document compiler
+        // alongside any Module properties or builtins in the same expression.
+        const rootTarget = !node.occurrenceIndex && node.property.startsWith("input.")
+          ? rootInputTarget?.(node.elementName, node.property)
+          : null;
+        if (rootTarget) {
+          const nameSpan = { start: node.elementNameSpan.start, end: node.propertySpan.end };
+          const name = `${node.elementName}.${node.property}`;
+          rootInputReferences.set(node.span.start, { name, nameSpan, span: node.span, target: rootTarget, resolution: "resolved" });
+          return { kind: "reference", span: node.span, nameSpan, name };
+        }
         const property = scalarPropertyAt(node.span.start);
         if (!property) return node;
         const target = property.target;
@@ -1302,15 +1321,22 @@ export const lowerExpression = (
   collectionSourceOrderFor: (sourceOrder: number) => number = (sourceOrder: number) => sourceOrder,
   recordParameterCollectionForTarget?: (
     target: import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget
-  ) => { collectionValueId: string; targetSourceOrder: number } | undefined
-): { expression: TypedScalarExpression; references: InitializerReference[] } => {
-  const runtimeAst = lowerScalarPropertyAst(semantic.ast, semantic, target => Boolean(bindingForTarget(target, "", target.record.kind === "recordValue" ? target.record.statementIndex : -1)));
-  const references = semanticReferencesUsedByAst(semantic, runtimeAst);
+  ) => { collectionValueId: string; targetSourceOrder: number } | undefined,
+  rootInputTarget?: RootNumericInputSlotTarget
+): { expression: TypedScalarExpression; references: InitializerReference[]; hasRootNumericInputSlot?: true } => {
+  const rootInputReferences = new Map<number, ModuleScalarReference>();
+  const runtimeAst = lowerScalarPropertyAst(
+    semantic.ast, semantic, target => Boolean(bindingForTarget(target, "", target.record.kind === "recordValue" ? target.record.statementIndex : -1)),
+    rootInputTarget, rootInputReferences
+  );
+  const references = semanticReferencesUsedByAst(rootInputReferences.size
+    ? { ...semantic, references: [...rootInputReferences.values(), ...semantic.references] }
+    : semantic, runtimeAst);
   const typecheckResolutions: (BindingResolution | ScalarExpressionResolvedReference)[] = [];
   // Collection-index base references are intentionally omitted from the
   // ordinary runtime dependency list, but their semantic metadata is still
   // needed to construct the typed collection-index node.
-  const semanticReferenceFor = (spanStart: number) => semantic.references.find((reference) => reference.span.start === spanStart);
+  const semanticReferenceFor = (spanStart: number) => rootInputReferences.get(spanStart) ?? semantic.references.find((reference) => reference.span.start === spanStart);
   const geometryBuiltinFor = (spanStart: number) => semantic.geometryBuiltinArguments.find((occurrence) => occurrence.span.start === spanStart);
   const geometryBuiltinArgumentTargets = new Map<number, ScalarExpressionResolvedGeometryTarget | null>(
     semantic.geometryBuiltinArguments.map((occurrence) => [occurrence.span.start, typecheckGeometryTargetFor(occurrence)])
@@ -1611,7 +1637,7 @@ export const lowerExpression = (
     });
   }
   for (const property of semantic.geometryProperties) {
-    if (property.target?.kind === "constructionInputScalarSlot" ||
+    if (rootInputReferences.has(property.span.start) || property.target?.kind === "constructionInputScalarSlot" ||
         (property.target?.kind === "recordField" && !property.target.property)) continue;
     if (!property.target || !property.type) {
       geometryPropertyReferences.set(property.span.start, null);
@@ -2163,6 +2189,7 @@ export const lowerExpression = (
   const lowered = lowerGeometryProperties(checked.typed);
   return {
     expression: lowered.node,
+    ...(rootInputReferences.size ? { hasRootNumericInputSlot: true as const } : {}),
     references: [...initializerReferences, ...lowered.references.map((reference, index) => ({
       ...reference,
       occurrenceIndex: initializerReferences.length + index
@@ -2229,6 +2256,7 @@ export const compileModuleScalarRuntime = ({
   documentBindingAnalysis,
   documentScalarProgram,
   documentRecordDefaultAnalysis,
+  resolveRootNumericInputSlot,
   geometryCarryNextValues = [],
   collectionCarryInputs = [],
   collectionCarryValues = [],
@@ -2251,6 +2279,7 @@ export const compileModuleScalarRuntime = ({
   documentBindingAnalysis?: BindingAnalysis;
   documentScalarProgram?: ScalarProgram;
   documentRecordDefaultAnalysis?: import("./typedDeclarationAnalysis").TypedDeclarationAnalysis;
+  resolveRootNumericInputSlot?: ReturnType<typeof import("../dsl/rootNumericConstructionInputs").rootNumericConstructionInputs>["resolveUnindexedSlot"];
   geometryCarryNextValues?: readonly import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic[];
   collectionCarryInputs?: readonly (ImmutableCollectionCarry & {
     ownerStatementId: string;
@@ -3412,6 +3441,13 @@ export const compileModuleScalarRuntime = ({
         }
       }
       continue;
+    }
+    // Root drawable input slots are source-owned but are not declarations.
+    // Emit their bindings in this same schedule before the authored drawable.
+    for (const sourceBinding of sourceOwnedBindingsByStatementIndex.get(statementIndex) ?? []) {
+      if (isRootNumericConstructionInputBinding(sourceBinding.id)) {
+        pushEvent({ kind: "binding", bindingId: sourceBinding.id }, statementIndex);
+      }
     }
     const elementId = moduleMaterialization.elementIdBySourceStatementIndex.get(statementIndex);
     if (elementId) pushEvent({ kind: "element", elementId }, statementIndex);
@@ -6995,6 +7031,15 @@ export const compileModuleScalarRuntime = ({
     const child = runtimeContextForSourceInstance(null, target.instanceStatementId, target.instanceIdentity?.documentId);
     return child ? collectionLengthForValueIdAt(target.exportedStatementId, child, new Set()) : undefined;
   };
+  const rootInputForStatement = (statementIndex: number): RootNumericInputSlotTarget | undefined =>
+    resolveRootNumericInputSlot ? (elementName, property) => {
+      const slot = resolveRootNumericInputSlot(elementName, property, statementIndex);
+      return slot ? {
+        kind: "documentBinding", bindingId: slot.documentBindingId,
+        statementId: slot.statementId, statementIndex: slot.statementIndex
+      } : null;
+    } : undefined;
+
   const rootBindingForTarget = (target: ModuleScalarSourceTarget, statementIndex: number): Binding | undefined => {
     if (target.kind === "documentBinding") return bindingsById.get(runtimeBindingIdForDocumentTarget(target));
     if (target.kind === "recordField") {
@@ -7092,15 +7137,20 @@ export const compileModuleScalarRuntime = ({
         rootCollectionLengthFor,
         resolvedGeometryBuiltinForRoot,
         (valueId) => collectionValueIdFor(valueId, null),
-        (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder
+        (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
+        undefined,
+        rootInputForStatement(statementIndex)
       );
       const numeric = numericSourceForModuleSite(
         element,
-        site,
+        lowered.hasRootNumericInputSlot ? { ...site, expression: { ...site.expression, type: lowered.expression.type } } : site,
         (target, _name, targetStatementIndex) => rootBindingForTarget(target, targetStatementIndex),
         lowered.expression
       );
-      if (numeric) materializedNumericBindings.push({ elementId, binding: numeric });
+      if (numeric) materializedNumericBindings.push({
+        elementId,
+        binding: lowered.hasRootNumericInputSlot ? { ...numeric, hasTypedNumericInputSlot: true } : numeric
+      });
     }
   }
 
@@ -7510,7 +7560,9 @@ export const compileModuleScalarRuntime = ({
         semanticSite &&
         !typedExpressionContainsImmutableCarryCollection(initializer) &&
         !typedExpressionContainsImmutableCarryProperty(initializer, statementIndex, sourceNamespace) &&
-        !typedExpressionContainsImmutableCarryBinding(initializer)
+        !typedExpressionContainsImmutableCarryBinding(initializer) &&
+        // Keep the document owner's precise frame target for indexed slots.
+        !geometryPropertiesIn(initializer).some(property => property.forGroupInputBindingId)
       ) {
         const lowered = lowerExpression(
           semanticSite.expression,
@@ -7521,7 +7573,8 @@ export const compileModuleScalarRuntime = ({
           resolvedGeometryBuiltinForRoot,
           (valueId) => collectionValueIdFor(valueId, null),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
-          (target) => recordParameterCollectionForTargetContext(target, null)
+          (target) => recordParameterCollectionForTargetContext(target, null),
+          rootInputForStatement(statementIndex)
         );
         initializers.set(bindingId, lowered.expression);
       } else {

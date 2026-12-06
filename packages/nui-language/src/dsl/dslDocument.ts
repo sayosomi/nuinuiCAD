@@ -4984,6 +4984,7 @@ export const compileDslDocument = (
       stableStatementIdByIndex,
       moduleSemanticAnalysis: moduleSemanticCompilation,
       moduleMaterialization: compiled.moduleMaterialization,
+      resolveRootNumericInputSlot: numericConstructionInputs?.resolveUnindexedSlot,
       documentBindingAnalysis: documentScalarAnalysis?.bindingAnalysis,
       documentScalarProgram,
       ...((hasDeferredRecordDefaults || hasComputedRecordMembers) && documentScalarAnalysis

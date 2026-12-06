@@ -66,9 +66,9 @@ export type CompiledNumericBinding = {
   expression: string;
   references: readonly CompiledNumericBindingReference[];
   typedExpression?: TypedScalarExpression;
-  /** The typed occurrence has captured a Module-authored input as a scalar
-   * slot. Its legacy numeric spelling must not add a final-geometry edge. */
-  hasModuleNumericInputSlot?: true;
+  /** The typed occurrence reads an authored input scalar slot; the legacy
+   * numeric spelling must not add a final-geometry edge. */
+  hasTypedNumericInputSlot?: true;
 };
 
 /** Scalar numeric input owned by one compiled transformation recipe. The
@@ -883,7 +883,9 @@ export const compileNumericBindings = ({
         parameterKey: candidate.parameterKey,
         expression: candidate.expression,
         references,
-        ...(typedExpression ? { typedExpression } : {})
+        ...(typedExpression ? { typedExpression } : {}),
+        ...(typedExpression && references.some(reference => isRootNumericConstructionInputBinding(reference.bindingId))
+          ? { hasTypedNumericInputSlot: true as const } : {})
       };
       if (candidate.transformationIdentity) {
         transformationBindings.push({ ...candidate.transformationIdentity, binding });

@@ -58,7 +58,7 @@ export const numericSourceForModuleValue = (
   // analysis, including its canonical iteration BindingId.
   let runtimeReady = true;
   if (!value || site.expression.type?.kind !== "number") return undefined;
-  const hasModuleNumericInputSlot = loweredExpression?.type?.kind === "number" &&
+  const hasTypedNumericInputSlot = loweredExpression?.type?.kind === "number" &&
     site.expression.geometryProperties.some(property => property.target?.kind === "constructionInputScalarSlot");
 
   const { tokens } = tokenizeScalarExpression(value.expression, { start: 0, end: value.expression.length });
@@ -110,7 +110,7 @@ export const numericSourceForModuleValue = (
         expression: value.expression,
         references: compiledReferences,
         typedExpression: loweredExpression,
-        ...(hasModuleNumericInputSlot ? { hasModuleNumericInputSlot: true as const } : {})
+        ...(hasTypedNumericInputSlot ? { hasTypedNumericInputSlot: true as const } : {})
       };
     }
     return compiledReferences.length === 0
@@ -122,6 +122,6 @@ export const numericSourceForModuleValue = (
     expression: value.expression,
     references: compiledReferences,
     ...(loweredExpression ? { typedExpression: loweredExpression } : {}),
-    ...(hasModuleNumericInputSlot ? { hasModuleNumericInputSlot: true as const } : {})
+    ...(hasTypedNumericInputSlot ? { hasTypedNumericInputSlot: true as const } : {})
   };
 };

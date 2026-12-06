@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
-import { emptyDocument } from "@nuinuicad/nui-language";
+import { commitModelBridge, compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
+import { emptyDocument, queryDslFormatting } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
@@ -48,6 +48,81 @@ describe("numeric construction inputs", () => {
     const inputAlias = await evaluate(String(lower), "Lower.input.distance + 28");
     expect(inputAlias.points).toMatchObject(expected);
     expect(inputAlias.errors).toEqual([[], []]);
+  });
+
+  it("preserves numeric and geometry input spellings after formatting and a Canvas model edit", async () => {
+    const source = [
+      "nui 1",
+      "line Center=segment(start:(0,0),end:(100,0))",
+      "point Lower=onLine(from:Center.end,distance:5)",
+      "// Keep this comment and both authored aliases.",
+      "point Upper=onLine(from:Center.end,distance:Lower.input.distance+28)",
+      "const Reused: number = Lower.input.distance + 28",
+      "point Consumer = onLine(from: Center.end, distance: Reused)",
+      "point Anchor=offset(from:Lower.input.from,dx:1,dy:0)"
+    ].join("\n");
+    const edits = queryDslFormatting({ normalizedSource: source, options: { tabSize: 2, insertSpaces: true } });
+    const formatted = [...edits].sort((a, b) => b.range.from - a.range.from).reduce(
+      (text, edit) => text.slice(0, edit.range.from) + edit.newText + text.slice(edit.range.to), source
+    );
+    expect(formatted).not.toBe(source);
+    expect(formatted).toContain("Lower.input.distance");
+    expect(formatted).toContain("Lower.input.from");
+
+    const current = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), formatted);
+    expect(current.status).toBe("valid");
+    const before = current.doc.document;
+    const lower = before.elements.find(element => element.name === "Lower");
+    if (lower?.type !== "lineDivisionPoint") throw new Error("Expected the original onLine geometry");
+    const result = commitModelBridge(current, {
+      ...before,
+      elements: before.elements.map(element => element.id === lower.id
+        ? { ...lower, placement: { ...lower.placement, value: 10 } }
+        : element)
+    });
+    expect(result.status).toBe("committed");
+    if (result.status !== "committed") throw new Error("Expected a committed source-backed model edit");
+    expect(result.value.sourceText).toBe(formatted.replace("distance: 5", "distance: 10"));
+    for (const [text, expectedX] of [[formatted, 67], [result.value.sourceText, 62]] as const) {
+      const fixture = fixtureFromSource(text);
+      const options = optionsFor(fixture);
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+      for (const engine of [ts, native]) {
+        expect(engine.errors).toEqual([]);
+        for (const name of ["Upper", "Consumer"]) {
+          const id = fixture.elements.find(element => element.name === name)?.id;
+          if (!id) throw new Error("Missing " + name);
+          expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x: expectedX, y: 0 });
+        }
+      }
+    }
+  });
+
+  it("reads onLine ratio, polar line length and arc radius beside a Module property", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "line Guide = segment(start: Origin, end: (100, 0))",
+      "point Mark = onLine(from: Guide.end, ratio: 0.25)",
+      "line Polar = polar(start: Origin, angle: 30, length: 12)",
+      "arc Quarter = arc(center: Origin, radius: 8, start: 0, end: 90, direction: @counterclockwise)",
+      "module Shape() {",
+      "  export point Tip = coordinate(x: 5, y: 0)",
+      "}",
+      "instance I = Shape()",
+      "const Total: number = Mark.input.ratio * 100 + Polar.input.length + I::Tip.x",
+      "point Read = coordinate(x: Total, y: Quarter.input.radius + distance(Origin, Guide.end))"
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const id = fixture.elements.find(element => element.name === "Read")?.id;
+    if (!id) throw new Error("Missing Read declaration");
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x: 42, y: 108 });
+    }
   });
 
   it("binds producer expressions in their source context and does not read resulting geometry", async () => {
@@ -155,6 +230,25 @@ describe("numeric construction inputs", () => {
       for (const [name, x, y] of [["FirstRead", 14, 10], ["SecondRead", 24, 20]] as const) {
         const id = fixture.elements.find(element => element.name === name)?.id;
         if (!id) throw new Error("Missing declaration: " + name);
+        expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x, y });
+      }
+    }
+  });
+
+  it("does not add final-geometry edges for mutually independent root inputs", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "point A = coordinate(x: B.input.y, y: 3)",
+      "point B = coordinate(x: A.input.y, y: 4)"
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      for (const [name, x, y] of [["A", 4, 3], ["B", 3, 4]] as const) {
+        const id = fixture.elements.find(element => element.name === name)?.id;
+        if (!id) throw new Error("Missing " + name);
         expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x, y });
       }
     }

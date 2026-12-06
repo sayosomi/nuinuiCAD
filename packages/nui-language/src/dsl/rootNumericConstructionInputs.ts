@@ -180,13 +180,23 @@ export const rootNumericConstructionInputs = ({
     const id = idFor(owner, owner.metadata.parameterKey);
     return bindingSeeds.has(id) ? id : null;
   };
+  const resolveUnindexedSlot = (elementName: string, property: string, statementIndex: number) => {
+    const statement = statements[statementIndex];
+    if (statement?.kind !== "element" && !isScalarConst(statement)) return null;
+    const owner = resolve(elementName, property, false, statementIndex);
+    const bindingId = bindingFor(owner);
+    if (!bindingId || owner?.metadata.kind !== "number" || !owner.metadata.authored) return null;
+    return {
+      documentBindingId: bindingId,
+      statementId: owner.declaration.statementId,
+      statementIndex: owner.declaration.statementIndex
+    };
+  };
   const resolver: SourceNamespaceBindingResolver = (source, statementIndex) => {
     const split = source.indexOf(".input.");
     if (split < 0) return null;
-    const statement = statements[statementIndex];
-    if (statement?.kind !== "element" && !isScalarConst(statement)) return null;
-    const bindingId = bindingFor(resolve(source.slice(0, split), source.slice(split + 1), false, statementIndex));
-    return bindingId === null ? null : { kind: "resolved", bindingId };
+    const slot = resolveUnindexedSlot(source.slice(0, split), source.slice(split + 1), statementIndex);
+    return slot ? { kind: "resolved", bindingId: slot.documentBindingId } : null;
   };
   const occurrenceProperty = (site: PropertySite): ScalarExpressionResolvedGeometryProperty | null => {
     if (!site.node.occurrenceIndex) return null;
@@ -241,5 +251,5 @@ export const rootNumericConstructionInputs = ({
       nextOrder.set(seed.statementIndex, sourceOrder + 1);
       return { ...seed, sourceOrder };
     });
-  return { bindings, initializers: [...initializers.values()], resolver, initializerPropertyResolver, occurrenceProperty, propertyIssue, requiresFrameExecution, sourceSites };
+  return { bindings, resolveUnindexedSlot, initializers: [...initializers.values()], resolver, initializerPropertyResolver, occurrenceProperty, propertyIssue, requiresFrameExecution, sourceSites };
 };
