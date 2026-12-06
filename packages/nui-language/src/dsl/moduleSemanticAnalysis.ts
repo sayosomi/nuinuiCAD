@@ -38,7 +38,7 @@ import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceT
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
-import { moduleRecordFieldExpressionFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
+import { moduleRecordFieldExpressionFor, recordDefaultKeyFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
 import { validateChoiceMatchExhaustiveness, validateOptionalMatchExhaustiveness } from "../scalars/expressionTypecheck";
 import { optionalMatchBinderId } from "../scalars/optionalMatchBinder";
 import { parseDslConstructionInvocation } from "./dslCallParser";
@@ -516,6 +516,8 @@ const moduleCalleeDiagnosticCode = (resolution: ModuleInstanceSemantic["calleeRe
 export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): ModuleSemanticAnalysis => {
   const { statements, stableStatementIdByIndex, sourceNamespace, spans } = input;
   const recordAnalysis = sourceNamespace.recordSemanticAnalysis;
+  const recordDefaults = new Map<BindingId, import("./moduleSemanticTypes").ModuleRecordDefaultSemantic>();
+  const compilingRecordDefaults = new Set<BindingId>();
   const recordTypeIdentityByParameter = new Map(
     (recordAnalysis?.moduleParameters ?? []).map((parameter) => [
       `${parameter.definitionStatementId}:${parameter.parameterIndex}`,
@@ -5248,6 +5250,48 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     };
   };
 
+  function recordDefaultFor(
+    origin: NonNullable<RecordConstructorFieldSemantic["defaultOrigin"]>
+  ): import("./moduleSemanticTypes").ModuleRecordDefaultSemantic | undefined {
+    const key = recordDefaultKeyFor(origin.recordStatementId, origin.fieldIndex);
+    const cached = recordDefaults.get(key);
+    if (cached) return cached;
+    const definition = recordAnalysis?.definitionsByStatementIndex.get(origin.statementIndex);
+    if (!definition || definition.statementId !== origin.recordStatementId) return input.externalRecordDefaultResolver?.(key);
+    const field = definition.fields.find(candidate => candidate.fieldIndex === origin.fieldIndex);
+    const initializer = field?.defaultInitializer;
+    if (!field || !initializer) return undefined;
+    const oldLocal = suppressLocalDiagnostics;
+    const oldScalar = suppressScalarRecordFieldDiagnostics;
+    suppressLocalDiagnostics = false;
+    suppressScalarRecordFieldDiagnostics = false;
+    try {
+      if (compilingRecordDefaults.has(key)) {
+        addLocal(origin.statementIndex, issue("record-field-default-cycle", initializer.span,
+          "record field default に循環参照があります。"));
+        return undefined;
+      }
+      if (initializer.text.trim() === "none" && !isDslOptionalValueType(field.type)) {
+        addLocal(origin.statementIndex, issue("record-field-default-type-mismatch", initializer.span,
+          "optional でない record field の default に none は指定できません。"));
+        return undefined;
+      }
+      compilingRecordDefaults.add(key);
+      try {
+        const value = analyzeRecordFieldValue(origin.statementIndex, null, field.type, initializer.text, initializer.span);
+        if (!value) return undefined;
+        const result = { value, ...(input.documentId ? { documentId: input.documentId } : {}) };
+        recordDefaults.set(key, result);
+        return result;
+      } finally {
+        compilingRecordDefaults.delete(key);
+      }
+    } finally {
+      suppressLocalDiagnostics = oldLocal;
+      suppressScalarRecordFieldDiagnostics = oldScalar;
+    }
+  }
+
   function analyzeRecordConstructorFields(
     statementIndex: number,
     ownerIndex: number | null,
@@ -5255,9 +5299,19 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     localBindings: readonly CollectionControlFlowBinding[] = []
   ): ModuleRecordConstructorFieldSemantic[] {
     return fields.map((field) => {
-      const valueExpression = analyzeRecordFieldValue(statementIndex, ownerIndex, field.expectedType, field.value, field.valueSpan, localBindings);
+      const origin = field.defaultOrigin;
+      const selectedDefault = origin ? recordDefaultFor(origin) : undefined;
+      if (origin && !selectedDefault) {
+        addLocal(statementIndex, issue("record-default-definition-unavailable", statements[statementIndex]?.nameSpan ?? { start: 0, end: 0 },
+          "record field default の定義元を現在のスコープで取得できません。"));
+        return { ...field, expression: null, valueExpression: null };
+      }
+      const valueExpression = origin
+        ? selectedDefault!.value
+        : analyzeRecordFieldValue(statementIndex, ownerIndex, field.expectedType, field.value, field.valueSpan, localBindings);
       return {
         ...field,
+        ...(origin && selectedDefault?.documentId ? { defaultOrigin: { ...origin, documentId: selectedDefault.documentId } } : {}),
         expression: valueExpression?.kind === "scalar" ? valueExpression.expression : null,
         valueExpression
       };
@@ -8206,6 +8260,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     );
   }
 
+  // Validate an authored default even when no constructor selects it.
+  // The cached value is semantic only; selected constructors materialize it.
+  for (const definition of recordAnalysis?.definitionsByStatementIndex.values() ?? []) {
+    for (const field of definition.fields) {
+      if (!field.defaultInitializer) continue;
+      recordDefaultFor({ recordStatementId: definition.statementId,
+        fieldIndex: field.fieldIndex, statementIndex: definition.statementIndex });
+    }
+  }
+
   for (const [statementIndex, local] of localDiagnosticsByStatement) {
     for (const diagnostic of local) {
       const statement = statements[statementIndex];
@@ -8249,6 +8313,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     rootElementScalarExpressionsByStatementId,
     rootGeometryReferencesByStatementId,
     rootRecordValuesByStatementId,
+    ...(recordDefaults.size ? { recordDefaults } : {}),
     geometryValues,
     ...(geometryCarryNextValues.length ? { geometryCarryNextValues } : {}),
     geometryValuesByStatementId,
@@ -8594,6 +8659,8 @@ export const decorateDocumentQualifiedModuleSemantics = (
     rootElementScalarExpressionsByStatementId,
     rootGeometryReferencesByStatementId,
     rootRecordValuesByStatementId,
+    ...(analysis.recordDefaults ? { recordDefaults: new Map([...analysis.recordDefaults].map(([key, definition]) =>
+      [key, { ...definition, value: mapRecordFieldValueExpression(definition.value) }])) } : {}),
     mappedRecordCollectionBodies: analysis.mappedRecordCollectionBodies.map((mapped) => ({
       ...mapped,
       expression: mapRecordValueExpression(mapped.expression),

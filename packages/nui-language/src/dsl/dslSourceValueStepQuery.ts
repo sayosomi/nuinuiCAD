@@ -416,6 +416,8 @@ export const queryDslSourceValueStepIntent = (
       const definition = records?.definitionsByStatementId.get(recordIdentity);
       const field = definition?.fields.find(field => field.fieldIndex === selected.field.fieldIndex);
       if (!field) return { kind: "none", needsGraph: true };
+      // An omitted default has no authored value in this constructor.
+      if (selected.defaultOrigin) return { kind: "none" };
       const requiredType = dslRequiredValueTypeOf(field.type);
       const numericMembers = isNumericCollection(requiredType);
       const numeric = requiredType?.kind === "record" ? null : numericAt(selected.valueSpan, numericMembers ? "collection" : "scalar");

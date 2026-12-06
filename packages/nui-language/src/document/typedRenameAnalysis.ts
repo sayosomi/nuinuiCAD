@@ -6,6 +6,7 @@
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import type { DslModuleArgument } from "../dsl/dslTypes";
 import { isModuleShorthandArgument } from "../dsl/dslModuleParser";
+import { planRecordScalarLowering } from "../scalars/recordScalarLowering";
 import type { BindingId } from "../scalars/bindingCatalog";
 import { analyzeTypedBindingRename, type TypedRenameAnalysis, type TypedRenameSpan } from "../scalars/typedRenameAnalysis";
 import { typedRenameReferenceLeaf } from "../scalars/typedRenameOccurrences";
@@ -45,12 +46,26 @@ export const analyzeTypedBindingRenameInDocument = ({
   ));
   const moduleNamespaceTouchesTarget = moduleOccurrencesResult === null ||
     moduleOccurrencesResult.length > 0 || moduleExportNameOverlapsRename;
+  const namespace = compiled.sourceLexicalNamespace;
+  const records = namespace?.recordSemanticAnalysis;
+  const defaults = namespace && records && [...records.definitionsByStatementId.values()].some(definition =>
+    definition.fields.some(field => field.defaultInitializer)
+  ) ? planRecordScalarLowering({ analysis: records, sourceNamespace: namespace }) : undefined;
+  const synthesizedInitializers = defaults ? new Set([
+    ...defaults.initializers.filter(initializer => initializer.sourceStatementIndex !== undefined).map(initializer => initializer.bindingId),
+    ...defaults.foreignDefaultSlots.map(slot => slot.bindingId)
+  ]) : undefined;
+  // A default's source occurrences are collected from its definition by the
+  // semantic index. Runtime field copies are not authored initializers.
+  const authoredScalarProgram = synthesizedInitializers?.size && compiled.scalarProgram
+    ? { ...compiled.scalarProgram, statements: compiled.scalarProgram.statements.filter(statement => !synthesizedInitializers.has(statement.bindingId)) }
+    : compiled.scalarProgram;
   const analysis = analyzeTypedBindingRename({
     catalog: compiled.bindingAnalysis.catalog,
     statements: compiled.statements,
     targetBindingId,
     newName,
-    scalarProgram: compiled.scalarProgram,
+    scalarProgram: authoredScalarProgram,
     propertyBindings: compiled.propertyBindings,
     textTemplates: compiled.textTemplates,
     numericBindings: compiled.numericBindings,

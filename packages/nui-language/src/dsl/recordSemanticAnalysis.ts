@@ -1,5 +1,5 @@
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
-import type { DslDiagnostic, DslDiagnosticPresentation, DslRecordTypeReference, DslSpan, DslStatement } from "./dslTypes";
+import type { DslDiagnostic, DslDiagnosticPresentation, DslRecordField, DslRecordTypeReference, DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import type { SourceLexicalLookupWithExternal, SourceLexicalExternalNamespaceMember } from "./sourceLexicalNamespaceIndex";
@@ -33,6 +33,7 @@ export type RecordFieldSemantic = {
   type: DslValueType;
   nameSpan: DslSpan;
   typeSpan: DslSpan;
+  defaultInitializer?: NonNullable<DslRecordField["defaultInitializer"]>;
 };
 
 export type RecordDefinitionSemantic = {
@@ -56,6 +57,8 @@ export type RecordConstructorFieldSemantic = {
   value: string;
   valueSpan: DslSpan;
   expectedType: DslValueType;
+  /** An omitted field originates at the canonical record definition, not the constructor. */
+  defaultOrigin?: { recordStatementId: RecordTypeIdentity; fieldIndex: number; statementIndex: number; documentId?: import("../document/multiDocumentPrimitives").DocumentId };
 };
 
 export type RecordConstructorSemantic = {
@@ -320,6 +323,23 @@ const constructorCandidate = (
   };
 };
 
+const omittedRecordConstructorField = (
+  definition: RecordDefinitionSemantic,
+  field: RecordFieldSemantic
+): RecordConstructorFieldSemantic[] => {
+  const initializer = field.defaultInitializer;
+  if (!initializer && !isDslOptionalValueType(field.type)) return [];
+  return [{
+    field: field.identity,
+    fieldName: field.name,
+    labelSpan: field.nameSpan,
+    value: initializer?.text ?? "none",
+    valueSpan: initializer?.span ?? field.nameSpan,
+    expectedType: field.type,
+    ...(initializer ? { defaultOrigin: { recordStatementId: definition.statementId, fieldIndex: field.fieldIndex, statementIndex: definition.statementIndex } } : {})
+  }];
+};
+
 export const parseRecordConstructorFields = ({
   initializer,
   initializerSpan,
@@ -396,7 +416,7 @@ export const parseRecordConstructorFields = ({
   }
   for (const field of definition.fields) {
     if (!firstLabel.has(field.name)) {
-      if (isDslOptionalValueType(field.type)) continue;
+      if (field.defaultInitializer || isDslOptionalValueType(field.type)) continue;
       issues.push({
         code: "record-constructor-missing-field",
         span: candidate.nameSpan,
@@ -412,15 +432,7 @@ export const parseRecordConstructorFields = ({
     fields: definition.fields.flatMap((field) => {
       const supplied = fields.find((entry) => entry.field.fieldIndex === field.fieldIndex);
       if (supplied) return [supplied];
-      if (!isDslOptionalValueType(field.type)) return [];
-      return [{
-        field: field.identity,
-        fieldName: field.name,
-        labelSpan: field.nameSpan,
-        value: "none",
-        valueSpan: field.nameSpan,
-        expectedType: field.type
-      }];
+      return omittedRecordConstructorField(definition, field);
     }),
     issues
   };
@@ -632,7 +644,7 @@ const analyzeRecordValueLeaf = ({
   if (targetDefinition) {
     for (const field of targetDefinition.fields) {
       if (!firstLabel.has(field.name)) {
-        if (isDslOptionalValueType(field.type)) continue;
+        if (field.defaultInitializer || isDslOptionalValueType(field.type)) continue;
         diagnostics.push(diagnostic(statement, candidate.nameSpan, "record-constructor-missing-field", `record constructor「${targetDefinition.name}」に必須 field「${field.name}」がありません。`, { record: targetDefinition.name, field: field.name }));
       }
     }
@@ -646,15 +658,7 @@ const analyzeRecordValueLeaf = ({
         ? targetDefinition.fields.flatMap((field) => {
             const supplied = fields.find((entry) => entry.field.fieldIndex === field.fieldIndex);
             if (supplied) return [supplied];
-            if (!isDslOptionalValueType(field.type)) return [];
-            return [{
-              field: field.identity,
-              fieldName: field.name,
-              labelSpan: field.nameSpan,
-              value: "none",
-              valueSpan: field.nameSpan,
-              expectedType: field.type
-            }];
+            return omittedRecordConstructorField(targetDefinition, field);
           })
         : fields
     },
@@ -684,7 +688,8 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
             name: field.name,
             type: field.type,
             nameSpan: field.nameSpan,
-            typeSpan: field.typeSpan
+            typeSpan: field.typeSpan,
+            ...(field.defaultInitializer ? { defaultInitializer: field.defaultInitializer } : {})
           }]
         : []
     );

@@ -874,9 +874,13 @@ legal dependency ordering, constructor field checks, saved dependency authority,
 and source attribution use their ordinary owners. Nested/exported record
 definitions inside a Module or other block remain invalid.
 Definitions and values use the same legal lexical scope and dependency graph.
-Nested arrays and field defaults are not part of nui1 v1. Optional field omission does not
-create field-specific presence state or defaults; it uses the generic `T?` value
-type and `none` rules above.
+Nested arrays are not part of nui1 v1. A field may declare a default as
+`name: T = initializer`, where the initializer is an ordinary immutable value
+expression assignable to `T`. Defaults use the original record definition's
+lexical scope and existing dependencies, including through a saved import or
+facade. They cannot implicitly refer to another field. Every default is
+statically checked, even if a particular constructor overrides it; only an
+omitted field selects its default for evaluation.
 
 A record value is declared with `const` and either a named-field constructor or
 a whole-record reference:
@@ -911,8 +915,10 @@ below when the source and result element types are exact nominal record
 identities. Optional record fields and optional result values use the same
 immutable value model described above.
 
-Constructors are named-only and must provide every non-optional field exactly
-once; optional fields may be supplied at most once or omitted. The
+Constructors are named-only and each field may be supplied at most once.
+An explicit argument wins, including an explicit `none` for `T?`. An omitted
+field uses its declared default, otherwise ordinary `none` for `T?`; omitting
+a required field without a default is an error. The
 constructor name and the declared type must identify the same record definition;
 record values are declared with `const`. A record value can be referenced
 as a whole with `name` or read through a scalar field such as `first.x`.

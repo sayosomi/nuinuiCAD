@@ -783,6 +783,20 @@ describe("queryDslCompletion", () => {
     });
   });
 
+  it("#1658 keeps defaulted fields available as explicit constructor overrides", () => {
+    const source = [
+      "nui 1",
+      'record Pair(x: number = 7, label: string = "base")',
+      "const omitted: Pair = Pair()",
+      'const explicit: Pair = Pair(x: 12, label: "shown")'
+    ].join("\n");
+    const empty = exactQuery(source, "const omitted: Pair = Pair()", "const omitted: Pair = Pair(".length);
+    expect(labels(empty)).toEqual(expect.arrayContaining(["x", "label"]));
+    const partial = exactQuery(source, 'const explicit: Pair = Pair(x: 12, label: "shown")',
+      "const explicit: Pair = Pair(x: 12, ".length);
+    expect(labels(partial)).toEqual(["label"]);
+  });
+
   it("completes Module record parameters, guarded optional records, inline constructors, and exports", () => {
     const source = [
       "nui 1",

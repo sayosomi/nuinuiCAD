@@ -4,6 +4,7 @@ import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
 import type {
   RecordDefinitionSemantic,
   RecordFieldSemantic,
+  RecordConstructorFieldSemantic,
   RecordFieldIdentity,
   RecordSemanticAnalysis,
   RecordTypeIdentity,
@@ -41,6 +42,7 @@ export type RecordScalarFieldInitializer = {
   sourceOrder: number;
   raw: string;
   span: DslSpan;
+  sourceStatementIndex?: number;
   expectedType: ScalarExpressionType;
   /** Projected scalar AST for a record-valued control-flow initializer. */
   ast?: ScalarExpressionAst;
@@ -68,11 +70,40 @@ export type RecordScalarControlFlowProjection = {
   shells: readonly RecordScalarControlFlowShell[];
 };
 
+export const recordDefaultKeyFor = (recordStatementId: RecordTypeIdentity, fieldIndex: number): BindingId =>
+  `record-default:${JSON.stringify([recordStatementId, fieldIndex])}` as BindingId;
+
+export type ForeignRecordDefaultSlot = {
+  bindingId: BindingId;
+  defaultKey: BindingId;
+  statementIndex: number;
+};
+
+export type DeferredRecordDefaultProjection = {
+  bindingId: BindingId;
+  recordValueStatementId: RecordValueIdentity;
+  fieldName: string;
+  fieldPath: readonly RecordFieldIdentity[];
+  type: ScalarExpressionType;
+  statementIndex: number;
+};
+
+const recordValueUsesDefault = (value: RecordValueExpressionSemantic | null): boolean => {
+  if (!value) return false;
+  if (value.kind === "constructor") return value.constructor.fields.some(field => field.defaultOrigin !== undefined);
+  if (value.kind === "if") return recordValueUsesDefault(value.thenBranch) || recordValueUsesDefault(value.elseBranch);
+  if (value.kind === "match") return value.arms.some(arm => recordValueUsesDefault(arm.expression));
+  if (value.kind === "coalesce") return recordValueUsesDefault(value.left) || recordValueUsesDefault(value.right);
+  return false;
+};
+
 export type RecordScalarLoweringPlan = {
   /** Constructor-owned field slots only. Alias values intentionally add no storage. */
   bindingSeeds: readonly BindingSeed[];
   /** Exact authored constructor field expressions, in record declaration order. */
   initializers: readonly RecordScalarFieldInitializer[];
+  foreignDefaultSlots: readonly ForeignRecordDefaultSlot[];
+  deferredDefaultProjections: readonly DeferredRecordDefaultProjection[];
   /** Every lowerable record value, including aliases, mapped to its backing scalar slots. */
   fieldBindingIdsByValueStatementId: ReadonlyMap<RecordValueIdentity, ReadonlyMap<number, BindingId>>;
   /** Scalar backing for nested record member paths. */
@@ -417,6 +448,8 @@ export const planRecordScalarLowering = ({
   const seedOrderByStatement = new Map<number, number>();
   const nextSeedOrder = (index: number) => { const order = seedOrderByStatement.get(index) ?? 0; seedOrderByStatement.set(index, order + 1); return order; };
   const initializers: RecordScalarFieldInitializer[] = [];
+  const foreignDefaultSlots: ForeignRecordDefaultSlot[] = [];
+  const deferredDefaultProjections: DeferredRecordDefaultProjection[] = [];
   const fieldBindingIdsByValueStatementId = new Map<RecordValueIdentity, ReadonlyMap<number, BindingId>>();
   const fieldBindingIdsByAccessPathByValueStatementId = new Map<RecordValueIdentity, ReadonlyMap<string, BindingId>>();
   const unresolvedValueStatementIds: RecordValueIdentity[] = [];
@@ -442,14 +475,20 @@ export const planRecordScalarLowering = ({
   });
 
   const constructorFieldAtPath = (
-    constructorFields: readonly { field: RecordFieldIdentity; value: string; valueSpan: DslSpan; expectedType: import("../dsl/dslValueTypes").DslValueType }[],
+    constructorFields: readonly RecordConstructorFieldSemantic[],
     path: readonly RecordFieldIdentity[]
-  ): { field: { field: RecordFieldIdentity; value: string; valueSpan: DslSpan; expectedType: import("../dsl/dslValueTypes").DslValueType }; path: readonly RecordFieldIdentity[]; ast?: ScalarExpressionAst } | null => {
+  ): { field: RecordConstructorFieldSemantic; path: readonly RecordFieldIdentity[]; ast?: ScalarExpressionAst } | null => {
     let fields = constructorFields;
-    let current: { field: RecordFieldIdentity; value: string; valueSpan: DslSpan; expectedType: import("../dsl/dslValueTypes").DslValueType } | null = null;
+    let inheritedDefaultOrigin: RecordConstructorFieldSemantic["defaultOrigin"];
+    let current: RecordConstructorFieldSemantic | null = null;
     for (const [index, wanted] of path.entries()) {
       current = fields.find((candidate) => candidate.field.fieldIndex === wanted.fieldIndex) ?? null;
       if (!current) return null;
+      const origin = current.defaultOrigin ?? inheritedDefaultOrigin;
+      if (origin) {
+        if (!current.defaultOrigin) current = { ...current, defaultOrigin: origin };
+        inheritedDefaultOrigin = origin;
+      }
       if (index === path.length - 1) return { field: current, path };
       if (current.value === "none") return { field: current, path, ast: { kind: "noneLiteral", span: current.valueSpan } };
       const recordType = dslRequiredValueTypeOf(current.expectedType);
@@ -522,10 +561,11 @@ export const planRecordScalarLowering = ({
       const pathBindings = new Map<string, BindingId>();
       let complete = true;
       let diagnosticOwnerAssigned = false;
+      const hasDefinitionSiteLeaves = recordValueUsesDefault(value.valueExpression);
       for (const { field, path, type: expectedType } of scalarFieldPathsFor(definition)) {
         const bindingId = recordScalarBindingIdForPath(value.statementId, path);
-        const ast = projectRecordFieldExpression(value.valueExpression, field, path);
-        if (!ast) {
+        const ast = hasDefinitionSiteLeaves ? null : projectRecordFieldExpression(value.valueExpression, field, path);
+        if (!ast && !hasDefinitionSiteLeaves) {
           complete = false;
           continue;
         }
@@ -546,6 +586,16 @@ export const planRecordScalarLowering = ({
           resolutionMode: "preResolvedOnly",
           catalogOrder: "source"
         });
+        if (hasDefinitionSiteLeaves) {
+          // The ordinary root AST projection cannot own both caller and
+          // definition scopes. Lower the resolved semantic tree as a unit.
+          deferredDefaultProjections.push({
+            bindingId, recordValueStatementId: value.statementId, fieldName: field.name,
+            fieldPath: path, type: expectedType, statementIndex: value.statementIndex
+          });
+          continue;
+        }
+        if (!ast) continue;
         const diagnosticOwner = !diagnosticOwnerAssigned;
         diagnosticOwnerAssigned = true;
         initializers.push({
@@ -602,6 +652,16 @@ export const planRecordScalarLowering = ({
           resolutionMode: "preResolvedOnly",
           catalogOrder: "source"
         });
+        const origin = constructorField.field.defaultOrigin;
+        // A defining document's statement indexes are never caller indexes.
+        // The graph runtime installs its compiled initializer, not source text.
+        if (origin && analysis.definitionsByStatementIndex.get(origin.statementIndex)?.statementId !== origin.recordStatementId) {
+          foreignDefaultSlots.push({
+            bindingId, defaultKey: recordDefaultKeyFor(origin.recordStatementId, origin.fieldIndex),
+            statementIndex: value.statementIndex
+          });
+          continue;
+        }
         initializers.push({
           bindingId,
           recordValueStatementId: value.statementId,
@@ -612,6 +672,7 @@ export const planRecordScalarLowering = ({
           sourceOrder: field.fieldIndex,
           raw: constructorField.field.value,
           span: constructorField.field.valueSpan,
+          ...(constructorField.field.defaultOrigin ? { sourceStatementIndex: constructorField.field.defaultOrigin.statementIndex } : {}),
           expectedType,
           // Omitted optional fields have no authored expression span. Keep
           // the canonical absence AST rather than reparsing the field name.
@@ -660,6 +721,8 @@ export const planRecordScalarLowering = ({
   return {
     bindingSeeds,
     initializers,
+    foreignDefaultSlots,
+    deferredDefaultProjections,
     fieldBindingIdsByValueStatementId,
     fieldBindingIdsByAccessPathByValueStatementId,
     unresolvedValueStatementIds
@@ -1372,19 +1435,48 @@ export const prepareRecordScalarExpression = ({
   };
 };
 
+/** A composed field expression can combine tokens from different source
+ * statements. The typechecker indexes expression occurrences by span start.
+ * Give a projected default a disjoint virtual interval before composing it
+ * with the caller's condition or arms. Canonical target metadata keeps its
+ * original, qualified source ownership; the definition's own AST is unchanged. */
+const shiftRecordDefaultOperand = (expression: ModuleScalarExpressionSemantic, offset: number): ModuleScalarExpressionSemantic => {
+  const shift = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(shift);
+    if (!value || typeof value !== "object") return value;
+    const object = value as Record<string, unknown>;
+    if (Object.keys(object).length === 2 && typeof object.start === "number" && typeof object.end === "number") {
+      return { start: object.start + offset, end: object.end + offset };
+    }
+    return Object.fromEntries(Object.entries(object).map(([key, item]) => [key, key === "target" ? item : shift(item)]));
+  };
+  return shift(expression) as ModuleScalarExpressionSemantic;
+};
+
+type RecordProjectionPosition = { next: number };
+
 /** Shared semantic field projection for Module analysis and lazy constructors.
  * A nested record reference retains its original owner and remaining field path. */
 export const moduleRecordFieldExpressionFor = (
   expression: ModuleRecordValueExpressionSemantic,
-  field: { identity: RecordFieldIdentity; name: string; type: ScalarExpressionType; fieldPath?: readonly RecordFieldIdentity[] }
+  field: { identity: RecordFieldIdentity; name: string; type: ScalarExpressionType; fieldPath?: readonly RecordFieldIdentity[] },
+  position?: RecordProjectionPosition,
+  inheritedDefault = false
 ): ModuleScalarExpressionSemantic | null => {
   const fieldPath = field.fieldPath ?? [field.identity];
   if (expression.kind === "constructor") {
     const current = expression.constructor.fields.find(candidate => candidate.field.fieldIndex === fieldPath[0]?.fieldIndex);
-    if (fieldPath.length === 1) return current?.expression ?? null;
+    const fromDefault = inheritedDefault || Boolean(current?.defaultOrigin);
+    if (fieldPath.length === 1) {
+      const operand = current?.expression;
+      if (!operand || !position || !fromDefault) return operand ?? null;
+      const offset = position.next - operand.ast.span.start;
+      position.next = operand.ast.span.end + offset + 1;
+      return shiftRecordDefaultOperand(operand, offset);
+    }
     const nested = current?.valueExpression;
     return nested?.kind === "record" && nested.expression
-      ? moduleRecordFieldExpressionFor(nested.expression, { ...field, fieldPath: fieldPath.slice(1) }) : null;
+      ? moduleRecordFieldExpressionFor(nested.expression, { ...field, fieldPath: fieldPath.slice(1) }, position, fromDefault) : null;
   }
   if (expression.kind === "reference" || expression.kind === "collectionIndex") {
     const reference = expression.reference;
@@ -1461,8 +1553,9 @@ export const moduleRecordFieldExpressionFor = (
     };
   }
   if (expression.kind === "if") {
-    const thenBranch = expression.thenBranch ? moduleRecordFieldExpressionFor(expression.thenBranch, field) : null;
-    const elseBranch = expression.elseBranch ? moduleRecordFieldExpressionFor(expression.elseBranch, field) : null;
+    const virtual = position ?? { next: expression.span.end + 1 };
+    const thenBranch = expression.thenBranch ? moduleRecordFieldExpressionFor(expression.thenBranch, field, virtual, inheritedDefault) : null;
+    const elseBranch = expression.elseBranch ? moduleRecordFieldExpressionFor(expression.elseBranch, field, virtual, inheritedDefault) : null;
     return expression.condition && thenBranch && elseBranch
       ? {
           ast: {
@@ -1482,10 +1575,11 @@ export const moduleRecordFieldExpressionFor = (
   if (expression.kind === "none") return { ast: { kind: "noneLiteral", span: expression.span }, type: field.type,
     references: [], geometryProperties: [], geometryBuiltinArguments: [] };
   if (expression.kind === "coalesce") return null;
+  const virtual = position ?? { next: expression.span.end + 1 };
   const arms = expression.arms.map((arm) => ({
     label: arm.label,
     labelSpan: arm.labelSpan,
-    expression: arm.expression ? moduleRecordFieldExpressionFor(arm.expression, field) : null
+    expression: arm.expression ? moduleRecordFieldExpressionFor(arm.expression, field, virtual, inheritedDefault) : null
   }));
   return expression.scrutinee && arms.every((arm) => arm.expression)
     ? {

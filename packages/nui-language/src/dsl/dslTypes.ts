@@ -124,6 +124,7 @@ export type DslRecordField = {
   type: DslValueType | null;
   typeSpan: DslSpan | null;
   choiceOptionSpans: readonly DslSpan[];
+  defaultInitializer?: { text: string; span: DslSpan; physicalSpan?: DslPhysicalSpan | null };
   namePhysicalSpan?: DslPhysicalSpan | null;
   typePhysicalSpan?: DslPhysicalSpan | null;
 };

@@ -55,3 +55,365 @@ for (const rootName of ["root.nui", "same-document.nui", "wrappers.nui"]) it(`pr
 it("same-document control uses the ordinary compiler", () => {
   expect(() => fixtureFromSource(read("same-document.nui"))).not.toThrow();
 });
+
+it.each([false, true])("#1658 record construction (defaulted=%s) uses the correct values", async (defaulted) => {
+  const source = [
+    "nui 1",
+    "const pad: number = 5",
+    defaulted ? "record Seam(wide: number = pad + 2, narrow: number = 1)" : "record Seam(wide: number, narrow: number)",
+    defaulted ? "const a: Seam = Seam()" : "const a: Seam = Seam(wide: 7, narrow: 1)",
+    defaulted ? "const b: Seam = Seam(wide: 10)" : "const b: Seam = Seam(wide: 10, narrow: 1)",
+    "const firstWide: number = a.wide",
+    "const firstNarrow: number = a.narrow",
+    "const secondWide: number = b.wide",
+    "const secondNarrow: number = b.narrow"
+  ].join("\n");
+  const fixture = fixtureFromSource(source);
+  const compiled = fixture.compiled!.doc;
+  const options = buildEvaluationOptions({ compiledDocument: compiled });
+  const prepared = prepareRustEvaluation(fixture.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const expected = { firstWide: 7, firstNarrow: 1, secondWide: 10, secondNarrow: 1 };
+  const reference = evaluateElementsReferencePayload(fixture.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    for (const [name, value] of Object.entries(expected)) {
+      const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+      expect(binding, name).toBeDefined();
+      expect(result.computedScalarBindings?.get(binding!.id), name).toMatchObject({
+        status: "ok", value: { kind: "number", value }
+      });
+    }
+  }
+});
+
+it("#1658 checks an overridden initializer at the definition site", () => {
+  const source = [
+    "nui 1",
+    'record Seam(wide: number = "wrong")',
+    "const a: Seam = Seam(wide: 12)"
+  ].join("\n");
+  expect(() => fixtureFromSource(source)).toThrow(/scalar-type-mismatch/);
+});
+
+it("#1658 resolves a same-document default before a Module caller's shadowing parameter", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "const pad: number = 5",
+    "record Seam(wide: number = pad + 2)",
+    "module Draft(pad: number) {",
+    "  const seam: Seam = Seam()",
+    "  export const width: number = seam.wide",
+    "}",
+    "instance Front = Draft(pad: 100)",
+    "const result: number = Front::width"
+  ].join("\n"));
+  const compiled = fixture.compiled!.doc;
+  const options = buildEvaluationOptions({ compiledDocument: compiled });
+  const prepared = prepareRustEvaluation(fixture.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "result");
+  expect(binding).toBeDefined();
+  const reference = evaluateElementsReferencePayload(fixture.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({
+      status: "ok", value: { kind: "number", value: 7 }
+    });
+  }
+});
+
+it("#1658 keeps explicit none and skips a runtime-invalid default when overridden", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "record Seam(wide: number? = 7, narrow: number = 1 / 0)",
+    "const seam: Seam = Seam(wide: none, narrow: 12)",
+    "const width: number = seam.wide ?? 99",
+    "const narrow: number = seam.narrow"
+  ].join("\n"));
+  const compiled = fixture.compiled!.doc;
+  const options = buildEvaluationOptions({ compiledDocument: compiled });
+  const prepared = prepareRustEvaluation(fixture.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const reference = evaluateElementsReferencePayload(fixture.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    for (const [name, value] of Object.entries({ width: 99, narrow: 12 })) {
+      const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+      expect(binding, name).toBeDefined();
+      expect(result.computedScalarBindings?.get(binding!.id), name).toMatchObject({
+        status: "ok", value: { kind: "number", value }
+      });
+    }
+  }
+});
+
+it.each([[7, false], [13, false], [7, true]])("#1658 uses the saved definition through a facade (width=%s, module=%s)", async (width, module) => {
+  const root = [
+    "nui 1",
+    'import "./facade.nui" as F',
+    "const pad: number = 101",
+    ...(module ? [
+      "module Draft(seam: F::Seam) {",
+      "  export const width: number = seam.wide",
+      "}",
+      "instance Front = Draft(seam: F::Seam())",
+      "const result: number = Front::width"
+    ] : [
+      "const seam: F::Seam = F::Seam()",
+      "const result: number = seam.wide"
+    ])
+  ].join("\n");
+  const { graph, analysis, compiled, errors } = await buildRecordImport(root, {
+    "seam.nui": ["nui 1", `const pad: number = ${width - 2}`, "export record Seam(wide: number = pad + 2)"].join("\n"),
+    "facade.nui": ["nui 1", 'import "./seam.nui" as S', "export S::Seam"].join("\n")
+  });
+  expect(graph.valid, JSON.stringify([...graph.nodes.values()].map(node => ({ id: node.documentId, source: node.sourceDiagnostics, api: node.publicApiDiagnostics, imports: node.imports })))).toBe(true);
+  expect(analysis.valid, JSON.stringify(analysis.diagnostics)).toBe(true);
+  expect(errors).toEqual([]);
+  if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error("fixture failed to compile");
+  const doc = { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion };
+  const options = buildEvaluationOptions({ compiledDocument: doc });
+  const prepared = prepareRustEvaluation(doc.document.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "result");
+  expect(binding).toBeDefined();
+  const reference = evaluateElementsReferencePayload(doc.document.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({
+      status: "ok", value: { kind: "number", value: width }
+    });
+  }
+});
+
+it("#1658 materializes point, nested record, and collection defaults", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "const pad: number = 6",
+    "record Corner(width: number = pad)",
+    "record Seam(origin: point = coordinate(x: pad, y: 8), corner: Corner = Corner(), xs: number[] = [pad, 12])",
+    "const seam: Seam = Seam()",
+    "const width: number = seam.corner.width",
+    "const count: number = seam.xs.length",
+    "point Result = coordinate(x: seam.origin.x, y: seam.origin.y)"
+  ].join("\n"));
+  const compiled = fixture.compiled!.doc;
+  const options = buildEvaluationOptions({ compiledDocument: compiled });
+  const prepared = prepareRustEvaluation(fixture.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const reference = evaluateElementsReferencePayload(fixture.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    for (const [name, value] of Object.entries({ width: 6, count: 2 })) {
+      const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+      expect(binding, name).toBeDefined();
+      expect(result.computedScalarBindings?.get(binding!.id), name).toMatchObject({
+        status: "ok", value: { kind: "number", value }
+      });
+    }
+    const point = fixture.elements.find(element => element.name === "Result");
+    expect(point).toBeDefined();
+    expect(result.computedGeometry.get(point!.id)).toMatchObject({ x: 6, y: 8 });
+  }
+});
+
+it("#1658 preserves imported structural defaults and private field dependencies", async () => {
+  const root = [
+    "nui 1",
+    'import "./seam.nui" as S',
+    "const pad: number = 101",
+    "const seam: S::Seam = S::Seam()",
+    "const width: number = seam.corner.width",
+    "const count: number = seam.xs.length",
+    "point Result = coordinate(x: seam.origin.x, y: seam.origin.y)"
+  ].join("\n");
+  const { graph, analysis, compiled, errors } = await buildRecordImport(root, {
+    "seam.nui": [
+      "nui 1",
+      "const pad: number = 6",
+      "record Corner(width: number = pad)",
+      "export record Seam(origin: point = coordinate(x: pad, y: 8), corner: Corner = Corner(), xs: number[] = [pad, 12])"
+    ].join("\n")
+  });
+  expect(graph.valid).toBe(true);
+  expect(analysis.valid, JSON.stringify(analysis.diagnostics)).toBe(true);
+  expect(errors).toEqual([]);
+  if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error("fixture failed to compile");
+  const doc = { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion };
+  const options = buildEvaluationOptions({ compiledDocument: doc });
+  const prepared = prepareRustEvaluation(doc.document.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const reference = evaluateElementsReferencePayload(doc.document.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    for (const [name, value] of Object.entries({ width: 6, count: 2 })) {
+      const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+      expect(binding, name).toBeDefined();
+      expect(result.computedScalarBindings?.get(binding!.id), name).toMatchObject({
+        status: "ok", value: { kind: "number", value }
+      });
+    }
+    const point = doc.document.elements.find(element => element.name === "Result");
+    expect(point).toBeDefined();
+    expect(result.computedGeometry.get(point!.id)).toMatchObject({ x: 6, y: 8 });
+  }
+});
+
+it("#1658 gives line, path, and choice defaults their declared immutable value semantics", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "record Cut(",
+    "  edge: line = segment(start: (0, 0), end: (3, 4)),",
+    "  outline: path = polyline(points: [(0, 0), (3, 0), (3, 4)], closed: false),",
+    "  side: choice(left, right) = @left,",
+    ")",
+    "const cut: Cut = Cut()",
+    "const length: number = cut.edge.length",
+    "const outlineLength: number = cut.outline.length",
+    "const firstSide: boolean = cut.side == @left"
+  ].join("\n"));
+  const compiled = fixture.compiled!.doc;
+  const options = buildEvaluationOptions({ compiledDocument: compiled });
+  const prepared = prepareRustEvaluation(fixture.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const reference = evaluateElementsReferencePayload(fixture.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    for (const [name, expected] of Object.entries({
+      length: { kind: "number", value: 5 },
+      outlineLength: { kind: "number", value: 7 },
+      firstSide: { kind: "boolean", value: true }
+    })) {
+      const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+      expect(binding, name).toBeDefined();
+      expect(result.computedScalarBindings?.get(binding!.id), name).toMatchObject({ status: "ok", value: expected });
+    }
+  }
+});
+
+it("#1658 reports an invalid saved default even when the importing constructor overrides it", async () => {
+  const source = [
+    "nui 1",
+    'import "./seam.nui" as S',
+    "const seam: S::Seam = S::Seam(width: 12)"
+  ].join("\n");
+  const { analysis } = await buildRecordImport(source, {
+    "seam.nui": 'nui 1\nexport record Seam(width: number = "not a number")'
+  });
+  expect(analysis.valid).toBe(false);
+  expect(JSON.stringify(analysis.diagnostics)).toContain("scalar-type-mismatch");
+});
+
+it("#1658 preserves the defining scope inside a record-valued conditional", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "const pad: number = 7",
+    "record Seam(width: number = pad)",
+    "group G {",
+    "  const pad: number = 100",
+    "  const first: Seam = if (true) {",
+    "    Seam()",
+    "  } else {",
+    "    Seam(width: 3)",
+    "  }",
+    "  const width: number = first.width",
+    "  point Result = coordinate(x: width, y: 0)",
+    "}"
+  ].join("\n"));
+  const compiled = fixture.compiled!.doc;
+  const options = buildEvaluationOptions({ compiledDocument: compiled });
+  const prepared = prepareRustEvaluation(fixture.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const reference = evaluateElementsReferencePayload(fixture.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    const point = fixture.elements.find(element => element.name === "Result");
+    expect(point).toBeDefined();
+    expect(result.computedGeometry.get(point!.id)).toMatchObject({ x: 7, y: 0 });
+  }
+});
+
+it.each(["match", "for"] as const)("#1658 defaults remain bound through %s and a whole-record alias", async (mode) => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "const pad: number = 7",
+    "record Seam(width: number = pad)",
+    "group G {",
+    "  const pad: number = 100",
+    ...(mode === "match" ? [
+      "  const side: choice(left, right) = @left",
+      "  const first: Seam = match side {",
+      "    @left => Seam()",
+      "    @right => Seam(width: 3)",
+      "  }"
+    ] : [
+      "  const src: Seam[] = [Seam(width: 1), Seam(width: 2)]",
+      "  const mapped: Seam[] = for item in src { Seam() }",
+      "  const first: Seam = mapped[1]"
+    ]),
+    "  const aliased: Seam = first",
+    "  point Result = coordinate(x: aliased.width, y: 0)",
+    "}"
+  ].join("\n"));
+  const options = buildEvaluationOptions({ compiledDocument: fixture.compiled!.doc });
+  const prepared = prepareRustEvaluation(fixture.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const reference = evaluateElementsReferencePayload(fixture.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    const point = fixture.elements.find(element => element.name === "Result");
+    expect(point).toBeDefined();
+    expect(result.computedGeometry.get(point!.id)).toMatchObject({ x: 7, y: 0 });
+  }
+});
+
+it("#1658 does not conflate identically positioned geometry reads in a caller condition and a default", async () => {
+  const definition = "record Seam(width: number = Edge.length)";
+  const condition = "const firstLong: Seam = if (Edge.length > 50) {";
+  expect(definition.indexOf("Edge")).toBe(condition.indexOf("Edge"));
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "line Edge = segment(start: (0, 0), end: (7, 0))",
+    definition,
+    "group G {",
+    "  line Edge = segment(start: (0, 0), end: (100, 0))",
+    `  ${condition}`,
+    "    Seam()",
+    "  } else {",
+    "    Seam(width: 3)",
+    "  }",
+    "  point Result = coordinate(x: firstLong.width, y: 0)",
+    "}"
+  ].join("\n"));
+  const options = buildEvaluationOptions({ compiledDocument: fixture.compiled!.doc });
+  const prepared = prepareRustEvaluation(fixture.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const reference = evaluateElementsReferencePayload(fixture.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    const point = fixture.elements.find(element => element.name === "Result");
+    expect(point).toBeDefined();
+    expect(result.computedGeometry.get(point!.id)).toMatchObject({ x: 7, y: 0 });
+  }
+});

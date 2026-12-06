@@ -510,6 +510,11 @@ export type ModuleRecordFieldValueExpressionSemantic =
   | { kind: "record"; expression: ModuleRecordValueExpressionSemantic | null }
   | { kind: "collection"; valueType: DslArrayValueType; value: DslArraySemanticValue<GenericArraySourceTarget> | null };
 
+export type ModuleRecordDefaultSemantic = {
+  value: ModuleRecordFieldValueExpressionSemantic;
+  documentId?: DocumentId;
+};
+
 export type ModuleRecordReferenceSemantic = {
   source: string;
   span: DslSpan;
@@ -1184,6 +1189,7 @@ export type ModuleSemanticAnalysis = {
   rootGeometryReferencesByStatementId: ReadonlyMap<StatementIdentity, readonly ModuleGeometryReferenceSite[]>;
   /** Source-only nominal-record values, including projected control flow. */
   rootRecordValuesByStatementId: ReadonlyMap<StatementIdentity, ModuleRecordValueSemantic>;
+  recordDefaults?: ReadonlyMap<BindingId, ModuleRecordDefaultSemantic>;
   /** Source-only immutable single-geometry values, including Module locals. */
   geometryValues: readonly ModuleGeometryValueSemantic[];
   /** Pure construction leaves used by immutable geometry-carry next plans.
@@ -1232,6 +1238,7 @@ export type ModuleSemanticAnalysisInput = {
   externalModuleResolver?: (member: SourceLexicalExternalNamespaceMember) => ExternalModuleSemanticTarget | null;
   /** Nested exported record fields retain their defining document's catalog. */
   externalRecordDefinitionResolver?: (documentId: DocumentId, identity: RecordTypeIdentity) => RecordDefinitionSemantic | undefined;
+  externalRecordDefaultResolver?: (key: BindingId) => ModuleRecordDefaultSemantic | undefined;
   /** Construction metadata is compiler-owned. The semantic pass asks this
    * narrow adapter for the source argument and its canonical runtime key; it
    * never reparses a declaration to discover the construction interface. */

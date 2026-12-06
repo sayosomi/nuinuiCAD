@@ -65,7 +65,13 @@ const recordStatementToDslStatement = (
   fields: parsed.fields.map((field) => ({
     ...field,
     namePhysicalSpan: project(field.nameSpan),
-    typePhysicalSpan: field.typeSpan ? project(field.typeSpan) : null
+    typePhysicalSpan: field.typeSpan ? project(field.typeSpan) : null,
+    ...(field.defaultInitializer ? {
+      defaultInitializer: {
+        ...field.defaultInitializer,
+        physicalSpan: project(field.defaultInitializer.span)
+      }
+    } : {})
   }))
 });
 

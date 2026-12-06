@@ -90,12 +90,15 @@ const fieldFromArg = (
 
   const equals = topLevelEquals(source, arg.valueSpan);
   const typeSpan = trimSpan(source, arg.valueSpan.start, equals >= 0 ? equals : arg.valueSpan.end);
-  if (equals >= 0) {
-    const defaultSpan = trimSpan(source, equals + 1, arg.valueSpan.end);
+  const defaultSpan = equals < 0 ? null : trimSpan(source, equals + 1, arg.valueSpan.end);
+  const defaultInitializer = defaultSpan && defaultSpan.start < defaultSpan.end
+    ? { text: source.slice(defaultSpan.start, defaultSpan.end), span: defaultSpan }
+    : undefined;
+  if (equals >= 0 && !defaultInitializer) {
     diagnostics.push({
-      message: "record field default は v1 では使用できません。",
-      span: defaultSpan.start < defaultSpan.end ? defaultSpan : { start: equals, end: equals + 1 },
-      code: "record-field-default-unsupported"
+      message: "record field default の式が必要です。",
+      span: { start: equals, end: equals + 1 },
+      code: "record-field-missing-default"
     });
   }
   if (typeSpan.start === typeSpan.end) {
@@ -121,7 +124,8 @@ const fieldFromArg = (
     nameSpan: arg.keySpan,
     type: parsedType.type,
     typeSpan,
-    choiceOptionSpans: parsedType.choiceOptionSpans
+    choiceOptionSpans: parsedType.choiceOptionSpans,
+    ...(defaultInitializer ? { defaultInitializer } : {})
   };
 };
 
