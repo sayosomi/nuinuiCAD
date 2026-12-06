@@ -2,6 +2,7 @@ import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import type { AdditionalRecordScalarPropertyResolution } from "../scalars/recordScalarLowering";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import type { BindingSeed, SourceNamespaceBindingResolver } from "../scalars/bindingCatalog";
+import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import type { AdditionalScalarInitializer } from "../scalars/typedDeclarationAnalysis";
 import type { CadElement } from "../types/geometry";
 import { constructionInputMetadata } from "./dslConstructionInputMetadata";
@@ -12,7 +13,7 @@ import type { DslStatement } from "./dslTypes";
 const ROOT_NUMERIC_INPUT_BINDING_PREFIX = "binding:numeric-construction-input:";
 export const isRootNumericConstructionInputBinding = (id: string): boolean => id.startsWith(ROOT_NUMERIC_INPUT_BINDING_PREFIX);
 
-/** Root scalar backing slots for referenced authored numeric constructor args.
+/** Document scalar backing slots for referenced authored numeric constructor args.
  * The declaration owns the initializer and lexical scope; the consuming
  * expression references the slot through the existing binding graph. */
 export const rootNumericConstructionInputs = ({
@@ -23,7 +24,34 @@ export const rootNumericConstructionInputs = ({
   elementForStatement: (index: number) => CadElement | undefined;
   include: (statement: DslStatement, index: number) => boolean;
 }) => {
-  const scopeId = namespace.scopeIndex.rootScopeId;
+  const { scopeIndex } = namespace;
+  const rootScopeId = scopeIndex.rootScopeId;
+  const ordinaryScopeById = new Map<ScopeId, boolean>([[rootScopeId, true]]);
+  const ordinaryScopeFor = (statementIndex: number): ScopeId | undefined => {
+    const scopeId = scopeIndex.scopeOfStatement.get(statementIndex);
+    if (scopeId === undefined) return undefined;
+    // A plain group inside a generated, Module, or other special scope
+    // still needs that scope's own binding/occurrence identity.
+    const pending: ScopeId[] = [];
+    let candidate: ScopeId | null = scopeId;
+    let ordinary = false;
+    while (candidate !== null) {
+      const cached = ordinaryScopeById.get(candidate);
+      if (cached !== undefined) {
+        ordinary = cached;
+        break;
+      }
+      const scope = scopeIndex.scopes.get(candidate);
+      if (scope?.kind !== "group") {
+        ordinaryScopeById.set(candidate, false);
+        break;
+      }
+      pending.push(candidate);
+      candidate = scope.parentId;
+    }
+    for (const id of pending) ordinaryScopeById.set(id, ordinary);
+    return ordinary ? scopeId : undefined;
+  };
   const bindingSeeds = new Map<string, BindingSeed>();
   const elementByStatement = new Map<number, CadElement | undefined>();
   const schemaElementFor = (index: number) => {
@@ -32,7 +60,7 @@ export const rootNumericConstructionInputs = ({
   };
   const initializers = new Map<string, AdditionalScalarInitializer>();
   const resolve = (source: string, index: number) => {
-    if (namespace.scopeIndex.scopeOfStatement.get(index) !== scopeId) return null;
+    if (ordinaryScopeFor(index) === undefined) return null;
     const parsed = parseDslSourceReference(source);
     if (parsed.kind !== "valid") return null;
     const { property, occurrenceIndex, path } = parsed.reference;
@@ -42,11 +70,12 @@ export const rootNumericConstructionInputs = ({
     if (lookup.kind !== "resolved") return null;
     const { declaration } = lookup;
     const statement = statements[declaration.statementIndex];
-    if (declaration.kind !== "geometry" || !statement || !include(statement, declaration.statementIndex) ||
-        namespace.scopeIndex.scopeOfStatement.get(declaration.statementIndex) !== scopeId) return null;
+    const ownerScopeId = ordinaryScopeFor(declaration.statementIndex);
+    if (declaration.kind !== "geometry" || !statement || ownerScopeId === undefined ||
+        !include(statement, declaration.statementIndex)) return null;
     const metadata = constructionInputMetadata(statement, argument, schemaElementFor(declaration.statementIndex));
     if (metadata.kind !== "number" || !metadata.authored?.source) return null;
-    return { declaration, metadata };
+    return { declaration, metadata, ownerScopeId };
   };
   const idFor = (owner: NonNullable<ReturnType<typeof resolve>>) =>
     ROOT_NUMERIC_INPUT_BINDING_PREFIX + JSON.stringify([owner.declaration.statementId, owner.metadata.parameterKey]);
@@ -63,7 +92,7 @@ export const rootNumericConstructionInputs = ({
       const statementIndex = owner.declaration.statementIndex;
       bindingSeeds.set(id, {
         id, kind: "typed", name: id, nameSpan: null, statementIndex, sourceOrder: owner.metadata.authored.sourceSpan.start,
-        effectiveScopeId: scopeId, visibility: { kind: "typed", scopeId }, mutability: "const",
+        effectiveScopeId: owner.ownerScopeId, visibility: { kind: "typed", scopeId: owner.ownerScopeId }, mutability: "const",
         declaredType: { kind: "number" }, declarationVersionId: id,
         resolutionMode: "preResolvedOnly", catalogOrder: "source"
       });
@@ -71,7 +100,7 @@ export const rootNumericConstructionInputs = ({
     }
   };
   statements.forEach((statement, index) => {
-    if (namespace.scopeIndex.scopeOfStatement.get(index) !== scopeId || !include(statement, index)) return;
+    if (ordinaryScopeFor(index) === undefined || !include(statement, index)) return;
     if (statement.kind === "element") {
       for (const attr of statement.attrs) {
         if (attr.value.includes(".input.") && constructionInputMetadata(statement, attr.key, schemaElementFor(index)).kind === "number") {
@@ -81,12 +110,16 @@ export const rootNumericConstructionInputs = ({
     }
   });
 
-  const resolver: SourceNamespaceBindingResolver = (source, statementIndex) => {
+  const resolveBinding = (source: string, statementIndex: number) => {
     if (!source.includes(".input.") || statements[statementIndex]?.kind !== "element") return null;
     const owner = resolve(source, statementIndex);
     if (!owner) return null;
     const id = idFor(owner);
-    return bindingSeeds.has(id) ? { kind: "resolved", bindingId: id } : null;
+    return bindingSeeds.has(id) ? id : null;
+  };
+  const resolver: SourceNamespaceBindingResolver = (source, statementIndex) => {
+    const bindingId = resolveBinding(source, statementIndex);
+    return bindingId === null ? null : { kind: "resolved", bindingId };
   };
   // The initializer is authored by the producer, but its property use binds
   // to exactly the same private slot as an ordinary geometry consumer.
@@ -96,11 +129,11 @@ export const rootNumericConstructionInputs = ({
   }): AdditionalRecordScalarPropertyResolution | null => {
     if (node.occurrenceIndex) return null;
     const name = `${node.elementName}.${node.property}`;
-    const lookup = resolver(name, statementIndex, scopeId);
-    if (lookup?.kind !== "resolved") return null;
+    const bindingId = resolveBinding(name, statementIndex);
+    if (bindingId === null) return null;
     return {
-      resolution: { kind: "resolvedType", bindingId: lookup.bindingId, type: { kind: "number" } },
-      dependency: { name, bindingId: lookup.bindingId, span: node.span }
+      resolution: { kind: "resolvedType", bindingId, type: { kind: "number" } },
+      dependency: { name, bindingId, span: node.span }
     };
   };
   const nextOrder = new Map<number, number>();

@@ -66,6 +66,41 @@ describe("numeric construction inputs", () => {
     expect(result.points).toMatchObject([{ kind: "point", x: 93, y: 0 }, { kind: "point", x: 93, y: 0 }]);
   });
 
+  it("resolves local, ancestor and qualified group inputs in each producer's lexical scope", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "const Width: number = 25",
+      "point RootInput = onLine(from: Center.end, distance: Width)",
+      "group Pattern {",
+      "  const Width: number = 5",
+      "  point Lower = onLine(from: Center.end, distance: Width)",
+      "  point Local = onLine(from: Center.end, distance: Lower.input.distance + 1)",
+      "  group Inner {",
+      "    point InnerInput = onLine(from: Center.end, distance: Local.input.distance + RootInput.input.distance)",
+      "  }",
+      "}",
+      "group Other {",
+      "  point Lower = onLine(from: Center.end, distance: 4)",
+      "}",
+      "point Outer = onLine(from: Center.end, distance: Pattern::Inner::InnerInput.input.distance + 1)",
+      "point Across = onLine(from: Center.end, distance: Pattern::Lower.input.distance + Other::Lower.input.distance)",
+      ""
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      for (const [name, x] of [["Local", 94], ["InnerInput", 69], ["Outer", 68], ["Across", 91]] as const) {
+        const id = fixture.elements.find(element => element.name === name)?.id;
+        if (!id) throw new Error("Missing declaration: " + name);
+        expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x, y: 0 });
+      }
+    }
+  });
+
   it("diagnoses cyclic authored inputs via the binding graph", () => {
     const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
       "nui 1",
