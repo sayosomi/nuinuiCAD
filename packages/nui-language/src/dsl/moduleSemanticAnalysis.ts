@@ -581,7 +581,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           return array && isDslOptionalValueType(parameter.valueType) ? { kind: "optional" as const, valueType: array } : array;
         })()
         ?? parameter.valueType,
-      ...(parameter.numericTypeOptions ? { numericTypeOptions: parameter.numericTypeOptions } : {}),
       recordTypeIdentity: recordTypeIdentityByParameter.get(`${statementId}:${parameterIndex}`) ?? null,
       optional: isDslOptionalValueType(parameter.valueType),
       required: !isDslOptionalValueType(parameter.valueType) && parameter.defaultValue === null,

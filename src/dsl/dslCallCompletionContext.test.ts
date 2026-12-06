@@ -19,7 +19,7 @@ describe("dslCallCompletionContextAt", () => {
     expect(context).toMatchObject({ kind: "argument", spec: { category: "point", construction: "intersection" } });
     if (!context || context.kind !== "argument") throw new Error("argument context expected");
     expect(argumentCompletionCandidates(context.spec, context.usedArgumentNames).map((candidate) => candidate.label)).toEqual([
-      "line1", "line2", "index", "extensions", "enabled", "visible", "steps"
+      "line1", "line2", "index", "extensions", "enabled", "visible"
     ]);
   });
 
@@ -63,7 +63,7 @@ describe("dslCallCompletionContextAt", () => {
     expect(offsetContext).toMatchObject({ kind: "argument" });
     if (!offsetContext || offsetContext.kind !== "argument") throw new Error("argument context expected");
     expect(argumentCompletionCandidates(offsetContext.spec, offsetContext.usedArgumentNames).map((candidate) => candidate.label)).toEqual([
-      "dy", "enabled", "visible", "steps"
+      "dy", "enabled", "visible"
     ]);
 
     expect(atEnd("if (")).toBeNull();
@@ -76,7 +76,7 @@ describe("dslCallCompletionContextAt", () => {
     const spec = constructionFor("point", "intersection")!;
     const candidates = argumentCompletionCandidates(spec, new Set());
     expect(candidates.map((candidate) => candidate.apply)).toEqual([
-      "line1: ", "line2: ", "index: ", "extensions: ", "enabled: ", "visible: ", "steps: "
+      "line1: ", "line2: ", "index: ", "extensions: ", "enabled: ", "visible: "
     ]);
     expect(candidates.map((candidate) => candidate.label)).not.toEqual(expect.arrayContaining(["id", "parent", "branch"]));
   });
@@ -86,7 +86,7 @@ describe("dslCallCompletionContextAt", () => {
     expect(context).toMatchObject({ kind: "argument", spec: { construction: "tangentOffset" } });
     if (!context || context.kind !== "argument") throw new Error("argument context expected");
     expect(argumentCompletionCandidates(context.spec, context.usedArgumentNames).map((candidate) => candidate.label)).toEqual([
-      "angle", "curveSide", "distance", "enabled", "visible", "steps"
+      "angle", "curveSide", "distance", "enabled", "visible"
     ]);
   });
 

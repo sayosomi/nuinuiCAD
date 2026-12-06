@@ -1,3 +1,4 @@
+import { scanDslNumericLiteralMetadata, type DslNumericLiteralMetadata } from "../dsl/dslNumericLiteralMetadata";
 import type { ElementId } from "../types/geometry";
 import { evaluateBuiltinFunction } from "../scalars/builtinFunctionSemantics";
 import { getBuiltinConstantDefinition } from "../scalars/builtinConstants";
@@ -12,7 +13,7 @@ type LogicalOperator = "&&" | "||";
 type TokenSpan = { start: number; end: number };
 
 export type Token = TokenSpan & (
-  | { type: "number"; value: number }
+  | { type: "number"; value: number; metadata?: DslNumericLiteralMetadata }
   | { type: "reference"; elementId: ElementId; property: string }
   | { type: "element"; elementId: ElementId }
   | { type: "localVariable"; variableId: string }
@@ -40,7 +41,7 @@ const piMatchPattern = new RegExp(`^${piDefinition.name}(?=$|[\\s(),+*/<>!=&|])`
 const piMatch = (expression: string, index: number) =>
   expression.slice(index).match(piMatchPattern);
 
-export const tokenize = (expression: string): Token[] => {
+export const tokenize = (expression: string, authored = false): Token[] => {
   const tokens: Token[] = [];
   let index = 0;
 
@@ -95,13 +96,18 @@ export const tokenize = (expression: string): Token[] => {
 
     const numberMatch = expression.slice(index).match(/^\d+(?:\.\d+)?|^\.\d+/);
     if (numberMatch) {
+      const end = index + numberMatch[0].length;
+      const suffix = authored ? scanDslNumericLiteralMetadata(expression, end, expression.length) : null;
+      if (suffix?.kind === "invalid") throw new Error(suffix.message);
+      const metadata = suffix?.metadata;
+      if (metadata && !/^(?:$|[\s),+*/<>=!&|-])/.test(expression.slice(metadata.span.end))) {
+        throw new Error("数値リテラルの設定の後に余分なトークンがあります。");
+      }
       tokens.push({
-        type: "number",
-        value: Number(numberMatch[0]),
-        start: index,
-        end: index + numberMatch[0].length
+        type: "number", value: Number(numberMatch[0]), start: index, end,
+        ...(metadata ? { metadata } : {})
       });
-      index += numberMatch[0].length;
+      index = metadata?.span.end ?? end;
       continue;
     }
 

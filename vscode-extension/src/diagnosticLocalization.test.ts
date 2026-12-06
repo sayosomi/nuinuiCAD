@@ -91,8 +91,7 @@ const say369DiagnosticOwnerInventory = {
     "geometry-reference-type-mismatch",
     "optional-value-required",
     "invalid-boolean-parameter-value",
-    "join-empty-paths",
-    "invalid-numeric-parameter-steps"
+    "join-empty-paths"
   ],
   "geometryArraySemanticAnalysis.ts": [
     "array-parameter-default",
@@ -221,7 +220,6 @@ const geometryCollectionCatalogInventory = [
 
 const semanticOwnerCatalogInventory = [
   { code: "invalid-boolean-parameter-value", parameters: { parameter: "visible" }, english: "Parameter 'visible' must be true or false.", japanese: "visible は true/false で指定してください。" },
-  { code: "invalid-numeric-parameter-steps", parameters: undefined, english: "steps must be a list of parameter:positiveNumber entries.", japanese: "steps は parameter:positiveNumber の一覧で指定してください。" },
   { code: "none-requires-optional-type", parameters: undefined, english: "The 'none' value requires a known optional type context.", japanese: "none は基底型が確定した optional 型の文脈でのみ使用できます。" },
   { code: "geometry-value-mutation-target-unsupported", parameters: undefined, english: "An immutable geometry value cannot be used as a mutation target.", japanese: "immutable geometry value は mutation target にできません。" },
   { code: "join-empty-paths", parameters: undefined, english: "The join paths argument must contain at least one path.", japanese: "join の paths には少なくとも1つの path を指定してください。" },
@@ -1449,12 +1447,12 @@ describe("diagnostic presentation localization", () => {
       diagnostics: automationDiagnosticsFor
     },
     {
-      family: "invalid numeric parameter steps",
-      source: "nui 1\npoint P = coordinate(x: 0, y: 0, steps: [x: 0])",
-      code: "invalid-numeric-parameter-steps",
-      fallback: "steps は parameter:positiveNumber の一覧で指定してください。",
-      english: "steps must be a list of parameter:positiveNumber entries.",
-      japanese: "steps は parameter:positiveNumber の一覧で指定してください。",
+      family: "invalid numeric literal options",
+      source: "nui 1\npoint P = coordinate(x: 0(step: 0), y: 0)",
+      code: "invalid-number-literal-options",
+      fallback: "step には 0 より大きい数値を指定してください。",
+      english: "The numeric literal options are invalid.",
+      japanese: "数値リテラルの設定が不正です。",
       diagnostics: automationDiagnosticsFor
     },
     {

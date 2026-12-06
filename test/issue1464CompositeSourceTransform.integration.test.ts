@@ -371,7 +371,13 @@ describe("Issue #1464 frozen composite transformations", () => {
     records.push(record);
     useCadUiStore.setState(initialCadUiState());
     useCadDocumentStore.setState(initialCadDocumentState());
-    state().commitText(canonicalRegressionSource(row.source),"test");
+    const canonical = canonicalRegressionSource(row.source);
+    // X04 keeps its sealed source, actions and numerical oracle. Only its
+    // active replay spelling changes at the removed type/suffix boundary.
+    const source = row.id === "X04"
+      ? canonical.replace("const width: number(step: 0.5) = 2.5", "const width: number = 2.5(step: 0.5)")
+      : canonical;
+    state().commitText(source,"test");
     useCadDocumentStore.setState({past:[],future:[]});
     let oracle={...row.oracle};
     let scalars={...row.scalars};
@@ -505,7 +511,10 @@ describe("Issue #1464 frozen composite transformations", () => {
           if (initialConversion) { const current=state(); expect(applyCoordinatePointConversionPlan(initialConversion,{document:current,evaluation:evaluationPayloadToResult(evaluated.payload)}).status).toBe("rejected"); atomic(current,false); step.staleConversion="rejected"; }
         } else if (action.kind==="step") {
           const source=sourceSnapshot().normalizedSource;
-          const offset=source.indexOf(action.token,source.indexOf(action.marker)+action.marker.length);
+          const marker = row.id === "X04" ? "const width: number =" : action.marker;
+          const markerOffset = source.indexOf(marker);
+          expect(markerOffset).toBeGreaterThanOrEqual(0);
+          const offset=source.indexOf(action.token,markerOffset+marker.length);
           expect(offset).toBeGreaterThanOrEqual(0);
           const plan=queryDslSourceValueStep({source:sourceSnapshot(),semantic:{sourceRevision:sourceSnapshot().sourceRevision,compiled:state().doc},selections:[{start:offset,end:offset}],direction:1});
           step.plan=plan;

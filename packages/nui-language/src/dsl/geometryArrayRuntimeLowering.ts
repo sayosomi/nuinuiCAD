@@ -1,6 +1,6 @@
 import type { CadElement, ElementId, PointAnchor } from "../types/geometry";
 import { derivedAnchor, referenceAnchor } from "../model/pointAnchors";
-import { makeNumericExpression } from "../geometry/numericExpressions";
+import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import type { NameIndex } from "./dslReferences";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
@@ -62,8 +62,8 @@ const coordinateAnchor = (source: string): PointAnchor | null => {
   if (!x || !y) return null;
   return {
     mode: "coordinate",
-    x: makeNumericExpression(source.slice(x.start, x.end)),
-    y: makeNumericExpression(source.slice(y.start, y.end))
+    x: makeAuthoredNumericExpression(source.slice(x.start, x.end)),
+    y: makeAuthoredNumericExpression(source.slice(y.start, y.end))
   };
 };
 

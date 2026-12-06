@@ -1,4 +1,4 @@
-import { makeNumericExpression } from "../geometry/numericExpressions";
+import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { derivedAnchor, isDerivedPointKeyForGeometryCategory, isLineEndpointPointKey, referenceAnchor } from "../model/pointAnchors";
 import type { CadElement, ElementId, PointAnchor, GeometryInputTarget, GeometryValueOccurrence } from "../types/geometry";
 import { resolveAnchor as resolveAnchorFromDsl, resolveEndpoint as resolveEndpointFromDsl, resolveId as resolveIdFromDsl } from "./dslReferences";
@@ -199,8 +199,8 @@ const coordinateAnchor = (
   const source = sourceForStatement(statement);
   return {
     mode: "coordinate",
-    x: coordinate.x ? makeNumericExpression(source.slice(coordinate.x.ast.span.start, coordinate.x.ast.span.end)) : 0,
-    y: coordinate.y ? makeNumericExpression(source.slice(coordinate.y.ast.span.start, coordinate.y.ast.span.end)) : 0
+    x: coordinate.x ? makeAuthoredNumericExpression(source.slice(coordinate.x.ast.span.start, coordinate.x.ast.span.end)) : 0,
+    y: coordinate.y ? makeAuthoredNumericExpression(source.slice(coordinate.y.ast.span.start, coordinate.y.ast.span.end)) : 0
   };
 };
 

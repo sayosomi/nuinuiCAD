@@ -203,55 +203,56 @@ describe("SourceEditor typed value step (Task 44)", () => {
     parent.remove();
   });
 
-  it("uses declaration step and bounds, including recovery from an out-of-range initializer", () => {
+  it("uses literal step and bounds, including recovery from an out-of-range initializer", () => {
     const source = [
       "nui 1",
-      "const capped: number(step: 5, min: 0, max: 200) = 250",
-      "const floored: number(step: 5, min: 0, max: 200) = -20"
+      "const capped: number = 250(step: 5, min: 0, max: 200)",
+      "const floored: number = -20(step: 5, min: 0, max: 200)"
     ].join("\n");
     const { controller, parent, view } = openEditor(source);
 
     selectToken(view, "250");
     pressStep(view, 1);
-    expect(useCadDocumentStore.getState().sourceText).toContain("max: 200) = 250");
+    expect(useCadDocumentStore.getState().sourceText).toContain("= 250(step: 5, min: 0, max: 200)");
+    selectToken(view, "250");
     pressStep(view, -1);
-    expect(useCadDocumentStore.getState().sourceText).toContain("max: 200) = 200");
+    expect(useCadDocumentStore.getState().sourceText).toContain("= 200(step: 5, min: 0, max: 200)");
     pressStep(view, 1);
-    expect(useCadDocumentStore.getState().sourceText).toContain("max: 200) = 200");
+    expect(useCadDocumentStore.getState().sourceText).toContain("= 200(step: 5, min: 0, max: 200)");
 
     view.dispatch({ selection: EditorSelection.cursor(view.state.doc.toString().indexOf("-20") + 1) });
     pressStep(view, -1);
     expect(useCadDocumentStore.getState().sourceText.split("\n").at(-1)).toBe(
-      "const floored: number(step: 5, min: 0, max: 200) = -20"
+      "const floored: number = -20(step: 5, min: 0, max: 200)"
     );
     pressStep(view, 1);
     expect(useCadDocumentStore.getState().sourceText.split("\n").at(-1)).toBe(
-      "const floored: number(step: 5, min: 0, max: 200) = 0"
+      "const floored: number = 0(step: 5, min: 0, max: 200)"
     );
     pressStep(view, -1);
     expect(useCadDocumentStore.getState().sourceText.split("\n").at(-1)).toBe(
-      "const floored: number(step: 5, min: 0, max: 200) = 0"
+      "const floored: number = 0(step: 5, min: 0, max: 200)"
     );
     controller.destroy();
     parent.remove();
   });
 
   it("writes an exponent-free decimal when a small min bound clamps the initializer", () => {
-    const source = ["nui 1", "const floor: number(step: 1, min: 0.0000001) = 0.00"].join("\n");
+    const source = ["nui 1", "const floor: number = 0.00(step: 1, min: 0.0000001)"].join("\n");
     const { controller, parent, view } = openEditor(source);
-    selectToken(view, "0.00", 1);
+    selectToken(view, "0.00");
 
     pressStep(view, 1);
 
     const result = useCadDocumentStore.getState().sourceText;
     expect(result).toContain("= 0.0000001");
-    expect(result).not.toMatch(/1e-7\.00/i);
+    expect(result).toContain("0.0000001(step: 1, min: 0.0000001)");
     controller.destroy();
     parent.remove();
   });
 
   it("keeps a held out-of-range recovery and subsequent valid step as one Undo step", () => {
-    const source = ["nui 1", "const capped: number(step: 5, max: 200) = 250"].join("\n");
+    const source = ["nui 1", "const capped: number = 250(step: 5, max: 200)"].join("\n");
     const { controller, parent, view } = openEditor(source);
     selectToken(view, "250");
     const pastBefore = useCadDocumentStore.getState().past.length;
@@ -260,7 +261,7 @@ describe("SourceEditor typed value step (Task 44)", () => {
     fireEvent.keyDown(view.contentDOM, stepEvent(-1, true));
     fireEvent.keyUp(view.contentDOM, stepEvent(-1));
 
-    expect(useCadDocumentStore.getState().sourceText).toContain("max: 200) = 195");
+    expect(useCadDocumentStore.getState().sourceText).toContain("= 195(step: 5, max: 200)");
     expect(useCadDocumentStore.getState().past).toHaveLength(pastBefore + 1);
     controller.destroy();
     parent.remove();

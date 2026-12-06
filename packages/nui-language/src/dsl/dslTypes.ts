@@ -20,7 +20,6 @@ import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
 import type { ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { ScalarType } from "../scalars/types";
 import type { BindingId } from "../scalars/bindingCatalog";
-import type { DslNumericTypeOptions } from "./dslNumericTypeOptions";
 import type { DslRecordTypeReference, DslValueType } from "./dslValueTypes";
 
 export type { DslRecordTypeReference } from "./dslValueTypes";
@@ -125,7 +124,6 @@ export type DslRecordField = {
   type: DslValueType | null;
   typeSpan: DslSpan | null;
   choiceOptionSpans: readonly DslSpan[];
-  numericTypeOptions?: DslNumericTypeOptions;
   namePhysicalSpan?: DslPhysicalSpan | null;
   typePhysicalSpan?: DslPhysicalSpan | null;
 };
@@ -147,7 +145,6 @@ export type DslModuleParameter = {
   recordTypeReference?: DslRecordTypeReference | null;
   typeSpan: DslSpan | null;
   choiceOptionSpans: readonly DslSpan[];
-  numericTypeOptions?: DslNumericTypeOptions;
   /** Raw source after `=`. It is null when no default was written. */
   defaultValue: string | null;
   /** Empty when `=` was present without a default value. */
@@ -247,7 +244,6 @@ export type DslForCarryClause = {
   typeText: string;
   valueType: DslValueType | null;
   choiceOptionSpans: readonly DslSpan[];
-  numericTypeOptions?: DslNumericTypeOptions;
   initializer: string;
   initializerSpan: DslSpan;
   carryKeywordSpan: DslSpan;
@@ -411,7 +407,6 @@ export type DslStatement =
       /** Per-option spans, index-aligned with scalar `choice` options. */
       choiceOptionSpans: readonly DslSpan[];
       /** Optional source-owned step/bounds metadata for a `number(...)` type annotation. */
-      numericTypeOptions?: DslNumericTypeOptions;
       /** Raw, unparsed initializer source text - never evaluated || re-quoted (Task 14 owns that). */
       initializer: string;
       /** Export is a style on the declaration, not an alias statement. */

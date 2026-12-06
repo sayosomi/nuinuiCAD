@@ -313,7 +313,6 @@ const parseForCarries = (
       typeText: source.slice(typeSpan.start, typeSpan.end),
       valueType: parsedType.valueType,
       choiceOptionSpans: parsedType.choiceOptionSpans,
-      ...(parsedType.numericTypeOptions ? { numericTypeOptions: parsedType.numericTypeOptions } : {}),
       initializer: source.slice(initializerSpan.start, initializerSpan.end),
       initializerSpan,
       carryKeywordSpan,

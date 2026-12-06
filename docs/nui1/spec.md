@@ -2140,6 +2140,24 @@ not accept `margin`; `margin` remains an SVG-only attribute.
 Literal scales must be finite and positive. Literal angles are normalized to
 `[0, 360)`.
 
+## Numeric literal editing metadata
+
+An authored numeric literal may immediately carry an option suffix, such as
+`5(step: 0.5, min: 0, max: 20)`, or `1.5px(step: 0.1)` for a Style width.
+The suffix contains one or more of `step`, `min`, and `max`, in any order,
+with no repeated or unknown keys. Option values are finite numeric literals,
+`step` is strictly positive, and `min` is at most `max`. An omitted step is
+one. The suffix applies only to that literal; the evaluator sees the same type,
+value, and dependencies as without it. It is not a function or an expression
+operator and does not extend the grammar of the owning literal.
+
+Source Step edits the selected number only. A step crossing a bound stops
+there; stepping outward at or outside a bound does nothing. From outside the
+range an inward step returns to the nearest bound. Without a suffix, a valid
+ordinary numeric target follows the host's normal numeric step. The legacy
+options on the `number` type and legacy construction step lists are not syntax.
+This does not affect the calculation step of `range`.
+
 ## Choice literals and arrays
 
 `none` is the one reserved absence literal. It is type-directed and is accepted

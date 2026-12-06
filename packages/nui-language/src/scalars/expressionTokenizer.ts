@@ -9,6 +9,7 @@
 
 import { IDENTIFIER_PATTERN, isScalarIdentifierCharacterAt, scanScalarLiteral, type ScalarLiteralToken, type ScalarSpan } from "./literalScanner";
 import type { ScalarExpressionIssueCode } from "./expressionAst";
+import { scanDslNumericLiteralMetadata, type DslNumericLiteralMetadata } from "../dsl/dslNumericLiteralMetadata";
 import { isDslReferencePropertyBoundary, parseDslSourceReferenceAt, type DslSourceReference } from "../dsl/dslReferenceTokens";
 
 export type ScalarExpressionOperatorSymbol =
@@ -44,7 +45,7 @@ export type ScalarExpressionToken =
   | { readonly kind: "geometryProperty"; readonly elementName: string; readonly elementNameSpan: ScalarSpan; readonly property: string; readonly propertySpan: ScalarSpan; readonly span: ScalarSpan }
   | { readonly kind: "postfixProperty"; readonly property: string; readonly propertySpan: ScalarSpan; readonly span: ScalarSpan }
   | { readonly kind: "optionalPostfixProperty"; readonly property: string; readonly propertySpan: ScalarSpan; readonly operatorSpan: ScalarSpan; readonly span: ScalarSpan }
-  | { readonly kind: "literal"; readonly literal: ScalarLiteralToken; readonly choiceMarker?: true };
+  | { readonly kind: "literal"; readonly literal: ScalarLiteralToken; readonly choiceMarker?: true; readonly numericMetadata?: DslNumericLiteralMetadata };
 
 export interface ScalarExpressionTokenizeError {
   readonly code: ScalarExpressionIssueCode;
@@ -124,6 +125,12 @@ export const containsScalarWordOperator = (source: string): boolean => {
 const remapLiteralIssueCode = (issueCode: string): ScalarExpressionIssueCode =>
   issueCode === "invalid-literal-token" ? "unexpected-token" : (issueCode as ScalarExpressionIssueCode);
 
+const isNonCallableValueTail = (token: ScalarExpressionToken | undefined): boolean => {
+  if (token?.kind === "literal") return token.literal.kind !== "choice" || token.choiceMarker === true || token.literal.raw === "none";
+  return token?.kind === "geometryProperty" || token?.kind === "postfixProperty" || token?.kind === "optionalPostfixProperty" ||
+    token?.kind === "rightParen" || token?.kind === "rightBracket" || token?.kind === "rightBrace";
+};
+
 /**
  * Tokenizes exactly the range `[span.start, span.end)` of `source`, never
  * reading past `span.end`. All token spans are absolute offsets into
@@ -142,6 +149,36 @@ export const tokenizeScalarExpression = (source: string, span: ScalarSpan): Scal
     }
 
     if (char === "(") {
+      // Bare names can still open ordinary named calls. A completed, non-callable
+      // value cannot take an options list (including a second numeric suffix).
+      const previous = tokens.at(-1);
+      if (previous?.kind === "literal" && previous.numericMetadata) {
+        const repeated = scanDslNumericLiteralMetadata(source, index, end);
+        return {
+          tokens,
+          error: {
+            code: "invalid-number-literal-options",
+            span: repeated?.kind === "valid" ? repeated.metadata.span : repeated?.suffixSpan ?? { start: index, end: index + 1 },
+            message: "数値リテラルの設定は1回だけ指定してください。"
+          }
+        };
+      }
+      if (isNonCallableValueTail(previous)) {
+        const keyStart = skipWhitespace(source, index + 1, end);
+        const key = IDENTIFIER_PATTERN.exec(source.slice(keyStart, end))?.[0];
+        const colon = key ? skipWhitespace(source, keyStart + key.length, end) : end;
+        if (colon < end && source[colon] === ":" && source[colon + 1] !== ":") {
+          const suffix = scanDslNumericLiteralMetadata(source, index, end);
+          return {
+            tokens,
+            error: {
+              code: "invalid-number-literal-options",
+              span: suffix?.kind === "valid" ? suffix.metadata.span : suffix?.span ?? { start: index, end: index + 1 },
+              message: "数値リテラルの設定は数値の直後に1回だけ指定してください。"
+            }
+          };
+        }
+      }
       tokens.push({ kind: "leftParen", span: { start: index, end: index + 1 } });
       index += 1;
       continue;
@@ -311,9 +348,49 @@ export const tokenizeScalarExpression = (source: string, span: ScalarSpan): Scal
       index = parsed.end;
       continue;
     }
-    tokens.push({ kind: "literal", literal: result });
-    index = result.span.end;
+    const annotation = result.kind === "number" && /^[.0-9]/.test(result.raw) ? scanDslNumericLiteralMetadata(source, result.span.end, end) : null;
+    if (annotation?.kind === "invalid") {
+      return { tokens, error: { code: "invalid-number-literal-options", span: annotation.span, message: annotation.message } };
+    }
+    if (annotation?.kind === "valid") {
+      const suffixEnd = annotation.metadata.span.end;
+      if (/^(?:[0-9]|\.[0-9]|[\p{L}_@])/u.test(source.slice(suffixEnd, end))) {
+        return {
+          tokens,
+          error: { code: "invalid-number-literal-options", span: { start: suffixEnd, end: suffixEnd + 1 }, message: "数値リテラルの設定の後に余分なトークンがあります。" }
+        };
+      }
+      tokens.push({ kind: "literal", literal: result, numericMetadata: annotation.metadata });
+      index = suffixEnd;
+    } else {
+      tokens.push({ kind: "literal", literal: result });
+      index = result.span.end;
+    }
   }
 
   return { tokens, error: null };
+};
+
+/** Read annotation spans from one expression; quoted lookalikes stay opaque. */
+export const numericLiteralSourceProjection = (source: string) => {
+  if (!source.includes("(") || !source.includes(":")) return { tokens: [], annotations: [], error: null };
+  const { tokens, error } = tokenizeScalarExpression(source, { start: 0, end: source.length });
+  const annotations = tokens.flatMap(token => token.kind === "literal" && token.numericMetadata
+    ? [{ literal: token.literal.span, ...token.numericMetadata }] : []);
+  return { tokens, annotations, error };
+};
+
+/** Omit lexer-proven suffixes from one authored expression, not a document. */
+export const lowerNumericLiteralMetadata = (source: string, keepOffsets = false): string => {
+  const { annotations, error } = numericLiteralSourceProjection(source);
+  if (error || annotations.length === 0) return source;
+  const pieces: string[] = [];
+  let start = 0;
+  for (const { span } of annotations) {
+    pieces.push(source.slice(start, span.start));
+    if (keepOffsets) pieces.push(" ".repeat(span.end - span.start));
+    start = span.end;
+  }
+  pieces.push(source.slice(start));
+  return pieces.join("");
 };

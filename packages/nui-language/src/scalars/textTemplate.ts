@@ -13,6 +13,10 @@
 // geometry-property holes are classified from the same typed geometry metadata
 // used by the other scalar frontends.
 
+import { scanDslNumericLiteralMetadata } from "../dsl/dslNumericLiteralMetadata";
+import { scanDslNesting } from "../dsl/dslArgScanner";
+import { numericExpressionSyntaxIsValid } from "../geometry/numericExpressionParser";
+import { lowerAuthoredGeometryNumeric } from "../geometry/numericExpressions";
 import type { CadElement, ElementId } from "../types/geometry";
 import type { DslDiagnostic, DslSpan, DslStatement } from "../dsl/dslTypes";
 import type { DslStatementInclusion } from "../dsl/dslCompilationGuard";
@@ -21,8 +25,8 @@ import type { BindingAnalysis } from "./bindingAnalysis";
 import type { BindingId } from "./bindingCatalog";
 import { resolveReferencesAtSites, type BindingResolution, type SiteReferenceRequest } from "./bindingResolution";
 import { describeScalarType } from "./expressionTypecheck";
-import { parseScalarExpression } from "./expressionParser";
-import { tokenizeScalarExpression } from "./expressionTokenizer";
+import { containsScalarNamedCall, parseScalarExpression } from "./expressionParser";
+import { numericLiteralSourceProjection, tokenizeScalarExpression } from "./expressionTokenizer";
 import { typecheckScalarExpression } from "./expressionTypecheck";
 import { propertyBindingOccurrenceKey } from "./propertyBindingCompiler";
 import {
@@ -33,7 +37,8 @@ import {
 import type { ScalarExpressionAst } from "./expressionAst";
 import type { TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
-import type { ScalarSpan } from "./literalScanner";
+import { IDENTIFIER_PATTERN, scanScalarLiteral, type ScalarSpan } from "./literalScanner";
+import { getBuiltinFunctionDefinition } from "./builtinFunctions";
 import { scanLabelTextTemplate, type TextTemplateRawHoleSegment, type TextTemplateRawLiteralSegment } from "./textTemplateScan";
 import { prepareRecordScalarExpressionFromCatalog } from "./recordScalarLowering";
 import { resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
@@ -111,6 +116,30 @@ type ParsedHole = {
   readonly ast: ReturnType<typeof parseScalarExpression>["ast"];
   readonly parseDiagnostic?: ReturnType<typeof parseScalarExpression>["diagnostics"][number];
   readonly references: ReturnType<typeof collectReferences>;
+};
+
+/** A quote-aware inspection of one hole. Unlike the strict scalar tokenizer,
+ * this still sees option-shaped parentheses after an unrelated token error. */
+const optionLikeListSpans = (expression: string): Array<ScalarSpan & { afterNumber: boolean }> => {
+  if (!expression.includes("(")) return [];
+  const { matchedDelimiters, unmatchedOpeners } = scanDslNesting(expression);
+  return [
+    ...matchedDelimiters.map(pair => ({ open: pair.open, end: pair.close.index + 1 })),
+    ...unmatchedOpeners.map(open => ({ open, end: expression.length }))
+  ].flatMap(({ open, end }) => {
+    if (open.delimiter !== "(") return [];
+    // Examine the immediate lexical owner, not the outcome of tokenizing
+    // the whole hole. The shared literal scanner decides numeric grammar.
+    const before = expression.slice(0, open.index).trimEnd();
+    const tail = /[\p{L}\p{N}\p{M}_.$:@]+$/u.exec(before);
+    const literal = tail && /^[.0-9]/.test(tail[0])
+      ? scanScalarLiteral(before, { start: tail.index, end: before.length }) : null;
+    const afterNumber = literal?.kind === "number" && literal.span.end === before.length;
+    const inner = expression.slice(open.index + 1, end).trimStart();
+    const key = IDENTIFIER_PATTERN.exec(inner)?.[0];
+    return afterNumber || (key && /^:(?!:)/.test(inner.slice(key.length).trimStart()))
+      ? [{ start: open.index, end, afterNumber }] : [];
+  }).sort((a, b) => a.start - b.start);
 };
 
 const scalarPropertySpanStarts = (
@@ -210,14 +239,45 @@ export const analyzeTextTemplate = (
   const segments: TextTemplateSegment[] = [];
   let holeIndex = -1;
 
-  const numericExpressionHoleSegment = (hole: ParsedHole): TextTemplateNumericExpressionHoleSegment => ({
-    kind: "hole",
-    holeKind: "numeric",
-    span: hole.raw.span,
-    contentSpan: hole.raw.contentSpan,
-    cookedInsertOffset: hole.raw.cookedInsertOffset,
-    raw: source.slice(hole.raw.contentSpan.start, hole.raw.contentSpan.end)
-  });
+  const appendNumericExpressionHole = (hole: ParsedHole): void => {
+    const { start, end } = hole.raw.contentSpan;
+    const authored = source.slice(start, end);
+    const raw = lowerAuthoredGeometryNumeric(authored);
+    // The legacy numeric fallback cannot carry source-only annotation syntax.
+    // Refuse to emit a hole if its numeric lexer could not lower a suffix.
+    const remaining = numericLiteralSourceProjection(raw);
+    // Geometry argument IDs like Line:start are legal. Prove that option-like
+    // text belongs to a raw call before permitting it, without relying on an
+    // earlier part of the expression being lexically valid.
+    const optionList = optionLikeListSpans(raw).find(part => {
+      if (part.afterNumber) return true;
+      const functionStart = /[^\s(),+*/.<>!=&|-]+\s*$/.exec(raw.slice(0, part.start))?.index;
+      return functionStart === undefined || !numericExpressionSyntaxIsValid(raw.slice(functionStart, part.end));
+    });
+    if (remaining.annotations.length || remaining.error?.code === "invalid-number-literal-options" || optionList) {
+      const original = numericLiteralSourceProjection(authored);
+      const matchingList = optionList && optionLikeListSpans(authored).find(part =>
+        authored.slice(part.start, part.end) === raw.slice(optionList.start, optionList.end));
+      const validation = matchingList?.afterNumber
+        ? scanDslNumericLiteralMetadata(authored, matchingList.start, matchingList.end) : null;
+      const span = (validation?.kind === "invalid" ? validation.span : undefined)
+        ?? matchingList ?? original.annotations[0]?.span ?? original.error?.span ?? { start: 0, end: authored.length };
+      diagnostics.push({
+        span: { start: start + span.start, end: start + span.end },
+        code: "invalid-number-literal-options",
+        message: "テキスト内の数値リテラルの設定を解釈できません。"
+      });
+      return;
+    }
+    segments.push({
+      kind: "hole",
+      holeKind: "numeric",
+      span: hole.raw.span,
+      contentSpan: hole.raw.contentSpan,
+      cookedInsertOffset: hole.raw.cookedInsertOffset,
+      raw
+    });
+  };
 
   for (const segment of scanned.segments) {
     if (segment.kind === "literal") {
@@ -228,8 +288,8 @@ export const analyzeTextTemplate = (
     const hole = parsedHoles[holeIndex];
 
     if (!hole.ast) {
-      if (hole.raw.stringOperand) {
-        const diagnostic = hole.parseDiagnostic;
+      const diagnostic = hole.parseDiagnostic;
+      if (hole.raw.stringOperand || diagnostic?.code === "invalid-number-literal-options") {
         diagnostics.push({
           span: diagnostic?.span ?? hole.raw.contentSpan,
           code: diagnostic?.code ?? "unexpected-token",
@@ -254,7 +314,7 @@ export const analyzeTextTemplate = (
         });
         continue;
       }
-      segments.push(numericExpressionHoleSegment(hole));
+      appendNumericExpressionHole(hole);
       continue;
     }
     const ast = hole.ast;
@@ -294,6 +354,8 @@ export const analyzeTextTemplate = (
       !(hole.references.length === 0 && hasResolvedQualifiedNumericGeometryProperty) &&
       !ownsRecordProperty &&
       !hasChoiceGeometryProperty &&
+      !containsScalarNamedCall(ast, call => call.args.some(arg => arg.kind === "named") &&
+        (getBuiltinFunctionDefinition(call.name)?.signatures.some(signature => signature.callingStyle === "named") ?? false)) &&
       !containsNonNumericScalarSyntax(ast) &&
       (hole.references.length === 0 ||
         !canResolve ||
@@ -303,7 +365,7 @@ export const analyzeTextTemplate = (
         }));
 
     if (isNumericEligible) {
-      segments.push(numericExpressionHoleSegment(hole));
+      appendNumericExpressionHole(hole);
       continue;
     }
 

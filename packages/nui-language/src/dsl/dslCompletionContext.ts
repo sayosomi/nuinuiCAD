@@ -1,3 +1,5 @@
+import { scanScalarLiteral } from "../scalars/literalScanner";
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { transformationElementType } from "./transformationRecipes";
 import { bezierKnotAuthoringAt, bezierKnotFields, knotSpans, knotField } from "./dslBezierKnots";
 import { parseDsl, dslStatementKeywordCompletions } from "./dslParser";
@@ -33,7 +35,7 @@ import {
   type GeometryArrayCompletionContext
 } from "./dslGeometryArrayCompletionContext";
 import { declaredTypeCompletionContextAt } from "./dslDeclaredTypeCompletionContext";
-import { numericTypeOptionCompletionContextAt } from "./dslNumericTypeOptionsCompletionContext";
+import { numericLiteralOptionCompletionContextAt } from "./dslNumericTypeOptionsCompletionContext";
 import { propertyScalarValueCompletionContext, type PropertyScalarValueCompletionContext } from "./dslPropertyScalarCompletionContext";
 import { templateHoleContentSpanAt } from "./dslTemplateHoleCompletionContext";
 import { dslModuleCompletionContextAt, dslModuleParameterTypeCompletionContextAt } from "./dslModuleCompletionContext";
@@ -72,7 +74,7 @@ export type DslCompletionContext =
   | { kind: "recordInitializer"; from: number; to: number; initializerFrom: number; recordTypeName: string; fieldLabel: boolean; providedFieldNames: readonly string[] }
   | ({ kind: "geometryArrayValue" } & GeometryArrayCompletionContext)
   | { kind: "conditionExpression"; from: number; to: number; positionContext: ScalarExpressionCompletionContext }
-  | { kind: "numericTypeOption"; from: number; to: number; options: readonly ("step" | "min" | "max")[] }
+  | { kind: "numericLiteralOption"; from: number; to: number; options: readonly ("step" | "min" | "max")[] }
   | { kind: "propertyScalarValue"; from: number; to: number; propertyContext: PropertyScalarValueCompletionContext }
   | { kind: "templateHole"; from: number; to: number; contentSpan: DslSpan }
   | { kind: "moduleCallee"; from: number; to: number }
@@ -118,6 +120,27 @@ export const dslGeometryReferenceKindForParameter = (
     default:
       return null;
   }
+};
+
+/** Completion replaces only the key, but duplicate detection needs the
+ * rest of the recoverable hole even when its closing brace is missing. */
+const numericOptionsInTemplateHole = (code: string, hole: DslSpan, pos: number) => {
+  const closer = scanDslNesting(code, hole).unquotedBracePositions.find(index => code[index] === "}" && index >= pos);
+  const end = closer ?? hole.end;
+  const options = numericLiteralOptionCompletionContextAt(code.slice(hole.start, end), pos - hole.start);
+  return options ? { ...options, from: hole.start + options.from, to: hole.start + options.to } : null;
+};
+
+/** Recover the value past the caret but not the enclosing quote. Scanning
+ * the current quoted operand also covers single quotes and concatenations. */
+const recoverableTemplateHole = (code: string, text: DslSpan, open: DslSpan, pos: number): DslSpan => {
+  const plus = [...scanDslNesting(code, text).topLevelPositions]
+    .filter(index => index < open.start && code[index] === "+").at(-1);
+  let operandStart = plus === undefined ? text.start : plus + 1;
+  while (operandStart < open.start && /\s/.test(code[operandStart])) operandStart++;
+  const quoted = scanScalarLiteral(code, { start: operandStart, end: text.end });
+  const quoteEnd = quoted.kind === "string" ? quoted.span.end - 1 : null;
+  return { start: open.start, end: quoteEnd !== null && pos <= quoteEnd ? quoteEnd : text.end };
 };
 
 /**
@@ -318,6 +341,11 @@ const scalarPropertyOrHoleCompletionContext = (
   const { definition } = parameter;
   if (definition.kind !== "text" && definition.kind !== "choice" && definition.kind !== "boolean") return null;
 
+  const openHole = definition.kind === "text" ? templateHoleContentSpanAt(code, span, pos) : null;
+  if (openHole) {
+    const options = numericOptionsInTemplateHole(code, recoverableTemplateHole(code, span, openHole, pos), pos);
+    if (options) return { kind: "numericLiteralOption", ...options };
+  }
   const propertyContext = propertyScalarValueCompletionContext(code, span, pos, definition);
   if (propertyContext?.kind === "geometryProperty") {
     return {
@@ -555,6 +583,18 @@ export const dslCompletionContextAt = (
     )
   ))) return null;
   const code = lexedLine.code;
+  let numericOptions = numericLiteralOptionCompletionContextAt(code, pos);
+  if (!numericOptions && /^\s*(?:export\s+)?text\b/.test(code)) {
+    const text = dslLineLabeledValueSpans(code).find(span => span.key === "text" && pos >= span.start && pos <= span.end);
+    const template = text ? scanLabelTextTemplate(code, text) : null;
+    const segment = template?.kind === "string" ? template.segments.find(
+      part => part.kind === "hole" && pos >= part.contentSpan.start && pos <= part.contentSpan.end
+    ) : null;
+    const open = text ? templateHoleContentSpanAt(code, text, pos) : null;
+    const hole = segment?.kind === "hole" ? segment.contentSpan : open && text ? recoverableTemplateHole(code, text, open, pos) : null;
+    if (hole) numericOptions = numericOptionsInTemplateHole(code, hole, pos);
+  }
+  if (numericOptions) return { kind: "numericLiteralOption", ...numericOptions };
   const layer = layerReferenceContextAt(code, pos);
   if (layer) return layer;
   if (/^(extract|transformCopy)\b/.test(code.trimStart())) {
@@ -662,9 +702,6 @@ export const dslCompletionContextAt = (
     }
   }
   if (callContext) return callContext;
-
-  const numericTypeOptionContext = numericTypeOptionCompletionContextAt(code, pos);
-  if (numericTypeOptionContext) return { kind: "numericTypeOption", ...numericTypeOptionContext };
 
   const declaredTypeContext = declaredTypeCompletionContextAt(code, pos);
   if (declaredTypeContext) return { kind: "declaredType", ...declaredTypeContext };

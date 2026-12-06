@@ -6,6 +6,8 @@ import {
 } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslSourceValueStep, queryDslSourceValueStepIntent } from "@nuinuicad/nui-language";
+import numericOptionsRoot from "../../test/fixtures/issue-1831/main.nui?raw";
+import numericOptionsLibrary from "../../test/fixtures/issue-1831/library.nui?raw";
 
 const compile = (source: string, revision = 1) => {
   const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: revision });
@@ -67,10 +69,10 @@ describe("DSL Source Value Step query", () => {
   it("steps typed declaration values through compiler binding identity", () => {
     const source = [
       "nui 1",
-      "const count: number(step: 0.5) = 1.50",
+      "const count: number = 1.50(step: 0.5)",
       "const flag: boolean = true",
       "const side: choice(right, left) = @right",
-      "const later: number(step: 0.5) = 2.00"
+      "const later: number = 2.00(step: 0.5)"
     ].join("\n");
     expect(query(source, "1.50")).toMatchObject({ edit: { newText: "2" } });
     expect(query(source, "true")).toMatchObject({ edit: { newText: "false" } });
@@ -164,18 +166,18 @@ describe("DSL Source Value Step query", () => {
 });
 
 describe("#1830 Source Value Step intent", () => {
-  it.each([false, true])("does not infer metadata absence before resolving the definition graph (explicit=%s)", async explicit => {
-    const annotation = explicit ? "number(step: 0.1)" : "number";
+  it.each([false, true])("does not apply literal metadata before resolving the definition graph (explicit=%s)", async explicit => {
+    const suffix = explicit ? "(step: 0.1)" : "";
     const source = [
       "nui 1",
       'import "./lib.nui" as lib',
       "const Plain: number = 33",
-      "instance Item = lib::M(width: 41)",
-      "const S: lib::R = lib::R(width: 42)",
+      `instance Item = lib::M(width: 41${suffix})`,
+      `const S: lib::R = lib::R(width: 42${suffix})`,
       "record Outer(nested: lib::R)",
-      "const Wrapped: Outer = Outer(nested: lib::R(width: 43))"
+      `const Wrapped: Outer = Outer(nested: lib::R(width: 43${suffix}))`
     ].join("\n");
-    const dependency = `nui 1\nexport module M(width: ${annotation}) {\n}\nexport record R(width: ${annotation})`;
+    const dependency = `nui 1\nexport module M(width: number) {\n}\nexport record R(width: number)`;
     const rootDocumentId = documentIdFromHost("file:///value-step/root.nui");
     const graph = await buildMultiDocumentImportGraph({
       root: { kind: "root-current", documentId: rootDocumentId, normalizedSource: source, sourceRevision: 1 },
@@ -205,9 +207,9 @@ describe("#1830 Source Value Step intent", () => {
     expect(at("41", standalone)).toEqual({ kind: "none", needsGraph: true });
     expect(at("42", standalone)).toEqual({ kind: "none", needsGraph: true });
     expect(at("43", standalone)).toEqual({ kind: "none", needsGraph: true });
-    expect(at("41", compiled).kind).toBe(explicit ? "noop" : "native");
-    expect(at("42", compiled).kind).toBe(explicit ? "noop" : "native");
-    expect(at("43", compiled).kind).toBe(explicit ? "noop" : "native");
+    expect(at("41", compiled).kind).toBe(explicit ? "edit" : "native");
+    expect(at("42", compiled).kind).toBe(explicit ? "edit" : "native");
+    expect(at("43", compiled).kind).toBe(explicit ? "edit" : "native");
   });
 
   it("uses each saved Module's own parameter order, also in nested callers and after a saved change", async () => {
@@ -342,35 +344,184 @@ describe("#1830 Source Value Step intent", () => {
     }
   });
 
+  it.each([
+    ["const Flag: boolean = 5(step: 0.1) > 2"],
+    ["module M(flag: boolean = 5(step: 0.1) > 2) {\n}"],
+    ["record R(flag: boolean)\nconst V: R = R(flag: 5(step: 0.1) > 2)"],
+    ["module M(flag: boolean) {\n}\ninstance V = M(flag: 5(step: 0.1) > 2)"]
+  ])("#1831 steps a numeric operand without overriding the enclosing finite-value contract", line => {
+    const source = "nui 1\n" + line;
+    const compiled = compile(source);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const start = source.indexOf("5(step");
+    const intent = queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 }, semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end: start + 1 }], direction: 1
+    });
+    expect(intent).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: start + 1, newText: "5.1" } } });
+  });
+
+  it("#1831 uses native Step for a plain array index in a verified Boolean initializer", () => {
+    const source = "nui 1\nconst Values: number[] = [4, 9]\nconst Flag: boolean = Values[1] > 2";
+    const compiled = compile(source);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const start = source.indexOf("1]");
+    expect(queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 }, semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end: start + 1 }], direction: 1
+    })).toMatchObject({ kind: "native", range: { from: start, to: start + 1 } });
+  });
+
+  it("#1831 permits native dispatch from a plain numeric operand in a real template hole", () => {
+    const source = 'nui 1\ntext T = label(text: "n=${5(step: 0.1) + 2}", anchor: none, size: 3)';
+    const compiled = compile(source);
+    const start = source.indexOf("2}");
+    expect(queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 }, semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end: start + 1 }], direction: 1
+    })).toMatchObject({ kind: "native", range: { from: start, to: start + 1 } });
+  });
+
+  it("#1831 applies literal-owned options through the real saved graph and both fixture owners", async () => {
+    const rootDocumentId = documentIdFromHost("file:///issue-1831/main.nui");
+    const depId = documentIdFromHost("file:///issue-1831/library.nui");
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: rootDocumentId, normalizedSource: numericOptionsRoot, sourceRevision: 1 },
+      loader: { async loadSavedDependency() {
+        return { status: "loaded", snapshot: { kind: "dependency-saved", documentId: depId,
+          savedSourceFingerprint: savedSourceFingerprintFromHost("issue-1831-B"), normalizedSource: numericOptionsLibrary } };
+      } },
+      declarationContributors: [moduleDeclarationContributor]
+    });
+    expect(graph.valid).toBe(true);
+    const node = graph.nodes.get(rootDocumentId)!;
+    const root = compileDslDocument(numericOptionsRoot, {
+      preparsed: node.artifact.parsed, sourceRevision: 1, assignedStatementIds: node.artifact.statementIdByStatementIndex,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+    });
+    const library = compile(numericOptionsLibrary);
+    for (const compiled of [root, library]) {
+      expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    }
+    const at = (source: string, compiled: ReturnType<typeof compile>, line: string, literal: string, direction: 1 | -1) => {
+      const lineStart = source.indexOf(line);
+      expect(lineStart, line).toBeGreaterThanOrEqual(0);
+      const start = lineStart + line.lastIndexOf(literal);
+      const end = start + literal.length;
+      const intent = queryDslSourceValueStepIntent({
+        source: { normalizedSource: source, sourceRevision: 1 },
+        semantic: { sourceRevision: 1, compiled },
+        selections: [{ start, end }], direction
+      });
+      return { intent, start, end };
+    };
+    for (const [line, literal, direction, expected] of [
+      ["const N: number = 5", "5", 1, "5.1"],
+      ["[4(step: 1), 9", "9", -1, "8"],
+      ["Values[1", "1", -1, "0"],
+      ["2(step: 1) + 5", "5", 1, "7"],
+      ["2(step: 1) + 5", "2", 1, "3"],
+      ["Base.x - 11", "11", -1, "10.9"],
+      ["y: -5", "-5", 1, "-4.9"],
+      ["distance: 3.3", "3.3", 1, "3.4"],
+      ["distance: 3.3", "3.3", -1, "3.2"],
+      ["width: 1.5px", "1.5", 1, "1.6"],
+      ['ValueLabel = label(text: "n=${3', "3", 1, "4"],
+      ["layout L(scale: 2.4", "2.4", 1, "2.5"],
+      ["place G(at: (7", "7", 1, "7.1"],
+      ["margin: 18", "18", 1, "19"],
+      ["overlap: 19", "19", 1, "20"],
+      ["count: number = 0", "0", 1, "1"],
+      ["next count = count + 1", "1", 1, "2"],
+      ["Explicit = lib::Triangle(base: Base, width: 80", "80", 1, "85"]
+    ] as const) {
+      const { intent, start, end } = at(numericOptionsRoot, root, line, literal, direction);
+      expect(intent, line).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: end, newText: expected } } });
+    }
+    const plain = at(numericOptionsRoot, root, "Plain = lib::Triangle(base: Base, width: 45", "45", -1);
+    expect(plain.intent).toMatchObject({ kind: "native", range: { from: plain.start, to: plain.end } });
+    for (const line of ["width: number = 60", "Sample = Triangle(base: Origin, width: 60"]) {
+      const { intent, start, end } = at(numericOptionsLibrary, library, line, "60", 1);
+      expect(intent, line).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: end, newText: "60.1" } } });
+    }
+  });
+
+  it.each([
+    { lines: ["const V: number = 5(step: 0.1, max: 10)"], token: "5(", expected: "5.1" },
+    { lines: ["const V: number = 5(step: 0.1)"], token: "5(", direction: -1, expected: "4.9" },
+    { lines: ["const V: number = 8 - 3(step: 0.5)"], token: "3(", expected: "3.5" },
+    { lines: ["const V: number = -2(step: 0.5)"], token: "-2(", expected: "-1.5" },
+    { lines: ["const V: number = 9.8(step: 0.5, max: 10)"], token: "9.8(", expected: "10" },
+    { lines: ["const V: number = 12(max: 10)"], token: "12(", direction: -1, expected: "10" },
+    { lines: ["const V: number = 5(min: 2)"], token: "5(", direction: -1, expected: "4" },
+    { lines: ["const V: number = 5(max: 10)"], token: "5(", expected: "6" },
+    { lines: ["point P = coordinate(x: 5(step: 0.1), y: 0)"], token: "5(", expected: "5.1" },
+    { lines: ["style S {", "  width: 1.5px(step: 0.1),", "}"], token: "1.5px", trim: 2, expected: "1.6" },
+    { lines: ["style S {", "  fillOpacity: 0.5(step: 0.05),", "}"], token: "0.5(", expected: "0.55" },
+    { lines: ["module M(n: number = 5(step: 0.1)) {", "}"], token: "5(", expected: "5.1" },
+    { lines: ["module M(n: number) {", "}", "instance V = M(n: 5(step: 0.1))"], token: "5(", expected: "5.1" },
+    { lines: ["record R(n: number)", "const V: R = R(n: 5(step: 0.1))"], token: "5(", expected: "5.1" }
+  ] as const)("#1831 edits only the numeric literal in $lines", ({ lines, token, direction = 1, trim = 1, expected }: { lines: readonly string[]; token: string; direction?: 1 | -1; trim?: number; expected: string }) => {
+    const source = ["nui 1", ...lines].join("\n");
+    const compiled = compile(source);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const start = source.lastIndexOf(token), end = start + token.length - trim;
+    expect(queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end }], direction
+    })).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: end, newText: expected } } });
+  });
+
+  it.each([
+    ["const V: number = 5(step: 0.1)", "0.1", 1],
+    ["const V: number = 15(step: 0.1)", "5", 1],
+    ["const V: number = 5(step: 0)", "5", 1],
+    ["const V: number = 10(max: 10)", "10", 1],
+    ["const V: number = 12(max: 10)", "12", 1],
+    ["style S {\n  width: 0px(step: 0.1),\n}", "0px", -1],
+    ["style S {\n  fillOpacity: 1(step: 0.1),\n}", "1(step", 1]
+  ] as const)("#1831 does not edit or delegate an ineligible numeric target: %s", (line, token, direction) => {
+    const source = "nui 1\n" + line;
+    const compiled = compile(source);
+    const start = source.indexOf(token, 6), end = start + (token.match(/^\d+(?:\.\d+)?/)?.[0].length ?? token.length);
+    const intent = queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end }], direction
+    });
+    expect(["noop", "none"]).toContain(intent.kind);
+  });
+
   const matrix = [
-    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11, steps: [fontSize: 0.1])', "}"], token: "42", kind: "none" },
-    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11, steps: [fontSize: 0.1])', "}"], token: "11", kind: "noop" },
+    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11(step: 0.1))', "}"], token: "42", kind: "none" },
+    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11(step: 0.1))', "}"], token: "11", kind: "edit", replacement: "11.1" },
     { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11)', "}"], token: "42", kind: "none" },
     { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11)', "}"], token: "11", kind: "native" },
     { lines: ["const N: number? = 42"], token: "42", kind: "native" },
     { lines: ["record R(width: number?)", "const N: R = R(width: 42)"], token: "42", kind: "native" },
     { lines: ["module M(width: number?) {", "}", "instance N = M(width: 42)"], token: "42", kind: "native" },
     { lines: ["record R(width: number)", "record S(r: R)", "const N: S = S(r: R(width: 42))"], token: "42", kind: "native" },
-    { lines: ["record R(width: number(step: 0.1))", "record S(r: R)", "const N: S = S(r: R(width: 42))"], token: "42", kind: "noop" },
-    { lines: ["module M() {", "  point P = coordinate(x: 41, y: 42, steps: [x: 0.1])", "}"], token: "42", kind: "native" },
-    { lines: ["module M() {", "  point P = coordinate(x: 41, y: 42, steps: [x: 0.1])", "}"], token: "41", kind: "noop" },
+    { lines: ["record R(width: number)", "record S(r: R)", "const N: S = S(r: R(width: 42(step: 0.1)))"], token: "42", kind: "edit", replacement: "42.1" },
+    { lines: ["module M() {", "  point P = coordinate(x: 41(step: 0.1), y: 42)", "}"], token: "42", kind: "native" },
+    { lines: ["module M() {", "  point P = coordinate(x: 41(step: 0.1), y: 42)", "}"], token: "41", kind: "edit", replacement: "41.1" },
     { lines: ["const N: boolean = true"], token: "true", kind: "edit", replacement: "false" },
     { lines: ["const N: choice(left, right) = @left"], token: "@left", kind: "edit", replacement: "@right" },
     { lines: ["const N: number = 4.25"], token: "4.25", kind: "native" },
-    { lines: ["const N: number(max: 4) = 4"], token: "= 4", offset: 2, kind: "noop" },
-    { lines: ["const N: number(step: 0.1) = 4"], token: "= 4", offset: 2, kind: "edit", replacement: "4.1" },
-    { lines: ["const N: number(step: 0.1) = 4"], token: "0.1", kind: "none" },
+    { lines: ["const N: number = 4(max: 4)"], token: "= 4", offset: 2, kind: "noop" },
+    { lines: ["const N: number = 4(step: 0.1)"], token: "= 4", offset: 2, kind: "edit", replacement: "4.1" },
+    { lines: ["const N: number = 4(step: 0.1)"], token: "0.1", kind: "none" },
     { lines: ["const N: number = 2 // 42"], token: "42", kind: "none" },
     { lines: ['const N: string = "42"'], token: "42", kind: "none" },
-    { lines: ["point P = coordinate(x: 4, y: -2, steps: [x: 0.1])"], token: "x: 4", offset: 3, kind: "edit", replacement: "4.1" },
-    { lines: ["point P = coordinate(x: 4, y: -2, steps: [x: 0.1])"], token: "-2", kind: "native" },
-    { lines: ["point P = coordinate(x: 4, y: -2, steps: [x: 0.1])"], token: "0.1", kind: "none" },
+    { lines: ["point P = coordinate(x: 4(step: 0.1), y: -2)"], token: "x: 4", offset: 3, kind: "edit", replacement: "4.1" },
+    { lines: ["point P = coordinate(x: 4(step: 0.1), y: -2)"], token: "-2", kind: "native" },
+    { lines: ["point P = coordinate(x: 4(step: 0.1), y: -2)"], token: "0.1", kind: "none" },
     { lines: ["style S {", "  width: 1.5px,", "}"], token: "1.5", kind: "native" },
     { lines: ["style S {", "  color: #336699,", "}"], token: "336699", kind: "none" },
     { lines: ["record R(width: number)", "const V: R = R(width: 42)"], token: "42", kind: "native" },
-    { lines: ["record R(width: number(step: 0.1))", "const V: R = R(width: 42)"], token: "42", kind: "noop" },
+    { lines: ["record R(width: number)", "const V: R = R(width: 42(step: 0.1))"], token: "42", kind: "edit", replacement: "42.1" },
     { lines: ["module M(width: number) {", "  const N: number = 17", "}", "instance V = M(width: 42)"], token: "42", kind: "native" },
-    { lines: ["module M(width: number(step: 0.1)) {", "}", "instance V = M(width: 42)"], token: "42", kind: "noop" },
+    { lines: ["module M(width: number) {", "}", "instance V = M(width: 42(step: 0.1))"], token: "42", kind: "edit", replacement: "42.1" },
     { lines: ["for i in range(min: 0, max: 15, step: 1) {", "}"], token: "15", kind: "native" },
     { lines: ["for i in range(min: 0, max: 2, step: 1) carry carryValue: number = 21 {", "  next carryValue = 22", "}"], token: "21", kind: "native" },
     { lines: ["for i in range(min: 0, max: 2, step: 1) carry carryValue: number = 21 {", "  next carryValue = 22", "}"], token: "22", kind: "native" },
@@ -390,4 +541,73 @@ describe("#1830 Source Value Step intent", () => {
     expect(intent.kind).toBe(kind);
     if (replacement) expect(intent).toMatchObject({ plan: { edit: { newText: replacement } } });
   });
+});
+
+describe("#1831 final literal Step regressions", () => {
+  const intentAt = (source: string, token: string, direction: 1 | -1 = 1) => {
+    const compiled = compile(source);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const start = source.indexOf(token);
+    expect(start).toBeGreaterThanOrEqual(0);
+    return queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end: start + token.length }],
+      direction
+    });
+  };
+
+  it.each([
+    { statement: "const V: number = 10.0(max: 10)", token: "10.0", direction: 1 as const },
+    { statement: "const V: number = +10(max: 10)", token: "+10", direction: 1 as const },
+    { statement: "const V: number = 0.00(min: 0)", token: "0.00", direction: -1 as const },
+    { statement: "style S {\n  width: 1.50px(max: 1.5),\n}", token: "1.50", direction: 1 as const }
+  ])("leaves the authored spelling at an outward bound ($token)", ({ statement, token, direction }) => {
+    expect(intentAt(`nui 1\n${statement}`, token, direction)).toEqual({ kind: "noop" });
+  });
+
+  it("edits the whole exponent or trailing-dot literal, but not the option or a partial selection", () => {
+    const source = [
+      "nui 1", "group G {", "  point P = coordinate(x: 0, y: 0)", "}",
+      "layout L(scale: 1e2(step: 5)) {", "  place G(at: (0, 0), scale: 2.(step: 0.1))", "}"
+    ].join("\n");
+    expect(intentAt(source, "1e2")).toMatchObject({
+      kind: "edit", plan: { edit: { from: source.indexOf("1e2"), to: source.indexOf("1e2") + 3, expectedText: "1e2", newText: "105" } }
+    });
+    expect(intentAt(source, "2.")).toMatchObject({
+      kind: "edit", plan: { edit: { from: source.indexOf("2."), to: source.indexOf("2.") + 2, expectedText: "2.", newText: "2.1" } }
+    });
+    expect(intentAt(source, "1e").kind).toBe("none");
+    expect(intentAt(source, "0.1").kind).toBe("none");
+  });
+
+  it.each(["number[]", "number?[]", "number[]?"])("delegates a plain numeric array member of %s", (type) => {
+    const source = `nui 1\nconst Values: ${type} = [4, 9]`;
+    const from = source.indexOf("4");
+    expect(intentAt(source, "4")).toMatchObject({ kind: "native", range: { from, to: from + 1 } });
+    const annotated = source.replace("[4,", "[4(step: 0.1),");
+    expect(intentAt(annotated, "4")).toMatchObject({ kind: "edit", plan: { edit: { expectedText: "4", newText: "4.1" } } });
+    expect(intentAt(annotated, "0.1").kind).toBe("none");
+  });
+  it.each([
+    ["module M(values: number[]) {", "}", "instance Item = M(values: [48, 9])"],
+    ["record R(values: number[])", "const Item: R = R(values: [48, 9])"]
+  ])("delegates only after resolving the numeric collection owner (%s)", (...lines) => {
+    const source = ["nui 1", ...lines].join("\n");
+    expect(intentAt(source, "48")).toMatchObject({ kind: "native" });
+    expect(intentAt(source.replace("48", "48(step: 0.1)"), "48")).toMatchObject({
+      kind: "edit", plan: { edit: { expectedText: "48", newText: "48.1" } }
+    });
+  });
+
+  it("uses the evaluator's zero value without expanding an extreme exponent", () => {
+    const source = [
+      "nui 1", "group G {", "  point P = coordinate(x: 0, y: 0)", "}",
+      "layout L {", "  place G(at: (0, 0), angle: 0e999999999(step: 5))", "}"
+    ].join("\n");
+    expect(intentAt(source, "0e999999999")).toMatchObject({
+      kind: "edit", plan: { edit: { expectedText: "0e999999999", newText: "5" } }
+    });
+  });
+
 });

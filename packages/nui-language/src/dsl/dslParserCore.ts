@@ -348,7 +348,6 @@ const declarationStatementToDslStatement = (
   bindingKind: decl.bindingKind,
   valueType: decl.valueType,
   choiceOptionSpans: decl.choiceOptionSpans,
-  ...(decl.numericTypeOptions ? { numericTypeOptions: decl.numericTypeOptions } : {}),
   initializer: decl.initializer,
   exported: decl.exported ?? false,
   exportSpan: decl.exportSpan ?? null

@@ -24,7 +24,6 @@ interpreted, and where its restrictions matter.
 | `y` | number | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -42,7 +41,6 @@ interpreted, and where its restrictions matter.
 | `source` | point | yes | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -64,7 +62,6 @@ interpreted, and where its restrictions matter.
 | `dy` | number | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -86,7 +83,6 @@ interpreted, and where its restrictions matter.
 | `distance` | number | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -109,7 +105,6 @@ interpreted, and where its restrictions matter.
 | `ratio` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -131,7 +126,6 @@ interpreted, and where its restrictions matter.
 | `ratio` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -154,7 +148,6 @@ interpreted, and where its restrictions matter.
 | `extensions` | boolean | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -178,7 +171,6 @@ interpreted, and where its restrictions matter.
 | `distance` | number | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -200,7 +192,6 @@ interpreted, and where its restrictions matter.
 | `direction` | number; steps: 0.1, 1, 15, 60, 90 | yes | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -221,7 +212,6 @@ interpreted, and where its restrictions matter.
 | `segmentIndex` | number | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -242,7 +232,6 @@ interpreted, and where its restrictions matter.
 | `end` | point; coordinates allowed | yes | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -260,7 +249,6 @@ interpreted, and where its restrictions matter.
 | `source` | line | yes | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -282,7 +270,6 @@ interpreted, and where its restrictions matter.
 | `length` | number | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -305,7 +292,6 @@ interpreted, and where its restrictions matter.
 | `side` | choice(left, right) | yes | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -329,7 +315,6 @@ interpreted, and where its restrictions matter.
 | `suppressTrimWarnings` | boolean | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -350,7 +335,6 @@ interpreted, and where its restrictions matter.
 | `closed` | boolean | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -371,7 +355,6 @@ interpreted, and where its restrictions matter.
 | `closed` | boolean | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -390,7 +373,6 @@ interpreted, and where its restrictions matter.
 | `at` | point | yes | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -410,7 +392,6 @@ interpreted, and where its restrictions matter.
 | `baseLines` | path[] | yes | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -428,7 +409,6 @@ interpreted, and where its restrictions matter.
 | `source` | path | yes | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -454,7 +434,6 @@ interpreted, and where its restrictions matter.
 | `intermediates` | — | no | no | intermediates |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -478,7 +457,6 @@ interpreted, and where its restrictions matter.
 | `direction` | choice(counterclockwise, clockwise) | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -502,7 +480,6 @@ interpreted, and where its restrictions matter.
 | `end` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -523,7 +500,6 @@ interpreted, and where its restrictions matter.
 | `index` | number | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -544,7 +520,6 @@ interpreted, and where its restrictions matter.
 | `angleDeg` | number | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |
@@ -570,7 +545,6 @@ interpreted, and where its restrictions matter.
 | `mirrorX` | boolean | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
-| `steps` | — | no | no | steps |
 | `id` | — | no | no | id |
 | `roles` | — | no | no | roles |
 | `parent` | — | no | no | parent |

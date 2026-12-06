@@ -1,5 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { createLogicalStatementSourceMap, logicalOffsetToPhysical, physicalToLogicalOffset, physicalSpanForLogicalRange, parseDslSnapshot } from "@nuinuicad/nui-language";
+import { createLogicalStatementSourceMap, findAuthoredNumericExpressionLiteralSpans, logicalOffsetToPhysical, physicalToLogicalOffset, physicalSpanForLogicalRange, parseDslSnapshot } from "@nuinuicad/nui-language";
+
+it("#1831 maps literal number, unary sign and options to only physical code in CRLF Source", () => {
+  const source = "const result: number = 100 - 11(step: 0.1, /* gap */\r\n  max: 12) + -5(min: -10) // tail";
+  const map = mapFor(source.replaceAll("\r\n", "\n")), statement = map.statements[0];
+  const start = statement.logicalText.indexOf("100");
+  const literals = findAuthoredNumericExpressionLiteralSpans(statement.logicalText.slice(start))!;
+  const physical = (s: { start: number; end: number }) =>
+    physicalSpanForLogicalRange(map, statement, { start: start + s.start, end: start + s.end })!.segments;
+  const rawOffset = (offset: number) => offset + (offset > source.indexOf("\r") ? 1 : 0);
+  const fragments = (s: { start: number; end: number }) => physical(s).map(span => source.slice(rawOffset(span.from), rawOffset(span.to)));
+  const [, subtracted, negative] = literals;
+  expect(subtracted.signSpan).toBeNull();
+  expect(physical(subtracted.numberSpan)).toEqual([{ from: source.indexOf("11("), to: source.indexOf("11(") + 2 }]);
+  expect(fragments(subtracted.metadata!.span)).toEqual(["(step: 0.1,", "max: 12)"]);
+  expect(subtracted.metadata!.optionSpans.map(option => [option.key, fragments(option.keySpan), fragments(option.valueSpan)]))
+    .toEqual([["step", ["step"], ["0.1"]], ["max", ["max"], ["12"]]]);
+  expect(fragments(negative.signSpan!)).toEqual(["-"]);
+  expect(fragments(negative.numberSpan)).toEqual(["5"]);
+  expect(fragments(negative.metadata!.optionSpans[0].valueSpan)).toEqual(["-10"]);
+});
 
 const mapFor = (normalizedSource: string) => createLogicalStatementSourceMap({ normalizedSource, sourceRevision: 1535 });
 describe("#1535 bare RHS logical boundaries", () => {

@@ -3,7 +3,6 @@ import { scanScalarLiteral } from "../scalars/literalScanner";
 import type { DslDiagnosticPresentation, DslSpan } from "./dslTypes";
 import type { DslNonArrayValueType, DslRequiredNonArrayValueType, DslValueType } from "./dslValueTypes";
 import { isBareDslIdentifierChar } from "./dslTokens";
-import { parseDslNumericTypeOptions, type DslNumericTypeOptions } from "./dslNumericTypeOptions";
 import {
   dslGeometryArrayTypeNames,
   dslValueTypeOfGeometryArrayTypeName
@@ -14,13 +13,11 @@ export type DslTypeDiagnostic = { message: string; span: DslSpan; code?: string;
 export type DslScalarTypeParseResult = {
   declaredType: ScalarType | null;
   choiceOptionSpans: DslSpan[];
-  numericTypeOptions?: DslNumericTypeOptions;
 };
 
 export type DslDeclaredValueTypeParseResult = {
   valueType: DslValueType | null;
   choiceOptionSpans: DslSpan[];
-  numericTypeOptions?: DslNumericTypeOptions;
 };
 
 export const dslChoiceTypeName = "choice";
@@ -79,7 +76,6 @@ export const dslModuleParameterTypeNames: readonly string[] = [
   ...dslGeometryArrayTypeNames
 ];
 
-const NUMBER_HEAD = new RegExp(`^${NUMBER_TYPE_NAME}\\s*\\(`);
 const CHOICE_HEAD = new RegExp(`^${dslChoiceTypeName}\\s*\\(`);
 const whitespace = /\s/;
 
@@ -159,13 +155,6 @@ export const parseDslScalarType = (
 ): DslScalarTypeParseResult => {
   const text = source.slice(typeSpan.start, typeSpan.end);
   if (text === NUMBER_TYPE_NAME) return { declaredType: { kind: "number" }, choiceOptionSpans: [] };
-  if (NUMBER_HEAD.test(text)) {
-    const parsed = parseDslNumericTypeOptions(source, typeSpan);
-    diagnostics.push(...parsed.diagnostics);
-    return parsed.options
-      ? { declaredType: { kind: "number" }, choiceOptionSpans: [], numericTypeOptions: parsed.options }
-      : { declaredType: null, choiceOptionSpans: [] };
-  }
   const simple = KNOWN_SIMPLE_TYPES[text];
   if (simple) return { declaredType: simple, choiceOptionSpans: [] };
 
@@ -374,7 +363,6 @@ export const parseDslDeclaredValueType = (
     elementText === NUMBER_TYPE_NAME ||
     elementText === dslChoiceTypeName ||
     Object.prototype.hasOwnProperty.call(KNOWN_SIMPLE_TYPES, elementText) ||
-    NUMBER_HEAD.test(elementText) ||
     CHOICE_HEAD.test(elementText);
   if (builtInScalarSyntax || !elementText.split("::").every(isBareTypeName)) {
     const parsed = parseDslScalarType(source, elementTypeSpan, diagnostics, {
@@ -384,8 +372,7 @@ export const parseDslDeclaredValueType = (
       valueType: parsed.declaredType
         ? composeValueType(parsed.declaredType)
         : null,
-      choiceOptionSpans: parsed.choiceOptionSpans,
-      ...(parsed.numericTypeOptions ? { numericTypeOptions: parsed.numericTypeOptions } : {})
+      choiceOptionSpans: parsed.choiceOptionSpans
     };
   }
   return {

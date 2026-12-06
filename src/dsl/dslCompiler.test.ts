@@ -7,6 +7,28 @@ import { UNCLOSED_CALL_CODE } from "@nuinuicad/nui-language";
 import { compileCanonicalText, compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 
 describe("DSL compiler", () => {
+  it.each([
+    "const N: number(step: 0.1) = 5",
+    "module M(width: number(min: 0) = 5) {\n}",
+    "record R(width: number(max: 9))",
+    "for i in range(min: 0, max: 2, step: 1) carry n: number(step: 0.1) = 5 {\n  next n = n + 1\n}",
+    "point P = coordinate(x: 5, y: 0, steps: [x: 0.1])",
+    "group G (steps: [x: 0.1]) {\n  point P = coordinate(x: 5, y: 0)\n}"
+  ])("rejects removed number metadata: %s", (source) => {
+    const result = compileFreshCanonicalText(`nui 1\n${source}`);
+    expect(result.diagnostics.filter((entry) => entry.severity === "error")).not.toHaveLength(0);
+  });
+
+  it("accepts plain types, literal metadata, the identifier steps and the range step", () => {
+    const result = compileFreshCanonicalText([
+      "nui 1", "const steps: number = 5(step: 0.1)", "const Optional: number? = none",
+      "const Pick: choice(left, right) = @left", "const Flag: boolean = true",
+      "for i in range(min: 0, max: 2, step: 1) carry n: number = steps {",
+      "  next n = n + 1", "}", "point P = coordinate(x: steps, y: 0)"
+    ].join("\n"));
+    expect(result.diagnostics).toEqual([]);
+  });
+
   it("serializes an omitted bezierExtremePoint segmentIndex as canonical zero", () => {
     const result = compileDslToElements([
       "point A = coordinate(x: 0, y: 0)",
@@ -233,7 +255,7 @@ describe("DSL compiler", () => {
     const result = compileDslToElements("point A = coordinate(x: 0, y: 0, locked: true)", { elements: [] });
 
     expect(result.diagnostics.map((item) => item.message)).toContain(
-      "construction「coordinate」に引数「locked」はありません。候補: x、y、enabled、visible、steps、id、roles、parent、branch。"
+      "construction「coordinate」に引数「locked」はありません。候補: x、y、enabled、visible、id、roles、parent、branch。"
     );
     expect(result.elements).toHaveLength(0);
   });
@@ -242,7 +264,7 @@ describe("DSL compiler", () => {
     const result = compileDslToElements("point A = coordinate(x: 0, y: 0, vars: 1)", { elements: [] });
 
     expect(result.diagnostics.map((item) => item.message)).toContain(
-      "construction「coordinate」に引数「vars」はありません。候補: x、y、enabled、visible、steps、id、roles、parent、branch。"
+      "construction「coordinate」に引数「vars」はありません。候補: x、y、enabled、visible、id、roles、parent、branch。"
     );
     expect(result.elements).toHaveLength(0);
   });
@@ -251,7 +273,7 @@ describe("DSL compiler", () => {
     const result = compileDslToElements("point A = coordinate(x: 0, y: 0, varIds: 1)", { elements: [] });
 
     expect(result.diagnostics.map((item) => item.message)).toContain(
-      "construction「coordinate」に引数「varIds」はありません。候補: x、y、enabled、visible、steps、id、roles、parent、branch。"
+      "construction「coordinate」に引数「varIds」はありません。候補: x、y、enabled、visible、id、roles、parent、branch。"
     );
     expect(result.elements).toHaveLength(0);
   });

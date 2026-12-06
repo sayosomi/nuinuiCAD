@@ -127,33 +127,6 @@ export const splitDslList = (value: string) => {
   return parts;
 };
 
-export const splitDslRecords = (value: string) => {
-  const trimmed = value.trim();
-  const content = trimmed.startsWith("[") &&  trimmed.endsWith("]")
-    ? trimmed.slice(1, -1)
-    : trimmed;
-  const parts: string[] = [];
-  let current = "";
-  let quote: string | null = null;
-
-  for (let index = 0; index < content.length; index += 1) {
-    const char = content[index];
-    if ((char === "\"" || char === "'") && content[index - 1] !== "\\") {
-      quote = quote === char ? null : quote ?? char;
-      current += char;
-      continue;
-    }
-    if (!quote && char === ";") {
-      if (current.trim()) parts.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += char;
-  }
-  if (current.trim()) parts.push(current.trim());
-  return parts;
-};
-
 export type DslCommentKind = "line" | "block";
 
 export type DslCommentSegment = {

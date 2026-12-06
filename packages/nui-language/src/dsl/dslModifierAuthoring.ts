@@ -4,6 +4,7 @@ import type {
   DrawingModifierStrokeStyle
 } from "../types/geometry";
 import type { DslSpan } from "./dslTypes";
+import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { IDENTIFIER_PATTERN, scanScalarSourceLiteral } from "../scalars/literalScanner";
 import { choiceAfterStep, stepDslNumericLiteral, type DslValueStepDirection } from "./dslValueStep";
 
@@ -33,10 +34,11 @@ const styles = new Set<string>(lineTypeOptions);
 const themeRoles = new Set<string>(themeColorOptions);
 const fixedColor = /^#[0-9a-fA-F]{6}$/;
 
+const widthLiteral = /^(\d+(?:\.\d*)?|\.\d+)(px)/;
 export const parseModifierWidthValue = (value: string): { value: number } | ModifierValueParseFailure => {
-  const match = value.trim().match(/^(\d+(?:\.\d*)?|\.\d+)px$/);
-  const width = match ? Number(match[1]) : NaN;
-  return match && Number.isFinite(width) && width >= 0
+  const parts = authoredNumericLiteralParts(value.trim(), widthLiteral);
+  const width = parts ? Number(parts.raw.slice(0, -2)) : NaN;
+  return Number.isFinite(width) && width >= 0
     ? { value: width }
     : { message: "style の width は有限な非負の10進数pxリテラルで指定してください(例: 0px、1.5px)。", code: "style-width-invalid" };
 };
@@ -69,8 +71,6 @@ export const parseModifierFillValue = (value: string): { value: DrawingModifierF
     : { value: parsed.value };
 };
 
-const decimalNumber = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
-
 // A direct literal keeps its existing grammar, even if a const has the same
 // name as a reserved color. Only defer a bare Source name to compilation.
 export const modifierConstExpectedType = (key: string): "string" | "number" | null =>
@@ -87,9 +87,9 @@ export const modifierConstReference = (key: string, value: string): string | nul
 };
 
 export const parseModifierFillOpacityValue = (value: string): { value: number } | ModifierValueParseFailure => {
-  const text = value.trim();
-  const opacity = Number(text);
-  if (!decimalNumber.test(text) || !Number.isFinite(opacity)) {
+  const parts = authoredNumericLiteralParts(value.trim());
+  const opacity = parts ? Number(parts.raw) : NaN;
+  if (!Number.isFinite(opacity)) {
     return { message: "style の fillOpacity は有限な数値で指定してください。", code: "style-fill-opacity-invalid-number" };
   }
   if (opacity < 0 || opacity > 1) {
@@ -116,8 +116,9 @@ export const parseModifierConstLiteral = (key: string, initializer: string): Mod
       kind: "error", code: "style-const-invalid-color", message: "#RRGGBB の固定色で指定してください。"
     };
   }
-  if (!decimalNumber.test(source)) return notLiteral("数値");
-  const value = Number(source);
+  const parts = authoredNumericLiteralParts(source);
+  if (!parts) return notLiteral("数値");
+  const value = Number(parts.raw);
   if (key === "width") {
     return Number.isFinite(value) && value >= 0 ? { kind: "numeric", value } : {
       kind: "error", code: "style-const-invalid-width", message: "有限な非負の数値で指定してください。"
@@ -137,18 +138,23 @@ export const modifierPropertyAuthoringTokens = (key: string, value: string, valu
   const trimmed = value.trim();
   if (modifierConstReference(key, trimmed)) return [];
   if (key === "width") {
-    const match = trimmed.match(/^(\d+(?:\.\d*)?|\.\d+)(px)$/);
-    return match ? [
-      { kind: "width", span: { start, end: start + match[1]!.length } },
-      { kind: "unit", span: { start: start + match[1]!.length, end: start + trimmed.length } }
-    ] : [];
+    const parts = authoredNumericLiteralParts(trimmed, widthLiteral);
+    if (!parts) return [];
+    const unit = start + parts.raw.length - 2;
+    return [
+      { kind: "width", span: { start, end: unit } },
+      { kind: "unit", span: { start: unit, end: unit + 2 } }
+    ];
   }
   if (key === "lineType") return [{ kind: "style", span: { start, end: start + trimmed.length } }];
   if (key === "color" || key === "fill") {
     return [{ kind: trimmed.startsWith("#") ? "fixedColor" : trimmed === noFill ? "value" : "themeRole", span: { start, end: start + trimmed.length } }];
   }
   if (key === "visible") return [{ kind: "value", span: { start, end: start + trimmed.length } }];
-  if (key === "fillOpacity") return [{ kind: "value", span: { start, end: start + trimmed.length } }];
+  if (key === "fillOpacity") {
+    const parts = authoredNumericLiteralParts(trimmed);
+    return [{ kind: "value", span: { start, end: start + (parts?.raw.length ?? trimmed.length) } }];
+  }
   return [];
 };
 

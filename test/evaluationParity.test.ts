@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import {
+  analyzeTextTemplate,
+  compileDslDocument,
   emptyDocument,
   geometryValueOccurrenceKey,
   moduleCarryBindingIdFor,
@@ -171,6 +173,132 @@ it("preserves selected stages through immutable geometry aliases", async () => {
 }, runRustParity ? 30000 : undefined);
 
 describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", () => {
+  it("#1831 does not send numeric editing annotations to the Rust evaluator", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const Sum: number = 8 - 3(step: 0.5, max: 10) * 2",
+      "point P = coordinate(x: 5(step: 0.1, max: 10), y: 7 - 2(min: 0))",
+      "point Q = coordinate(x: Sum, y: -3(max: 0))"
+    ].join("\n"));
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(JSON.stringify(wire)).not.toMatch(/\((?:step|min|max):/);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const rust = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
+    for (const payload of [rust, ts]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expectScalarNumberClose(scalarBindingFor(fixture, payload, "Sum"), 2);
+      expect(result.computedGeometry.get(fixture.elements.find(element => element.name === "P")!.id))
+        .toMatchObject({ kind: "point", x: 5, y: 5 });
+      expect(result.computedGeometry.get(fixture.elements.find(element => element.name === "Q")!.id))
+        .toMatchObject({ kind: "point", x: 2, y: -3 });
+    }
+  });
+
+  it("#1831 numeric template input is lowered and invalid annotations cannot become raw holes", async () => {
+    const source = (suffix: string) => [
+      "nui 1",
+      'text T = label(text: "n=${3' + suffix + ' + 4(step: 1)}", anchor: none, size: 3)',
+      'text Untouched = label(text: "5(step: 0) // literal text", anchor: none, size: 3)'
+    ].join("\n");
+    const good = fixtureFromSource(source("(step: 1)"));
+    const goodOptions = optionsFor(good);
+    const id = good.elements.find(el => el.name === "T")!.id;
+    expect(buildRustEvaluationInput(good.elements, goodOptions).textTemplates?.find(entry => entry.elementId === id)?.segments)
+      .toEqual([{ kind: "literal", cooked: "n=" }, { kind: "hole", holeKind: "numeric", raw: "3 + 4" }]);
+    const results = [evaluateElementsReferencePayload(good.elements, goodOptions), await rustStdio!.evaluate(good.elements, goodOptions)];
+    for (const payload of results) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(id)).toMatchObject({ kind: "text", text: "n=7" });
+      expect(result.computedGeometry.get(good.elements.find(el => el.name === "Untouched")!.id))
+        .toMatchObject({ kind: "text", text: "5(step: 0) // literal text" });
+    }
+    const badSource = source("(step: 0)");
+    const bad = compileDslDocument(badSource);
+    expect(compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), badSource).status).toBe("fatal");
+    const offset = badSource.indexOf("0)");
+    const diagnostic = bad.diagnostics.find(d => d.code === "invalid-number-literal-options");
+    expect(diagnostic?.severity).toBe("error");
+    expect(diagnostic?.physicalSpan?.segments).toEqual([{ from: offset, to: offset + 1 }]);
+    expect(bad.document).toBeNull();
+    const opening = badSource.indexOf('"');
+    const closing = badSource.indexOf('"', opening + 1) + 1;
+    const partialTemplate = analyzeTextTemplate(badSource, { start: opening, end: closing }, undefined, undefined, 1, undefined);
+    expect(partialTemplate.template).toBeNull();
+    expect(partialTemplate.diagnostics[0]).toMatchObject({
+      code: "invalid-number-literal-options", span: { start: offset, end: offset + 1 }
+    });
+  });
+
+  it("#1831 rejects template suffixes on nonliteral values without disabling numeric fallback", async () => {
+    const source = (hole: string) => [
+      "nui 1",
+      "point Base = coordinate(x: 9, y: 0)",
+      "const N: number = 5",
+      'text T = label(text: "n=${' + hole + '}", anchor: none, size: 3)'
+    ].join("\n");
+    for (const [hole, suffix] of [
+      ["Base.x(step: 1)", "(step: 1)"],
+      ["(3)(step: 1)", "(step: 1)"],
+      ["pi(step: 1)", "(step: 1)"],
+      ["3(step: 1)(max: 8)", "(max: 8)"],
+      ["3(step: 1)()", "()"],
+      ["3(step: 1) (max)", "(max)"],
+      ["3(step: 1)(step:)", "(step:)"],
+      ["3(step: 1) 4", "(step: 1)"],
+      ["3(step: 1)[0]", "(step: 1)"],
+      ["Base.x(typo: 1)", "typo"],
+      ["N(step: 1)", "(step: 1)"],
+      ["Base.x + $ + 3(step: 1)()", "(step: 1)"],
+      ["Base.x + $ + 3()", "()"],
+      ["Base.x + $ + 3(step)", "step"],
+      ["Base.x + | + .3()", "()"],
+      ["Base.x + | + 3(1 + 2)", "1 + 2"],
+      ["Base.x + | + 3 (max)", "max"]
+    ]) {
+      const authored = source(hole);
+      const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), authored);
+      const offset = authored.indexOf(suffix);
+      expect(compiled.status, hole).toBe("fatal");
+      expect(compiled.diagnostics.find(d => d.code === "invalid-number-literal-options")?.physicalSpan?.segments, hole)
+        .toEqual([{ from: offset, to: offset + suffix.length }]);
+      const opening = authored.indexOf('"');
+      const end = authored.indexOf('"', opening + 1) + 1;
+      expect(analyzeTextTemplate(authored, { start: opening, end }, undefined, undefined, 3, undefined).template, hole).toBeNull();
+    }
+    const control = fixtureFromSource(source("Base.x"));
+    const options = optionsFor(control);
+    const label = control.elements.find(element => element.name === "T")!;
+    expect(buildRustEvaluationInput(control.elements, options).textTemplates?.find(entry => entry.elementId === label.id)?.segments)
+      .toEqual([{ kind: "literal", cooked: "n=" }, expect.objectContaining({ kind: "hole", holeKind: "numeric" })]);
+    for (const payload of [evaluateElementsReferencePayload(control.elements, options), await rustStdio!.evaluate(control.elements, options)]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "n=9" });
+    }
+
+    const edgeSource = source("distance(Edge:start, Edge:end)").replace(
+      "const N: number = 5", "line Edge = segment(start: (0, 0), end: (9, 0))"
+    );
+    const edge = fixtureFromSource(edgeSource);
+    expect(buildRustEvaluationInput(edge.elements, optionsFor(edge)).textTemplates?.flatMap(entry => entry.segments))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ kind: "hole", holeKind: "numeric" })]));
+    const named = fixtureFromSource(source("spreadAngle(length: 20, spread: 10(step: 1))"));
+    const namedOptions = optionsFor(named);
+    const namedLabel = named.elements.find(element => element.name === "T")!;
+    const namedWire = buildRustEvaluationInput(named.elements, namedOptions).textTemplates?.find(entry => entry.elementId === namedLabel.id);
+    expect(namedWire?.segments[1]).toMatchObject({ kind: "hole", holeKind: "number", expression: { kind: "call" } });
+    expect(JSON.stringify(namedWire)).not.toContain("step:");
+    for (const payload of [evaluateElementsReferencePayload(named.elements, namedOptions), await rustStdio!.evaluate(named.elements, namedOptions)]) {
+      expect(evaluationPayloadToResult(payload).computedGeometry.get(namedLabel.id)).toMatchObject({ kind: "text", text: "n=28.955" });
+    }
+  });
+
   it("#1652 concatenates typed string operands in both production Rust and the TS reference", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

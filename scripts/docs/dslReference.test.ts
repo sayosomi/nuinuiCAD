@@ -121,7 +121,7 @@ describe("English DSL reference generator", () => {
     if (!coordinate) throw new Error("coordinate construction is missing");
 
     expect(coordinate.arguments.map((argument) => argument.arg)).toEqual([
-      "x", "y", "enabled", "visible", "steps", "id", "roles", "parent", "branch",
+      "x", "y", "enabled", "visible", "id", "roles", "parent", "branch",
     ]);
     expect(coordinate.arguments.find((argument) => argument.arg === "x")?.parameter).toMatchObject({
       key: "x",

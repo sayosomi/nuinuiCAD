@@ -182,7 +182,6 @@ export const createCadElement = (
         name: uniqueName(id, requestedName),
         type,
         activity: "visible",
-        numericParameterSteps: { ratio: 0.01 },
         startPoint: referenceAnchor(firstPointId),
         endPoint: referenceAnchor(secondPointId),
         placement: { kind: "ratio", value: 0.5 }
@@ -196,7 +195,6 @@ export const createCadElement = (
         name: uniqueName(id, requestedName),
         type,
         activity: "visible",
-        numericParameterSteps: { ratio: 0.01 },
         endpoint: {
           lineId: lineLikeElements[0]?.id ?? "",
           endpointKey: "start"
@@ -576,7 +574,6 @@ export const createCadElement = (
         name: uniqueName(id, requestedName),
         type,
         activity: "visible",
-        numericParameterSteps: { scale: 0.01 },
         sourcePath: "",
         originPoint: { mode: "coordinate", x: 0, y: 0 },
         naturalWidthPx: 1,

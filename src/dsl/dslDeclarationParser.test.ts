@@ -137,17 +137,7 @@ describe("DSL typed declaration parser", () => {
     expect(result.statement).toMatchObject({ name: "x", valueType: { kind: "number" }, initializer: "12" });
   });
 
-  it("parses number step and bounds metadata", () => {
-    const source = "const 幅: number(max: 200, step: 5, min: 0) = 120";
-    const result = parse(source);
-    expect(result.diagnostics).toEqual([]);
-    expect(result.statement).toMatchObject({
-      valueType: { kind: "number" },
-      numericTypeOptions: { step: 5, min: 0, max: 200 }
-    });
-  });
-
-  it("reports invalid number step and bounds metadata", () => {
+  it("rejects old type-owned number settings", () => {
     for (const source of [
       "const x: number() = 1",
       "const x: number(step: 0) = 1",
@@ -157,7 +147,7 @@ describe("DSL typed declaration parser", () => {
     ]) {
       const result = parse(source);
       expect(result.statement?.valueType).toBeNull();
-      expect(result.diagnostics.some((diagnostic) => diagnostic.code === "invalid-number-type-options")).toBe(true);
+      expect(result.diagnostics.some((diagnostic) => diagnostic.code === "unknown-type")).toBe(true);
     }
   });
 

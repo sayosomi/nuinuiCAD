@@ -1,7 +1,6 @@
 import type { DslStatement } from "./dslTypes";
 import type { DslValueType } from "./dslValueTypes";
 import { formatDslName } from "./dslTokens";
-import { serializeDslNumericType } from "./dslNumericTypeOptions";
 
 // Canonical, statement-level serializer for the typed declaration statement.
 // Only the declaration's outer shape (keyword, spacing, name, type text) is
@@ -13,8 +12,7 @@ import { serializeDslNumericType } from "./dslNumericTypeOptions";
 // This statement only exists in nui 1 - there is no v2 form - so no
 // majorVersion branching is needed here.
 
-const typeText = (type: DslValueType, numericTypeOptions?: Extract<DslStatement, { kind: "typedDeclaration" }>["numericTypeOptions"]): string => {
-  if (type.kind === "number") return serializeDslNumericType(numericTypeOptions);
+const typeText = (type: DslValueType): string => {
   if (type.kind === "choice") return `choice(${type.options.join(", ")})`;
   if (type.kind === "array") return `${type.elementType.kind}[]`;
   if (type.kind === "record") return type.name;
@@ -24,7 +22,7 @@ const typeText = (type: DslValueType, numericTypeOptions?: Extract<DslStatement,
 export const serializeTypedDeclaration = (
   statement: Extract<DslStatement, { kind: "typedDeclaration" }>
 ): string => {
-  const type = statement.valueType ? typeText(statement.valueType, statement.numericTypeOptions) : "";
+  const type = statement.valueType ? typeText(statement.valueType) : "";
   const exportPrefix = statement.exported ? "export " : "";
   return `${exportPrefix}${statement.bindingKind} ${formatDslName(statement.name)}: ${type} = ${statement.initializer}`;
 };

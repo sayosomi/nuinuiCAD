@@ -125,7 +125,7 @@ const pickModeIsActive = (ui: Pick<CadUiState,
   "activePickModeSession" | "activePointPickTarget" | "activeNumericReferencePickTarget" | "activeLinePickTarget"
 >) => Boolean(pickModeSessionForUi(ui));
 import { resolveDslValueStep, type DslValueStepDirection } from "@nuinuicad/nui-language";
-import { resolveTypedValueStep, typedNumericStepOptions, typedValueStepTargetForBinding, type TypedValueStepOptions } from "@nuinuicad/nui-language";
+import { resolveTypedValueStep, typedValueStepTargetForBinding } from "@nuinuicad/nui-language";
 import { scanDslSource, splitDslTerms } from "@nuinuicad/nui-language";
 import type { ScalarType } from "@nuinuicad/nui-language";
 import {
@@ -315,7 +315,6 @@ export class SourceEditorController implements SourceEditorHandle {
     bindingId: BindingId;
     span: { from: number; to: number };
     declaredType: ScalarType | null;
-    options: TypedValueStepOptions;
   } | null = null;
   private applyingTypedInitializerStep = false;
   private destroyed = false;
@@ -975,8 +974,7 @@ export class SourceEditorController implements SourceEditorHandle {
           repeating.span,
           repeating.declaredType,
           { start: main.from, end: main.to },
-          direction,
-          repeating.options
+          direction
         );
       }
     }
@@ -988,17 +986,13 @@ export class SourceEditorController implements SourceEditorHandle {
     if (bindingId) {
       const span = this.typedDeclarationFieldRanges.get(bindingId)?.initializer;
       if (span && main.from >= span.from && main.from <= span.to) {
-        const binding = doc.bindingAnalysis?.catalog.bindingsById.get(bindingId);
-        const statement = binding ? doc.statements[binding.statementIndex] : null;
-        const numericTypeOptions = statement?.kind === "typedDeclaration" ? statement.numericTypeOptions : undefined;
         const target = typedValueStepTargetForBinding(doc, bindingId);
         return this.stepTypedDeclarationInitializer(
           bindingId,
           span,
           target?.declaredType ?? null,
           selection,
-          direction,
-          typedNumericStepOptions(numericTypeOptions)
+          direction
         );
       }
       return false;
@@ -1013,19 +1007,17 @@ export class SourceEditorController implements SourceEditorHandle {
     span: { from: number; to: number },
     declaredType: ScalarType | null,
     selection: { start: number; end: number },
-    direction: DslValueStepDirection,
-    options: TypedValueStepOptions
+    direction: DslValueStepDirection
   ): boolean {
     const lengthBefore = this.view.state.doc.length;
     this.applyingTypedInitializerStep = true;
     try {
-      const handled = this.stepTypedSpan(span, declaredType, selection, direction, options);
+      const handled = this.stepTypedSpan(span, declaredType, selection, direction);
       if (handled && this.activeValueStepGesture) {
         this.repeatingTypedInitializerStep = {
           bindingId,
           span: { from: span.from, to: span.to + this.view.state.doc.length - lengthBefore },
-          declaredType,
-          options
+          declaredType
         };
       }
       return handled;
@@ -1040,11 +1032,10 @@ export class SourceEditorController implements SourceEditorHandle {
     span: { from: number; to: number },
     declaredType: ScalarType | null,
     selection: { start: number; end: number },
-    direction: DslValueStepDirection,
-    options?: TypedValueStepOptions
+    direction: DslValueStepDirection
   ): boolean {
     const value = this.view.state.doc.sliceString(span.from, span.to);
-    const change = resolveTypedValueStep(value, declaredType, span, selection, direction, options);
+    const change = resolveTypedValueStep(value, declaredType, span, selection, direction);
     if (!change) {
       if (this.activeValueStepGesture) this.flush("command");
       return false;

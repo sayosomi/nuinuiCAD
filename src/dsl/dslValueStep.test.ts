@@ -41,8 +41,8 @@ describe("stepDslNumericLiteral", () => {
 
 describe("resolveDslValueStep", () => {
   it("uses the 3a target resolver for normal, dirty coordinate, and configured numeric values", () => {
-    const pointSource = "point A = coordinate(x: 0.1,y: 2)";
-    const point = { ...compileElement(pointSource), numericParameterSteps: { x: 0.2 } };
+    const pointSource = "point A = coordinate(x: 0.1(step: 0.2),y: 2)";
+    const point = compileElement(pointSource);
     expect(stepAt(pointSource, point, "0.1", 1)).toMatchObject({ parameterKey: "x", insert: "0.3" });
 
     const committed = "line L = segment(start: A,end: B)";
@@ -52,12 +52,12 @@ describe("resolveDslValueStep", () => {
   });
 
   it("uses the current configured ratio and angle step without adding level switching", () => {
-    const divisionSource = "point M = between(start: A,end: B,ratio: 0.25)";
-    const division = { ...compileElement(divisionSource), numericParameterSteps: { ratio: 0.01 } };
+    const divisionSource = "point M = between(start: A,end: B,ratio: 0.25(step: 0.01))";
+    const division = compileElement(divisionSource);
     expect(stepAt(divisionSource, division, "0.25", 1)).toMatchObject({ parameterKey: "ratio", insert: "0.26" });
 
-    const arcSource = "arc Arc = arc(center: A,radius: 10,start: 15,end: 90)";
-    const arc = { ...compileElement(arcSource), numericParameterSteps: { startAngleDeg: 15 } };
+    const arcSource = "arc Arc = arc(center: A,radius: 10,start: 15(step: 15),end: 90)";
+    const arc = compileElement(arcSource);
     expect(stepAt(arcSource, arc, "15", 1)).toMatchObject({ parameterKey: "startAngleDeg", insert: "30" });
   });
 
@@ -72,10 +72,10 @@ describe("resolveDslValueStep", () => {
       parameterKey: "dx", from: trailingOne, to: trailingOne + 1, insert: "2"
     });
 
-    const offsetSource = 'point B = offset(from: A, dx: "@幅 * 2", dy: 0)';
-    const offset = { ...compileElement(offsetSource), numericParameterSteps: { dx: 0.25 } };
+    const offsetSource = 'point B = offset(from: A, dx: "@幅 * 2(step: 0.25)", dy: 0)';
+    const offset = compileElement(offsetSource);
     expect(stepAt(offsetSource, offset, "2", 1)).toMatchObject({
-      parameterKey: "dx", from: offsetSource.lastIndexOf("2"), to: offsetSource.lastIndexOf("2") + 1, insert: "2.25"
+      parameterKey: "dx", from: offsetSource.indexOf("2(step:"), to: offsetSource.indexOf("2(step:") + 1, insert: "2.25"
     });
   });
 

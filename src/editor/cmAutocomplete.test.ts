@@ -77,8 +77,8 @@ describe("createDslCompletionSource", () => {
     expect(result?.options.map((option) => option.label)).toContain("point");
   });
 
-  it("offers unused number type settings with key-and-colon insertion", async () => {
-    const source = "const width: number(step: 5, m";
+  it("offers unused literal number settings with key-and-colon insertion", async () => {
+    const source = "const width: number = 12(step: 5, m";
     const state = EditorState.create({ doc: source });
     const completionSource = createDslCompletionSource({
       elements: () => [], statementRanges: () => new Map(),
@@ -169,7 +169,7 @@ describe("createDslCompletionSource", () => {
     expect(result?.from).toBe(pos - 1);
     expect(result?.to).toBe(pos);
     expect(result?.options.map((option) => option.label)).toEqual([
-      "dx", "dy", "enabled", "visible", "steps"
+      "dx", "dy", "enabled", "visible"
     ]);
     expect(result?.options.every((option) => typeof option.apply === "string" && option.apply.endsWith(": "))).toBe(true);
   });

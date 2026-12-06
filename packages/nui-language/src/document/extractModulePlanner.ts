@@ -19,7 +19,6 @@ import type { GeometryArrayType } from "../dsl/geometryArrayTypes";
 import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
 import { parseDslSnapshot } from "../dsl/dslParser";
 import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
-import { serializeDslNumericType, type DslNumericTypeOptions } from "../dsl/dslNumericTypeOptions";
 import type { DslModuleParameterType, DslStatement } from "../dsl/dslTypes";
 import { DSL_INDENT, formatDslName } from "../dsl/dslTokens";
 import type { SourceSnapshot } from "../dsl/logicalStatementSourceMap";
@@ -116,7 +115,6 @@ type DependencyDescriptor = {
   type: ExtractModuleParameterType | null;
   typeText: string;
   recordTypeIdentity?: string;
-  numericTypeOptions?: DslNumericTypeOptions;
   declarationFrom: number;
 };
 
@@ -334,19 +332,17 @@ const semanticOwnerKey = (compiled: CompiledDslDocument, identity: DslSemanticId
   return `statement:${target.statementId}`;
 };
 
-const scalarTypeText = (type: ScalarType, numericTypeOptions?: DslNumericTypeOptions): string => {
-  if (type.kind === "number") return serializeDslNumericType(numericTypeOptions);
+const scalarTypeText = (type: ScalarType): string => {
   if (type.kind === "choice") return `choice(${type.options.join(", ")})`;
   return type.kind;
 };
 
 const moduleParameterTypeText = (
-  type: ExtractModuleParameterType,
-  numericTypeOptions?: DslNumericTypeOptions
+  type: ExtractModuleParameterType
 ): string => {
   if (type.kind === "geometryArray") return `${type.elementType}[]`;
   if (type.kind === "point" || type.kind === "line" || type.kind === "path") return type.kind;
-  return scalarTypeText(type, numericTypeOptions);
+  return scalarTypeText(type);
 };
 
 const exactAuthoredTypeText = (
@@ -379,13 +375,6 @@ const moduleGeometryParameterType = (type: ModuleGeometryInterfaceType): DslModu
   if (type === "line") return { kind: "line" };
   return { kind: "path" };
 };
-
-const numericOptionsForStatement = (
-  statement: DslStatement | undefined
-): DslNumericTypeOptions | undefined =>
-  statement?.kind === "typedDeclaration" && scalarTypeOfDslValueType(statement.valueType)?.kind === "number"
-    ? statement.numericTypeOptions
-    : undefined;
 
 const moduleParameterDependencyDescriptor = (
   compiled: CompiledDslDocument,
@@ -428,8 +417,7 @@ const moduleParameterDependencyDescriptor = (
   return {
     name: parameter.name,
     type,
-    typeText: moduleParameterTypeText(type, parameter.numericTypeOptions),
-    numericTypeOptions: parameter.numericTypeOptions,
+    typeText: moduleParameterTypeText(type),
     declarationFrom: declarations[0]!.from
   };
 };
@@ -478,8 +466,7 @@ const moduleSourceDependencyDescriptor = (
     return {
       name: statement.name,
       type: scalarType,
-      typeText: moduleParameterTypeText(scalarType, numericOptionsForStatement(statement)),
-      numericTypeOptions: numericOptionsForStatement(statement),
+      typeText: moduleParameterTypeText(scalarType),
       declarationFrom: declarations[0]!.from
     };
   }
@@ -583,8 +570,7 @@ const scalarDependencyDescriptor = (
     return {
       name: binding.name,
       type: declaredType,
-      typeText: moduleParameterTypeText(declaredType, numericOptionsForStatement(statement)),
-      numericTypeOptions: numericOptionsForStatement(statement),
+      typeText: moduleParameterTypeText(declaredType),
       declarationFrom: declarations[0]!.from
     };
   };
@@ -2168,7 +2154,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
         )
       : Boolean(
           generatedType &&
-          moduleParameterTypeText(generatedType, generatedParameter?.numericTypeOptions) === dependency.typeText
+          moduleParameterTypeText(generatedType) === dependency.typeText
         );
     if (!planned || !generatedParameter || !sourceParameter || !generatedParameterName || sourceParameter.name !== generatedParameterName || !parameterMatches) {
       return reject("unsafe-rewrite", "生成した nested Module parameter が元の semantic dependency と一致しません。");

@@ -37,12 +37,6 @@ const layerReferenceSuffix = (element: CadElement, refs: DslSerializerRefs) => {
 
 const specialArgText = (element: CadElement, arg: DslArgSpec, refs: DslSerializerRefs): string | null => {
   switch (arg.special) {
-    case "steps": {
-      const entries = Object.entries(element.numericParameterSteps ?? {});
-      return entries.length
-        ? `[${entries.map(([key, value]) => `${formatDslName(key)}: ${value}`).join("; ")}]`
-        : null;
-    }
     case "intermediates": {
       if (element.type !== "bezierCurve" || element.intermediatePoints.length === 0) return null;
       return `[${element.intermediatePoints.map((point) =>

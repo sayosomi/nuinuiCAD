@@ -1,3 +1,4 @@
+import { lowerNumericLiteralMetadata, numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { findNumericExpressionLiteralSpans } from "../geometry/numericExpressionLiteralSpan";
 import type { DslPhysicalSegment, SourceSnapshot } from "./logicalStatementSourceMap";
 import {
@@ -110,7 +111,14 @@ export const queryDslRandomNumberSourceEdit = ({
       if (region.end > logical.logicalText.length) continue;
       const expression = logical.logicalText.slice(region.start, region.end);
       if (isQuotedText(expression)) continue;
-      const literals = findNumericExpressionLiteralSpans(expression);
+      const inside = logicalSelection.start >= region.start && logicalSelection.end <= region.end;
+      const projection = inside ? numericLiteralSourceProjection(expression) : null;
+      if (projection?.error || projection?.annotations.some(({ span }) =>
+        logicalSelection.start <= region.start + span.end && logicalSelection.end >= region.start + span.start &&
+        !(logicalSelection.start < region.start + span.start && logicalSelection.end === region.start + span.start))) {
+        if (inside) return null;
+      }
+      const literals = findNumericExpressionLiteralSpans(lowerNumericLiteralMetadata(expression, true));
       if (!literals) {
         const selectionIsInRegion = selection.start === selection.end
           ? logicalSelection.start >= region.start && logicalSelection.start <= region.end

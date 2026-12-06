@@ -86,22 +86,20 @@ describe("planExtractModule checkpoint 1", () => {
     ].join("\n"));
   });
 
-  it("preserves numeric parameter refinements from the resolved authored declaration", () => {
+  it("#1831 keeps numeric options with their source literals, not synthesized parameters", () => {
     const source = [
       "nui 1",
-      "const stepper: number(step: 0.5, min: 0, max: 10) = 2",
-      "const inside: number = stepper + 1"
+      "const stepper: number = 2(step: 0.5, min: 0, max: 10)",
+      "const inside: number = stepper + 1(step: 0.1)"
     ].join("\n");
     const { result } = plan(source, [2]);
-
     expect(result.status).toBe("planned");
     if (result.status !== "planned") return;
-    expect(result.dependencies.map((dependency) => [dependency.name, dependency.typeText])).toEqual([
-      ["stepper", "number(step: 0.5, min: 0, max: 10)"]
-    ]);
-    expect(applyLineSplices(source, result.splices)).toContain(
-      "module Extracted(stepper: number(step: 0.5, min: 0, max: 10)) {"
-    );
+    expect(result.dependencies.map(dependency => [dependency.name, dependency.typeText])).toEqual([["stepper", "number"]]);
+    const rewritten = applyLineSplices(source, result.splices);
+    expect(rewritten).toContain("const stepper: number = 2(step: 0.5, min: 0, max: 10)");
+    expect(rewritten).toContain("const inside: number = stepper + 1(step: 0.1)");
+    expect(rewritten).toContain("module Extracted(stepper: number) {");
   });
 
   it("moves interstitial comments and blank lines with contiguous scalar siblings", () => {

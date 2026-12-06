@@ -12,10 +12,9 @@ Write a choice value as `@option`. Option names stay unprefixed in the
 `number` values are unitless at the expression level, but each API documents
 the unit it expects. Ordinary lengths and coordinates are millimetres; angles
 are degrees; drawing widths are pixels; image dimensions and source resolution
-use pixels and DPI. A numeric type can carry editor metadata:
-`number(step: 0.5, min: 0, max: 20)`. `step` must be positive, `min` and `max`
-must be finite, and `min` cannot exceed `max`. These options constrain the
-typed value editor; they do not round or clamp runtime expressions.
+use pixels and DPI. Numeric Step options belong to an authored literal, not its type.
+For example, `5(step: 0.5, min: 0, max: 20)` evaluates to `5` and
+controls how Source Step edits that one literal. See [Declarations](declarations.md#numeric-editor-metadata).
 
 Boolean operators are `and`, `or`, and `not`. A `choice(...)` declaration must
 have at least one unique, unquoted option identifier; option order is part of

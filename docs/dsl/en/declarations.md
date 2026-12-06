@@ -330,12 +330,14 @@ assignability; a `path` result is not assignable to `line`.
 
 ## Numeric editor metadata
 
-`number` may include positive `step` and finite `min`/`max` metadata, for
-example `number(step: 0.5, min: 0, max: 20)`. `min` cannot exceed `max`.
-These options describe the typed value editor. They do not implicitly round,
-clamp, or convert an expression at runtime. Units still come from the API
-that consumes the number: ordinary construction distances are millimetres,
-angles are degrees, and drawing widths are pixels.
+Place the settings immediately after the number, or after its unit in a
+Style value: `5(step: 0.5, min: 0, max: 20)`, `1.5px(step: 0.1)`. Each
+literal owns its own settings; a type, parameter, or another literal does
+not inherit them. Include at least one setting. `step` must be positive
+and finite (default 1); `min` and `max` must be finite and ordered. Keys
+may appear in any order but may not repeat. These options affect Source
+Step only and never round, clamp, or convert runtime values. With no
+settings, the ordinary editor step applies.
 
 ## Examples
 
@@ -343,7 +345,7 @@ angles are degrees, and drawing widths are pixels.
 ```nui
 nui 1
 const allowance: number = 5
-const width: number(step: 0.5, min: 0, max: 20) = 5
+const width: number = 5(step: 0.5, min: 0, max: 20)
 const showDetail: boolean = true
 const side: choice(left, right) = @right
 ```

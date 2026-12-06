@@ -185,6 +185,18 @@ describe("Module source owner patch", () => {
     );
   });
 
+  it("#1831 module-model point edits preserve the literal-specific suffix and its neighbor", () => {
+    const source = "nui 1\npoint P = coordinate(x: 1(step: 0.25), y: 2(min: 0)) // retain";
+    const fixture = ownerFixture(source, "P");
+    const afterElements = movePointElementByDeltaInElements(fixture.state.doc.document.elements, fixture.element.id, { dx: 2, dy: 0 });
+    const after = afterElements!.find(element => element.id === fixture.element.id)!;
+    const patch = buildModuleOwnerElementPatch(fixture.state, fixture.owner, fixture.element, after);
+    if (patch.status !== "ready") throw new Error(JSON.stringify(patch));
+    expect(applyLineSplices(source, patch.splices)).toBe(
+      "nui 1\npoint P = coordinate(x: 3(step: 0.25), y: 2(min: 0)) // retain"
+    );
+  });
+
   it("produces one authored Bezier LineSplice from the shared handle transform", () => {
     const source = [
       "nui 1",

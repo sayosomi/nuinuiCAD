@@ -23,6 +23,97 @@ import { documentDslRefs } from "@nuinuicad/nui-language";
 import { resolveTypedDependencyGraphRuntime } from "@nuinuicad/nui-language";
 import sampleFixture from "./__fixtures__/sample.nui?raw";
 
+it("#1831 passes the same numeric inputs to the CAD model with or without source-only annotations", () => {
+  const plain = [
+    "nui 1",
+    "group G {",
+    "  point P = coordinate(x: 5, y: 0)",
+    "}",
+    "layout L(scale: 2) {",
+    "  place G(at: (1, -2))",
+    "}",
+    "print Output(layout: L, layers: [default], paper: a4, overlap: 3)"
+  ].join("\n");
+  const annotated = plain
+    .replace("x: 5,", "x: 5(step: 0.1, max: 10),")
+    .replace("scale: 2)", "scale: 2(min: 1))")
+    .replace("(1, -2)", "(1(step: 0.5), -2(step: 1, max: 0))")
+    .replace("overlap: 3)", "overlap: 3(step: 0.1))");
+  const options = { assignedStatementIds: new Map([[1, "group"], [2, "point"], [4, "layout"], [5, "place"], [7, "print"]]) };
+  const control = compileDslDocument(plain, options);
+  const candidate = compileDslDocument(annotated, options);
+  expect(control.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  expect(candidate.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  expect(candidate.document?.elements.find(element => element.name === "P")).toMatchObject({ x: 5, y: 0 });
+  expect(candidate.document?.layouts).toEqual(control.document?.layouts);
+  const printValues = (document: typeof control.document) => document?.printOutputs?.map(output => ({
+    ...output, layers: output.layers.map(layer => ({ ...layer, sourceSpan: null }))
+  }));
+  expect(printValues(candidate.document)).toEqual(printValues(control.document));
+});
+
+it("#1831 diagnoses malformed options on real geometry and output attributes", () => {
+  const source = [
+    "nui 1",
+    "group G {",
+    "  point P = coordinate(x: 5(step: 0), y: 0)",
+    "}",
+    "layout L(scale: 2(min: 3, max: 1)) {",
+    "  place G(at: (1, 2(step: 0)))",
+    "}",
+    "print Output(layout: L, layers: [default], paper: a4, overlap: 3(max: bad))"
+  ].join("\n");
+  const errors = compileDslDocument(source).diagnostics.filter(diagnostic => diagnostic.code === "invalid-number-literal-options");
+  expect(new Set(errors.map(diagnostic => diagnostic.line))).toEqual(new Set([3, 5, 6, 8]));
+});
+
+it.each(["", "(step: 0.1)"])("#1831 Style uses literal const values and keeps domains (%s)", suffix => {
+  const source = [
+    "nui 1",
+    `const W: number = 1.5${suffix}`,
+    `const Opacity: number = 0.5${suffix}`,
+    "style S {", "  width: W,", "  fillOpacity: Opacity,", "}",
+    "line Edge [S] = segment(start: (0, 0), end: (10, 0))"
+  ].join("\n");
+  const compiled = compileDslDocument(source);
+  expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  expect(compiled.document?.modifiers).toEqual([{ name: "S", widthPx: 1.5, fillOpacity: 0.5 }]);
+  const invalid = source.replace("1.5", "-1.5").replace("0.5", "1.5");
+  expect(compileDslDocument(invalid).diagnostics.map(d => d.code)).toEqual(expect.arrayContaining([
+    "style-const-invalid-width", "style-const-invalid-fill-opacity"
+  ]));
+});
+
+it.each(["", "(step: 1)"])("#1831 preserves output's decimal fast path (%s)", suffix => {
+  const compiled = compileDslDocument([
+    "nui 1", "group G {", "  point P = coordinate(x: 0, y: 0)", "}",
+    `layout L(scale: 1e2${suffix}) {`, `  place G(at: (0, 0), scale: 2.${suffix})`, "}"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  expect(compiled.document?.layouts[0]).toMatchObject({ scale: 100, placements: [{ scale: 2 }] });
+});
+
+it.each(["5(step: 1)6", "5(step: 1).2"])("#1831 rejects extra numeric tokens after a suffix (%s)", expression => {
+  const source = ["nui 1", "group G {", `  point P = coordinate(x: ${expression}, y: 0)`, "}",
+    `layout L(scale: ${expression}) {`, "  place G(at: (0, 0))", "}"].join("\n");
+  expect(new Set(compileDslDocument(source).diagnostics.filter(d => d.code === "invalid-number-literal-options").map(d => d.line)))
+    .toEqual(new Set([3, 5]));
+});
+
+it("#1831 rejects suffixes on nonnumeric tokens and leaves quoted/comment lookalikes untouched", () => {
+  const valid = compileDslDocument([
+    "nui 1",
+    'const Caption: string = "5(step: 0)" // 5(step: 0)',
+    'text T = label(text: "fixed 5(step: 0)", anchor: none, size: 3)'
+  ].join("\n"), { assignedStatementIds: new Map([[1, "caption"], [2, "string-bad"]]) });
+  expect(valid.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(valid.document?.elements.find(e => e.name === "T")).toMatchObject({ text: "fixed 5(step: 0)" });
+  const invalid = compileDslDocument([
+    "nui 1", "style ColorBad {", "  color: #123456(step: 1),", "}"
+  ].join("\n"));
+  expect(invalid.diagnostics.find(d => d.code === "style-color-fixed-invalid")?.severity).toBe("error");
+});
+
 describe("dslDocument round-trip matrix", () => {
   it("round-trips freePoint via coordinate literal", () => {
     const { document, parsed } = roundTrip("point A = coordinate(x: 12.5,y: -30)");

@@ -1,7 +1,6 @@
 import type { CadElement, CadElementType } from "../types/geometry";
 
 export type DslArgSpecial =
-  | "steps"
   | "roles"
   | "intermediates"
   | "points"
@@ -86,7 +85,6 @@ const special = (argName: string, value: DslArgSpecial, required = false): DslAr
 export const commonArgSpecs: DslArgSpec[] = [
   arg("enabled"),
   arg("visible"),
-  special("steps", "steps"),
   special("id", "id"),
   special("roles", "roles"),
   special("parent", "parent"),

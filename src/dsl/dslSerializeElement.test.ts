@@ -85,7 +85,7 @@ describe("DSL nui 1 element serializer", () => {
           .map((arg) => arg.arg);
         expect(block.args.slice(0, constructionKeys.length).map((arg) => arg.key)).toEqual(constructionKeys);
         expect(block.args.slice(constructionKeys.length).map((arg) => arg.key)).toEqual(
-          Object.keys(element.numericParameterSteps ?? {}).length ? ["steps"] : [],
+          [],
         );
       }
     }
@@ -98,7 +98,6 @@ describe("DSL nui 1 element serializer", () => {
       x: { kind: "expression" as const, expression: "-(bust / 4)" },
       y: -2,
       activity: "disabled" as const, enabled: false, visible: true,
-      numericParameterSteps: { x: 0.1 },
     };
     const refs = documentDslRefs([...referenceElements, point]);
 
@@ -107,13 +106,12 @@ describe("DSL nui 1 element serializer", () => {
       args: [
         { key: "x", text: "x: -(bust / 4)" }, { key: "y", text: "y: -2" },
         { key: "enabled", text: "enabled: false" },
-        { key: "steps", text: "steps: [x: 0.1]" },
       ],
       close: ")",
       argumentSeparator: "comma",
     });
     expect(serializeElementStatementLogical(point, refs)).toBe(
-      'point 前身 = coordinate(x: -(bust / 4), y: -2, enabled: false, steps: [x: 0.1])',
+      'point 前身 = coordinate(x: -(bust / 4), y: -2, enabled: false)',
     );
 
     const curve = {
@@ -132,13 +130,12 @@ describe("DSL nui 1 element serializer", () => {
     const division = {
       ...minimal("divisionPoint"), placement: { kind: "distance" as const, value: 24 },
       activity: "disabled" as const, enabled: false, visible: true, colorId: "red",
-      numericParameterSteps: { distance: 1 },
       parentGroupId: "g1", conditionalBranch: "else" as const,
     };
     const args = serializeElementStatementBlock(division, flatRefs()).args;
     expect(args.map((arg) => arg.key)).toEqual([
       "start", "end", "distance",
-      "enabled", "steps", "id", "parent", "branch",
+      "enabled", "id", "parent", "branch",
     ]);
     expect(args.map((arg) => arg.text)).toContain("parent: g1");
     expect(args.map((arg) => arg.text)).toContain("branch: else");

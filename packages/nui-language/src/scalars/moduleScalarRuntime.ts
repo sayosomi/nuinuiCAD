@@ -3561,7 +3561,7 @@ export const compileModuleScalarRuntime = ({
     if (sourceText.trim() === "none") {
       return type.kind === "optional" ? { kind: "literal", type, value: { kind: "none" } } : null;
     }
-    const literal = scanScalarSourceLiteral(sourceText);
+    const literal = scanScalarSourceLiteral(sourceText, true);
     if (!literal) return null;
     const choiceType = type.kind === "choice"
       ? type

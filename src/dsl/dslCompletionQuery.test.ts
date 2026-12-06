@@ -38,6 +38,32 @@ const queryIncomplete = (source: string, position = source.length) => queryDslCo
 });
 
 describe("queryDslCompletion", () => {
+  it("#1831 completes the partial option key in an unfinished template at end of input", () => {
+    const source = 'nui 1\ntext T = label(text: "${5(m';
+    const completion = queryIncomplete(source);
+    expect(labels(completion).map(label => label.replace(/:.*/, ""))).toEqual(expect.arrayContaining(["min", "max"]));
+    expect(completion?.replacementRange).toEqual({ from: source.length - 1, to: source.length });
+  });
+  it("#1831 excludes used suffix options after the caret in an unfinished hole", () => {
+    const prefix = 'nui 1\ntext T = label(text: "${5(step: 1, m';
+    const source = prefix + ", max: 10";
+    for (const text of [source, source + ')}", anchor: none, size: 3)']) {
+      const result = queryIncomplete(text, prefix.length);
+      expect(labels(result).map(label => label.replace(/:.*/, ""))).toEqual(["min"]);
+      expect(result?.replacementRange).toEqual({ from: prefix.length - 1, to: prefix.length });
+    }
+  });
+  it("#1831 bounds an unfinished interpolation at its existing closing quote", () => {
+    for (const quote of ['"', "'"]) for (const opener of ["", '"prefix" + ']) {
+      const prefix = `nui 1\ntext T = label(text: ${opener}${quote}\${5(step: 1, m`;
+      for (const [tail, expected] of [["", ["min", "max"]], [", max: 10", ["min"]]] as const) {
+        const source = prefix + tail + quote + ", anchor: none, size: 3)";
+        const result = queryIncomplete(source, prefix.length);
+        expect(labels(result).map(label => label.replace(/:.*/, "")), source).toEqual(expected);
+        expect(result?.replacementRange).toEqual({ from: prefix.length - 1, to: prefix.length });
+      }
+    }
+  });
   it("keeps incomplete bare RHS references in the owning initializer (#1535)", () => {
     const source = "nui 1\nconst amount: number = 8\nconst result: number =\n  am";
     const result = exactQuery(source, "\n  am");

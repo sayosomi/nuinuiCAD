@@ -45,7 +45,7 @@ const fieldType = (
   source: string,
   typeSpan: DslSpan,
   diagnostics: DslRecordDiagnostic[]
-): Pick<DslRecordField, "type" | "choiceOptionSpans" | "numericTypeOptions"> => {
+): Pick<DslRecordField, "type" | "choiceOptionSpans"> => {
   const text = source.slice(typeSpan.start, typeSpan.end);
   const before = diagnostics.length;
   const parsed = parseDslDeclaredValueType(source, typeSpan, diagnostics);
@@ -60,8 +60,7 @@ const fieldType = (
   }
   return {
     type: parsed.valueType,
-    choiceOptionSpans: parsed.choiceOptionSpans,
-    ...(parsed.numericTypeOptions ? { numericTypeOptions: parsed.numericTypeOptions } : {})
+    choiceOptionSpans: parsed.choiceOptionSpans
   };
 };
 
@@ -122,8 +121,7 @@ const fieldFromArg = (
     nameSpan: arg.keySpan,
     type: parsedType.type,
     typeSpan,
-    choiceOptionSpans: parsedType.choiceOptionSpans,
-    ...(parsedType.numericTypeOptions ? { numericTypeOptions: parsedType.numericTypeOptions } : {})
+    choiceOptionSpans: parsedType.choiceOptionSpans
   };
 };
 

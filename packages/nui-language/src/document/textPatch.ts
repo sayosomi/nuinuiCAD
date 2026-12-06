@@ -1,3 +1,5 @@
+import { authoredNumericLiteralParts } from "../dsl/dslNumericLiteralMetadata";
+import { lowerAuthoredGeometryNumeric } from "../geometry/numericExpressions";
 import {
   layoutElementTree,
   planSourceOutputSection,
@@ -23,6 +25,8 @@ import { mergeStatementComments, preserveDslLineComments } from "./statementComm
 import type { CadElement, ElementId } from "../types/geometry";
 import { getParameterValue } from "../parameters/parameterAccess";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
+import { numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
+import { findNumericExpressionLiteralSpans } from "../geometry/numericExpressionLiteralSpan";
 import { isScalarExpressionCandidateSource } from "../scalars/expressionParser";
 
 // textPatch — モデル差分を「行スプライス」列に変換するパッチ生成器。
@@ -365,17 +369,42 @@ const preserveUnchangedAuthoredValues = (
   changedKeys: ReadonlySet<string>,
   preserveReferences: boolean
 ) => {
-  if (!preserveReferences) return next;
   const args = [...next.args];
   const specs = [...constructionForElementType(oldElement.type).args, ...commonArgSpecs];
   for (const attribute of oldStatement.attrs) {
-    if (!isScalarExpressionCandidateSource(attribute.value)) continue;
+    const projection = numericLiteralSourceProjection(attribute.value);
+    const annotation = projection.annotations[0];
+    const annotated = annotation !== undefined && !projection.error;
+    if (!annotated && (!preserveReferences || !isScalarExpressionCandidateSource(attribute.value))) continue;
     const spec = specs.find((candidate) => candidate.arg === attribute.key);
     const parameterKey = spec?.parameterKey ?? spec?.arg;
-    if (!parameterKey || changedKeys.has(parameterKey) || parameterKey === "activity") continue;
-    if (!sameModelValue(getParameterValue(oldElement, parameterKey), getParameterValue(newElement, parameterKey))) continue;
-    const preserved = `${attribute.key}: ${attribute.value}`;
+    if (!parameterKey || parameterKey === "activity") continue;
+    const oldValue = getParameterValue(oldElement, parameterKey);
+    const newValue = getParameterValue(newElement, parameterKey);
+    const unchanged = !changedKeys.has(parameterKey) && sameModelValue(oldValue, newValue);
     const existingIndex = args.findIndex((arg) => arg.key === attribute.key);
+    let authored = attribute.value;
+    if (annotated) {
+      const prefix = authored.slice(0, annotation.span.start);
+      const literalSpans = findNumericExpressionLiteralSpans(prefix);
+      const direct = projection.annotations.length === 1 && annotation.span.end === authored.length &&
+        literalSpans?.length === 1 && literalSpans[0]!.start === 0 && literalSpans[0]!.end === prefix.length &&
+        typeof oldValue === "number" && Number(prefix) === oldValue;
+      if (!unchanged) {
+        if (!direct || typeof newValue !== "number" || !Number.isFinite(newValue) || existingIndex < 0) {
+          throw new UnappliedTextPatchError(`数値の設定を安全に引き継げません (${attribute.key})。`);
+        }
+        const canonical = args[existingIndex]!.text.slice(args[existingIndex]!.text.indexOf(":") + 1).trim();
+        const target = findNumericExpressionLiteralSpans(canonical);
+        if (target?.length !== 1 || target[0]!.start !== 0 || target[0]!.end !== canonical.length || Number(canonical) !== newValue) {
+          throw new UnappliedTextPatchError(`数値の設定を安全に引き継げません (${attribute.key})。`);
+        }
+        authored = canonical + authored.slice(annotation.span.start);
+      } else if (!preserveReferences && !direct) {
+        throw new UnappliedTextPatchError(`スコープ変更後の数値の設定を安全に引き継げません (${attribute.key})。`);
+      }
+    } else if (!unchanged) continue;
+    const preserved = `${attribute.key}: ${authored}`;
     if (existingIndex >= 0) args[existingIndex] = { ...args[existingIndex], text: preserved };
     else args.push({ key: attribute.key, text: preserved });
   }
@@ -891,6 +920,36 @@ const patchSourceOutputWithSourceChildren = ({
   }
 };
 
+const sourceHasNumericAnnotation = (value: string) =>
+  numericLiteralSourceProjection(value).annotations.length > 0 || lowerAuthoredGeometryNumeric(value) !== value;
+
+/** A scalar scale edit can keep the complete authored layout and all placements.
+ * Leave structural output rewrites fail-closed until each affected literal has
+ * a proven source/model mapping. */
+const patchAuthoredLayoutScale = (
+  ops: PatchOps, old: CompiledDslDocument, layoutInfo: StatementInfo,
+  oldScale: number, newScale: number
+): boolean => {
+  const statement = old.statements[layoutInfo.statementIndex];
+  if (statement?.kind !== "layout") return false;
+  const scale = statement.attrs.find(attr => attr.key === "scale");
+  const span = scale?.physicalSpan;
+  if (!scale || span?.sourceRevision !== statement.sourceRevision || span.segments.length !== 1) return false;
+  const segment = span.segments[0];
+  const source = old.spans.sourceMap.source;
+  const authored = source.slice(segment.from, segment.to);
+  const literal = authoredNumericLiteralParts(authored);
+  if (!literal || authored !== scale.value || Number(literal.raw) !== oldScale) return false;
+  const fromLine = lineNumberAtOffset(old.sourceLines, segment.from);
+  const toLine = lineNumberAtOffset(old.sourceLines, segment.to);
+  if (fromLine !== toLine) return false;
+  const line = old.sourceLines[fromLine - 1];
+  const startColumn = segment.from - (source.lastIndexOf("\n", segment.from - 1) + 1);
+  if (line.slice(startColumn, startColumn + authored.length) !== authored) return false;
+  setLineOp(ops, fromLine, line.slice(0, startColumn) + String(newScale) + line.slice(startColumn + literal.raw.length));
+  return true;
+};
+
 const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
   const { old, newDocument } = input;
   const oldDocument = old.document!;
@@ -920,6 +979,12 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
       .map(([layoutId]) => layoutId)
   );
 
+  const annotatedLayoutIds = new Set([...infoById].filter(([, info]) => old.statements.some(statement =>
+    statement.documentRange.startLine >= info.range.startLine && statement.documentRange.endLine <= info.range.endLine &&
+    (statement.attrs.some(attr => sourceHasNumericAnnotation(attr.value)) ||
+      (statement.kind === "typedDeclaration" && sourceHasNumericAnnotation(statement.initializer)))
+  )).map(([id]) => id));
+
   if (infoById.size === 0) {
     // セクション新設。printLayoutはcanonicalに常にelementsより後。
     const { sectionEnds } = statementMap;
@@ -946,9 +1011,9 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
     .map((block) => block.layoutId)
     .filter((id) => oldBlockById.has(id));
   if (keptOldOrder.some((layoutId, index) => keptNewOrder[index] !== layoutId) &&
-    keptOldOrder.some((layoutId) => sourceOnlyLayoutIds.has(layoutId))) {
+    keptOldOrder.some((layoutId) => sourceOnlyLayoutIds.has(layoutId) || annotatedLayoutIds.has(layoutId))) {
     throw new UnappliedTextPatchError(
-      "body-local scalar文を含むprintLayoutの順序変更は、source orderを保ったまま適用できません。"
+      "source-owned文または数値の設定を含むprintLayoutの順序変更は、安全に適用できません。"
     );
   }
   if (keptOldOrder.join(" ") !== keptNewOrder.join(" ")) {
@@ -975,6 +1040,18 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
     if (!info) continue;
     const oldLayout = oldDocument.layouts.find((layout) => layout.id === block.layoutId);
     const newLayout = newDocument.layouts.find((layout) => layout.id === block.layoutId);
+    if (annotatedLayoutIds.has(block.layoutId)) {
+      if (oldLayout && newLayout && typeof oldLayout.scale === "number" && typeof newLayout.scale === "number" &&
+          Number.isFinite(newLayout.scale) && newLayout.scale > 0 && oldLayout.scale !== newLayout.scale &&
+          sameModelValue({ ...oldLayout, scale: newLayout.scale }, newLayout)) {
+        const newWithOldScale = planSourceOutputSection({
+          ...newDocument, layouts: newDocument.layouts.map(layout => layout.id === newLayout.id ? { ...layout, scale: oldLayout.scale } : layout)
+        }).blocks.find(candidate => candidate.layoutId === block.layoutId);
+        if (newWithOldScale?.lines.join("\n") === block.lines.join("\n") &&
+            patchAuthoredLayoutScale(ops, old, info, oldLayout.scale, newLayout.scale)) continue;
+      }
+      throw new UnappliedTextPatchError("レイアウトの数値の設定を新しいリテラルへ安全に対応付けられません。");
+    }
     if (oldLayout && newLayout && sourceOnlyLayoutIds.has(block.layoutId)) {
       patchSourceOutputWithSourceChildren({
         ops,

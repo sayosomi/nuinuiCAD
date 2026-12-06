@@ -645,11 +645,6 @@ export const findParameterDefinition = (
 ) =>
   getParameterDefinitions(element).find((definition) => definition.key === key);
 
-export const getNumericParameterStep = (
-  element: CadElement,
-  key: ParameterKey,
-) => element.numericParameterSteps?.[key] ?? defaultNumericParameterStep;
-
 export const getNumericParameterStepLevels = (
   definition: ParameterDefinition,
 ) => definition.stepLevels ?? defaultNumericParameterStepLevels;

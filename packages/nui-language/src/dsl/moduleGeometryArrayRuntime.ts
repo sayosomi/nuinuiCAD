@@ -6,7 +6,7 @@ import { isGeometryDeclarationCategory } from "./dslConstructions";
 import type { DslDiagnostic, DslSpan, DslStatement } from "./dslTypes";
 import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { makeNumericExpression } from "../geometry/numericExpressions";
+import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import {
@@ -163,8 +163,8 @@ const coordinateAnchor = (text: string): PointAnchor | null => {
   if (!x || !y) return null;
   return {
     mode: "coordinate",
-    x: makeNumericExpression(text.slice(x.start, x.end)),
-    y: makeNumericExpression(text.slice(y.start, y.end))
+    x: makeAuthoredNumericExpression(text.slice(x.start, x.end)),
+    y: makeAuthoredNumericExpression(text.slice(y.start, y.end))
   };
 };
 

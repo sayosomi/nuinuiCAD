@@ -13,6 +13,24 @@ import {
 } from "@nuinuicad/nui-language/document";
 import { commitModelBridge, type CanonicalDocumentValue, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 
+it("#1831 a model layout-scale edit preserves its literal and all authored placement options", () => {
+  const source = [
+    "nui 1", "group G {", "  point P = coordinate(x: 0, y: 0)", "}",
+    "layout L(scale: 2.4(step: 0.1)) { // keep",
+    "  place G(at: (7(step: 0.1), 8(step: 0.1)), scale: 3.2(step: 0.1))", "}"
+  ].join("\r\n");
+  const old = compileDslDocument(source);
+  const document = old.document!;
+  expect(old.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const annotateChange = { ...document, layouts: document.layouts.map(layout => ({ ...layout, scale: 2.5 })) };
+  const patch = buildTextPatch({ old, newDocument: annotateChange });
+  expect(applyLineSplices(source, patch)).toEqual(source.replace("2.4(", "2.5("));
+  const ambiguous = { ...document, layouts: document.layouts.map(layout => ({
+    ...layout, placements: layout.placements.map(placement => ({ ...placement, scale: 4 }))
+  })) };
+  expect(() => buildTextPatch({ old, newDocument: ambiguous })).toThrow("安全に対応付けられません");
+});
+
 const elementByName = (document: DslDocumentData, name: string): CadElement => {
   const element = document.elements.find((item) => item.name === name)
     ?? (name === "分岐" ? document.elements.find((item) => item.type === "conditionalGroup") : undefined)
@@ -55,6 +73,20 @@ const expectLinesUntouched = (splices: LineSplice[], lines: number[]) => {
     ).toBe(false);
   }
 };
+
+it("#1831 preserves the suffix when the model edits the same direct literal or a neighboring value", () => {
+  const source = "nui 1\npoint P = coordinate(x: 5(step: 0.1, max: 10), y: 0) // retain";
+  for (const [parameter, value, expected] of [
+    ["y", 3, "x: 5(step: 0.1, max: 10)"],
+    ["x", 7, "x: 7(step: 0.1, max: 10)"]
+  ] as const) {
+    const { patched } = applyChange(source, document => ({
+      ...document, elements: document.elements.map(element => ({ ...element, [parameter]: value } as CadElement))
+    }));
+    expect(patched).toContain(expected);
+    expect(patched).toContain("// retain");
+  }
+});
 
 const canonicalFrom = (source: string): CanonicalDocumentValue => {
   const parsed = parseDsl(source);

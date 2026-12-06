@@ -147,7 +147,7 @@ const moduleParameterType = (
   source: string,
   typeSpan: DslSpan,
   diagnostics: DslModuleDiagnostic[]
-): Pick<DslModuleParameter, "type" | "valueType" | "recordTypeReference" | "choiceOptionSpans" | "numericTypeOptions"> => {
+): Pick<DslModuleParameter, "type" | "valueType" | "recordTypeReference" | "choiceOptionSpans"> => {
   const text = source.slice(typeSpan.start, typeSpan.end);
   if (text === "point" || text === "line" || text === "path") {
     return { type: { kind: text }, valueType: { kind: text }, recordTypeReference: null, choiceOptionSpans: [] };
@@ -161,8 +161,7 @@ const moduleParameterType = (
     type: geometryType ?? scalarTypeOfDslValueType(requiredValueType),
     valueType: parsed.valueType,
     recordTypeReference: nominalRecordTypeOfDslValueType(requiredValueType),
-    choiceOptionSpans: parsed.choiceOptionSpans,
-    ...(parsed.numericTypeOptions ? { numericTypeOptions: parsed.numericTypeOptions } : {})
+    choiceOptionSpans: parsed.choiceOptionSpans
   };
 };
 
@@ -201,7 +200,6 @@ const parameterFromArg = (source: string, arg: ScannedArg, diagnostics: DslModul
     recordTypeReference: parsedType.recordTypeReference,
     typeSpan: typeSpan.start === typeSpan.end ? null : typeSpan,
     choiceOptionSpans: parsedType.choiceOptionSpans,
-    ...(parsedType.numericTypeOptions ? { numericTypeOptions: parsedType.numericTypeOptions } : {}),
     defaultValue: defaultSpan ? source.slice(defaultSpan.start, defaultSpan.end) : null,
     defaultSpan
   };

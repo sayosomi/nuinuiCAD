@@ -57,6 +57,18 @@ describe("queryDslRandomNumberSourceEdit", () => {
     });
   });
 
+  it("#1831 keeps numeric metadata on replacement and blocks insertion into the suffix", () => {
+    const source = "nui 1\nconst width: number = 12.34(step: 0.1, max: 100)";
+    const start = source.indexOf("12.34"), suffix = source.indexOf("(step"), inner = source.indexOf("0.1");
+    expect(query(source, { start, end: suffix })?.edit).toEqual({
+      from: start, to: suffix, expectedText: "12.34", newText: "0.625"
+    });
+    for (const position of [suffix, inner, source.length]) {
+      expect(query(source, { start: position, end: position })).toBeNull();
+    }
+    expect(query(source, { start: inner, end: inner + 3 })).toBeNull();
+  });
+
   it("inserts at a caret immediately after a literal", () => {
     const source = "nui 1\nconst width: number = 12.34";
     const at = source.length;

@@ -1,4 +1,5 @@
 import { parseBezierKnots } from "./dslBezierKnots";
+import { numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
 import {
   containsScalarNamedCall,
@@ -26,7 +27,7 @@ import {
 import type { RuntimeGeometryInputTarget } from "./moduleGeometryRuntimeLowering";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
-import { splitDslList, splitDslRecords, unquoteDslString } from "./dslTokens";
+import { splitDslList, unquoteDslString } from "./dslTokens";
 import type { DslDiagnostic, DslSpan } from "./dslTypes";
 import type { ScannedArg } from "./dslArgScanner";
 import { commonArgSpecs, type DslArgSpec, type DslConstructionSpec } from "./dslConstructions";
@@ -176,38 +177,6 @@ const booleanValue = (value: string) =>
     : ["false", "0", "no", "off"].includes(value.toLowerCase())
       ? false
       : null;
-
-const splitRecordFields = (value: string) => {
-  const fields: string[] = [];
-  let field = "";
-  let quote: string | null = null;
-  for (let index = 0; index < value.length; index += 1) {
-    const character = value[index];
-    if ((character === '"' || character === "'") && value[index - 1] !== "\\") {
-      quote = quote === character ? null : quote ?? character;
-    } else if (!quote && character === ":") {
-      fields.push(field);
-      field = "";
-      continue;
-    }
-    field += character;
-  }
-  fields.push(field);
-  return fields.map((item) => item.trim());
-};
-
-/** The source-owned step map, also used when an editor query has no materialized element. */
-export const parseDslNumericParameterSteps = (value: string) => {
-  const steps: Record<string, number> = {};
-  let invalidCount = 0;
-  for (const record of splitDslRecords(value)) {
-    const [key, rawStep] = splitRecordFields(record);
-    const amount = Number(rawStep);
-    if (key && Number.isFinite(amount) && amount > 0) steps[key] = amount;
-    else invalidCount += 1;
-  }
-  return { steps, invalidCount };
-};
 
 const referenceListItems = (value: string): Array<{ text: string; offset: number }> => {
   const trimmedStart = value.search(/\S|$/);
@@ -661,7 +630,15 @@ export const applyArgs = (
         }
         break;
       }
-      case "number":
+      case "number": {
+        const { error } = numericLiteralSourceProjection(value);
+        if (error?.code === "invalid-number-literal-options") {
+          diagnostics.push({
+            ...diagnostic(resolvers.line, error.message, error.code),
+            logicalSpan: { start: scanned.valueSpan.start + error.span.start, end: scanned.valueSpan.start + error.span.end }
+          });
+          break;
+        }
         // distance/ratio on divisionPoint/lineDivisionPoint are resolved together below
         // (exclusiveGroups), not written per-arg here, so that "distance wins when both
         // are given" doesn't depend on which of the two args was scanned last.
@@ -674,6 +651,7 @@ export const applyArgs = (
         if (parameterKey !== "condition" && rejectUntypedNumericExpression(value, scanned.valueSpan)) break;
         next = setParameterValue(next, parameterKey, numeric(value));
         break;
+      }
       case "reference":
         next = setParameterValue(next, parameterKey, value === "none" ? null : anchor(value, parameterKey, scanned.valueSpan));
         break;
@@ -786,19 +764,6 @@ export const applyArgs = (
         break;
       }
     }
-  }
-
-  const steps = byName.get("steps");
-  if (steps) {
-    const { steps: numericParameterSteps, invalidCount } = parseDslNumericParameterSteps(steps.value);
-    for (let index = 0; index < invalidCount; index += 1) {
-      diagnostics.push(diagnostic(
-        resolvers.line,
-        "steps は parameter:positiveNumber の一覧で指定してください。",
-        "invalid-numeric-parameter-steps"
-      ));
-    }
-    next = { ...next, numericParameterSteps };
   }
 
   const roles = byName.get("roles");

@@ -301,22 +301,36 @@ describe("planInlineModule Checkpoint 1", () => {
     });
   });
 
+  it("#1831 carries authored actual numeric options into the inlined declaration", () => {
+    const source = [
+      "nui 1",
+      "module Width(width: number) {",
+      "  point P = coordinate(x: width, y: 0)",
+      "}",
+      "instance Copy = Width(width: 10(step: 5, max: 200))"
+    ].join("\n");
+    const planned = plan(source, ["Copy"]).result;
+    expect(planned.status).toBe("planned");
+    if (planned.status !== "planned") return;
+    expect(applyLineSplices(source, planned.splices)).toContain("const width: number = 10(step: 5, max: 200)");
+  });
+
   it("lowers required supplied scalar parameters in callee order and preserves authored types", () => {
     const source = [
       "nui 1",
-      "module Scalars(width: number(max: 200, step: 5, min: 0), label: string, enabled: boolean, side: choice(right, left)) {",
+      "module Scalars(width: number, label: string, enabled: boolean, side: choice(right, left)) {",
       "  point P = coordinate(x: width, y: 0)",
       "  const bodyLabel: string = label",
       "  const bodyEnabled: boolean = enabled",
       "  const bodySide: choice(right, left) = side",
       "}",
-      "instance Copy = Scalars(width: 10, label: \"front\", enabled: true, side: @left)"
+      "instance Copy = Scalars(width: 10(max: 200, step: 5, min: 0), label: \"front\", enabled: true, side: @left)"
     ].join("\n");
     const planned = plan(source, ["Copy"]).result;
     expect(planned.status).toBe("planned");
     if (planned.status !== "planned") return;
     const nextSource = applyLineSplices(source, planned.splices);
-    expect(nextSource).toContain("const width: number(max: 200, step: 5, min: 0) = 10");
+    expect(nextSource).toContain("const width: number = 10(max: 200, step: 5, min: 0)");
     expect(nextSource).toContain("const label: string = \"front\"");
     expect(nextSource).toContain("const enabled: boolean = true");
     expect(nextSource).toContain("const side: choice(right, left) = @left");

@@ -902,7 +902,7 @@ export const createDslCompletionSource = (options: DslAutocompleteOptions): Comp
     disablesCompletionFiltering = completionContext.fieldLabel;
     completions = neutralQuery ? neutralCompletions : [];
     usesNeutralQuery = neutralQuery !== null;
-  } else if (completionContext.kind === "numericTypeOption") {
+  } else if (completionContext.kind === "numericLiteralOption") {
     completions = neutralQuery ? neutralCompletions : completionContext.options.map((label, index) => ({
       label,
       apply: `${label}: `,

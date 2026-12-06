@@ -41,9 +41,9 @@ describe("serializeTypedDeclaration", () => {
   });
 
   it("serializes number type metadata in step, min, max order", () => {
-    const source = "const width: number(max: 200, step: 5, min: 0) = 120";
+    const source = "const width: number = 120(max: 200, step: 5, min: 0)";
     expect(serializeTypedDeclaration(declarationOf(source))).toBe(
-      "const width: number(step: 5, min: 0, max: 200) = 120"
+      "const width: number = 120(max: 200, step: 5, min: 0)"
     );
   });
 
@@ -66,7 +66,7 @@ describe("serializeTypedDeclaration", () => {
   it("round-trips through reparse without diagnostics for every declared type", () => {
     for (const source of [
       "const a: number = 1 + 2",
-      "const bounded: number(step: 0.5, min: -1, max: 2) = 1",
+      "const bounded: number = 1(step: 0.5, min: -1, max: 2)",
       'const b: string = "x"',
       "const c: boolean = false",
       "const d: choice(a, b, c) = b"

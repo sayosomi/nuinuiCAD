@@ -63,7 +63,6 @@ export type CadElementBase = {
   modifierNames?: string[];
   parentGroupId?: ElementId;
   conditionalBranch?: ConditionalBranch;
-  numericParameterSteps?: Partial<Record<string, number>>;
 };
 
 export type VisibilityRole = {
