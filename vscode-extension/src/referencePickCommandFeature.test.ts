@@ -713,19 +713,25 @@ group Outer {
     }
   });
 
-  it("#2048 keeps semantic-reference precedence within a same-document Module body", async () => {
+  it.each(["instantiated", "unused current", "unused stale"] as const)("#2048 preserves semantic-reference authority in a same-document Module body (%s)", async variant => {
+    const instantiated = variant === "instantiated";
     const sourceText = [
       "nui 1", 'import "./library.nui" as lib', "instance Foreign = lib::Panel(value: 90)",
       "module Local(x: number) {",
       "  point Anchor = coordinate(x: x, y: 40)",
       "  point LocalPoint = offset(from: Anchor, dx: 0, dy: 10)",
-      "}", "instance A = Local(x: 30)", "instance B = Local(x: 70)"
+      "}", ...(instantiated ? ["instance A = Local(x: 30)", "instance B = Local(x: 70)"] : [])
     ].join("\n");
     const editor = createEditorForSource(sourceText, sourceText.lastIndexOf("Anchor") + 1);
     const textEditor = editor as unknown as import("vscode").TextEditor;
     const session = createLanguageAnalysisSession(sourceText);
     mocks.activeTextEditor = editor;
-    const snapshot = await graphSemanticSnapshotFor(editor, session);
+    const library = [
+      "nui 1", "export module Panel(value: number) {",
+      ...Array.from({ length: 3 }, (_, index) => `  point Foreign${index} = coordinate(x: value, y: ${index})`),
+      "  point Collision = coordinate(x: value, y: 10)", "}"
+    ].join("\n");
+    const snapshot = await graphSemanticSnapshotFor(editor, session, 9, undefined, library);
     const { graph, compiled, rootDocumentId, graphRevision } = snapshot;
     const diagnostic = {
       status: "current", owner: "multi-document", documentVersion: editor.document.version, rootGeneration: 1,
@@ -734,15 +740,33 @@ group Outer {
     mocks.multiDocumentHost = { languageSemanticSnapshotFor: async () => snapshot, diagnosticsStateFor: () => diagnostic };
     publishVscodeMultiDocumentGraphPublication(rootDocumentId, {
       type: "multiDocumentGraphPublication", status: "current", hostDocumentUri: rootDocumentId,
-      documentVersion: editor.document.version, graph: vscodeMultiDocumentGraphSnapshot(graph, graphRevision),
+      documentVersion: editor.document.version + (variant === "unused stale" ? -1 : 0),
+      graph: vscodeMultiDocumentGraphSnapshot(graph, graphRevision),
       canvasRuntime: projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision })
     });
     try {
+      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      expect(compiled.moduleMaterialization?.executionStatements.filter(entry =>
+        entry.sourceStatementIndex === 5 && entry.origin?.sourceDocumentId === "file:///tmp/library.nui"
+      )).toHaveLength(1);
+      if (!instantiated) {
+        expect(nuiLanguage.queryDslCanvasRevealSourceTarget({
+          source: { normalizedSource: sourceText, sourceRevision: snapshot.sourceRevision },
+          compiled, position: editor.selection.active.offset
+        })).toMatchObject({
+          status: "resolved", target: {
+            kind: "semantic", ownerSourceStatementIndex: null,
+            semantic: { sourceStatementIndex: 5, referenceText: "Anchor" }
+          }
+        });
+        expect((await sourceTargetAvailabilityForEditorAsync(textEditor, session)).revealInCanvas).toBe(false);
+        expect(await revealInCanvasSourceTargetForEditor(textEditor, session)).toMatchObject({ status: "failed" });
+        return;
+      }
       const declaredIds = ["A", "B"].map(name => {
         const index = compiled.statements.findIndex(statement => statement.kind === "moduleInstance" && statement.name === name);
         return compiled.statementMap?.statementIdByStatementIndex?.get(index);
       });
-      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
       expect(declaredIds.every(Boolean)).toBe(true);
       const authoredBodyIds = (index: number) => declaredIds.map(instanceId => {
         const id = compiled.moduleMaterialization?.executionStatements.find(entry =>

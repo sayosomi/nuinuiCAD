@@ -481,13 +481,17 @@ const rootModuleBodyIdsAt = (authority: CurrentGraphRevealAuthority, index: numb
   });
 };
 
-const graphTargetIsModuleBodyOwnerAt = (
+const graphTargetIsInModuleBodyAt = (
   compiled: CompiledDslDocument,
   target: import("@nuinuicad/nui-language").DslCanvasRevealSourceTarget,
   position: number
 ): boolean => {
-  const index = target.kind === "statement-owner" ? target.sourceStatementIndex : target.ownerSourceStatementIndex;
-  return index !== null && isModuleBodyOwnerAt(compiled, index, position);
+  if (target.kind === "statement-owner") return isModuleBodyOwnerAt(compiled, target.sourceStatementIndex, position);
+  // A reference inside an uninstantiated body still has an authored statement
+  // even when the current graph cannot supply a materialized owner.
+  return isModuleBodyOwnerAt(compiled, target.semantic.sourceStatementIndex, position) ||
+    (target.ownerSourceStatementIndex !== null &&
+      isModuleBodyOwnerAt(compiled, target.ownerSourceStatementIndex, position));
 };
 
 const publishedGraphRevealAvailable = (authority: CurrentGraphRevealAuthority, position: number): boolean => {
@@ -627,7 +631,7 @@ export const revealInCanvasSourceTargetForEditor = async (
       position: capturedOffset
     });
     if (graphTarget.status === "resolved" &&
-        graphTargetIsModuleBodyOwnerAt(graphSemantic.compiled, graphTarget.target, capturedOffset)) {
+        graphTargetIsInModuleBodyAt(graphSemantic.compiled, graphTarget.target, capturedOffset)) {
       // This owner requires the exact published graph, not an apparent foreign
       // match at the same numeric index or an incompatible local identity.
       return { status: "failed", reason: "source-mismatch" };
@@ -893,7 +897,7 @@ const sourceTargetAvailabilityWithGraphForState = async (
       position: capturedOffset
     });
     graphRevealAvailable = graphTarget.status === "resolved" &&
-      !graphTargetIsModuleBodyOwnerAt(graphSemantic.compiled, graphTarget.target, capturedOffset) &&
+      !graphTargetIsInModuleBodyAt(graphSemantic.compiled, graphTarget.target, capturedOffset) &&
       requiresMultiDocumentRuntime(
         graphSemantic.compiled,
         graphTarget.target,
