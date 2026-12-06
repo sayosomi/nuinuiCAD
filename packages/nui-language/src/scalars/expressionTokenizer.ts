@@ -151,7 +151,19 @@ export const tokenizeScalarExpression = (source: string, span: ScalarSpan): Scal
     if (char === "(") {
       // Bare names can still open ordinary named calls. A completed, non-callable
       // value cannot take an options list (including a second numeric suffix).
-      if (isNonCallableValueTail(tokens.at(-1))) {
+      const previous = tokens.at(-1);
+      if (previous?.kind === "literal" && previous.numericMetadata) {
+        const repeated = scanDslNumericLiteralMetadata(source, index, end);
+        return {
+          tokens,
+          error: {
+            code: "invalid-number-literal-options",
+            span: repeated?.kind === "valid" ? repeated.metadata.span : repeated?.suffixSpan ?? { start: index, end: index + 1 },
+            message: "数値リテラルの設定は1回だけ指定してください。"
+          }
+        };
+      }
+      if (isNonCallableValueTail(previous)) {
         const keyStart = skipWhitespace(source, index + 1, end);
         const key = IDENTIFIER_PATTERN.exec(source.slice(keyStart, end))?.[0];
         const colon = key ? skipWhitespace(source, keyStart + key.length, end) : end;

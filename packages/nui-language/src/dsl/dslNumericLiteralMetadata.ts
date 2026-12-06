@@ -9,7 +9,7 @@ export type DslNumericLiteralMetadata = {
 
 type ScanResult =
   | { kind: "valid"; metadata: DslNumericLiteralMetadata }
-  | { kind: "invalid"; span: DslSpan; message: string };
+  | { kind: "invalid"; span: DslSpan; suffixSpan: DslSpan; message: string };
 
 /** The caller owns the numeric token (and, for Style, its unit). */
 export const scanDslNumericLiteralMetadata = (source: string, open: number, end: number): ScanResult | null => {
@@ -22,14 +22,14 @@ export const scanDslNumericLiteralMetadata = (source: string, open: number, end:
     close++;
   }
   const span = { start: open, end: Math.min(close + 1, end) };
-  if (close === end) return { kind: "invalid", span, message: "数値リテラルの設定の「(」が閉じられていません。" };
+  if (close === end) return { kind: "invalid", span, suffixSpan: span, message: "数値リテラルの設定の「(」が閉じられていません。" };
   if (span.end === open + 2 || source.slice(open + 1, close).trim() === "") {
-    return { kind: "invalid", span, message: "数値リテラルには step、min、max のいずれかを指定してください。" };
+    return { kind: "invalid", span, suffixSpan: span, message: "数値リテラルには step、min、max のいずれかを指定してください。" };
   }
   const { options, diagnostics, optionSpans } = parseDslNumericTypeOptions(source, span);
   if (options) return { kind: "valid", metadata: { span, options, optionSpans: optionSpans ?? [] } };
   const first = diagnostics[0];
-  return { kind: "invalid", span: first?.span ?? span, message: first?.message ?? "数値リテラルの設定が無効です。" };
+  return { kind: "invalid", span: first?.span ?? span, suffixSpan: span, message: first?.message ?? "数値リテラルの設定が無効です。" };
 };
 
 /** The decimal fast paths use this grammar; the scalar and geometry expression lexers own theirs. */

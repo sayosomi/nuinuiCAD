@@ -246,6 +246,11 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       ["(3)(step: 1)", "(step: 1)"],
       ["pi(step: 1)", "(step: 1)"],
       ["3(step: 1)(max: 8)", "(max: 8)"],
+      ["3(step: 1)()", "()"],
+      ["3(step: 1) (max)", "(max)"],
+      ["3(step: 1)(step:)", "(step:)"],
+      ["3(step: 1) 4", "(step: 1)"],
+      ["3(step: 1)[0]", "(step: 1)"],
       ["Base.x(typo: 1)", "typo"]
     ]) {
       const authored = source(hole);

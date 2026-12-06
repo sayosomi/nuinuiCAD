@@ -23,7 +23,7 @@ import type { BindingId } from "./bindingCatalog";
 import { resolveReferencesAtSites, type BindingResolution, type SiteReferenceRequest } from "./bindingResolution";
 import { describeScalarType } from "./expressionTypecheck";
 import { parseScalarExpression } from "./expressionParser";
-import { tokenizeScalarExpression } from "./expressionTokenizer";
+import { numericLiteralSourceProjection, tokenizeScalarExpression } from "./expressionTokenizer";
 import { typecheckScalarExpression } from "./expressionTypecheck";
 import { propertyBindingOccurrenceKey } from "./propertyBindingCompiler";
 import {
@@ -211,14 +211,32 @@ export const analyzeTextTemplate = (
   const segments: TextTemplateSegment[] = [];
   let holeIndex = -1;
 
-  const numericExpressionHoleSegment = (hole: ParsedHole): TextTemplateNumericExpressionHoleSegment => ({
-    kind: "hole",
-    holeKind: "numeric",
-    span: hole.raw.span,
-    contentSpan: hole.raw.contentSpan,
-    cookedInsertOffset: hole.raw.cookedInsertOffset,
-    raw: lowerAuthoredGeometryNumeric(source.slice(hole.raw.contentSpan.start, hole.raw.contentSpan.end))
-  });
+  const appendNumericExpressionHole = (hole: ParsedHole): void => {
+    const { start, end } = hole.raw.contentSpan;
+    const authored = source.slice(start, end);
+    const raw = lowerAuthoredGeometryNumeric(authored);
+    // The legacy numeric fallback cannot carry source-only annotation syntax.
+    // Refuse to emit a hole if its numeric lexer could not lower a suffix.
+    const remaining = numericLiteralSourceProjection(raw);
+    if (remaining.annotations.length || remaining.error?.code === "invalid-number-literal-options") {
+      const original = numericLiteralSourceProjection(authored);
+      const span = original.annotations[0]?.span ?? original.error?.span ?? { start: 0, end: authored.length };
+      diagnostics.push({
+        span: { start: start + span.start, end: start + span.end },
+        code: "invalid-number-literal-options",
+        message: "テキスト内の数値リテラルの設定を解釈できません。"
+      });
+      return;
+    }
+    segments.push({
+      kind: "hole",
+      holeKind: "numeric",
+      span: hole.raw.span,
+      contentSpan: hole.raw.contentSpan,
+      cookedInsertOffset: hole.raw.cookedInsertOffset,
+      raw
+    });
+  };
 
   for (const segment of scanned.segments) {
     if (segment.kind === "literal") {
@@ -255,7 +273,7 @@ export const analyzeTextTemplate = (
         });
         continue;
       }
-      segments.push(numericExpressionHoleSegment(hole));
+      appendNumericExpressionHole(hole);
       continue;
     }
     const ast = hole.ast;
@@ -304,7 +322,7 @@ export const analyzeTextTemplate = (
         }));
 
     if (isNumericEligible) {
-      segments.push(numericExpressionHoleSegment(hole));
+      appendNumericExpressionHole(hole);
       continue;
     }
 
