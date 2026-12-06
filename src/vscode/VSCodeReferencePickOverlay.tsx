@@ -240,12 +240,18 @@ export const VSCodeReferencePickOverlay = ({
   presentation
 }: VSCodeReferencePickOverlayProps) => {
   const [candidateMenu, setCandidateMenuState] = useState<ReferencePickCandidateMenu | null>(null);
+  const [menuRowPreview, setMenuRowPreview] = useState<{
+    elementId: string;
+    optionKey: string;
+    input: "pointer" | "focus";
+  } | null>(null);
   const candidateMenuRef = useRef<ReferencePickCandidateMenu | null>(null);
   const candidateWheelRemainderRef = useRef(0);
   const setCandidateMenu = useCallback((next: ReferencePickCandidateMenu | null) => {
     const previous = candidateMenuRef.current;
     if (!previous || !next || referencePickMenuKey(previous) !== referencePickMenuKey(next)) {
       candidateWheelRemainderRef.current = 0;
+      setMenuRowPreview(null);
     }
     candidateMenuRef.current = next;
     setCandidateMenuState(next);
@@ -448,6 +454,7 @@ export const VSCodeReferencePickOverlay = ({
       return;
     }
     const next = ((menu.activeIndex + offset) % visibleHits.length + visibleHits.length) % visibleHits.length;
+    setMenuRowPreview(null);
     setCandidateMenu({ ...menu, activeIndex: next });
   }, [canvasVisibleCandidates, navigateBrowseCandidate, session.request.requestId, setCandidateMenu]);
 
@@ -872,46 +879,57 @@ export const VSCodeReferencePickOverlay = ({
     };
   };
 
-  const renderGeometry = () => (
-    <>
-      {overlay.overlayLines.map(({ line, start, end }) => {
-        const style = geometryStyle(line.elementId);
-        return style ? (
-          <line key={`reference-pick-line-${line.elementId}`} x1={start.x} y1={start.y} x2={end.x} y2={end.y} {...style} />
-        ) : null;
-      })}
-      {overlay.overlayArcs.map(({ arc, points }) => {
-        const style = geometryStyle(arc.elementId);
-        return style ? (
-          <polyline key={`reference-pick-arc-${arc.elementId}`} points={points.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" {...style} />
-        ) : null;
-      })}
-      {overlay.overlayCurves.map(({ curve, points }) => {
-        const style = geometryStyle(curve.elementId);
-        return style ? (
-          <polyline key={`reference-pick-curve-${curve.elementId}`} points={points.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" {...style} />
-        ) : null;
-      })}
-      {overlay.overlayOffsetLines.map(({ line, points }) => {
-        const style = geometryStyle(line.elementId);
-        return style ? (
-          <polyline key={`reference-pick-offset-${line.elementId}`} points={points.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" {...style} />
-        ) : null;
-      })}
-      {overlay.overlayJoinedPaths.map(({ line, points }) => {
-        const style = geometryStyle(line.elementId);
-        return style ? (
-          <polyline key={`reference-pick-joined-path-${line.elementId}`} points={points.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" {...style} />
-        ) : null;
-      })}
-      {overlay.overlayPolylines.map(({ polyline, points }) => {
-        const style = geometryStyle(polyline.elementId);
-        return style ? (
-          <polyline key={`reference-pick-polyline-${polyline.elementId}`} points={points.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" {...style} />
-        ) : null;
-      })}
-    </>
-  );
+  const renderGeometry = (previewElementId?: string) => {
+    const styleFor = (elementId: string) => previewElementId === undefined
+      ? geometryStyle(elementId)
+      : elementId === previewElementId ? {
+        "data-reference-pick-menu-preview": elementId,
+        stroke: "var(--canvas-pick-candidate)",
+        strokeWidth: 4,
+        opacity: 0.95,
+        strokeDasharray: "8 4"
+      } : null;
+    return (
+      <>
+        {overlay.overlayLines.map(({ line, start, end }) => {
+          const style = styleFor(line.elementId);
+          return style ? (
+            <line key={`reference-pick-line-${line.elementId}`} x1={start.x} y1={start.y} x2={end.x} y2={end.y} {...style} />
+          ) : null;
+        })}
+        {overlay.overlayArcs.map(({ arc, points }) => {
+          const style = styleFor(arc.elementId);
+          return style ? (
+            <polyline key={`reference-pick-arc-${arc.elementId}`} points={points.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" {...style} />
+          ) : null;
+        })}
+        {overlay.overlayCurves.map(({ curve, points }) => {
+          const style = styleFor(curve.elementId);
+          return style ? (
+            <polyline key={`reference-pick-curve-${curve.elementId}`} points={points.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" {...style} />
+          ) : null;
+        })}
+        {overlay.overlayOffsetLines.map(({ line, points }) => {
+          const style = styleFor(line.elementId);
+          return style ? (
+            <polyline key={`reference-pick-offset-${line.elementId}`} points={points.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" {...style} />
+          ) : null;
+        })}
+        {overlay.overlayJoinedPaths.map(({ line, points }) => {
+          const style = styleFor(line.elementId);
+          return style ? (
+            <polyline key={`reference-pick-joined-path-${line.elementId}`} points={points.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" {...style} />
+          ) : null;
+        })}
+        {overlay.overlayPolylines.map(({ polyline, points }) => {
+          const style = styleFor(polyline.elementId);
+          return style ? (
+            <polyline key={`reference-pick-polyline-${polyline.elementId}`} points={points.map((point) => `${point.x},${point.y}`).join(" ")} fill="none" {...style} />
+          ) : null;
+        })}
+      </>
+    );
+  };
 
   type ReferencePickOverlayPoint = {
     candidateElementId: string;
@@ -928,7 +946,9 @@ export const VSCodeReferencePickOverlay = ({
   ), [canvasVisibleCandidates]);
   useLayoutEffect(() => {
     const pointMenu = candidateMenuRef.current;
-    if (pointMenu?.browse) {
+    if (pointMenu && !pointMenu.browse && (pointMenu.requestId !== session.request.requestId || session.draft.status !== "active")) {
+      setCandidateMenu(null);
+    } else if (pointMenu?.browse) {
       const hits = browseMenuIsCurrent(pointMenu) ? liveBrowseHits(pointMenu.hits, canvasVisibleCandidates) : [];
       if (!hits.length) {
         setCandidateMenu(null);
@@ -947,7 +967,7 @@ export const VSCodeReferencePickOverlay = ({
         setNumericPropertyMenu({ ...propertyMenu, properties, activeIndex: propertyMenu.activeIndex % properties.length });
       }
     }
-  }, [browseMenuIsCurrent, canvasVisibleCandidates, session.request.requestId, setCandidateMenu, setNumericPropertyMenu]);
+  }, [browseMenuIsCurrent, canvasVisibleCandidates, session.draft.status, session.request.requestId, setCandidateMenu, setNumericPropertyMenu]);
 
   const currentBrowseMenu = candidateMenu?.browse && browseMenuIsCurrent(candidateMenu) ? candidateMenu : null;
   const browseRows = currentBrowseMenu?.browse
@@ -972,6 +992,33 @@ export const VSCodeReferencePickOverlay = ({
     ? candidateMenuHits.length > 0 ? candidateMenu : null
     : null;
   const visibleCandidateMenuHits = currentCandidateMenu ? candidateMenuHits : [];
+  // Match activateCandidate's wrap when the live list shrinks.
+  const activeCandidateIndex = currentCandidateMenu
+    ? currentCandidateMenu.activeIndex % visibleCandidateMenuHits.length
+    : 0;
+  const livePreviewHit = menuRowPreview ? visibleCandidateMenuHits.find(hit =>
+    hit.candidateElementId === menuRowPreview.elementId &&
+    referencePickCandidateOptionKey(hit.option) === menuRowPreview.optionKey
+  ) : undefined;
+  // Discard the row identity before paint; a removed option must not reclaim
+  // the preview if a later visibility update makes it eligible again.
+  if (menuRowPreview && !livePreviewHit) setMenuRowPreview(null);
+  const previewHit = livePreviewHit ?? visibleCandidateMenuHits[activeCandidateIndex];
+  const previewOption = previewHit && canvasVisibleCandidates.find(candidate =>
+    candidate.elementId === previewHit.candidateElementId
+  )?.options.find(option => referencePickCandidateOptionKey(option) === referencePickCandidateOptionKey(previewHit.option));
+  const previewPoint = previewOption && previewOption.kind !== "geometry" && previewOption.point
+    ? worldToScreen(previewOption.point, viewportSize, canvasViewport)
+    : null;
+  const onOptionPreview = (index: number, input: "pointer" | "focus", active: boolean) => {
+    const hit = visibleCandidateMenuHits[index];
+    if (!hit || candidateMenuRef.current !== currentCandidateMenu) return;
+    const elementId = hit.candidateElementId;
+    const optionKey = referencePickCandidateOptionKey(hit.option);
+    setMenuRowPreview(previous => active ? { elementId, optionKey, input }
+      : previous?.elementId === elementId && previous.optionKey === optionKey && previous.input === input
+        ? null : previous);
+  };
   const candidateOwnersByOptionKey = new Map<string, Set<string>>();
   for (const hit of [
     ...(currentCandidateMenu?.hits ?? []),
@@ -1080,6 +1127,18 @@ export const VSCodeReferencePickOverlay = ({
             />
           );
         })}
+        {previewHit && previewPoint ? (
+          <circle
+            data-reference-pick-menu-preview={previewHit.candidateElementId}
+            cx={previewPoint.x}
+            cy={previewPoint.y}
+            r={9}
+            fill="none"
+            stroke="var(--canvas-pick-candidate)"
+            strokeWidth={3}
+            opacity={0.95}
+          />
+        ) : previewHit && previewOption ? renderGeometry(previewHit.candidateElementId) : null}
       </svg>
       {session.draft.status === "active" ? (
         <>
@@ -1119,7 +1178,7 @@ export const VSCodeReferencePickOverlay = ({
           <CanvasOverlapCandidateMenu
             anchor={currentCandidateMenu.anchor}
             candidates={pointMenuCandidates}
-            activeIndex={currentCandidateMenu.activeIndex}
+            activeIndex={activeCandidateIndex}
             viewportSize={viewportSize}
             visibleTopInset={visibleTopInset}
             idPrefix="reference-pick-point-candidate"
@@ -1137,6 +1196,7 @@ export const VSCodeReferencePickOverlay = ({
             } : undefined}
             activateFocusedOptionOnEnter={currentCandidateMenu.detailHits.length > 0}
             onFocusViewport={() => canvasFocusRef.current?.focus()}
+            onOptionPreview={onOptionPreview}
             onActivate={activateCandidate}
           />
         </div>

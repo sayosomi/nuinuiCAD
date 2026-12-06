@@ -26,6 +26,7 @@ type CanvasOverlapCandidateMenuProps = {
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   onFocusViewport: () => void;
   onActivate: (index: number) => void;
+  onOptionPreview?: (index: number, input: "pointer" | "focus", active: boolean) => void;
 };
 
 export const CanvasOverlapCandidateMenu = ({
@@ -44,7 +45,8 @@ export const CanvasOverlapCandidateMenu = ({
   activateFocusedOptionOnEnter = false,
   onKeyDown,
   onFocusViewport,
-  onActivate
+  onActivate,
+  onOptionPreview
 }: CanvasOverlapCandidateMenuProps) => {
   const candidateRowRefs = useRef(new Map<string, HTMLButtonElement>());
   const listboxRef = useRef<HTMLDivElement>(null);
@@ -56,10 +58,10 @@ export const CanvasOverlapCandidateMenu = ({
     setPopupMeasurementRevision((revision) => revision + 1);
   }, []);
 
+  const activeCandidateId = candidates[activeIndex]?.id;
   useLayoutEffect(() => {
-    const candidate = candidates[activeIndex];
-    if (!candidate) return;
-    const row = candidateRowRefs.current.get(candidate.id);
+    if (activeCandidateId === undefined) return;
+    const row = candidateRowRefs.current.get(activeCandidateId);
     if (!row) return;
     if (visibleTopInset === undefined) {
       row.scrollIntoView?.({ block: "nearest" });
@@ -73,7 +75,7 @@ export const CanvasOverlapCandidateMenu = ({
     const scrollBottom = scrollTop + popup.clientHeight;
     if (rowRect.top < scrollTop) popup.scrollTop -= scrollTop - rowRect.top;
     else if (rowRect.bottom > scrollBottom) popup.scrollTop += rowRect.bottom - scrollBottom;
-  }, [activeIndex, candidates, measurementKey, popupMeasurementRevision, viewportSize.height, viewportSize.width, visibleTopInset]);
+  }, [activeCandidateId, measurementKey, popupMeasurementRevision, viewportSize.height, viewportSize.width, visibleTopInset]);
 
   useEffect(() => {
     if (hasDisclosure && autoFocus) listboxRef.current?.focus();
@@ -97,6 +99,10 @@ export const CanvasOverlapCandidateMenu = ({
         event.preventDefault();
         onActivate(index);
       } : undefined}
+      onPointerEnter={onOptionPreview ? () => onOptionPreview(index, "pointer", true) : undefined}
+      onPointerLeave={onOptionPreview ? () => onOptionPreview(index, "pointer", false) : undefined}
+      onFocus={onOptionPreview ? () => onOptionPreview(index, "focus", true) : undefined}
+      onBlur={onOptionPreview ? () => onOptionPreview(index, "focus", false) : undefined}
       onPointerDown={(event) => {
         event.preventDefault();
         event.stopPropagation();

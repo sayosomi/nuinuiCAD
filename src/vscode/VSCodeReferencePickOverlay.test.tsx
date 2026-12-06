@@ -751,7 +751,14 @@ describe("VSCodeReferencePickOverlay", () => {
       option.querySelector("small")?.textContent === "This generated occurrence · Base"
     );
     expect(baseOption).toBeDefined();
+    const preview = () => viewport.querySelector("[data-reference-pick-menu-preview]");
+    expect(preview()).toHaveAttribute("data-reference-pick-menu-preview", otherId);
+    fireEvent.pointerEnter(baseOption!);
+    expect(preview()).toHaveAttribute("data-reference-pick-menu-preview", baseId);
+    fireEvent.pointerLeave(baseOption!);
+    expect(preview()).toHaveAttribute("data-reference-pick-menu-preview", otherId);
     fireEvent.click(baseOption!);
+    expect(preview()).toBeNull();
     expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith({
       candidateElementId: baseId,
       reference: { base: "Mark", occurrenceIndex: 1 }
@@ -1175,6 +1182,132 @@ describe("VSCodeReferencePickOverlay", () => {
     second.viewport.remove();
   });
 
+  it("#2039 previews the exact overlapping reference row without changing the draft", () => {
+    const source = `nui 1
+module M(width: number) {
+  export line Out = segment(start: (0, 0), end: (width, 0))
+}
+group G {
+  group Nested {
+    instance I = M(width: 10)
+  }
+}
+group H {
+  group G {
+    group Nested {
+      instance I = M(width: 30)
+    }
+  }
+  line InnerBase = segment(start: (0, 40), end: (10, 40))
+  line InnerTarget = offset(sources: [InnerBase], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)
+}`;
+    const compiled = compileFreshCanonicalText(source).currentCompiled;
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const target = queryDslReferencePickTarget({
+      source: { normalizedSource: source, sourceRevision },
+      position: source.indexOf("sources: [InnerBase]") + "sources: [".length,
+      semantic: { sourceRevision, sourceText: source, compiled }
+    });
+    expect(target?.expectedGeometryInterface).toBe("path");
+    const elements = compiled.document!.elements;
+    const evaluation = evaluateElements(elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const candidates = referencePickCandidates({ compiled, evaluation, target });
+    const absolute = "::G::Nested::I::Out";
+    const relative = "G::Nested::I::Out";
+    const ownerFor = (base: string) => {
+      const matches = candidates.filter(c => c.options.some(o => o.kind === "geometry" && o.reference.base === base));
+      expect(matches).toHaveLength(1);
+      return matches[0]!.elementId;
+    };
+    const short = ownerFor(absolute);
+    const long = ownerFor(relative);
+    expect(short).not.toBe(long);
+    const draftReferences = [{ base: relative }];
+    const session = sessionFor({ expectedGeometryInterface: "path", multiplicity: "multiple", candidates, draftReferences });
+    const { viewport, callbacks, view, rerender } = renderOverlay(session, {}, { elements, evaluation });
+    const row = (name: string) => screen.getAllByRole("option").find(option => option.querySelector("strong")?.textContent === name)!;
+    const preview = () => viewport.querySelector("[data-reference-pick-menu-preview]");
+    const assertPreview = (name: string) => {
+      const isShort = name === absolute;
+      expect(preview()).toHaveAttribute("data-reference-pick-menu-preview", isShort ? short : long);
+      expect(Number(preview()?.getAttribute("x2")) - Number(preview()?.getAttribute("x1"))).toBe(isShort ? 10 : 30);
+      expect(viewport.querySelector('line[stroke="var(--canvas-selection)"]')).not.toBeNull();
+    };
+    try {
+      fireEvent.pointerDown(viewport, { button: 0, clientX: 324, clientY: 240 });
+      expect(screen.getAllByRole("option").map(option => option.querySelector("strong")?.textContent).sort()).toEqual([absolute, relative]);
+      const initial = screen.getAllByRole("option").find(option => option.getAttribute("aria-selected") === "true")!.querySelector("strong")!.textContent!;
+      const other = initial === absolute ? relative : absolute;
+      assertPreview(initial);
+      fireEvent.pointerEnter(row(other));
+      assertPreview(other);
+      expect(row(initial)).toHaveAttribute("aria-selected", "true");
+      fireEvent.pointerLeave(row(other));
+      assertPreview(initial);
+      act(() => row(other).focus());
+      assertPreview(other);
+      fireEvent.keyDown(row(other), { key: "ArrowDown" });
+      assertPreview(other);
+      fireEvent.keyDown(row(other), { key: "ArrowUp" });
+      assertPreview(initial);
+      fireEvent.keyDown(row(other), { key: "ArrowDown" });
+      assertPreview(other);
+      const menu = viewport.querySelector(".canvas-overlap-candidate-menu")!;
+      fireEvent.pointerEnter(row(other));
+      assertPreview(other);
+      act(() => menu.dispatchEvent(new WheelEvent("wheel", { deltaY: 12, cancelable: true, bubbles: true })));
+      assertPreview(other);
+      act(() => menu.dispatchEvent(new WheelEvent("wheel", { deltaY: 12, cancelable: true, bubbles: true })));
+      expect(row(initial)).toHaveAttribute("aria-selected", "true");
+      assertPreview(initial);
+      act(() => row(other).blur());
+      assertPreview(initial);
+      expect(callbacks.onHover).not.toHaveBeenCalled();
+      expect(callbacks.onSelect).not.toHaveBeenCalled();
+      expect(callbacks.onConfirm).not.toHaveBeenCalled();
+      expect(callbacks.onCancel).not.toHaveBeenCalled();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(preview()).toBeNull();
+      fireEvent.pointerDown(viewport, { button: 0, clientX: 324, clientY: 240 });
+      assertPreview(initial);
+      const withoutHovered = { ...session, candidates: candidates.filter(candidate => candidate.elementId !== ownerFor(other)) };
+      fireEvent.pointerEnter(row(other));
+      assertPreview(other);
+      rerender(withoutHovered);
+      assertPreview(initial);
+      rerender(session);
+      assertPreview(initial);
+      rerender({ ...session, request: { ...session.request, requestId: 2 } });
+      expect(preview()).toBeNull();
+      rerender(session);
+      expect(preview()).toBeNull();
+
+      fireEvent.pointerDown(viewport, { button: 0, clientX: 324, clientY: 240 });
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      expect(row(other)).toHaveAttribute("aria-selected", "true");
+      assertPreview(other);
+      rerender(withoutHovered);
+      expect(screen.getAllByRole("option")).toEqual([row(initial)]);
+      assertPreview(initial);
+      expect(row(initial)).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("listbox")).toHaveAttribute("aria-activedescendant", row(initial).id);
+      fireEvent.keyDown(window, { key: "Enter" });
+      expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith({
+        candidateElementId: ownerFor(initial),
+        reference: { base: initial }
+      });
+      expect(callbacks.onConfirm).not.toHaveBeenCalled();
+      expect(preview()).toBeNull();
+    } finally {
+      view.unmount();
+      viewport.remove();
+    }
+  });
+
   it("#1839 ranks exact overlaps by source scope, then point kind, not reverse hit order", () => {
     const source = `nui 1
 point RootPoint = coordinate(x: 0, y: 0)
@@ -1343,7 +1476,8 @@ group Far {
             elementId: "Arc",
             reference: { base: "Arc", pointKey: "center" },
             anchor: { mode: "derived", elementId: "Arc", pointKey: "center" },
-            label: "center"
+            label: "center",
+            x: 4
           })
         ]
       }),
@@ -1357,7 +1491,15 @@ group Far {
     expect(screen.getByRole("option", { name: /C/ })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /Arc\.center/ })).toBeInTheDocument();
 
+    const preview = () => viewport.querySelector("circle[data-reference-pick-menu-preview]");
+    fireEvent.pointerEnter(screen.getByRole("option", { name: /Arc\.center/ }));
+    expect(preview()).toHaveAttribute("data-reference-pick-menu-preview", "Arc");
+    expect(preview()).toHaveAttribute("cx", "324");
+    fireEvent.pointerEnter(screen.getByRole("option", { name: /^C/ }));
+    expect(preview()).toHaveAttribute("data-reference-pick-menu-preview", "C");
+    expect(preview()).toHaveAttribute("cx", "320");
     fireEvent.keyDown(window, { key: "Escape" });
+    expect(preview()).toBeNull();
     expect(screen.queryByRole("listbox", { name: "Reference Pick point candidates" })).toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
 
@@ -1372,6 +1514,47 @@ group Far {
 
     view.unmount();
     viewport.remove();
+  });
+
+  it("#2039 previews overlapping numeric bases on the same owner, not their property submenu", () => {
+    const geometry = {
+      ...numericLineGeometry,
+      start: { ...numericLineGeometry.start, x: 0 },
+      end: { ...numericLineGeometry.end, x: 4 },
+      length: 4
+    };
+    const options = numericLineStartCandidate.options.map(option =>
+      option.kind === "numericProperty" && option.subgeometry.kind === "point"
+        ? { ...option, point: option.subgeometry.anchor.mode === "derived" &&
+          option.subgeometry.anchor.pointKey === "start" ? geometry.start : geometry.end }
+        : option
+    );
+    const { viewport, view, callbacks } = renderOverlay(
+      sessionFor({ role: "numericPropertyBase", expectedGeometryInterface: "path",
+        candidates: [{ ...numericLineStartCandidate, options }] }),
+      {},
+      { elements: [numericLineElement], evaluation: {
+        ...numericLineEvaluation, computedGeometry: new Map([["Base", geometry]])
+      } }
+    );
+    try {
+      fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+      const preview = () => viewport.querySelector("circle[data-reference-pick-menu-preview='Base']");
+      const start = screen.getByRole("option", { name: /始点/ });
+      const end = screen.getByRole("option", { name: /終点/ });
+      fireEvent.pointerEnter(start);
+      expect(preview()).toHaveAttribute("cx", "320");
+      fireEvent.pointerEnter(end);
+      expect(preview()).toHaveAttribute("cx", "324");
+      expect(callbacks.onSelect).not.toHaveBeenCalled();
+      fireEvent.click(end);
+      expect(preview()).toBeNull();
+      expect(screen.getByRole("listbox", { name: "Reference Pick numeric properties" })).toBeInTheDocument();
+      expect(callbacks.onSelectNumericProperty).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      viewport.remove();
+    }
   });
 
   it("opens the numeric-property chooser after a geometry hit and keeps Pick active on Escape", () => {
@@ -1391,6 +1574,7 @@ group Far {
     fireEvent.pointerMove(viewport, { clientX: 320, clientY: 240 });
     expect(viewport.style.cursor).toBe("pointer");
     fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+    expect(viewport.querySelector("[data-reference-pick-menu-preview]")).toBeNull();
     expect(screen.getByRole("listbox", { name: "Reference Pick numeric properties" })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /length/ })).toBeInTheDocument();
     expect(onSelect).toHaveBeenCalledWith({
