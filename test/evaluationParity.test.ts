@@ -254,7 +254,12 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       ["3(step: 1)[0]", "(step: 1)"],
       ["Base.x(typo: 1)", "typo"],
       ["N(step: 1)", "(step: 1)"],
-      ["Base.x + $ + 3(step: 1)()", "(step: 1)"]
+      ["Base.x + $ + 3(step: 1)()", "(step: 1)"],
+      ["Base.x + $ + 3()", "()"],
+      ["Base.x + $ + 3(step)", "step"],
+      ["Base.x + | + .3()", "()"],
+      ["Base.x + | + 3(1 + 2)", "1 + 2"],
+      ["Base.x + | + 3 (max)", "max"]
     ]) {
       const authored = source(hole);
       const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), authored);

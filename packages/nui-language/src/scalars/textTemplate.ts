@@ -13,6 +13,7 @@
 // geometry-property holes are classified from the same typed geometry metadata
 // used by the other scalar frontends.
 
+import { scanDslNumericLiteralMetadata } from "../dsl/dslNumericLiteralMetadata";
 import { scanDslNesting } from "../dsl/dslArgScanner";
 import { numericExpressionSyntaxIsValid } from "../geometry/numericExpressionParser";
 import { lowerAuthoredGeometryNumeric } from "../geometry/numericExpressions";
@@ -36,7 +37,7 @@ import {
 import type { ScalarExpressionAst } from "./expressionAst";
 import type { TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
-import { IDENTIFIER_PATTERN, type ScalarSpan } from "./literalScanner";
+import { IDENTIFIER_PATTERN, scanScalarLiteral, type ScalarSpan } from "./literalScanner";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
 import { scanLabelTextTemplate, type TextTemplateRawHoleSegment, type TextTemplateRawLiteralSegment } from "./textTemplateScan";
 import { prepareRecordScalarExpressionFromCatalog } from "./recordScalarLowering";
@@ -119,17 +120,25 @@ type ParsedHole = {
 
 /** A quote-aware inspection of one hole. Unlike the strict scalar tokenizer,
  * this still sees option-shaped parentheses after an unrelated token error. */
-const optionLikeListSpans = (expression: string): ScalarSpan[] => {
-  if (!expression.includes("(") || !expression.includes(":")) return [];
+const optionLikeListSpans = (expression: string): Array<ScalarSpan & { afterNumber: boolean }> => {
+  if (!expression.includes("(")) return [];
   const { matchedDelimiters, unmatchedOpeners } = scanDslNesting(expression);
   return [
     ...matchedDelimiters.map(pair => ({ open: pair.open, end: pair.close.index + 1 })),
     ...unmatchedOpeners.map(open => ({ open, end: expression.length }))
   ].flatMap(({ open, end }) => {
     if (open.delimiter !== "(") return [];
+    // Examine the immediate lexical owner, not the outcome of tokenizing
+    // the whole hole. The shared literal scanner decides numeric grammar.
+    const before = expression.slice(0, open.index).trimEnd();
+    const tail = /[\p{L}\p{N}\p{M}_.$:@]+$/u.exec(before);
+    const literal = tail && /^[.0-9]/.test(tail[0])
+      ? scanScalarLiteral(before, { start: tail.index, end: before.length }) : null;
+    const afterNumber = literal?.kind === "number" && literal.span.end === before.length;
     const inner = expression.slice(open.index + 1, end).trimStart();
     const key = IDENTIFIER_PATTERN.exec(inner)?.[0];
-    return key && /^:(?!:)/.test(inner.slice(key.length).trimStart()) ? [{ start: open.index, end }] : [];
+    return afterNumber || (key && /^:(?!:)/.test(inner.slice(key.length).trimStart()))
+      ? [{ start: open.index, end, afterNumber }] : [];
   }).sort((a, b) => a.start - b.start);
 };
 
@@ -241,6 +250,7 @@ export const analyzeTextTemplate = (
     // text belongs to a raw call before permitting it, without relying on an
     // earlier part of the expression being lexically valid.
     const optionList = optionLikeListSpans(raw).find(part => {
+      if (part.afterNumber) return true;
       const functionStart = /[^\s(),+*/.<>!=&|-]+\s*$/.exec(raw.slice(0, part.start))?.index;
       return functionStart === undefined || !numericExpressionSyntaxIsValid(raw.slice(functionStart, part.end));
     });
@@ -248,7 +258,10 @@ export const analyzeTextTemplate = (
       const original = numericLiteralSourceProjection(authored);
       const matchingList = optionList && optionLikeListSpans(authored).find(part =>
         authored.slice(part.start, part.end) === raw.slice(optionList.start, optionList.end));
-      const span = matchingList ?? original.annotations[0]?.span ?? original.error?.span ?? { start: 0, end: authored.length };
+      const validation = matchingList?.afterNumber
+        ? scanDslNumericLiteralMetadata(authored, matchingList.start, matchingList.end) : null;
+      const span = (validation?.kind === "invalid" ? validation.span : undefined)
+        ?? matchingList ?? original.annotations[0]?.span ?? original.error?.span ?? { start: 0, end: authored.length };
       diagnostics.push({
         span: { start: start + span.start, end: start + span.end },
         code: "invalid-number-literal-options",
