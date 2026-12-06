@@ -1,7 +1,7 @@
 import type { CompiledDslDocument } from "./dslDocument";
 import { modifierPropertyMetadata, modifierPropertySchema } from "./dslModifierAuthoring";
 import { scanDslSource } from "./dslTokens";
-import { physicalSpanForLogicalRange, physicalToLogicalOffset } from "./logicalStatementSourceMap";
+import { createLogicalStatementSourceMap, physicalSpanForLogicalRange, physicalToLogicalOffset } from "./logicalStatementSourceMap";
 
 export type DslModifierCompletionContext =
   | { kind: "modifierReference"; from: number; to: number }
@@ -99,6 +99,50 @@ export const dslModifierCompletionContextAt = (
       const segment = physical?.segments.length === 1 ? physical.segments[0] : undefined;
       if (segment) return { kind: "modifierReference", ...segment };
     }
+  }
+  if (map?.source === source) {
+    // An indentation/blank-line gap has no token range. The last code
+    // boundary before it can prove that the caret is inside the selector.
+    const previous = logical?.segments.filter(segment => segment.to < position).at(-1);
+    const previousOffset = logical && previous
+      ? physicalToLogicalOffset(map, logical, previous.to)
+      : null;
+    const inEnvelope = previous && previousOffset !== null && logical &&
+      !source.slice(previous.to, position).trim() &&
+      selectorRangeAt(logical.logicalText, previousOffset);
+    // An unmatched opener may end the parser's envelope before trailing
+    // blank lines. Only extend over actual whitespace through EOF, never
+    // across a comment or into a following declaration.
+    const preceding = !inEnvelope && current.text.trim() === ""
+      ? map.statements.filter(statement =>
+        statement.range.to < position && map.invalidContinuationLines.includes(statement.range.endLine) &&
+        !source.slice(statement.range.to, position).trim()
+      ).at(-1)
+      : undefined;
+    const last = preceding?.segments.at(-1);
+    const stillInSelector = preceding && last && !source.slice(last.to, position).trim() &&
+      selectorRangeAt(preceding.logicalText, preceding.logicalText.length);
+    const atUnfinishedEnd = stillInSelector && !source.slice(position).trim();
+
+    // The parser deliberately splits a blank boundary whose close is followed
+    // by a call tail. Prove the close in a completion-only projection: replace
+    // only the intervening whitespace with one candidate token and ask the
+    // canonical mapper whether it belongs to this selector. Never reuse that
+    // projection for bindings, and never step past intervening live text.
+    const next = stillInSelector && !atUnfinishedEnd
+      ? map.statements.find(statement => statement.range.from > position && statement.logicalText.trim())
+      : undefined;
+    let provenSplitGap = false;
+    if (preceding && next && next.logicalText.trimStart().startsWith("]") && !source.slice(position, next.range.from).trim()) {
+      const prefix = `${preceding.logicalText}\n`;
+      const probe = createLogicalStatementSourceMap({
+        normalizedSource: `${prefix}StyleCompletionSlot\n${next.logicalText}`, sourceRevision: map.sourceRevision
+      });
+      const envelope = probe.statements[0];
+      const offset = envelope ? physicalToLogicalOffset(probe, envelope, prefix.length) : null;
+      provenSplitGap = Boolean(envelope && envelope.range.endLine === 3 && offset !== null && selectorRangeAt(envelope.logicalText, offset));
+    }
+    if (inEnvelope || atUnfinishedEnd || provenSplitGap) return { kind: "modifierReference", from: position, to: position };
   }
   const rangeInLine = selectorRangeAt(code, current.local);
   if (rangeInLine) {

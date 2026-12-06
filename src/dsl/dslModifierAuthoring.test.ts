@@ -254,6 +254,30 @@ describe("#1776 lexical Style authoring", () => {
     expect(stale?.candidates).toEqual([]);
   });
 
+  it("offers exact lexical completion in empty selector gaps and whitespace-only continuation to EOF", () => {
+    const prefix = [
+      "nui 1", "style Ink {", "  width: 1px,", "}",
+      "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
+      "group Front {", "  style Ink {", "    width: 2px,", "  }", "  instance Use["
+    ].join("\n");
+    for (const suffix of ["\n  ] = Shape()\n}", "", "\n    "]) {
+      const source = prefix + "\n    " + suffix;
+      const caret = prefix.length + "\n    ".length;
+      const result = completionAt(source, caret);
+      expect(result?.category).toBe("modifierReference");
+      expect(result?.replacementRange).toEqual({ from: caret, to: caret });
+      const expected = compiled(source).sourceLexicalNamespace?.styleDeclarations.find(item => item.statement.line === 9);
+      expect(expected).toBeDefined();
+      expect(result?.candidates).toEqual([{ kind: "style", label: "Ink", sourceText: "Ink", identity: expected?.statementId }]);
+    }
+    const closed = prefix + "Ink] = Shape()\n    ";
+    expect(completionAt(closed, closed.length)?.category).not.toBe("modifierReference");
+    const comment = prefix + "\n    // leave this alone\n  ] = Shape()\n}";
+    expect(completionAt(comment, comment.indexOf("leave"))?.category).not.toBe("modifierReference");
+    const separate = prefix + "\n    \n  point Elsewhere = coordinate(x: 2, y: 2)";
+    expect(completionAt(separate, prefix.length + 5)?.category).not.toBe("modifierReference");
+  });
+
   it("does not introduce references for an unresolved selector or a shadowing non-Style", () => {
     const text = scoped.replace("  style Ink {\n    width: 2px,\n  }", "  point Ink = coordinate(x: 2, y: 2)");
     const snapshot = snapshotFor(text);

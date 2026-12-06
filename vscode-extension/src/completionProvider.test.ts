@@ -102,6 +102,19 @@ const itemsFor = (source: string, line = source.split(/\r?\n/).length - 1, chara
 };
 
 describe("native Style completion (#1776)", () => {
+  it.each([["\r\n  ] = Shape()\r\n}", "closed"], ["", "unfinished at EOF"]])(
+    "projects a zero-width insertion into an empty selector slot (%s, %s)", (suffix) => {
+      const prefix = [
+        "nui 1", "// 🧵", "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
+        "group G {", "  style Ink {", "    width: 2px,", "  }", "  instance Use[", "    "
+      ].join("\r\n");
+      const items = itemsFor(prefix + suffix, 10, 4);
+      expect(items.map(item => item.label)).toEqual(["Ink"]);
+      expect(items[0]?.insertText).toBe("Ink");
+      expect(items[0]?.range).toEqual(new vscode.Range(new vscode.Position(10, 4), new vscode.Position(10, 4)));
+    }
+  );
+
   it("completes a named instance selector with the closest visible Style only", () => {
     const source = [
       "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
