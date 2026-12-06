@@ -278,6 +278,29 @@ describe("#1776 lexical Style authoring", () => {
     expect(completionAt(separate, prefix.length + 5)?.category).not.toBe("modifierReference");
   });
 
+  it.each([
+    [["  instance Use[", "    |", "    , Other] = Shape()"], "first"],
+    [["  instance Use[Ink,", "    |", "    , Other,", "    Ink] = Shape()"], "middle"],
+    [["  instance Use[Ink,", "    |", "    ] = Shape()"], "last"]
+  ] as const)("completes a split list with existing entries (%s, %s)", (header) => {
+    const source = [
+      "nui 1", "style RootOnly {", "  width: 1px,", "}",
+      "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
+      "group Front {", "  style Ink {", "    width: 2px,", "  }",
+      "  style Other {", "    width: 3px,", "  }", ...header, "}"
+    ].join("\n");
+    const caret = source.indexOf("|");
+    const text = source.replace("|", "");
+    const result = completionAt(text, caret);
+    expect(result?.category).toBe("modifierReference");
+    expect(result?.replacementRange).toEqual({ from: caret, to: caret });
+    expect(result?.candidates.map(item => [item.label, item.identity])).toEqual(
+      compiled(text).sourceLexicalNamespace?.styleDeclarations.map(item => [item.name, item.statementId])
+    );
+    const unrelated = text.slice(0, caret) + "\n  point Separate = coordinate(x: 0, y: 0)\n    , Other] = Shape()\n}";
+    expect(completionAt(unrelated, caret)?.category).not.toBe("modifierReference");
+  });
+
   it("does not introduce references for an unresolved selector or a shadowing non-Style", () => {
     const text = scoped.replace("  style Ink {\n    width: 2px,\n  }", "  point Ink = coordinate(x: 2, y: 2)");
     const snapshot = snapshotFor(text);

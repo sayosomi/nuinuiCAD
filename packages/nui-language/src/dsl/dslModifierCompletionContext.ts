@@ -1,7 +1,8 @@
 import type { CompiledDslDocument } from "./dslDocument";
+import { parseNameWithModifiers, type DslCallDiagnostic } from "./dslCallParser";
 import { modifierPropertyMetadata, modifierPropertySchema } from "./dslModifierAuthoring";
 import { scanDslSource } from "./dslTokens";
-import { createLogicalStatementSourceMap, physicalSpanForLogicalRange, physicalToLogicalOffset } from "./logicalStatementSourceMap";
+import { physicalSpanForLogicalRange, physicalToLogicalOffset } from "./logicalStatementSourceMap";
 
 export type DslModifierCompletionContext =
   | { kind: "modifierReference"; from: number; to: number }
@@ -62,10 +63,15 @@ const authoredProperties = (compiled: CompiledDslDocument | undefined, modifierL
   ));
 };
 
-const selectorRangeAt = (code: string, cursor: number) => {
+const selectorOpening = (code: string): number | null => {
   const header = /^\s*(?:export\s+)?(point|line|arc|curve|path|group|text|instance|extract|transformCopy)\s+([^=()[\]]*?)\[/.exec(code);
   if (!header || (header[1] === "instance" && !header[2]?.trim())) return null;
-  const open = header[0].length - 1;
+  return header[0].length - 1;
+};
+
+const selectorRangeAt = (code: string, cursor: number) => {
+  const open = selectorOpening(code);
+  if (open === null) return null;
   const close = code.indexOf("]", open + 1);
   const end = close < 0 ? code.length : close;
   const prefix = code.slice(open + 1, cursor);
@@ -110,37 +116,31 @@ export const dslModifierCompletionContextAt = (
     const inEnvelope = previous && previousOffset !== null && logical &&
       !source.slice(previous.to, position).trim() &&
       selectorRangeAt(logical.logicalText, previousOffset);
-    // An unmatched opener may end the parser's envelope before trailing
-    // blank lines. Only extend over actual whitespace through EOF, never
-    // across a comment or into a following declaration.
-    const preceding = !inEnvelope && current.text.trim() === ""
+    // The normal map can stop at a blank before a split selector's call
+    // tail. The preceding envelope and a whitespace-only gap prove the
+    // current header. The existing selector parser then proves the slot:
+    // parsing stops at the first close; unrelated text is not a valid entry.
+    const preceding = !inEnvelope
       ? map.statements.filter(statement =>
         statement.range.to < position && map.invalidContinuationLines.includes(statement.range.endLine) &&
         !source.slice(statement.range.to, position).trim()
       ).at(-1)
       : undefined;
     const last = preceding?.segments.at(-1);
-    const stillInSelector = preceding && last && !source.slice(last.to, position).trim() &&
+    const open = preceding ? selectorOpening(preceding.logicalText) : null;
+    const stillInSelector = preceding && last && open !== null && !source.slice(last.to, position).trim() &&
       selectorRangeAt(preceding.logicalText, preceding.logicalText.length);
     const atUnfinishedEnd = stillInSelector && !source.slice(position).trim();
-
-    // The parser deliberately splits a blank boundary whose close is followed
-    // by a call tail. Prove the close in a completion-only projection: replace
-    // only the intervening whitespace with one candidate token and ask the
-    // canonical mapper whether it belongs to this selector. Never reuse that
-    // projection for bindings, and never step past intervening live text.
-    const next = stillInSelector && !atUnfinishedEnd
-      ? map.statements.find(statement => statement.range.from > position && statement.logicalText.trim())
-      : undefined;
+    const close = stillInSelector && !atUnfinishedEnd ? source.indexOf("]", position) : -1;
     let provenSplitGap = false;
-    if (preceding && next && next.logicalText.trimStart().startsWith("]") && !source.slice(position, next.range.from).trim()) {
-      const prefix = `${preceding.logicalText}\n`;
-      const probe = createLogicalStatementSourceMap({
-        normalizedSource: `${prefix}StyleCompletionSlot\n${next.logicalText}`, sourceRevision: map.sourceRevision
-      });
-      const envelope = probe.statements[0];
-      const offset = envelope ? physicalToLogicalOffset(probe, envelope, prefix.length) : null;
-      provenSplitGap = Boolean(envelope && envelope.range.endLine === 3 && offset !== null && selectorRangeAt(envelope.logicalText, offset));
+    if (preceding && open !== null && close >= position) {
+      const prefix = `StyleOwner${preceding.logicalText.slice(open)} `;
+      const slot = "StyleCompletionSlot";
+      const probe = `${prefix}${slot}${source.slice(position, close + 1)}`;
+      const diagnostics: DslCallDiagnostic[] = [];
+      const result = parseNameWithModifiers(probe, { start: 0, end: probe.length }, diagnostics);
+      provenSplitGap = diagnostics.length === 0 &&
+        result.modifierNameSpans.some(span => span.start === prefix.length && span.end === prefix.length + slot.length);
     }
     if (inEnvelope || atUnfinishedEnd || provenSplitGap) return { kind: "modifierReference", from: position, to: position };
   }

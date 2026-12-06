@@ -102,6 +102,19 @@ const itemsFor = (source: string, line = source.split(/\r?\n/).length - 1, chara
 };
 
 describe("native Style completion (#1776)", () => {
+  it("inserts at the CRLF empty slot before an existing selector entry", () => {
+    const text = [
+      "nui 1", "// 🧵", "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
+      "group G {", "  style Ink {", "    width: 2px,", "  }", "  style Other {", "    width: 3px,", "  }",
+      "  instance Use[", "    ", "    , Other] = Shape()", "}"
+    ].join("\r\n");
+    const items = itemsFor(text, 13, 4);
+    expect(items.map(item => item.label)).toEqual(["Ink", "Other"]);
+    const ink = items.find(item => item.label === "Ink");
+    expect(ink?.insertText).toBe("Ink");
+    expect(ink?.range).toEqual(new vscode.Range(new vscode.Position(13, 4), new vscode.Position(13, 4)));
+  });
+
   it.each([["\r\n  ] = Shape()\r\n}", "closed"], ["", "unfinished at EOF"]])(
     "projects a zero-width insertion into an empty selector slot (%s, %s)", (suffix) => {
       const prefix = [
