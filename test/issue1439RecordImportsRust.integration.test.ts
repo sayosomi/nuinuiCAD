@@ -228,10 +228,15 @@ it("#1658 materializes point, nested record, and collection defaults", async () 
   }
 });
 
-it("#1658 preserves imported structural defaults and private field dependencies", async () => {
+it.each([
+  { expression: "Corner()", facade: false },
+  { expression: "Corner(width: pad)", facade: false },
+  { expression: "Corner(width: pad)", facade: true },
+  { expression: "privateCorner", facade: true }
+])("#1658 preserves imported structural defaults and private dependencies ($expression, $facade)", async ({ expression, facade }) => {
   const root = [
     "nui 1",
-    'import "./seam.nui" as S',
+    `import "./${facade ? "facade" : "seam"}.nui" as S`,
     "const pad: number = 101",
     "const seam: S::Seam = S::Seam()",
     "const width: number = seam.corner.width",
@@ -239,14 +244,16 @@ it("#1658 preserves imported structural defaults and private field dependencies"
     "point Result = coordinate(x: seam.origin.x, y: seam.origin.y)"
   ].join("\n");
   const { graph, analysis, compiled, errors } = await buildRecordImport(root, {
+    ...(facade ? { "facade.nui": 'nui 1\nimport "./seam.nui" as Source\nexport Source::Seam' } : {}),
     "seam.nui": [
       "nui 1",
       "const pad: number = 6",
-      "record Corner(width: number = pad)",
-      "export record Seam(origin: point = coordinate(x: pad, y: 8), corner: Corner = Corner(), xs: number[] = [pad, 12])"
+      expression === "Corner()" ? "record Corner(width: number = pad)" : "record Corner(width: number)",
+      ...(expression === "privateCorner" ? ["const privateCorner: Corner = Corner(width: pad)"] : []),
+      `export record Seam(origin: point = coordinate(x: pad, y: 8), corner: Corner = ${expression}, xs: number[] = [pad, 12])`
     ].join("\n")
   });
-  expect(graph.valid).toBe(true);
+  expect(graph.valid, JSON.stringify([...graph.nodes.values()].map(n => ({ id: n.documentId, errors: n.sourceDiagnostics })))).toBe(true);
   expect(analysis.valid, JSON.stringify(analysis.diagnostics)).toBe(true);
   expect(errors).toEqual([]);
   if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error("fixture failed to compile");

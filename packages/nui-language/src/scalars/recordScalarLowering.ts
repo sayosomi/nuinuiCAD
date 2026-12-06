@@ -656,6 +656,16 @@ export const planRecordScalarLowering = ({
         // A defining document's statement indexes are never caller indexes.
         // The graph runtime installs its compiled initializer, not source text.
         if (origin && analysis.definitionsByStatementIndex.get(origin.statementIndex)?.statementId !== origin.recordStatementId) {
+          if (origin.recordStatementId !== field.identity.recordStatementId || origin.fieldIndex !== field.fieldIndex) {
+            // The origin owns a whole record, not this leaf. Project the leaf
+            // from the definition-owned semantic tree rather than treating
+            // the outer initializer as a scalar or reparsing it in the caller.
+            deferredDefaultProjections.push({
+              bindingId, recordValueStatementId: value.statementId, fieldName: field.name,
+              fieldPath: path, type: expectedType, statementIndex: value.statementIndex
+            });
+            continue;
+          }
           foreignDefaultSlots.push({
             bindingId, defaultKey: recordDefaultKeyFor(origin.recordStatementId, origin.fieldIndex),
             statementIndex: value.statementIndex

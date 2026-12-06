@@ -2731,6 +2731,40 @@ export const compileModuleScalarRuntime = ({
   }
 
 
+  const foreignRecordPlans = new Map<DocumentId, ReturnType<typeof planRecordScalarLowering>>();
+  const foreignRecordFieldBindingIdFor = (
+    target: Extract<ModuleRecordSourceTarget, { kind: "recordValue" }>,
+    fieldPath: readonly RecordFieldIdentity[]
+  ): BindingId | undefined => {
+    const documentId = target.identity?.documentId;
+    if (!documentId) return undefined;
+    const foreign = foreignSourceScalars.get(documentId);
+    const namespace = foreign?.sourceNamespace;
+    const analysis = namespace?.recordSemanticAnalysis;
+    if (!foreign || !namespace || !analysis) return undefined;
+    const declarationId = target.identity?.localIdentity ?? target.statementId;
+    const value = analysis.valuesByStatementId.get(declarationId);
+    if (!value?.typeIdentity) return undefined;
+    // The projection path was already nominally checked by Module semantics.
+    // Resolve its field slots in the owner document's local identity space.
+    const localPath: RecordFieldIdentity[] = [];
+    let definition = analysis.definitionsByStatementId.get(value.typeIdentity);
+    for (const segment of fieldPath) {
+      const localField = definition?.fields.find(candidate => candidate.fieldIndex === segment.fieldIndex);
+      if (!localField) return undefined;
+      localPath.push(localField.identity);
+      const type = dslRequiredValueTypeOf(localField.type);
+      definition = isDslRecordValueType(type) ? analysis.definitionsByStatementId.get(type.identity ?? "") : undefined;
+    }
+    let plan = foreignRecordPlans.get(documentId);
+    if (!plan) {
+      plan = planRecordScalarLowering({ analysis, sourceNamespace: namespace });
+      foreignRecordPlans.set(documentId, plan);
+    }
+    const localId = plan.fieldBindingIdsByAccessPathByValueStatementId.get(declarationId)?.get(recordFieldPathKey(localPath));
+    return localId ? foreign.bindingIdByLocalId.get(localId) : undefined;
+  };
+
   const recordFieldBindingIdForTarget = (
     target: ModuleRecordSourceTarget,
     field: RecordFieldIdentity,
@@ -2749,6 +2783,9 @@ export const compileModuleScalarRuntime = ({
             : candidate.recordValueFieldBindingsByPath.get(target.statementId)?.get(recordFieldPathKey(fieldPath))?.id;
           if (bindingId) return bindingId;
         }
+      }
+      if (target.identity && target.identity.documentId !== rootDocumentId) {
+        return foreignRecordFieldBindingIdFor(target, fieldPath);
       }
       return fieldPath.length === 1
         ? rootRecordPlan?.fieldBindingIdsByValueStatementId.get(target.statementId)?.get(field.fieldIndex)
@@ -6724,6 +6761,10 @@ export const compileModuleScalarRuntime = ({
     if (target.kind === "documentBinding") return bindingsById.get(runtimeBindingIdForDocumentTarget(target));
     if (target.kind === "recordField") {
       const record = target.record;
+      if (record.kind === "recordValue" && record.identity && record.identity.documentId !== rootDocumentId) {
+        const foreignId = foreignRecordFieldBindingIdFor(record, target.fieldPath ?? [target.field]);
+        return foreignId ? bindingsById.get(foreignId) : undefined;
+      }
       const bindingId = record.kind === "recordValueForBinder"
         ? moduleRecordCollectionBinderFieldIdForPath([], record.binderId, target.fieldPath ?? [target.field])
         : record.kind === "recordCollectionIndex"
@@ -7176,7 +7217,7 @@ export const compileModuleScalarRuntime = ({
       recordDefaultDiagnostics.push({
         severity: "error", code: "record-default-definition-unavailable",
         line: statements[slot.statementIndex]?.line ?? 1, column: 1,
-        message: "record field default を含む分岐の値を取得できません。"
+        message: "record field default を含む値のフィールドを取得できません。"
       });
       continue;
     }
