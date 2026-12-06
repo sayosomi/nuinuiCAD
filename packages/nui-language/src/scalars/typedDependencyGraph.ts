@@ -12,6 +12,8 @@ import type {
   PointAnchor
 } from "../types/geometry";
 import { getDirectParentIds } from "../model/dependencies";
+import { getParameterValue } from "../parameters/parameterAccess";
+import { isNumericExpression } from "../geometry/numericExpressions";
 import type { BindingAnalysis, BindingIssue } from "./bindingAnalysis";
 import type { BindingId } from "./bindingCatalog";
 import type { BindingVersionGraph, ImmutableGeometryCarryTargetPlan, ImmutableForGroupPlan } from "./bindingVersions";
@@ -1414,8 +1416,22 @@ export const buildTypedDependencyGraph = ({
   for (const [key, source] of propertyBindings ?? []) {
     if (source.kind === "expression") addTypedScalarGeometryDependencies(key, source.expression);
   }
+  const resolvedModuleInputValuesByElementId = new Map<ElementId, Set<NumericValue>>();
   for (const { elementId, source } of numericOccurrences.values()) {
     addTypedScalarGeometryDependenciesForElement(elementId, source.parameterKey, source.typedExpression);
+    if (!source.hasModuleNumericInputSlot || source.typedExpression?.type?.kind !== "number") continue;
+    const element = elementsById.get(elementId);
+    if (!element) continue;
+    const value = getParameterValue(element, source.parameterKey) as NumericValue | undefined;
+    if (value === undefined || !isNumericExpression(value) || value.expression !== source.expression) continue;
+    // Skip this one raw scan, not the target geometry ID globally: another
+    // argument of the same drawable may truly need the owner's geometry.
+    const ownedValues = resolvedModuleInputValuesByElementId.get(elementId) ?? new Set<NumericValue>();
+    ownedValues.add(value);
+    resolvedModuleInputValuesByElementId.set(elementId, ownedValues);
+    const owned = new Set(scalarOwnedParameterKeysByElementId.get(elementId) ?? []);
+    owned.add(source.parameterKey);
+    scalarOwnedParameterKeysByElementId.set(elementId, owned);
   }
   for (const [key, expression] of conditionalGroupConditions ?? []) {
     addTypedScalarGeometryDependencies(key, expression);
@@ -1445,6 +1461,7 @@ export const buildTypedDependencyGraph = ({
     }
     const typedScalarGeometryDependencyIds = typedScalarGeometryDependencyIdsByElementId.get(element.id) ?? new Set<ElementId>();
     const dependencies = new Map<ElementId, TypedDependencyRequiredness>((getDirectParentIds(element, {
+      skipNumericValues: resolvedModuleInputValuesByElementId.get(element.id),
       textTemplatesByElementId: new Map(
         [...(textTemplates ?? [])].map(([key, template]) => [elementIdByStatementIndex.get(Number(key.slice(0, key.indexOf(":")))), template] as const)
           .filter((entry): entry is readonly [ElementId, TextTemplateAst] => Boolean(entry[0]))

@@ -1,6 +1,6 @@
-import type { CadElement, ElementId, PointAnchor } from "../types/geometry";
+import type { CadElement, ElementId, NumericValue, PointAnchor } from "../types/geometry";
 import {
-  extractNumericExpressionReferences,
+  extractNumericExpressionReferences as extractLegacyNumericReferences,
   extractTextReferences
 } from "../geometry/numericExpressions";
 import type { TextTemplateAst } from "../scalars/textTemplate";
@@ -40,9 +40,14 @@ export type DependencyIndex = {
  */
 export type DependencyCollectionOptions = {
   textTemplatesByElementId?: ReadonlyMap<ElementId, TextTemplateAst>;
+  /** Exact numeric values whose dependencies are already compiler-owned. */
+  skipNumericValues?: ReadonlySet<NumericValue>;
 };
 
-const pointAnchorParentIds = (anchor: PointAnchor) =>
+const pointAnchorParentIdsWith = (
+  anchor: PointAnchor,
+  extractNumericExpressionReferences: typeof extractLegacyNumericReferences
+) =>
   anchor.mode === "coordinate"
     ? [
         ...extractNumericExpressionReferences(anchor.x),
@@ -58,15 +63,19 @@ const textGeometryParentReferences = (
   if (!template) return extractTextReferences(element.text);
   return template.segments.flatMap((segment) =>
     segment.kind === "hole" && segment.holeKind === "numeric"
-      ? extractNumericExpressionReferences({ kind: "expression", expression: segment.raw })
+      ? extractLegacyNumericReferences({ kind: "expression", expression: segment.raw })
       : []
   );
 };
 
 export const getDirectParentIds = (
   element: CadElement,
-  { textTemplatesByElementId }: DependencyCollectionOptions = {}
+  { textTemplatesByElementId, skipNumericValues }: DependencyCollectionOptions = {}
 ): ElementId[] => {
+  const extractNumericExpressionReferences = skipNumericValues?.size
+    ? (value: NumericValue) => skipNumericValues.has(value) ? [] : extractLegacyNumericReferences(value)
+    : extractLegacyNumericReferences;
+  const pointAnchorParentIds = (anchor: PointAnchor) => pointAnchorParentIdsWith(anchor, extractNumericExpressionReferences);
   const numericExpressionParentIds = () => {
     switch (element.type) {
       case "group":

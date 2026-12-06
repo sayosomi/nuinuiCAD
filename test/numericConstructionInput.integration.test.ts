@@ -160,6 +160,44 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it("does not add final-geometry edges for mutually independent Module inputs", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Pair() {",
+      "  export point A = coordinate(x: B.input.y, y: 3)",
+      "  export point B = coordinate(x: A.input.y, y: 4)",
+      "}",
+      "instance I = Pair()",
+      "point Read = coordinate(x: I::A.x, y: I::B.x)"
+    ].join("\n"));
+    const id = fixture.elements.find(element => element.name === "Read")?.id;
+    if (!id) throw new Error("Missing Read declaration");
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x: 4, y: 3 });
+    }
+  });
+
+  it.each([
+    ["B.input.x", "A.input.x"],
+    ["B.input.y + B.x", "A.input.y + A.x"]
+  ])("keeps genuine Module dependencies cyclic: %s, %s", (left, right) => {
+    const source = [
+      "nui 1",
+      "module Pair() {",
+      `  point A = coordinate(x: ${left}, y: 3)`,
+      `  point B = coordinate(x: ${right}, y: 4)`,
+      "}",
+      "instance I = Pair()"
+    ].join("\n");
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics.map(d => d.code)).toContain("dependency-cycle");
+  });
+
   it("preserves qualified author scope and its geometry measurement dependencies inside a Module", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

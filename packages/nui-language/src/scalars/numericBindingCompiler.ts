@@ -66,6 +66,9 @@ export type CompiledNumericBinding = {
   expression: string;
   references: readonly CompiledNumericBindingReference[];
   typedExpression?: TypedScalarExpression;
+  /** The typed occurrence has captured a Module-authored input as a scalar
+   * slot. Its legacy numeric spelling must not add a final-geometry edge. */
+  hasModuleNumericInputSlot?: true;
 };
 
 /** Scalar numeric input owned by one compiled transformation recipe. The
