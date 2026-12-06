@@ -12588,6 +12588,76 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     })));
   });
 
+  it.each(["LocalPoint", "30"] as const)("#2048 dispatches a qualified same-document Module body Reveal on the live Host graph (%s)", async token => {
+    const directory = await mkdtemp(join(realpathSync(tmpdir()), "nuinui-2045-reveal-"));
+    const root = join(directory, "root.nui");
+    const parts = join(directory, "parts.nui");
+    const source = [
+      "nui 1", "", 'import "./parts.nui" as parts', "",
+      "instance A = parts::Panel(x: 10)", "instance B = parts::Panel(x: 50)", "",
+      "point Root = coordinate(x: 0, y: 40)", "module Local() {",
+      "  point LocalPoint = coordinate(x: 30, y: 40)", "}", "instance LocalUse = Local()", ""
+    ].join("\n");
+    const library = [
+      "nui 1", "", "export module Panel(x: number) {",
+      "  point P = coordinate(x: x, y: 10)", "  line Edge = segment(start: (x, 20), end: (x + 10, 20))", "}", ""
+    ].join("\n");
+    const doc = documentFor(root, `file://${root}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const caret = doc.positionAt(source.indexOf(token) + 1);
+    editor.selection = { start: caret, end: caret, active: caret, anchor: caret };
+    const host = createVscodeModuleMultiDocumentHost();
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(root, source);
+      await writeFile(parts, library);
+      setup(false, editor, [doc], undefined, () => host.start());
+      const semantic = await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
+      expect(semantic?.compiled.document).toBeTruthy();
+      const core = semantic?.compiled;
+      const bodyIndex = core?.statements.findIndex(statement => statement.kind === "element" &&
+        statement.documentRange.from <= source.indexOf("LocalPoint") && statement.documentRange.to > source.indexOf("LocalPoint"));
+      const instanceIndex = core?.statements.findIndex(statement => statement.kind === "moduleInstance" && statement.name === "LocalUse");
+      if (instanceIndex === undefined || instanceIndex < 0) throw new Error("missing authored LocalUse");
+      const body = core?.moduleMaterialization?.executionStatements.find(entry =>
+        entry.origin?.kind === "moduleBody" && entry.sourceStatementIndex === bodyIndex &&
+        String(entry.origin.sourceDocumentId) === doc.uri.toString() &&
+        entry.instancePath[0] === core.statementMap?.statementIdByStatementIndex?.get(instanceIndex));
+      if (!semantic || !body) throw new Error("missing current root-qualified LocalUse body occurrence");
+
+      await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget")).toBe(true));
+      const reveal = commandHandlerFor("nuinuiCAD.revealInCanvas");
+      expect(reveal).toBeTypeOf("function");
+      reveal?.();
+      await vi.waitFor(() => expect(mocks.panels).toHaveLength(1));
+      panel = mocks.panels[0]!;
+      const receive = messageHandlerFor(panel);
+      await receive({ type: "webviewReady" });
+      await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      const requests = () => panel!.webview.postMessage.mock.calls.map(([message]) => message).filter(
+        message => message.type === "canvasNavigationRequest"
+      );
+      await vi.waitFor(() => expect(requests()).toMatchObject([{
+        documentVersion: doc.version,
+        graphRevision: semantic.graphRevision,
+        sourceRevision: semantic.sourceRevision,
+        sourceTarget: { kind: "statement-owner", sourceStatementIndex: bodyIndex },
+        runtimeProjection: { candidates: [body.runtimeElementId] }
+      }]));
+      const requestId = requests()[0]!.requestId;
+      await receive({ type: "canvasNavigationResult", status: "resolved", requestId, degradations: [] });
+      expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "focusCanvas", requestId });
+      expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+      expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(source);
+    } finally {
+      if (panel) (panel.dispose as () => void)();
+      host.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])("#1799 dispatches current-root Reveal on cold and warm production Canvas (reference=%s)", async reference => {
     const directory = await mkdtemp(join(realpathSync(tmpdir()), "nuinui-1799-reveal-"));
     const root = join(directory, "root.nui");
