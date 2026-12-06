@@ -2255,6 +2255,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       panOwned ||
       !isOutputPreviewViewportBackgroundTarget(event.currentTarget, event.target)
     ) return;
+    clearExplicitReveal();
     setDismissPlaceInteractionKey((current) => current + 1);
   };
 
