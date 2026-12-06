@@ -134,7 +134,9 @@ describe("buildEvaluationOptions", () => {
       "point P [Hide] = coordinate(x: 1, y: 2)"
     ].join("\n"));
 
-    expect(optionsFor(compiled).drawingModifiers).toEqual([{ name: "Hide", visible: false }]);
+    const sourceIdentity = compiled.document.elements.find(element => element.name === "P")?.modifierSourceIdentities?.[0];
+    expect(sourceIdentity).toEqual(expect.any(String));
+    expect(optionsFor(compiled).drawingModifiers).toEqual([{ name: "Hide", visible: false, sourceIdentity }]);
   });
 
   it("builds source property, numeric, control, condition, and text runtime metadata", () => {

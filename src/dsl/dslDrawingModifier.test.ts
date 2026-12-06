@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { compileDslDocument, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
 
@@ -20,7 +21,108 @@ const asLastGoodDocument = (compiled: ReturnType<typeof compileDslDocument>): La
   return compiled as LastGoodDslDocument;
 };
 
+// Reparsed source may allocate fresh statement IDs. Compare authored values
+// separately from the exact within-document identity and winner checks.
+const modifierValues = (compiled: ReturnType<typeof compileDslDocument>) =>
+  compiled.document?.modifiers?.map(style => {
+    const authored = { ...style };
+    delete authored.sourceIdentity;
+    return authored;
+  });
+
 describe("nui1 drawing style source model", () => {
+  it("resolves lexical Style definitions independently", () => {
+    const source = sourceLines(
+      "nui 1", "style Guide {", "  color: foreground,", "}",
+      "group Front {", "  style Guide {", "    color: muted,", "    lineType: dashed,", "  }",
+      "  line A[Guide] = segment(start: (0, 0), end: (100, 0))", "}",
+      "group Back {", "  line B[Guide] = segment(start: (0, 50), end: (100, 50))",
+      "  style Guide {", "    color: accent,", "    lineType: dotted,", "  }", "}",
+      "line C[Guide] = segment(start: (0, 100), end: (100, 100))"
+    );
+    const compiled = compileWithIds(source);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const valid = asLastGoodDocument(compiled);
+    const evaluation = evaluateElementsReference(valid.document.elements, buildEvaluationOptions({
+      compiledDocument: valid, evaluationLimitIndex: valid.document.evaluationLimitIndex
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const resolutions = effectiveDrawingModifierResolutionsFromResult(evaluation);
+    const definitions = valid.sourceLexicalNamespace?.styleDeclarations ?? [];
+    expect(definitions.map(definition => definition.statement.line)).toEqual([2, 6, 14]);
+    const ids = valid.document.modifiers?.map(style => style.sourceIdentity) ?? [];
+    expect(ids.every(Boolean)).toBe(true);
+    expect(new Set(ids).size).toBe(3);
+    for (const [name, role, style, declarationSlot] of [
+      ["A", "muted", "dashed", 1], ["B", "accent", "dotted", 2], ["C", "foreground", "solid", 0]
+    ] as const) {
+      const element = valid.document.elements.find(candidate => candidate.name === name);
+      expect(element, name).toBeDefined();
+      expect(evaluation.effectiveDrawingModifierStrokes?.get(element!.id)).toMatchObject({
+        color: { kind: "themeRole", role }, style
+      });
+      expect(element!.modifierSourceIdentities).toEqual([ids[declarationSlot]]);
+      expect(resolutions.get(element!.id)?.color.winner).toEqual({
+        ownerElementId: element!.id, modifierName: "Guide", modifierSourceIdentity: ids[declarationSlot]
+      });
+    }
+    const serialized = serializeDocumentToDsl(valid.document, valid.majorVersion, { preserveElementOrder: true });
+    expect(serialized).not.toContain("source-style:");
+    expect(serialized.match(/^style Guide/gm)).toHaveLength(1);
+    expect(serialized.match(/^ {2}style Guide/gm)).toHaveLength(2);
+    const reopened = asLastGoodDocument(compileDslDocument(serialized));
+    const reopenedEvaluation = evaluateElementsReference(reopened.document.elements, buildEvaluationOptions({
+      compiledDocument: reopened, evaluationLimitIndex: reopened.document.evaluationLimitIndex
+    }));
+    expect(reopened.diagnostics).toEqual([]);
+    expect(reopened.document.elements.filter(element => /^[ABC]$/.test(element.name)).map(element =>
+      reopenedEvaluation.effectiveDrawingModifierStrokes?.get(element.id)?.color
+    )).toEqual(["muted", "accent", "foreground"].map(role => ({ kind: "themeRole", role })));
+  });
+
+  it("does not resolve document-root Style directly from a Module", () => {
+    const source = sourceLines(
+      "nui 1", "style Guide {", "  width: 2px,", "}", "module Shape() {",
+      "  line Inside[Guide] = segment(start: (0, 0), end: (10, 0))", "}", "instance Use = Shape()"
+    );
+    expect(errors(source)).toEqual([expect.objectContaining({ line: 6, code: "style-reference-inaccessible" })]);
+  });
+
+  it.each([
+    ["applies caller Style directly to named Module instances", ["instance Use[Mouth] = Shape()"]],
+    ["applies caller Style through the existing Group wrapper", ["group Wrapper[Mouth] {", "  instance Use = Shape()", "}"]]
+  ] as const)("%s", (_label, invocation) => {
+    const source = sourceLines(
+      "nui 1", "style Mouth {", "  width: 2px,", "  color: #6F2F00,", "}",
+      "module Shape() {", "  line Inside = segment(start: (0, 0), end: (10, 0))", "}",
+      ...invocation
+    );
+    const compiled = compileWithIds(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const valid = asLastGoodDocument(compiled);
+    const line = valid.document.elements.find(element => element.name === "Inside");
+    expect(line).toBeDefined();
+    const evaluation = evaluateElementsReference(valid.document.elements, buildEvaluationOptions({
+      compiledDocument: valid, evaluationLimitIndex: valid.document.evaluationLimitIndex
+    }));
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(line!.id)).toMatchObject({
+      kind: "line", start: { x: 0, y: 0 }, end: { x: 10, y: 0 }
+    });
+    const owner = valid.document.elements.find(element => element.name === (invocation.length === 1 ? "Use" : "Wrapper"))!;
+    const index = valid.statements.findIndex(statement => statement.name === owner.name);
+    const declaration = valid.sourceLexicalNamespace!.styleDeclarations[0]!;
+    const expectedIdentity = `source-style:0:${declaration.statementId.length}:${declaration.statementId}`;
+    expect(valid.sourceLexicalNamespace!.styleSelectorsByStatementIndex.get(index)?.[0]?.declaration?.statementId).toBe(declaration.statementId);
+    expect(owner.modifierSourceIdentities).toEqual([expectedIdentity]);
+    expect(effectiveDrawingModifierResolutionsFromResult(evaluation).get(line!.id)?.color.winner).toEqual({
+      ownerElementId: owner.id, modifierName: "Mouth", modifierSourceIdentity: expectedIdentity
+    });
+    expect(evaluation.effectiveDrawingModifierStrokes?.get(line!.id)).toEqual({
+      widthPx: 2, style: "solid", color: { kind: "fixed", hex: "#6f2f00" }
+    });
+  });
+
   it("applies Style cascade to anonymous geometry and groups without naming them (#1715)", () => {
     const source = sourceLines(
       "nui 1",
@@ -121,7 +223,7 @@ describe("nui1 drawing style source model", () => {
     );
     const compiled = compileDslDocument(source);
     expect(errors(source)).toEqual([]);
-    expect(compiled.document?.modifiers).toEqual([
+    expect(modifierValues(compiled)).toEqual([
       { name: "Draft", visible: false, widthPx: 1 },
       { name: "裁断線", color: { kind: "fixed", hex: "#aa3366" } }
     ]);
@@ -158,7 +260,7 @@ describe("nui1 drawing style source model", () => {
       "  visible: false,",
       "}"
     ))).toEqual([]);
-    expect(compiled.document?.modifiers).toEqual([
+    expect(modifierValues(compiled)).toEqual([
       { name: "基本線", visible: true },
       { name: "元袖ぐり", visible: false },
       { name: "裁断線", visible: false }
@@ -193,11 +295,14 @@ describe("nui1 drawing style source model", () => {
       ["袖ぐりA", ["基本線", "元袖ぐり"]],
       ["前身頃", ["元袖ぐり", "基本線"]]
     ]);
-    expect(compiled.statementMap?.byModifierName.get("基本線")?.range).toEqual({ startLine: 2, endLine: 4 });
-    expect(compiled.statementMap?.modifierDefinitionRangeByName.get("元袖ぐり")).toEqual({ startLine: 5, endLine: 7 });
+    for (const [name, startLine, endLine] of [["基本線", 2, 4], ["元袖ぐり", 5, 7]] as const) {
+      const declaration = compiled.sourceLexicalNamespace?.styleDeclarations.find(item => item.name === name);
+      expect(declaration).toBeDefined();
+      expect(compiled.statementMap?.statementRangeById.get(declaration!.statementId)?.range).toEqual({ startLine, endLine });
+    }
   });
 
-  it("diagnoses duplicate names, nested definitions, and undefined references", () => {
+  it("diagnoses same-scope duplicates, illegal nesting, and undefined references", () => {
     const duplicate = errors(sourceLines(
       "nui 1",
       "style A {",
@@ -211,13 +316,13 @@ describe("nui1 drawing style source model", () => {
 
     const nested = errors(sourceLines(
       "nui 1",
-      "group G {",
+      "if (true) {",
       "  style A {",
       "    visible: true,",
       "  }",
       "}"
     ));
-    expect(nested.some((item) => item.message.includes("トップレベル"))).toBe(true);
+    expect(nested.some((item) => item.code === "style-declaration-invalid-scope")).toBe(true);
 
     const nestedModifier = errors(sourceLines(
       "nui 1",
@@ -308,10 +413,10 @@ describe("nui1 drawing style source model", () => {
   it("counts a Module-body reference without an instance or materialized occurrence", () => {
     const compiled = compileWithIds(sourceLines(
       "nui 1",
-      "style Used {",
-      "  visible: true,",
-      "}",
       "module M() {",
+      "  style Used {",
+      "    visible: true,",
+      "  }",
       "  point Internal [Used] = coordinate(x: 0, y: 0)",
       "}"
     ));
@@ -322,13 +427,13 @@ describe("nui1 drawing style source model", () => {
   it("projects Module-aware unused style diagnostics from their final source statements", () => {
     const source = sourceLines(
       "nui 1",
-      "style ModuleUsed {",
-      "  visible: true,",
-      "}",
       "style ActuallyUnused {",
       "  visible: true,",
       "}",
       "module M() {",
+      "  style ModuleUsed {",
+      "    visible: true,",
+      "  }",
       "  point Internal [ModuleUsed] = coordinate(x: 0, y: 0)",
       "}"
     );
@@ -390,12 +495,12 @@ describe("nui1 drawing style source model", () => {
   it("preserves ordinary Style values through Module compilation and evaluation", () => {
     const compiled = asLastGoodDocument(compileWithIds(sourceLines(
       "nui 1",
-      "style Guide {",
-      "  width: 0.5px,",
-      "  lineType: dashed,",
-      "  color: warning,",
-      "}",
       "module M() {",
+      "  style Guide {",
+      "    width: 0.5px,",
+      "    lineType: dashed,",
+      "    color: warning,",
+      "  }",
       "  point Internal [Guide] = coordinate(x: 0, y: 0)",
       "}",
       "instance Use = M()"
@@ -425,10 +530,10 @@ describe("nui1 drawing style source model", () => {
   it("validates style references on geometry declarations inside Module bodies", () => {
     const compiled = compileWithIds(sourceLines(
       "nui 1",
-      "style 基本線 {",
-      "  visible: true,",
-      "}",
       "module M() {",
+      "  style 基本線 {",
+      "    visible: true,",
+      "  }",
       "  point Valid [基本線] = coordinate(x: 0, y: 0)",
       "  group Invalid [未定義] {",
       "  }",
@@ -436,7 +541,8 @@ describe("nui1 drawing style source model", () => {
       "instance Use = M()"
     ));
 
-    expect(compiled.moduleMaterialization).toBeDefined();
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.filter((item) => item.severity === "error")).toHaveLength(1);
     expect(compiled.diagnostics.filter((item) => item.message.includes("未定義の style"))).toEqual([
       expect.objectContaining({ line: 7, message: "未定義の style です: 未定義" })
     ]);
@@ -485,7 +591,7 @@ describe("nui1 drawing style source model", () => {
     );
     const compiled = compileDslDocument(source);
     expect(errors(source)).toEqual([]);
-    expect(compiled.document?.modifiers).toEqual([
+    expect(modifierValues(compiled)).toEqual([
       {
         name: "Basic",
         widthPx: 1,
@@ -522,7 +628,7 @@ describe("nui1 drawing style source model", () => {
     );
     const first = compileDslDocument(source);
     expect(first.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
-    expect(first.document?.modifiers).toEqual([
+    expect(modifierValues(first)).toEqual([
       { name: "FillOnly", widthPx: 0, fill: { kind: "fixed", hex: "#e8a0bf" }, fillOpacity: 0.5 },
       { name: "DecimalZero", widthPx: 0 },
       { name: "Positive", widthPx: 1.25 }
@@ -651,7 +757,7 @@ describe("nui1 drawing style source model", () => {
 
     const second = compileDslDocument(canonical);
     expect(second.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
-    expect(second.document?.modifiers).toEqual(first.document?.modifiers);
+    expect(modifierValues(second)).toEqual(modifierValues(first));
     expect(second.document?.elements.at(-1)?.modifierNames).toEqual(["基本線", "元袖ぐり"]);
   });
 
@@ -673,7 +779,7 @@ describe("nui1 drawing style source model", () => {
     expect(canonical).not.toContain("for @");
     const second = compileDslDocument(canonical);
     expect(second.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
-    expect(second.document?.modifiers).toEqual(first.document?.modifiers);
+    expect(modifierValues(second)).toEqual(modifierValues(first));
   });
 
   it("round-trips fill and fillOpacity in canonical Style properties", () => {
@@ -692,7 +798,7 @@ describe("nui1 drawing style source model", () => {
 
     const second = compileDslDocument(canonical);
     expect(second.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
-    expect(second.document?.modifiers).toEqual(first.document?.modifiers);
+    expect(modifierValues(second)).toEqual(modifierValues(first));
   });
 
   it("serializes style properties in canonical order and lowercases fixed colors", () => {
@@ -729,7 +835,7 @@ describe("nui1 drawing style source model", () => {
       "point A [StrokeOnly] = coordinate(x: 0, y: 0)"
     ));
     expect(compiled.document?.elements[0]?.activity).toBe("visible");
-    expect(compiled.document?.modifiers).toEqual([
+    expect(modifierValues(compiled)).toEqual([
       {
         name: "StrokeOnly",
         lineType: "dashed"

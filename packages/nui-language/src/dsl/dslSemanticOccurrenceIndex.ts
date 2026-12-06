@@ -66,7 +66,7 @@ export type DslSemanticIdentity =
   | { kind: "recordField"; field: RecordFieldIdentity }
   | { kind: "module"; target: ModuleSemanticTarget }
   | { kind: "element"; elementId: ElementId }
-  | { kind: "modifier"; name: string }
+  | { kind: "modifier"; name: string; statementId: string }
   | { kind: "transformationStage"; recipeId: string }
   | { kind: "source"; statementId: string };
 
@@ -101,7 +101,7 @@ export const dslSemanticIdentityKey = (identity: DslSemanticIdentity): string =>
   if (identity.kind === "recordValue") return `recordValue:${identity.statementId}`;
   if (identity.kind === "recordField") return `recordField:${identity.field.recordStatementId}:${identity.field.fieldIndex}`;
   if (identity.kind === "element") return `element:${identity.elementId}`;
-  if (identity.kind === "modifier") return `modifier:${identity.name}`;
+  if (identity.kind === "modifier") return `modifier:${identity.statementId}`;
   if (identity.kind === "transformationStage") return `transformationStage:${identity.recipeId}`;
   if (identity.kind === "source") return `source:${identity.statementId}`;
   return `module:${moduleSemanticTargetKey(identity.target)}`;
@@ -276,7 +276,7 @@ const addTypedOccurrences = (
       const ownerIndex = statement.enclosing?.statementIndex;
       if (ownerIndex === undefined) return;
       const owner = compiled.statements[ownerIndex];
-      if (owner?.kind !== "modifierDefinition" || owner.enclosing) return;
+      if (owner?.kind !== "modifierDefinition") return;
       const name = modifierConstReference(statement.property.key, statement.property.value);
       if (!name) return;
       const target = resolveSourceLexicalDeclaration(namespace, ownerIndex, name);
@@ -1891,14 +1891,18 @@ const addRootDeclarations = (compiled: CompiledDslDocument, add: AddOccurrence) 
   }
 };
 
-/** Document-global style names deliberately stay outside lexical namespaces. */
+/** Only canonical resolved selectors are semantic references. */
 const addDrawingModifierOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
   const index = createModifierAuthoringIndex(compiled);
   for (const definition of index.definitions) {
-    add("declaration", definition.range.from, definition.range.to, { kind: "modifier", name: definition.name });
+    add("declaration", definition.range.from, definition.range.to, { kind: "modifier", name: definition.name, statementId: definition.declarationId });
   }
   for (const reference of index.references) {
-    add("reference", reference.range.from, reference.range.to, { kind: "modifier", name: reference.name });
+    if (reference.declarationId) {
+      add("reference", reference.range.from, reference.range.to, {
+        kind: "modifier", name: reference.name, statementId: reference.declarationId
+      });
+    }
   }
 };
 

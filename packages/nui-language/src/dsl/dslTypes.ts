@@ -262,6 +262,7 @@ export type DslExtractPart = {
   nameSpan: DslSpan | null;
   modifierNames: readonly string[];
   modifierNameSpans: readonly DslSpan[];
+  modifierNamePhysicalSpans?: readonly (DslPhysicalSpan | null)[];
   layerReference?: string;
   layerReferenceSpan?: DslSpan;
   colonSpan: DslSpan;

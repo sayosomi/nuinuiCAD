@@ -195,6 +195,7 @@ type DocumentCompatibilityView = Pick<
   | "elements"
   | "transformationRecipes"
   | "modifiers"
+  | "doc"
   | "visibilityRoles"
   | "visibilityProfiles"
   | "activeVisibilityProfileId"
@@ -208,6 +209,7 @@ const documentOf = (state: DocumentCompatibilityView): DslDocumentData => ({
   elements: state.elements,
   transformationRecipes: state.transformationRecipes,
   modifiers: state.modifiers ?? [],
+  ...(state.doc.document.sourceStylePlacements ? { sourceStylePlacements: state.doc.document.sourceStylePlacements } : {}),
   visibilityRoles: state.visibilityRoles,
   visibilityProfiles: state.visibilityProfiles,
   activeVisibilityProfileId: state.activeVisibilityProfileId,
@@ -362,6 +364,7 @@ const documentFromChange = (
     elements: change.elements ?? before.elements,
     transformationRecipes: change.transformationRecipes ?? before.transformationRecipes ?? [],
     modifiers: change.modifiers ?? before.modifiers ?? [],
+    sourceStylePlacements: change.sourceStylePlacements ?? before.sourceStylePlacements,
     visibilityRoles: change.visibilityRoles ?? before.visibilityRoles,
     visibilityProfiles: change.visibilityProfiles ?? before.visibilityProfiles,
     activeVisibilityProfileId: change.activeVisibilityProfileId ?? before.activeVisibilityProfileId,

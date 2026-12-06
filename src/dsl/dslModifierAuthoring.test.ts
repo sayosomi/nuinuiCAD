@@ -167,6 +167,150 @@ describe("style authoring semantics", () => {
   });
 });
 
+describe("#1776 lexical Style authoring", () => {
+  const snapshotFor = (text: string) => ({
+    source: { normalizedSource: text, sourceRevision: 1 },
+    semantic: { sourceRevision: 1, compiled: compiled(text) }
+  });
+  const rangeAfter = (text: string, marker: string, name: string) => {
+    const from = text.indexOf(marker) + marker.length;
+    return { from, to: from + name.length };
+  };
+  const scoped = [
+    "nui 1", "// 🧵 exact UTF-16 coordinates",
+    "style Ink {", "  width: 1px,", "}",
+    "module Shape() {", "  style Ink {", "    width: 3px,", "  }",
+    "  point End[Ink] = coordinate(x: 10, y: 0)", "}",
+    "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
+    "  instance Draw[Ink](enabled: true) = Shape()", "  point Surface[Ink] = coordinate(x: 0, y: 0)", "}",
+    "group Back {", "  style Other {", "    width: 4px,", "  }",
+    "  point Another[Other] = coordinate(x: 0, y: 1)", "}"
+  ].join("\n");
+
+  it("jumps, lists references and renames only the matching lexical definition", () => {
+    const snapshot = snapshotFor(scoped);
+    expect(snapshot.semantic.compiled.diagnostics).toEqual([]);
+    const root = rangeAfter(scoped, "\nstyle ", "Ink");
+    const leaf = rangeAfter(scoped, "module Shape() {\n  style ", "Ink");
+    const front = rangeAfter(scoped, "group Front[Ink] {\n  style ", "Ink");
+    const header = rangeAfter(scoped, "group Front[", "Ink");
+    const endpoint = rangeAfter(scoped, "point End[", "Ink");
+    const instance = rangeAfter(scoped, "instance Draw[", "Ink");
+    const surface = rangeAfter(scoped, "point Surface[", "Ink");
+    for (const [ref, decl, refs] of [
+      [header, root, [header]], [endpoint, leaf, [endpoint]], [instance, front, [instance, surface]]
+    ] as const) {
+      expect(queryDslDefinition({ ...snapshot, position: ref.from + 1 })).toEqual({ declarationRange: decl, referenceRange: ref });
+      expect(queryDslReferences({ ...snapshot, position: ref.from + 1 })?.referenceRanges).toEqual(refs);
+    }
+    const renamed = planDslRenameEditsResult(snapshot, instance.from + 1, "Other");
+    expect(renamed.status).toBe("ok");
+    if (renamed.status === "ok") expect(renamed.plan.edits).toEqual(
+      [front, instance, surface].map(range => ({ ...range, expectedText: "Ink", newText: "Other" }))
+    );
+  });
+
+  it("rejects both ways of capture even when the candidate remains legal", () => {
+    const draft = [
+      "nui 1", "style A {", "  width: 1px,", "}", "style B {", "  width: 2px,", "}",
+      "group Outer {", "  style Local {", "    width: 3px,", "  }",
+      "  point One[B] = coordinate(x: 1, y: 0)",
+      "  group Inner {", "    style Taken {", "      width: 4px,", "    }",
+      "    point Two[Local] = coordinate(x: 2, y: 0)",
+      "    point Three[A] = coordinate(x: 3, y: 0)", "  }", "}"
+    ].join("\n");
+    const snapshot = snapshotFor(draft);
+    for (const name of ["B", "Taken"]) {
+      const position = draft.indexOf("style Local") + "style ".length;
+      expect(planDslRenameEditsResult(snapshot, position, name).status).toBe("rejected");
+    }
+    const position = draft.indexOf("style Local") + "style ".length;
+    expect(planDslRenameEditsResult(snapshot, position, "two words").status).toBe("rejected");
+  });
+
+  it("uses the current instance header scope while a selector is unfinished", () => {
+    const full = scoped.replace("  instance Draw[Ink](enabled: true) = Shape()",
+      "  instance Draw[In](enabled: true) = Shape()");
+    const unfinished = scoped.replace("  instance Draw[Ink](enabled: true) = Shape()", "  instance Draw[In");
+    for (const text of [full, unfinished]) {
+      const result = completion(text, "  instance Draw[In");
+      expect(result?.category).toBe("modifierReference");
+      const candidate = result?.candidates.find(item => item.label === "Ink");
+      const expected = compiled(text).sourceLexicalNamespace?.styleDeclarations.find(item => item.statement.line === 13);
+      expect(candidate).toMatchObject({ kind: "style", identity: expected?.statementId });
+      expect(expected?.statementId).toBeTruthy();
+      expect(result?.candidates.map(item => item.label)).not.toContain("Other");
+    }
+    const multiline = scoped.replace("Draw[Ink](enabled: true)", "Draw[\n    In,\n  ](enabled: true)");
+    const continued = completion(multiline, "    In");
+    const token = rangeAfter(multiline, "Draw[\n    ", "In");
+    expect(continued?.replacementRange).toEqual(token);
+    expect(continued?.candidates).toMatchObject([{ kind: "style", label: "Ink" }]);
+    const stale = queryDslCompletion({
+      source: { normalizedSource: full, sourceRevision: 2 },
+      position: full.indexOf("Draw[In") + "Draw[In".length,
+      semantic: { sourceRevision: 1, compiled: compiled(full) }
+    });
+    expect(stale?.candidates).toEqual([]);
+  });
+
+  it("offers exact lexical completion in empty selector gaps and whitespace-only continuation to EOF", () => {
+    const prefix = [
+      "nui 1", "style Ink {", "  width: 1px,", "}",
+      "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
+      "group Front {", "  style Ink {", "    width: 2px,", "  }", "  instance Use["
+    ].join("\n");
+    for (const suffix of ["\n  ] = Shape()\n}", "", "\n    "]) {
+      const source = prefix + "\n    " + suffix;
+      const caret = prefix.length + "\n    ".length;
+      const result = completionAt(source, caret);
+      expect(result?.category).toBe("modifierReference");
+      expect(result?.replacementRange).toEqual({ from: caret, to: caret });
+      const expected = compiled(source).sourceLexicalNamespace?.styleDeclarations.find(item => item.statement.line === 9);
+      expect(expected).toBeDefined();
+      expect(result?.candidates).toEqual([{ kind: "style", label: "Ink", sourceText: "Ink", identity: expected?.statementId }]);
+    }
+    const closed = prefix + "Ink] = Shape()\n    ";
+    expect(completionAt(closed, closed.length)?.category).not.toBe("modifierReference");
+    const comment = prefix + "\n    // leave this alone\n  ] = Shape()\n}";
+    expect(completionAt(comment, comment.indexOf("leave"))?.category).not.toBe("modifierReference");
+    const separate = prefix + "\n    \n  point Elsewhere = coordinate(x: 2, y: 2)";
+    expect(completionAt(separate, prefix.length + 5)?.category).not.toBe("modifierReference");
+  });
+
+  it.each([
+    [["  instance Use[", "    |", "    , Other] = Shape()"], "first"],
+    [["  instance Use[Ink,", "    |", "    , Other,", "    Ink] = Shape()"], "middle"],
+    [["  instance Use[Ink,", "    |", "    ] = Shape()"], "last"]
+  ] as const)("completes a split list with existing entries (%s, %s)", (header, slot) => {
+    const source = [
+      "nui 1", "style RootOnly {", "  width: 1px,", "}",
+      "module Shape() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
+      "group Front {", "  style Ink {", "    width: 2px,", "  }",
+      "  style Other {", "    width: 3px,", "  }", ...header, "}"
+    ].join("\n");
+    const caret = source.indexOf("|");
+    const text = source.replace("|", "");
+    const result = completionAt(text, caret);
+    expect(result?.category, slot).toBe("modifierReference");
+    expect(result?.replacementRange).toEqual({ from: caret, to: caret });
+    expect(result?.candidates.map(item => [item.label, item.identity])).toEqual(
+      compiled(text).sourceLexicalNamespace?.styleDeclarations.map(item => [item.name, item.statementId])
+    );
+    const unrelated = text.slice(0, caret) + "\n  point Separate = coordinate(x: 0, y: 0)\n    , Other] = Shape()\n}";
+    expect(completionAt(unrelated, caret)?.category).not.toBe("modifierReference");
+  });
+
+  it("does not introduce references for an unresolved selector or a shadowing non-Style", () => {
+    const text = scoped.replace("  style Ink {\n    width: 2px,\n  }", "  point Ink = coordinate(x: 2, y: 2)");
+    const snapshot = snapshotFor(text);
+    const ref = rangeAfter(text, "instance Draw[", "Ink");
+    expect(queryDslDefinition({ ...snapshot, position: ref.from + 1 })).toBeNull();
+    expect(queryDslReferences({ ...snapshot, position: ref.from + 1 })).toBeNull();
+    expect(completion(text, "instance Draw[I")?.candidates).toEqual([]);
+  });
+});
+
 describe("#1801 Style const references", () => {
   const text = [
     "nui 1",
@@ -198,9 +342,9 @@ describe("#1801 Style const references", () => {
       const result = compiled(draft, revision);
       expect(result.diagnostics.filter(item => item.severity === "error")).toEqual([]);
       expect(result.document?.modifiers).toEqual([
-        { name: "Outline", widthPx: lineWidth, color: { kind: "fixed", hex } },
+        { name: "Outline", widthPx: lineWidth, color: { kind: "fixed", hex }, sourceIdentity: expect.any(String) },
         {
-          name: "Detail",
+          name: "Detail", sourceIdentity: expect.any(String),
           color: { kind: "themeRole", role: "accent" },
           widthPx: lineWidth,
           fill: { kind: "fixed", hex },
@@ -275,7 +419,7 @@ describe("#1801 Style const references", () => {
     const result = compiled(draft);
     expect(result.diagnostics.filter(item => item.severity === "error")).toEqual([]);
     expect(result.document?.modifiers).toEqual([
-      { name: "Swatches", color: { kind: "themeRole", role: "accent" }, fill: { kind: "none" } }
+      { name: "Swatches", color: { kind: "themeRole", role: "accent" }, fill: { kind: "none" }, sourceIdentity: expect.any(String) }
     ]);
     for (const [field, reserved] of [["color", "accent"], ["fill", "none"]] as const) {
       const token = `${field}: ${reserved}`;

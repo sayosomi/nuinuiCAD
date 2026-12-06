@@ -40,8 +40,6 @@ type SerializedStatementMap = Omit<
   StatementMap,
   | "byElementId"
   | "elementIdByStatementIndex"
-  | "byModifierName"
-  | "modifierDefinitionRangeByName"
   | "statementIdByStatementIndex"
   | "statementIndexByStatementId"
   | "statementRangeById"
@@ -49,8 +47,6 @@ type SerializedStatementMap = Omit<
 > & {
   byElementId: readonly (readonly [ElementId, StatementMap["byElementId"] extends Map<ElementId, infer V> ? V : never])[];
   elementIdByStatementIndex: readonly (readonly [number, ElementId])[];
-  byModifierName: readonly (readonly [string, StatementMap["byModifierName"] extends Map<string, infer V> ? V : never])[];
-  modifierDefinitionRangeByName: readonly (readonly [string, StatementMap["modifierDefinitionRangeByName"] extends Map<string, infer V> ? V : never])[];
   statementIdByStatementIndex?: readonly (readonly [number, string])[];
   statementIndexByStatementId?: readonly (readonly [string, number])[];
   statementRangeById: readonly (readonly [string, StatementMap["statementRangeById"] extends Map<string, infer V> ? V : never])[];
@@ -180,8 +176,6 @@ const serializeStatementMap = (statementMap: StatementMap): SerializedStatementM
   statements: statementMap.statements,
   byElementId: [...statementMap.byElementId.entries()],
   elementIdByStatementIndex: [...statementMap.elementIdByStatementIndex.entries()],
-  byModifierName: [...statementMap.byModifierName.entries()],
-  modifierDefinitionRangeByName: [...statementMap.modifierDefinitionRangeByName.entries()],
   ...(statementMap.statementIdByStatementIndex
     ? { statementIdByStatementIndex: [...statementMap.statementIdByStatementIndex.entries()] }
     : {}),
@@ -198,8 +192,6 @@ const deserializeStatementMap = (statementMap: SerializedStatementMap): Statemen
   statements: [...statementMap.statements],
   byElementId: new Map(statementMap.byElementId),
   elementIdByStatementIndex: new Map(statementMap.elementIdByStatementIndex),
-  byModifierName: new Map(statementMap.byModifierName),
-  modifierDefinitionRangeByName: new Map(statementMap.modifierDefinitionRangeByName),
   ...(statementMap.statementIdByStatementIndex
     ? { statementIdByStatementIndex: new Map(statementMap.statementIdByStatementIndex) }
     : {}),

@@ -156,7 +156,11 @@ reference](dsl/en/syntax.md#source-order-and-formatting) for details.
 
 ## Drawing styles
 
-Styles cascade property by property from groups to individual drawables.
+Styles cascade property by property from ancestor Groups and instances to drawables.
+Declare them at the root, in a Group, or in a Module. A bare selector resolves
+to the nearest declaration without crossing a Module boundary; a Group header
+uses its parent scope. A named call can use `instance Use[Guide] = Shape()`;
+that selector resolves in the caller and supplies presentation to descendants.
 Use the same Style selector list for named or anonymous drawables and groups.
 Applying a Style to an anonymous declaration does not give it a reference name.
 Drawing Profiles and legacy Style override blocks are removed from nui1.

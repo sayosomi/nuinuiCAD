@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect } from "vitest";
 import sealedSources from "./fixtures/canonical-regression-sources.json";
+import sealedScopedStyleSources from "./fixtures/scoped-style-regression-sources.json";
 
 const fingerprint = (source: string) => createHash("sha256").update(source).digest("hex");
 const sources: Readonly<Record<string, { source: string; sha256: string } | undefined>> = sealedSources;
@@ -9,6 +10,15 @@ const sources: Readonly<Record<string, { source: string; sha256: string } | unde
 export const canonicalRegressionSource = (archived: string): string => {
   const canonical = sources[fingerprint(archived)];
   if (!canonical) return archived;
+  expect(fingerprint(canonical.source)).toBe(canonical.sha256);
+  return canonical.source;
+};
+
+/** Preserve archived output fixtures and their oracles when only a Style
+ * declaration and its selectors need distinct names in the current namespace. */
+export const scopedStyleRegressionSource = (archived: string): string => {
+  const canonical = (sealedScopedStyleSources as typeof sources)[fingerprint(archived)];
+  if (!canonical) return canonicalRegressionSource(archived);
   expect(fingerprint(canonical.source)).toBe(canonical.sha256);
   return canonical.source;
 };

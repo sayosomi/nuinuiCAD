@@ -69,6 +69,13 @@ preserves `none`, and an explicit number is used as supplied. Scalar defaults
 are evaluated in the module's parameter context and do not capture values from
 the module's caller.
 
+## Instance Styles
+
+Place Style selectors before options or an explicit Layer:
+`instance Use[Guide](visible: true) in Finished = Shape()`. Selectors use
+the caller's scope. The Module's body can declare its own Styles without
+capturing caller Styles of the same name. See [Styles](modifiers.md#scope-and-instance-presentation).
+
 ## Arguments and exports
 
 Module arguments are named and may be supplied in any order. A simple relative

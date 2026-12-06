@@ -98,14 +98,16 @@ describe("Style evaluator integration", () => {
     const explicitZero = element("ExplicitZero");
     const defaultWidth = element("DefaultWidth");
 
+    const zeroIdentity = compiled.doc.document.modifiers?.find(style => style.name === "Zero")?.sourceIdentity;
+    expect(zeroIdentity).toEqual(expect.any(String));
     expect(evaluation.effectiveDrawingModifierResolutions?.get(inherited.id)?.widthPx).toEqual({
       value: 0,
-      winner: { ownerElementId: groupId, modifierName: "Zero" }
+      winner: { ownerElementId: groupId, modifierName: "Zero", modifierSourceIdentity: zeroIdentity }
     });
     expect(evaluation.effectiveDrawingModifierStrokes?.get(inherited.id)?.widthPx).toBe(0);
     expect(evaluation.effectiveDrawingModifierResolutions?.get(explicitZero.id)?.widthPx).toEqual({
       value: 0,
-      winner: { ownerElementId: explicitZero.id, modifierName: "Zero" }
+      winner: { ownerElementId: explicitZero.id, modifierName: "Zero", modifierSourceIdentity: zeroIdentity }
     });
     expect(evaluation.effectiveDrawingModifierResolutions?.get(element("ExplicitPositive").id)?.widthPx).toMatchObject({
       value: 1.5,

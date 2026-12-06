@@ -1,5 +1,6 @@
 import { createCadElement } from "../model/elementFactory";
 import { createNameIndex, resolveId } from "./dslReferences";
+import { sourceStyleIdsForStatement } from "./sourceLexicalNamespaceIndex";
 import { isCompilableDslStatement } from "./dslCompilationGuard";
 import type {
   ElementNameContext } from "../model/elementNames";
@@ -112,9 +113,18 @@ export const compileMaterializedExecution = ({
   const createBase = (entry: MaterializedExecutionStatement) => {
     const base = createCadElement(entry.type, existing, { createId: () => entry.runtimeElementId });
     const name = entry.statement.name || (entry.type === "moduleInstance" ? base.name : "");
+    const runtime = context.moduleRuntimeContext;
+    const documentId = entry.origin?.sourceDocumentId ?? runtime?.rootDocumentId;
+    // Materialized references were resolved in their authoring document, not the caller.
+    const namespace = entry.origin?.sourceDocumentId
+      ? runtime?.documentFor(documentId)?.sourceLexicalNamespace
+      : context.sourceLexicalResolution?.sourceNamespace;
+    const styleIds = sourceStyleIdsForStatement(namespace, entry.statement, entry.sourceStatementIndex, documentId);
     return {
       ...base,
       name,
+      ...(entry.statement.modifierNames?.length ? { modifierNames: [...entry.statement.modifierNames] } : {}),
+      ...(styleIds !== undefined ? { modifierSourceIdentities: styleIds } : {}),
       ...(entry.parentGroupId ? { parentGroupId: entry.parentGroupId } : {}),
       ...(entry.conditionalBranch ? { conditionalBranch: entry.conditionalBranch } : {}),
       ...(entry.type === "moduleInstance" ? moduleInstanceGates(entry) : {})

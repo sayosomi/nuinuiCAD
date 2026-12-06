@@ -1,5 +1,4 @@
 import { parseDslExtract, extractMemberStatements } from "./dslExtractParser";
-import { enclosingExampleIndex } from "./exampleSourceProjection";
 import type {
   DslAttribute,
   DslDiagnostic,
@@ -1101,24 +1100,10 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
     (statement): statement is Extract<DslStatement, { kind: "modifierDefinition" }> =>
       statement.kind === "modifierDefinition"
   );
-  const seen = new Map<string, number>();
   for (const definition of definitions) {
-    if (definition.enclosing) {
-      diagnostics.push(diagnostic(definition.line, "style 定義は文書のトップレベルにのみ書けます。", "style-top-level-only"));
-    }
-    if (definition.name && enclosingExampleIndex(statements, statements.indexOf(definition)) === undefined) {
-      const previousLine = seen.get(definition.name);
-      if (previousLine !== undefined) {
-        diagnostics.push(diagnostic(
-          definition.line,
-          `style 名が重複しています: ${definition.name} (行 ${previousLine} と重複)`,
-          "style-duplicate-name",
-          undefined,
-          { key: "diagnostic.style-duplicate-name", parameters: { name: definition.name, previousLine } }
-        ));
-      } else {
-        seen.set(definition.name, definition.line);
-      }
+    const owner = definition.enclosing ? statements[definition.enclosing.statementIndex] : undefined;
+    if (owner && owner.kind !== "group" && owner.kind !== "moduleDefinition" && owner.kind !== "modifierDefinition") {
+      diagnostics.push(diagnostic(definition.line, "style 定義は文書ルート、group body、module body にだけ書けます。", "style-declaration-invalid-scope"));
     }
     const definitionIndex = statements.indexOf(definition);
     const properties = statements
@@ -1240,6 +1225,11 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
       statement.layerReferencePhysicalSpan = statement.layerReferenceSpan ? project(statement.layerReferenceSpan) : null;
     }
     statement.modifierNamePhysicalSpans = (statement.modifierNameSpans ?? []).map((span) => project(span));
+    if (statement.kind === "extract") {
+      for (const part of statement.parts) {
+        part.modifierNamePhysicalSpans = part.modifierNameSpans.map((span) => project(span));
+      }
+    }
     if (statement.kind === "moduleInstance") {
       statement.moduleNamePhysicalSpan = statement.moduleNameSpan ? project(statement.moduleNameSpan) : null;
       for (const option of statement.options) {

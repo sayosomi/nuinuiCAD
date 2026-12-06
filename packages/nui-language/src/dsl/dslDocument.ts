@@ -67,6 +67,8 @@ import type { GenericArraySourceTarget, GenericArrayValueSemantic } from "./geom
 import { type DslArrayMappedValue, type DslArraySemanticValue } from "./geometryArraySemantics";
 import {
   buildSourceLexicalNamespaceIndex,
+  isSourceStyleSelectorDiagnostic,
+  sourceStyleIdentity,
   resolveSourceLexicalDeclaration,
   resolveSourceLexicalPath,
   type SourceLexicalNamespaceIndex
@@ -159,8 +161,10 @@ export type DslDocumentData = {
   geometryInputTargetsByElementId?: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
   /** Declarative transformation clauses kept separate from drawable elements. */
   transformationRecipes?: import("./transformationRecipes").TransformationRecipe[];
-  /** Document-level source definitions; runtime style resolution is deferred. */
+  /** Runtime definitions include the originating documents of materialized Modules. */
   modifiers?: DrawingModifierDefinition[];
+  /** Owned by the authored root/Group tree, never inferred from runtime definitions. */
+  sourceStylePlacements?: readonly { identity: string; scopeKind: string; groupElementId?: ElementId }[];
   visibilityRoles: VisibilityRole[];
   visibilityProfiles: VisibilityProfile[];
   activeVisibilityProfileId: string;
@@ -217,11 +221,7 @@ export type StatementMap = {
   statements: StatementInfo[];
   byElementId: Map<ElementId, StatementInfo>;
   elementIdByStatementIndex: Map<number, ElementId>;
-  /** Stable source ownership for document-level style definitions. */
-  byModifierName: Map<string, StatementInfo>;
-  /** Definition ranges keyed by the source style name. */
-  modifierDefinitionRangeByName: Map<string, LineRange>;
-  /** Reconciler-owned identities, present only when typed declarations need them. */
+  /** Reconciler-owned Source identities, including lexically scoped Styles. */
   statementIdByStatementIndex?: Map<number, string>;
   /** Reverse lookup for a current reconciler-owned statement identity. */
   statementIndexByStatementId?: Map<string, number>;
@@ -721,7 +721,8 @@ export const layoutElementTree = (
 const serializeElementTree = (
   elements: CadElement[],
   refs: DslSerializerRefs,
-  evaluationLimitIndex: number | undefined
+  evaluationLimitIndex: number | undefined,
+  stylesByGroupId: ReadonlyMap<ElementId, readonly DrawingModifierDefinition[]>
 ): string[] => {
   const elementsById = new Map(elements.map((element) => [element.id, element]));
   return layoutElementTree(elements, refs, evaluationLimitIndex).flatMap((row) => {
@@ -731,7 +732,10 @@ const serializeElementTree = (
           `${DSL_INDENT.repeat(row.depth + 1)}layer ${formatDslName(name)}`
         )
       : [];
-    return [...row.lines, ...layerLines];
+    const styleLines = row.role === "statement" && !row.fallback && element
+      ? serializeDrawingModifierLines(stylesByGroupId.get(element.id) ?? []).map(line => `${DSL_INDENT.repeat(row.depth + 1)}${line}`)
+      : [];
+    return [...row.lines, ...layerLines, ...styleLines];
   });
 };
 
@@ -768,7 +772,8 @@ export const serializeDocumentToDsl = (
   // scope. Preserve layer lookup by serializing grouped documents as nested
   // blocks whenever a group owns a source layer.
   const preserveElementOrder = options.preserveElementOrder &&
-    !sourceLayerDeclarations.some((layer) => layer.scopeKind === "group");
+    !sourceLayerDeclarations.some((layer) => layer.scopeKind === "group") &&
+    !data.sourceStylePlacements?.some(style => style.groupElementId);
   const layerDeclarationsByGroupId = new Map<ElementId, string[]>();
   for (const layer of sourceLayerDeclarations) {
     if (layer.scopeKind !== "group" || !layer.groupElementId) continue;
@@ -785,16 +790,29 @@ export const serializeDocumentToDsl = (
         data.sourceLayerMembershipsByElementId,
         layerDeclarationsByGroupId
       );
+  const styleById = new Map(data.modifiers?.map(style => [style.sourceIdentity, style]));
+  const rootStyles: DrawingModifierDefinition[] = (data.modifiers ?? []).filter(style => !style.sourceIdentity);
+  const stylesByGroupId = new Map<ElementId, DrawingModifierDefinition[]>();
+  for (const placement of data.sourceStylePlacements ?? []) {
+    const style = styleById.get(placement.identity);
+    if (!style) continue;
+    if (placement.scopeKind === "root") rootStyles.push(style);
+    else if (placement.groupElementId) {
+      const entries = stylesByGroupId.get(placement.groupElementId);
+      if (entries) entries.push(style);
+      else stylesByGroupId.set(placement.groupElementId, [style]);
+    }
+  }
   const sections: string[][] = [
     [`nui ${majorVersion}`, ...(options.headerComment ? [`// ${options.headerComment}`] : [])],
     serializeVisibilitySettingsLines(data.visibilityRoles, data.visibilityProfiles, data.activeVisibilityProfileId),
-    serializeDrawingModifierLines(data.modifiers ?? []),
+    serializeDrawingModifierLines(rootStyles),
     sourceLayerDeclarations
       .filter((layer) => layer.scopeKind === "root")
       .map((layer) => `layer ${formatDslName(layer.name)}`),
     preserveElementOrder
       ? serializeFlatElementTree(data.elements, refs, data.evaluationLimitIndex)
-      : serializeElementTree(data.elements, refs, data.evaluationLimitIndex),
+      : serializeElementTree(data.elements, refs, data.evaluationLimitIndex, stylesByGroupId),
     (data.transformationRecipes ?? []).flatMap((recipe) => serializeTransformationRecipeLines(
       recipe,
       "",
@@ -1021,18 +1039,6 @@ export const buildStatementMap = (
     const info = infos[statementIndex];
     if (info) byElementId.set(elementId, info);
   }
-  const byModifierName = new Map<string, StatementInfo>();
-  const modifierDefinitionRangeByName = new Map<string, LineRange>();
-  for (const info of infos) {
-    const statement = statements[info.statementIndex];
-    if (!includeStatement(statement, info.statementIndex)) continue;
-    if (statement.kind === "modifierDefinition") {
-      if (!byModifierName.has(statement.name)) byModifierName.set(statement.name, info);
-      if (!modifierDefinitionRangeByName.has(statement.name)) {
-        modifierDefinitionRangeByName.set(statement.name, { ...info.range });
-      }
-    }
-  }
   const statementIdByStatementIndex = assignedStatementIds
     ? new Map<number, string>(assignedStatementIds)
     : undefined;
@@ -1094,8 +1100,6 @@ export const buildStatementMap = (
     statements: infos,
     byElementId,
     elementIdByStatementIndex,
-    byModifierName,
-    modifierDefinitionRangeByName,
     ...(statementIdByStatementIndex ? { statementIdByStatementIndex } : {}),
     ...(statementIndexByStatementId ? { statementIndexByStatementId } : {}),
     statementRangeById,
@@ -1254,7 +1258,11 @@ export const compileDslDocument = (
   );
   const hasStyleConstReferences = parsed.statements.some(statement => statement.kind === "modifierProperty" &&
     modifierConstReference(statement.property.key, statement.property.value) !== null);
-  const hasSourceNamespaceStatements = hasStyleConstReferences || parsed.statements.some(
+  const hasSourceStyleStatements = parsed.statements.some(statement =>
+    statement.kind === "modifierDefinition" || (statement.modifierNames?.length ?? 0) > 0 ||
+    (statement.kind === "extract" && statement.parts.some(part => part.modifierNames.length > 0))
+  );
+  const hasSourceNamespaceStatements = hasSourceStyleStatements || parsed.statements.some(
     (statement, statementIndex) =>
       (statement.kind === "typedDeclaration" && isCanonicalValueBindingDeclaration(parsed.statements, statementIndex)) ||
       (includeStatement(statement, statementIndex) &&
@@ -1297,14 +1305,14 @@ export const compileDslDocument = (
       if ((statement.kind === "layout" || statement.kind === "print" || statement.kind === "svg" || statement.kind === "place") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
-      if ((statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "example") && !stableStatementIdByIndex.has(statementIndex)) {
+      if ((statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
       if (statement.kind === "transformation" && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity("transformation"));
       }
       if (
-        (hasSourceLayerStatements || hasModuleDrawableStatements || hasStyleConstReferences) &&
+        (hasSourceLayerStatements || hasModuleDrawableStatements || hasSourceStyleStatements) &&
         !stableStatementIdByIndex.has(statementIndex) &&
         (
           statement.kind === "moduleDefinition" ||
@@ -1339,7 +1347,7 @@ export const compileDslDocument = (
     includeStatement
   );
   const sourceNamespaceRequiresIdentity = (statement: DslStatement) =>
-    statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "example" ||
+    statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
     statement.kind === "recordDefinition" ||
     statement.kind === "moduleDefinition" ||
     statement.kind === "moduleInstance" ||
@@ -1600,18 +1608,26 @@ export const compileDslDocument = (
       ...(physicalSpan ? { physicalSpan } : {})
     };
   };
-  const projectedIndependentDiagnostics = independentPreflightDiagnostics?.size
+  const projectedIndependentDiagnostics = independentPreflightDiagnostics
     ? new Set<DslDiagnostic>() : undefined;
   const projectedCompilerDiagnostics = compiled.diagnostics.map(diagnostic => {
     const projected = withDiagnosticPresentation(projectCompilerDiagnostic(diagnostic));
     if (independentPreflightDiagnostics?.has(diagnostic)) projectedIndependentDiagnostics?.add(projected);
     return projected;
   });
+  const projectedNamespaceDiagnostics = (sourceLexicalNamespace?.diagnostics ?? []).map(diagnostic => {
+    const projected = withDiagnosticPresentation(diagnostic);
+    if (independentPreflightDiagnostics && isSourceStyleSelectorDiagnostic(diagnostic)) {
+      projectedIndependentDiagnostics?.add(projected);
+    }
+    return projected;
+  });
   const baseDiagnostics = [
     ...versionValidation.diagnostics.map(withDiagnosticPresentation),
     ...sourceOutputPlacementDiagnostics.map(withDiagnosticPresentation),
+    ...projectedNamespaceDiagnostics.filter(isSourceStyleSelectorDiagnostic),
     ...projectedCompilerDiagnostics,
-    ...(sourceLexicalNamespace?.diagnostics ?? []).map(withDiagnosticPresentation),
+    ...projectedNamespaceDiagnostics.filter(item => !isSourceStyleSelectorDiagnostic(item)),
     ...collectionSourceDiagnostics.map(withDiagnosticPresentation)
   ];
 
@@ -5051,6 +5067,7 @@ export const compileDslDocument = (
   const allDiagnostics = [
     ...versionValidation.diagnostics,
     ...sourceOutputPlacementDiagnostics,
+    ...(sourceLexicalNamespace?.diagnostics ?? []).filter(isSourceStyleSelectorDiagnostic),
     ...compiled.diagnostics.map((diagnostic) =>
       (diagnostic.code === "undefined-geometry-reference" || diagnostic.code === "unused-drawing-style" ||
         diagnostic.code === "source-reference-undefined" ||
@@ -5061,7 +5078,7 @@ export const compileDslDocument = (
         ? projectCompilerDiagnostic(diagnostic)
         : diagnostic
     ),
-    ...(sourceLexicalNamespace?.diagnostics ?? []),
+    ...(sourceLexicalNamespace?.diagnostics ?? []).filter(item => !isSourceStyleSelectorDiagnostic(item)),
     ...(immutableCarryCompilation?.diagnostics ?? []),
     ...scalarAnalysisCompilation.diagnostics,
     ...(moduleScalarCompilation?.diagnostics ?? []),
@@ -6234,6 +6251,14 @@ export const compileDslDocument = (
     });
   }
 
+  const sourceStylePlacements = sourceLexicalNamespace?.styleDeclarations.map(declaration => {
+    const scope = sourceLexicalNamespace.scopeIndex.scopes.get(declaration.scopeId);
+    const groupElementId = scope?.kind === "group" && scope.openingStatementIndex !== null
+      ? compiled.elementIdsByStatementIndex?.get(scope.openingStatementIndex) : undefined;
+    return { identity: sourceStyleIdentity(declaration.statementId, moduleRuntimeContext?.rootDocumentId),
+      scopeKind: scope?.kind ?? "unknown", ...(groupElementId ? { groupElementId } : {}) };
+  }) ?? [];
+
   const document: DslDocumentData = {
     elements: compiled.elements,
     ...(sourceLayerDeclarations.length ? { sourceLayerDeclarations } : {}),
@@ -6242,6 +6267,7 @@ export const compileDslDocument = (
     ...(geometryInputTargetsByElementId.size ? { geometryInputTargetsByElementId } : {}),
     transformationRecipes: compiled.documentTransformationRecipes ?? compiled.transformationRecipes ?? [],
     modifiers: compiled.modifiers ?? [],
+    ...(sourceStylePlacements.length ? { sourceStylePlacements } : {}),
     visibilityRoles: compiled.visibilityRoles ?? [],
     visibilityProfiles,
     activeVisibilityProfileId:

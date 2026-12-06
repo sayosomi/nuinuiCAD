@@ -9,6 +9,28 @@ const moduleDefinition = (statements: readonly DslStatement[]) =>
   statements.find((statement): statement is Extract<DslStatement, { kind: "moduleDefinition" }> => statement.kind === "moduleDefinition");
 
 describe("DSL module source AST", () => {
+  it("retains named instance Style token ranges alongside gates, Layer and callee", () => {
+    const source = "nui 1\ninstance Use[Edge, Accent](enabled: true, visible: false) in Finished = Shapes::Face()";
+    const parsed = parseDsl(source);
+    expect(parsed.diagnostics).toEqual([]);
+    const instance = parsed.statements.find(statement => statement.kind === "moduleInstance");
+    expect(instance).toMatchObject({
+      name: "Use", modifierNames: ["Edge", "Accent"], layerReference: "Finished", moduleName: "Shapes::Face",
+      options: [{ name: "enabled" }, { name: "visible" }]
+    });
+    expect(instance?.modifierNamePhysicalSpans?.map(span => span?.segments)).toEqual(
+      ["Edge", "Accent"].map(token => [{ from: source.indexOf(token), to: source.indexOf(token) + token.length }])
+    );
+  });
+
+  it.each([
+    ["[Draft]", "style-reference-name-required"],
+    ["Use[lib::Draft]", "style-reference-invalid-name"],
+    ['Use["Draft in Hat"]', "quoted-identifier-not-allowed"]
+  ])("rejects an invalid instance Style selector %s", (header, code) => {
+    expect(errors(`nui 1\ninstance ${header} = Shape()`).map(item => item.code)).toContain(code);
+  });
+
   it.each([
     ['"Pocket"', '"Pocket"'],
     ["'Pocket'", "'Pocket'"],

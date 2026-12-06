@@ -1,6 +1,8 @@
 import type { CompiledDslDocument } from "./dslDocument";
+import { parseNameWithModifiers, type DslCallDiagnostic } from "./dslCallParser";
 import { modifierPropertyMetadata, modifierPropertySchema } from "./dslModifierAuthoring";
 import { scanDslSource } from "./dslTokens";
+import { physicalSpanForLogicalRange, physicalToLogicalOffset } from "./logicalStatementSourceMap";
 
 export type DslModifierCompletionContext =
   | { kind: "modifierReference"; from: number; to: number }
@@ -61,6 +63,22 @@ const authoredProperties = (compiled: CompiledDslDocument | undefined, modifierL
   ));
 };
 
+const selectorOpening = (code: string): number | null => {
+  const header = /^\s*(?:export\s+)?(point|line|arc|curve|path|group|text|instance|extract|transformCopy)\s+([^=()[\]]*?)\[/.exec(code);
+  if (!header || (header[1] === "instance" && !header[2]?.trim())) return null;
+  return header[0].length - 1;
+};
+
+const selectorRangeAt = (code: string, cursor: number) => {
+  const open = selectorOpening(code);
+  if (open === null) return null;
+  const close = code.indexOf("]", open + 1);
+  const end = close < 0 ? code.length : close;
+  const prefix = code.slice(open + 1, cursor);
+  if (cursor <= open || cursor > end || /["'=():]/.test(prefix)) return null;
+  return tokenRange(code, cursor, /[^\s,[\]]/);
+};
+
 /** Tolerant modifier-only authoring classifier. It never validates grammar. */
 export const dslModifierCompletionContextAt = (
   source: string,
@@ -72,11 +90,63 @@ export const dslModifierCompletionContextAt = (
   const code = scanDslSource(source).lines[current.line - 1]?.code ?? current.text;
   const modifierLine = modifierFrameAt(source, position);
 
-  const listStart = code.slice(0, current.local).lastIndexOf("[");
-  const modifierListHeader = /^\s*(?:export\s+)?(?:point|line|arc|curve|path|group|text)\s+/.test(code.slice(0, listStart));
-  if (listStart >= 0 && modifierListHeader && !code.slice(0, listStart).includes("=") && /\]\s*=|\]\s*$/.test(code)) {
-    const range = tokenRange(code, current.local, /[^\s,[\]]/);
-    return { kind: "modifierReference", from: current.start + range.from, to: current.start + range.to };
+  // Project multiline selectors through the same logical/physical source
+  // map as the parser. Keep a physical-line fallback for an unfinished list.
+  const map = compiled?.spans.sourceMap;
+  const logical = map?.source === source
+    ? map.statements.find(statement => statement.range.from <= position && position <= statement.range.to)
+    : undefined;
+  if (map && logical) {
+    const offset = physicalToLogicalOffset(map, logical, position);
+    const range = offset === null ? null : selectorRangeAt(logical.logicalText, offset);
+    if (range) {
+      if (range.from === range.to) return { kind: "modifierReference", from: position, to: position };
+      const physical = physicalSpanForLogicalRange(map, logical, { start: range.from, end: range.to });
+      const segment = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+      if (segment) return { kind: "modifierReference", ...segment };
+    }
+  }
+  if (map?.source === source) {
+    // An indentation/blank-line gap has no token range. The last code
+    // boundary before it can prove that the caret is inside the selector.
+    const previous = logical?.segments.filter(segment => segment.to < position).at(-1);
+    const previousOffset = logical && previous
+      ? physicalToLogicalOffset(map, logical, previous.to)
+      : null;
+    const inEnvelope = previous && previousOffset !== null && logical &&
+      !source.slice(previous.to, position).trim() &&
+      selectorRangeAt(logical.logicalText, previousOffset);
+    // The normal map can stop at a blank before a split selector's call
+    // tail. The preceding envelope and a whitespace-only gap prove the
+    // current header. The existing selector parser then proves the slot:
+    // parsing stops at the first close; unrelated text is not a valid entry.
+    const preceding = !inEnvelope
+      ? map.statements.filter(statement =>
+        statement.range.to < position && map.invalidContinuationLines.includes(statement.range.endLine) &&
+        !source.slice(statement.range.to, position).trim()
+      ).at(-1)
+      : undefined;
+    const last = preceding?.segments.at(-1);
+    const open = preceding ? selectorOpening(preceding.logicalText) : null;
+    const stillInSelector = preceding && last && open !== null && !source.slice(last.to, position).trim() &&
+      selectorRangeAt(preceding.logicalText, preceding.logicalText.length);
+    const atUnfinishedEnd = stillInSelector && !source.slice(position).trim();
+    const close = stillInSelector && !atUnfinishedEnd ? source.indexOf("]", position) : -1;
+    let provenSplitGap = false;
+    if (preceding && open !== null && close >= position) {
+      const prefix = `StyleOwner${preceding.logicalText.slice(open)} `;
+      const slot = "StyleCompletionSlot";
+      const probe = `${prefix}${slot}${source.slice(position, close + 1)}`;
+      const diagnostics: DslCallDiagnostic[] = [];
+      const result = parseNameWithModifiers(probe, { start: 0, end: probe.length }, diagnostics);
+      provenSplitGap = diagnostics.length === 0 &&
+        result.modifierNameSpans.some(span => span.start === prefix.length && span.end === prefix.length + slot.length);
+    }
+    if (inEnvelope || atUnfinishedEnd || provenSplitGap) return { kind: "modifierReference", from: position, to: position };
+  }
+  const rangeInLine = selectorRangeAt(code, current.local);
+  if (rangeInLine) {
+    return { kind: "modifierReference", from: current.start + rangeInLine.from, to: current.start + rangeInLine.to };
   }
   if (modifierLine === null) return null;
 

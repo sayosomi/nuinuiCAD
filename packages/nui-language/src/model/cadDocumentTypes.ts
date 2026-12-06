@@ -48,6 +48,8 @@ export type DrawingModifierProperties = {
 
 export type DrawingModifierDefinition = {
   name: string;
+  /** Canonical source identity; absent only in presentation-only model input. */
+  sourceIdentity?: string;
 } & DrawingModifierProperties;
 
 export type CadElementBase = {
@@ -59,8 +61,10 @@ export type CadElementBase = {
   visible?: boolean;
   /** User-facing status projection retained for existing outline affordances. */
   activity: "visible" | "hidden" | "disabled";
-  /** Source-owned, ordered references to document-level drawing modifiers. */
+  /** Authored names, retained for source presentation and serialization. */
   modifierNames?: string[];
+  /** Compiler-resolved identities in cascade order. Present empty means no valid binding. */
+  modifierSourceIdentities?: string[];
   parentGroupId?: ElementId;
   conditionalBranch?: ConditionalBranch;
 };

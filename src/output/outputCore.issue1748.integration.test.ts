@@ -289,17 +289,17 @@ describe("#1796 source paint and semantic closed fill", () => {
       const dependency = [
         "nui 1",
         "export module Piece() {",
+        "  style EarPaint {",
+        "    width: 0px,",
+        `    fill: ${color},`,
+        `    fillOpacity: ${opacity},`,
+        "  }",
         `  export line Ear [EarPaint] = polyline(points: [(${sourceX}, 3), (6, 3), (6, 7), (${sourceX}, 7)], closed: true)`,
         "}"
       ].join("\n");
       const root = [
         "nui 1",
         'import "./piece.nui" as piece',
-        "style EarPaint {",
-        "  width: 0px,",
-        `  fill: ${color},`,
-        `  fillOpacity: ${opacity},`,
-        "}",
         "group Placed {",
         "  instance Panel = piece::Piece()",
         `  line Reflected = mirrorCopy(axis1: (${x}, 0), axis2: (${x}, 100), baseLines: [Panel::Ear])`,

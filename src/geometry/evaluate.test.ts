@@ -156,12 +156,12 @@ describe("evaluateElements", () => {
   it("uses the normal style resolver for module-materialized elements", () => {
     const source = [
       "nui 1",
-      "style Guide {",
-      "  width: 1.5px,",
-      "  lineType: dashed,",
-      "  color: #abcdef,",
-      "}",
       "module M() {",
+      "  style Guide {",
+      "    width: 1.5px,",
+      "    lineType: dashed,",
+      "    color: #abcdef,",
+      "  }",
       "  point Internal [Guide] = coordinate(x: 1, y: 2)",
       "}",
       "instance Use = M()"

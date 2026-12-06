@@ -1456,12 +1456,24 @@ An inline width still requires `px`. Direct theme roles and `fill: none`
 retain their meaning even if a const has the same name. Computed
 initializers, aliases, and non-const targets are not accepted.
 
-Effective properties cascade from outer group to inner group to element. Within
-each owner, assigned Styles are applied left to right. The cascade merges each
-property independently and starts from `1px solid foreground`.
-The selector list may follow the category keyword directly on an anonymous
-drawable or group, for example `line [Guide] = segment(...)` or
-`group [Guide] { ... }`. It never gives the declaration a reference name.
+A Style may be declared at the document root, in a Group, or in a Module
+body. A selector is a single bare name. It resolves to the nearest declaration
+of that name, including forward declarations. Same-scope collisions are
+errors. A nearer non-Style declaration blocks lookup, even if an outer
+Style has the same name. A Module body cannot look outside its own Module,
+not even to the same document's root. A Group header resolves its selectors
+in its parent scope, not in the Group body.
+
+Styles cascade through Groups and Module instances from outermost owner to the
+item. Within each owner, assigned Styles are applied left to right. Each
+property merges independently, starting from `1px solid foreground`.
+The selector list may follow the keyword directly on an anonymous drawable
+or Group, such as `line [Guide] = segment(...)`. A named instance may use
+`instance Use[Guide](enabled: true, visible: true) in Finished = Shape()`.
+The instance's selectors resolve at the call site and contribute to its
+descendants' presentation without changing the Module's own bindings.
+Declaring a Style does not apply it implicitly, and assigning a Style to an
+instance does not export it to the callee's lexical scope.
 
 An explicit width of `0px` (including decimal zero such as `0.0px`) is retained
 as the effective width and suppresses ordinary geometry strokes in Canvas,

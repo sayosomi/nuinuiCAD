@@ -130,6 +130,20 @@ beforeEach(() => {
 });
 
 describe("VS Code native nui definition provider", () => {
+  it("jumps from a named instance Style selector to the local definition", () => {
+    const source = [
+      "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
+      "module Shape() {", "  point Origin = coordinate(x: 1, y: 0)", "}",
+      "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
+      "  instance Use[Ink] = Shape()", "}"
+    ].join("\r\n");
+    const start = "  instance Use[".length;
+    const links = definitionFor(source, 12, start + 1);
+    expect(links).toHaveLength(1);
+    expect(links?.[0]?.originSelectionRange).toEqual(new vscode.Range(new vscode.Position(12, start), new vscode.Position(12, start + 3)));
+    expect(links?.[0]?.targetSelectionRange).toEqual(new vscode.Range(new vscode.Position(9, 8), new vscode.Position(9, 11)));
+  });
+
   it("projects the selected qualified segment through the native definition provider", () => {
     const source = [
       "nui 1",

@@ -1,3 +1,4 @@
+import { modifierConstReference } from "../dsl/dslModifierAuthoring";
 import { encodeIdentityTuple } from "./identityTuple";
 import * as dslDocument from "../dsl/dslDocument";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
@@ -1229,6 +1230,12 @@ const bodyEntriesForDefinition = (
       current = compiled.statements[current]?.enclosing?.statementIndex ?? null;
     }
     if (!ownedByDefinition) continue;
+    // Style property lines are copied verbatim inside their mapped definition.
+    // Reject a const reference until its copied property-range owner is proven.
+    if (statement.kind === "modifierProperty") {
+      if (modifierConstReference(statement.property.key, statement.property.value) !== null) return null;
+      continue;
+    }
     const statementId = statementIdAt(compiled, statementIndex);
     if (!statementId) return null;
     entries.push({ statementId, statementIndex, statement });
@@ -1990,7 +1997,7 @@ const ownerStatementIdForIdentity = (
   if (identity.kind === "source" || identity.kind === "recordType" || identity.kind === "recordValue") {
     return identity.statementId;
   }
-  if (identity.kind === "modifier") return null;
+  if (identity.kind === "modifier") return identity.statementId;
   if (identity.kind === "transformationStage") return null;
   if (identity.kind === "recordField") return identity.field.recordStatementId;
   if (identity.kind === "typed") {
@@ -3049,6 +3056,18 @@ const verifyCopiedBodyOwners = (
   const afterIndex = createDslSemanticOccurrenceIndex(nextCompiled);
   const nextGroupIndex = statementIndexForId(nextCompiled, mapping.generatedGroupStatementId);
   if (nextGroupIndex === null) return false;
+  const previous = compiled.sourceLexicalNamespace;
+  const next = nextCompiled.sourceLexicalNamespace;
+  if (!previous || !next) return false;
+  const previousSelectors = previous.styleSelectorsByStatementIndex.get(entry.statementInfo.statementIndex) ?? [];
+  const nextSelectors = next.styleSelectorsByStatementIndex.get(nextGroupIndex) ?? [];
+  if (previousSelectors.length !== nextSelectors.length || previousSelectors.some((selector, slot) =>
+    !selector.declaration || selector.declaration.statementId !== nextSelectors[slot]?.declaration?.statementId
+  )) return false;
+  const previousLayer = previous.layerMembershipsByStatementIndex.get(entry.statementInfo.statementIndex)?.layerIdentity;
+  const nextLayer = next.layerMembershipsByStatementIndex.get(nextGroupIndex)?.layerIdentity;
+  if (previousLayer !== nextLayer) return false;
+
 
   for (const [oldBodyId, nextBodyId] of mapping.bodyStatementIds) {
     const oldBodyIndex = statementIndexForId(compiled, oldBodyId);
@@ -3291,6 +3310,10 @@ const replacementFor = (
     : entry.activity === "hidden"
       ? "(visible: false)"
       : "";
+  const styles = entry.statement.modifierNames?.length
+    ? `[${entry.statement.modifierNames.map(formatDslName).join(", ")}]` : "";
+  const layer = entry.statement.layerReference === undefined
+    ? "" : ` in ${formatDslName(entry.statement.layerReference)}`;
   const localParameterLines = localParameterLoweringsFor(entry).map(({ parameter }) =>
       `${instanceIndent}${DSL_INDENT}const ${parameter.nameSource}: ${parameter.typeSource} = ${parameter.initializerSource}`
     );
@@ -3298,7 +3321,7 @@ const replacementFor = (
     startLine: entry.statementInfo.range.startLine,
     endLine: entry.statementInfo.range.endLine,
     replacementLines: [
-      `${instanceIndent}group ${formatDslName(entry.statement.name)}${gateText} {${suffix}`,
+      `${instanceIndent}group ${formatDslName(entry.statement.name)}${styles}${layer}${gateText} {${suffix}`,
       ...localParameterLines,
       ...rebaseBodyLines(entry.bodyTransformation.bodyLines, body.definitionIndent, instanceIndent),
       `${instanceIndent}}`
@@ -3757,6 +3780,21 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
     const body = bodyRangeForDefinition(source, starts, compiled, definition);
     if (!body) {
       return reject("unsafe-source-span", "Module body の exact-current source range を解決できません。", target);
+    }
+    // Replacing an explicit instance with a Group lowers the priority of its
+    // Layer. A descendant Group or an enclosing instance could now win.
+    // Do not assume what nested calls materialize or what a Module's caller assigns.
+    const memberships = compiled.sourceLexicalNamespace?.layerMembershipsByStatementIndex;
+    const layer = memberships?.get(statementIndex);
+    if (statement.layerReference !== undefined && (
+      !layer?.explicit ||
+      instance.callerModuleDefinitionStatementId !== null ||
+      body.entries.some(({ statement: child, statementIndex: childIndex }) =>
+        child.kind === "moduleInstance" ||
+        (child.kind === "group" && memberships?.get(childIndex)?.explicit === true &&
+          memberships?.get(childIndex)?.layerIdentity !== layer.layerIdentity))
+    )) {
+      return reject("unsafe-rewrite", "Inline 後に子要素の Layer 継承が変わらないことを証明できません。", target);
     }
     const info = statementMap.statements[statementIndex];
     const targetPhysical = singlePhysicalRange(statement.physicalSpan, snapshot.sourceRevision);

@@ -34,6 +34,8 @@ impl Default for EffectiveElementActivity {
 struct DrawingModifierPropertyWinner {
     owner_element_id: ElementId,
     modifier_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modifier_source_identity: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -41,8 +43,10 @@ struct ModifierPropertyContribution {
     value: Value,
 }
 
-#[derive(Clone, Debug, Default)]
-struct DrawingModifierContribution {
+#[derive(Clone, Debug)]
+struct DrawingModifierContribution<'a> {
+    name: &'a str,
+    source_identity: Option<&'a str>,
     visible: Option<ModifierPropertyContribution>,
     width_px: Option<ModifierPropertyContribution>,
     line_type: Option<ModifierPropertyContribution>,
@@ -107,17 +111,20 @@ fn property_contribution(modifier: &Value, key: &str) -> Option<ModifierProperty
 
 fn drawing_modifier_contributions(
     drawing_modifiers: Option<&Value>,
-) -> HashMap<String, DrawingModifierContribution> {
+) -> HashMap<(bool, &str), DrawingModifierContribution<'_>> {
     let Some(modifiers) = drawing_modifiers.and_then(Value::as_array) else {
         return HashMap::new();
     };
     modifiers
         .iter()
         .filter_map(|modifier| {
-            let name = modifier.get("name")?.as_str()?.to_owned();
+            let name = modifier.get("name")?.as_str()?;
+            let source_identity = modifier.get("sourceIdentity").and_then(Value::as_str);
             Some((
-                name,
+                (source_identity.is_some(), source_identity.unwrap_or(name)),
                 DrawingModifierContribution {
+                    name,
+                    source_identity,
                     visible: property_contribution(modifier, "visible"),
                     width_px: property_contribution(modifier, "widthPx"),
                     line_type: property_contribution(modifier, "lineType"),
@@ -159,10 +166,14 @@ fn modifier_owner_indices(
     owners
 }
 
-fn winner_for(owner_element_id: &str, modifier_name: &str) -> DrawingModifierPropertyWinner {
+fn winner_for(
+    owner_element_id: &str,
+    contribution: &DrawingModifierContribution<'_>,
+) -> DrawingModifierPropertyWinner {
     DrawingModifierPropertyWinner {
         owner_element_id: owner_element_id.to_owned(),
-        modifier_name: modifier_name.to_owned(),
+        modifier_name: contribution.name.to_owned(),
+        modifier_source_identity: contribution.source_identity.map(str::to_owned),
     }
 }
 
@@ -202,39 +213,45 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
             let Some(owner_id) = element_id(owner) else {
                 continue;
             };
-            let Some(modifier_names) = owner.get("modifierNames").and_then(Value::as_array) else {
+            let uses_identity = owner.get("modifierSourceIdentities").is_some();
+            let field = if uses_identity {
+                "modifierSourceIdentities"
+            } else {
+                "modifierNames"
+            };
+            let Some(bindings) = owner.get(field).and_then(Value::as_array) else {
                 continue;
             };
-            for modifier_name in modifier_names.iter().filter_map(Value::as_str) {
-                let Some(contribution) = modifier_contributions.get(modifier_name) else {
+            for key in bindings.iter().filter_map(Value::as_str) {
+                let Some(contribution) = modifier_contributions.get(&(uses_identity, key)) else {
                     continue;
                 };
                 has_modifier = true;
                 if let Some(property) = contribution.visible.as_ref() {
                     if let Some(value) = property.value.as_bool() {
                         style_visible = value;
-                        visible_winner = Some(winner_for(&owner_id, modifier_name));
+                        visible_winner = Some(winner_for(&owner_id, contribution));
                     }
                 }
                 if let Some(property) = contribution.width_px.as_ref() {
                     width = property.value.clone();
-                    width_winner = Some(winner_for(&owner_id, modifier_name));
+                    width_winner = Some(winner_for(&owner_id, contribution));
                 }
                 if let Some(property) = contribution.line_type.as_ref() {
                     style = property.value.clone();
-                    style_winner = Some(winner_for(&owner_id, modifier_name));
+                    style_winner = Some(winner_for(&owner_id, contribution));
                 }
                 if let Some(property) = contribution.color.as_ref() {
                     color = property.value.clone();
-                    color_winner = Some(winner_for(&owner_id, modifier_name));
+                    color_winner = Some(winner_for(&owner_id, contribution));
                 }
                 if let Some(property) = contribution.fill.as_ref() {
                     fill = property.value.clone();
-                    fill_winner = Some(winner_for(&owner_id, modifier_name));
+                    fill_winner = Some(winner_for(&owner_id, contribution));
                 }
                 if let Some(property) = contribution.fill_opacity.as_ref() {
                     fill_opacity = property.value.clone();
-                    fill_opacity_winner = Some(winner_for(&owner_id, modifier_name));
+                    fill_opacity_winner = Some(winner_for(&owner_id, contribution));
                 }
             }
         }

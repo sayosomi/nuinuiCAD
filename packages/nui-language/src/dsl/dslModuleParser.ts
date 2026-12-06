@@ -1,4 +1,5 @@
 import { scanCallArgs, type ScannedArg } from "./dslArgScanner";
+import { parseNameWithModifiers, topLevelWordIndex } from "./dslCallParser";
 import { parseDslDeclaredValueType } from "./dslTypeParser";
 import type {
   DslAttribute,
@@ -36,6 +37,8 @@ export type DslModuleParsedStatement =
     })
   | (DslModuleStatementCommon & {
       kind: "moduleInstance";
+      modifierNames: readonly string[];
+      modifierNameSpans: readonly DslSpan[];
       moduleName: string;
       moduleNameSpan: DslSpan | null;
       options: readonly DslModuleInstanceOption[];
@@ -374,9 +377,8 @@ const instance = (logicalText: string, keyword = "module"): DslModuleParseResult
   const optionClose = optionOpen >= 0 ? matchingClose(logicalText, optionOpen, headerEnd) : -1;
   const open = equals >= 0 ? topLevelIndex(logicalText, "(", equals + 1) : -1;
   const layerFromHeader = (span: DslSpan) => {
-    for (let index = span.start; index + 1 < span.end; index += 1) {
-      if (logicalText.slice(index, index + 2) !== "in" || index === span.start || !whitespace.test(logicalText[index - 1]!)) continue;
-      if (index + 2 < span.end && !whitespace.test(logicalText[index + 2]!)) continue;
+    const index = topLevelWordIndex(logicalText, "in", span.start, span.end);
+    if (index > span.start) {
       return { nameSpan: trimSpan(logicalText, span.start, index), clauseSpan: trimSpan(logicalText, index, span.end) };
     }
     return { nameSpan: trimSpan(logicalText, span.start, span.end), clauseSpan: null };
@@ -403,7 +405,7 @@ const instance = (logicalText: string, keyword = "module"): DslModuleParseResult
 
   const beforeOptions = trimSpan(logicalText, afterKeyword.start, optionOpen >= 0 ? optionOpen : headerEnd);
   const parsedNameAndLayer = layerFromHeader(beforeOptions);
-  const instanceName = parseName(logicalText, parsedNameAndLayer.nameSpan);
+  const instanceName = parseNameWithModifiers(logicalText, parsedNameAndLayer.nameSpan, diagnostics);
   let layerReference: string | undefined;
   let layerReferenceSpan: DslSpan | undefined;
   if (parsedNameAndLayer.clauseSpan) {

@@ -5,16 +5,12 @@ import type {
   ElementId
 } from "../types/geometry";
 
-/**
- * Exact-current authored winner for one effective Drawing Modifier property.
- *
- * `modifierName` is the current document's canonical style identity: the
- * compiler and StatementMap both key top-level style source ownership by
- * this unique name.
- */
+/** Exact-current authored winner for one effective Drawing Modifier property.
+ * Authored display name is not a source identity. */
 export type DrawingModifierPropertyWinner = {
   ownerElementId: ElementId;
   modifierName: string;
+  modifierSourceIdentity?: string;
 };
 
 export type DrawingModifierPropertyResolution<T> = {

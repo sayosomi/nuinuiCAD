@@ -23,6 +23,7 @@ type ActivityElement = {
   enabled?: boolean;
   visible?: boolean;
   modifierNames?: readonly string[];
+  modifierSourceIdentities?: readonly string[];
   parentGroupId?: ElementId;
 };
 
@@ -99,12 +100,10 @@ const modifierContributionFor = (modifier: DrawingModifierDefinition): ModifierC
   };
 };
 
-const winnerFor = (
-  ownerElementId: ElementId,
-  modifierName: string
-): DrawingModifierPropertyWinner => ({
+const winnerFor = (ownerElementId: ElementId, modifier: DrawingModifierDefinition): DrawingModifierPropertyWinner => ({
   ownerElementId,
-  modifierName
+  modifierName: modifier.name,
+  ...(modifier.sourceIdentity ? { modifierSourceIdentity: modifier.sourceIdentity } : {})
 });
 
 /**
@@ -117,7 +116,9 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
   drawingModifiers: readonly DrawingModifierDefinition[] = []
 ): ReadonlyMap<ElementId, EffectiveDrawingModifierRuntime> => {
   const byId = new Map(elements.map((element) => [element.id, element]));
-  const modifierByName = new Map(drawingModifiers.map((modifier) => [modifier.name, modifier] as const));
+  const modifierByName = new Map(drawingModifiers.filter(modifier => !modifier.sourceIdentity).map(modifier => [modifier.name, modifier]));
+  const modifierById = new Map(drawingModifiers.flatMap(modifier => modifier.sourceIdentity
+    ? [[modifier.sourceIdentity, modifier] as const] : []));
   const directCache = new Map<ElementId, EffectiveElementActivity>();
   const runtime = new Map<ElementId, EffectiveDrawingModifierRuntime>();
 
@@ -165,34 +166,35 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
     let fillOpacityWinner: DrawingModifierPropertyWinner | null = null;
 
     for (const owner of modifierOwnersFor(element, byId)) {
-      for (const modifierName of owner.modifierNames ?? []) {
-        const modifier = modifierByName.get(modifierName);
+      const bindings = owner.modifierSourceIdentities;
+      for (const key of bindings ?? owner.modifierNames ?? []) {
+        const modifier = (bindings ? modifierById : modifierByName).get(key);
         if (!modifier) continue;
         hasModifier = true;
         const contribution = modifierContributionFor(modifier);
         if (contribution.visible) {
           styleVisible = contribution.visible.value;
-          visibleWinner = winnerFor(owner.id, modifier.name);
+          visibleWinner = winnerFor(owner.id, modifier);
         }
         if (contribution.widthPx) {
           widthPx = contribution.widthPx.value;
-          widthPxWinner = winnerFor(owner.id, modifier.name);
+          widthPxWinner = winnerFor(owner.id, modifier);
         }
         if (contribution.lineType) {
           style = contribution.lineType.value;
-          styleWinner = winnerFor(owner.id, modifier.name);
+          styleWinner = winnerFor(owner.id, modifier);
         }
         if (contribution.color) {
           color = { ...contribution.color.value };
-          colorWinner = winnerFor(owner.id, modifier.name);
+          colorWinner = winnerFor(owner.id, modifier);
         }
         if (contribution.fill) {
           fill = contribution.fill.value;
-          fillWinner = winnerFor(owner.id, modifier.name);
+          fillWinner = winnerFor(owner.id, modifier);
         }
         if (contribution.fillOpacity) {
           fillOpacity = contribution.fillOpacity.value;
-          fillOpacityWinner = winnerFor(owner.id, modifier.name);
+          fillOpacityWinner = winnerFor(owner.id, modifier);
         }
       }
     }

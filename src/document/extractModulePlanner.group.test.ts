@@ -53,6 +53,30 @@ const expectRejectedWithoutPatch = (result: ReturnType<typeof planGroup>, code: 
 };
 
 describe("planExtractModule checkpoint 4 plain groups", () => {
+  it("moves local Style definitions and their matching selectors together", () => {
+    const source = [
+      "nui 1", "style Ink {", "  width: 1px,", "}",
+      "group Pocket {", "  style Ink {", "    width: 2px,", "  }",
+      "  line Edge[Ink] = segment(start: (0, 0), end: (10, 0))", "}"
+    ].join("\n");
+    const result = planGroup(source);
+    expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
+    if (result.status !== "planned") return;
+    const generated = compileCurrent(applyLineSplices(source, result.splices));
+    const edge = generated.statements.findIndex(statement => statement.name === "Edge");
+    expect(generated.sourceLexicalNamespace?.styleSelectorsByStatementIndex.get(edge)?.[0]?.declaration?.statement.enclosing).not.toBeNull();
+    expect(generated.statements[generated.sourceLexicalNamespace!.styleSelectorsByStatementIndex.get(edge)![0]!
+      .declaration!.statement.enclosing!.statementIndex]?.name).toBe("Pocket");
+  });
+
+  it("rejects moving a selector across a Module boundary away from its Style", () => {
+    const source = [
+      "nui 1", "style Ink {", "  width: 1px,", "}",
+      "group Pocket {", "  line Edge[Ink] = segment(start: (0, 0), end: (10, 0))", "}"
+    ].join("\n");
+    expectRejectedWithoutPatch(planGroup(source), "unsafe-rewrite");
+  });
+
   it("moves a complete plain group intact, preserves layout, and parameterizes an outer scalar", () => {
     const source = [
       "nui 1",

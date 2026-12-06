@@ -994,11 +994,11 @@ describe("diagnostic presentation localization", () => {
       japanese: "style 定義を別のブロック内にネストできません。"
     },
     {
-      family: "style top level",
-      source: "nui 1\ngroup G {\n  style Guide {\n    width: 1px,\n  }\n}\n",
-      code: "style-top-level-only",
-      english: "Style definitions are allowed only at the document top level.",
-      japanese: "style 定義は文書のトップレベルにのみ書けます。"
+      family: "style in a non-declaration scope",
+      source: "nui 1\nfor i in range(min: 0, max: 1, step: 1) {\n  style Guide {\n    width: 1px,\n  }\n}\n",
+      code: "style-declaration-invalid-scope",
+      english: "Style declarations are allowed only at the document root, in a Group, or in a Module.",
+      japanese: "style 定義は文書ルート、group body、module body にだけ書けます。"
     },
     {
       family: "style block statement",
@@ -1032,7 +1032,7 @@ describe("diagnostic presentation localization", () => {
       family: "duplicate style name",
       source: "nui 1\nstyle Guide {\n  width: 1px,\n}\nstyle Guide {\n  width: 2px,\n}\n",
       code: "style-duplicate-name",
-      parameters: { name: "Guide", previousLine: 2 },
+      parameters: { name: "Guide", previousLine: 2, firstLine: 2, firstKind: "style", secondKind: "style" },
       english: "Style name 'Guide' is duplicated (also declared on line 2).",
       japanese: "style 名「Guide」が重複しています（行 2 と重複）。"
     },

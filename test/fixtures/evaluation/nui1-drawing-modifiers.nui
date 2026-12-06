@@ -5,11 +5,6 @@ style Hide {
   lineType: dashed,
   color: #aa0000,
 }
-style Disable {
-  width: 2px,
-  lineType: solid,
-  color: #0000aa,
-}
 style Show {
   visible: true,
 }
@@ -19,6 +14,11 @@ style Guide {
   color: accent,
 }
 module M() {
+  style Disable {
+    width: 2px,
+    lineType: solid,
+    color: #0000aa,
+  }
   group Inner [Disable] (enabled: false) {
     point P = coordinate(x: 1, y: 2)
   }

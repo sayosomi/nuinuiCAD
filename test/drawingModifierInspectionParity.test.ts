@@ -7,6 +7,7 @@ import { effectiveDrawingModifierResolutionsFromResult } from "../src/model/draw
 import { isFillEligibleClosedPath } from "../src/geometry/linePaths";
 import {
   evaluateWithRustFixture,
+  fixtureFromSource,
   isRustEligibleFixture,
   normalizeParityPayload,
   optionsFor,
@@ -17,6 +18,119 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const runRustParity = import.meta.env.VITE_RUN_RUST_PARITY === "1";
 
 describe.skipIf(!runRustParity)("Drawing Modifier inspection Rust parity", () => {
+  it("preserves ordered instance gates, lexical isolation and per-property winners in TS and Rust", () => {
+    const source = [
+      "nui 1", "layer Finished",
+      "style Dash {", "  lineType: dashed,", "}",
+      "style Ink {", "  width: 8px,", "  color: #6F2F00,", "}",
+      "style Accent {", "  color: #34743C,", "}",
+      "module Leaf() {",
+      "  style Ink {", "    width: 2px,", "  }",
+      "  line Inherited = segment(start: (1, 2), end: (11, 2))",
+      "  line Weighted[Ink] = segment(start: (1, 4), end: (11, 4))", "}",
+      "module Envelope() {", "  instance Nested = Leaf()", "}",
+      "group Wrapper[Dash] {",
+      "  instance First[Ink, Accent](enabled: true, visible: true) in Finished = Envelope()",
+      "  instance Second[Accent, Ink](enabled: true, visible: true) in Finished = Envelope()",
+      "  instance Hidden[Ink, Accent](enabled: true, visible: false) in Finished = Envelope()",
+      "  instance Disabled[Ink, Accent](enabled: false, visible: true) in Finished = Envelope()", "}"
+    ].join("\n");
+    const fixture = fixtureFromSource(source);
+    const doc = fixture.compiled!.doc;
+    expect(doc.diagnostics).toEqual([]);
+    const binding = (line: string) => {
+      const authoredLine = source.split("\n").indexOf(line) + 1;
+      const declaration = doc.sourceLexicalNamespace?.styleDeclarations.find(style => style.statement.line === authoredLine);
+      if (!declaration) throw new Error(`Missing Style on line ${authoredLine}`);
+      return `source-style:0:${declaration.statementId.length}:${declaration.statementId}`;
+    };
+    const dash = binding("style Dash {"), callerInk = binding("style Ink {"),
+      accent = binding("style Accent {"), calleeInk = binding("  style Ink {");
+    expect(new Set([dash, callerInk, accent, calleeInk]).size).toBe(4);
+    const element = (name: string, parentGroupId?: string) => {
+      const found = fixture.elements.find(item => item.name === name && (parentGroupId === undefined || item.parentGroupId === parentGroupId));
+      if (!found) throw new Error(`Missing ${name}`);
+      return found;
+    };
+    const wrapper = element("Wrapper");
+    const layer = doc.sourceLexicalNamespace!.layerDeclarations.find(item => item.name === "Finished")!;
+    const rows = [
+      ["First", true, true, "#34743c", "Accent", accent, [callerInk, accent]],
+      ["Second", true, true, "#6f2f00", "Ink", callerInk, [accent, callerInk]],
+      ["Hidden", true, false, "#34743c", "Accent", accent, [callerInk, accent]],
+      ["Disabled", false, false, "#34743c", "Accent", accent, [callerInk, accent]]
+    ] as const;
+    const results = [
+      evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture))),
+      evaluationPayloadToResult(evaluateWithRustFixture(repoRoot, fixture))
+    ];
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    for (const [name, enabled, visible, hex, colorName, colorIdentity, ids] of rows) {
+      const instance = element(name, wrapper.id);
+      const nested = element("Nested", instance.id);
+      const inherited = element("Inherited", nested.id), weighted = element("Weighted", nested.id);
+      expect(instance.modifierSourceIdentities).toEqual(ids);
+      const instanceIndex = doc.statements.findIndex(statement => statement.kind === "moduleInstance" && statement.name === name);
+      const membership = doc.sourceLexicalNamespace?.layerMembershipsByStatementIndex.get(instanceIndex);
+      expect(membership).toMatchObject({ layerIdentity: layer.statementId, layerName: "Finished", explicit: true });
+      expect(doc.document.sourceLayerMembershipsBySourceStatementId?.get(membership!.sourceStatementId)).toMatchObject({
+        layerIdentity: layer.statementId, layerName: "Finished", explicit: true
+      });
+      expect(weighted.modifierSourceIdentities).toEqual([calleeInk]);
+      for (const result of results) {
+        expect(result.errors).toEqual([]);
+        const resolution = effectiveDrawingModifierResolutionsFromResult(result);
+        for (const [drawing, y, width, owner, widthIdentity] of [
+          [inherited, 2, 8, instance.id, callerInk], [weighted, 4, 2, weighted.id, calleeInk]
+        ] as const) {
+          expect(result.effectiveEnabledElementIds?.has(drawing.id)).toBe(enabled);
+          expect(result.effectiveVisibleElementIds?.has(drawing.id)).toBe(visible);
+          if (enabled) {
+            expect(result.computedGeometry.get(drawing.id)).toMatchObject({
+              kind: "line", start: { x: 1, y }, end: { x: 11, y }
+            });
+          } else {
+            expect(result.computedGeometry.has(drawing.id)).toBe(false);
+          }
+          expect(resolution.get(drawing.id)).toMatchObject({
+            widthPx: { value: width, winner: { ownerElementId: owner, modifierName: "Ink", modifierSourceIdentity: widthIdentity } },
+            lineType: { value: "dashed", winner: { ownerElementId: wrapper.id, modifierName: "Dash", modifierSourceIdentity: dash } },
+            color: { value: { kind: "fixed", hex }, winner: { ownerElementId: instance.id, modifierName: colorName, modifierSourceIdentity: colorIdentity } }
+          });
+        }
+      }
+    }
+  }, 30000);
+
+  it("matches independent winners for equal Style names in three scopes", () => {
+    const fixture = fixtureFromSource([
+      "nui 1", "style Ink {", "  width: 1px,", "}",
+      "group Left {", "  style Ink {", "    width: 2px,", "  }",
+      "  point A[Ink] = coordinate(x: 0, y: 0)", "}",
+      "group Right {", "  point B[Ink] = coordinate(x: 1, y: 0)",
+      "  style Ink {", "    width: 3px,", "  }", "}",
+      "point C[Ink] = coordinate(x: 2, y: 0)"
+    ].join("\n"));
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+    const definitions = fixture.compiled?.doc.document.modifiers;
+    const identities = [2, 3, 1].map(width => definitions?.find(style => style.widthPx === width)?.sourceIdentity);
+    expect(identities.every(Boolean)).toBe(true);
+    expect(new Set(identities).size).toBe(3);
+    for (const payload of [tsPayload, rustPayload]) {
+      const resolved = effectiveDrawingModifierResolutionsFromResult(evaluationPayloadToResult(payload));
+      for (const [index, name] of ["A", "B", "C"].entries()) {
+        const element = fixture.elements.find(candidate => candidate.name === name)!;
+        expect(resolved.get(element.id)?.widthPx).toEqual({
+          value: [2, 3, 1][index],
+          winner: { ownerElementId: element.id, modifierName: "Ink", modifierSourceIdentity: identities[index] }
+        });
+      }
+    }
+  }, 30000);
+
   it("emits the same ordinary Style winner metadata from TS and Rust", () => {
     const fixture = readParityFixture(repoRoot, "nui1-drawing-modifier-cascade.nui");
     const styled = fixture.elements.find((element) => element.name === "Styled");
@@ -40,7 +154,7 @@ describe.skipIf(!runRustParity)("Drawing Modifier inspection Rust parity", () =>
     expect(rustResolution).toEqual(tsResolution);
     expect(tsResolution?.widthPx).toEqual({
       value: 0.5,
-      winner: { ownerElementId: styled.id, modifierName: "Guide" }
+      winner: { ownerElementId: styled.id, modifierName: "Guide", modifierSourceIdentity: styled.modifierSourceIdentities?.[0] }
     });
   }, 30000);
 
@@ -71,19 +185,19 @@ describe.skipIf(!runRustParity)("Drawing Modifier inspection Rust parity", () =>
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expect(resolutions.get(inherited.id)?.widthPx).toEqual({
       value: 0,
-      winner: { ownerElementId: parent.id, modifierName: "FillOnly" }
+      winner: { ownerElementId: parent.id, modifierName: "FillOnly", modifierSourceIdentity: parent.modifierSourceIdentities?.[0] }
     });
     expect(resolutions.get(zeroNoFill.id)?.widthPx).toEqual({
       value: 0,
-      winner: { ownerElementId: zeroNoFill.id, modifierName: "PlainZero" }
+      winner: { ownerElementId: zeroNoFill.id, modifierName: "PlainZero", modifierSourceIdentity: zeroNoFill.modifierSourceIdentities?.[0] }
     });
     expect(resolutions.get(positive.id)?.widthPx).toEqual({
       value: 1.5,
-      winner: { ownerElementId: positive.id, modifierName: "PositiveFill" }
+      winner: { ownerElementId: positive.id, modifierName: "PositiveFill", modifierSourceIdentity: positive.modifierSourceIdentities?.[0] }
     });
     expect(resolutions.get(laterPositive.id)?.widthPx).toEqual({
       value: 2.5,
-      winner: { ownerElementId: laterPositive.id, modifierName: "Positive" }
+      winner: { ownerElementId: laterPositive.id, modifierName: "Positive", modifierSourceIdentity: laterPositive.modifierSourceIdentities?.[0] }
     });
     expect(resolutions.get(defaultWidth.id)?.widthPx).toEqual({ value: 1, winner: null });
     expect(rustResolutions.get(inherited.id)?.widthPx).toEqual(resolutions.get(inherited.id)?.widthPx);

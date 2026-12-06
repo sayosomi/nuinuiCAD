@@ -131,19 +131,19 @@ describe("module materialization blocking regressions", () => {
     expect(result.effectiveEnabledElementIds).not.toContain(disabledPoint.id);
   });
 
-  it("resolves document modifiers through materialized nested module groups", () => {
+  it("resolves caller and Module-local Styles through materialized nested module groups", () => {
     const compiled = runtimeNames([
       "nui 1",
       "style Hide {",
-      "  visible: false,",
-      "}",
-      "style Disable {",
       "  visible: false,",
       "}",
       "style Show {",
       "  visible: true,",
       "}",
       "module M() {",
+      "  style Disable {",
+      "    visible: false,",
+      "  }",
       "  group Inner [Disable] {",
       "    point P = coordinate(x: 1, y: 2)",
       "  }",
