@@ -661,11 +661,11 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
   it("expands mirrorCopy group inputs in the owning Module identically in TypeScript and Rust", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
-      "style Filled {",
-      "  fill: #238946,",
-      "  fillOpacity: 0.3,",
-      "}",
       "module Piece() {",
+      "  style Filled {",
+      "    fill: #238946,",
+      "    fillOpacity: 0.3,",
+      "  }",
       "  point Axis1 = coordinate(x: 0, y: 0)",
       "  point Axis2 = coordinate(x: 0, y: 10)",
       "  line Individual = segment(start: (5, 0), end: (8, 2))",
