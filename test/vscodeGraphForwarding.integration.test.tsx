@@ -1909,13 +1909,14 @@ line Joined = join(paths: ${paths}, closed: false)`;
       api: { postMessage: ReturnType<typeof vi.fn<(message: VscodeToExtensionMessage) => void>> };
       host: ReturnType<typeof createVscodeModuleMultiDocumentHost>;
       document: vscode.TextDocument;
-    }) => Promise<void>
+    }) => Promise<void>,
+    fixture?: { rootPath: string; library: string }
   ) => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
     canvas.evaluation = null;
-    const rootPath = "/tmp/issue-1742/root.nui";
+    const rootPath = fixture?.rootPath ?? "/tmp/issue-1742/root.nui";
     const uri = vscode.Uri.file(rootPath) as unknown as HostTestUri;
     const document: HostTestDocument = {
       uri, fileName: rootPath, version: 1, isDirty: false, getText: () => sourceText,
@@ -1927,7 +1928,9 @@ line Joined = join(paths: ${paths}, closed: false)`;
       }
     };
     vscodeHost.documents = [document];
-    vscodeHost.files.set("/tmp/issue-1742/mini_lib.nui", readFileSync(join(process.cwd(), "test/fixtures/issue-1710/mini_lib.nui")));
+    const libraryPath = rootPath.replace(/[^/]+$/, "mini_lib.nui");
+    vscodeHost.files.set(libraryPath, fixture ? Buffer.from(fixture.library)
+      : readFileSync(join(process.cwd(), "test/fixtures/issue-1710/mini_lib.nui")));
     const registry = new VscodeWebviewSessionRegistry();
     const publications: VscodeMultiDocumentGraphPublication[] = [];
     registry.set({
@@ -1970,6 +1973,77 @@ line Joined = join(paths: ${paths}, closed: false)`;
       app.unmount();
     }
   };
+
+  it.each([
+    ["bare", "Missing"],
+    ["partial", "Missing.start"],
+    ["valid", "Visible.start"]
+  ] as const)("#2038 distinguishes cold bare Missing from partial and valid imported frames (%s)", async (variant, anchor) => {
+    const source = "nui 1\n\n" +
+      'import "./mini_lib.nui" as lib\n\n' +
+      "point Base = coordinate(x: 0, y: 0)\n" +
+      "instance N = lib::Marker(origin: Base)\n" +
+      "line Visible = segment(start: Base, end: (80, 0))\n" +
+      `line Probe = segment(start: ${anchor}, end: (120, 0))`;
+    const library = "nui 1\n\nexport module Marker(origin: point) {\n" +
+      "  export point Tip = offset(from: origin, dx: 10, dy: 20)\n}";
+    await withIssue1742Canvas(source, async ({ publication, snapshot, api }) => {
+      const compiled = snapshot.compiled;
+      if (!compiled) throw new Error("Expected current production compiler snapshot");
+      const { graph } = snapshot;
+      expect(graph.valid).toBe(true);
+      expect(publication.graph.rootSource.normalizedSource).toBe(source);
+      expect(compiled.spans.sourceMap.source).toBe(source);
+      const from = source.lastIndexOf(anchor);
+      const warning = compiled.diagnostics.find(diagnostic => diagnostic.code === "undefined-geometry-reference");
+      if (variant !== "valid") expect(warning).toMatchObject({
+        severity: "warning", exactSpanOnly: true,
+        physicalSpan: { sourceRevision: publication.graph.rootSource.sourceRevision, segments: [{ from, to: from + 7 }] }
+      });
+      else expect(warning).toBeUndefined();
+
+      const probe = compiled.document?.elements.find(element => element.name === "Probe");
+      const local = useCadDocumentStore.getState();
+      const state = canvas.props?.evaluationState as
+        Pick<NonNullable<Parameters<typeof import("../src/vscode/VSCodeDrawingCanvas").VSCodeDrawingCanvas>[0]["evaluationState"]>,
+          "status" | "evaluationRevision" | "evaluationRequestRevision" | "isStale" | "error"> | undefined;
+      process.stdout.write(`[#2038 ${variant} producer] ${JSON.stringify({
+        graph: publication.graph.revision, source: publication.graph.rootSource.sourceRevision,
+        runtime: publication.canvasRuntime ? { identity: publication.canvasRuntime.identityOnly,
+          rustEligible: publication.canvasRuntime.preparedRustEvaluation?.rustEligible } : null,
+        compiler: { document: Boolean(compiled.document), contextValid: compiled.moduleRuntimeContext?.valid,
+          diagnostics: compiled.diagnostics.map(d => [d.code, d.severity]),
+          anchor: probe?.type === "line" ? probe.startPoint : null },
+        local: { document: Boolean(local.currentCompiled.document), lastGoodMatches: local.docText === source,
+          sourceMatches: local.sourceText === source, compileSourceMatches: local.currentCompiled.spans.sourceMap.source === source,
+          revision: local.currentCompiled.spans.sourceMap.sourceRevision, errors: local.currentCompiled.diagnostics.map(d => d.code) },
+        view: { awaiting: canvas.props?.awaitingHostGraph, terminal: canvas.props?.canvasUpdateTerminal,
+          stale: Boolean(canvas.props?.staleCanvasPresentation), state: state && {
+            status: state.status, revision: state.evaluationRevision, request: state.evaluationRequestRevision,
+            isStale: state.isStale, error: state.error },
+          rust: api.postMessage.mock.calls.filter(([m]) => m.type === "rustEvaluationRequest").length }
+      })}\n`);
+      if (variant === "bare") {
+        expect(publication.canvasRuntime).toBeNull();
+        expect(probe).toMatchObject({ type: "line", startPoint: { mode: "reference", pointId: "Missing" } });
+        expect(state).toMatchObject({ status: "idle", isStale: true });
+        expect(canvas.props?.awaitingHostGraph).toBe(false);
+        expect(api.postMessage.mock.calls.some(([message]) => message.type === "rustEvaluationRequest")).toBe(false);
+        return;
+      }
+      expect(publication.canvasRuntime).toMatchObject({
+        graphRevision: publication.graph.revision, rootSourceRevision: publication.graph.rootSource.sourceRevision,
+        preparedRustEvaluation: { rustEligible: true }
+      });
+      await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({ status: "ready", isStale: false }));
+      const geometry = [...(canvas.evaluation?.computedGeometry.values() ?? [])];
+      expect(geometry).toContainEqual(expect.objectContaining({ kind: "line",
+        end: expect.objectContaining({ x: 80, y: 0 })
+      }));
+      expect(geometry).toContainEqual(expect.objectContaining({ kind: "point", x: 10, y: 20 }));
+      expect(geometry.some(shape => shape.kind === "line" && shape.end.x === 120)).toBe(variant === "valid");
+    }, { rootPath: `/tmp/issue-2038-${variant}/stage8.nui`, library });
+  });
 
   it.each(["start", "end"] as const)("publishes current Stage 8 partial geometry for a missing %s endpoint", async endpoint => {
     const fixtureDirectory = join(process.cwd(), "test/fixtures/issue-1710");
