@@ -370,6 +370,33 @@ describe("numeric construction inputs", () => {
     expect(compiled.diagnostics.map(d => d.code)).toContain("dependency-cycle");
   });
 
+  it.each(["false", "i < 0"])("compiles a Module cycle that is guarded by %s and never taken", async guard => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Pattern() {",
+      "  for i in range(min: 2, max: 4, step: 2) {",
+      `    point Upper = coordinate(x: if (${guard}) { SecondRead.x } else { Lower.input.x }, y: 2)`,
+      "    point SecondRead = coordinate(x: Upper.x, y: 3)",
+      "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
+      "  }",
+      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "}",
+      "instance I = Pattern()"
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect.soft(engine.errors).toEqual([]);
+      for (const y of [2, 3]) {
+        const points = [...engine.computedGeometry.values()].flatMap(geometry =>
+          geometry.kind === "point" && geometry.y === y ? [geometry.x] : []
+        );
+        expect.soft(points.sort((left, right) => left - right)).toEqual([7, 9]);
+      }
+    }
+  });
+
   it("does not add final-geometry edges for mutually independent root inputs", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

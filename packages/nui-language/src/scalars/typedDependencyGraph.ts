@@ -2772,6 +2772,29 @@ export const buildTypedDependencyGraph = ({
       .map(({ candidateId }) => endpointsById.get(candidateId)!)
       .filter((endpoint): endpoint is TypedDependencyEndpoint => endpoint !== undefined);
   };
+  // Snapshot closure visits a conjunction of compiler-owned guards. Taking
+  // another trip around a conditional cycle does not add a new assumption.
+  // Preserve the first occurrence/order for controller prefix evaluation, but
+  // never visit a statically impossible or contradictory path.
+  const extendSnapshotActivation = (
+    current: TypedDependencyActivation | undefined,
+    next: TypedDependencyActivation | undefined
+  ): TypedDependencyActivation | undefined | null => {
+    if (!next?.guards.length) return current;
+    const guards = [...(current?.guards ?? [])];
+    const branches = new Map(guards.map(guard => [guard.controllerId, guard.branch]));
+    for (const guard of next.guards) {
+      if (guard.staticSelection === "unselected") return null;
+      const branch = branches.get(guard.controllerId);
+      if (branch !== undefined) {
+        if (branch !== guard.branch) return null;
+        continue;
+      }
+      branches.set(guard.controllerId, guard.branch);
+      guards.push(guard);
+    }
+    return guards.length === current?.guards.length ? current : { guards };
+  };
   for (const snapshot of moduleMaterialization?.instanceBaseGeometrySnapshots ?? []) {
     const instancePath = instancePathFor(snapshot);
     const occurrence: TypedDependencyEndpoint = {
@@ -2792,9 +2815,8 @@ export const buildTypedDependencyGraph = ({
       visited.add(visitKey);
       for (const edge of dependentsByEndpointId.get(currentId) ?? []) {
         const source = edge.from;
-        const activation = edge.activation
-          ? { guards: [...(current.activation?.guards ?? []), ...edge.activation.guards] }
-          : current.activation;
+        const activation = extendSnapshotActivation(current.activation, edge.activation);
+        if (activation === null) continue;
         if (source.kind === "element" && !endpointBelongsToInstance(source, snapshot, instancePath)) {
           add({
             kind: "geometry",
