@@ -3346,6 +3346,23 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     };
   }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, pumpCanvasHistory, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
+  // A valid import graph can settle without a Canvas runtime. When the
+  // exact current Source also has no local or retained render path, finish
+  // the update as unavailable rather than waiting for a draw that cannot occur.
+  const settledImportedCanvasUnavailable =
+    currentHostGraph?.canvasRuntime === null &&
+    currentHostGraph.documentVersion === canvasUpdateProgress?.documentVersion &&
+    authoritativeHostSourceIsApplied &&
+    currentHostGraph.graph.edges.some(edge =>
+      edge.importerDocumentId === currentHostGraph.graph.rootDocumentId && edge.status === "resolved") &&
+    !localEvaluationIsActive && !previewActive && staleCanvasPresentation === null &&
+    elements.length === 0 && evaluationState.evaluation.computedGeometry.size === 0 &&
+    currentCompiledDocument.document === null &&
+    currentCompiledDocument.spans.sourceMap.source === currentHostGraph.graph.rootSource.normalizedSource &&
+    currentCompiledDocument.spans.sourceMap.sourceRevision === currentSourceRevision &&
+    currentCompiledDocument.diagnostics.some(diagnostic =>
+      diagnostic.code === "undefined-geometry-reference" && diagnostic.severity === "warning" &&
+      diagnostic.exactSpanOnly && diagnostic.physicalSpan?.sourceRevision === currentSourceRevision);
   const canvasUpdateGraphIsTerminal = Boolean(
     canvasUpdateProgress &&
     multiDocumentGraphPublication &&
@@ -3393,7 +3410,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         staleCanvasPresentation={staleCanvasPresentation}
         canvasUpdateProgress={canvasUpdateProgress}
         surfaceFeedbackIncarnationId={surfaceFeedbackIncarnationId}
-        canvasUpdateTerminal={currentCompilerFailure || canvasUpdateGraphIsTerminal ? "unavailable" : null}
+        canvasUpdateTerminal={currentCompilerFailure || canvasUpdateGraphIsTerminal || settledImportedCanvasUnavailable
+          ? "unavailable"
+          : null}
         compilerFailureMessage={currentCompilerFailure?.message ?? null}
         suppressUnverifiedGeometry={!authoritativeHostSourceIsApplied || Boolean(currentCompilerFailure && !staleCanvasPresentation)}
         documentVersion={latestHostDocumentVersion}
