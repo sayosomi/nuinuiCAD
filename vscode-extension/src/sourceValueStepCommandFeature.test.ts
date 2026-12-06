@@ -188,8 +188,8 @@ describe("VS Code Source Value Step feature", () => {
   });
 
   it("#1830 never requests a semantic plan on passive editor events", async () => {
-    const source = "nui 1\nconst Size: number(step: 0.1) = 4";
-    const { editor, document } = createEditor(source, source.lastIndexOf("4"));
+    const source = "nui 1\nconst Size: number = 4(step: 0.1)";
+    const { editor, document } = createEditor(source, source.indexOf("= 4") + 2);
     const session = createLanguageAnalysisSession(source);
     const sessionFor = vi.fn(() => session);
     const plan = vi.spyOn(session, "sourceValueStepIntentForSelection");
@@ -205,7 +205,7 @@ describe("VS Code Source Value Step feature", () => {
     expect(getText).not.toHaveBeenCalled();
     await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)?.();
     expect(sessionFor).toHaveBeenCalledTimes(1);
-    expect(plan).toHaveBeenCalledExactlyOnceWith({ start: source.lastIndexOf("4"), end: source.lastIndexOf("4") }, 1);
+    expect(plan).toHaveBeenCalledExactlyOnceWith({ start: source.indexOf("= 4") + 2, end: source.indexOf("= 4") + 2 }, 1);
     feature.dispose();
   });
 
@@ -311,7 +311,7 @@ describe("VS Code Source Value Step feature", () => {
   );
 
   it("#1830 does not dispatch native numeric stepping within a Module label string", async () => {
-    const source = 'nui 1\nmodule M() {\n  text Label = label(text: "Size + 42 + cm", size: 11, steps: [fontSize: 0.1])\n}';
+    const source = 'nui 1\nmodule M() {\n  text Label = label(text: "Size + 42 + cm", size: 11(step: 0.1))\n}';
     const { editor, source: currentSource } = createEditor(source, source.indexOf("42"));
     const session = createLanguageAnalysisSession(source);
     mocks.activeTextEditor = editor;
@@ -324,8 +324,8 @@ describe("VS Code Source Value Step feature", () => {
   });
 
   it("#1830 never falls through from an explicit bound to VS Code's standard command", async () => {
-    const source = "nui 1\nconst Size: number(max: 4) = 4";
-    const { editor, source: currentSource } = createEditor(source, source.lastIndexOf("4"));
+    const source = "nui 1\nconst Size: number = 4(max: 4)";
+    const { editor, source: currentSource } = createEditor(source, source.indexOf("= 4") + 2);
     const session = createLanguageAnalysisSession(source);
     mocks.activeTextEditor = editor;
     const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session });
@@ -334,7 +334,7 @@ describe("VS Code Source Value Step feature", () => {
     expect(editor.edit).not.toHaveBeenCalled();
     expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
     await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID)?.();
-    expect(currentSource()).toBe("nui 1\nconst Size: number(max: 4) = 3");
+    expect(currentSource()).toBe("nui 1\nconst Size: number = 3(max: 4)");
     expect(editor.edit).toHaveBeenCalledTimes(1);
     expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
     feature.dispose();
@@ -366,7 +366,7 @@ describe("VS Code Source Value Step feature", () => {
   });
 
   it("applies one exact edit, normalizes formatting, and selects the replacement", async () => {
-    const source = ["nui 1", "const count: number(step: 0.5) = 1.50"].join("\n");
+    const source = ["nui 1", "const count: number = 1.50(step: 0.5)"].join("\n");
     const start = source.indexOf("1.50");
     const { editor, source: currentSource } = createEditor(source, start);
     mocks.activeTextEditor = editor;
@@ -407,7 +407,7 @@ describe("VS Code Source Value Step feature", () => {
   });
 
   it("projects normalized query offsets back onto a CRLF TextDocument", async () => {
-    const source = "nui 1\r\nconst count: number(step: 1) = 1.50\r\n";
+    const source = "nui 1\r\nconst count: number = 1.50(step: 1)\r\n";
     const start = source.indexOf("1.50");
     const { editor, source: currentSource } = createEditor(source, start);
     mocks.activeTextEditor = editor;
@@ -415,7 +415,7 @@ describe("VS Code Source Value Step feature", () => {
     const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session });
     await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)!();
 
-    expect(currentSource()).toContain("count: number(step: 1) = 2.5\r\n");
+    expect(currentSource()).toContain("count: number = 2.5(step: 1)\r\n");
     expect(editor.selection.start.offset).toBe(start);
     expect(editor.selection.end.offset).toBe(start + 3);
     feature.dispose();

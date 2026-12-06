@@ -1417,7 +1417,7 @@ const queryCandidates = (
     }).map(moduleCandidate);
     return moduleCandidates.length > 0 ? moduleCandidates : sourceCandidates;
   }
-  if (context.kind === "numericTypeOption") return context.options.map((label) => ({ kind: "argumentName" as const, label, identity: label }));
+  if (context.kind === "numericLiteralOption") return context.options.map((label) => ({ kind: "argumentName" as const, label, identity: label }));
   if (context.kind === "moduleCallee" || context.kind === "moduleArgumentLabel" || context.kind === "moduleArgumentValue" || context.kind === "moduleQualifiedMember" || context.kind === "moduleReference") {
     return moduleCandidatesAt(context, input, position, semantic, compiled, exact, statementIndex, recovery);
   }

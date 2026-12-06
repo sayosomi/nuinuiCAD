@@ -1,12 +1,12 @@
 import { scanDslNesting } from "./dslArgScanner";
 import { scanScalarLiteral } from "../scalars/literalScanner";
 
-const numericTypeOptionKeys = ["step", "min", "max"] as const;
+const numericLiteralOptionKeys = ["step", "min", "max"] as const;
 
 export type DslNumericTypeOptionCompletionContext = {
   from: number;
   to: number;
-  options: readonly (typeof numericTypeOptionKeys)[number][];
+  options: readonly (typeof numericLiteralOptionKeys)[number][];
 };
 
 const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -15,7 +15,7 @@ const optionWithValue = /^\s*(step|min|max)\s*:/;
 const usedKeysBefore = (source: string, start: number, end: number) => new Set(
   source.slice(start, end).split(",")
     .map((part) => optionWithValue.exec(part)?.[1])
-    .filter((key): key is (typeof numericTypeOptionKeys)[number] => key === "step" || key === "min" || key === "max")
+    .filter((key): key is (typeof numericLiteralOptionKeys)[number] => key === "step" || key === "min" || key === "max")
 );
 
 /** Finds only an authored numeric suffix, including an incomplete key. */
@@ -56,7 +56,7 @@ export const numericLiteralOptionCompletionContextAt = (
   if (pos < keyStart || pos > boundedFieldEnd) return null;
 
   const used = usedKeysBefore(logicalText, open + 1, close);
-  const options = numericTypeOptionKeys.filter((candidate) => !used.has(candidate));
+  const options = numericLiteralOptionKeys.filter((candidate) => !used.has(candidate));
   if (options.length === 0) return null;
   return { from: key ? keyStart : pos, to: key ? keyStart + key.length : pos, options };
 };

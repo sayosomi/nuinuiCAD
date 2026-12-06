@@ -66,7 +66,7 @@ const scalarKnotFixture = (includeImport: boolean, body: "knot" | "coordinate" |
   "  point A = coordinate(x: 0, y: 0)",
   "  point B = coordinate(x: 20, y: 0)",
   "  point M = coordinate(x: 10, y: 5)",
-  "  const bulge: number(step: 0.1) = 4",
+  "  const bulge: number = 4(step: 0.1)",
   ...(body === "coordinate" ? [
     "  point Sample = coordinate(x: bulge, y: 0)"
   ] : body === "handles" ? [

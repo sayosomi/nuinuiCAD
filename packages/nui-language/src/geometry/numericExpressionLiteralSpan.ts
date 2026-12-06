@@ -87,10 +87,10 @@ export const findNumericExpressionLiteralSpans = (
 ): NumericExpressionLiteralSpan[] | null => findAuthoredNumericExpressionLiteralSpans(expression)?.map(({ valueSpan }) => valueSpan) ?? null;
 
 /** Finds one lexer-proven numeric literal without interpreting DSL parameter structure. */
-export const findNumericExpressionLiteralSpanAt = (
+export const findAuthoredNumericExpressionLiteralSpanAt = (
   expression: string,
   selection: NumericExpressionLiteralSpan
-): NumericExpressionLiteralSpan | null => {
+): AuthoredNumericExpressionLiteralSpan | null => {
   const parsed = numericExpressionLiteralSpans(expression);
   if (!parsed) return null;
   const { tokens, spans: candidates } = parsed;
@@ -98,7 +98,7 @@ export const findNumericExpressionLiteralSpanAt = (
   const tokenAtCaret = collapsed
     ? tokens.some((token) => token.start <= selection.start && selection.start < (token.type === "number" ? token.metadata?.span.end ?? token.end : token.end))
     : false;
-  const matches = candidates.map(({ valueSpan }) => valueSpan).filter((candidate) =>
+  const matches = candidates.filter(({ valueSpan: candidate }) =>
     collapsed
       ? (candidate.start <= selection.start && selection.start < candidate.end) ||
         (!tokenAtCaret && candidate.end === selection.start)
@@ -106,3 +106,9 @@ export const findNumericExpressionLiteralSpanAt = (
   );
   return matches.length === 1 ? matches[0] : null;
 };
+
+export const findNumericExpressionLiteralSpanAt = (
+  expression: string,
+  selection: NumericExpressionLiteralSpan
+): NumericExpressionLiteralSpan | null =>
+  findAuthoredNumericExpressionLiteralSpanAt(expression, selection)?.valueSpan ?? null;

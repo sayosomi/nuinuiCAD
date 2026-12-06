@@ -69,10 +69,10 @@ describe("DSL Source Value Step query", () => {
   it("steps typed declaration values through compiler binding identity", () => {
     const source = [
       "nui 1",
-      "const count: number(step: 0.5) = 1.50",
+      "const count: number = 1.50(step: 0.5)",
       "const flag: boolean = true",
       "const side: choice(right, left) = @right",
-      "const later: number(step: 0.5) = 2.00"
+      "const later: number = 2.00(step: 0.5)"
     ].join("\n");
     expect(query(source, "1.50")).toMatchObject({ edit: { newText: "2" } });
     expect(query(source, "true")).toMatchObject({ edit: { newText: "false" } });
@@ -166,18 +166,18 @@ describe("DSL Source Value Step query", () => {
 });
 
 describe("#1830 Source Value Step intent", () => {
-  it.each([false, true])("does not infer metadata absence before resolving the definition graph (explicit=%s)", async explicit => {
-    const annotation = explicit ? "number(step: 0.1)" : "number";
+  it.each([false, true])("does not apply literal metadata before resolving the definition graph (explicit=%s)", async explicit => {
+    const suffix = explicit ? "(step: 0.1)" : "";
     const source = [
       "nui 1",
       'import "./lib.nui" as lib',
       "const Plain: number = 33",
-      "instance Item = lib::M(width: 41)",
-      "const S: lib::R = lib::R(width: 42)",
+      `instance Item = lib::M(width: 41${suffix})`,
+      `const S: lib::R = lib::R(width: 42${suffix})`,
       "record Outer(nested: lib::R)",
-      "const Wrapped: Outer = Outer(nested: lib::R(width: 43))"
+      `const Wrapped: Outer = Outer(nested: lib::R(width: 43${suffix}))`
     ].join("\n");
-    const dependency = `nui 1\nexport module M(width: ${annotation}) {\n}\nexport record R(width: ${annotation})`;
+    const dependency = `nui 1\nexport module M(width: number) {\n}\nexport record R(width: number)`;
     const rootDocumentId = documentIdFromHost("file:///value-step/root.nui");
     const graph = await buildMultiDocumentImportGraph({
       root: { kind: "root-current", documentId: rootDocumentId, normalizedSource: source, sourceRevision: 1 },
@@ -207,9 +207,9 @@ describe("#1830 Source Value Step intent", () => {
     expect(at("41", standalone)).toEqual({ kind: "none", needsGraph: true });
     expect(at("42", standalone)).toEqual({ kind: "none", needsGraph: true });
     expect(at("43", standalone)).toEqual({ kind: "none", needsGraph: true });
-    expect(at("41", compiled).kind).toBe(explicit ? "noop" : "native");
-    expect(at("42", compiled).kind).toBe(explicit ? "noop" : "native");
-    expect(at("43", compiled).kind).toBe(explicit ? "noop" : "native");
+    expect(at("41", compiled).kind).toBe(explicit ? "edit" : "native");
+    expect(at("42", compiled).kind).toBe(explicit ? "edit" : "native");
+    expect(at("43", compiled).kind).toBe(explicit ? "edit" : "native");
   });
 
   it("uses each saved Module's own parameter order, also in nested callers and after a saved change", async () => {
@@ -494,34 +494,34 @@ describe("#1830 Source Value Step intent", () => {
   });
 
   const matrix = [
-    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11, steps: [fontSize: 0.1])', "}"], token: "42", kind: "none" },
-    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11, steps: [fontSize: 0.1])', "}"], token: "11", kind: "noop" },
+    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11(step: 0.1))', "}"], token: "42", kind: "none" },
+    { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11(step: 0.1))', "}"], token: "11", kind: "edit", replacement: "11.1" },
     { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11)', "}"], token: "42", kind: "none" },
     { lines: ["module M() {", '  text L = label(text: "Size + 42 + cm", size: 11)', "}"], token: "11", kind: "native" },
     { lines: ["const N: number? = 42"], token: "42", kind: "native" },
     { lines: ["record R(width: number?)", "const N: R = R(width: 42)"], token: "42", kind: "native" },
     { lines: ["module M(width: number?) {", "}", "instance N = M(width: 42)"], token: "42", kind: "native" },
     { lines: ["record R(width: number)", "record S(r: R)", "const N: S = S(r: R(width: 42))"], token: "42", kind: "native" },
-    { lines: ["record R(width: number(step: 0.1))", "record S(r: R)", "const N: S = S(r: R(width: 42))"], token: "42", kind: "noop" },
-    { lines: ["module M() {", "  point P = coordinate(x: 41, y: 42, steps: [x: 0.1])", "}"], token: "42", kind: "native" },
-    { lines: ["module M() {", "  point P = coordinate(x: 41, y: 42, steps: [x: 0.1])", "}"], token: "41", kind: "noop" },
+    { lines: ["record R(width: number)", "record S(r: R)", "const N: S = S(r: R(width: 42(step: 0.1)))"], token: "42", kind: "edit", replacement: "42.1" },
+    { lines: ["module M() {", "  point P = coordinate(x: 41(step: 0.1), y: 42)", "}"], token: "42", kind: "native" },
+    { lines: ["module M() {", "  point P = coordinate(x: 41(step: 0.1), y: 42)", "}"], token: "41", kind: "edit", replacement: "41.1" },
     { lines: ["const N: boolean = true"], token: "true", kind: "edit", replacement: "false" },
     { lines: ["const N: choice(left, right) = @left"], token: "@left", kind: "edit", replacement: "@right" },
     { lines: ["const N: number = 4.25"], token: "4.25", kind: "native" },
-    { lines: ["const N: number(max: 4) = 4"], token: "= 4", offset: 2, kind: "noop" },
-    { lines: ["const N: number(step: 0.1) = 4"], token: "= 4", offset: 2, kind: "edit", replacement: "4.1" },
-    { lines: ["const N: number(step: 0.1) = 4"], token: "0.1", kind: "none" },
+    { lines: ["const N: number = 4(max: 4)"], token: "= 4", offset: 2, kind: "noop" },
+    { lines: ["const N: number = 4(step: 0.1)"], token: "= 4", offset: 2, kind: "edit", replacement: "4.1" },
+    { lines: ["const N: number = 4(step: 0.1)"], token: "0.1", kind: "none" },
     { lines: ["const N: number = 2 // 42"], token: "42", kind: "none" },
     { lines: ['const N: string = "42"'], token: "42", kind: "none" },
-    { lines: ["point P = coordinate(x: 4, y: -2, steps: [x: 0.1])"], token: "x: 4", offset: 3, kind: "edit", replacement: "4.1" },
-    { lines: ["point P = coordinate(x: 4, y: -2, steps: [x: 0.1])"], token: "-2", kind: "native" },
-    { lines: ["point P = coordinate(x: 4, y: -2, steps: [x: 0.1])"], token: "0.1", kind: "none" },
+    { lines: ["point P = coordinate(x: 4(step: 0.1), y: -2)"], token: "x: 4", offset: 3, kind: "edit", replacement: "4.1" },
+    { lines: ["point P = coordinate(x: 4(step: 0.1), y: -2)"], token: "-2", kind: "native" },
+    { lines: ["point P = coordinate(x: 4(step: 0.1), y: -2)"], token: "0.1", kind: "none" },
     { lines: ["style S {", "  width: 1.5px,", "}"], token: "1.5", kind: "native" },
     { lines: ["style S {", "  color: #336699,", "}"], token: "336699", kind: "none" },
     { lines: ["record R(width: number)", "const V: R = R(width: 42)"], token: "42", kind: "native" },
-    { lines: ["record R(width: number(step: 0.1))", "const V: R = R(width: 42)"], token: "42", kind: "noop" },
+    { lines: ["record R(width: number)", "const V: R = R(width: 42(step: 0.1))"], token: "42", kind: "edit", replacement: "42.1" },
     { lines: ["module M(width: number) {", "  const N: number = 17", "}", "instance V = M(width: 42)"], token: "42", kind: "native" },
-    { lines: ["module M(width: number(step: 0.1)) {", "}", "instance V = M(width: 42)"], token: "42", kind: "noop" },
+    { lines: ["module M(width: number) {", "}", "instance V = M(width: 42(step: 0.1))"], token: "42", kind: "edit", replacement: "42.1" },
     { lines: ["for i in range(min: 0, max: 15, step: 1) {", "}"], token: "15", kind: "native" },
     { lines: ["for i in range(min: 0, max: 2, step: 1) carry carryValue: number = 21 {", "  next carryValue = 22", "}"], token: "21", kind: "native" },
     { lines: ["for i in range(min: 0, max: 2, step: 1) carry carryValue: number = 21 {", "  next carryValue = 22", "}"], token: "22", kind: "native" },

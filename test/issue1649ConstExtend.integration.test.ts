@@ -340,8 +340,8 @@ describe("Issue #1649 imported const point extend", () => {
 
       const changedFiles = upperOnlyFiles();
       changedFiles[rootName] = changedFiles[rootName]!.replace(
-        "    distance: 33,\n    steps: [distance: 1],",
-        "    distance: 34,\n    steps: [distance: 1],"
+        "    distance: 33(step: 1),",
+        "    distance: 34(step: 1),"
       );
       const updatedFixture = await compile(changedFiles, 2);
       const updatedReference = evaluateElementsReferencePayload(updatedFixture.elements, updatedFixture.options);

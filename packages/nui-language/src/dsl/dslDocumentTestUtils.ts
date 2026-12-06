@@ -54,7 +54,6 @@ export const normalizeForComparison = (elements: CadElement[]) => {
   return elements.map((element) => {
     const rest: Record<string, unknown> = { ...element };
     delete rest.id;
-    delete rest.numericParameterSteps;
     const sourceToken = rest.source;
     if ((element.type === "materializedLine" || element.type === "materializedPath") && typeof sourceToken === "string") {
       const source = indexById.get(sourceToken);

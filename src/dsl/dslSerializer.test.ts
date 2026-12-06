@@ -143,13 +143,11 @@ describe("serializeElementsToDsl flat output", () => {
         start: p1,
         end: p2,
         ratio: 0.5,
-        steps: [ratio: 0.01],
         id: p4,
       )
       point E = onLine(
         from: l1.end,
         distance: 20,
-        steps: [ratio: 0.01],
         id: p5,
       )
       point X = intersection(
@@ -253,7 +251,6 @@ describe("serializeElementsToDsl flat output", () => {
         scale: 1,
         angleDeg: 0,
         mirrorX: false,
-        steps: [scale: 0.01],
         id: e8,
       )
       point hidden = coordinate(

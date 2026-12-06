@@ -74,7 +74,7 @@ export type DslCompletionContext =
   | { kind: "recordInitializer"; from: number; to: number; initializerFrom: number; recordTypeName: string; fieldLabel: boolean; providedFieldNames: readonly string[] }
   | ({ kind: "geometryArrayValue" } & GeometryArrayCompletionContext)
   | { kind: "conditionExpression"; from: number; to: number; positionContext: ScalarExpressionCompletionContext }
-  | { kind: "numericTypeOption"; from: number; to: number; options: readonly ("step" | "min" | "max")[] }
+  | { kind: "numericLiteralOption"; from: number; to: number; options: readonly ("step" | "min" | "max")[] }
   | { kind: "propertyScalarValue"; from: number; to: number; propertyContext: PropertyScalarValueCompletionContext }
   | { kind: "templateHole"; from: number; to: number; contentSpan: DslSpan }
   | { kind: "moduleCallee"; from: number; to: number }
@@ -344,7 +344,7 @@ const scalarPropertyOrHoleCompletionContext = (
   const openHole = definition.kind === "text" ? templateHoleContentSpanAt(code, span, pos) : null;
   if (openHole) {
     const options = numericOptionsInTemplateHole(code, recoverableTemplateHole(code, span, openHole, pos), pos);
-    if (options) return { kind: "numericTypeOption", ...options };
+    if (options) return { kind: "numericLiteralOption", ...options };
   }
   const propertyContext = propertyScalarValueCompletionContext(code, span, pos, definition);
   if (propertyContext?.kind === "geometryProperty") {
@@ -594,7 +594,7 @@ export const dslCompletionContextAt = (
     const hole = segment?.kind === "hole" ? segment.contentSpan : open && text ? recoverableTemplateHole(code, text, open, pos) : null;
     if (hole) numericOptions = numericOptionsInTemplateHole(code, hole, pos);
   }
-  if (numericOptions) return { kind: "numericTypeOption", ...numericOptions };
+  if (numericOptions) return { kind: "numericLiteralOption", ...numericOptions };
   const layer = layerReferenceContextAt(code, pos);
   if (layer) return layer;
   if (/^(extract|transformCopy)\b/.test(code.trimStart())) {

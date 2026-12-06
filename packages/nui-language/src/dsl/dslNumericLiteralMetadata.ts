@@ -1,9 +1,9 @@
-import { parseDslNumericTypeOptions, type DslNumericOptionSpan, type DslNumericTypeOptions } from "./dslNumericTypeOptions";
+import { parseDslNumericLiteralOptions, type DslNumericOptionSpan, type DslNumericLiteralOptions } from "./dslNumericTypeOptions";
 import type { DslSpan } from "./dslTypes";
 
 export type DslNumericLiteralMetadata = {
   span: DslSpan;
-  options: DslNumericTypeOptions;
+  options: DslNumericLiteralOptions;
   optionSpans: readonly DslNumericOptionSpan[];
 };
 
@@ -26,7 +26,7 @@ export const scanDslNumericLiteralMetadata = (source: string, open: number, end:
   if (span.end === open + 2 || source.slice(open + 1, close).trim() === "") {
     return { kind: "invalid", span, suffixSpan: span, message: "数値リテラルには step、min、max のいずれかを指定してください。" };
   }
-  const { options, diagnostics, optionSpans } = parseDslNumericTypeOptions(source, span);
+  const { options, diagnostics, optionSpans } = parseDslNumericLiteralOptions(source, span);
   if (options) return { kind: "valid", metadata: { span, options, optionSpans: optionSpans ?? [] } };
   const first = diagnostics[0];
   return { kind: "invalid", span: first?.span ?? span, suffixSpan: span, message: first?.message ?? "数値リテラルの設定が無効です。" };

@@ -9,7 +9,6 @@ import type { BindingId } from "../scalars/bindingCatalog";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import type { ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
-import type { DslNumericTypeOptions } from "./dslNumericTypeOptions";
 import type { ModuleDocumentationMetadata } from "./moduleDocumentation";
 import type {
   DocumentId,
@@ -884,7 +883,6 @@ export type ResolvedModuleParameter = {
   name: string;
   type: DslModuleParameterType | null;
   valueType: DslValueType | null;
-  numericTypeOptions?: DslNumericTypeOptions;
   recordTypeIdentity: RecordTypeIdentity | null;
   optional: boolean;
   required: boolean;

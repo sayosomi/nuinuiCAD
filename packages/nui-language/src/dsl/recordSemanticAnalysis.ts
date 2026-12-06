@@ -1,6 +1,5 @@
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
 import type { DslDiagnostic, DslDiagnosticPresentation, DslRecordTypeReference, DslSpan, DslStatement } from "./dslTypes";
-import type { DslNumericTypeOptions } from "./dslNumericTypeOptions";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import type { SourceLexicalLookupWithExternal, SourceLexicalExternalNamespaceMember } from "./sourceLexicalNamespaceIndex";
@@ -32,7 +31,6 @@ export type RecordFieldSemantic = {
   fieldIndex: number;
   name: string;
   type: DslValueType;
-  numericTypeOptions?: DslNumericTypeOptions;
   nameSpan: DslSpan;
   typeSpan: DslSpan;
 };
@@ -685,7 +683,6 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
             fieldIndex,
             name: field.name,
             type: field.type,
-            ...(field.numericTypeOptions ? { numericTypeOptions: field.numericTypeOptions } : {}),
             nameSpan: field.nameSpan,
             typeSpan: field.typeSpan
           }]

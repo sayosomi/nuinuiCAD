@@ -39,13 +39,13 @@ describe("resolveTypedValueStep", () => {
 
   it("steps the selected numeric literal with the default one-unit step", () => {
     const numericSpan = { from: 10, to: 17 };
-    expect(resolveTypedValueStep("12.3456", { kind: "number" }, numericSpan, collapsedAt(13), 1, { numericStep: 1 })).toMatchObject({
+    expect(resolveTypedValueStep("12.3456", { kind: "number" }, numericSpan, collapsedAt(13), 1)).toMatchObject({
       from: 10,
       to: 17,
       insert: "13.3456",
       selection: { start: 10, end: 17 }
     });
-    expect(resolveTypedValueStep("12.3456", { kind: "number" }, numericSpan, collapsedAt(13), -1, { numericStep: 1 })).toMatchObject({
+    expect(resolveTypedValueStep("12.3456", { kind: "number" }, numericSpan, collapsedAt(13), -1)).toMatchObject({
       insert: "11.3456"
     });
   });
@@ -56,52 +56,41 @@ describe("resolveTypedValueStep", () => {
       { literal: "1.00", span: { from: 10, to: 14 }, caret: 11, forward: "2", backward: "0" }
     ];
     for (const { literal, span: numericSpan, caret, forward, backward } of cases) {
-      expect(resolveTypedValueStep(literal, { kind: "number" }, numericSpan, collapsedAt(caret), 1, { numericStep: 1 }))
+      expect(resolveTypedValueStep(literal, { kind: "number" }, numericSpan, collapsedAt(caret), 1))
         .toMatchObject({ insert: forward });
-      expect(resolveTypedValueStep(literal, { kind: "number" }, numericSpan, collapsedAt(caret), -1, { numericStep: 1 }))
+      expect(resolveTypedValueStep(literal, { kind: "number" }, numericSpan, collapsedAt(caret), -1))
         .toMatchObject({ insert: backward });
     }
-    expect(resolveTypedValueStep("1.50", { kind: "number" }, { from: 0, to: 4 }, collapsedAt(1), 1, { numericStep: 1 }))
+    expect(resolveTypedValueStep("1.50", { kind: "number" }, { from: 0, to: 4 }, collapsedAt(1), 1))
       .toMatchObject({ insert: "2.5" });
-    expect(resolveTypedValueStep("1.5", { kind: "number" }, { from: 0, to: 3 }, collapsedAt(1), 1, { numericStep: 0.5 }))
+    expect(resolveTypedValueStep("1.5(step: 0.5)", { kind: "number" }, { from: 0, to: 14 }, collapsedAt(1), 1))
       .toMatchObject({ insert: "2" });
   });
 
   it("clamps an in-range number at configured bounds", () => {
-    const numericSpan = { from: 10, to: 13 };
-    expect(resolveTypedValueStep("199", { kind: "number" }, numericSpan, collapsedAt(11), 1, {
-      numericStep: 5,
-      numericMin: 0,
-      numericMax: 200
-    })).toMatchObject({ insert: "200" });
-    expect(resolveTypedValueStep("1", { kind: "number" }, { from: 10, to: 11 }, collapsedAt(10), -1, {
-      numericStep: 5,
-      numericMin: 0,
-      numericMax: 200
-    })).toMatchObject({ insert: "0" });
-  });
-
-  it("only returns an initially out-of-range number toward its nearest bound", () => {
-    const options = { numericStep: 5, numericMin: 0, numericMax: 200 };
-    expect(resolveTypedValueStep("250", { kind: "number" }, { from: 10, to: 13 }, collapsedAt(11), -1, options))
-      .toMatchObject({ insert: "200" });
-    expect(resolveTypedValueStep("250", { kind: "number" }, { from: 10, to: 13 }, collapsedAt(11), 1, options)).toBeNull();
-    expect(resolveTypedValueStep("-20", { kind: "number" }, { from: 10, to: 13 }, collapsedAt(11), 1, options))
-      .toMatchObject({ insert: "0" });
-    expect(resolveTypedValueStep("-20", { kind: "number" }, { from: 10, to: 13 }, collapsedAt(11), -1, options)).toBeNull();
+    const bounded = (value: string, direction: 1 | -1) => {
+      const authored = `${value}(step: 5, min: 0, max: 200)`;
+      return resolveTypedValueStep(authored, { kind: "number" }, { from: 0, to: authored.length }, collapsedAt(0), direction);
+    };
+    expect(bounded("199", 1)).toMatchObject({ insert: "200" });
+    expect(bounded("1", -1)).toMatchObject({ insert: "0" });
+    expect(bounded("250", -1)).toMatchObject({ insert: "200" });
+    expect(bounded("250", 1)).toBeNull();
+    expect(bounded("-20", 1)).toMatchObject({ insert: "0" });
+    expect(bounded("-20", -1)).toBeNull();
   });
 
   it("writes exponent-free small and large bounds that remain valid DSL literals", () => {
     const cases = [
-      { literal: "0.00", direction: 1 as const, options: { numericStep: 1, numericMin: 1e-7 }, expected: "0.0000001" },
-      { literal: "-1.00", direction: 1 as const, options: { numericStep: 1, numericMin: -1e-7 }, expected: "-0.0000001" },
-      { literal: "1.00", direction: -1 as const, options: { numericStep: 1, numericMax: 1e-7 }, expected: "0.0000001" },
-      { literal: "0.00", direction: -1 as const, options: { numericStep: 1, numericMax: -1e-7 }, expected: "-0.0000001" },
-      { literal: "0", direction: 1 as const, options: { numericStep: 1, numericMin: 1e21 }, expected: "1000000000000000000000" },
-      { literal: "0", direction: -1 as const, options: { numericStep: 1, numericMax: -1e21 }, expected: "-1000000000000000000000" }
+      { literal: "0.00", direction: 1 as const, suffix: "(min: 1e-7)", expected: "0.0000001" },
+      { literal: "-1.00", direction: 1 as const, suffix: "(min: -1e-7)", expected: "-0.0000001" },
+      { literal: "1.00", direction: -1 as const, suffix: "(max: 1e-7)", expected: "0.0000001" },
+      { literal: "0.00", direction: -1 as const, suffix: "(max: -1e-7)", expected: "-0.0000001" },
+      { literal: "0", direction: 1 as const, suffix: "(min: 1e21)", expected: "1000000000000000000000" },
+      { literal: "0", direction: -1 as const, suffix: "(max: -1e21)", expected: "-1000000000000000000000" }
     ];
-    for (const { literal, direction, options, expected } of cases) {
-      const result = resolveTypedValueStep(literal, { kind: "number" }, { from: 0, to: literal.length }, collapsedAt(0), direction, options);
+    for (const { literal, direction, suffix, expected } of cases) {
+      const result = resolveTypedValueStep(literal + suffix, { kind: "number" }, { from: 0, to: literal.length + suffix.length }, collapsedAt(0), direction);
       expect(result?.insert).toBe(expected);
       expect(result?.insert).not.toMatch(/e/i);
       expect(findNumericExpressionLiteralSpanAt(result?.insert ?? "", { start: 0, end: 0 })).toEqual({ start: 0, end: expected.length });

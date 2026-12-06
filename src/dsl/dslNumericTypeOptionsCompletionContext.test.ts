@@ -33,7 +33,7 @@ describe("numericLiteralOptionCompletionContextAt", () => {
   it("recognizes nested geometry and width suffixes, not legacy type options", () => {
     for (const source of ["point P = coordinate(x: 5(m", "width: 1.5px(m"]) {
       expect(dslCompletionContextAt(source, source.length)).toMatchObject({
-        kind: "numericTypeOption", options: ["step", "min", "max"], from: source.length - 1, to: source.length
+        kind: "numericLiteralOption", options: ["step", "min", "max"], from: source.length - 1, to: source.length
       });
     }
     for (const source of ["const V: number(", "const V: number = pi(", 'const X: string = "5(', "point P = coordinate(x: ref5("]) {
@@ -49,11 +49,11 @@ describe("numericLiteralOptionCompletionContextAt", () => {
     ]) {
       const start = source.indexOf("(m") + 1;
       expect(dslCompletionContextAt(source, start + 1), source).toMatchObject({
-        kind: "numericTypeOption", options: ["step", "min", "max"], from: start, to: start + 1
+        kind: "numericLiteralOption", options: ["step", "min", "max"], from: start, to: start + 1
       });
     }
     const quoted = 'text T = label(text: "inert 5(m)", anchor: none, size: 3)';
-    expect(dslCompletionContextAt(quoted, quoted.indexOf("(m") + 2)?.kind).not.toBe("numericTypeOption");
+    expect(dslCompletionContextAt(quoted, quoted.indexOf("(m") + 2)?.kind).not.toBe("numericLiteralOption");
   });
 
   it("does not complete inside a trailing comment", () => {

@@ -126,7 +126,6 @@ describe("createCadElement", () => {
       name: "分点AB",
       type: "divisionPoint",
       activity: "visible",
-      numericParameterSteps: { ratio: 0.01 },
       startPoint: { mode: "reference", pointId: "point-a" },
       endPoint: { mode: "reference", pointId: "point-b" },
       placement: { kind: "ratio", value: 0.5 }
@@ -139,7 +138,6 @@ describe("createCadElement", () => {
       name: "AB分点",
       type: "lineDivisionPoint",
       activity: "visible",
-      numericParameterSteps: { ratio: 0.01 },
       endpoint: { lineId: "line-ab", endpointKey: "start" },
       placement: { kind: "ratio", value: 0.5 }
     });

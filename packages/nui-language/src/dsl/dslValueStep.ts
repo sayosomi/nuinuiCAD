@@ -1,10 +1,9 @@
 import {
   defaultNumericParameterStep,
-  findParameterDefinition,
-  getNumericParameterStep
+  findParameterDefinition
 } from "../parameters/parameterDefinitions";
 import type { CadElement } from "../types/geometry";
-import { findNumericExpressionLiteralSpanAt } from "../geometry/numericExpressionLiteralSpan";
+import { findAuthoredNumericExpressionLiteralSpanAt } from "../geometry/numericExpressionLiteralSpan";
 import { resolveParameterTargetAt, type DslParameterSpanContext } from "./dslParameterSpans";
 import type { DslSpan } from "./dslTypes";
 
@@ -86,6 +85,65 @@ export const stepDslNumericLiteral = (
   return Number.isFinite(Number(next)) ? next : null;
 };
 
+/** Formats a finite JavaScript number as the exponent-free DSL numeric grammar requires. */
+const finiteDslNumericLiteral = (value: number): string | null => {
+  if (!Number.isFinite(value)) return null;
+  const source = `${value}`;
+  const exponentMarker = source.search(/e/i);
+  if (exponentMarker < 0) return source;
+
+  const sign = source.startsWith("-") ? "-" : "";
+  const unsigned = sign ? source.slice(1) : source;
+  const [coefficient, exponentText] = unsigned.split(/e/i);
+  const exponent = Number(exponentText);
+  if (!coefficient || !Number.isInteger(exponent)) return null;
+  const [integer, fraction = ""] = coefficient.split(".");
+  const digits = `${integer}${fraction}`.replace(/^0+/, "") || "0";
+  const decimalIndex = integer.length + exponent;
+  if (decimalIndex <= 0) return `${sign}0.${"0".repeat(-decimalIndex)}${digits}`;
+  if (decimalIndex >= digits.length) return `${sign}${digits}${"0".repeat(decimalIndex - digits.length)}`;
+  return `${sign}${digits.slice(0, decimalIndex)}.${digits.slice(decimalIndex)}`;
+};
+
+export const steppedNumberWithinBounds = (
+  literal: string,
+  step: number,
+  direction: DslValueStepDirection,
+  min?: number,
+  max?: number
+): string | null => {
+  const current = Number(literal);
+  if (!Number.isFinite(current)) return null;
+
+  // An initially out-of-range value may only move toward the allowed interval.
+  // This prevents a right step from decreasing || a left step from increasing.
+  if (min !== undefined && current < min) return direction > 0 ? finiteDslNumericLiteral(min) : null;
+  if (max !== undefined && current > max) return direction < 0 ? finiteDslNumericLiteral(max) : null;
+
+  const stepped = stepDslNumericLiteral(literal, step, direction);
+  if (stepped === null) return null;
+  const next = Number(stepped);
+  if (!Number.isFinite(next)) return null;
+  if (min !== undefined && next < min) return finiteDslNumericLiteral(min);
+  if (max !== undefined && next > max) return finiteDslNumericLiteral(max);
+  return stepped;
+};
+
+/** Shared numeric edit for browser paths that have already proven the value region. */
+export const resolveDslNumericLiteralStep = (
+  expression: string,
+  selection: DslSpan,
+  direction: DslValueStepDirection
+) => {
+  const authored = findAuthoredNumericExpressionLiteralSpanAt(expression, selection);
+  if (!authored) return null;
+  const { valueSpan: span, metadata } = authored;
+  const options = metadata?.options;
+  const current = expression.slice(span.start, span.end);
+  const insert = steppedNumberWithinBounds(current, options?.step ?? defaultNumericParameterStep, direction, options?.min, options?.max);
+  return insert !== null && insert !== current ? { ...span, insert } : null;
+};
+
 export const choiceAfterStep = (
   value: string,
   options: readonly string[],
@@ -124,20 +182,15 @@ export const resolveDslValueStep = (
   if (!definition || definition.kind === "number") {
     const expressionSpan = quotedExpressionSpan(lineText, target);
     if (!expressionSpan) return null;
-    const literal = findNumericExpressionLiteralSpanAt(
+    const literal = resolveDslNumericLiteralStep(
       lineText.slice(expressionSpan.start, expressionSpan.end),
-      { start: selection.start - expressionSpan.start, end: selection.end - expressionSpan.start }
+      { start: selection.start - expressionSpan.start, end: selection.end - expressionSpan.start },
+      direction
     );
     if (!literal) return null;
     const from = expressionSpan.start + literal.start;
     const to = expressionSpan.start + literal.end;
-    const literalValue = lineText.slice(from, to);
-    const insert = stepDslNumericLiteral(
-      literalValue,
-      definition ? getNumericParameterStep(element, definition.key) : defaultNumericParameterStep,
-      direction
-    );
-    if (insert === null || insert === literalValue) return null;
+    const { insert } = literal;
     return {
       parameterKey: target.parameterKey,
       from,

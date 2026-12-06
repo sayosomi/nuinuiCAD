@@ -105,12 +105,12 @@ describe("SourceEditor editor-native value step commands", () => {
     parent.remove();
   });
 
-  it("steps one literal within a numeric expression with the parameter step and keeps repeat Undo semantics", () => {
+  it("steps one literal within a numeric expression with the literal step and keeps repeat Undo semantics", () => {
     const expressionSource = [
       "nui 1",
       "const 変数1: number = 10",
       "point A = coordinate(x: 0, y: 0)",
-      'point B = offset(from: A, dx: 変数1 * 2, dy: 0, steps: [dx: 0.25])'
+      'point B = offset(from: A, dx: 変数1 * 2(step: 0.25), dy: 0)'
     ].join("\n");
     const { controller, parent, view } = openEditor(expressionSource);
     const two = view.state.doc.toString().indexOf("* 2") + 2;

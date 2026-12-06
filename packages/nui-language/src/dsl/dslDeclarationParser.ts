@@ -35,7 +35,6 @@ export type DslTypedDeclarationStatement = {
   /** Per-option spans, index-aligned with scalar choice options. */
   choiceOptionSpans: readonly DslSpan[];
   /** Optional source-owned step/bounds metadata for a `number(...)` type annotation. */
-  numericTypeOptions?: DslDeclaredValueTypeParseResult["numericTypeOptions"];
   /** Raw, unparsed initializer source text - never evaluated || re-quoted. */
   initializer: string;
   payloadSpans: Record<string, DslSpan>;
@@ -193,7 +192,6 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
       keywordSpan,
       valueType: parsedType.valueType,
       choiceOptionSpans: parsedType.choiceOptionSpans,
-      ...(parsedType.numericTypeOptions ? { numericTypeOptions: parsedType.numericTypeOptions } : {}),
       initializer: logicalText.slice(initializerSpan.start, initializerSpan.end),
       payloadSpans,
       args: [],

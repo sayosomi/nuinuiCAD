@@ -41,7 +41,6 @@ export const pureGeometryValueConstructionCandidates = (
 const userFacingCommonArgumentNames = new Set([
   "enabled",
   "visible",
-  "steps",
 ]);
 
 /**

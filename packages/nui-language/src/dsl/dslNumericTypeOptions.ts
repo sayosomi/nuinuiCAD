@@ -1,25 +1,25 @@
 import type { DslSpan } from "./dslTypes";
 
-/** Source-owned stepping metadata for a typed `number(...)` declaration. */
-export type DslNumericTypeOptions = {
+/** Options belonging to one numeric literal (not its declared type). */
+export type DslNumericLiteralOptions = {
   step?: number;
   min?: number;
   max?: number;
 };
 
-export type DslNumericTypeOptionDiagnostic = {
+export type DslNumericLiteralOptionDiagnostic = {
   message: string;
   span: DslSpan;
-  code: "invalid-number-type-options";
+  code: "invalid-number-literal-options";
 };
 
-export type DslNumericTypeOptionsParseResult = {
-  options: DslNumericTypeOptions | null;
-  diagnostics: DslNumericTypeOptionDiagnostic[];
+export type DslNumericLiteralOptionsParseResult = {
+  options: DslNumericLiteralOptions | null;
+  diagnostics: DslNumericLiteralOptionDiagnostic[];
   optionSpans?: readonly DslNumericOptionSpan[];
 };
 
-export type DslNumericOptionSpan = { key: keyof DslNumericTypeOptions; keySpan: DslSpan; valueSpan: DslSpan };
+export type DslNumericOptionSpan = { key: keyof DslNumericLiteralOptions; keySpan: DslSpan; valueSpan: DslSpan };
 
 const numericLiteral = /^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:e[+-]?\d+)?$/i;
 
@@ -50,37 +50,36 @@ const splitCommas = (source: string, span: DslSpan) => {
   return parts;
 };
 
-const diagnostic = (message: string, span: DslSpan): DslNumericTypeOptionDiagnostic => ({
+const diagnostic = (message: string, span: DslSpan): DslNumericLiteralOptionDiagnostic => ({
   message,
   span,
-  code: "invalid-number-type-options"
+  code: "invalid-number-literal-options"
 });
 
-/** Parses only the `(...)` portion of a `number(...)` type annotation. */
-export const parseDslNumericTypeOptions = (
+/** Validates only the option suffix whose opening delimiter belongs to a numeric literal. */
+export const parseDslNumericLiteralOptions = (
   source: string,
-  typeSpan: DslSpan
-): DslNumericTypeOptionsParseResult => {
-  const diagnostics: DslNumericTypeOptionDiagnostic[] = [];
-  const openAt = source.indexOf("(", typeSpan.start);
-  const open = openAt >= typeSpan.end ? -1 : openAt;
-  const close = open < 0 ? -1 : matchingClose(source, open, typeSpan.end);
+  suffixSpan: DslSpan
+): DslNumericLiteralOptionsParseResult => {
+  const diagnostics: DslNumericLiteralOptionDiagnostic[] = [];
+  const open = source[suffixSpan.start] === "(" ? suffixSpan.start : -1;
+  const close = open < 0 ? -1 : matchingClose(source, open, suffixSpan.end);
   if (open < 0 || close < 0) {
-    return { options: null, diagnostics: [diagnostic("number の「(」が閉じられていません。", typeSpan)] };
+    return { options: null, diagnostics: [diagnostic("数値リテラルの「(」が閉じられていません。", suffixSpan)] };
   }
-  if (close !== typeSpan.end - 1) {
+  if (close !== suffixSpan.end - 1) {
     return {
       options: null,
-      diagnostics: [diagnostic("number(...) の後に余分なトークンがあります。", trimSpan(source, close + 1, typeSpan.end))]
+      diagnostics: [diagnostic("数値リテラルの設定の後に余分なトークンがあります。", trimSpan(source, close + 1, suffixSpan.end))]
     };
   }
 
   const inner = trimSpan(source, open + 1, close);
   if (inner.start === inner.end) {
-    return { options: null, diagnostics: [diagnostic("number(...) には step、min、max のいずれかを指定してください。", { start: open, end: close + 1 })] };
+    return { options: null, diagnostics: [diagnostic("数値リテラルには step、min、max のいずれかを指定してください。", { start: open, end: close + 1 })] };
   }
 
-  const options: DslNumericTypeOptions = {};
+  const options: DslNumericLiteralOptions = {};
   const seen = new Set<string>();
   const optionSpans: DslNumericOptionSpan[] = [];
   for (const part of splitCommas(source, inner)) {
@@ -89,15 +88,15 @@ export const parseDslNumericTypeOptions = (
     const valueSpan = trimSpan(source, colon < 0 ? part.end : colon + 1, part.end);
     const key = source.slice(keySpan.start, keySpan.end);
     if (colon < 0 || colon >= part.end || keySpan.start === keySpan.end || valueSpan.start === valueSpan.end) {
-      diagnostics.push(diagnostic("number の設定は key: 数値 で指定してください。", part));
+      diagnostics.push(diagnostic("数値リテラルの設定は key: 数値 で指定してください。", part));
       continue;
     }
     if (key !== "step" && key !== "min" && key !== "max") {
-      diagnostics.push(diagnostic(`number の設定として ${key} は使用できません。`, keySpan));
+      diagnostics.push(diagnostic(`数値リテラルの設定として ${key} は使用できません。`, keySpan));
       continue;
     }
     if (seen.has(key)) {
-      diagnostics.push(diagnostic(`number の設定 ${key} が重複しています。`, keySpan));
+      diagnostics.push(diagnostic(`数値リテラルの設定 ${key} が重複しています。`, keySpan));
       continue;
     }
     seen.add(key);
@@ -116,18 +115,7 @@ export const parseDslNumericTypeOptions = (
   }
 
   if (options.min !== undefined && options.max !== undefined && options.min > options.max) {
-    diagnostics.push(diagnostic("min は max 以下にしてください。", typeSpan));
+    diagnostics.push(diagnostic("min は max 以下にしてください。", suffixSpan));
   }
   return diagnostics.length === 0 ? { options, diagnostics, optionSpans } : { options: null, diagnostics };
-};
-
-/** Canonical `number(...)` text. Presence && output order are source-contractual. */
-export const serializeDslNumericType = (options?: DslNumericTypeOptions): string => {
-  if (!options || (options.step === undefined && options.min === undefined && options.max === undefined)) return "number";
-  const fields = [
-    options.step === undefined ? null : `step: ${options.step}`,
-    options.min === undefined ? null : `min: ${options.min}`,
-    options.max === undefined ? null : `max: ${options.max}`
-  ].filter((field): field is string => field !== null);
-  return `number(${fields.join(", ")})`;
 };

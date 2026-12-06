@@ -176,7 +176,6 @@ describe("rename propagation reference-form coverage", () => {
       "point OnUser = onLine(",
       "  from: L.end,",
       "  distance: 1,",
-      "  steps: [ratio: 0.01],",
       ")",
       "point PropertyUser = offset(",
       "  from: A,",
@@ -189,7 +188,7 @@ describe("rename propagation reference-form coverage", () => {
       source,
       targetName: "L",
       newName: "Seam",
-      changedLineNumbers: [11, 17, 22, 27, 33]
+      changedLineNumbers: [11, 17, 22, 27, 32]
     });
 
     expect(after).toContain("// unchanged comment");

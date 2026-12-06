@@ -151,10 +151,8 @@ describe("DSL nui 1 compiler argument application", () => {
 
     const curve = applyArgs(sample("bezierCurve"), constructionFor("curve", "bezier")!, [
       arg("start", "A"), arg("end", "B"), arg("intermediates", "[knot(point: C, angle: 45, incoming: 20, outgoing: 25)]"),
-      arg("steps", "[startHandleLength: 0.5; endHandleLength: 2]"),
     ], resolvers);
     expect(curve.element).toMatchObject({
-      numericParameterSteps: { startHandleLength: 0.5, endHandleLength: 2 },
       intermediatePoints: [expect.objectContaining({ id: "generated-mid", point: referenceAnchor("p3"), handleAngleDeg: 45 })],
     });
 
@@ -305,21 +303,6 @@ describe("DSL nui 1 compiler argument application", () => {
     expect(invalidSingle.element).toMatchObject({ baseLineId: "AB.length", splitPoint: derivedAnchor("l1", "start") });
     expect(invalidSingle.diagnostics).toEqual([
       expect.objectContaining({ code: "invalid-source-reference", severity: "error" })
-    ]);
-  });
-
-  it("reports invalid step values without mutating the input element", () => {
-    const input = sample("freePoint");
-    const result = applyArgs(input, constructionFor("point", "coordinate")!, [
-      arg("steps", "[x: 0]"),
-    ], resolvers);
-    expect(result.diagnostics).toEqual([
-      expect.objectContaining({
-        severity: "error",
-        code: "invalid-numeric-parameter-steps",
-        presentation: { key: "diagnostic.invalid-numeric-parameter-steps" },
-        message: "steps は parameter:positiveNumber の一覧で指定してください。"
-      })
     ]);
   });
 
