@@ -678,6 +678,12 @@ impl ScalarMutationResolver<'_> {
                     }
                     Visit::Enter(index) => {
                         let version = &self.program.versions[index];
+                        // Do not release input slots across an unselected or
+                        // not-yet-selected statement branch.
+                        if !self.for_group_control_active(version) {
+                            blocked.insert(version.binding_id.clone());
+                            continue;
+                        }
                         reaches_input |= is_input(&version.binding_id);
                         if ready.contains(&index)
                             || (executed.contains(&index) && is_input(&version.binding_id))
@@ -771,20 +777,7 @@ impl ScalarMutationResolver<'_> {
             }) {
             loop_versions
                 .iter()
-                .copied()
-                .filter_map(|index| {
-                    let version = &self.program.versions[index];
-                    version
-                        .control
-                        .get("ownerChain")
-                        .and_then(Value::as_array)
-                        .is_some_and(|chain| {
-                            chain.iter().all(|owner| {
-                                owner.get("kind").and_then(Value::as_str) == Some("forGroup")
-                            })
-                        })
-                        .then(|| (version.binding_id.clone(), index))
-                })
+                .map(|&index| (self.program.versions[index].binding_id.clone(), index))
                 .collect()
         } else {
             HashMap::new()

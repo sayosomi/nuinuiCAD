@@ -301,6 +301,75 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it("resolves a forward input in the selected statement branch of a Module frame only", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Pattern() {",
+      "  for i in range(min: 2, max: 4, step: 2) {",
+      "    if (i == 2) {",
+      "      point Upper = coordinate(x: Lower.input.x + 1, y: 0)",
+      "      point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
+      "    } else {",
+      "      point Other = coordinate(x: i * 10, y: 1)",
+      "    }",
+      "  }",
+      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "}",
+      "instance I = Pattern()"
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect.soft(engine.errors).toEqual([]);
+      const values = [...engine.computedGeometry.values()].flatMap(geometry =>
+        geometry.kind === "point" && geometry.x !== 0 ? [[geometry.x, geometry.y]] : []
+      ).sort((left, right) => left[0]! - right[0]!);
+      expect.soft(values).toEqual([[8, 0], [40, 1]]);
+    }
+  });
+
+  it("preserves a live sibling geometry dependency beside a Module frame input", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Pattern() {",
+      "  for i in range(min: 2, max: 4, step: 2) {",
+      "    point Sibling = coordinate(x: i * 10, y: 1)",
+      "    point Upper = coordinate(x: Lower.input.x + Sibling.x, y: 2)",
+      "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
+      "  }",
+      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "}",
+      "instance I = Pattern()"
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect.soft(engine.errors).toEqual([]);
+      expect.soft([...engine.computedGeometry.values()].flatMap(geometry =>
+        geometry.kind === "point" && geometry.y === 2 ? [geometry.x] : []
+      ).sort((left, right) => left - right)).toEqual([27, 49]);
+    }
+  });
+
+  it.each(["i + 5", "Lower.input.x"])("keeps a generated Module geometry cycle through %s", input => {
+    const source = [
+      "nui 1",
+      "module Pattern() {",
+      "  for i in range(min: 2, max: 4, step: 2) {",
+      "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
+      `    point Upper = coordinate(x: ${input} + SecondRead.x, y: 0)`,
+      "    point SecondRead = coordinate(x: Upper.x, y: 0)",
+      "  }",
+      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "}",
+      "instance I = Pattern()"
+    ].join("\n");
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    expect(compiled.diagnostics.map(d => d.code)).toContain("dependency-cycle");
+  });
+
   it("does not add final-geometry edges for mutually independent root inputs", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

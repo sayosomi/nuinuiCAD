@@ -405,8 +405,10 @@ export const evaluateElements = (
   const frameInputIdsByOwner = new Map<string, Set<BindingId>>();
   for (const version of options.bindingVersions?.versions ?? []) {
     if (!version.bindingId.startsWith("binding:numeric-construction-input:")) continue;
-    const owner = version.control.ownerChain.at(-1);
-    if (owner?.kind !== "forGroup") continue;
+    // The innermost enclosing loop owns the slot even when a statement
+    // condition is the innermost control owner.
+    const owner = [...version.control.ownerChain].reverse().find(candidate => candidate.kind === "forGroup");
+    if (!owner) continue;
     const ids = frameInputIdsByOwner.get(owner.ownerStatementId) ?? new Set<BindingId>();
     ids.add(version.bindingId);
     frameInputIdsByOwner.set(owner.ownerStatementId, ids);
@@ -2498,7 +2500,9 @@ export const evaluateElements = (
             return conditionValue === undefined ? null : conditionValue === 0 ? "else" : "then";
           })();
       conditionalGroupStates.set(element.id, activeBranch);
-      const ownerStatementId = options.conditionalOwnerStatementIdByElementId?.get((sourceElement ?? element).id);
+      const templateId = (sourceElement ?? element).id;
+      const ownerStatementId = options.moduleConditionalOwnerStatementIdByElementId?.get(templateId) ??
+        options.conditionalOwnerStatementIdByElementId?.get(templateId);
       // A module conditional may guard geometry-only output and therefore have
       // no scalar version in the linear mutation graph. Its branch state still
       // controls descendant evaluation, but it has no mutation frame to

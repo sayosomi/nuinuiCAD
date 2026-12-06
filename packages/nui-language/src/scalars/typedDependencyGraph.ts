@@ -1246,6 +1246,14 @@ export const buildTypedDependencyGraph = ({
 
   const elementStatementIndex = new Map<ElementId, number>();
   for (const [statementIndex, elementId] of elementIdByStatementIndex) elementStatementIndex.set(elementId, statementIndex);
+  // An ordinary property read of a generated sibling is represented by
+  // its template identity, not elementId. Its result/stage edge must survive
+  // when the same typed expression also reads an independent authored slot.
+  const sameFrameGeometryPropertyOwner = (reference: TypedDependencyGeometryPropertyNode) =>
+    !reference.forGroupInputBindingId && !reference.forGroupOccurrenceIndex
+      ? reference.forGroupOccurrenceTemplateElementId
+      : undefined;
+
   const addIndexedInputOwnerDependency = (
     from: TypedDependencyEndpoint,
     reference: TypedDependencyGeometryPropertyNode,
@@ -1282,11 +1290,12 @@ export const buildTypedDependencyGraph = ({
     for (const reference of geometryPropertiesIn(statement.declaration.initializer)) {
       if (addIndexedInputOwnerDependency(from, reference)) continue;
       const requiredness = reference.lazy ? "conditional" : "required";
-      if (reference.elementId && reference.targetSourceOrder !== null) {
+      const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
+      if (ownerId && reference.targetSourceOrder !== null) {
         deferredStageEdges.push({
           kind: "geometry-property",
           from,
-          ownerId: reference.elementId,
+          ownerId,
           stagePath: reference.stagePath ?? ["final"],
           span: reference.span,
           requiredness,
@@ -1625,11 +1634,12 @@ export const buildTypedDependencyGraph = ({
     }
     if (source.typedExpression) for (const reference of geometryPropertiesIn(source.typedExpression)) {
       if (addIndexedInputOwnerDependency(elementEndpoint(elementsById, elementId, statementIndex), reference, key)) continue;
-      if (reference.elementId) {
+      const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
+      if (ownerId) {
         deferredStageEdges.push({
           kind: "geometry-property",
           from: elementEndpoint(elementsById, elementId, statementIndex),
-          ownerId: reference.elementId,
+          ownerId,
           stagePath: reference.stagePath ?? ["final"],
           span: reference.span,
           requiredness: reference.lazy ? "conditional" : "required",

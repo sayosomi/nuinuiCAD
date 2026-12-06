@@ -670,8 +670,7 @@ export const createIncrementalLinearMutationEvaluator = (
     const isInputSlot = (version: BindingVersion) => version.bindingId.startsWith("binding:numeric-construction-input:");
     const activeBindingPrerequisites = plan.activeBindingPrerequisites;
     const loopBindingVersions = activeBindingPrerequisites && loopVersions.some(isInputSlot)
-      ? new Map(loopVersions.filter(version => version.control.ownerChain.every(owner => owner.kind === "forGroup"))
-          .map(version => [version.bindingId, version]))
+      ? new Map(loopVersions.map(version => [version.bindingId, version]))
       : undefined;
     const executed = new Set<BindingVersionId>();
     const executeOnce = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
@@ -706,6 +705,12 @@ export const createIncrementalLinearMutationEvaluator = (
             }
           } else if (step.kind === "enter") {
             const { version } = step;
+            // Only a statement branch already selected in this frame may
+            // release its hidden input slot ahead of the source cursor.
+            if (activeControl(version, true) !== "active") {
+              blocked.add(version.bindingId);
+              continue;
+            }
             reachesInput ||= isInputSlot(version);
             if (ready.has(version.id) || (executed.has(version.id) && isInputSlot(version))) continue;
             if (visiting.has(version.id)) return;
