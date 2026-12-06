@@ -629,64 +629,102 @@ impl ScalarMutationResolver<'_> {
         loop_bindings: &HashMap<String, usize>,
         executed: &mut HashSet<usize>,
         endpoint_id: String,
+        source_order: usize,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
     ) -> Result<(), ForGroupExecutionError> {
         if loop_bindings.is_empty() {
             return Ok(());
         }
-        // Walk the compiler graph in postorder; do not re-resolve DSL names
-        // or move geometry events. Only a closure containing a not-yet-run
-        // authored input can be released before its source event.
+        // Resolve guards against this iteration, then release only the
+        // canonical prerequisite closure containing an authored input.
         enum Visit {
-            Dependencies(String),
+            Dependencies(String, usize),
             Enter(usize),
             Exit(usize),
         }
-        let mut stack = vec![Visit::Dependencies(endpoint_id)];
-        let mut visiting = HashSet::new();
-        let mut ready = HashSet::new();
-        let mut ordered = Vec::new();
-        while let Some(step) = stack.pop() {
-            match step {
-                Visit::Dependencies(endpoint) => {
-                    stack.extend(
-                        graph
-                            .active_direct_binding_dependencies(&endpoint, branch_selections)
-                            .into_iter()
-                            .rev()
-                            .filter_map(|id| loop_bindings.get(id).copied().map(Visit::Enter)),
-                    );
-                }
-                Visit::Enter(index) => {
-                    if executed.contains(&index) || ready.contains(&index) {
-                        continue;
+        let is_input = |id: &str| id.starts_with("binding:numeric-construction-input:");
+        loop {
+            let mut stack = vec![Visit::Dependencies(endpoint_id.clone(), source_order)];
+            let mut visiting = HashSet::new();
+            let mut ready = HashSet::new();
+            let mut adjacency = HashMap::new();
+            let mut blocked = HashSet::new();
+            let mut ordered = Vec::new();
+            let mut reaches_input = false;
+            while let Some(step) = stack.pop() {
+                match step {
+                    Visit::Dependencies(endpoint, order) => {
+                        let (bindings, pending) = graph.frame_direct_binding_dependencies(
+                            &endpoint,
+                            branch_selections,
+                            |expression| {
+                                self.evaluate_frame_expression(
+                                    expression,
+                                    order,
+                                    environment,
+                                    state,
+                                )
+                            },
+                        );
+                        stack.extend(
+                            bindings
+                                .iter()
+                                .rev()
+                                .filter_map(|id| loop_bindings.get(*id).copied().map(Visit::Enter)),
+                        );
+                        adjacency.insert(endpoint, (bindings, pending));
                     }
-                    if !visiting.insert(index) {
-                        return Ok(());
+                    Visit::Enter(index) => {
+                        let version = &self.program.versions[index];
+                        reaches_input |= is_input(&version.binding_id);
+                        if ready.contains(&index)
+                            || (executed.contains(&index) && is_input(&version.binding_id))
+                        {
+                            continue;
+                        }
+                        if !visiting.insert(index) {
+                            return Ok(());
+                        }
+                        stack.push(Visit::Exit(index));
+                        stack.push(Visit::Dependencies(
+                            format!("binding:{}", version.binding_id),
+                            version.source_order,
+                        ));
                     }
-                    stack.push(Visit::Exit(index));
-                    stack.push(Visit::Dependencies(format!(
-                        "binding:{}",
-                        self.program.versions[index].binding_id
-                    )));
-                }
-                Visit::Exit(index) => {
-                    visiting.remove(&index);
-                    ready.insert(index);
-                    ordered.push(index);
+                    Visit::Exit(index) => {
+                        visiting.remove(&index);
+                        ready.insert(index);
+                        if executed.contains(&index) {
+                            continue;
+                        }
+                        let binding_id = &self.program.versions[index].binding_id;
+                        if adjacency.get(&format!("binding:{binding_id}")).is_some_and(
+                            |(bindings, pending)| {
+                                *pending || bindings.iter().any(|id| blocked.contains(*id))
+                            },
+                        ) {
+                            blocked.insert(binding_id.clone());
+                        } else {
+                            ordered.push(index);
+                        }
+                    }
                 }
             }
-        }
-        if ordered.iter().any(|&index| {
-            self.program.versions[index]
-                .binding_id
-                .starts_with("binding:numeric-construction-input:")
-        }) {
+            if !reaches_input || ordered.is_empty() {
+                break;
+            }
             for index in ordered {
                 if executed.insert(index) {
                     self.execute_for_group_version(index, environment, state)?;
                 }
+            }
+            if blocked.is_empty()
+                && !adjacency
+                    .get(&endpoint_id)
+                    .is_some_and(|(_, pending)| *pending)
+            {
+                break;
             }
         }
         Ok(())
@@ -850,6 +888,7 @@ impl ScalarMutationResolver<'_> {
                         &loop_bindings,
                         &mut executed,
                         endpoint,
+                        self.program.versions[version_index_in_program].source_order,
                         environment,
                         state,
                     )?;
@@ -874,6 +913,7 @@ impl ScalarMutationResolver<'_> {
                     &loop_bindings,
                     &mut executed,
                     endpoint,
+                    context.statement.source_order(),
                     environment,
                     state,
                 )?;
@@ -1024,27 +1064,37 @@ impl ScalarMutationResolver<'_> {
         environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
     ) -> ScalarEvaluation {
+        let evaluation =
+            self.evaluate_frame_expression(expression, source_order, environment, state);
+        result_for_declared_type(evaluation, declared_type, binding_id)
+    }
+
+    fn evaluate_frame_expression(
+        &self,
+        expression: &super::super::types::TypedScalarExpression,
+        source_order: usize,
+        environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
+        state: &mut EvaluationState,
+    ) -> ScalarEvaluation {
         let resolver = ForGroupExecutionBindingResolver {
             resolver: self,
             environment,
         };
         let mut execution =
             super::super::expression_evaluator::ExpressionEvaluation::new(expression);
-        let evaluation =
-            crate::evaluation::scalar_expression_runtime::drive_expression_geometry_demands(
-                &resolver,
-                state,
-                |state| {
-                    let lookup = ForGroupExecutionEvaluationEnvironment {
-                        resolver: self,
-                        environment,
-                        state,
-                        source_order,
-                    };
-                    execution.resume(&lookup)
-                },
-            );
-        result_for_declared_type(evaluation, declared_type, binding_id)
+        crate::evaluation::scalar_expression_runtime::drive_expression_geometry_demands(
+            &resolver,
+            state,
+            |state| {
+                let lookup = ForGroupExecutionEvaluationEnvironment {
+                    resolver: self,
+                    environment,
+                    state,
+                    source_order,
+                };
+                execution.resume(&lookup)
+            },
+        )
     }
 }
 

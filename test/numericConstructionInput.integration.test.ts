@@ -475,6 +475,45 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it.each([
+    ["earlier read, then forward const", [
+      "  point First = coordinate(x: Lower.input.x, y: 0)",
+      "  point Use = coordinate(x: Later, y: 0)",
+      "  const Later: number = Lower.input.x + 1"
+    ], [8, 10]],
+    ["frame-selected arm", [
+      "  point Use = coordinate(x: if (i == 2) { Lower.input.x } else { 200 }, y: 0)"
+    ], [7, 200]],
+    ["controller reading one forward input and its selected arm reading another", [
+      "  point Use = coordinate(x: if (Lower.input.x == 7) { Lower.input.y } else { 200 }, y: 0)"
+    ], [20, 200]],
+    ["selected arm via a forward const", [
+      "  const Selected: number = if (i == 2) { Later } else { 200 }",
+      "  point Use = coordinate(x: Selected, y: 0)",
+      "  const Later: number = Lower.input.x + 1"
+    ], [8, 200]]
+  ] as const)("keeps authored input scheduling correct with %s", async (_name, statements, expected) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "for i in range(min: 2, max: 4, step: 2) {",
+      ...statements,
+      "  point Lower = coordinate(x: i + 5, y: i * 10, enabled: false)",
+      "}"
+    ].join("\n"));
+    const template = fixture.elements.find(element => element.name === "Use");
+    if (!template) throw new Error("Missing Use template");
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect.soft(engine.errors).toEqual([]);
+      const rows = engine.forGroupGeneratedRows?.filter(row => row.templateElementId === template.id);
+      expect.soft(rows?.map(row => engine.computedGeometry.get(row.generatedElementId))).toMatchObject(
+        expected.map(x => ({ kind: "point", x, y: 0 }))
+      );
+    }
+  });
+
   it("uses the selected generated input, not the index or resulting geometry", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::scalars::{
-    validate_typed_expression_payload, ScalarDocumentBindingResolver, ScalarValue,
-    TypedScalarExpression,
+    validate_typed_expression_payload, ScalarDocumentBindingResolver, ScalarEvaluation,
+    ScalarValue, TypedScalarExpression,
 };
 use super::types::{DependencyError, ElementId, EvaluationState, GeometryValueOccurrence};
 
@@ -641,19 +641,67 @@ impl ConditionalDependencyGraph {
             .collect()
     }
 
-    pub(crate) fn active_direct_binding_dependencies<'a>(
+    pub(crate) fn frame_direct_binding_dependencies<'a>(
         &'a self,
         endpoint_id: &str,
         branch_selections: &HashMap<String, String>,
-    ) -> Vec<&'a str> {
-        self.geometry_prerequisite_index_by_key
+        mut evaluate_controller: impl FnMut(&TypedScalarExpression) -> ScalarEvaluation,
+    ) -> (Vec<&'a str>, bool) {
+        let mut bindings = Vec::new();
+        let mut pending = false;
+        for entry in self
+            .geometry_prerequisite_index_by_key
             .get(endpoint_id)
             .into_iter()
             .flat_map(|index| &self.geometry_prerequisite_nodes[*index].outgoing)
-            .map(|entry| &self.edges[entry.edge_index])
-            .filter(|edge| edge.to.kind == "binding" && edge_is_active(edge, branch_selections))
-            .map(|edge| edge.to.id.as_str())
-            .collect()
+        {
+            let edge = &self.edges[entry.edge_index];
+            if edge.to.kind != "binding" {
+                continue;
+            }
+            let active = edge.requiredness.as_deref() != Some("conditional")
+                || edge.activation.as_ref().is_none_or(|activation| {
+                    activation.guards.iter().all(|guard| {
+                        match guard.static_selection.as_deref() {
+                            Some("selected") => return true,
+                            Some("unselected") => return false,
+                            _ => {}
+                        }
+                        if let Some(expression) =
+                            guard.controller_expression.as_ref().filter(|_| {
+                                guard.controller_kind.as_deref() != Some("geometry-value-coalesce")
+                            })
+                        {
+                            match evaluate_controller(expression) {
+                                ScalarEvaluation::Ok { value, .. } => {
+                                    let branch =
+                                        if matches!(guard.branch.as_str(), "left" | "right") {
+                                            "right"
+                                        } else {
+                                            &guard.branch
+                                        };
+                                    branch_for_controller_value(
+                                        &value,
+                                        &HashSet::from([branch.to_owned()]),
+                                    )
+                                    .as_deref()
+                                        == Some(guard.branch.as_str())
+                                }
+                                ScalarEvaluation::Error { .. } => {
+                                    pending = true;
+                                    false
+                                }
+                            }
+                        } else {
+                            branch_selections.get(&guard.controller_id) == Some(&guard.branch)
+                        }
+                    })
+                });
+            if active {
+                bindings.push(edge.to.id.as_str());
+            }
+        }
+        (bindings, pending)
     }
 
     /// Binding endpoints on an active forward scalar dependency edge. Both

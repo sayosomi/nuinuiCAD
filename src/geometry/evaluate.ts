@@ -244,6 +244,14 @@ const geometryMutationTargetIds = (element: CadElement): ElementId[] => {
   return Array.from(new Set(targetIds));
 };
 
+const branchForController = (value: Extract<ScalarEvaluation, { status: "ok" }>["value"], branches: readonly string[]) => {
+  if (branches.includes("right")) return value.kind === "none" ? "right" : "left";
+  if (value.kind === "boolean") return value.value ? "then" : "else";
+  if (value.kind === "choice") return `match:${value.value}`;
+  if (value.kind === "none") return branches.includes("match:none") ? "match:none" : "right";
+  return branches.includes("match:some") ? "match:some" : undefined;
+};
+
 export const evaluateElements = (
   elements: CadElement[],
   options: EvaluateElementsOptions = {}
@@ -2959,9 +2967,30 @@ export const evaluateElements = (
         const outcome = linearMutationResolver.runForGroup({
           ownerStatementId: mutationOwner.ownerStatementId,
           ...(frameInputs && options.typedDependencyGraph ? {
-            activeBindingPrerequisites: (endpointId: string) =>
-              (options.typedDependencyGraph!.directByEndpointId.get(endpointId) ?? [])
-                .flatMap(edge => edge.to.kind === "binding" && graphEdgeIsActive(edge) ? [edge.to.id] : [])
+            activeBindingPrerequisites: (endpointId: string, evaluateController: (expression: TypedScalarExpression) => ScalarEvaluation) => {
+              const bindings: BindingId[] = [];
+              let pending = false;
+              for (const edge of options.typedDependencyGraph!.directByEndpointId.get(endpointId) ?? []) {
+                if (edge.to.kind !== "binding") continue;
+                let active = true;
+                if (edge.requiredness === "conditional") {
+                  for (const guard of edge.activation?.guards ?? []) {
+                    if (guard.staticSelection === "selected") continue;
+                    if (guard.staticSelection === "unselected") { active = false; break; }
+                    let branch: string | undefined;
+                    if (guard.controllerExpression && guard.controllerKind !== "geometry-value-coalesce") {
+                      const evaluation = evaluateController(guard.controllerExpression);
+                      if (evaluation.status === "ok") branch = branchForController(evaluation.value,
+                        guard.branch === "left" || guard.branch === "right" ? ["right"] : [guard.branch]);
+                      else pending = true;
+                    } else branch = conditionalBranchSelections.get(guard.controllerId);
+                    if (branch !== guard.branch) { active = false; break; }
+                  }
+                }
+                if (active) bindings.push(edge.to.id);
+              }
+              return { bindings, pending };
+            }
           } : {}),
           loopScopeId: mutationOwner.scopeId,
           // This is the compiler's established iteration binding identity.
@@ -3946,17 +3975,7 @@ export const evaluateElements = (
           ...collectionLookupsForEvaluation(Number.POSITIVE_INFINITY)
         });
         if (evaluation.status !== "ok") continue;
-        const branch = candidate.branches.includes("right")
-          ? (evaluation.value.kind === "none" ? "right" : "left")
-          : evaluation.value.kind === "boolean"
-          ? (evaluation.value.value ? "then" : "else")
-          : evaluation.value.kind === "choice"
-            ? `match:${evaluation.value.value}`
-            : evaluation.value.kind === "none"
-              ? (candidate.branches.includes("match:none") ? "match:none" : "right")
-              : candidate.branches.includes("match:some")
-                ? "match:some"
-                : undefined;
+        const branch = branchForController(evaluation.value, candidate.branches);
         if (!branch) continue;
         conditionalBranchSelections.set(candidate.controllerId, branch);
         changed = true;

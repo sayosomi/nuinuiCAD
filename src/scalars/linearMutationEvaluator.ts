@@ -1,6 +1,7 @@
 // Incremental Task 31/33 mutation evaluator. It consumes Task 30's completed
-// graph && runtime Task 25 branch results only; source parsing/resolution &&
-// branch-expression evaluation remain outside this module.
+// graph and runtime Task 25 statement-branch results. Frame prerequisite
+// lookup can evaluate compiler-provided scalar guards in the current frame;
+// source parsing, resolution and statement-branch selection stay outside.
 import type { BindingId } from "@nuinuicad/nui-language";
 import type {
   BindingControlOwner,
@@ -31,6 +32,7 @@ import { isScalarExpressionTypeAssignable } from "@nuinuicad/nui-language";
 import type { ScalarProgramCollection } from "@nuinuicad/nui-language";
 import type {
   ScalarExpressionResolvedGeometryTarget,
+  TypedScalarExpression,
   TypedScalarGeometryPropertyReferenceNode
 } from "@nuinuicad/nui-language";
 
@@ -82,7 +84,9 @@ export type ForGroupExecutionStatement = {
 };
 export type ForGroupExecutionExecutionPlan = {
   ownerStatementId: string;
-  activeBindingPrerequisites?: (endpointId: string) => readonly BindingId[];
+  activeBindingPrerequisites?: (
+    endpointId: string, evaluateController: (expression: TypedScalarExpression) => ScalarEvaluation
+  ) => { bindings: readonly BindingId[]; pending: boolean };
   loopScopeId: string;
   iterationBindingId: BindingId;
   iterationValues: readonly number[];
@@ -505,6 +509,19 @@ export const createIncrementalLinearMutationEvaluator = (
     return index >= 0 && !owners.slice(index + 1).some((owner) => owner.kind === "forGroup");
   });
 
+  const evaluateFrameExpression = (expression: TypedScalarExpression, sourceOrder: number): ScalarEvaluation =>
+    evaluateTypedExpression(expression, {
+      lookupBinding: resolveCurrent,
+      ...(collectionResolver ? collectionResolver.environmentFor(sourceOrder) : {}),
+      ...(resolveCollectionLength ? {
+        lookupCollectionLength: (collectionValueId: string) =>
+          resolveCollectionLength(collectionValueId, sourceOrder) ??
+          collectionResolver?.environmentFor(sourceOrder).lookupCollectionLength?.(collectionValueId)
+      } : {}),
+      ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, sourceOrder) } : {}),
+      ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, sourceOrder) } : {})
+    });
+
   const executeLoopVersion = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
     const control = activeControl(version, true);
     if (control !== "active") {
@@ -516,17 +533,7 @@ export const createIncrementalLinearMutationEvaluator = (
     }
     const evaluation = version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
-      : resultForDeclaredType(evaluateTypedExpression(version.initializer, {
-        lookupBinding: resolveCurrent,
-        ...(collectionResolver ? collectionResolver.environmentFor(version.sourceOrder) : {}),
-        ...(resolveCollectionLength ? {
-          lookupCollectionLength: (collectionValueId: string) =>
-            resolveCollectionLength(collectionValueId, version.sourceOrder) ??
-            collectionResolver?.environmentFor(version.sourceOrder).lookupCollectionLength?.(collectionValueId)
-        } : {}),
-        ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, version.sourceOrder) } : {}),
-        ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, version.sourceOrder) } : {})
-      }), version.declaredType);
+      : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder), version.declaredType);
     const isLoopLocal = version.control.ownerChain.length > 0;
     if (isLoopLocal) frame.declareLocal(version.bindingId, evaluation);
     else frame.commit(version.bindingId, evaluation);
@@ -670,38 +677,50 @@ export const createIncrementalLinearMutationEvaluator = (
         executeLoopVersion(version, frame);
       }
     };
-    // Pull only the canonical same-frame scalar prerequisites into this
-    // execution step. Leave authored positions and geometry events unchanged.
-    const prepareFrameInputs = (endpointId: string, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
+    // Resolve the compiler's guards using this iteration's bindings. A
+    // controller can read a slot released by a previous pass, so retry only
+    // when the current walk executed a new version.
+    const prepareFrameInputs = (endpointId: string, sourceOrder: number, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
       if (!loopBindingVersions || !activeBindingPrerequisites) return;
-      type Visit = { kind: "dependencies"; endpoint: string } |
+      type Visit = { kind: "dependencies"; endpoint: string; order: number } |
         { kind: "enter" | "exit"; version: BindingVersion };
-      const stack: Visit[] = [{ kind: "dependencies", endpoint: endpointId }];
-      const visiting = new Set<BindingVersionId>();
-      const ready = new Set<BindingVersionId>();
-      const ordered: BindingVersion[] = [];
-      while (stack.length) {
-        const step = stack.pop()!;
-        if (step.kind === "dependencies") {
-          const prerequisites = activeBindingPrerequisites(step.endpoint);
-          for (let i = prerequisites.length - 1; i >= 0; i--) {
-            const version = loopBindingVersions.get(prerequisites[i]!);
-            if (version) stack.push({ kind: "enter", version });
+      for (;;) {
+        const stack: Visit[] = [{ kind: "dependencies", endpoint: endpointId, order: sourceOrder }];
+        const visiting = new Set<BindingVersionId>();
+        const ready = new Set<BindingVersionId>();
+        const adjacency = new Map<string, ReturnType<typeof activeBindingPrerequisites>>();
+        const blocked = new Set<BindingId>();
+        const ordered: BindingVersion[] = [];
+        let reachesInput = false;
+        while (stack.length) {
+          const step = stack.pop()!;
+          if (step.kind === "dependencies") {
+            const prerequisites = activeBindingPrerequisites(step.endpoint, expression => evaluateFrameExpression(expression, step.order));
+            adjacency.set(step.endpoint, prerequisites);
+            for (let i = prerequisites.bindings.length - 1; i >= 0; i--) {
+              const version = loopBindingVersions.get(prerequisites.bindings[i]!);
+              if (version) stack.push({ kind: "enter", version });
+            }
+          } else if (step.kind === "enter") {
+            const { version } = step;
+            reachesInput ||= isInputSlot(version);
+            if (ready.has(version.id) || (executed.has(version.id) && isInputSlot(version))) continue;
+            if (visiting.has(version.id)) return;
+            visiting.add(version.id);
+            stack.push({ kind: "exit", version }, { kind: "dependencies", endpoint: `binding:${version.bindingId}`, order: version.sourceOrder });
+          } else {
+            const { version } = step;
+            visiting.delete(version.id);
+            ready.add(version.id);
+            if (executed.has(version.id)) continue;
+            const prerequisites = adjacency.get(`binding:${version.bindingId}`);
+            if (prerequisites?.pending || prerequisites?.bindings.some(id => blocked.has(id))) blocked.add(version.bindingId);
+            else ordered.push(version);
           }
-        } else if (step.kind === "enter") {
-          const { version } = step;
-          if (executed.has(version.id) || ready.has(version.id)) continue;
-          if (visiting.has(version.id)) return;
-          visiting.add(version.id);
-          stack.push({ kind: "exit", version }, { kind: "dependencies", endpoint: `binding:${version.bindingId}` });
-        } else {
-          visiting.delete(step.version.id);
-          ready.add(step.version.id);
-          ordered.push(step.version);
         }
-      }
-      if (ordered.some(isInputSlot)) {
+        if (!reachesInput || !ordered.length) return;
         for (const version of ordered) executeOnce(version, frame);
+        if (!blocked.size && !adjacency.get(endpointId)?.pending) return;
       }
     };
     const runVersionsBefore = (sourceOrder: number, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
@@ -709,7 +728,7 @@ export const createIncrementalLinearMutationEvaluator = (
         const version = loopVersions[versionIndex];
         versionIndex += 1;
         if (executed.has(version.id)) continue;
-        prepareFrameInputs(`binding:${version.bindingId}`, frame);
+        prepareFrameInputs(`binding:${version.bindingId}`, version.sourceOrder, frame);
         executeOnce(version, frame);
       }
     };
@@ -811,7 +830,7 @@ export const createIncrementalLinearMutationEvaluator = (
           iterationConditionalResults.clear();
         }
         runVersionsBefore(context.statement.sourceOrder, _frame);
-        if (context.statement.templateElementId) prepareFrameInputs(`element:${context.statement.templateElementId}`, _frame);
+        if (context.statement.templateElementId) prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
         return executeStatement(context.statement, context);
       });
       if (!outerEnvironment) {
