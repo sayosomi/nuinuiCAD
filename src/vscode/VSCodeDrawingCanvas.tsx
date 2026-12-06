@@ -666,6 +666,23 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const hasStaleCanvasPresentation = staleCanvasPresentation !== null;
     const sourceHasCurrentErrors = holdLastStableCanvasPresentation && !sourceMatchesLastGoodDocument &&
       !graphSourceEditingIsCurrent;
+    const editorHasBindingErrors = useCadDocumentStore(state =>
+      state.sourceUpdate.kind === "editor" &&
+      state.bindingIssueDiagnostics.some(diagnostic => diagnostic.severity === "error"));
+    // The local compiler can admit current Source with binding errors while
+    // presentation deliberately retains the last valid frame. Once the current
+    // local evaluation settles, finish as stale; the pinned frame is not a draw
+    // for this generation.
+    const settledPinnedBindingError = editorHasBindingErrors && sourceMatchesLastGoodDocument &&
+      canvasPresentation.isPinned && canvasPresentation.hasCoherentSnapshot &&
+      !awaitingHostGraph && !suppressUnverifiedGeometry && !hasPreviewElements &&
+      runtimePresentation === null && feedbackGraphIdentity !== null &&
+      feedbackGraphIdentity.hostDocumentUri === hostRootDocumentId &&
+      compiledDocument?.spans.sourceMap.sourceRevision === currentSourceRevision &&
+      compiledDocument.spans.sourceMap.source === normalizedSourceFor(sourceText) &&
+      evaluationState?.status === "ready" && evaluationState.evaluation === evaluation &&
+      evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision);
+    const currentSourceUnavailable = sourceHasCurrentErrors || settledPinnedBindingError;
     const frameIdentity = useMemo<VscodeCanvasFrameIdentity | null>(() => {
       if (!canvasUpdateProgress || documentVersion !== canvasUpdateProgress.documentVersion ||
           frameSourceRevision === undefined || frameEvaluationState?.status !== "ready" ||
@@ -709,7 +726,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         message: string;
         elementId?: string;
       }> = [];
-      let terminal = canvasUpdateTerminal !== null || sourceHasCurrentErrors;
+      let terminal = canvasUpdateTerminal !== null || currentSourceUnavailable;
       if (compilerFailureMessage) {
         terminal = true;
         diagnostics.push({
@@ -740,7 +757,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             }
           )
         });
-      } else if (sourceHasCurrentErrors) {
+      } else if (currentSourceUnavailable) {
         const retainedFrame = canvasPresentation.isPinned && canvasPresentation.hasCoherentSnapshot;
         diagnostics.push({
           id: retainedFrame ? "canvas-update-stale" : "canvas-update-unavailable",
@@ -801,7 +818,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           terminal = true;
         }
       }
-      if (canvasUpdateTerminal === "unavailable" && !compilerFailureMessage && !staleCanvasPresentation && !sourceHasCurrentErrors) {
+      if (canvasUpdateTerminal === "unavailable" && !compilerFailureMessage && !staleCanvasPresentation && !currentSourceUnavailable) {
         const retainedFrame = canvasPresentation.isPinned && canvasPresentation.hasCoherentSnapshot;
         diagnostics.push({
           id: retainedFrame ? "canvas-update-stale" : "canvas-update-unavailable",
@@ -845,7 +862,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       compilerFailureMessage,
       evaluationState,
       feedbackGraphIdentity,
-      sourceHasCurrentErrors,
+      currentSourceUnavailable,
       presentationCompiledDocumentRevision,
       staleCanvasPresentation,
       frameIdentity,

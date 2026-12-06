@@ -4986,7 +4986,7 @@ describe("VS Code production document lifecycle", () => {
     expect(vscodeObservationState.snapshot().documents[0]?.canvas).toBeNull();
   });
 
-  it("does not revive a selected Canvas point through current-version publications after invalid Source edits", async () => {
+  it("does not revive a selected Canvas point through current-version publications after invalid Source edits", async ({ onTestFinished }) => {
     const validSource = "nui 1\npoint A = coordinate(x: 5, y: 0)\n";
     const invalidSource = "nui 1\npoint A = coordinate(x: , y: 0)\n";
     const document = documentFor(
@@ -4997,6 +4997,11 @@ describe("VS Code production document lifecycle", () => {
     const editor = editorFor(document);
     setup(false, editor, [document]);
     const panel = openPanelFor(editor);
+    // Keep these runtime mocks local to the observation test; later tests mount the real Canvas.
+    onTestFinished(() => {
+      vi.doUnmock("../../src/vscode/VSCodeDrawingCanvas");
+      vi.doUnmock("../../src/geometry/useEvaluationEngine");
+    });
     vi.doMock("../../src/vscode/VSCodeDrawingCanvas", () => ({
       VSCodeDrawingCanvas: () => null
     }));
@@ -14936,6 +14941,165 @@ it.each([false, true])("#1918 native open, Canvas authority and live Observation
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+it("#2032 registers actual Canvas runtime diagnostics and Find Unused Items preserves the H3 errors", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2032-command-"));
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const graphHost = createVscodeModuleMultiDocumentHost();
+  const previousApi = vscodeWebviewApi();
+  const pending = new Set<Promise<void>>();
+  const bridgeErrors: unknown[] = [];
+  const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+    "../../src/vscode/VSCodeApp.tsx?issue2032-real-canvas"
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  const drawingContext = new Proxy({ measureText: (value: string) => ({ width: value.length * 6 }) }, {
+    get: (target, key) => Reflect.get(target, key) ?? (() => undefined), set: () => true
+  }) as unknown as CanvasRenderingContext2D;
+  const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(drawingContext);
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+  } as DOMRect);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+  try {
+    const validSource = [
+      "nui 1",
+      "const OtherSpare: number = 42",
+      "export module Showing(extra: number) {",
+      "}",
+      "module Private() {",
+      "}",
+      "const used: number = 5",
+      "point P = coordinate(x: used, y: 0)"
+    ].join("\n");
+    const path = join(folder, "local.nui");
+    await writeFile(path, validSource);
+    const doc = documentFor(path, `file://${path}`, validSource);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    mocks.evaluateRust = rust.evaluateInput;
+    setup(false, editor, [doc], undefined, () => graphHost.start());
+    mocks.showTextDocument.mockResolvedValue(editor);
+    const panel = openPanelFor(editor);
+    const inbound = messageHandlerFor(panel);
+    const emissions: VscodeToExtensionMessage[] = [];
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      const data = JSON.parse(JSON.stringify(message));
+      queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = { postMessage: message => {
+      emissions.push(message);
+      const delivery = Promise.resolve().then(() => inbound(JSON.parse(JSON.stringify(message))))
+        .catch(error => { bridgeErrors.push(error); });
+      pending.add(delivery);
+      void delivery.then(() => pending.delete(delivery));
+    } };
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    setVscodeWebviewApi(api);
+    mounted = render(createElement(VSCodeApp, { api }));
+    const progress = () => (surfaceFeedbackCollectionFor().entries.get(
+      surfaceFeedbackVirtualUriFor(doc.uri.toString(), "canvas")
+    ) ?? []).some(item => item && typeof item === "object" && "code" in item && item.code === "canvas-update-progress");
+    const host = graphHost;
+    const native = doc as unknown as vscode.TextDocument;
+    const ready = () => vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: "local", documentVersion: doc.version
+    }));
+    const entries = () =>
+      (mocks.diagnosticCollections[0]!.entries.get(doc.uri.toString()) ?? []) as vscode.Diagnostic[];
+    const mandatory = () => entries().filter(diagnostic => diagnostic.severity === 0);
+    const findUnused = commandHandlerFor("nuinuiCAD.findUnusedItems");
+    expect(findUnused).toBeDefined();
+
+    await ready();
+    await vi.waitFor(() => {
+      expect(bridgeErrors).toEqual([]);
+      const outgoing = panel.webview.postMessage.mock.calls.map(([m]) => (m as ExtensionToVscodeMessage).type);
+      expect(outgoing, JSON.stringify({ outgoing, incoming: emissions.map(m => m.type) })).toContain("replaceTextDocument");
+      expect(emissions).toContainEqual(expect.objectContaining({
+        type: "canvasFrameDrawn", documentVersion: 1
+      }));
+    }, { timeout: 3000 });
+    await vi.waitFor(() => expect(progress()).toBe(false));
+    expect(mandatory()).toEqual([]);
+    const brokenLine = "const broken: number = 8 + missing";
+    const invalidSource = `${validSource}\n${brokenLine}`;
+    doc.version++;
+    doc.setSourceText(invalidSource);
+    await act(async () => emitDocumentChange(doc));
+    await ready();
+    await vi.waitFor(() => expect(mandatory()).toContainEqual(expect.objectContaining({
+      code: "undefined-binding",
+      range: expect.objectContaining({
+        start: expect.objectContaining({ line: 8, character: brokenLine.indexOf("missing") }),
+        end: expect.objectContaining({ line: 8, character: brokenLine.length })
+      })
+    })));
+    await vi.waitFor(() => expect(emissions).toContainEqual(expect.objectContaining({
+      type: "runtimeDiagnosticsPublication", documentVersion: 2,
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "poisoned-binding" })])
+    })));
+    await vi.waitFor(() => expect(mandatory()).toContainEqual(expect.objectContaining({
+      code: "poisoned-binding", range: expect.objectContaining({
+        start: expect.objectContaining({ line: 8, character: 6 }),
+        end: expect.objectContaining({ line: 8, character: 12 })
+      })
+    })));
+    const beforeCommand = mandatory();
+    expect(beforeCommand.map(diagnostic => diagnostic.code).sort()).toEqual(["poisoned-binding", "undefined-binding"]);
+    await vi.waitFor(() => expect(emissions).toContainEqual(expect.objectContaining({
+      type: "surfaceDiagnosticsPublication", documentVersion: 2,
+      canvasUpdate: expect.objectContaining({ outcome: "terminal" }),
+      diagnostics: expect.arrayContaining([expect.objectContaining({ id: "canvas-update-stale" })])
+    })));
+    await vi.waitFor(() => expect(progress()).toBe(false));
+    const progressBeforeCommand = progress();
+    const spinnerBeforeCommand = canvasUpdateStatusItemFor().visible;
+    expect(spinnerBeforeCommand).toBe(false);
+    mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+    await act(async () => { await findUnused!(); });
+    expect(mocks.showWarningMessage).toHaveBeenCalledWith("Cannot find unused items in the current Source.");
+    expect(mandatory()).toEqual(beforeCommand);
+    expect(doc.getText()).toBe(invalidSource);
+    expect(progress()).toBe(progressBeforeCommand);
+    expect(canvasUpdateStatusItemFor().visible).toBe(spinnerBeforeCommand);
+    process.stdout.write(`[#2032 native command] version 2 progress before/after: ${progressBeforeCommand}/${progress()}; spinner: ${spinnerBeforeCommand}/${canvasUpdateStatusItemFor().visible}\n`);
+
+    doc.version++;
+    doc.setSourceText(validSource.replace("used: number = 5", "used: number = 8"));
+    await act(async () => emitDocumentChange(doc));
+    await ready();
+    await vi.waitFor(() => expect(mandatory()).toEqual([]));
+    await vi.waitFor(() => expect(emissions).toContainEqual(expect.objectContaining({
+      type: "canvasFrameDrawn", documentVersion: 3
+    })));
+    await vi.waitFor(() => expect(emissions).toContainEqual(expect.objectContaining({
+      type: "runtimeDiagnosticsPublication", documentVersion: 3, diagnostics: []
+    })));
+    await vi.waitFor(() => expect(progress()).toBe(false));
+    expect(mandatory()).toEqual([]);
+    expect(bridgeErrors).toEqual([]);
+  } finally {
+    mounted?.unmount();
+    await Promise.allSettled(pending);
+    setVscodeWebviewApi(previousApi);
+    graphHost.dispose();
+    context.mockRestore();
+    width.mockRestore();
+    height.mockRestore();
+    bounds.mockRestore();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    rust.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+}, 25_000);
 
 it.each([false, true])("#1918 publishes only explicit current warnings and preserves required diagnostics (import=%s)", async (imported) => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1918-command-"));
