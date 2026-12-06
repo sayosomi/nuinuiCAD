@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseDslSnapshot } from "@nuinuicad/nui-language";
-import { constructionInputMetadata } from "../../packages/nui-language/src/dsl/dslConstructionInputMetadata";
+import { parseDslSnapshot } from "./dslParser";
+import { constructionInputMetadata } from "./dslConstructionInputMetadata";
 
 const parse = (declaration: string) => {
   const parsed = parseDslSnapshot({ normalizedSource: ["nui 1", declaration, ""].join("\n"), sourceRevision: 1 });
