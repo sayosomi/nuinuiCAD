@@ -953,6 +953,10 @@ export const evaluateElements = (
     sourceOrder: number,
     lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([])
   ): ScalarEvaluation => {
+    if (reference.forGroupInputBindingId !== undefined) {
+      return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, undefined,
+        (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding));
+    }
     const carryProperty = resolveGeometryCarryPropertyForEvaluation(reference);
     if (carryProperty) return carryProperty;
     if (reference.elementId && activeForGroupElementIdMap.has(reference.elementId)) {

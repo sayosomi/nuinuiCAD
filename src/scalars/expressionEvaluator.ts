@@ -234,12 +234,40 @@ function* evaluateReference(node: TypedScalarReferenceNode, environment: ScalarE
   return result;
 }
 
+/** A compiled indexed input is one closed target, never an alternate
+ * collection, carry, binder or geometry-property interpretation. */
+export const indexedConstructionInputTarget = (
+  reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>
+) => {
+  const templateId = reference.forGroupOccurrenceTemplateElementId;
+  const parameterKey = /^input\.([A-Za-z_][A-Za-z0-9_]*)$/u.exec(reference.property)?.[1];
+  const expectedId = templateId && parameterKey
+    ? "binding:numeric-construction-input:" + JSON.stringify([templateId, parameterKey])
+    : null;
+  if (!templateId || !expectedId || reference.forGroupInputBindingId !== expectedId ||
+      reference.forGroupOccurrenceIndex?.type?.kind !== "number" || reference.type?.kind !== "number" ||
+      reference.targetSourceOrder === null || !Number.isFinite(reference.targetSourceOrder) ||
+      reference.elementId !== null || reference.stagePath !== undefined ||
+      reference.forGroupOccurrencePointKey !== undefined ||
+      reference.geometryValueOccurrence !== undefined || reference.geometryValuePointKey !== undefined ||
+      reference.geometryValueBinderId !== undefined || reference.geometryCarryBindingId !== undefined ||
+      reference.geometryCarryPointKey !== undefined || reference.collectionValueId !== undefined ||
+      reference.collectionLength !== undefined || reference.geometryCollectionPropertyArgument !== undefined ||
+      reference.geometryCollectionDeclaredMemberType !== undefined || reference.geometryCollectionPointKey !== undefined) {
+    return null;
+  }
+  return { templateId, index: reference.forGroupOccurrenceIndex, bindingId: expectedId };
+};
+
 function* evaluateGeometryProperty(
   node: Extract<TypedScalarExpression, { kind: "geometryProperty" }>,
   environment: ScalarEvaluationEnvironment
 ): ScalarEvaluationSteps {
   if (node.type === null) return staticTypeNullError();
   if (isDslOptionalValueType(node.type)) return { status: "error", type: node.type, issueCode: "evaluation-geometry-property-unavailable" };
+  if (node.forGroupInputBindingId !== undefined && !indexedConstructionInputTarget(node)) {
+    return { status: "error", type: node.type, issueCode: "evaluation-collection-index-unavailable" };
+  }
   if (node.collectionValueId !== undefined) {
     const resolvedLength = yield* readBindingDependency(() => node.collectionLength ??
       environment.lookupCollectionLengthEvaluation?.(node.collectionValueId!) ??

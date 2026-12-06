@@ -283,6 +283,12 @@ describe("numeric construction inputs", () => {
       expect(ts.computedGeometry.has(target.id)).toBe(false);
       expect(ts.errors).toEqual([expect.objectContaining({ elementId: target.id })]);
     }
+    // A static collection length must not win before indexed-input validation.
+    const mixedCollection = forge({ collectionValueId: "conflicting-collection", collectionLength: 52 });
+    const tsMixed = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, mixedCollection));
+    expect(tsMixed.computedGeometry.has(target.id)).toBe(false);
+    expect(tsMixed.errors).toEqual([expect.objectContaining({ elementId: target.id })]);
+    await expect(rust.evaluate(fixture.elements, mixedCollection)).rejects.toThrow(/collection length geometryProperty/u);
     for (const conflicting of [
       { geometryValueBinderId: "conflicting-binder" },
       { geometryCarryBindingId: "conflicting-carry" },
