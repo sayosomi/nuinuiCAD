@@ -1,4 +1,5 @@
 import { parseDslExtract, extractMemberStatements } from "./dslExtractParser";
+import { parseDslRecordDefinitionStatement } from "./dslRecordParser";
 import type {
   DslAttribute,
   DslDiagnostic,
@@ -124,6 +125,8 @@ const nonElementKinds = new Set<DslStatement["kind"]>([
   "modifierProperty",
   "modifierProfileBlock",
   "moduleInstance",
+  "recordDefinition",
+  "recordComputedField",
   "typedDeclaration",
   "transformation",
   "next",
@@ -848,6 +851,23 @@ const parseSourceLayerDeclaration = (
   };
 };
 
+const invalidRecordBody = (line: number, span?: DslPhysicalSpan) =>
+  diagnostic(line, "record 本体では読み取り専用の number const だけを宣言できます。", "record-body-invalid-statement", span);
+
+const addComputedRecordField = (
+  record: Extract<DslStatement, { kind: "recordDefinition" }>,
+  member: Extract<DslStatement, { kind: "recordComputedField" }>,
+  diagnostics: DslDiagnostic[]
+) => {
+  if (!member.name || member.initializer === "") return;
+  if (record.fields.some(field => field.name === member.name) || record.computedFields?.some(field => field.name === member.name)) {
+    diagnostics.push(diagnostic(member.line, `record field「${member.name}」が重複しています。`, "record-field-duplicate",
+      member.namePhysicalSpan ?? undefined, { key: "diagnostic.record-field-duplicate", parameters: { name: member.name } }));
+    return;
+  }
+  (record.computedFields ??= []).push(member);
+};
+
 const parseLine = (
   logicalText: string,
   line: number,
@@ -857,6 +877,42 @@ const parseLine = (
 ): ParsedLine => {
   if (/^stop(?:\s|$)/.test(logicalText)) {
     return fromSettings(parseDslSettingsStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
+  }
+  if (/^(?:export\s+)?record(?:\s|$)/.test(logicalText)) {
+    const parsed = parseDslRecordDefinitionStatement(logicalText, { opensBlock: opensOnNextLine });
+    const record = parsed.statement;
+    const diagnostics = parsed.diagnostics.map(item => ({
+      ...diagnostic(line, item.message, item.code, project(item.span) ?? undefined, item.presentation),
+      column: item.span.start + 1
+    }));
+    if (!record) return { diagnostics };
+    const statement: Extract<DslStatement, { kind: "recordDefinition" }> = {
+      ...baseFrom(record, line, endLine), kind: "recordDefinition", exported: record.exported,
+      exportSpan: record.exportSpan, fields: record.fields
+    };
+    const body = record.inlineBodySpan;
+    if (body && body.start < body.end) {
+      const raw = logicalText.slice(body.start, body.end);
+      const inner = parseDslTypedDeclarationStatement(raw);
+      const offset = (span: DslSpan): DslSpan => ({ start: body.start + span.start, end: body.start + span.end });
+      for (const item of inner.diagnostics) diagnostics.push(diagnostic(line, item.message, item.code,
+        project(offset(item.span)) ?? undefined, item.presentation));
+      const decl = inner.statement;
+      const annotationSpan = decl?.payloadSpans.type;
+      if (!decl || decl.valueType?.kind !== "number" || !annotationSpan || raw.slice(annotationSpan.start, annotationSpan.end) !== "number") {
+        diagnostics.push(invalidRecordBody(line, project(body) ?? undefined));
+      } else {
+        const spans = Object.fromEntries(Object.entries(decl.payloadSpans).map(([key, span]) => [key, offset(span)]));
+        addComputedRecordField(statement, {
+          ...baseFrom(decl, line, endLine), kind: "recordComputedField", initializer: decl.initializer,
+          keywordSpan: offset(decl.keywordSpan), nameSpan: decl.nameSpan ? offset(decl.nameSpan) : null, payloadSpans: spans,
+          namePhysicalSpan: decl.nameSpan ? project(offset(decl.nameSpan)) : null,
+          keywordPhysicalSpan: project(offset(decl.keywordSpan)),
+          payloadPhysicalSpans: Object.fromEntries(Object.entries(spans).map(([key, span]) => [key, project(span)]))
+        }, diagnostics);
+      }
+    }
+    return { statement, diagnostics };
   }
   const keyword = logicalText.match(leadingIdentifier)?.[0] ?? "";
   if (keyword === dslStatementKeywords.example) {
@@ -975,7 +1031,7 @@ const parseLine = (
 
 type BlockFrame = {
   statementIndex: number;
-  kind: "group" | "conditionalGroup" | "forGroup" | "layout" | "moduleDefinition" | "modifier" | "modifierProfile" | "example";
+  kind: "group" | "conditionalGroup" | "forGroup" | "layout" | "moduleDefinition" | "recordDefinition" | "modifier" | "modifierProfile" | "example";
   branch: "then" | "else";
   line: number;
 };
@@ -983,6 +1039,7 @@ type BlockFrame = {
 export const blockFrameKind = (statement: DslStatement): BlockFrame["kind"] | null => {
   if (statement.kind === "example") return "example";
   if (statement.kind === "moduleDefinition") return "moduleDefinition";
+  if (statement.kind === "recordDefinition") return "recordDefinition";
   if (statement.kind === "modifierDefinition") return "modifier";
   if (statement.kind === "modifierProfileBlock") return "modifierProfile";
   if (statement.kind === "group") return "group";
@@ -1026,6 +1083,18 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
       return;
     }
     const top = stack.at(-1);
+    if (top?.kind === "recordDefinition") {
+      if (statement.kind === "typedDeclaration" && statement.bindingKind === "const" && !statement.exported &&
+        statement.valueType?.kind === "number" && statement.attrs.length === 0) {
+        const member: Extract<DslStatement, { kind: "recordComputedField" }> = { ...statement, kind: "recordComputedField" };
+        statements[index] = member;
+        const record = statements[top.statementIndex];
+        if (record?.kind === "recordDefinition") addComputedRecordField(record, member, diagnostics);
+      } else {
+        diagnostics.push(invalidRecordBody(statement.line, statement.keywordPhysicalSpan ?? undefined));
+      }
+      if (!statement.opensBlock) return;
+    }
     if (statement.kind === "example") {
       if (top) {
         diagnostics.push(diagnostic(statement.line, "example はトップレベルにのみ書けます。", "example-top-level-only"));
@@ -1265,6 +1334,21 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
       property.keyPhysicalSpan = project(property.keySpan);
       property.valuePhysicalSpan = project(property.valueSpan);
     }
+  } else if (statement.kind === "recordDefinition") {
+    statement.exportPhysicalSpan = statement.exportSpan ? project(statement.exportSpan) : null;
+    for (const computed of statement.computedFields ?? []) {
+      computed.sourceRevision = statement.sourceRevision;
+      computed.documentRange = statement.documentRange;
+      computed.physicalSpan = computed.keywordPhysicalSpan ?? statement.physicalSpan;
+    }
+    statement.fields = statement.fields.map(field => ({
+      ...field,
+      namePhysicalSpan: project(field.nameSpan),
+      typePhysicalSpan: field.typeSpan ? project(field.typeSpan) : null,
+      ...(field.defaultInitializer ? { defaultInitializer: {
+        ...field.defaultInitializer, physicalSpan: project(field.defaultInitializer.span)
+      } } : {})
+    }));
   } else if (statement.kind === "typedDeclaration") {
     statement.exportPhysicalSpan = statement.exportSpan ? project(statement.exportSpan) : null;
   } else if (statement.kind === "next") {

@@ -90,11 +90,13 @@ import type { SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceI
 import type { ModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import type { TransformationRecipe } from "../dsl/transformationRecipes";
 import { effectiveElementActivityById } from "../model/elementActivity";
-import type { RecordFieldIdentity } from "../dsl/recordSemanticAnalysis";
+import { readableRecordFields, type RecordFieldIdentity, type RecordSemanticAnalysis, type RecordDefinitionSemantic } from "../dsl/recordSemanticAnalysis";
 import {
   planRecordScalarLowering,
   recordScalarBindingIdFor,
   recordScalarBindingIdForPath,
+  recordComputedReceiverKeyFor,
+  scalarRecordFieldPaths,
   recordScalarDeclarationVersionIdFor,
   recordValueCollectionIdFor,
   recordValueCollectionIdentityFor,
@@ -635,7 +637,7 @@ const scalarFieldPathsFor = (
   recordDefinition: import("../dsl/recordSemanticAnalysis").RecordDefinitionSemantic,
   prefix: readonly RecordFieldIdentity[] = [],
   recordAnalysis?: import("../dsl/recordSemanticAnalysis").RecordSemanticAnalysis | null
-): readonly { field: RecordFieldIdentity; path: readonly RecordFieldIdentity[]; type: import("./types").ScalarExpressionType }[] => recordDefinition.fields.flatMap((field) => {
+): readonly { field: RecordFieldIdentity; path: readonly RecordFieldIdentity[]; type: import("./types").ScalarExpressionType }[] => readableRecordFields(recordDefinition).flatMap((field) => {
   const path = [...prefix, field.identity];
   const scalar = scalarExpressionTypeOfDslValueType(field.type);
   if (scalar) return [{ field: field.identity, path, type: scalar }];
@@ -2821,6 +2823,36 @@ export const compileModuleScalarRuntime = ({
         )
       : undefined;
   };
+  type ModuleComputedSlot = {
+    bindingId: BindingId;
+    templateId: BindingId;
+    receiverBindings: ReadonlyMap<BindingId, BindingId>;
+  };
+  const computedSlotsByContext = new Map<InstanceContext, ModuleComputedSlot[]>();
+  const computedDefinitionForField = (analysis: RecordSemanticAnalysis | null | undefined, field: RecordFieldIdentity) => {
+    const owner = analysis?.definitionsByStatementId.get(field.recordStatementId);
+    return owner?.computedFields?.some(candidate => candidate.fieldIndex === field.fieldIndex) ? owner : null;
+  };
+  const registerComputedConstructorSlots = (
+    context: InstanceContext, analysis: RecordSemanticAnalysis | null | undefined,
+    definition: RecordDefinitionSemantic, fieldBindingsByPath: ReadonlyMap<string, { id: BindingId }>
+  ) => {
+    if (!analysis) return;
+    for (const { field, path } of scalarFieldPathsFor(definition, [], analysis)) {
+      const owner = computedDefinitionForField(analysis, field);
+      const bindingId = fieldBindingsByPath.get(recordFieldPathKey(path))?.id;
+      if (!owner || !bindingId) continue;
+      const symbolicReceiverId = recordComputedReceiverKeyFor(owner.statementId);
+      const prefix = path.slice(0, -1);
+      const receiverBindings = new Map(scalarRecordFieldPaths(analysis, owner).flatMap(({ path: memberPath }) => {
+        const id = fieldBindingsByPath.get(recordFieldPathKey([...prefix, ...memberPath]))?.id;
+        return id ? [[recordScalarBindingIdForPath(symbolicReceiverId, memberPath), id] as const] : [];
+      }));
+      const slots = computedSlotsByContext.get(context) ?? [];
+      slots.push({ bindingId, templateId: recordScalarBindingIdForPath(symbolicReceiverId, [field]), receiverBindings });
+      computedSlotsByContext.set(context, slots);
+    }
+  };
   const registerInstance = (instance: ModuleInstanceSemantic, parentPath: readonly string[], parentKey: string | null): InstanceContext | undefined => {
     if (!instance.callee) return undefined;
     const path = moduleRuntimeContext
@@ -2851,9 +2883,10 @@ export const compileModuleScalarRuntime = ({
     const definitionStatements = definitionDocument?.statements ?? statements;
     const definitionSourceNamespace = definitionDocument?.sourceLexicalNamespace ?? sourceNamespace;
     const definitionSourceScopeIndex = definitionDocument?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
-    const fieldNameForPath = (fieldPath: readonly RecordFieldIdentity[]) => fieldPath.map((field) =>
-      definitionSourceNamespace?.recordSemanticAnalysis?.definitionsByStatementId.get(field.recordStatementId)?.fields.find((candidate) => candidate.fieldIndex === field.fieldIndex)?.name ?? ""
-    ).join(".");
+    const fieldNameForPath = (fieldPath: readonly RecordFieldIdentity[]) => fieldPath.map(field => {
+      const owner = definitionSourceNamespace?.recordSemanticAnalysis?.definitionsByStatementId.get(field.recordStatementId);
+      return owner ? readableRecordFields(owner).find(candidate => candidate.fieldIndex === field.fieldIndex)?.name ?? "" : "";
+    }).join(".");
     for (const parameter of definition.parameters) {
       const type = scalarExpressionTypeOfDslValueType(parameter.valueType) ?? scalarTypeOf(parameter.type);
       if (!type) continue;
@@ -2896,7 +2929,7 @@ export const compileModuleScalarRuntime = ({
       } else if (parameterBinding.value.reference.constructor) {
         for (const { field, path: fieldPath, type } of scalarFieldPathsFor(recordDefinition, [], definitionSourceNamespace?.recordSemanticAnalysis)) {
           const constructorField = constructorFieldAtPath(parameterBinding.value.reference.constructor.fields, fieldPath);
-          if (!constructorField) continue;
+          if (!constructorField && !computedDefinitionForField(definitionSourceNamespace?.recordSemanticAnalysis, field)) continue;
           const bindingId = moduleRecordParameterScalarBindingIdForPath(
             path,
             definition.statementId,
@@ -2920,6 +2953,7 @@ export const compileModuleScalarRuntime = ({
           allBindingInfos.push(info);
         }
       }
+      if (parameterBinding.value.reference.constructor) registerComputedConstructorSlots(context, definitionSourceNamespace?.recordSemanticAnalysis, recordDefinition, fieldBindingsByPath);
       if (fieldBindings.size > 0) recordParameters.set(parameter.parameterIndex, fieldBindings);
       if (fieldBindingsByPath.size > 0) recordParameterFieldBindingsByPath.set(parameter.parameterIndex, fieldBindingsByPath);
     }
@@ -2973,7 +3007,7 @@ export const compileModuleScalarRuntime = ({
       if (recordValue.value.constructor) {
         for (const { field, path: fieldPath, type } of scalarFieldPathsFor(recordDefinition, [], definitionSourceNamespace?.recordSemanticAnalysis)) {
           const constructorField = constructorFieldAtPath(recordValue.fields, fieldPath);
-          if (!constructorField) continue;
+          if (!constructorField && !computedDefinitionForField(definitionSourceNamespace?.recordSemanticAnalysis, field)) continue;
           const bindingId = moduleRecordScalarBindingIdForPath(path, recordValue.value.statementId, fieldPath);
           const info: BindingInfo = {
             id: bindingId,
@@ -3025,6 +3059,7 @@ export const compileModuleScalarRuntime = ({
           }
         }
       }
+      if (recordValue.value.constructor) registerComputedConstructorSlots(context, definitionSourceNamespace?.recordSemanticAnalysis, recordDefinition, fieldBindingsByPath);
       if (fieldBindings.size > 0) recordValues.set(recordValue.value.statementId, fieldBindings);
       if (fieldBindingsByPath.size > 0) recordValueFieldBindingsByPath.set(recordValue.value.statementId, fieldBindingsByPath);
     }
@@ -3222,6 +3257,9 @@ export const compileModuleScalarRuntime = ({
       }
     }
     for (const value of context.definition.recordValues) emitRecordDefaultDependencies(value.fields);
+    for (const slot of computedSlotsByContext.get(context) ?? []) {
+      emitForeignDocumentBindings(importedRecordDefaults.get(slot.templateId)?.foreign.documentId);
+    }
     const runtimeId = instanceElement(moduleMaterialization, context.path);
     const callerPath = context.path.slice(0, -1);
     if (runtimeId) pushEvent({ kind: "element", elementId: runtimeId }, context.instance.statementIndex, callerPath);
@@ -3437,9 +3475,9 @@ export const compileModuleScalarRuntime = ({
   const bindingsById = new Map(combinedCatalog.bindingsById);
   const remapForeignResolution = (
     resolution: BindingResolution,
-    foreign: ForeignSourceScalars
+    bindingIds: ReadonlyMap<BindingId, BindingId>
   ): BindingResolution => {
-    const remap = (bindingId: BindingId) => foreign.bindingIdByLocalId.get(bindingId) ?? bindingId;
+    const remap = (bindingId: BindingId) => bindingIds.get(bindingId) ?? bindingId;
     switch (resolution.kind) {
       case "resolved": {
         const binding = bindingsById.get(remap(resolution.binding.id));
@@ -3460,7 +3498,7 @@ export const compileModuleScalarRuntime = ({
     foreign.analysis.bindingAnalysis.initializerReferences.map((reference) => ({
       ...reference,
       fromBindingId: foreign.bindingIdByLocalId.get(reference.fromBindingId) ?? reference.fromBindingId,
-      resolution: remapForeignResolution(reference.resolution, foreign)
+      resolution: remapForeignResolution(reference.resolution, foreign.bindingIdByLocalId)
     }))
   );
   const documentIterationBindingForTarget = (target: Extract<ModuleScalarSourceTarget, { kind: "iteration" }>) =>
@@ -6666,13 +6704,46 @@ export const compileModuleScalarRuntime = ({
       continue;
     }
     const { foreign, definition } = found;
-    moduleInitializers.set(slot.bindingId, remapTypedExpressionBindingIds(definition.initializer, foreign.bindingIdByLocalId));
+    const owner = slot.receiverBindings
+      ? { ...foreign, bindingIdByLocalId: new Map([...foreign.bindingIdByLocalId, ...slot.receiverBindings]) }
+      : foreign;
+    moduleInitializers.set(slot.bindingId, remapTypedExpressionBindingIds(definition.initializer, owner.bindingIdByLocalId));
     for (const reference of definition.references) moduleReferences.push({
       ...reference,
       fromBindingId: slot.bindingId,
       span: null, // An imported definition is not an authored caller occurrence.
-      resolution: remapForeignResolution(reference.resolution, foreign)
+      resolution: remapForeignResolution(reference.resolution, owner.bindingIdByLocalId)
     });
+  }
+
+  for (const [context, slots] of computedSlotsByContext) {
+    if (contextIsDisabled(context) || !contextIsReachable(context)) continue;
+    for (const slot of slots) {
+      const imported = importedRecordDefaults.get(slot.templateId);
+      const template = imported?.definition ?? documentRecordDefaultAnalysis?.recordDefaults?.get(slot.templateId);
+      if (!template) {
+        unresolvedForeignRecordDefaults.add(slot.bindingId);
+        recordDefaultDiagnostics.push({
+          severity: "error", code: "record-computed-definition-unavailable",
+          line: statements[context.instance.statementIndex]?.line ?? 1, column: 1,
+          message: "計算フィールドの定義元の型付き初期化式を取得できません。"
+        });
+        continue;
+      }
+      const bindingIds = new Map(imported?.foreign.bindingIdByLocalId ?? []);
+      if (!imported) for (const reference of template.references) {
+        if (reference.resolution.kind === "resolved") {
+          const id = reference.resolution.binding.id;
+          bindingIds.set(id, id);
+        }
+      }
+      for (const [symbolic, actual] of slot.receiverBindings) bindingIds.set(symbolic, actual);
+      moduleInitializers.set(slot.bindingId, remapTypedExpressionBindingIds(template.initializer, bindingIds));
+      for (const reference of template.references) moduleReferences.push({
+        ...reference, fromBindingId: slot.bindingId, span: null,
+        resolution: remapForeignResolution(reference.resolution, bindingIds)
+      });
+    }
   }
 
   const initializers = new Map<BindingId, TypedScalarExpression>();
@@ -6791,7 +6862,7 @@ export const compileModuleScalarRuntime = ({
               const definition = value?.typeIdentity
                 ? sourceNamespace?.recordSemanticAnalysis?.definitionsByStatementId.get(value.typeIdentity)
                 : undefined;
-              const field = definition?.fields.find((candidate) => candidate.fieldIndex === target.field.fieldIndex);
+              const field = definition ? readableRecordFields(definition).find(candidate => candidate.fieldIndex === target.field.fieldIndex) : undefined;
               const sourceResolution = value && field
                 ? documentBindingAnalysis?.catalog.sourceNamespaceBindingResolver?.(
                     `${value.name}.${field.name}`,

@@ -1,3 +1,4 @@
+import { readableRecordFields } from "../dsl/recordSemanticAnalysis";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "../dsl/dslSemanticOccurrenceIndex";
@@ -459,7 +460,7 @@ const recordSemanticStableFingerprint = (compiled: CompiledDslDocument) => {
   return JSON.stringify({
     definitions: [...analysis.definitionsByStatementId.values()].map((definition) => ({
       id: definition.statementId,
-      fields: definition.fields.map((field) => ({ index: field.fieldIndex, type: field.type }))
+      fields: readableRecordFields(definition).map((field) => ({ index: field.fieldIndex, type: field.type }))
     })),
     values: [...analysis.valuesByStatementId.values()].map((value) => ({
       id: value.statementId,
@@ -493,7 +494,7 @@ const recordRenameCollision = (
   if (!namespace || !records) return { conflictingName: newName };
   if (target.kind === "recordField") {
     const definition = records.definitionsByStatementId.get(target.field.recordStatementId);
-    const conflict = definition?.fields.find((field) => field.fieldIndex !== target.field.fieldIndex && field.name === newName);
+    const conflict = definition ? readableRecordFields(definition).find(field => field.fieldIndex !== target.field.fieldIndex && field.name === newName) : undefined;
     if (!conflict) return null;
     const identity = dslSemanticIdentityKey({ kind: "recordField", field: conflict.identity });
     const range = occurrenceIndex.occurrences.find((occurrence) =>
@@ -589,11 +590,14 @@ export const analyzeRecordSemanticRename = (
   }, sourceText.replace(/\r\n/g, "\n"));
   const after = compileWithStableIds(edited, compiled);
   const afterRecords = after?.sourceLexicalNamespace?.recordSemanticAnalysis;
+  const renamedDefinition = target.kind === "recordField"
+    ? afterRecords?.definitionsByStatementId.get(target.field.recordStatementId) : undefined;
   const targetStillNamed = target.kind === "recordType"
     ? afterRecords?.definitionsByStatementId.get(target.statementId)?.name === newName
     : target.kind === "recordValue"
       ? afterRecords?.valuesByStatementId.get(target.statementId)?.name === newName
-      : afterRecords?.definitionsByStatementId.get(target.field.recordStatementId)?.fields[target.field.fieldIndex]?.name === newName;
+      : Boolean(renamedDefinition && readableRecordFields(renamedDefinition).find(field =>
+        field.fieldIndex === target.field.fieldIndex)?.name === newName);
   if (
     !after ||
     after.diagnostics.some((diagnostic) => diagnostic.severity === "error") ||

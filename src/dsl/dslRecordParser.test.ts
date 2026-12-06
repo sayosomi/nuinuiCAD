@@ -45,6 +45,48 @@ const assertMemberOwners = (
 };
 
 describe("record definition parser", () => {
+  it("#1659 keeps computed fields inside the record and preserves their authored spans", () => {
+    const source = [
+      "nui 1",
+      "record Seam(wide: number) {",
+      "  // This expression is owned by Seam.",
+      "  const notch: number = self.wide + 5",
+      "  const double: number = self.notch * 2",
+      "}",
+      "const notch: number = 99"
+    ].join("\n");
+    const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 17 });
+    expect(parsed.diagnostics).toEqual([]);
+    const record = parsed.statements.find(statement => statement.kind === "recordDefinition");
+    expect(record).toMatchObject({ name: "Seam", opensBlock: true, fields: [{ name: "wide" }] });
+    if (record?.kind !== "recordDefinition") throw new Error("record omitted");
+    expect(record.computedFields?.map(field => field.name)).toEqual(["notch", "double"]);
+    expect(record.computedFields?.map(field => physicalText(source, field.payloadPhysicalSpans?.initializer)))
+      .toEqual(["self.wide + 5", "self.notch * 2"]);
+    expect(parsed.statements.filter(statement => statement.kind === "typedDeclaration").map(statement => statement.name))
+      .toEqual(["notch"]);
+  });
+
+  it("#1659 projects an inline computed initializer to the original source", () => {
+    const source = "nui 1\nrecord Seam(wide: number) { const notch: number = self.wide + 5 }";
+    const parsed = parseDsl(source);
+    expect(parsed.diagnostics).toEqual([]);
+    const record = parsed.statements.find(statement => statement.kind === "recordDefinition");
+    if (record?.kind !== "recordDefinition") throw new Error("record omitted");
+    const member = record.computedFields?.[0];
+    expect(member?.name).toBe("notch");
+    expect(physicalText(source, member?.payloadPhysicalSpans?.initializer)).toBe("self.wide + 5");
+  });
+
+  it.each([
+    ["const wide: number = 1", "record-field-duplicate"],
+    ["const wrong: string = \"str\"", "record-body-invalid-statement"],
+    ["point P = coordinate(x: 1, y: 2)", "record-body-invalid-statement"]
+  ])("#1659 rejects incompatible body statement %s", (body, code) => {
+    const parsed = parseDsl(`nui 1\nrecord Seam(wide: number) {\n  ${body}\n}`);
+    expect(parsed.diagnostics.map(diagnostic => diagnostic.code)).toContain(code);
+  });
+
   it.each(["extract", "transformCopy"] as const)(
     "keeps %s member declaration indexes aligned with their heads across root record positions",
     (declaration) => {

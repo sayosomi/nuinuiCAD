@@ -324,6 +324,11 @@ export type DslStatement =
       exportSpan: DslSpan | null;
       exportPhysicalSpan?: DslPhysicalSpan | null;
       fields: readonly DslRecordField[];
+      computedFields?: Extract<DslStatement, { kind: "recordComputedField" }>[];
+    })
+  | (DslStatementBase & {
+      kind: "recordComputedField";
+      initializer: string;
     })
   | (DslStatementBase & {
       kind: "modifierDefinition";

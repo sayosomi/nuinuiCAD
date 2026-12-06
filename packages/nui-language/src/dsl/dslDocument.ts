@@ -1,3 +1,4 @@
+import { readableRecordFields } from "./recordSemanticAnalysis";
 import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
 import { createGraphExternalNamespaceResolver } from "../document/multiDocumentImportGraph";
 import { numericGeometryPropertySupportedByStaticTarget } from "../geometry/numericGeometryProperties";
@@ -4444,7 +4445,7 @@ export const compileDslDocument = (
           const resolved = qualifiedModuleExportFor(value.statementIndex, path);
           if (!resolved || resolved.exported?.kind !== "record" || resolved.exported.typeIdentity !== value.typeIdentity) return null;
           const fieldBindingIdsByFieldIndex = new Map<number, BindingId>();
-          for (const field of resolved.exported.definition.fields) {
+          for (const field of readableRecordFields(resolved.exported.definition)) {
             const bindingId = moduleRecordExportFieldBindingIdFor({
               moduleSemanticAnalysis: moduleSemanticCompilation,
               sourceNamespace: sourceLexicalNamespace,

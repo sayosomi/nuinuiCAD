@@ -35,6 +35,7 @@ export const isInUnloweredModuleSubtree = (
 export const isCompilableDslStatement = (statements: readonly DslStatement[], statementIndex: number): boolean => {
   if (isInUnloweredModuleSubtree(statements, statementIndex)) return false;
   const statement = statements[statementIndex];
+  if (statement?.kind === "recordComputedField") return false;
   if (
     statement?.kind === "typedDeclaration" &&
     (geometryArrayTypeOfTypedDeclaration(statement) || isDslGeometryValueType(statement.valueType))

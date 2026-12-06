@@ -10,6 +10,20 @@ const analyze = (source: string) => {
 };
 
 describe("record nominal semantic analysis", () => {
+  it("#1659 separates readonly computed identities from constructor inputs", () => {
+    const { parsed, records, namespace } = analyze([
+      "nui 1",
+      "record Seam(wide: number) { const notch: number = self.wide + 5 }",
+      "const ok: Seam = Seam(wide: 7)",
+      "const bad: Seam = Seam(wide: 7, notch: 99)"
+    ].join("\n"));
+    expect(parsed.diagnostics).toEqual([]);
+    const definition = records.definitionsByStatementId.get("stable-1");
+    expect(definition?.fields.map(field => field.name)).toEqual(["wide"]);
+    expect(definition?.computedFields?.map(field => [field.name, field.identity.fieldIndex])).toEqual([["notch", 1]]);
+    expect(namespace.diagnostics.map(diagnostic => diagnostic.code)).toEqual(["record-constructor-readonly-field"]);
+  });
+
   it("derives nominal record/field/value identities and preserves declaration field order", () => {
     const { parsed, records, namespace } = analyze([
       "nui 1",

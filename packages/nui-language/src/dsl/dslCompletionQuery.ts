@@ -1,3 +1,4 @@
+import { readableRecordFields } from "./recordSemanticAnalysis";
 import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { transformCopyDeclarationArguments } from "./dslExtractParser";
 import { bezierKnotFields } from "./dslBezierKnots";
@@ -829,20 +830,29 @@ const sourceCollectionLengthCandidates = (
 const sourceRecordPropertyCandidates = (
   compiled: CompiledDslDocument | undefined,
   statementIndex: number,
-  elementToken: string
+  elementToken: string,
+  position: number
 ) => {
   const namespace = compiled?.sourceLexicalNamespace;
   const records = namespace?.recordSemanticAnalysis;
-  if (!namespace || !records || statementIndex < 0) return [];
-  const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, elementToken);
-  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "recordValue") return [];
-  const value = records.valuesByStatementId.get(lookup.declaration.statementId);
-  const definition = value?.typeIdentity ? records.definitionsByStatementId.get(value.typeIdentity) : null;
-  return definition?.fields.map((field) => ({
+  if (!namespace || !records || !compiled || statementIndex < 0) return [];
+  const statement = compiled.statements[statementIndex];
+  const selfOwner = elementToken === "self"
+    ? records.definitionsByStatementIndex.get(statement?.kind === "recordComputedField"
+      ? statement.enclosing?.statementIndex ?? -1 : statementIndex)
+    : undefined;
+  const selfDefinition = selfOwner?.computedFields?.some(({ source }) =>
+    source.payloadPhysicalSpans?.initializer?.segments.some(segment => position >= segment.from && position <= segment.to)
+  ) ? selfOwner : undefined;
+  const lookup = selfDefinition ? null : resolveSourceLexicalDeclaration(namespace, statementIndex, elementToken);
+  const value = lookup?.kind === "resolved" && lookup.declaration.kind === "recordValue"
+    ? records.valuesByStatementId.get(lookup.declaration.statementId) : undefined;
+  const definition = selfDefinition ?? (value?.typeIdentity ? records.definitionsByStatementId.get(value.typeIdentity) : null);
+  return definition ? readableRecordFields(definition).map((field) => ({
     kind: "property" as const,
     label: field.name,
     identity: `${definition.statementId}:${field.fieldIndex}`
-  })) ?? [];
+  })) : [];
 };
 
 const sourceRecordTypeCandidates = (
@@ -1473,7 +1483,7 @@ const queryCandidates = (
         context.expectedGeometryEndpointStageMembers
       );
     }
-    const recordCandidates = sourceRecordPropertyCandidates(compiled, statementIndex, context.elementToken);
+    const recordCandidates = sourceRecordPropertyCandidates(compiled, statementIndex, context.elementToken, position);
     if (recordCandidates.length > 0) return recordCandidates;
     const qualifiedCollectionCandidates = moduleQualifiedCollectionLengthCandidates(compiled, statementIndex, context.elementToken, undefined, statementIndex);
     if (qualifiedCollectionCandidates.length > 0) return qualifiedCollectionCandidates.map(moduleCandidate);

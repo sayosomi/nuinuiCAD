@@ -9,6 +9,7 @@ import type { RecordValueSemantic } from "../dsl/recordSemanticAnalysis";
 import { isElementDslStatement } from "../dsl/dslParser";
 import { parameterKeyForArg } from "../dsl/dslConstructions";
 import { analyzeBindings, type BindingAnalysis, type InitializerReference } from "./bindingAnalysis";
+import { formatBindingIssue } from "./bindingDiagnostics";
 import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type BindingId, type BindingSeed, type SourceNamespaceBindingResolver } from "./bindingCatalog";
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
@@ -42,6 +43,11 @@ import {
 } from "../dsl/sourceLexicalNamespaceIndex";
 import {
   planRecordScalarLowering,
+  resolveComputedRecordSelf,
+  recordScalarBindingIdForPath,
+  recordComputedReceiverKeyFor,
+  scalarRecordFieldPaths,
+  type RecordComputedReceiver,
   prepareRecordScalarExpression,
   recordScalarSourceBindingResolverFor,
   recordDefaultKeyFor,
@@ -77,6 +83,8 @@ export type AdditionalScalarInitializer = {
   span: DslSpan;
   /** Lexical and diagnostic owner; runtime slot ownership stays on the binding. */
   sourceStatementIndex?: number;
+  computedReceiver?: RecordComputedReceiver;
+  computedSource?: DslStatement;
   /** Prepared projected ASTs are used only for record field backing slots. */
   ast?: ScalarExpressionAst;
   /** Embedded scalar expressions may have a result type distinct from the
@@ -619,7 +627,9 @@ const compileDiagnostic = (
     ...(physicalSpan ? { physicalSpan } : {}),
     ...(extra?.expectedType ? { expectedType: extra.expectedType } : {}),
     ...(extra?.actualType ? { actualType: extra.actualType } : {}),
-    ...(extra?.bindingId ? { bindingId: extra.bindingId, navigationTarget: { kind: "binding" as const, bindingId: extra.bindingId } } : {})
+    ...(statement.kind === "recordComputedField" && physicalSpan
+      ? { navigationTarget: { kind: "sourceSpan" as const, physicalSpan } }
+      : extra?.bindingId ? { bindingId: extra.bindingId, navigationTarget: { kind: "binding" as const, bindingId: extra.bindingId } } : {})
   };
 };
 
@@ -765,6 +775,7 @@ export const analyzeTypedDeclarations = ({
   const recordDefaultInitializers: AdditionalScalarInitializer[] = [];
   const unavailableProgramBindings = new Set(nonProgramBindingIds);
   const recordDefaultBindingIds = new Set<BindingId>();
+  const computedValidationBindingIds = new Set<BindingId>();
   const foreignRecordDefaultSlots = recordPlan?.foreignDefaultSlots ?? [];
   const deferredRecordDefaultProjections = recordPlan?.deferredDefaultProjections ?? [];
   const runtimeUnavailableBindings = foreignRecordDefaultSlots.length || deferredRecordDefaultProjections.length
@@ -798,6 +809,28 @@ export const analyzeTypedDeclarations = ({
       recordDefaultInitializers.push({ bindingId: id, raw: source.text, span: source.span });
     }
   }
+  if (recordAnalysis) for (const definition of recordAnalysis.definitionsByStatementIndex.values()) {
+    if (!definition.computedFields?.length) continue;
+    const scopes = getScopeIndex();
+    const scopeId = scopes.scopeOfStatement.get(definition.statementIndex) ?? scopes.rootScopeId;
+    const valueStatementId = recordComputedReceiverKeyFor(definition.statementId);
+    for (const { field, path, type } of scalarRecordFieldPaths(recordAnalysis, definition)) {
+      const id = recordScalarBindingIdForPath(valueStatementId, path);
+      computedValidationBindingIds.add(id);
+      const computed = path.length === 1 ? definition.computedFields.find(candidate => candidate.fieldIndex === field.fieldIndex) : undefined;
+      recordDefaultBindings.push({
+        id, kind: "typed", name: computed ? `self.${computed.name}` : id, nameSpan: computed?.source.nameSpan ?? null,
+        statementIndex: definition.statementIndex, sourceOrder: field.fieldIndex, effectiveScopeId: scopeId,
+        visibility: { kind: "typed", scopeId }, mutability: "const", declaredType: type,
+        declarationVersionId: id, resolutionMode: "preResolvedOnly"
+      });
+      const span = computed?.source.payloadSpans.initializer;
+      if (computed && span) recordDefaultInitializers.push({
+        bindingId: id, raw: computed.source.initializer, span, computedSource: computed.source,
+        computedReceiver: { definition, valueStatementId, fieldPrefix: [], validationOnly: true }
+      });
+    }
+  }
   const effectiveAdditionalBindings: BindingSeed[] = [];
   const effectiveAdditionalBindingIds = new Set<BindingId>();
   for (const binding of [...(recordPlan?.bindingSeeds ?? []), ...recordDefaultBindings, ...(additionalBindings ?? [])]) {
@@ -814,6 +847,7 @@ export const analyzeTypedDeclarations = ({
       raw: initializer.raw,
       span: initializer.span,
       ...(initializer.sourceStatementIndex === undefined ? {} : { sourceStatementIndex: initializer.sourceStatementIndex }),
+      ...(initializer.computedReceiver ? { computedReceiver: initializer.computedReceiver, computedSource: initializer.computedSource } : {}),
       ...(initializer.ast ? { ast: initializer.ast } : {}),
       ...(initializer.recordControlFlowProjection
         ? { recordControlFlowProjection: initializer.recordControlFlowProjection }
@@ -823,8 +857,9 @@ export const analyzeTypedDeclarations = ({
     ...(additionalInitializers ?? [])
   ];
   const recordPrepare: PrepareScalarExpression | undefined = recordAnalysis && sourceNamespace && recordPlan
-    ? ({ statementIndex, ast, referenceResolutions, geometryPropertySpanStarts, collectionIndexResolutionSpanStarts }) =>
-        prepareRecordScalarExpression({
+    ? ({ bindingId, statementIndex, ast, referenceResolutions, geometryPropertySpanStarts, collectionIndexResolutionSpanStarts }) => {
+        const receiver = additionalInitializerByBindingId.get(bindingId)?.computedReceiver;
+        return prepareRecordScalarExpression({
           ast,
           statementIndex,
           analysis: recordAnalysis,
@@ -833,8 +868,10 @@ export const analyzeTypedDeclarations = ({
           referenceResolutions,
           collectionIndexResolutionSpanStarts,
           skipPropertySpanStarts: geometryPropertySpanStarts,
-          additionalPropertyResolver: (node) => additionalRecordPropertyResolver?.({ statementIndex, node }) ?? null
-        })
+          additionalPropertyResolver: node => (receiver ? resolveComputedRecordSelf(receiver, node, recordAnalysis, recordPlan) : null)
+            ?? additionalRecordPropertyResolver?.({ statementIndex, node }) ?? null
+        });
+      }
     : undefined;
   // A caller-supplied closed frontend remains authoritative for its own
   // custom preparation. Ordinary document analysis uses the record adapter.
@@ -931,13 +968,16 @@ export const analyzeTypedDeclarations = ({
   // Validation slots are deliberately absent from the returned binding
   // catalog. Module/foreign-document compilation can rebuild eligibility
   // from it; an unselected default must never become a runtime declaration.
-  const runtimeCatalog = recordDefaultBindingIds.size === 0 ? catalog :
-    createCatalog(effectiveAdditionalBindings.filter(binding => !recordDefaultBindingIds.has(binding.id)));
+  const runtimeCatalog = recordDefaultBindingIds.size === 0 && computedValidationBindingIds.size === 0 ? catalog :
+    createCatalog(effectiveAdditionalBindings.filter(binding =>
+      !recordDefaultBindingIds.has(binding.id) && !computedValidationBindingIds.has(binding.id)));
   const additionalInitializerByBindingId = new Map(
     effectiveAdditionalInitializers.map((initializer) => [initializer.bindingId, initializer] as const)
   );
   const sourceStatementIndexFor = (binding: Binding): number =>
     additionalInitializerByBindingId.get(binding.id)?.sourceStatementIndex ?? binding.statementIndex;
+  const diagnosticStatementFor = (binding: Binding) =>
+    additionalInitializerByBindingId.get(binding.id)?.computedSource ?? statements[sourceStatementIndexFor(binding)];
   const analyzesInitializer = (bindingId: BindingId, resolutionMode: string | undefined) =>
     resolutionMode !== "preResolvedOnly" || additionalInitializerByBindingId.has(bindingId);
   const isScalarTypedBinding = (binding: Binding): boolean =>
@@ -947,7 +987,7 @@ export const analyzeTypedDeclarations = ({
   const diagnostics: DslDiagnostic[] = [];
   for (const binding of catalog.bindings) {
     if (!isScalarTypedBinding(binding) || !analyzesInitializer(binding.id, binding.resolutionMode)) continue;
-    const statement = statements[sourceStatementIndexFor(binding)];
+    const statement = diagnosticStatementFor(binding);
     if (!statement) throw new Error(`typedDeclarationAnalysis: typed binding ${binding.id} has no owner statement`);
     const additional = additionalInitializerByBindingId.get(binding.id);
     const parsed = additional?.ast
@@ -958,7 +998,13 @@ export const analyzeTypedDeclarations = ({
         ? parseInitializer(spans, statement, binding.id)
         : { ok: false as const, diagnostics: [compileDiagnostic(spans, statement, statement.keywordSpan, "scalar-program-missing-initializer", "型付きbindingの初期化式を取得できません。", { bindingId: binding.id })] };
     if (!parsed.ok) diagnostics.push(...parsed.diagnostics);
-    else parsedByBindingId.set(binding.id, parsed.value);
+    else {
+      if (additional?.computedReceiver) for (const reference of parsed.value.references) {
+        if (reference.name === "self") diagnostics.push(compileDiagnostic(spans, statement, reference.span,
+          "record-computed-bare-self", "計算フィールドでは self をフィールドへの参照としてのみ使用できます。"));
+      }
+      parsedByBindingId.set(binding.id, parsed.value);
+    }
   }
   if (diagnostics.length > 0) return { diagnostics };
 
@@ -1088,7 +1134,7 @@ export const analyzeTypedDeclarations = ({
         : undefined
     });
     geometryResolutionByBindingId.set(binding.id, geometryResolution);
-    const statement = statements[sourceStatementIndexFor(binding)];
+    const statement = diagnosticStatementFor(binding);
     if (!statement) continue;
     for (const issue of geometryResolution.issues) {
       if (shouldEmitRecordProjectionDiagnostic(binding.id, issue, additionalInitializerByBindingId)) {
@@ -1153,11 +1199,13 @@ export const analyzeTypedDeclarations = ({
   }
   const initializerReferences: InitializerReference[] = [];
   const defaultReferencesByBindingId = new Map<BindingId, InitializerReference[]>();
+  const computedValidationReferences: InitializerReference[] = [];
   for (const binding of catalog.bindings) {
     if (!isScalarTypedBinding(binding) || !analyzesInitializer(binding.id, binding.resolutionMode)) continue;
     const isDefinitionDefault = recordDefaultBindingIds.has(binding.id);
     if (unavailableProgramBindings.has(binding.id) && !isDefinitionDefault) continue;
-    const references: InitializerReference[] = isDefinitionDefault ? [] : initializerReferences;
+    const references: InitializerReference[] = isDefinitionDefault ? []
+      : computedValidationBindingIds.has(binding.id) ? computedValidationReferences : initializerReferences;
     if (isDefinitionDefault) defaultReferencesByBindingId.set(binding.id, references);
     const parsed = parsedByBindingId.get(binding.id);
     if (!parsed) continue;
@@ -1217,6 +1265,18 @@ export const analyzeTypedDeclarations = ({
     unavailableBindingIds: runtimeUnavailableBindings
   });
 
+  if (computedValidationReferences.length > 0) {
+    const validation = analyzeBindings({ catalog, initializerReferences: computedValidationReferences });
+    for (const issue of validation.issues) {
+      if (!computedValidationBindingIds.has(issue.bindingId)) continue;
+      const binding = catalog.bindingsById.get(issue.bindingId);
+      const statement = binding && diagnosticStatementFor(binding);
+      if (!statement) continue;
+      const formatted = formatBindingIssue(validation, issue);
+      diagnostics.push(compileDiagnostic(spans, statement, issue.span ?? statement.nameSpan ?? statement.keywordSpan,
+        issue.code, formatted.message));
+    }
+  }
   const typedInitializerByBindingId = new Map<BindingId, TypedScalarExpression>();
   const recordDefaults = new Map<BindingId, {
     initializer: TypedScalarExpression;
@@ -1286,11 +1346,14 @@ export const analyzeTypedDeclarations = ({
       geometryEndpointArguments: geometryResolution?.geometryEndpointTargets,
       geometryPropertyReferences: geometryPropertyResolution.geometryPropertyReferences
     });
-    const statement = statements[sourceStatementIndexFor(binding)];
+    const statement = diagnosticStatementFor(binding);
     if (!statement) throw new Error(`typedDeclarationAnalysis: no owner statement for ${binding.id}`);
-    if (!recordDefaultBindingIds.has(binding.id)) typedInitializerByBindingId.set(binding.id, checked.typed);
+    if (!recordDefaultBindingIds.has(binding.id) && !computedValidationBindingIds.has(binding.id)) typedInitializerByBindingId.set(binding.id, checked.typed);
     else if (checked.diagnostics.length === 0 && geometryPropertyResolution.issues.length === 0 && !geometryResolution?.issues.length && !prepared?.issues?.length) {
-      recordDefaults.set(binding.id, { initializer: checked.typed, references: defaultReferencesByBindingId.get(binding.id) ?? [] });
+      const references = computedValidationBindingIds.has(binding.id)
+        ? computedValidationReferences.filter(reference => reference.fromBindingId === binding.id)
+        : defaultReferencesByBindingId.get(binding.id) ?? [];
+      recordDefaults.set(binding.id, { initializer: checked.typed, references });
     }
     diagnostics.push(...checked.diagnostics.flatMap((diagnostic) =>
       shouldEmitRecordProjectionDiagnostic(binding.id, diagnostic, additionalInitializerByBindingId)

@@ -3,6 +3,7 @@ import { encodeIdentityTuple } from "../document/identityTuple";
 import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
 import type {
   RecordDefinitionSemantic,
+  RecordComputedFieldSemantic,
   RecordFieldSemantic,
   RecordConstructorFieldSemantic,
   RecordFieldIdentity,
@@ -17,7 +18,7 @@ import {
   resolveSourceLexicalPath,
   type SourceLexicalNamespaceIndex
 } from "../dsl/sourceLexicalNamespaceIndex";
-import { parseRecordConstructorFields } from "../dsl/recordSemanticAnalysis";
+import { parseRecordConstructorFields, readableRecordFields, resolveRecordMember } from "../dsl/recordSemanticAnalysis";
 import type { DslDiagnosticPresentation, DslSpan } from "../dsl/dslTypes";
 import type {
   BindingCatalog,
@@ -43,12 +44,21 @@ export type RecordScalarFieldInitializer = {
   raw: string;
   span: DslSpan;
   sourceStatementIndex?: number;
+  computedReceiver?: RecordComputedReceiver;
+  computedSource?: import("../dsl/dslTypes").DslStatement;
   expectedType: ScalarExpressionType;
   /** Projected scalar AST for a record-valued control-flow initializer. */
   ast?: ScalarExpressionAst;
   /** Compiler-only metadata for suppressing repeated diagnostics from the
    * shared authored record control-flow shell. */
   recordControlFlowProjection?: RecordScalarControlFlowProjection;
+};
+
+export type RecordComputedReceiver = {
+  definition: RecordDefinitionSemantic;
+  valueStatementId: RecordValueIdentity;
+  fieldPrefix: readonly RecordFieldIdentity[];
+  validationOnly?: boolean;
 };
 
 export type RecordScalarControlFlowShell =
@@ -73,10 +83,15 @@ export type RecordScalarControlFlowProjection = {
 export const recordDefaultKeyFor = (recordStatementId: RecordTypeIdentity, fieldIndex: number): BindingId =>
   `record-default:${JSON.stringify([recordStatementId, fieldIndex])}` as BindingId;
 
+export const recordComputedReceiverKeyFor = (recordStatementId: RecordTypeIdentity): RecordValueIdentity =>
+  `record-computed-receiver:${JSON.stringify(recordStatementId)}`;
+
 export type ForeignRecordDefaultSlot = {
   bindingId: BindingId;
   defaultKey: BindingId;
   statementIndex: number;
+  /** When instantiating a computed template, map its symbolic self slots to the consumer's actual bindings. */
+  receiverBindings?: ReadonlyMap<BindingId, BindingId>;
 };
 
 export type DeferredRecordDefaultProjection = {
@@ -122,6 +137,7 @@ export type ExternalRecordScalarAlias = {
 
 export type RecordScalarPropertyIssue = {
   code:
+    | "record-computed-invalid-self-member"
     | "record-field-unknown"
     | "record-field-unavailable"
     | "record-value-forward-reference"
@@ -173,6 +189,7 @@ export type AdditionalRecordScalarPropertyResolution = {
     name: string;
     span: DslSpan;
   };
+  issue?: RecordScalarPropertyIssue;
 };
 
 const fieldIdentityTuple = (field: RecordFieldIdentity) => [
@@ -281,7 +298,7 @@ const scalarRecordMemberFor = (
   for (const part of parts) {
     if (type.kind === "record") {
       const definition: RecordDefinitionSemantic | null = analysis.definitionsByStatementId.get(type.identity ?? "") ?? null;
-      field = definition?.fields.find((candidate) => candidate.name === part![1]) ?? null;
+      field = definition ? readableRecordFields(definition).find(candidate => candidate.name === part![1]) ?? null : null;
       if (!field) return { kind: "unknown" };
       fieldPath.push(field.identity);
       type = field.type;
@@ -433,6 +450,23 @@ const recordControlFlowShellsFor = (
   return [];
 };
 
+export const scalarRecordFieldPaths = (
+    analysis: RecordSemanticAnalysis,
+    definition: RecordDefinitionSemantic,
+    prefix: readonly RecordFieldIdentity[] = []
+  ): { field: Extract<typeof definition.fields[number], { type: unknown }>; path: readonly RecordFieldIdentity[]; type: ScalarExpressionType }[] => readableRecordFields(definition).flatMap((field) => {
+    const path = [...prefix, field.identity];
+    const scalar = scalarExpressionTypeOfDslValueType(field.type);
+    if (scalar) return [{ field, path, type: scalar }];
+    const recordType = dslRequiredValueTypeOf(field.type);
+    if (!isDslRecordValueType(recordType)) return [];
+    const nested = analysis.definitionsByStatementId.get(recordType.identity ?? "");
+    return nested ? scalarRecordFieldPaths(analysis, nested, path).map(entry => ({ ...entry,
+      type: isDslOptionalValueType(field.type) && entry.type.kind !== "optional"
+        ? { kind: "optional" as const, valueType: entry.type } : entry.type
+    })) : [];
+  });
+
 export const planRecordScalarLowering = ({
   analysis,
   sourceNamespace,
@@ -458,21 +492,7 @@ export const planRecordScalarLowering = ({
     .filter(includeValue)
     .sort((left, right) => left.statementIndex - right.statementIndex);
 
-  const scalarFieldPathsFor = (
-    definition: NonNullable<ReturnType<RecordSemanticAnalysis["definitionsByStatementId"]["get"]>>,
-    prefix: readonly RecordFieldIdentity[] = []
-  ): { field: Extract<typeof definition.fields[number], { type: unknown }>; path: readonly RecordFieldIdentity[]; type: ScalarExpressionType }[] => definition.fields.flatMap((field) => {
-    const path = [...prefix, field.identity];
-    const scalar = scalarExpressionTypeOfDslValueType(field.type);
-    if (scalar) return [{ field, path, type: scalar }];
-    const recordType = dslRequiredValueTypeOf(field.type);
-    if (!isDslRecordValueType(recordType)) return [];
-    const nested = analysis.definitionsByStatementId.get(recordType.identity ?? "");
-    return nested ? scalarFieldPathsFor(nested, path).map(entry => ({ ...entry,
-      type: isDslOptionalValueType(field.type) && entry.type.kind !== "optional"
-        ? { kind: "optional" as const, valueType: entry.type } : entry.type
-    })) : [];
-  });
+
 
   const constructorFieldAtPath = (
     constructorFields: readonly RecordConstructorFieldSemantic[],
@@ -510,6 +530,48 @@ export const planRecordScalarLowering = ({
       fields = nested.fields;
     }
     return current ? { field: current, path } : null;
+  };
+
+  const fieldNameForPath = (path: readonly RecordFieldIdentity[]) => path.map(segment => {
+    const definition = analysis.definitionsByStatementId.get(segment.recordStatementId);
+    return definition ? readableRecordFields(definition).find(field => field.fieldIndex === segment.fieldIndex)?.name ?? "" : "";
+  }).join(".");
+
+  const computedMemberFor = (field: RecordFieldSemantic) => {
+    const owner = analysis.definitionsByStatementId.get(field.identity.recordStatementId);
+    const computed = owner?.computedFields?.find(candidate => candidate.fieldIndex === field.fieldIndex);
+    return computed && owner ? { computed, owner } : null;
+  };
+
+  const appendComputedInitializer = (
+    value: RecordValueSemantic,
+    bindingId: BindingId,
+    path: readonly RecordFieldIdentity[],
+    expectedType: ScalarExpressionType,
+    member: { computed: RecordComputedFieldSemantic; owner: RecordDefinitionSemantic }
+  ) => {
+    const { computed, owner } = member;
+    const fieldPrefix = path.slice(0, -1);
+    if (analysis.definitionsByStatementIndex.get(owner.statementIndex)?.statementId !== owner.statementId) {
+      const symbolicReceiverId = recordComputedReceiverKeyFor(owner.statementId);
+      const receiverBindings = new Map(scalarRecordFieldPaths(analysis, owner).map(({ path: memberPath }) => [
+        recordScalarBindingIdForPath(symbolicReceiverId, memberPath),
+        recordScalarBindingIdForPath(value.statementId, [...fieldPrefix, ...memberPath])
+      ]));
+      foreignDefaultSlots.push({
+        bindingId, defaultKey: recordScalarBindingIdFor(symbolicReceiverId, computed.identity),
+        statementIndex: value.statementIndex, receiverBindings
+      });
+      return;
+    }
+    const span = computed.source.payloadSpans.initializer;
+    if (span) initializers.push({
+      bindingId, recordValueStatementId: value.statementId, field: computed.identity,
+      fieldPath: path, fieldName: computed.name, statementIndex: value.statementIndex,
+      sourceOrder: computed.fieldIndex, raw: computed.source.initializer, span, expectedType,
+      sourceStatementIndex: owner.statementIndex, computedSource: computed.source,
+      computedReceiver: { definition: owner, valueStatementId: value.statementId, fieldPrefix }
+    });
   };
 
   for (const value of values) {
@@ -562,10 +624,11 @@ export const planRecordScalarLowering = ({
       let complete = true;
       let diagnosticOwnerAssigned = false;
       const hasDefinitionSiteLeaves = recordValueUsesDefault(value.valueExpression);
-      for (const { field, path, type: expectedType } of scalarFieldPathsFor(definition)) {
+      for (const { field, path, type: expectedType } of scalarRecordFieldPaths(analysis, definition)) {
         const bindingId = recordScalarBindingIdForPath(value.statementId, path);
-        const ast = hasDefinitionSiteLeaves ? null : projectRecordFieldExpression(value.valueExpression, field, path);
-        if (!ast && !hasDefinitionSiteLeaves) {
+        const member = computedMemberFor(field);
+        const ast = hasDefinitionSiteLeaves || member ? null : projectRecordFieldExpression(value.valueExpression, field, path);
+        if (!ast && !hasDefinitionSiteLeaves && !member) {
           complete = false;
           continue;
         }
@@ -574,7 +637,7 @@ export const planRecordScalarLowering = ({
         bindingSeeds.push({
           id: bindingId,
           kind: "typed",
-          name: `${value.name}.${path.map((candidate) => analysis.definitionsByStatementId.get(candidate.recordStatementId)?.fields.find((field) => field.identity.fieldIndex === candidate.fieldIndex)?.name ?? "").join(".")}`,
+          name: `${value.name}.${fieldNameForPath(path)}`,
           nameSpan: null,
           statementIndex: value.statementIndex,
           sourceOrder: nextSeedOrder(value.statementIndex),
@@ -586,6 +649,10 @@ export const planRecordScalarLowering = ({
           resolutionMode: "preResolvedOnly",
           catalogOrder: "source"
         });
+        if (member) {
+          appendComputedInitializer(value, bindingId, path, expectedType, member);
+          continue;
+        }
         if (hasDefinitionSiteLeaves) {
           // The ordinary root AST projection cannot own both caller and
           // definition scopes. Lower the resolved semantic tree as a unit.
@@ -626,11 +693,12 @@ export const planRecordScalarLowering = ({
     if (value.constructor?.targetTypeIdentity === value.typeIdentity) {
       const fieldBindings = new Map<number, BindingId>();
       const pathBindings = new Map<string, BindingId>();
-      const fields = scalarFieldPathsFor(analysis.definitionsByStatementId.get(value.typeIdentity)!);
+      const fields = scalarRecordFieldPaths(analysis, analysis.definitionsByStatementId.get(value.typeIdentity)!);
       let complete = true;
       for (const { field, path, type: expectedType } of fields) {
+        const member = computedMemberFor(field);
         const constructorField = constructorFieldAtPath(value.constructor.fields, path);
-        if (!constructorField) {
+        if (!constructorField && !member) {
           complete = false;
           continue;
         }
@@ -640,7 +708,7 @@ export const planRecordScalarLowering = ({
         bindingSeeds.push({
           id: bindingId,
           kind: "typed",
-          name: `${value.name}.${path.map((candidate) => analysis.definitionsByStatementId.get(candidate.recordStatementId)?.fields.find((field) => field.identity.fieldIndex === candidate.fieldIndex)?.name ?? "").join(".")}`,
+          name: `${value.name}.${fieldNameForPath(path)}`,
           nameSpan: null,
           statementIndex: value.statementIndex,
           sourceOrder: nextSeedOrder(value.statementIndex),
@@ -652,6 +720,11 @@ export const planRecordScalarLowering = ({
           resolutionMode: "preResolvedOnly",
           catalogOrder: "source"
         });
+        if (member && constructorField?.ast?.kind !== "noneLiteral") {
+          appendComputedInitializer(value, bindingId, path, expectedType, member);
+          continue;
+        }
+        if (!constructorField) continue;
         const origin = constructorField.field.defaultOrigin;
         // A defining document's statement indexes are never caller indexes.
         // The graph runtime installs its compiled initializer, not source text.
@@ -718,8 +791,8 @@ export const planRecordScalarLowering = ({
     if (
       externalAlias?.typeIdentity === value.typeIdentity &&
       definition &&
-      externalAlias.fieldBindingIdsByFieldIndex.size === definition.fields.length &&
-      definition.fields.every((field) => externalAlias.fieldBindingIdsByFieldIndex.get(field.fieldIndex) !== undefined)
+      externalAlias.fieldBindingIdsByFieldIndex.size === readableRecordFields(definition).length &&
+      readableRecordFields(definition).every((field) => externalAlias.fieldBindingIdsByFieldIndex.get(field.fieldIndex) !== undefined)
     ) {
       fieldBindingIdsByValueStatementId.set(value.statementId, externalAlias.fieldBindingIdsByFieldIndex);
       continue;
@@ -878,6 +951,7 @@ export const resolveRecordScalarProperties = ({
     if (additional) {
       referencesBySpanStart.set(node.span.start, additional.resolution);
       if (additional.dependency) dependencies.push(additional.dependency);
+      if (additional.issue) issues.push(additional.issue);
       return;
     }
     const lookup = resolveSourceLexicalPath(
@@ -1250,6 +1324,35 @@ export const prepareRecordScalarExpressionFromCatalog = ({
     dependencies,
     accesses: [],
     issues
+  };
+};
+
+export const resolveComputedRecordSelf = (
+  receiver: RecordComputedReceiver,
+  node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>,
+  analysis: RecordSemanticAnalysis,
+  plan: RecordScalarLoweringPlan
+): AdditionalRecordScalarPropertyResolution | null => {
+  if (node.elementName !== "self") return null;
+  const member = node.occurrenceIndex ? null :
+    resolveRecordMember(receiver.definition, id => analysis.definitionsByStatementId.get(id), node.property);
+  const path = member?.type && !member.property && member.collectionIndex === undefined
+    ? [...receiver.fieldPrefix, ...member.fieldPath] : null;
+  const bindingId = path ? receiver.validationOnly
+    ? recordScalarBindingIdForPath(receiver.valueStatementId, path)
+    : plan.fieldBindingIdsByAccessPathByValueStatementId.get(receiver.valueStatementId)?.get(recordFieldPathKey(path))
+    : undefined;
+  if (bindingId && member?.type) return {
+    resolution: { kind: "resolvedType", bindingId, type: member.type },
+    dependency: { bindingId, name: `self.${node.property}`, span: node.span }
+  };
+  return {
+    resolution: { kind: "resolvedType", bindingId: null, type: null },
+    issue: {
+      code: "record-computed-invalid-self-member", span: node.propertySpan,
+      message: `計算フィールドの「self.${node.property}」を解決できません。`,
+      presentation: { key: "diagnostic.record-computed-invalid-self-member", parameters: { field: node.property } }
+    }
   };
 };
 

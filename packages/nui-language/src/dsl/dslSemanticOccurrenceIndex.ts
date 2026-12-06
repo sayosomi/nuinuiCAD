@@ -1,4 +1,8 @@
 import { recordDefaultKeyFor } from "../scalars/recordScalarLowering";
+import { readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
+import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
+import { collectScalarExpressionReferences } from "../scalars/expressionReferenceCollector";
+import { parseScalarExpression } from "../scalars/expressionParser";
 import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { extractOperandLookupIndex } from "./extractSemantic";
@@ -646,6 +650,40 @@ const addRecordOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence)
     for (const field of definition.fields) {
       addPhysicalOccurrence(add, compiled, definition.statementIndex, field.nameSpan, recordFieldIdentityOccurrence(field.identity), "declaration");
     }
+    for (const field of definition.computedFields ?? []) {
+      const source = field.source;
+      const declaration = source.namePhysicalSpan?.segments[0];
+      if (declaration) add("declaration", declaration.from, declaration.to, recordFieldIdentityOccurrence(field.identity));
+      const initializer = source.payloadSpans.initializer;
+      if (!initializer) continue;
+      const text = " ".repeat(initializer.start) + source.initializer;
+      const parsed = parseScalarExpression(text, initializer);
+      if (parsed.ast) for (const reference of collectScalarExpressionReferences(parsed.ast)) {
+        const resolution = resolveSourceLexicalDeclaration(namespace, definition.statementIndex, reference.name);
+        if (resolution.kind !== "resolved" || resolution.declaration.kind !== "typedDeclaration") continue;
+        const bindingId = bindingIdForStableStatementId(resolution.declaration.statementId);
+        if (!compiled.bindingAnalysis?.catalog.bindingsById.has(bindingId)) continue;
+        const span = exactPhysicalSpan(compiled.spans, source, reference.span);
+        const occurrence = span?.segments.length === 1 ? span.segments[0] : undefined;
+        if (occurrence) add("reference", occurrence.from, occurrence.to, { kind: "typed", bindingId });
+      }
+      const { tokens } = tokenizeScalarExpression(text, initializer);
+      for (const token of tokens) {
+        if (token.kind !== "geometryProperty" || token.elementName !== "self") continue;
+        const member = resolveRecordMember(definition, id => records.definitionsByStatementId.get(id), token.property);
+        if (!member) continue;
+        const names = token.property.split(".");
+        let start = token.propertySpan.start;
+        for (const [i, id] of member.fieldPath.entries()) {
+          const name = names[i];
+          if (!name) break;
+          const end = start + name.length;
+          const occurrence = exactPhysicalSpan(compiled.spans, source, { start, end })?.segments[0];
+          if (occurrence) add("reference", occurrence.from, occurrence.to, recordFieldIdentityOccurrence(id));
+          start = end + 1;
+        }
+      }
+    }
   }
 
   for (const value of records.valuesByStatementId.values()) {
@@ -822,7 +860,7 @@ const addSyntheticRecordFieldOccurrences = (compiled: CompiledDslDocument, add: 
     let cursor = start;
     const parts = fieldName.split(".");
     for (const [index, part] of parts.entries()) {
-      const field = current?.fields.find((candidate) => candidate.name === part);
+      const field = current ? readableRecordFields(current).find(candidate => candidate.name === part) : undefined;
       if (!field) return;
       add("reference", cursor, cursor + part.length, recordFieldIdentityOccurrence(field.identity));
       if (index === parts.length - 1) return;

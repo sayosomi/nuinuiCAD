@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { buildRecordImport } from "./issue1439Support";
+import { SavedDocumentArtifactCache } from "@nuinuicad/nui-language/workspace";
 import { createRustStdioParityClient, fixtureFromSource, normalizeParityPayload } from "./evaluationParitySupport";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
@@ -276,6 +277,118 @@ it.each([
     const point = doc.document.elements.find(element => element.name === "Result");
     expect(point).toBeDefined();
     expect(result.computedGeometry.get(point!.id)).toMatchObject({ x: 6, y: 8 });
+  }
+});
+
+it("#1659 gives each instance its own forward computed dependencies in TS and real Rust", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "const allowance: number = 5",
+    "record Seam(wide: number = 7) {",
+    "  const double: number = self.notch * 2",
+    "  const notch: number = self.wide + allowance",
+    "}",
+    "const first: Seam = Seam()",
+    "const second: Seam = Seam(wide: 10)",
+    "const alias: Seam = first",
+    "const a: number = first.notch",
+    "const b: number = alias.double",
+    "const c: number = second.notch",
+    "const d: number = second.double",
+    "record Garment(seam: Seam)",
+    "const sleeve: Garment = Garment(seam: Seam(wide: 20))",
+    "const e: number = sleeve.seam.notch",
+    "const selected: Seam = if (false) {",
+    "  Seam(wide: 2)",
+    "} else {",
+    "  Seam()",
+    "}",
+    "const f: number = selected.double",
+    "const rows: Seam[] = [first, second]",
+    "const indexed: Seam = rows[1]",
+    "const g: number = indexed.notch",
+    "const absent: Seam? = none",
+    "const recovered: Seam = absent ?? first",
+    "const h: number = recovered.notch",
+    "const i: number = absent?.notch ?? 83"
+  ].join("\n"));
+  const compiled = fixture.compiled!.doc;
+  const options = buildEvaluationOptions({ compiledDocument: compiled });
+  const prepared = prepareRustEvaluation(fixture.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const reference = evaluateElementsReferencePayload(fixture.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    for (const [name, value] of Object.entries({ a: 12, b: 24, c: 15, d: 30, e: 25, f: 24, g: 15, h: 12, i: 83 })) {
+      const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+      expect(binding, name).toBeDefined();
+      expect(result.computedScalarBindings?.get(binding!.id), name).toMatchObject({
+        status: "ok", value: { kind: "number", value }
+      });
+    }
+  }
+});
+
+it("#1659 an imported computed expression closes over its defining Source through a facade", async () => {
+  const root = [
+    "nui 1",
+    'import "./facade.nui" as F',
+    "const allowance: number = 101",
+    "const first: F::Seam = F::Seam()",
+    "const second: F::Seam = F::Seam(wide: 10)",
+    "const a: number = first.notch",
+    "const b: number = second.double",
+    "module Draft(value: F::Seam) {",
+    "  const local: F::Seam = F::Seam(wide: 20)",
+    "  export const width: number = value.notch + local.notch",
+    "  export const out: F::Seam = local",
+    "}",
+    "instance fromRoot = Draft(value: first)",
+    "instance fromInline = Draft(value: F::Seam(wide: 10))",
+    "const c: number = fromRoot::width",
+    "const d: number = fromInline::width",
+    "const e: number = fromInline::out.notch",
+    "const aliased: F::Seam = fromInline::out",
+    "const f: number = aliased.double"
+  ].join("\n");
+  const cache = new SavedDocumentArtifactCache();
+  for (const allowance of [5, 9]) {
+    const { graph, analysis, compiled, errors } = await buildRecordImport(root, {
+      "seam.nui": [
+        "nui 1",
+        `const allowance: number = ${allowance}`,
+        "export record Seam(wide: number = 7) {",
+        "  const double: number = self.notch * 2",
+        "  const notch: number = self.wide + allowance",
+        "}"
+      ].join("\n"),
+      "facade.nui": 'nui 1\nimport "./seam.nui" as S\nexport S::Seam'
+    }, cache);
+    expect(graph.valid).toBe(true);
+    expect(analysis.valid, JSON.stringify(analysis.diagnostics)).toBe(true);
+    expect(errors).toEqual([]);
+    if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error("fixture failed to compile");
+    const doc = { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion };
+    const options = buildEvaluationOptions({ compiledDocument: doc });
+    const prepared = prepareRustEvaluation(doc.document.elements, options);
+    expect(prepared.rustEligible).toBe(true);
+    const reference = evaluateElementsReferencePayload(doc.document.elements, options);
+    const production = await rust.evaluateInput(prepared.input);
+    for (const payload of [reference, production]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      for (const [name, value] of Object.entries(allowance === 5
+        ? { a: 12, b: 30, c: 37, d: 40, e: 25, f: 50 }
+        : { a: 16, b: 38, c: 45, d: 48, e: 29, f: 58 })) {
+        const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+        expect(binding, name).toBeDefined();
+        expect(result.computedScalarBindings?.get(binding!.id), name).toMatchObject({
+          status: "ok", value: { kind: "number", value }
+        });
+      }
+    }
   }
 });
 

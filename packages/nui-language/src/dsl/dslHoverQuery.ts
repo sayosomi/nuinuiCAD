@@ -107,6 +107,23 @@ const semanticIsExact = (
   return semantic.compiled.statementMap?.sourceRevision === source.sourceRevision;
 };
 
+/** Computed record fields have static source hover, without materializing evaluation. */
+export const queryDslComputedRecordHoverTarget = ({
+  source, position, semantic
+}: DslGeometryHoverQueryInput): DslPlaceMirrorHoverTarget | null => {
+  if (!semanticIsExact(source, semantic)) return null;
+  const typed = semantic.compiled;
+  const occurrence = dslSemanticOccurrenceAt(createDslSemanticOccurrenceIndex(typed), position);
+  if (occurrence?.identity.kind !== "recordField") return null;
+  const identity = occurrence.identity.field;
+  const definition = typed.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.get(identity.recordStatementId);
+  const field = definition?.computedFields?.find(candidate => candidate.fieldIndex === identity.fieldIndex);
+  return field && definition ? {
+    range: { from: occurrence.from, to: occurrence.to },
+    markdown: `\`\`\`nui\n${definition.name}.${field.name}: number\n\`\`\`\n\nRead-only computed field.`
+  } : null;
+};
+
 const isSupportedNamedGeometry = (element: CadElement | undefined): element is CadElement =>
   Boolean(
     element &&

@@ -882,6 +882,21 @@ facade. They cannot implicitly refer to another field. Every default is
 statically checked, even if a particular constructor overrides it; only an
 omitted field selects its default for evaluation.
 
+A record may have a body containing read-only computed fields declared as
+`const name: number = expression`. Ordinary fields remain in the parentheses.
+The field name must be unique across both kinds of field. A computed field
+cannot be supplied to a constructor or declare numeric edit metadata.
+
+Within a computed expression, `self.member` resolves an ordinary or computed
+member of that instance through the ordinary nominal member rules. A bare
+`self` and legacy `@self.member` are not accepted there. Elsewhere `self`
+has no special meaning. All other references use the record definition's
+lexical scope. Computed fields may refer to later computed declarations;
+dependency cycles and invalid members or types are errors. Each instance has
+its own computed binding in the existing dependency graph, and whole-record
+aliases retain the original value. A read uses the same member syntax as for
+any other field.
+
 A record value is declared with `const` and either a named-field constructor or
 a whole-record reference:
 
