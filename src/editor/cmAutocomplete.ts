@@ -782,12 +782,25 @@ export const createDslCompletionSource = (options: DslAutocompleteOptions): Comp
   // source grammar can filter and rank its candidates.
   if (!context.explicit && referenceToken === "") return null;
 
-  const liveCompiled = completionContext.kind === "layerReference" ? options.currentSourceSemanticMetadata?.(input.source) : undefined;
+  const publishedSemantic = semanticSnapshotForQuery(options);
+  // An unfinished input member can be absent from the last good document.
+  // Reuse the controller's canonical live compile only for this source-only
+  // lane (and layers); ordinary evaluated properties keep their own gate.
+  const needsLiveNumericInput = completionContext.kind === "elementParameter" &&
+    !completionContext.sigil &&
+    !completionContext.expectedGeometryEndpoint &&
+    completionContext.expectedScalarType.kind === "number" &&
+    input.lineText.slice(completionContext.from, input.localPos).startsWith("input.") &&
+    !semanticSnapshotMatchesInput(input, publishedSemantic);
+  const currentCompiled = completionContext.kind === "layerReference" || needsLiveNumericInput
+    ? options.currentSourceSemanticMetadata?.(input.source)
+    : undefined;
+  const liveCompiled = currentCompiled?.spans.sourceMap.source === input.source ? currentCompiled : undefined;
   const semanticInput = liveCompiled
     ? { sourceRevision: liveCompiled.spans.sourceMap.sourceRevision, semantic: {
         sourceRevision: liveCompiled.spans.sourceMap.sourceRevision, compiled: liveCompiled
       } }
-    : semanticSnapshotForQuery(options);
+    : publishedSemantic;
   const neutralQuery = queryDslCompletion({
     source: { normalizedSource: input.source, sourceRevision: semanticInput.sourceRevision },
     position: context.pos,

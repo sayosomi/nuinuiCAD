@@ -8,7 +8,7 @@
 // completion must reopen on its own (see
 // SourceEditorController.retryElementParameterCompletionIfNewlyCurrent),
 // without the user retyping anything.
-import { completionStatus, currentCompletions } from "@codemirror/autocomplete";
+import { acceptCompletion, completionStatus, currentCompletions, setSelectedCompletion } from "@codemirror/autocomplete";
 import type { EditorState } from "@codemirror/state";
 import { Transaction } from "@codemirror/state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -66,6 +66,41 @@ const lineGeometryFixture = (elementId: string) => ({
 describe("SourceEditorController element-property completion freshness", () => {
   beforeEach(setUp);
   afterEach(() => vi.restoreAllMocks());
+
+  it("completes an unfinished authored input while the last good document is still valid", async () => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "group G {",
+      "  point Lower = offset(from: Origin, dx: 5, dy: 0)",
+      "}",
+      "const Read: number = G::Lower.input.dx"
+    ].join("\n");
+    useCadDocumentStore.getState().commitText(source, "test");
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const controller = new SourceEditorController(parent);
+    const { view } = controller as unknown as ControllerInternals;
+    const from = source.length - "input.dx".length;
+    const unfinished = source.slice(0, from) + "input.";
+    try {
+      expect(useCadDocumentStore.getState().doc.spans.sourceMap.source).toBe(source);
+      view.dispatch({
+        changes: { from, to: source.length, insert: "input." },
+        selection: { anchor: unfinished.length },
+        annotations: Transaction.userEvent.of("input.type")
+      });
+      expect(view.state.doc.toString()).toBe(unfinished);
+      await expect.poll(() => currentCompletions(view.state).map(option => option.label).sort(), POLL).toEqual(["dx", "dy"]);
+      const selectedIndex = currentCompletions(view.state).findIndex(option => option.label === "dy");
+      view.dispatch({ effects: setSelectedCompletion(selectedIndex) });
+      await expect.poll(() => acceptCompletion(view as never), POLL).toBe(true);
+      expect(view.state.doc.toString()).toBe(source.replace("input.dx", "input.dy"));
+    } finally {
+      controller.destroy();
+      parent.remove();
+    }
+  });
 
   it("shows no candidates while evaluation is pending, then reopens on its own (no retyping) once it becomes current", async () => {
     const source = buildSource();
