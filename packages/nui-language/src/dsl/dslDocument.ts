@@ -58,7 +58,8 @@ import { formatNumericValueForDsl } from "./dslExpressionFormat";
 import { isCompilableDslStatement, isCanonicalValueBindingDeclaration, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
 import { compilePropertyReferenceSyntax } from "./dslPropertyReferenceSyntax";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
-import { commonArgSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
+import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, isDslValueTypeAssignable, nominalRecordTypeOfDslValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType, type DslArrayValueType } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement, geometryArrayDeferredModuleExportId, geometryArrayModuleOwnerIndexOf, moduleParameterByName } from "./geometryArraySemanticAnalysis";
 import type { GenericArraySourceTarget, GenericArrayValueSemantic } from "./geometryArraySemanticAnalysis";
@@ -119,7 +120,6 @@ import {
 import { serializeElementStatementBlock, type SerializedStatement } from "./dslSerializeElement";
 import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "./dslTypes";
 import type { DslValueType } from "./dslValueTypes";
-import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { formatDslReferencePath, formatDslReferenceToken, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
@@ -3665,36 +3665,18 @@ export const compileDslDocument = (
     ownerStatementIndex: number;
     argument: string;
   }) => {
-    const statement = parsed.statements[ownerStatementIndex];
-    if (statement?.kind !== "element" || !isGeometryDeclarationCategory(statement.category)) return { kind: "unknown" as const };
-    const construction = constructionFor(statement.category, statement.construction);
-    const argumentSpec = [
-      ...(construction?.args ?? []),
-      ...commonArgSpecs
-    ].find((candidate) => candidate.arg === argument);
-    if (!argumentSpec) return { kind: "unknown" as const };
-    const element = compiled.elementIdsByStatementIndex?.get(ownerStatementIndex)
-      ? compiled.elements.find((candidate) => candidate.id === compiled.elementIdsByStatementIndex?.get(ownerStatementIndex))
-      : undefined;
-    const schemaElement = element ?? ({ type: statement.type, intermediatePoints: [] } as never);
-    const parameterKey = argumentSpec.parameterKey ?? argumentSpec.arg;
-    const definition = getParameterDefinitions(schemaElement).find((candidate) => candidate.key === parameterKey);
-    const valueType = dslValueTypeForParameterDefinition(definition);
-    const supported = definition &&
-      (definition.kind === "reference" || definition.kind === "lineEndpointReference" || definition.kind === "lineReference") &&
-      valueType !== null &&
-      (valueType.kind === "point" || valueType.kind === "line" || valueType.kind === "path");
-    if (!supported) return { kind: "unsupported" as const, parameterKey };
-    const attribute = statement.attrs.find((candidate) => candidate.key === argument);
+    const ownerElementId = compiled.elementIdsByStatementIndex?.get(ownerStatementIndex);
+    const element = ownerElementId ? compiled.elements.find(candidate => candidate.id === ownerElementId) : undefined;
+    const input = constructionInputMetadata(parsed.statements[ownerStatementIndex], argument, element);
+    if (input.kind === "unknown") return input;
+    if (input.kind !== "geometry") return { kind: "unsupported" as const, parameterKey: input.parameterKey };
     return {
       kind: "supported" as const,
-      parameterKey,
-      interfaceType: valueType.kind,
-      allowCoordinate: definition.allowCoordinate,
-      ...(attribute ? { source: attribute.value, sourceSpan: { start: attribute.valueStart, end: attribute.valueEnd } } : {}),
-      ...(compiled.elementIdsByStatementIndex?.get(ownerStatementIndex)
-        ? { ownerElementId: compiled.elementIdsByStatementIndex.get(ownerStatementIndex) }
-        : {})
+      parameterKey: input.parameterKey,
+      interfaceType: input.interfaceType,
+      allowCoordinate: input.allowCoordinate,
+      ...input.authored,
+      ...(ownerElementId ? { ownerElementId } : {})
     };
   };
   const locallyAnalyzedSourceSemanticCompilation = sourceLexicalNamespace && stableStatementIdByIndex
