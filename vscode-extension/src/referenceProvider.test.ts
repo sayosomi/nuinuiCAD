@@ -73,6 +73,20 @@ const provide = (
 };
 
 describe("VS Code native nui references provider", () => {
+  it("lists only same-binding Style references on a named instance", () => {
+    const source = [
+      "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
+      "module Shape() {", "  point Origin = coordinate(x: 1, y: 0)", "}",
+      "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
+      "  instance Use[Ink] = Shape()", "}"
+    ].join("\r\n");
+    const at = source.indexOf("Use[Ink]") + "Use[".length + 1;
+    const locations = provide(source, at, true);
+    expect(locations.map(({ range }) => [range.start.line, range.start.character, range.end.character])).toEqual([
+      [9, 8, 11], [12, 15, 18]
+    ]);
+  });
+
   it("uses the file-scoped nui selector", () => {
     expect(nuiReferenceSelector).toEqual({ language: "nui", scheme: "file" });
   });

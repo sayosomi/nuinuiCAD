@@ -4,12 +4,13 @@ import type { DslSpan } from "./dslTypes";
 import type { ModifierAuthoringTokenKind } from "./dslModifierAuthoring";
 
 export type ModifierAuthoringRange = { from: number; to: number };
-export type ModifierAuthoringDefinition = { name: string; range: ModifierAuthoringRange; statementIndex: number };
+export type ModifierAuthoringDefinition = { name: string; range: ModifierAuthoringRange; statementIndex: number; declarationId: string };
 export type ModifierAuthoringReference = {
   name: string;
   range: ModifierAuthoringRange;
   statementIndex: number;
   resolution: "resolved" | "unresolved" | "ambiguous";
+  declarationId: string | null;
 };
 export type ModifierAuthoringPropertyToken = { kind: ModifierAuthoringTokenKind; range: ModifierAuthoringRange };
 export type ModifierAuthoringProperty = {
@@ -34,27 +35,18 @@ const physicalRange = (compiled: CompiledDslDocument, statementIndex: number, sp
 
 /** Exact-current, source-only style semantics. It has no runtime identities or host state. */
 export const createModifierAuthoringIndex = (compiled: CompiledDslDocument): ModifierAuthoringIndex => {
-  const definitions = compiled.statements.flatMap((statement, statementIndex) => {
-    if (statement.kind !== "modifierDefinition" || !statement.name || !statement.nameSpan) return [];
-    const range = physicalRange(compiled, statementIndex, statement.nameSpan);
-    return range ? [{ name: statement.name, range, statementIndex }] : [];
+  const namespace = compiled.sourceLexicalNamespace;
+  const definitions = (namespace?.styleDeclarations ?? []).flatMap(declaration => {
+    if (!declaration.nameSpan) return [];
+    const range = physicalRange(compiled, declaration.statementIndex, declaration.nameSpan);
+    return range ? [{ name: declaration.name, range, statementIndex: declaration.statementIndex, declarationId: declaration.statementId }] : [];
   });
-  const definitionCount = new Map<string, number>();
-  for (const definition of definitions) definitionCount.set(definition.name, (definitionCount.get(definition.name) ?? 0) + 1);
-  const references = compiled.statements.flatMap((statement, statementIndex) =>
-    (statement.modifierNames ?? []).flatMap((name, index) => {
-      if (statement.kind === "element" && statement.extractPart) {
-        const head = compiled.statements[statement.extractPart.declarationIndex];
-        if (head?.kind === "extract" && index < (head.modifierNames?.length ?? 0)) return [];
-      }
-      const span = statement.modifierNameSpans?.[index];
-      const range = span ? physicalRange(compiled, statementIndex, span) : null;
-      const count = definitionCount.get(name) ?? 0;
+  const references = [...(namespace?.styleSelectorsByStatementIndex ?? [])].flatMap(([statementIndex, selectors]) =>
+    selectors.flatMap(selector => {
+      const range = physicalRange(compiled, statementIndex, selector.span);
       return range ? [{
-        name,
-        range,
-        statementIndex,
-        resolution: count === 1 ? "resolved" as const : count === 0 ? "unresolved" as const : "ambiguous" as const
+        name: selector.name, range, statementIndex, resolution: selector.resolution,
+        declarationId: selector.declaration?.statementId ?? null
       }] : [];
     })
   );

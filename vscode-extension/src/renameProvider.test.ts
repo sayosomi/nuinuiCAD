@@ -261,6 +261,21 @@ const assertProviderRenameIdentityOracle = (testCase: QualifiedProviderRenameCas
 };
 
 describe("VS Code native nui rename provider", () => {
+  it("changes only the named instance Style and its enclosing definition", async () => {
+    const source = [
+      "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
+      "module Shape() {", "  point Origin = coordinate(x: 1, y: 0)", "}",
+      "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
+      "  instance Use[Ink] = Shape()", "}"
+    ].join("\r\n");
+    const { document, provider } = providerFor(source);
+    const at = positionAtText(document, source, "Use[Ink]", "Use[".length + 1);
+    const result = await editsAt(provider, document, at, "NewInk");
+    expect(result?.edits.map(({ range }) => range.start.line)).toEqual([9, 12]);
+    expect(applyWorkspaceEdits(source, document, result!.edits)).toBe(source
+      .replace("  style Ink", "  style NewInk").replace("Use[Ink]", "Use[NewInk]"));
+  });
+
   it("projects F2 from a bare Module shorthand through the native rename provider", async () => {
     const source = [
       "nui 1",

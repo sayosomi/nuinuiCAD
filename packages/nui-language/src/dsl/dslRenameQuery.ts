@@ -37,7 +37,7 @@ import {
 } from "../document/renameAnalysis";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
-import { formatDslName } from "./dslTokens";
+import { formatDslName, isBareDslName } from "./dslTokens";
 import type { ElementId } from "../types/geometry";
 
 export type DslRenameTarget = {
@@ -766,41 +766,50 @@ const projectCarryRenameEdits = (
 const projectModifierRenameEdits = (
   sourceText: string,
   compiled: CompiledDslDocument,
-  oldName: string,
+  statementId: string,
   newName: string
 ): { ok: true; edits: readonly DslRenameEdit[] } | { ok: false; rejection: DslRenameRejection } => {
   const normalizedName = newName.trim();
-  if (!normalizedName || /[\r\n]/.test(normalizedName)) {
-    return { ok: false, rejection: { reason: "invalid-name", message: "名前は空行や改行を含めずに指定してください。" } };
+  if (!isBareDslName(normalizedName)) {
+    return { ok: false, rejection: { reason: "invalid-name", message: "Style名には単一の識別子が必要です。" } };
   }
-  const definitions = compiled.statements.filter((statement) => statement.kind === "modifierDefinition" && statement.name === oldName);
-  if (definitions.length !== 1) return { ok: false, rejection: unavailableRenameRejection() };
-  if (normalizedName !== oldName && compiled.statements.some((statement) =>
-    statement.kind === "modifierDefinition" && statement.name === normalizedName
-  )) return { ok: false, rejection: { reason: "same-scope-collision", conflictingName: normalizedName } };
+  const namespace = compiled.sourceLexicalNamespace;
+  const original = namespace?.styleDeclarations.find(declaration => declaration.statementId === statementId);
+  if (!namespace || !original || !compiled.statementMap) return { ok: false, rejection: unavailableRenameRejection() };
+  if (namespace.declarationsByScopeAndName.get(original.scopeId)?.get(normalizedName)?.some(item => item.statementId !== statementId)) {
+    return { ok: false, rejection: { reason: "same-scope-collision", conflictingName: normalizedName } };
+  }
   const occurrences = createDslSemanticOccurrenceIndex(compiled).occurrences.filter((occurrence) =>
-    occurrence.identity.kind === "modifier" && occurrence.identity.name === oldName
+    occurrence.identity.kind === "modifier" && occurrence.identity.statementId === statementId
   );
   if (occurrences.filter((occurrence) => occurrence.kind === "declaration").length !== 1) {
     return { ok: false, rejection: unavailableRenameRejection() };
   }
   const edits = occurrences.map((occurrence) => ({
-    from: occurrence.from,
-    to: occurrence.to,
-    expectedText: sourceText.slice(occurrence.from, occurrence.to),
-    newText: formatDslName(normalizedName)
+    from: occurrence.from, to: occurrence.to,
+    expectedText: sourceText.slice(occurrence.from, occurrence.to), newText: normalizedName
   }));
   if (!editsAreSafe(edits)) return { ok: false, rejection: unavailableRenameRejection() };
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
-  const after = compileDslDocument(candidateSource, {
-    assignedElementIds: compiled.statementMap?.elementIdByStatementIndex,
-    assignedStatementIds: compiled.statementMap?.statementIdByStatementIndex
-  });
-  if (after.diagnostics.some((diagnostic) => diagnostic.severity === "error") ||
-    after.statements.filter((statement) => statement.kind === "modifierDefinition" && statement.name === normalizedName).length !== 1
+  const after = compileSourceSemanticRenameCandidate(candidateSource, compiled);
+  const next = after?.sourceLexicalNamespace;
+  if (!after?.document || after.statements.length !== compiled.statements.length || !next ||
+    after.diagnostics.some(diagnostic => diagnostic.severity === "error") ||
+    !next.styleDeclarations.some(declaration => declaration.statementId === statementId && declaration.name === normalizedName)
   ) return { ok: false, rejection: unavailableRenameRejection() };
+  // An otherwise-valid rename can capture an existing outer Style or be
+  // captured by an inner Style. Prove each authored slot still has its owner.
+  const before = namespace.styleSelectorsByStatementIndex, afterBindings = next.styleSelectorsByStatementIndex;
+  if (before.size !== afterBindings.size || [...before].some(([index, selectors]) => {
+    const updated = afterBindings.get(index);
+    return !updated || updated.length !== selectors.length || selectors.some((selector, slot) => {
+      const candidate = updated[slot]!;
+      return candidate.partIndex !== selector.partIndex || candidate.slot !== selector.slot ||
+        candidate.declaration?.statementId !== selector.declaration?.statementId;
+    });
+  })) return { ok: false, rejection: unavailableRenameRejection() };
   return { ok: true, edits };
 };
 
@@ -915,7 +924,7 @@ export const planDslRenameEditsResult = (
     if (!projected.ok) return { status: "rejected", rejection: projected.rejection };
     edits = projected.edits;
   } else if (identity.kind === "modifier") {
-    const projected = projectModifierRenameEdits(exact.source.normalizedSource, exact.compiled, identity.name, newName);
+    const projected = projectModifierRenameEdits(exact.source.normalizedSource, exact.compiled, identity.statementId, newName);
     if (!projected.ok) return { status: "rejected", rejection: projected.rejection };
     edits = projected.edits;
   } else if (identity.kind === "transformationStage") {

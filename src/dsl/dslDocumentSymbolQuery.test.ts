@@ -23,6 +23,22 @@ const symbolNamed = (symbols: readonly DslDocumentSymbol[], name: string): DslDo
 };
 
 describe("DSL document symbol query", () => {
+  it("places same-name Style declarations under their actual Group or Module", () => {
+    const source = [
+      "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
+      "group Front {", "  style Ink {", "    width: 2px,", "  }", "}",
+      "module Shape() {", "  style Ink {", "    width: 3px,", "  }", "}"
+    ].join("\n");
+    const root = symbolsFor(source);
+    const group = root.find(item => item.name === "Front");
+    const module = root.find(item => item.name === "Shape");
+    const declarations = [root.find(item => item.name === "Ink"), group?.children[0], module?.children[0]];
+    expect(declarations.map(item => item?.name)).toEqual(["Ink", "Ink", "Ink"]);
+    expect(declarations.map(item => item?.selectionRange)).toEqual(
+      [...source.matchAll(/style (Ink)/g)].map(match => ({ from: match.index + 6, to: match.index + 9 }))
+    );
+  });
+
   it("maps flat declarations to host-neutral kinds, details, and exact name ranges", () => {
     const source = [
       "nui 1",

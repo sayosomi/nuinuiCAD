@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { loadFreshNuiDocumentSnapshot } from "../../mcp-server/src/documentSnapshot";
 import { evaluateNuiDocument } from "../../mcp-server/src/documentEvaluation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { analyzeDslLintDiagnostics, compileDslDocument } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, compileDslDocument, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { applyLineSplices, buildModuleModelPatch, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
@@ -372,6 +372,31 @@ beforeAll(() => {
 }, 125_000);
 
 describe("multi-document module runtime", () => {
+  it("renames an instance Style in the root without touching a saved Module's homonymous Style", async () => {
+    const text = [
+      "nui 1", 'import "./lib.nui" as lib', "style Ink {", "  color: muted,", "}",
+      "instance Visible[Ink] = lib::Shape()"
+    ].join("\n");
+    const main = rootSource("file:///1776-rename/main.nui", text);
+    const library = savedSource("file:///1776-rename/lib.nui", "lexical-style-v1", [
+      "nui 1", "export module Shape() {", "  style Ink {", "    width: 3px,", "  }",
+      "  point Mark[Ink] = coordinate(x: 1, y: 2)", "}"
+    ].join("\n"));
+    const { compiled, graph } = await compileImported(main, new Map([[`${main.documentId}|./lib.nui`, library]]));
+    expect(graph.valid).toBe(true);
+    expect(compiled.diagnostics).toEqual([]);
+    const declaration = text.indexOf("style Ink") + "style ".length;
+    const use = text.indexOf("Visible[Ink]") + "Visible[".length;
+    const result = planDslRenameEditsResult({
+      source: { normalizedSource: text, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled }
+    }, use + 1, "OuterInk");
+    expect(result.status).toBe("ok");
+    if (result.status === "ok") expect(result.plan.edits).toEqual(
+      [declaration, use].map(from => ({ from, to: from + 3, expectedText: "Ink", newText: "OuterInk" }))
+    );
+  });
+
   it("keeps geometry and palettes independently swappable across saved Module documents", async () => {
     const shape = (length: number) => [
       "nui 1", "export module Shape() {",

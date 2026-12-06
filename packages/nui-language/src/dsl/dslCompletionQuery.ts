@@ -84,11 +84,9 @@ import { getParameterDefinitions, scalarTypeForParameterDefinition } from "../pa
 import { commonArgSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslModifierCompletionContextAt } from "./dslModifierCompletionContext";
 import { modifierConstExpectedType, modifierConstReference, modifierPropertyMetadata, parseModifierConstLiteral } from "./dslModifierAuthoring";
-import { formatDslName } from "./dslTokens";
-import { createModifierAuthoringIndex } from "./dslModifierAuthoringIndex";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
-import { DEFAULT_SOURCE_LAYER_ID, sourceLayerDeclarationsInScope } from "./sourceLexicalNamespaceIndex";
+import { DEFAULT_SOURCE_LAYER_ID, sourceLayerDeclarationsInScope, sourceStyleDeclarationsInScope } from "./sourceLexicalNamespaceIndex";
 import { resolveTransformationStageSelection, type TransformationRecipe } from "./transformationRecipes";
 
 export type DslCompletionCandidateKind =
@@ -1281,6 +1279,36 @@ const mirrorCopyGroupCandidates = (
   });
 };
 
+const sourceScopeAtPosition = (
+  compiled: CompiledDslDocument,
+  namespace: NonNullable<CompiledDslDocument["sourceLexicalNamespace"]>,
+  position: number,
+  statementIndex: number
+) => {
+  // An unfinished declaration may not have a parsed statement yet. Locate
+  // its body in the canonical scope tree, never in last-good editor ranges.
+  let scopeId = namespace.scopeIndex.scopeOfStatement.get(statementIndex) ?? namespace.scopeIndex.rootScopeId;
+  if (statementIndex < 0) {
+    const followingIndex = compiled.statements.findIndex(statement => statement.documentRange.from > position);
+    const followingScope = namespace.scopeIndex.scopeOfStatement.get(followingIndex);
+    let depth = -1;
+    for (const [id, scope] of namespace.scopeIndex.scopes) {
+      if (scope.openingStatementIndex === null || scope.kind === "extract") continue;
+      const opening = compiled.statements[scope.openingStatementIndex];
+      const closing = compiled.statements[scope.exitStatementIndex];
+      const scopeDepth = namespace.scopeIndex.scopeMetadataById.get(id)?.depth ?? 0;
+      if (opening && position > opening.documentRange.to && (!closing || position < closing.documentRange.from) && scopeDepth > depth) {
+        scopeId = id;
+        depth = scopeDepth;
+      }
+    }
+    // A following statement (including the parser's blockEnd/blockElse)
+    // anchors gaps exactly, distinguishing then/else bodies at equal depth.
+    if (followingScope) scopeId = followingScope;
+  }
+  return scopeId;
+};
+
 const queryCandidates = (
   context: Exclude<DslCompletionContext, null>,
   input: LogicalInput,
@@ -1298,27 +1326,7 @@ const queryCandidates = (
     if (context.prefix === null || !compiled || !exact || !compiled.sourceLexicalNamespace) return [];
     const prefix = context.prefix;
     const namespace = compiled.sourceLexicalNamespace;
-    // An unfinished declaration may not have a parsed statement yet. Locate
-    // its body in the canonical scope tree, never in last-good editor ranges.
-    let scopeId = namespace.scopeIndex.scopeOfStatement.get(statementIndex) ?? namespace.scopeIndex.rootScopeId;
-    if (statementIndex < 0) {
-      const followingIndex = compiled.statements.findIndex(statement => statement.documentRange.from > position);
-      const followingScope = namespace.scopeIndex.scopeOfStatement.get(followingIndex);
-      let depth = -1;
-      for (const [id, scope] of namespace.scopeIndex.scopes) {
-        if (scope.openingStatementIndex === null || scope.kind === "extract") continue;
-        const opening = compiled.statements[scope.openingStatementIndex];
-        const closing = compiled.statements[scope.exitStatementIndex];
-        const scopeDepth = namespace.scopeIndex.scopeMetadataById.get(id)?.depth ?? 0;
-        if (opening && position > opening.documentRange.to && (!closing || position < closing.documentRange.from) && scopeDepth > depth) {
-          scopeId = id;
-          depth = scopeDepth;
-        }
-      }
-      // A following statement (including the parser's blockEnd/blockElse)
-      // anchors gaps exactly, distinguishing then/else bodies at equal depth.
-      if (followingScope) scopeId = followingScope;
-    }
+    const scopeId = sourceScopeAtPosition(compiled, namespace, position, statementIndex);
     // Missing/stray body delimiters make the intended lexical site uncertain.
     // Keep only the scope-independent builtin until the structure is repaired.
     const scopeIsUncertain = compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
@@ -1346,7 +1354,7 @@ const queryCandidates = (
     const namespace = exact ? compiled?.sourceLexicalNamespace : undefined;
     if (!expected || !namespace || !compiled) return literals;
     const ownerIndex = compiled.statements.findIndex(statement =>
-      statement.kind === "modifierDefinition" && !statement.enclosing && statement.line === context.modifierLine);
+      statement.kind === "modifierDefinition" && statement.line === context.modifierLine);
     if (ownerIndex < 0) return literals;
     const constants: DslCompletionCandidate[] = namespace.allDeclarations.flatMap(declaration => {
       const statement = declaration.statement;
@@ -1360,9 +1368,14 @@ const queryCandidates = (
     return [...literals, ...constants];
   }
   if (context.kind === "modifierReference") {
-    return (compiled ? createModifierAuthoringIndex(compiled).definitions : []).map((definition) =>
-      ({ kind: "style" as const, label: definition.name, sourceText: formatDslName(definition.name) })
-    );
+    const namespace = exact ? compiled?.sourceLexicalNamespace : undefined;
+    if (!namespace || !compiled || (semantic?.sourceText !== undefined && compiled.spans.sourceMap.source !== semantic.sourceText) ||
+      compiled.spans.sourceMap.sourceRevision !== semantic?.sourceRevision) return [];
+    const index = statementIndexFor(compiled, position, exact);
+    const scope = sourceScopeAtPosition(compiled, namespace, position, index);
+    return sourceStyleDeclarationsInScope(namespace, compiled.statements, scope).map(definition => ({
+      kind: "style" as const, label: definition.name, identity: definition.statementId, sourceText: definition.name
+    }));
   }
   if (context.kind === "construction") return constructionCompletionCandidates(context.category).map((candidate) => ({ kind: "construction" as const, label: candidate.label, detail: candidate.detail, identity: candidate.label }));
   if (context.kind === "geometryValueInitializer") return pureGeometryValueConstructionCandidates(context.declaredType).map((candidate) => ({ kind: "construction" as const, label: candidate.label, detail: candidate.detail, identity: candidate.label }));

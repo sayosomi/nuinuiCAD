@@ -101,6 +101,22 @@ const itemsFor = (source: string, line = source.split(/\r?\n/).length - 1, chara
   return Array.isArray(result) ? result : result.items;
 };
 
+describe("native Style completion (#1776)", () => {
+  it("completes a named instance selector with the closest visible Style only", () => {
+    const source = [
+      "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
+      "module Shape() {", "  point Origin = coordinate(x: 1, y: 0)", "}",
+      "group Front[Ink] {", "  style Ink {", "    width: 2px,", "  }",
+      "  instance Use[Ink] = Shape()", "}"
+    ].join("\r\n");
+    const draft = source.replace("Use[Ink]", "Use[In]");
+    const start = "  instance Use[".length;
+    const items = itemsFor(draft, 12, start + 2);
+    expect(items.map(item => item.label)).toEqual(["Ink"]);
+    expect(items[0]?.range).toEqual(new vscode.Range(new vscode.Position(12, start), new vscode.Position(12, start + 2)));
+  });
+});
+
 describe("native Layer completion (#1581)", () => {
   it.each([
     "line L in | = segment(start: (0, 0), end: (10, 0))",

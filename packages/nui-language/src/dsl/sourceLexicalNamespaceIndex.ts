@@ -98,11 +98,44 @@ export const sourceLayerDeclarationsInScope = (
   return layers;
 };
 
+type SourceStyleLookup =
+  | { kind: "resolved"; declaration: SourceLexicalDeclaration }
+  | { kind: "ambiguous" | "notStyle" | "notVisible" };
+
+const lookupSourceStyle = (
+  index: Pick<SourceLexicalNamespaceIndex, "scopeIndex" | "declarationsByScopeAndName">,
+  statements: readonly DslStatement[],
+  startScope: ScopeId,
+  name: string
+): SourceStyleLookup => {
+  for (const scopeId of closedModuleScopeChain(index.scopeIndex, startScope)) {
+    const candidates = index.declarationsByScopeAndName.get(scopeId)?.get(name) ?? [];
+    const scope = index.scopeIndex.scopes.get(scopeId);
+    const owner = scope?.openingStatementIndex == null ? undefined : statements[scope.openingStatementIndex];
+    const nonStyleSlot = index.scopeIndex.forGroupIterationSlots.get(scopeId)?.name === name ||
+      (owner?.kind === "moduleDefinition" && owner.parameters.some(parameter => parameter.name === name));
+    if (candidates.length > 1 || (nonStyleSlot && candidates.length > 0)) return { kind: "ambiguous" };
+    if (nonStyleSlot) return { kind: "notStyle" };
+    const target = candidates[0];
+    if (target) return target.kind === "style" ? { kind: "resolved", declaration: target } : { kind: "notStyle" };
+  }
+  return { kind: "notVisible" };
+};
+
+export const sourceStyleDeclarationsInScope = (
+  index: SourceLexicalNamespaceIndex, statements: readonly DslStatement[], scopeId: ScopeId
+): readonly SourceLexicalDeclaration[] =>
+  [...new Set(index.styleDeclarations.map(declaration => declaration.name))].flatMap(name => {
+    const lookup = lookupSourceStyle(index, statements, scopeId, name);
+    return lookup.kind === "resolved" ? [lookup.declaration] : [];
+  });
+
 export type SourceStyleSelector = {
   name: string;
   slot: number;
   partIndex: number | null;
   declaration: SourceLexicalDeclaration | null;
+  resolution: "resolved" | "unresolved" | "ambiguous";
   span: DslSpan;
   physicalSpan: DslPhysicalSpan | null;
 };
@@ -599,23 +632,14 @@ export const buildSourceLexicalNamespaceIndex = (
       const span = spans[slot];
       if (!span) return;
       const physicalSpan = physicalSpans[slot] ?? null;
-      let candidates: readonly SourceLexicalDeclaration[] = [];
-      let nonStyleSlot = false;
-      for (const scopeId of closedModuleScopeChain(scopeIndex, startScope)) {
-        candidates = declarationsByScopeAndName.get(scopeId)?.get(name) ?? [];
-        const scope = scopeIndex.scopes.get(scopeId);
-        const owner = scope?.openingStatementIndex == null ? undefined : statements[scope.openingStatementIndex];
-        nonStyleSlot = scopeIndex.forGroupIterationSlots.get(scopeId)?.name === name ||
-          (owner?.kind === "moduleDefinition" && owner.parameters.some(parameter => parameter.name === name));
-        if (candidates.length || nonStyleSlot) break;
-      }
-      const target = candidates.length === 1 && !nonStyleSlot ? candidates[0] : undefined;
-      const declaration = target?.kind === "style" ? target : null;
-      selectors.push({ name, slot, partIndex, declaration, span, physicalSpan });
+      const lookup = lookupSourceStyle({ scopeIndex, declarationsByScopeAndName }, statements, startScope, name);
+      const declaration = lookup.kind === "resolved" ? lookup.declaration : null;
+      const resolution = declaration ? "resolved" : lookup.kind === "ambiguous" ? "ambiguous" : "unresolved";
+      selectors.push({ name, slot, partIndex, declaration, resolution, span, physicalSpan });
       if (declaration) return;
-      const [code, message] = candidates.length > 1 || (nonStyleSlot && candidates.length > 0)
+      const [code, message] = lookup.kind === "ambiguous"
         ? ["style-reference-ambiguous", `style 参照「${name}」の同名宣言が複数あります。`]
-        : target || nonStyleSlot
+        : lookup.kind === "notStyle"
           ? ["style-reference-not-style", `「${name}」は style ではありません。`]
           : styleNames.has(name)
             ? ["style-reference-inaccessible", `style「${name}」は現在の lexical scope から参照できません。`]
