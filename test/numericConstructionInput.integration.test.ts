@@ -131,6 +131,96 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it("reads authored inputs in their Module scope for each runtime instance", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Pattern(width: number) {",
+      "  point Origin = coordinate(x: 0, y: 0)",
+      "  point Lower = offset(from: Origin, dx: width * 2, dy: 0, enabled: false)",
+      "  point Middle = offset(from: Origin, dx: Lower.input.dx + 1, dy: 0)",
+      "  const Read: number = Middle.input.dx + 3",
+      "  export point Upper = coordinate(x: Read, y: Lower.input.dx)",
+      "}",
+      "instance First = Pattern(width: 5)",
+      "instance Second = Pattern(width: 10)",
+      "point FirstRead = coordinate(x: First::Upper.x, y: First::Upper.y)",
+      "point SecondRead = coordinate(x: Second::Upper.x, y: Second::Upper.y)"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      for (const [name, x, y] of [["FirstRead", 14, 10], ["SecondRead", 24, 20]] as const) {
+        const id = fixture.elements.find(element => element.name === name)?.id;
+        if (!id) throw new Error("Missing declaration: " + name);
+        expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x, y });
+      }
+    }
+  });
+
+  it("preserves qualified author scope and its geometry measurement dependencies inside a Module", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Pattern(width: number) {",
+      "  group Author {",
+      "    const width: number = 2",
+      "    line Gauge = segment(start: (0, 0), end: (6, 8))",
+      "    point Mark = coordinate(x: width + Gauge.length, y: 0)",
+      "  }",
+      "  export point Public = coordinate(x: Author::Mark.input.x + width, y: 0)",
+      "}",
+      "instance Instance = Pattern(width: 7)",
+      "point Read = coordinate(x: Instance::Public.x, y: 0)"
+    ].join("\n"));
+    const id = fixture.elements.find(element => element.name === "Read")?.id;
+    if (!id) throw new Error("Missing Read declaration");
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x: 19, y: 0 });
+    }
+  });
+
+  it("rejects access to the authored inputs of Module-exported geometry", () => {
+    const source = [
+      "nui 1",
+      "module Pattern(width: number) {",
+      "  export point Public = coordinate(x: width, y: 0)",
+      "}",
+      "instance Instance = Pattern(width: 5)",
+      "const Read: number = Instance::Public.x"
+    ].join("\n");
+    const compile = (text: string) => compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), text);
+    expect(compile(source).status).not.toBe("fatal");
+    const result = compile(source.replace("Public.x", "Public.input.x"));
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics.filter(d => d.severity === "error")).not.toEqual([]);
+  });
+
+  it.each([
+    ["noSuchArg", "construction-input-unknown"],
+    ["enabled", "construction-input-unsupported"],
+    ["distance", "construction-input-omitted"]
+  ])("diagnoses %s for a Module-local numeric input", (argument, code) => {
+    const source = [
+      "nui 1",
+      "module Pattern() {",
+      "  line Guide = segment(start: (0, 0), end: (100, 0))",
+      "  point Lower = onLine(from: Guide.end, ratio: 0.5, enabled: true)",
+      `  const Read: number = Lower.input.${argument}`,
+      "}"
+    ].join("\n");
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    expect(result.status).toBe("fatal");
+    const matches = result.diagnostics.filter(d => d.severity === "error");
+    expect(matches.map(d => d.code)).toEqual([code]);
+    expect(matches[0]?.physicalSpan?.segments.map(segment => source.slice(segment.from, segment.to)).join("")).toBe(argument);
+  });
+
   it.each([
     ["noSuchArg", "construction-input-unknown"],
     ["enabled", "construction-input-unsupported"],

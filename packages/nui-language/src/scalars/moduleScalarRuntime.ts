@@ -1012,18 +1012,19 @@ export const indexedRecordFieldPaths = (
   return { contents: fieldPath.slice(0, boundary), member: fieldPath.slice(boundary) };
 };
 
-const lowerRecordPropertyAst = (
+const lowerScalarPropertyAst = (
   ast: ModuleScalarExpressionSemantic["ast"],
   semantic: ModuleScalarExpressionSemantic,
   hasBinding: (target: import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget) => boolean
 ): ModuleScalarExpressionSemantic["ast"] => {
-  const recordPropertyAt = (spanStart: number) => semantic.geometryProperties.find((property) =>
-    property.span.start === spanStart && property.target?.kind === "recordField" && !property.target.property
+  const scalarPropertyAt = (spanStart: number) => semantic.geometryProperties.find((property) =>
+    property.span.start === spanStart && (property.target?.kind === "constructionInputScalarSlot" ||
+      (property.target?.kind === "recordField" && !property.target.property))
   );
   const visit = (node: ModuleScalarExpressionSemantic["ast"]): ModuleScalarExpressionSemantic["ast"] => {
     switch (node.kind) {
       case "geometryProperty": {
-        const property = recordPropertyAt(node.span.start);
+        const property = scalarPropertyAt(node.span.start);
         if (!property) return node;
         const target = property.target;
         // Whole-record field reads use the existing scalar collection-index
@@ -1303,7 +1304,7 @@ export const lowerExpression = (
     target: import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget
   ) => { collectionValueId: string; targetSourceOrder: number } | undefined
 ): { expression: TypedScalarExpression; references: InitializerReference[] } => {
-  const runtimeAst = lowerRecordPropertyAst(semantic.ast, semantic, target => Boolean(bindingForTarget(target, "", target.record.kind === "recordValue" ? target.record.statementIndex : -1)));
+  const runtimeAst = lowerScalarPropertyAst(semantic.ast, semantic, target => Boolean(bindingForTarget(target, "", target.record.kind === "recordValue" ? target.record.statementIndex : -1)));
   const references = semanticReferencesUsedByAst(semantic, runtimeAst);
   const typecheckResolutions: (BindingResolution | ScalarExpressionResolvedReference)[] = [];
   // Collection-index base references are intentionally omitted from the
@@ -1610,7 +1611,8 @@ export const lowerExpression = (
     });
   }
   for (const property of semantic.geometryProperties) {
-    if (property.target?.kind === "recordField" && !property.target.property) continue;
+    if (property.target?.kind === "constructionInputScalarSlot" ||
+        (property.target?.kind === "recordField" && !property.target.property)) continue;
     if (!property.target || !property.type) {
       geometryPropertyReferences.set(property.span.start, null);
       continue;
@@ -2958,7 +2960,7 @@ export const compileModuleScalarRuntime = ({
       if (fieldBindings.size > 0) recordParameters.set(parameter.parameterIndex, fieldBindings);
       if (fieldBindingsByPath.size > 0) recordParameterFieldBindingsByPath.set(parameter.parameterIndex, fieldBindingsByPath);
     }
-    for (const local of definition.localScalars) {
+    for (const local of [...definition.localScalars, ...(definition.numericConstructionInputs ?? [])]) {
       const type = scalarExpressionTypeOfDslValueType(local.type);
       if (!type) continue;
       const info: BindingInfo = {
@@ -3331,9 +3333,20 @@ export const compileModuleScalarRuntime = ({
         }
       }
     };
+    const numericInputsByAuthor = new Map<string, BindingInfo[]>();
+    for (const slot of context.definition.numericConstructionInputs ?? []) {
+      const info = context.locals.get(slot.statementId);
+      if (!info) continue;
+      const entries = numericInputsByAuthor.get(slot.ownerStatementId) ?? [];
+      entries.push(info);
+      numericInputsByAuthor.set(slot.ownerStatementId, entries);
+    }
     for (const body of context.definition.bodyStatements) {
       emitRecordValuesThrough(body.statementIndex);
       if (!moduleBodyStatementIsReachable(context, body)) continue;
+      for (const info of numericInputsByAuthor.get(body.statementId) ?? []) {
+        pushEvent({ kind: "binding", bindingId: info.id }, body.statementIndex, context.path);
+      }
       if (body.statementKind === "typedDeclaration") {
         const info = context.locals.get(body.statementId);
         if (info) pushEvent({ kind: "binding", bindingId: info.id }, body.statementIndex, context.path);
@@ -6639,6 +6652,13 @@ export const compileModuleScalarRuntime = ({
       const body = context.definition.bodyStatements.find((candidate) => candidate.statementId === local.statementId);
       if (info && local.initializer && body && moduleBodyStatementIsReachable(context, body)) {
         lowerForContext(local.initializer, context, info.id);
+      }
+    }
+    for (const slot of context.definition.numericConstructionInputs ?? []) {
+      const info = context.locals.get(slot.statementId);
+      const body = context.definition.bodyStatements.find((candidate) => candidate.statementId === slot.ownerStatementId);
+      if (info && body && moduleBodyStatementIsReachable(context, body)) {
+        lowerForContext(slot.initializer, context, info.id);
       }
     }
     for (const carry of context.definition.immutableCarries ?? []) {

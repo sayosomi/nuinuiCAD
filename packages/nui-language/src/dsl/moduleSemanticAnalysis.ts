@@ -1,6 +1,7 @@
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
 import { knotSpans, knotField } from "./dslBezierKnots";
+import { constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import { commonArgSpecs, constructionFor, constructionSpecsFor, isGeometryDeclarationCategory, type DslGeometryDeclarationCategory } from "./dslConstructions";
 import {
@@ -4354,6 +4355,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     return numericGeometryStaticTargetForConstruction("line", "split", { baseTarget });
   };
 
+  type NumericInputSlot = Extract<ModuleGeometryPropertySourceTarget, { kind: "constructionInputScalarSlot" }>;
+  const numericInputSlotsByDefinition = new Map<number, Map<string, NumericInputSlot>>();
   const resolveGeometryProperty = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -4959,6 +4962,46 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (lookup.kind === "invalidOverlayTraversal") return { target: null, type: null, resolution: "invalid", diagnostic: issue("module-geometry-property-type-mismatch", reference.span, `「${lookup.name}」はparameter/iteration namespaceではありません。`, { presentation: { key: "diagnostic.module-geometry-property-type-mismatch", parameters: { target: lookup.name } } }) };
     if (lookup.kind === "invalidTraversal") return { target: null, type: null, resolution: "invalid", diagnostic: issue("module-geometry-property-type-mismatch", reference.span, `「${lookup.declaration.name}」はnamespace/containerではありません。`, { relatedSources: relatedForLookup(lookup), presentation: { key: "diagnostic.module-geometry-property-type-mismatch", parameters: { target: lookup.declaration.name } } }) };
     const declarationRelated = relatedForDeclaration(lookup.declaration);
+    const inputMember = /^input\.([^.]+)$/.exec(reference.property)?.[1];
+    if (inputMember && ownerIndex !== null && !reference.occurrenceIndex && !reference.allowOptionalTraversal &&
+        lookup.kind === "resolved" && lookup.declaration.kind === "geometry" &&
+        moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) === ownerIndex &&
+        !isMaterializedForGroupTemplate(statements, lookup.declaration.statementIndex) &&
+        !isMaterializedForGroupTemplate(statements, statementIndex)) {
+      const declaration = lookup.declaration;
+      const metadata = constructionInputMetadata(declaration.statement, inputMember);
+      if (metadata.kind !== "number" || !metadata.authored) {
+        const code = metadata.kind === "number" ? "construction-input-omitted" : metadata.kind === "unknown"
+          ? "construction-input-unknown" : "construction-input-unsupported";
+        const target = `${reference.elementName}.input.${inputMember}`;
+        const message = code === "construction-input-omitted" ? `構築引数「${target}」は明示的に指定されていません。`
+          : code === "construction-input-unknown" ? `構築引数「${target}」は存在しません。`
+          : `構築引数「${target}」は数値の構築入力として参照できません。`;
+        return {
+          target: null,
+          type: null,
+          resolution: "invalid",
+          diagnostic: issue(code, { start: reference.propertySpan.end - inputMember.length, end: reference.propertySpan.end }, message, {
+            relatedSources: declarationRelated,
+            presentation: { key: `diagnostic.${code}`, parameters: { target } }
+          })
+        };
+      }
+      const ownerStatementId = stableStatementIdByIndex.get(declaration.statementIndex) ?? declaration.statementId;
+      const statementId = `module-numeric-input:${JSON.stringify([ownerStatementId, metadata.parameterKey])}`;
+      const target: NumericInputSlot = {
+        kind: "constructionInputScalarSlot",
+        statementId,
+        ownerStatementId,
+        statementIndex: declaration.statementIndex,
+        parameterKey: metadata.parameterKey,
+        authoredSpan: metadata.authored.sourceSpan
+      };
+      const slots = numericInputSlotsByDefinition.get(ownerIndex) ?? new Map<string, NumericInputSlot>();
+      slots.set(statementId, target);
+      numericInputSlotsByDefinition.set(ownerIndex, slots);
+      return { target, type: { kind: "number" }, resolution: "resolved" };
+    }
     if (lookup.kind === "resolved" && lookup.declaration.kind === "geometry" &&
         isMaterializedForGroupTemplate(statements, lookup.declaration.statementIndex)) {
       const declarationOwner = moduleOwnerIndexOf(statements, lookup.declaration.statementIndex);
@@ -8216,6 +8259,22 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     scopeId: definition.declarationScopeId,
     parameters: definition.parameters,
     localScalars: localScalarsByDefinition.get(definition.statementIndex) ?? [],
+    numericConstructionInputs: [...(numericInputSlotsByDefinition.get(definition.statementIndex)?.values() ?? [])].flatMap((slot) => {
+      const author = bodyStatementsByDefinition.get(definition.statementIndex)?.find(body => body.statementId === slot.ownerStatementId);
+      const argument = author?.scalarExpressions.find(site =>
+        site.parameterKey === slot.parameterKey && site.span.start === slot.authoredSpan.start && site.span.end === slot.authoredSpan.end
+      );
+      if (!argument) return [];
+      return [{
+        statementId: slot.statementId,
+        statementIndex: slot.statementIndex,
+        ownerStatementId: slot.ownerStatementId,
+        name: slot.statementId,
+        type: { kind: "number" as const },
+        bindingKind: "const" as const,
+        initializer: argument.expression
+      }];
+    }),
     mappedScalarCollectionBodies: mappedScalarCollectionBodiesByDefinition.get(definition.statementIndex) ?? [],
     mappedRecordCollectionBodies: mappedRecordCollectionBodiesByDefinition.get(definition.statementIndex) ?? [],
     mappedGeometryCollectionBodies: mappedGeometryCollectionBodiesByDefinition.get(definition.statementIndex) ?? [],
@@ -8517,6 +8576,11 @@ export const decorateDocumentQualifiedModuleSemantics = (
       ...scalar,
       identity: identityFor(scalar.statementId),
       initializer: scalar.initializer ? mapExpression(scalar.initializer) : null
+    })),
+    numericConstructionInputs: definition.numericConstructionInputs?.map((slot) => ({
+      ...slot,
+      identity: identityFor(slot.statementId),
+      initializer: mapExpression(slot.initializer)
     })),
     mappedScalarCollectionBodies: definition.mappedScalarCollectionBodies.map((mapped) => ({
       ...mapped,

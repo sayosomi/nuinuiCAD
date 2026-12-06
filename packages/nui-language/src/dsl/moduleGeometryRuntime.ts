@@ -568,6 +568,7 @@ export const buildModuleGeometryRuntime = ({
     instancePath: readonly string[],
     elementsById: ReadonlyMap<ElementId, CadElement>
   ): ModuleGeometryPropertyRuntimeTarget | undefined => {
+    if (target.kind === "constructionInputScalarSlot") return undefined;
     if (target.kind === "geometryCarry") {
       return {
         kind: "carry",

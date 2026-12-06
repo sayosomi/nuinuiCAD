@@ -204,8 +204,8 @@ const geometryPropertyMetadataFor = (
       type
     };
   }
-  if (target.kind === "recordField") {
-    throw new Error("moduleScalarExpression: record field properties are lowered as scalar references");
+  if (target.kind === "recordField" || target.kind === "constructionInputScalarSlot") {
+    throw new Error("moduleScalarExpression: scalar slots are lowered as scalar references");
   }
   return { elementId: target.definitionStatementId, property: target.property, targetSourceOrder: -1, type };
 };
@@ -600,12 +600,15 @@ const resolveAndTypecheck = ({
             type: resolution.type,
             resolution: resolution.resolution
           });
-          if (resolution.target?.kind === "recordField") {
+          if (resolution.target?.kind === "recordField" || resolution.target?.kind === "constructionInputScalarSlot") {
+            const target: ModuleSourceTarget = resolution.target.kind === "constructionInputScalarSlot"
+              ? { kind: "moduleLocal", statementId: resolution.target.statementId, statementIndex: resolution.target.statementIndex }
+              : resolution.target;
             const recordReference = {
               name: `${node.elementName}.${node.property}`,
               nameSpan: { start: node.elementNameSpan.start, end: node.propertySpan.end },
               span: node.span,
-              target: resolution.target,
+              target,
               resolution: resolution.resolution === "resolved" ? "resolved" as const : "invalid" as const
             };
             resolvedReferences.push(recordReference);

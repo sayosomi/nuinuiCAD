@@ -341,6 +341,16 @@ export type ModuleParentReferenceSemantic = {
 export type ModuleGeometryPropertySourceTarget =
   | ModuleRecordFieldSourceTarget
   | {
+      /** Source-only owner and the instance-local scalar slot for its authored argument. */
+      kind: "constructionInputScalarSlot";
+      statementId: StatementIdentity;
+      statementIndex: number;
+      ownerStatementId: StatementIdentity;
+      parameterKey: string;
+      authoredSpan: DslSpan;
+      identity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
+    }
+  | {
       kind: "geometryCarry";
       bindingId: BindingId;
       statementId: StatementIdentity;
@@ -1094,6 +1104,17 @@ export type ModuleDefinitionSemantic = {
     type: ScalarExpressionType | null;
     bindingKind: "const";
     initializer: ModuleScalarExpressionSemantic | null;
+  }[];
+  /** Compiler-private slots; not members of the Module source namespace. */
+  numericConstructionInputs?: readonly {
+    statementId: StatementIdentity;
+    statementIndex: number;
+    ownerStatementId: StatementIdentity;
+    name: string;
+    identity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
+    type: { kind: "number" };
+    bindingKind: "const";
+    initializer: ModuleScalarExpressionSemantic;
   }[];
   /** Scalar/choice value-for bodies are Module-owned semantic expressions;
    * their binder target is rematerialized per runtime instance. */
