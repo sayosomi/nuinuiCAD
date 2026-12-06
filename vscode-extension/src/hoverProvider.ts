@@ -10,6 +10,7 @@ import {
   type GeometryHoverReference
 } from "../../src/geometry/geometryHoverPresentation";
 import type { NuiRuntimeEvaluationService } from "./runtimeEvaluationService";
+import { activeVscodeMultiDocumentHost } from "./multiDocumentHost";
 import {
   normalizedOffsetFromRaw,
   normalizedSourceFor,
@@ -153,7 +154,8 @@ export const createNuiHoverProvider = (
     const rawSource = document.getText();
     const session = sessionFor(document);
     if (session.getSource() !== rawSource) session.replaceSource(rawSource);
-    const normalizedOffset = normalizedOffsetFromRaw(rawSource, document.offsetAt(position));
+    const rawOffset = document.offsetAt(position);
+    const normalizedOffset = normalizedOffsetFromRaw(rawSource, rawOffset);
     const themeRole = session.themeRoleColors().find(({ range }) => normalizedOffset >= range.from && normalizedOffset < range.to);
     if (themeRole) {
       return new vscode.Hover(
@@ -172,7 +174,18 @@ export const createNuiHoverProvider = (
       );
     }
 
-    const numericInput = session.numericConstructionInputHover(normalizedOffset);
+    // The lexical check only gates graph access. The compiler still owns
+    // whether this particular token is an accessible numeric input.
+    let memberStart = rawOffset;
+    while (memberStart > 0 && /[A-Za-z0-9_]/.test(rawSource[memberStart - 1]!)) memberStart -= 1;
+    const inputPrefix = ".input.";
+    const graphHost = memberStart >= inputPrefix.length && rawSource.slice(memberStart - inputPrefix.length, memberStart) === inputPrefix
+      ? activeVscodeMultiDocumentHost()
+      : null;
+    const inputDocumentVersion = document.version;
+    const graphInput = graphHost ? await graphHost.numericConstructionInputHoverFor(document, normalizedOffset) : null;
+    if (graphHost && (token.isCancellationRequested || document.version !== inputDocumentVersion || document.getText() !== rawSource)) return undefined;
+    const numericInput = graphInput?.handled ? graphInput.value : session.numericConstructionInputHover(normalizedOffset);
     if (numericInput) {
       return new vscode.Hover(
         new vscode.MarkdownString(numericInput.markdown),

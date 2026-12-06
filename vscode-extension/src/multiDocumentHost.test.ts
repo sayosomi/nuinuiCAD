@@ -156,6 +156,8 @@ vi.mock("vscode", () => {
     Position,
     Range,
     CompletionItem,
+    MarkdownString: class { constructor(readonly value: string) {} },
+    Hover: class { constructor(readonly contents: { value: string }, readonly range: Range) {} },
     CompletionItemKind: { Property: 1, Function: 2, Value: 3 },
     env: { language: "en" },
     Location,
@@ -188,6 +190,7 @@ import { queryDslSignatureHelp } from "@nuinuicad/nui-language";
 import { diagnosticTextFor } from "./diagnosticLocalization";
 import * as languageAnalysisSession from "./languageAnalysisSession";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
+import { createNuiHoverProvider } from "./hoverProvider";
 import { CanvasImageResources } from "./canvasImageResources";
 import { canvasImageSourceUrl } from "../../src/vscode/canvasImageResources";
 import {
@@ -5276,6 +5279,54 @@ describe("VS Code multi-document host lifecycle", () => {
           to: [link.targetSelectionRange.end.line, link.targetSelectionRange.end.character]
         }))).toEqual([{ file, from: [line, column], to: [line, column + width] }]);
       }
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("hovers a numeric input whose authored value depends on the current saved import graph", async () => {
+    const rootSource = [
+      "nui 1",
+      'import "./library.nui" as lib',
+      "module Pattern() {",
+      "  instance I = lib::Other(width: 5)",
+      "  point A = coordinate(x: I::P.x, y: 0)",
+      "  export point B = coordinate(x: A.input.x, y: 0)",
+      "}",
+      "instance Use = Pattern()"
+    ].join("\n");
+    const root = documentFor("/workspace/numeric-input-hover/main.nui", rootSource);
+    const libraryPath = "/workspace/numeric-input-hover/library.nui";
+    const library = vscode.Uri.file(libraryPath);
+    mocks.files.set(libraryPath, encoder.encode([
+      "nui 1",
+      "export module Other(width: number) {",
+      "  export point P = coordinate(x: width, y: 0)",
+      "}"
+    ].join("\n")));
+    mocks.textDocuments = [root];
+    mocks.findFiles.mockResolvedValue([root.uri, library as unknown as TestUri]);
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.nodes).toHaveLength(2));
+      const session = createLanguageAnalysisSession(rootSource);
+      const evaluateCurrent = vi.fn();
+      const provider = createNuiHoverProvider(() => session, { evaluateCurrent });
+      const from = rootSource.indexOf("A.input.x") + "A.input.".length;
+      const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
+
+      expect(session.numericConstructionInputHover(from)).toBeNull();
+      const result = await provider.provideHover(asTextDocument(root), root.positionAt(from), cancellation);
+      expect(result).toMatchObject({
+        range: { start: root.positionAt(from), end: root.positionAt(from + 1) },
+        contents: { value: expect.stringContaining("x: I::P.x") }
+      });
+      expect(evaluateCurrent).not.toHaveBeenCalled();
+
+      mocks.files.delete(libraryPath);
+      expect(await provider.provideHover(asTextDocument(root), root.positionAt(from), cancellation)).toBeUndefined();
+      expect(evaluateCurrent).not.toHaveBeenCalled();
     } finally {
       host.dispose();
     }
