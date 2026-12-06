@@ -5182,6 +5182,7 @@ export const compileDslDocument = (
       })
     : undefined;
   const rootRequiresExecutionOrdering = Boolean(
+    numericConstructionInputs?.requiresFrameExecution ||
     immutableCarryCompilation?.carries.length ||
     immutableCarryCompilation?.declarations.some((declaration) =>
       isDslArrayValueType(dslRequiredValueTypeOf(declaration.valueType)) ||

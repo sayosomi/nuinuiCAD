@@ -27,32 +27,38 @@ export const rootNumericConstructionInputs = ({
 }) => {
   const { scopeIndex } = namespace;
   const rootScopeId = scopeIndex.rootScopeId;
-  const ordinaryScopeById = new Map<ScopeId, boolean>([[rootScopeId, true]]);
-  const ordinaryScopeFor = (statementIndex: number): ScopeId | undefined => {
+  type InputScope = { frameId: ScopeId | null };
+  const inputScopeById = new Map<ScopeId, InputScope | null>([[rootScopeId, { frameId: null }]]);
+  const inputScopeFor = (statementIndex: number) => {
     const scopeId = scopeIndex.scopeOfStatement.get(statementIndex);
-    if (scopeId === undefined) return undefined;
-    // A plain group inside a generated, Module, or other special scope
-    // still needs that scope's own binding/occurrence identity.
-    const pending: ScopeId[] = [];
+    if (scopeId === undefined) return null;
+    const pending: { id: ScopeId; startsFrame: boolean }[] = [];
     let candidate: ScopeId | null = scopeId;
-    let ordinary = false;
+    let scopeInfo: InputScope | null = null;
     while (candidate !== null) {
-      const cached = ordinaryScopeById.get(candidate);
+      const cached = inputScopeById.get(candidate);
       if (cached !== undefined) {
-        ordinary = cached;
+        scopeInfo = cached;
         break;
       }
       const scope = scopeIndex.scopes.get(candidate);
-      if (scope?.kind !== "group") {
-        ordinaryScopeById.set(candidate, false);
+      if (scope?.kind !== "group" && scope?.kind !== "forGroup") {
+        inputScopeById.set(candidate, null);
         break;
       }
-      pending.push(candidate);
+      pending.push({ id: candidate, startsFrame: scope.kind === "forGroup" });
       candidate = scope.parentId;
     }
-    for (const id of pending) ordinaryScopeById.set(id, ordinary);
-    return ordinary ? scopeId : undefined;
+    // A group or loop under a Module/conditional/other special scope may not
+    // enter this document-owned lane through an ordinary inner scope.
+    for (let index = pending.length - 1; index >= 0; index--) {
+      const { id, startsFrame } = pending[index]!;
+      if (scopeInfo && startsFrame) scopeInfo = { frameId: id };
+      inputScopeById.set(id, scopeInfo);
+    }
+    return scopeInfo ? { scopeId, frameId: scopeInfo.frameId } : null;
   };
+  let requiresFrameExecution = false;
   const bindingSeeds = new Map<string, BindingSeed>();
   const elementByStatement = new Map<number, CadElement | undefined>();
   const schemaElementFor = (index: number) => {
@@ -61,7 +67,8 @@ export const rootNumericConstructionInputs = ({
   };
   const initializers = new Map<string, AdditionalScalarInitializer>();
   const resolve = (source: string, index: number) => {
-    if (ordinaryScopeFor(index) === undefined) return null;
+    const use = inputScopeFor(index);
+    if (!use) return null;
     const parsed = parseDslSourceReference(source);
     if (parsed.kind !== "valid") return null;
     const { property, occurrenceIndex, path } = parsed.reference;
@@ -71,11 +78,11 @@ export const rootNumericConstructionInputs = ({
     if (lookup.kind !== "resolved") return null;
     const { declaration } = lookup;
     const statement = statements[declaration.statementIndex];
-    const ownerScopeId = ordinaryScopeFor(declaration.statementIndex);
-    if (declaration.kind !== "geometry" || !statement || ownerScopeId === undefined ||
+    const owner = inputScopeFor(declaration.statementIndex);
+    if (declaration.kind !== "geometry" || !statement || !owner || owner.frameId !== use.frameId ||
         !include(statement, declaration.statementIndex)) return null;
     const metadata = constructionInputMetadata(statement, argument, schemaElementFor(declaration.statementIndex));
-    return { declaration, metadata, ownerScopeId, argument };
+    return { declaration, metadata, ownerScopeId: owner.scopeId, frameId: owner.frameId, argument };
   };
   const idFor = (statementId: string, parameterKey: string) =>
     ROOT_NUMERIC_INPUT_BINDING_PREFIX + JSON.stringify([statementId, parameterKey]);
@@ -90,6 +97,7 @@ export const rootNumericConstructionInputs = ({
       const id = idFor(owner.declaration.statementId, owner.metadata.parameterKey);
       if (bindingSeeds.has(id)) continue;
       const statementIndex = owner.declaration.statementIndex;
+      if (owner.frameId !== null) requiresFrameExecution = true;
       bindingSeeds.set(id, {
         id, kind: "typed", name: id, nameSpan: null, statementIndex, sourceOrder: owner.metadata.authored.sourceSpan.start,
         effectiveScopeId: owner.ownerScopeId, visibility: { kind: "typed", scopeId: owner.ownerScopeId }, mutability: "const",
@@ -103,7 +111,7 @@ export const rootNumericConstructionInputs = ({
     statement?.kind === "typedDeclaration" && scalarExpressionTypeOfDslValueType(statement.valueType) !== null;
 
   statements.forEach((statement, index) => {
-    if (ordinaryScopeFor(index) === undefined || !include(statement, index)) return;
+    if (!inputScopeFor(index) || !include(statement, index)) return;
     if (statement.kind === "element") {
       for (const attr of statement.attrs) {
         if (attr.value.includes(".input.") && constructionInputMetadata(statement, attr.key, schemaElementFor(index)).kind === "number") {
@@ -176,5 +184,5 @@ export const rootNumericConstructionInputs = ({
       nextOrder.set(seed.statementIndex, sourceOrder + 1);
       return { ...seed, sourceOrder };
     });
-  return { bindings, initializers: [...initializers.values()], resolver, initializerPropertyResolver, propertyIssue };
+  return { bindings, initializers: [...initializers.values()], resolver, initializerPropertyResolver, propertyIssue, requiresFrameExecution };
 };

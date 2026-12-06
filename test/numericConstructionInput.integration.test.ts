@@ -156,6 +156,40 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it.each(["direct control", "drawable read", "const read"])(
+    "%s reads the values of the generated producer's current frame",
+    async (kind) => {
+      const fixture = fixtureFromSource([
+        "nui 1",
+        "line Center = segment(start: (0, 0), end: (100, 0))",
+        "point Forward = onLine(from: Center.end, distance: Later.input.distance + 1)",
+        "point Later = onLine(from: Center.end, distance: 5)",
+        "for i in range(min: 2, max: 4, step: 2) {",
+        "  point Lower = onLine(from: Center.end, distance: i + 5)",
+        ...(kind === "const read" ? ["  const Authored: number = Lower.input.distance"] : []),
+        `  point Upper = onLine(from: Center.end, distance: ${kind === "direct control"
+          ? "i + 5" : kind === "drawable read" ? "Lower.input.distance" : "Authored"} + 1)`,
+        "}",
+        ""
+      ].join("\n"));
+      const options = optionsFor(fixture);
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+      const template = fixture.elements.find(element => element.name === "Upper");
+      if (!template) throw new Error("Missing Upper template");
+      for (const engine of [ts, native]) {
+        expect(engine.errors).toEqual([]);
+        const forward = fixture.elements.find(element => element.name === "Forward");
+        if (!forward) throw new Error("Missing Forward declaration");
+        expect(engine.computedGeometry.get(forward.id)).toMatchObject({ kind: "point", x: 94, y: 0 });
+        const rows = engine.forGroupGeneratedRows?.filter(row => row.templateElementId === template.id);
+        expect(rows?.map(row => engine.computedGeometry.get(row.generatedElementId))).toMatchObject([
+          { kind: "point", x: 92, y: 0 }, { kind: "point", x: 90, y: 0 }
+        ]);
+      }
+    }
+  );
+
   it("diagnoses cyclic authored inputs via the binding graph", () => {
     const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
       "nui 1",

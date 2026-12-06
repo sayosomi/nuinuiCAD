@@ -248,12 +248,13 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         }
         let loop_binding_resolver = resolver.for_group_binding_resolver(environment);
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
-            match apply_numeric_bindings(
+            match apply_numeric_bindings_in_frame(
                 &generated_element,
                 Some(entries),
                 &loop_binding_resolver,
                 resolver.source_order_for_element(&template_id),
                 state,
+                Some(ancestor_element_id_map),
             ) {
                 Ok(materialized) => generated_element = materialized,
                 Err(errors) => {
