@@ -1,5 +1,5 @@
 import { extractOperandLookupIndex } from "./extractSemantic";
-import { isOrdinaryModuleConstructionInputSite } from "./moduleSemanticAnalysis";
+import { isUnindexedModuleConstructionInputSite } from "./moduleSemanticAnalysis";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalToLogicalOffset } from "./logicalStatementSourceMap";
@@ -567,7 +567,7 @@ export const moduleNumericConstructionInputCompletionOwner = (
   if (!owner || !input) return null;
   const lookup = resolveModuleLexicalPath(input, extractOperandLookupIndex(compiled.statements, statementIndex), parseDslReferenceToken(token));
   return lookup.kind === "resolved" && lookup.declaration.kind === "geometry" &&
-    isOrdinaryModuleConstructionInputSite(compiled.statements, owner.statementIndex, statementIndex, lookup.declaration.statementIndex)
+    isUnindexedModuleConstructionInputSite(compiled.statements, owner.statementIndex, statementIndex, lookup.declaration.statementIndex)
     ? lookup.declaration
     : null;
 };

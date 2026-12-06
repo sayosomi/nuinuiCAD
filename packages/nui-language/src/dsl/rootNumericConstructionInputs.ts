@@ -14,6 +14,8 @@ import type { DslStatement } from "./dslTypes";
 import { scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
 
 const ROOT_NUMERIC_INPUT_BINDING_PREFIX = "binding:numeric-construction-input:";
+export const numericConstructionInputBindingIdFor = (ownerId: string, parameterKey: string): string =>
+  ROOT_NUMERIC_INPUT_BINDING_PREFIX + JSON.stringify([ownerId, parameterKey]);
 export const isRootNumericConstructionInputBinding = (id: string): boolean => id.startsWith(ROOT_NUMERIC_INPUT_BINDING_PREFIX);
 
 /** The lexical/frame owner proof shared by document lowering and completion. */
@@ -112,7 +114,7 @@ export const rootNumericConstructionInputs = ({
   // Frame slots use the compiled author's template id, not the generated
   // clone id, so each evaluator can verify the same member-owner tuple.
   const idFor = (owner: NonNullable<ReturnType<typeof resolve>>, parameterKey: string) =>
-    ROOT_NUMERIC_INPUT_BINDING_PREFIX + JSON.stringify([owner.slotOwnerId, parameterKey]);
+    numericConstructionInputBindingIdFor(owner.slotOwnerId, parameterKey);
 
   const recognize = (expression: string, index: number, start: number | undefined) => {
     if (!expression.includes(".input.")) return;

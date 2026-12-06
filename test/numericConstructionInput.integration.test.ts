@@ -272,6 +272,35 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it.each(["plain", "direct", "forward const"])("keeps generated Module input values private to each frame (%s)", async kind => {
+    const producer = "    point Lower = coordinate(x: width * 2 + i, y: 17, enabled: false)";
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Pattern(width: number) {",
+      "  for i in range(min: 2, max: 4, step: 2) {",
+      ...(kind !== "forward const" ? [producer] : ["    const Read: number = Lower.input.x"]),
+      `    point Upper = coordinate(x: ${kind === "plain" ? "width * 2 + i" : kind === "direct" ? "Lower.input.x" : "Read"} + 1, y: width)`,
+      ...(kind === "forward const" ? [producer] : []),
+      "  }",
+      "  export point Anchor = coordinate(x: width, y: 0)",
+      "}",
+      "instance First = Pattern(width: 5)",
+      "instance Second = Pattern(width: 10)"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      const values = (engine.forGroupGeneratedRows ?? []).flatMap(row => {
+        const geometry = engine.computedGeometry.get(row.generatedElementId);
+        return geometry?.kind === "point" ? [[geometry.x, geometry.y]] : [];
+      }).sort((left, right) => left[0]! - right[0]!);
+      expect(values).toEqual([[13, 5], [15, 5], [23, 10], [25, 10]]);
+    }
+  });
+
   it("does not add final-geometry edges for mutually independent root inputs", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

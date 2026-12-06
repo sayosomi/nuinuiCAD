@@ -1110,6 +1110,8 @@ export type ModuleDefinitionSemantic = {
     statementId: StatementIdentity;
     statementIndex: number;
     ownerStatementId: StatementIdentity;
+    parameterKey: string;
+    generated: boolean;
     name: string;
     identity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
     type: { kind: "number" };

@@ -137,6 +137,33 @@ describe("numeric construction-input completion", () => {
     expect(completionLabels(ordinary, `${owner}.input.distance`, owner.length + 7)).toEqual(["distance"]);
   });
 
+  it("completes and navigates same-frame inputs inside a Module", () => {
+    const source = [
+      "nui 1",
+      "module M() {",
+      "  for i in range(min: 1, max: 2, step: 1) {",
+      "    group G {",
+      "      point Lower = coordinate(x: i + 5, y: 0)",
+      "    }",
+      "    point Use = coordinate(x: G::Lower.input.x, y: 0)",
+      "  }",
+      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "}",
+      "instance I = M()"
+    ].join("\n");
+    const compiled = compile(source);
+    expect(errorCodes(compiled)).toEqual([]);
+    const token = "G::Lower.input.x";
+    expect(completionLabels(source, token, token.length - 1)).toEqual(["x", "y"]);
+    const definition = queryDslDefinition({
+      source: { normalizedSource: source, sourceRevision: 7 },
+      position: source.indexOf(token) + token.length - 1,
+      semantic: { sourceRevision: 7, compiled }
+    });
+    const authoredKey = source.indexOf("x: i + 5");
+    expect(definition?.declarationRange).toEqual({ from: authoredKey, to: authoredKey + 1 });
+  });
+
   it("does not capture outer input metadata or invent parameters for Module interfaces", () => {
     const source = [
       "nui 1",

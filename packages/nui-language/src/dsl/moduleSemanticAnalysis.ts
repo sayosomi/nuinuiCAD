@@ -237,32 +237,34 @@ export const moduleOwnerIndexOf = (statements: readonly DslStatement[], statemen
   return null;
 };
 
-export const isMaterializedForGroupTemplate = (
-  statements: readonly DslStatement[],
-  statementIndex: number
-): boolean => {
+const forGroupTemplateOwnerIndex = (
+  statements: readonly DslStatement[], statementIndex: number
+): number | null => {
   const visited = new Set<number>();
   let enclosing = statements[statementIndex]?.enclosing ?? null;
   while (enclosing && !visited.has(enclosing.statementIndex)) {
     visited.add(enclosing.statementIndex);
     const candidate = statements[enclosing.statementIndex];
-    if (candidate?.kind === "element" && candidate.type === "forGroup") return true;
+    if (candidate?.kind === "element" && candidate.type === "forGroup") return enclosing.statementIndex;
     enclosing = candidate?.enclosing ?? null;
   }
-  return false;
+  return null;
 };
 
-/** This source-owned slot currently applies to ordinary drawables in the
- * same Module, not to parameters, exported geometry, or generated frames. */
-export const isOrdinaryModuleConstructionInputSite = (
+export const isMaterializedForGroupTemplate = (
+  statements: readonly DslStatement[], statementIndex: number
+): boolean => forGroupTemplateOwnerIndex(statements, statementIndex) !== null;
+
+/** An unindexed input shares the author's Module and statement-for frame.
+ * A non-generated producer is an ordinary private binding, not a frame slot. */
+export const isUnindexedModuleConstructionInputSite = (
   statements: readonly DslStatement[],
   moduleIndex: number,
   statementIndex: number,
   ownerStatementIndex: number
 ): boolean =>
   moduleOwnerIndexOf(statements, ownerStatementIndex) === moduleIndex &&
-  !isMaterializedForGroupTemplate(statements, ownerStatementIndex) &&
-  !isMaterializedForGroupTemplate(statements, statementIndex);
+  forGroupTemplateOwnerIndex(statements, ownerStatementIndex) === forGroupTemplateOwnerIndex(statements, statementIndex);
 
 export const indexedForGroupTemplateDeclarationsAt = (
   sourceNamespace: SourceLexicalNamespaceIndex,
@@ -4978,7 +4980,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const inputMember = /^input\.([^.]+)$/.exec(reference.property)?.[1];
     if (inputMember && ownerIndex !== null && !reference.occurrenceIndex && !reference.allowOptionalTraversal &&
         lookup.kind === "resolved" && lookup.declaration.kind === "geometry" &&
-        isOrdinaryModuleConstructionInputSite(statements, ownerIndex, statementIndex, lookup.declaration.statementIndex)) {
+        isUnindexedModuleConstructionInputSite(statements, ownerIndex, statementIndex, lookup.declaration.statementIndex)) {
       const declaration = lookup.declaration;
       const metadata = constructionInputMetadata(declaration.statement, inputMember);
       if (metadata.kind !== "number" || !metadata.authored) {
@@ -8291,6 +8293,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         statementId: slot.statementId,
         statementIndex: slot.statementIndex,
         ownerStatementId: slot.ownerStatementId,
+        parameterKey: slot.parameterKey,
+        generated: isMaterializedForGroupTemplate(statements, slot.statementIndex),
         name: slot.statementId,
         type: { kind: "number" as const },
         bindingKind: "const" as const,

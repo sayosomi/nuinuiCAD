@@ -1,4 +1,4 @@
-import { isRootNumericConstructionInputBinding } from "../dsl/rootNumericConstructionInputs";
+import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
 import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
 import { scalarExpressionCollection } from "./scalarExpressionCollection";
 import { encodeIdentityTuple } from "../document/identityTuple";
@@ -3006,11 +3006,18 @@ export const compileModuleScalarRuntime = ({
       if (fieldBindings.size > 0) recordParameters.set(parameter.parameterIndex, fieldBindings);
       if (fieldBindingsByPath.size > 0) recordParameterFieldBindingsByPath.set(parameter.parameterIndex, fieldBindingsByPath);
     }
+    const generatedInputSlotIds = new Map((definition.numericConstructionInputs ?? []).flatMap(slot => {
+      if (!slot.generated) return [];
+      const template = elementForBody(moduleMaterialization, context.path, slot.ownerStatementId);
+      return template ? [[slot.statementId, numericConstructionInputBindingIdFor(template.elementId, slot.parameterKey)] as const] : [];
+    }));
     for (const local of [...definition.localScalars, ...(definition.numericConstructionInputs ?? [])]) {
       const type = scalarExpressionTypeOfDslValueType(local.type);
       if (!type) continue;
+      const generatedId = generatedInputSlotIds.get(local.statementId);
+      if ("generated" in local && local.generated && !generatedId) continue;
       const info: BindingInfo = {
-        id: bindingIdFor("local", context, local.statementId),
+        id: generatedId ?? bindingIdFor("local", context, local.statementId),
         declarationVersionId: declarationVersionIdFor("local", context, local.statementId),
         name: local.name,
         type,
