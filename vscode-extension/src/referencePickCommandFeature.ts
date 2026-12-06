@@ -10,12 +10,14 @@ import {
 import { evaluatePreparedRust, type PreparedRustEvaluation, type RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import * as vscode from "vscode";
 import {
+  exactPhysicalSpan,
   projectDslRevealRuntimeStatementOwner,
   projectDslRevealRuntimeTarget,
   queryDslCanvasRevealSourceTarget,
   sourceOwnerForRuntimeElementId,
   type CompiledDslDocument,
-  type DslRevealRuntimeNavigationProjection
+  type DslRevealRuntimeNavigationProjection,
+  type ElementId
 } from "@nuinuicad/nui-language";
 import {
   isDslOutputPreviewRevealSourceTargetStructurallyAvailable,
@@ -426,12 +428,54 @@ const ordinaryGraphRuntimeIdAt = ({ compiled, statementMap, root }: CurrentGraph
   return id;
 };
 
-const ordinaryGraphRevealAvailable = (authority: CurrentGraphRevealAuthority, position: number): boolean => {
+// A body declaration only gains this graph path on its authored name. Other
+// carets keep the established local, ordinary-root and semantic-reference routes.
+const isModuleBodyDeclarationAt = (compiled: CompiledDslDocument, index: number, position: number): boolean => {
+  const statement = compiled.statements[index];
+  if (statement?.kind !== "element" || !statement.nameSpan) return false;
+  let enclosing = statement.enclosing;
+  while (enclosing && compiled.statements[enclosing.statementIndex]?.kind !== "moduleDefinition") {
+    enclosing = compiled.statements[enclosing.statementIndex]?.enclosing ?? null;
+  }
+  if (!enclosing) return false;
+  const span = exactPhysicalSpan(compiled.spans, statement, statement.nameSpan);
+  return span?.sourceRevision === statement.sourceRevision &&
+    span.segments.some(segment => segment.from <= position && position < segment.to);
+};
+
+// Derive once per immutable compiled graph, in materialization order. Passive
+// context changes read this view without a language query or a graph build.
+const rootModuleBodyIdsByCompiled = new WeakMap<CompiledDslDocument, ReadonlyMap<number, readonly ElementId[]>>();
+const rootModuleBodyIdsAt = (
+  { compiled, root, statementMap }: CurrentGraphRevealAuthority,
+  index: number
+): readonly ElementId[] => {
+  let byStatement = rootModuleBodyIdsByCompiled.get(compiled);
+  if (!byStatement) {
+    const rootBodies = new Map<number, ElementId[]>();
+    const ownership = { statementMap, moduleMaterialization: compiled.moduleMaterialization, moduleRuntimeContext: compiled.moduleRuntimeContext };
+    for (const { runtimeElementId, origin } of compiled.moduleMaterialization?.executionStatements ?? []) {
+      if (origin?.kind !== "moduleBody" || origin.sourceDocumentId !== root.documentId ||
+          origin.moduleDefinitionDocumentId !== root.documentId) continue;
+      const owner = sourceOwnerForRuntimeElementId(ownership, runtimeElementId);
+      if (owner?.kind !== "moduleBody" || owner.source?.kind !== "root-current" ||
+          owner.source.documentId !== root.documentId || owner.source.sourceRevision !== root.sourceRevision) continue;
+      const ids = rootBodies.get(owner.sourceStatementIndex);
+      if (ids) ids.push(runtimeElementId);
+      else rootBodies.set(owner.sourceStatementIndex, [runtimeElementId]);
+    }
+    rootModuleBodyIdsByCompiled.set(compiled, rootBodies);
+    byStatement = rootBodies;
+  }
+  return byStatement.get(index) ?? [];
+};
+
+const publishedGraphRevealAvailable = (authority: CurrentGraphRevealAuthority, position: number): boolean => {
   const { compiled, root } = authority;
   const { statements } = compiled;
   if (!Number.isInteger(position) || position < 0 || position > root.normalizedSource.length) return false;
   // The parser emits authored statements in physical source order. Locate one
-  // statement envelope without building an owner map or resolving references.
+  // statement envelope without resolving references.
   let left = 0;
   let right = statements.length;
   while (left < right) {
@@ -443,10 +487,12 @@ const ordinaryGraphRevealAvailable = (authority: CurrentGraphRevealAuthority, po
   const statement = statements[index];
   if (!statement || statement.sourceRevision !== root.sourceRevision) return false;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  return logical !== undefined && position <= logical.range.to && ordinaryGraphRuntimeIdAt(authority, index) !== null;
+  if (logical === undefined || position > logical.range.to) return false;
+  return ordinaryGraphRuntimeIdAt(authority, index) !== null ||
+    (isModuleBodyDeclarationAt(compiled, index, position) && rootModuleBodyIdsAt(authority, index).length > 0);
 };
 
-const ordinaryGraphRevealFromPublication = (
+const revealFromCurrentGraphPublication = (
   document: vscode.TextDocument,
   state: EditorRevealQueryState,
   publication: ReturnType<typeof canvasPublicationFor>
@@ -465,13 +511,17 @@ const ordinaryGraphRevealFromPublication = (
     : sourceTarget.ownerSourceStatementIndex;
   if (ownerIndex === null) return null;
   const id = ordinaryGraphRuntimeIdAt(authority, ownerIndex);
-  if (!id) return null;
+  const bodyIds = sourceTarget.kind === "statement-owner" &&
+    isModuleBodyDeclarationAt(compiled, ownerIndex, state.normalizedSourceOffset)
+    ? rootModuleBodyIdsAt(authority, ownerIndex)
+    : [];
+  if (id === null && bodyIds.length === 0) return null;
 
-  let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: [id] };
+  let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: id === null ? bodyIds : [id] };
   if (sourceTarget.kind === "semantic") {
     // Only an exact reference authored in this ordinary root statement may use
     // the Host's graph projection; keep the already-proven owner for fallback.
-    if (sourceTarget.semantic.sourceStatementIndex !== ownerIndex) return null;
+    if (id === null || sourceTarget.semantic.sourceStatementIndex !== ownerIndex) return null;
     const reference = sourceTarget.semantic.reference;
     const destination = reference.target;
     const { candidates } = projectDslRevealRuntimeTarget({
@@ -504,8 +554,8 @@ const ordinaryGraphRevealFromPublication = (
   };
 };
 
-/** Resolve imported callers and ordinary owners in the current graph-backed
- * Canvas, while retaining the established local path for other targets. */
+/** Resolve eligible Source targets against the current graph-backed Canvas,
+ * while retaining the established local path for other targets. */
 export const revealInCanvasSourceTargetForEditor = async (
   editor: vscode.TextEditor,
   languageAnalysisSession: NuiLanguageAnalysisSession
@@ -537,8 +587,8 @@ export const revealInCanvasSourceTargetForEditor = async (
     ) !== capturedOffset
   ) return { status: "failed", reason: "source-mismatch" };
 
-  const ordinary = ordinaryGraphRevealFromPublication(document, state, canvasPublicationFor(document));
-  if (ordinary) return ordinary;
+  const published = revealFromCurrentGraphPublication(document, state, canvasPublicationFor(document));
+  if (published) return published;
 
   if (
     graphSemantic &&
@@ -556,6 +606,12 @@ export const revealInCanvasSourceTargetForEditor = async (
       compiled: graphSemantic.compiled,
       position: capturedOffset
     });
+    if (graphTarget.status === "resolved" && graphTarget.target.kind === "statement-owner" &&
+        isModuleBodyDeclarationAt(graphSemantic.compiled, graphTarget.target.sourceStatementIndex, capturedOffset)) {
+      // This owner requires the exact published graph, not an apparent foreign
+      // match at the same numeric index or an incompatible local identity.
+      return { status: "failed", reason: "source-mismatch" };
+    }
     if (
       graphTarget.status === "resolved" &&
       requiresMultiDocumentRuntime(
@@ -762,7 +818,7 @@ const localSourceTargetContextFor = (
   publication = canvasPublicationFor(editor.document)
 ): LocalSourceTargetContext => {
   const graph = state && currentGraphRevealAuthorityFor(editor.document, state, publication);
-  if (state && graph && ordinaryGraphRevealAvailable(graph, state.normalizedSourceOffset)) return {
+  if (state && graph && publishedGraphRevealAvailable(graph, state.normalizedSourceOffset)) return {
     availability: sourceTargetAvailabilityFromState(state, true, outputGraph),
     requiresGraph: false
   };
@@ -817,6 +873,8 @@ const sourceTargetAvailabilityWithGraphForState = async (
       position: capturedOffset
     });
     graphRevealAvailable = graphTarget.status === "resolved" &&
+      !(graphTarget.target.kind === "statement-owner" &&
+        isModuleBodyDeclarationAt(graphSemantic.compiled, graphTarget.target.sourceStatementIndex, capturedOffset)) &&
       requiresMultiDocumentRuntime(
         graphSemantic.compiled,
         graphTarget.target,
