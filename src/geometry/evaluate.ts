@@ -2958,6 +2958,11 @@ export const evaluateElements = (
         const frameInputs = frameInputIdsByOwner.get(mutationOwner.ownerStatementId);
         const outcome = linearMutationResolver.runForGroup({
           ownerStatementId: mutationOwner.ownerStatementId,
+          ...(frameInputs && options.typedDependencyGraph ? {
+            activeBindingPrerequisites: (endpointId: string) =>
+              (options.typedDependencyGraph!.directByEndpointId.get(endpointId) ?? [])
+                .flatMap(edge => edge.to.kind === "binding" && graphEdgeIsActive(edge) ? [edge.to.id] : [])
+          } : {}),
           loopScopeId: mutationOwner.scopeId,
           // This is the compiler's established iteration binding identity.
           iterationBindingId: mutationOwner.iterationBindingId ?? `binding:iteration:${mutationOwner.ownerStatementId}`,

@@ -449,6 +449,32 @@ describe("numeric construction inputs", () => {
     }
   );
 
+  it.each(["direct", "const", "transitive const"])("reads a later authored input from the same generated frame via %s", async (kind) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "for i in range(min: 2, max: 4, step: 2) {",
+      ...(kind !== "direct" ? ["  const Authored: number = Lower.input.distance"] : []),
+      `  point Upper = onLine(from: Center.end, distance: ${kind === "direct" ? "Lower.input.distance" : "Authored"} + 1)`,
+      `  point Lower = onLine(from: Center.end, distance: ${kind === "transitive const" ? "Distance" : "i + 5"}, enabled: false)`,
+      ...(kind === "transitive const" ? ["  const Distance: number = i + 5"] : []),
+      "}"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    const template = fixture.elements.find(element => element.name === "Upper");
+    if (!template) throw new Error("Missing Upper template");
+    for (const engine of [ts, native]) {
+      expect.soft(engine.errors).toEqual([]);
+      const rows = engine.forGroupGeneratedRows?.filter(row => row.templateElementId === template.id);
+      expect.soft(rows?.map(row => engine.computedGeometry.get(row.generatedElementId))).toMatchObject([
+        { kind: "point", x: 92, y: 0 }, { kind: "point", x: 90, y: 0 }
+      ]);
+    }
+  });
+
   it("uses the selected generated input, not the index or resulting geometry", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

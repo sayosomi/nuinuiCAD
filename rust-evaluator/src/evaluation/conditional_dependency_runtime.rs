@@ -641,6 +641,21 @@ impl ConditionalDependencyGraph {
             .collect()
     }
 
+    pub(crate) fn active_direct_binding_dependencies<'a>(
+        &'a self,
+        endpoint_id: &str,
+        branch_selections: &HashMap<String, String>,
+    ) -> Vec<&'a str> {
+        self.geometry_prerequisite_index_by_key
+            .get(endpoint_id)
+            .into_iter()
+            .flat_map(|index| &self.geometry_prerequisite_nodes[*index].outgoing)
+            .map(|entry| &self.edges[entry.edge_index])
+            .filter(|edge| edge.to.kind == "binding" && edge_is_active(edge, branch_selections))
+            .map(|edge| edge.to.id.as_str())
+            .collect()
+    }
+
     /// Binding endpoints on an active forward scalar dependency edge. Both
     /// sides must enter the existing dependency schedule so the prerequisite
     /// can execute before its dependent even when ordinary source progression

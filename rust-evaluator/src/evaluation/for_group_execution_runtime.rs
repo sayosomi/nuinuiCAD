@@ -13,6 +13,8 @@ use crate::evaluation::scalars::{ForGroupExecutionEnvironment, ForGroupExecution
 use crate::evaluation::types::element_name;
 
 pub(super) struct ForGroupExecutionRuntime<'a> {
+    dependency_graph: Option<&'a ConditionalDependencyGraph>,
+    branch_selections: &'a HashMap<String, String>,
     original_elements: &'a [Value],
     transformation_recipes: &'a [Value],
     base_effective_enabled_ids: &'a HashSet<ElementId>,
@@ -32,6 +34,8 @@ pub(super) struct ForGroupExecutionRuntime<'a> {
 impl<'a> ForGroupExecutionRuntime<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
+        dependency_graph: Option<&'a ConditionalDependencyGraph>,
+        branch_selections: &'a HashMap<String, String>,
         original_elements: &'a [Value],
         transformation_recipes: &'a [Value],
         base_effective_enabled_ids: &'a HashSet<ElementId>,
@@ -48,6 +52,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
     ) -> Self {
         Self {
+            dependency_graph,
+            branch_selections,
             original_elements,
             transformation_recipes,
             base_effective_enabled_ids,
@@ -125,6 +131,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             prepared_iterations,
             statements,
             state,
+            self.dependency_graph,
+            self.branch_selections,
             |resolver, environment, context, state| {
                 let ForGroupExecutionStatement::Element {
                     template_element_id,

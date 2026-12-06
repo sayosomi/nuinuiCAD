@@ -82,6 +82,7 @@ export type ForGroupExecutionStatement = {
 };
 export type ForGroupExecutionExecutionPlan = {
   ownerStatementId: string;
+  activeBindingPrerequisites?: (endpointId: string) => readonly BindingId[];
   loopScopeId: string;
   iterationBindingId: BindingId;
   iterationValues: readonly number[];
@@ -656,11 +657,60 @@ export const createIncrementalLinearMutationEvaluator = (
     let versionIndex = 0;
     let activeIterationIndex = -1;
     const iterationConditionalResults = new Map<string, "then" | "else" | null>();
+    const isInputSlot = (version: BindingVersion) => version.bindingId.startsWith("binding:numeric-construction-input:");
+    const activeBindingPrerequisites = plan.activeBindingPrerequisites;
+    const loopBindingVersions = activeBindingPrerequisites && loopVersions.some(isInputSlot)
+      ? new Map(loopVersions.filter(version => version.control.ownerChain.every(owner => owner.kind === "forGroup"))
+          .map(version => [version.bindingId, version]))
+      : undefined;
+    const executed = new Set<BindingVersionId>();
+    const executeOnce = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
+      if (!loopBindingVersions || !executed.has(version.id)) {
+        if (loopBindingVersions) executed.add(version.id);
+        executeLoopVersion(version, frame);
+      }
+    };
+    // Pull only the canonical same-frame scalar prerequisites into this
+    // execution step. Leave authored positions and geometry events unchanged.
+    const prepareFrameInputs = (endpointId: string, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
+      if (!loopBindingVersions || !activeBindingPrerequisites) return;
+      type Visit = { kind: "dependencies"; endpoint: string } |
+        { kind: "enter" | "exit"; version: BindingVersion };
+      const stack: Visit[] = [{ kind: "dependencies", endpoint: endpointId }];
+      const visiting = new Set<BindingVersionId>();
+      const ready = new Set<BindingVersionId>();
+      const ordered: BindingVersion[] = [];
+      while (stack.length) {
+        const step = stack.pop()!;
+        if (step.kind === "dependencies") {
+          const prerequisites = activeBindingPrerequisites(step.endpoint);
+          for (let i = prerequisites.length - 1; i >= 0; i--) {
+            const version = loopBindingVersions.get(prerequisites[i]!);
+            if (version) stack.push({ kind: "enter", version });
+          }
+        } else if (step.kind === "enter") {
+          const { version } = step;
+          if (executed.has(version.id) || ready.has(version.id)) continue;
+          if (visiting.has(version.id)) return;
+          visiting.add(version.id);
+          stack.push({ kind: "exit", version }, { kind: "dependencies", endpoint: `binding:${version.bindingId}` });
+        } else {
+          visiting.delete(step.version.id);
+          ready.add(step.version.id);
+          ordered.push(step.version);
+        }
+      }
+      if (ordered.some(isInputSlot)) {
+        for (const version of ordered) executeOnce(version, frame);
+      }
+    };
     const runVersionsBefore = (sourceOrder: number, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
       while (versionIndex < loopVersions.length && loopVersions[versionIndex].sourceOrder < sourceOrder) {
         const version = loopVersions[versionIndex];
         versionIndex += 1;
-        executeLoopVersion(version, frame);
+        if (executed.has(version.id)) continue;
+        prepareFrameInputs(`binding:${version.bindingId}`, frame);
+        executeOnce(version, frame);
       }
     };
     // The regular cursor must never traverse this loop's static body versions.
@@ -757,9 +807,11 @@ export const createIncrementalLinearMutationEvaluator = (
           activeIterationIndex = context.iterationIndex;
           plan.onIterationStart?.();
           versionIndex = 0;
+          executed.clear();
           iterationConditionalResults.clear();
         }
         runVersionsBefore(context.statement.sourceOrder, _frame);
+        if (context.statement.templateElementId) prepareFrameInputs(`element:${context.statement.templateElementId}`, _frame);
         return executeStatement(context.statement, context);
       });
       if (!outerEnvironment) {

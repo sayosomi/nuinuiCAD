@@ -4615,6 +4615,8 @@ fn evaluate_document_input_with_scalar_program(
                 resolver.consume_for_group_source_range(&owner_statement_id, exit_source_order);
                 let mut environment = resolver.begin_for_group_environment();
                 let mut runtime = ForGroupExecutionRuntime::new(
+                    conditional_dependency_graph.as_ref(),
+                    &conditional_branch_selections,
                     &original_elements,
                     &transformation_recipes,
                     &base_effective_enabled_ids,
