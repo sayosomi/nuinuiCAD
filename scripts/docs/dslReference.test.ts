@@ -121,7 +121,7 @@ describe("English DSL reference generator", () => {
     if (!coordinate) throw new Error("coordinate construction is missing");
 
     expect(coordinate.arguments.map((argument) => argument.arg)).toEqual([
-      "x", "y", "enabled", "visible", "id", "roles", "parent", "branch",
+      "x", "y", "enabled", "visible", "id", "parent", "branch",
     ]);
     expect(coordinate.arguments.find((argument) => argument.arg === "x")?.parameter).toMatchObject({
       key: "x",
@@ -146,9 +146,8 @@ describe("English DSL reference generator", () => {
     expect(rendered).not.toContain("fromPoint");
     expect(rendered).not.toContain("placementMode");
     expect(rendered).not.toContain("condition");
-    expect(rendered.match(/\| `roles` \|/g)?.length).toBe(
-      facts.constructions.filter((fact) => fact.arguments.some((argument) => argument.arg === "roles")).length
-    );
+    expect(facts.constructions.some((fact) => fact.arguments.some((argument) => argument.arg === "roles"))).toBe(false);
+    expect(rendered).not.toContain("| `roles` |");
   });
 
   it("renders transformation targets with the canonical bare reference spelling", () => {

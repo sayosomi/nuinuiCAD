@@ -13,7 +13,7 @@ describe("nui 1 cutover", () => {
 
   it("creates canonical documents with nui 1 and activity state", () => {
     const canonical = regenerateCanonicalFromModel(emptyDocument(), 1);
-    expect(canonical.sourceText.startsWith("nui 1\n")).toBe(true);
+    expect(canonical.sourceText.trimEnd()).toBe("nui 1");
     expect(canonical.doc.majorVersion).toBe(1);
     const compiled = compileDslDocument("nui 1\npoint A = coordinate(x: 0, y: 0, visible: false)");
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
