@@ -10,6 +10,7 @@ import { analyzeDslLintDiagnostics, compileDslDocument } from "@nuinuicad/nui-la
 import { applyLineSplices, buildModuleModelPatch, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
+import { buildOutputPlan, PX_TO_MM } from "../output/outputCore";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import {
   analyzeMultiDocumentSource,
@@ -421,6 +422,109 @@ describe("multi-document module runtime", () => {
         });
       }
     }
+  }, 125_000);
+
+  it("changes only the two import paths when swapping a shape and a palette around a shared saved Helper", async () => {
+    const rootId = "file:///1776-swap/main.nui";
+    const file = (name: string) => `file:///1776-swap/${name}.nui`;
+    const sourceForm = [
+      "nui 1", 'import "./SHAPE.nui" as shape', 'import "./PALETTE.nui" as palette',
+      "instance Face = shape::Shape()",
+      "group Printed {", "  instance Palette = palette::Paint(edge: Face::Edge)", "}",
+      "layout Sheet {", "  place Printed(at: (0, 0))", "}",
+      "svg Vector(layout: Sheet, layers: [default], margin: 0)",
+      "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)"
+    ].join("\n");
+    const shape = (length: number) => [
+      "nui 1", "export module Shape() {",
+      `  export line Edge = segment(start: (2, 3), end: (${length}, 3))`, "}"
+    ].join("\n");
+    const palette = (stroke: string, fill: string) => [
+      "nui 1", 'import "./helper.nui" as helper', "export module Paint(edge: line) {",
+      "  style Ink {", `    color: ${stroke},`, `    fill: ${fill},`,
+      "    width: 6px,", "    lineType: dashed,", "    fillOpacity: 0.75,", "  }",
+      "  instance Renderer[Ink] = helper::Draw(edge: edge)", "}"
+    ].join("\n");
+    const helper = [
+      "nui 1", "export module Draw(edge: line) {", "  style Ink {", "    width: 2px,", "  }",
+      "  line Contour[Ink] = polyline(points: [edge.start, edge.end, (2, 13)], closed: true)", "}"
+    ].join("\n");
+    const saved = new Map<string, DependencySavedSourceSnapshot>();
+    for (const [owner, name, source] of [
+      [rootId, "normal", shape(12)], [rootId, "alternate", shape(25)],
+      [rootId, "brown", palette("#6F2F00", "#F2AF68")],
+      [rootId, "green", palette("#34743C", "#A2D66B")],
+      [file("brown"), "helper", helper], [file("green"), "helper", helper]
+    ] as const) {
+      saved.set(`${owner}|./${name}.nui`, savedSource(file(name), `${name}-v1`, source));
+    }
+    const cache = new SavedDocumentArtifactCache();
+    const caseIds = new Map<string, { helper: string; palette: string }>();
+    let sourceRevision = 0;
+    for (const [shapePath, palettePath, endX, strokeHex, fillHex] of [
+      ["normal", "brown", 12, "#6f2f00", "#f2af68"],
+      ["normal", "green", 12, "#34743c", "#a2d66b"],
+      ["alternate", "brown", 25, "#6f2f00", "#f2af68"],
+      ["alternate", "green", 25, "#34743c", "#a2d66b"]
+    ] as const) {
+      const source = sourceForm.replace("./SHAPE.nui", `./${shapePath}.nui`).replace("./PALETTE.nui", `./${palettePath}.nui`);
+      const current = { ...rootSource(rootId, source), sourceRevision: ++sourceRevision };
+      const { graph, context, compiled } = await compileImported(current, saved, cache);
+      expect(graph.diagnostics).toEqual([]);
+      expect(compiled.diagnostics).toEqual([]);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("expected current valid source");
+      const id = (filename: string, line: number) => {
+        const owner = documentIdFromHost(file(filename));
+        const declaration = context.documentFor(owner)?.sourceLexicalNamespace.styleDeclarations.find(item => item.statement.line === line);
+        if (!declaration) throw new Error(`Missing source style ${filename}:${line}`);
+        return `source-style:${owner.length}:${owner}${declaration.statementId.length}:${declaration.statementId}`;
+      };
+      const helperId = id("helper", 3), paletteId = id(palettePath, 4);
+      const previous = caseIds.get(palettePath);
+      if (previous) expect({ helper: helperId, palette: paletteId }).toEqual(previous);
+      caseIds.set(palettePath, { helper: helperId, palette: paletteId });
+
+      const renderer = compiled.document.elements.find(item => item.name === "Renderer")!;
+      const contour = compiled.document.elements.find(item => item.name === "Contour" && item.parentGroupId === renderer.id)!;
+      expect(renderer.modifierSourceIdentities).toEqual([paletteId]);
+      expect(contour.modifierSourceIdentities).toEqual([helperId]);
+      for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+        expect(evaluation.errors).toEqual([]);
+        const geometry = evaluation.computedGeometry.get(contour.id);
+        expect(geometry).toMatchObject({
+          kind: "polyline", closed: true, segments: [
+            { start: { x: 2, y: 3 }, end: { x: endX, y: 3 } },
+            { start: { x: endX, y: 3 }, end: { x: 2, y: 13 } },
+            { start: { x: 2, y: 13 }, end: { x: 2, y: 3 } }
+          ]
+        });
+        expect(evaluation.effectiveVisibleElementIds).toContain(contour.id);
+        expect(evaluation.effectiveDrawingModifierStrokes?.get(contour.id)).toEqual({
+          widthPx: 2, style: "dashed", color: { kind: "fixed", hex: strokeHex }
+        });
+        const paletteWinner = { ownerElementId: renderer.id, modifierName: "Ink", modifierSourceIdentity: paletteId };
+        expect(effectiveDrawingModifierResolutionsFromResult(evaluation).get(contour.id)).toMatchObject({
+          widthPx: { value: 2, winner: { ownerElementId: contour.id, modifierName: "Ink", modifierSourceIdentity: helperId } },
+          lineType: { value: "dashed", winner: paletteWinner },
+          color: { value: { kind: "fixed", hex: strokeHex }, winner: paletteWinner },
+          fill: { value: { kind: "fixed", hex: fillHex }, winner: paletteWinner },
+          fillOpacity: { value: 0.75, winner: paletteWinner }
+        });
+        expect(compiled.document.svgOutputs).toHaveLength(1);
+        expect(compiled.document.printOutputs).toHaveLength(1);
+        for (const output of [...compiled.document.svgOutputs, ...compiled.document.printOutputs]) {
+          const drawables = buildOutputPlan({ compiledDocument: compiled, evaluation, output }).drawables;
+          expect(drawables).toHaveLength(1);
+          expect(drawables[0]).toMatchObject({
+            name: "Contour", kind: "polyline", closed: true,
+            stroke: { widthMm: 2 * PX_TO_MM, colorHex: strokeHex, style: "dashed" },
+            fill: { colorHex: fillHex, opacity: 0.75 }
+          });
+        }
+      }
+    }
+    expect(caseIds.get("brown")?.helper).toBe(caseIds.get("green")?.helper);
+    expect(caseIds.get("brown")?.palette).not.toBe(caseIds.get("green")?.palette);
   }, 125_000);
 
   it("compiles and evaluates a fully-qualified Module export edge target (#1702)", async () => {

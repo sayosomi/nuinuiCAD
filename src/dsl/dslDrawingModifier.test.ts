@@ -106,6 +106,18 @@ describe("nui1 drawing style source model", () => {
       compiledDocument: valid, evaluationLimitIndex: valid.document.evaluationLimitIndex
     }));
     expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(line!.id)).toMatchObject({
+      kind: "line", start: { x: 0, y: 0 }, end: { x: 10, y: 0 }
+    });
+    const owner = valid.document.elements.find(element => element.name === (invocation.length === 1 ? "Use" : "Wrapper"))!;
+    const index = valid.statements.findIndex(statement => statement.name === owner.name);
+    const declaration = valid.sourceLexicalNamespace!.styleDeclarations[0]!;
+    const expectedIdentity = `source-style:0:${declaration.statementId.length}:${declaration.statementId}`;
+    expect(valid.sourceLexicalNamespace!.styleSelectorsByStatementIndex.get(index)?.[0]?.declaration?.statementId).toBe(declaration.statementId);
+    expect(owner.modifierSourceIdentities).toEqual([expectedIdentity]);
+    expect(effectiveDrawingModifierResolutionsFromResult(evaluation).get(line!.id)?.color.winner).toEqual({
+      ownerElementId: owner.id, modifierName: "Mouth", modifierSourceIdentity: expectedIdentity
+    });
     expect(evaluation.effectiveDrawingModifierStrokes?.get(line!.id)).toEqual({
       widthPx: 2, style: "solid", color: { kind: "fixed", hex: "#6f2f00" }
     });
