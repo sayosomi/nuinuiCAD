@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import {
+  compileDslDocument,
   emptyDocument,
   geometryValueOccurrenceKey,
   moduleCarryBindingIdFor,
@@ -14,6 +15,7 @@ import {
 } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { analyzeTextTemplate } from "../packages/nui-language/src/scalars/textTemplate";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import type { ComputedJoinedPath, GeometryInputTarget } from "../src/types/geometry";
 import {
@@ -195,6 +197,42 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       expect(result.computedGeometry.get(fixture.elements.find(element => element.name === "Q")!.id))
         .toMatchObject({ kind: "point", x: 2, y: -3 });
     }
+  });
+
+  it("#1831 numeric template input is lowered and invalid annotations cannot become raw holes", async () => {
+    const source = (suffix: string) => [
+      "nui 1",
+      'text T = label(text: "n=${3' + suffix + ' + 4(step: 1)}", anchor: none, size: 3)',
+      'text Untouched = label(text: "5(step: 0) // literal text", anchor: none, size: 3)'
+    ].join("\n");
+    const good = fixtureFromSource(source("(step: 1)"));
+    const goodOptions = optionsFor(good);
+    const id = good.elements.find(el => el.name === "T")!.id;
+    expect(buildRustEvaluationInput(good.elements, goodOptions).textTemplates?.find(entry => entry.elementId === id)?.segments)
+      .toEqual([{ kind: "literal", cooked: "n=" }, { kind: "hole", holeKind: "numeric", raw: "3 + 4" }]);
+    const results = [evaluateElementsReferencePayload(good.elements, goodOptions), await rustStdio!.evaluate(good.elements, goodOptions)];
+    for (const payload of results) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(id)).toMatchObject({ kind: "text", text: "n=7" });
+      expect(result.computedGeometry.get(good.elements.find(el => el.name === "Untouched")!.id))
+        .toMatchObject({ kind: "text", text: "5(step: 0) // literal text" });
+    }
+    const badSource = source("(step: 0)");
+    const bad = compileDslDocument(badSource);
+    expect(compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), badSource).status).toBe("fatal");
+    const offset = badSource.indexOf("0)");
+    const diagnostic = bad.diagnostics.find(d => d.code === "invalid-number-literal-options");
+    expect(diagnostic?.severity).toBe("error");
+    expect(diagnostic?.physicalSpan?.segments).toEqual([{ from: offset, to: offset + 1 }]);
+    expect(bad.document).toBeNull();
+    const opening = badSource.indexOf('"');
+    const closing = badSource.indexOf('"', opening + 1) + 1;
+    const partialTemplate = analyzeTextTemplate(badSource, { start: opening, end: closing }, undefined, undefined, 1, undefined);
+    expect(partialTemplate.template).toBeNull();
+    expect(partialTemplate.diagnostics[0]).toMatchObject({
+      code: "invalid-number-literal-options", span: { start: offset, end: offset + 1 }
+    });
   });
 
   it("#1652 concatenates typed string operands in both production Rust and the TS reference", async () => {

@@ -100,6 +100,20 @@ it.each(["5(step: 1)6", "5(step: 1).2"])("#1831 rejects extra numeric tokens aft
     .toEqual(new Set([3, 5]));
 });
 
+it("#1831 rejects suffixes on nonnumeric tokens and leaves quoted/comment lookalikes untouched", () => {
+  const valid = compileDslDocument([
+    "nui 1",
+    'const Caption: string = "5(step: 0)" // 5(step: 0)',
+    'text T = label(text: "fixed 5(step: 0)", anchor: none, size: 3)'
+  ].join("\n"), { assignedStatementIds: new Map([[1, "caption"], [2, "string-bad"]]) });
+  expect(valid.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(valid.document?.elements.find(e => e.name === "T")).toMatchObject({ text: "fixed 5(step: 0)" });
+  const invalid = compileDslDocument([
+    "nui 1", "style ColorBad {", "  color: #123456(step: 1),", "}"
+  ].join("\n"));
+  expect(invalid.diagnostics.find(d => d.code === "style-color-fixed-invalid")?.severity).toBe("error");
+});
+
 describe("dslDocument round-trip matrix", () => {
   it("round-trips freePoint via coordinate literal", () => {
     const { document, parsed } = roundTrip("point A = coordinate(x: 12.5,y: -30)");

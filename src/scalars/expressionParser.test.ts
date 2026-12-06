@@ -58,6 +58,14 @@ describe("parseScalarExpression / literal nodes", () => {
     expect(parseErr(source).span.start).toBeGreaterThanOrEqual(0);
   });
 
+  it.each(['"5"(step: 1)', "Base.x(step: 1)"])("#1831 forbids a numeric suffix on %s", source => {
+    expect(parseErr(source)).toMatchObject({ code: "trailing-token", span: { start: source.indexOf("(") } });
+  });
+
+  it("#1831 leaves annotation-like spelling inside a quoted scalar", () => {
+    expect(parseOk('"5(step: 0)"')).toMatchObject({ kind: "stringLiteral", value: "5(step: 0)" });
+  });
+
   it("lowers the pi spelling through the ordinary number literal node", () => {
     expect(parseOk("pi")).toEqual({ kind: "numberLiteral", span: { start: 0, end: 2 }, value: Math.PI });
   });

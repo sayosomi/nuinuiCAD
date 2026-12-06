@@ -229,8 +229,8 @@ export const analyzeTextTemplate = (
     const hole = parsedHoles[holeIndex];
 
     if (!hole.ast) {
-      if (hole.raw.stringOperand) {
-        const diagnostic = hole.parseDiagnostic;
+      const diagnostic = hole.parseDiagnostic;
+      if (hole.raw.stringOperand || diagnostic?.code === "invalid-number-literal-options") {
         diagnostics.push({
           span: diagnostic?.span ?? hole.raw.contentSpan,
           code: diagnostic?.code ?? "unexpected-token",
