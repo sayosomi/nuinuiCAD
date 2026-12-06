@@ -9,6 +9,7 @@ import { constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type { DslStatement } from "./dslTypes";
+import { scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
 
 const ROOT_NUMERIC_INPUT_BINDING_PREFIX = "binding:numeric-construction-input:";
 export const isRootNumericConstructionInputBinding = (id: string): boolean => id.startsWith(ROOT_NUMERIC_INPUT_BINDING_PREFIX);
@@ -99,6 +100,9 @@ export const rootNumericConstructionInputs = ({
       initializers.set(id, { bindingId: id, raw: owner.metadata.authored.source, span: owner.metadata.authored.sourceSpan });
     }
   };
+  const isScalarConst = (statement: DslStatement | undefined): statement is Extract<DslStatement, { kind: "typedDeclaration" }> =>
+    statement?.kind === "typedDeclaration" && scalarExpressionTypeOfDslValueType(statement.valueType) !== null;
+
   statements.forEach((statement, index) => {
     if (ordinaryScopeFor(index) === undefined || !include(statement, index)) return;
     if (statement.kind === "element") {
@@ -107,11 +111,14 @@ export const rootNumericConstructionInputs = ({
           recognize(attr.value, index);
         }
       }
+    } else if (isScalarConst(statement)) {
+      recognize(statement.initializer, index);
     }
   });
 
   const resolveBinding = (source: string, statementIndex: number) => {
-    if (!source.includes(".input.") || statements[statementIndex]?.kind !== "element") return null;
+    const statement = statements[statementIndex];
+    if (!source.includes(".input.") || (statement?.kind !== "element" && !isScalarConst(statement))) return null;
     const owner = resolve(source, statementIndex);
     if (!owner) return null;
     const id = idFor(owner);

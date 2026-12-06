@@ -101,6 +101,36 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it("reads a measurement-backed numeric input from ordinary typed const initializers", async () => {
+    for (const [gaugeLength, expected] of [[10, 93], [20, 88]] as const) {
+      const fixture = fixtureFromSource([
+        "nui 1",
+        "line Center = segment(start: (0, 0), end: (100, 0))",
+        `line Gauge = segment(start: (0, 0), end: (${gaugeLength}, 0))`,
+        "group Pattern {",
+        "  point Lower = onLine(from: Center.end, distance: Gauge.length / 2)",
+        "  const LocalDistance: number = Lower.input.distance + 2",
+        "  point Inside = onLine(from: Center.end, distance: LocalDistance)",
+        "}",
+        "const QualifiedDistance: number = Pattern::Lower.input.distance + 2",
+        "point Outside = onLine(from: Center.end, distance: QualifiedDistance)",
+        ""
+      ].join("\n"));
+      expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const options = optionsFor(fixture);
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+      for (const engine of [ts, native]) {
+        expect(engine.errors).toEqual([]);
+        for (const name of ["Inside", "Outside"]) {
+          const id = fixture.elements.find(element => element.name === name)?.id;
+          if (!id) throw new Error("Missing declaration: " + name);
+          expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x: expected, y: 0 });
+        }
+      }
+    }
+  });
+
   it("diagnoses cyclic authored inputs via the binding graph", () => {
     const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
       "nui 1",
