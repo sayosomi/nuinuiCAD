@@ -301,6 +301,37 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it.each(["plain", "input", "forward const", "out of range"])("reads the explicitly indexed occurrence inside each Module instance (%s)", async kind => {
+    const value = kind === "plain" ? "width * 2 + (Pick + 1) * 2" : "Lower[Pick].input.x";
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Pattern(width: number, Pick: number) {",
+      ...(kind === "forward const" ? [`  const Read: number = ${value}`] : []),
+      `  export point Anchor = coordinate(x: ${kind === "forward const" ? "Read" : value} + 1, y: width)`,
+      "  for i in range(min: 2, max: 4, step: 2) {",
+      "    point Lower = coordinate(x: width * 2 + i, y: 17, enabled: false)",
+      "  }",
+      "}",
+      `instance First = Pattern(width: 5, Pick: ${kind === "out of range" ? 2 : 1})`,
+      "instance Second = Pattern(width: 10, Pick: 0)"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      if (kind === "out of range") {
+        expect(engine.errors).toEqual([expect.objectContaining({ elementName: "Anchor" })]);
+      } else {
+        expect(engine.errors).toEqual([]);
+      }
+      const points = [...engine.computedGeometry.values()].flatMap(geometry =>
+        geometry.kind === "point" ? [[geometry.x, geometry.y]] : []
+      ).sort((left, right) => left[0]! - right[0]!);
+      expect(points).toEqual(kind === "out of range" ? [[23, 10]] : [[15, 5], [23, 10]]);
+    }
+  });
+
   it("resolves a forward input in the selected statement branch of a Module frame only", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

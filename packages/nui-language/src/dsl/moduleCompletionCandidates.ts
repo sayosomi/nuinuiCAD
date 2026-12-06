@@ -1,5 +1,5 @@
 import { extractOperandLookupIndex } from "./extractSemantic";
-import { isUnindexedModuleConstructionInputSite } from "./moduleSemanticAnalysis";
+import { indexedForGroupTemplateDeclarationsAt, isIndexedModuleConstructionInputSite, isUnindexedModuleConstructionInputSite } from "./moduleSemanticAnalysis";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalToLogicalOffset } from "./logicalStatementSourceMap";
@@ -560,16 +560,29 @@ const lexicalInput = (compiled: CompiledDslDocument, owner: ModuleDefinitionSema
 /** Use the same Module-scoped lexical resolution and site admission as
  * semantic lowering, even when the input member is unfinished. */
 export const moduleNumericConstructionInputCompletionOwner = (
-  compiled: CompiledDslDocument, statementIndex: number, token: string
+  compiled: CompiledDslDocument, statementIndex: number, token: string, indexed: boolean
 ) => {
   const owner = currentModuleDefinition(compiled, statementIndex);
   const input = lexicalInput(compiled, owner);
   if (!owner || !input) return null;
-  const lookup = resolveModuleLexicalPath(input, extractOperandLookupIndex(compiled.statements, statementIndex), parseDslReferenceToken(token));
-  return lookup.kind === "resolved" && lookup.declaration.kind === "geometry" &&
-    isUnindexedModuleConstructionInputSite(compiled.statements, owner.statementIndex, statementIndex, lookup.declaration.statementIndex)
-    ? lookup.declaration
-    : null;
+  const path = parseDslReferenceToken(token);
+  const lookupIndex = extractOperandLookupIndex(compiled.statements, statementIndex);
+  const lookup = resolveModuleLexicalPath(input, lookupIndex, path);
+  if (lookup.kind === "resolved" && lookup.declaration.kind === "geometry") {
+    const declarationIndex = lookup.declaration.statementIndex;
+    const admitted = indexed
+      ? isIndexedModuleConstructionInputSite(compiled.statements, owner.statementIndex, statementIndex, declarationIndex)
+      : isUnindexedModuleConstructionInputSite(compiled.statements, owner.statementIndex, statementIndex, declarationIndex);
+    return admitted ? lookup.declaration : null;
+  }
+  if (!indexed || lookup.kind !== "undefined" || path.absolute || path.segments.length !== 1) return null;
+  const { declarations } = indexedForGroupTemplateDeclarationsAt(
+    input.sourceNamespace, compiled.statements, lookupIndex, token, owner.statementIndex
+  );
+  const declaration = declarations.length === 1 ? declarations[0] : undefined;
+  return declaration && isIndexedModuleConstructionInputSite(
+    compiled.statements, owner.statementIndex, statementIndex, declaration.statementIndex
+  ) ? declaration : null;
 };
 
 const lookupFor = (compiled: CompiledDslDocument, statementIndex: number, name: string, scopeId?: ScopeId, sourceOrderIndex?: number) => {

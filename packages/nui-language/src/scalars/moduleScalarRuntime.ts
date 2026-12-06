@@ -2087,6 +2087,9 @@ export const lowerExpression = (
         const lowered = lowerExpression(resolved.expression, bindingForTarget, catalogBindings, geometryPropertyForTarget, collectionLengthForTarget, geometryBuiltinForTarget, collectionValueIdFor, collectionSourceOrderFor, recordParameterCollectionForTarget);
         return { node: lowered.expression, references: lowered.references };
       }
+      const indexedInputKey = semanticProperty?.target?.kind === "forGroupOccurrenceProperty"
+        ? semanticProperty.target.numericInputParameterKey
+        : undefined;
       const loweredOccurrenceIndex = resolved.kind === "forGroupOccurrence" && resolved.index
         ? lowerExpression(resolved.index, bindingForTarget, catalogBindings, geometryPropertyForTarget, collectionLengthForTarget, geometryBuiltinForTarget, collectionValueIdFor, collectionSourceOrderFor, recordParameterCollectionForTarget)
         : undefined;
@@ -2097,6 +2100,9 @@ export const lowerExpression = (
           ...(resolved.kind === "forGroupOccurrence" ? {
             forGroupOccurrenceTemplateElementId: resolved.templateElementId,
             forGroupOccurrenceIndex: loweredOccurrenceIndex?.expression ?? node.forGroupOccurrenceIndex ?? null,
+            ...(indexedInputKey && loweredOccurrenceIndex ? {
+              forGroupInputBindingId: numericConstructionInputBindingIdFor(resolved.templateElementId, indexedInputKey)
+            } : {}),
             ...(resolved.pointKey ? { forGroupOccurrencePointKey: resolved.pointKey } : {})
           } : {}),
           ...(resolved.kind === "value" ? { geometryValueOccurrence: resolved.occurrence } : {}),
@@ -2106,7 +2112,7 @@ export const lowerExpression = (
             ...(resolved.pointKey ? { geometryCarryPointKey: resolved.pointKey } : {})
           } : {}),
           ...(resolved.kind === "value" && resolved.pointKey ? { geometryValuePointKey: resolved.pointKey } : {}),
-          property: resolved.property,
+          property: resolved.kind === "forGroupOccurrence" && indexedInputKey ? `input.${indexedInputKey}` : resolved.property,
           targetSourceOrder: resolved.targetSourceOrder ?? null
         },
         references: loweredOccurrenceIndex?.references ?? []

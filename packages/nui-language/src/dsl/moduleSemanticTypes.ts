@@ -441,6 +441,7 @@ export type ModuleGeometryPropertySourceTarget =
     }
   | {
       kind: "forGroupOccurrenceProperty";
+      numericInputParameterKey?: string;
       statementId: StatementIdentity;
       statementIndex: number;
       category: DslGeometryDeclarationCategory;

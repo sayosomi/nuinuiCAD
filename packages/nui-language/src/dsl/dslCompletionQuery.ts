@@ -658,9 +658,9 @@ const sourceNumericConstructionInputCandidates = (
     ? createOrdinaryConstructionInputOwnerResolver(compiled.statements, namespace)(
         context.elementToken, context.occurrenceIndex !== undefined, statementIndex
       )?.declaration
-    : context.occurrenceIndex === undefined
-      ? moduleNumericConstructionInputCompletionOwner(compiled, statementIndex, context.elementToken)
-      : null;
+    : moduleNumericConstructionInputCompletionOwner(
+        compiled, statementIndex, context.elementToken, context.occurrenceIndex !== undefined
+      );
   const declaring = declaration?.statement;
   if (!declaration || declaring?.kind !== "element" || !isGeometryDeclarationCategory(declaring.category)) {
     return memberPrefix.startsWith("input.") ? [] : null;

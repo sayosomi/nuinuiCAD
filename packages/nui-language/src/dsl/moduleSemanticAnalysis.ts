@@ -266,6 +266,17 @@ export const isUnindexedModuleConstructionInputSite = (
   moduleOwnerIndexOf(statements, ownerStatementIndex) === moduleIndex &&
   forGroupTemplateOwnerIndex(statements, ownerStatementIndex) === forGroupTemplateOwnerIndex(statements, statementIndex);
 
+/** Explicit ordinals read completed expansions, not another in-flight frame. */
+export const isIndexedModuleConstructionInputSite = (
+  statements: readonly DslStatement[],
+  moduleIndex: number,
+  statementIndex: number,
+  ownerStatementIndex: number
+): boolean =>
+  moduleOwnerIndexOf(statements, ownerStatementIndex) === moduleIndex &&
+  forGroupTemplateOwnerIndex(statements, statementIndex) === null &&
+  isMaterializedForGroupTemplate(statements, ownerStatementIndex);
+
 export const indexedForGroupTemplateDeclarationsAt = (
   sourceNamespace: SourceLexicalNamespaceIndex,
   statements: readonly DslStatement[],
@@ -4978,9 +4989,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (lookup.kind === "invalidTraversal") return { target: null, type: null, resolution: "invalid", diagnostic: issue("module-geometry-property-type-mismatch", reference.span, `「${lookup.declaration.name}」はnamespace/containerではありません。`, { relatedSources: relatedForLookup(lookup), presentation: { key: "diagnostic.module-geometry-property-type-mismatch", parameters: { target: lookup.declaration.name } } }) };
     const declarationRelated = relatedForDeclaration(lookup.declaration);
     const inputMember = /^input\.([^.]+)$/.exec(reference.property)?.[1];
-    if (inputMember && ownerIndex !== null && !reference.occurrenceIndex && !reference.allowOptionalTraversal &&
+    let indexedNumericInputParameterKey: string | undefined;
+    if (inputMember && ownerIndex !== null && !reference.allowOptionalTraversal &&
         lookup.kind === "resolved" && lookup.declaration.kind === "geometry" &&
-        isUnindexedModuleConstructionInputSite(statements, ownerIndex, statementIndex, lookup.declaration.statementIndex)) {
+        (reference.occurrenceIndex
+          ? isIndexedModuleConstructionInputSite(statements, ownerIndex, statementIndex, lookup.declaration.statementIndex)
+          : isUnindexedModuleConstructionInputSite(statements, ownerIndex, statementIndex, lookup.declaration.statementIndex))) {
       const declaration = lookup.declaration;
       const metadata = constructionInputMetadata(declaration.statement, inputMember);
       if (metadata.kind !== "number" || !metadata.authored) {
@@ -5019,7 +5033,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ownerStatementIndex: declaration.statementIndex,
         argument: inputMember
       });
-      return { target, type: { kind: "number" }, resolution: "resolved" };
+      if (!reference.occurrenceIndex) return { target, type: { kind: "number" }, resolution: "resolved" };
+      indexedNumericInputParameterKey = metadata.parameterKey;
     }
     if (lookup.kind === "resolved" && lookup.declaration.kind === "geometry" &&
         isMaterializedForGroupTemplate(statements, lookup.declaration.statementIndex)) {
@@ -5056,14 +5071,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             );
           })()
         : null;
-      const type = pointPath
+      const type = indexedNumericInputParameterKey || pointPath || numericGeometryPropertySupportedByStaticTarget(
+        numericGeometryTargetForSourceStatement(lookup.declaration.statementIndex, ownerIndex, lookup.declaration.statement),
+        reference.property
+      )
         ? { kind: "number" as const }
-        : numericGeometryPropertySupportedByStaticTarget(
-            numericGeometryTargetForSourceStatement(lookup.declaration.statementIndex, ownerIndex, lookup.declaration.statement),
-            reference.property
-          )
-          ? { kind: "number" as const }
-          : choiceGeometryPropertyTypeForStatement(lookup.declaration.statement, reference.property);
+        : choiceGeometryPropertyTypeForStatement(lookup.declaration.statement, reference.property);
       if (reference.occurrenceIndex && (!indexSemantic || indexSemantic.type?.kind !== "number")) {
         const indexSpan = reference.occurrenceIndexSpan ?? reference.occurrenceIndex.span;
         addLocal(statementIndex, issue(
@@ -5077,6 +5090,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return {
         target: {
           kind: "forGroupOccurrenceProperty",
+          ...(indexedNumericInputParameterKey ? { numericInputParameterKey: indexedNumericInputParameterKey } : {}),
           statementId: sourceTarget.statementId,
           statementIndex: sourceTarget.statementIndex,
           category: sourceTarget.category,

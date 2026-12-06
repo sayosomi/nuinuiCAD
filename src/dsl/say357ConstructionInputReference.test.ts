@@ -164,6 +164,43 @@ describe("numeric construction-input completion", () => {
     expect(definition?.declarationRange).toEqual({ from: authoredKey, to: authoredKey + 1 });
   });
 
+  it("completes and navigates an indexed Module input without exposing private templates", () => {
+    const source = [
+      "nui 1",
+      "module M() {",
+      "  const Pick: number = 1",
+      "  for i in range(min: 1, max: 2, step: 1) {",
+      "    point Mark = coordinate(x: i + 5, y: 0)",
+      "  }",
+      "  export point Anchor = coordinate(x: Mark[Pick].input.x, y: 0)",
+      "}",
+      "instance I = M()"
+    ].join("\n");
+    const compiled = compile(source);
+    expect(errorCodes(compiled)).toEqual([]);
+    const token = "Mark[Pick].input.x";
+    const result = completionResult(source, token, token.length - 1);
+    expect(result?.candidates.map(c => c.label)).toEqual(["x", "y"]);
+    if (!result) throw new Error("Missing indexed Module input completion");
+    expect(applyCompletion(source, result, "y")).toBe(source.replace(token, "Mark[Pick].input.y"));
+    const definition = queryDslDefinition({
+      source: { normalizedSource: source, sourceRevision: 7 },
+      position: source.indexOf(token) + token.length - 1,
+      semantic: { sourceRevision: 7, compiled }
+    });
+    const authoredKey = source.indexOf("x: i + 5");
+    expect(definition?.declarationRange).toEqual({ from: authoredKey, to: authoredKey + 1 });
+
+    const privateToken = "I::Mark[0].input.x";
+    const outside = source + `\nconst Outside: number = ${privateToken}`;
+    expect(errorCodes(compile(outside)).length).toBeGreaterThan(0);
+    expect(completionLabels(outside, privateToken, privateToken.length - 1)).toEqual([]);
+    const badIndex = source.replace(token, 'Mark["no"].input.x');
+    expect(errorCodes(compile(badIndex))).toContain("module-collection-index-type");
+    const unknown = source.replace(token, "Mark[Pick].input.nope");
+    expect(errorCodes(compile(unknown))).toContain("construction-input-unknown");
+  });
+
   it("does not capture outer input metadata or invent parameters for Module interfaces", () => {
     const source = [
       "nui 1",

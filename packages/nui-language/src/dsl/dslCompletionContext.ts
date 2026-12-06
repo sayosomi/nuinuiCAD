@@ -182,6 +182,7 @@ const numberFieldCompletionContext = (
     tokenStart: match.tokenStart,
     sigil: match.sigil,
     ...(match.optional ? { optional: true as const } : {}),
+    ...(match.occurrenceIndex !== undefined ? { occurrenceIndex: match.occurrenceIndex } : {}),
     expectedScalarType: { kind: "number" }
   };
 };

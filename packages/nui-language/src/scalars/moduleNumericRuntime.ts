@@ -59,7 +59,8 @@ export const numericSourceForModuleValue = (
   let runtimeReady = true;
   if (!value || site.expression.type?.kind !== "number") return undefined;
   const hasTypedNumericInputSlot = loweredExpression?.type?.kind === "number" &&
-    site.expression.geometryProperties.some(property => property.target?.kind === "constructionInputScalarSlot");
+    site.expression.geometryProperties.some(({ target }) => target?.kind === "constructionInputScalarSlot" ||
+      (target?.kind === "forGroupOccurrenceProperty" && target.numericInputParameterKey !== undefined));
 
   const { tokens } = tokenizeScalarExpression(value.expression, { start: 0, end: value.expression.length });
   const matches = tokens.filter((token) => token.kind === "reference");
