@@ -2223,6 +2223,7 @@ export const compileModuleScalarRuntime = ({
   moduleMaterialization,
   documentBindingAnalysis,
   documentScalarProgram,
+  documentRecordDefaultAnalysis,
   geometryCarryNextValues = [],
   collectionCarryInputs = [],
   collectionCarryValues = [],
@@ -2244,6 +2245,7 @@ export const compileModuleScalarRuntime = ({
   moduleMaterialization: ModuleMaterialization;
   documentBindingAnalysis?: BindingAnalysis;
   documentScalarProgram?: ScalarProgram;
+  documentRecordDefaultAnalysis?: import("./typedDeclarationAnalysis").TypedDeclarationAnalysis;
   geometryCarryNextValues?: readonly import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic[];
   collectionCarryInputs?: readonly (ImmutableCollectionCarry & {
     ownerStatementId: string;
@@ -2729,6 +2731,40 @@ export const compileModuleScalarRuntime = ({
   }
 
 
+  const foreignRecordPlans = new Map<DocumentId, ReturnType<typeof planRecordScalarLowering>>();
+  const foreignRecordFieldBindingIdFor = (
+    target: Extract<ModuleRecordSourceTarget, { kind: "recordValue" }>,
+    fieldPath: readonly RecordFieldIdentity[]
+  ): BindingId | undefined => {
+    const documentId = target.identity?.documentId;
+    if (!documentId) return undefined;
+    const foreign = foreignSourceScalars.get(documentId);
+    const namespace = foreign?.sourceNamespace;
+    const analysis = namespace?.recordSemanticAnalysis;
+    if (!foreign || !namespace || !analysis) return undefined;
+    const declarationId = target.identity?.localIdentity ?? target.statementId;
+    const value = analysis.valuesByStatementId.get(declarationId);
+    if (!value?.typeIdentity) return undefined;
+    // The projection path was already nominally checked by Module semantics.
+    // Resolve its field slots in the owner document's local identity space.
+    const localPath: RecordFieldIdentity[] = [];
+    let definition = analysis.definitionsByStatementId.get(value.typeIdentity);
+    for (const segment of fieldPath) {
+      const localField = definition?.fields.find(candidate => candidate.fieldIndex === segment.fieldIndex);
+      if (!localField) return undefined;
+      localPath.push(localField.identity);
+      const type = dslRequiredValueTypeOf(localField.type);
+      definition = isDslRecordValueType(type) ? analysis.definitionsByStatementId.get(type.identity ?? "") : undefined;
+    }
+    let plan = foreignRecordPlans.get(documentId);
+    if (!plan) {
+      plan = planRecordScalarLowering({ analysis, sourceNamespace: namespace });
+      foreignRecordPlans.set(documentId, plan);
+    }
+    const localId = plan.fieldBindingIdsByAccessPathByValueStatementId.get(declarationId)?.get(recordFieldPathKey(localPath));
+    return localId ? foreign.bindingIdByLocalId.get(localId) : undefined;
+  };
+
   const recordFieldBindingIdForTarget = (
     target: ModuleRecordSourceTarget,
     field: RecordFieldIdentity,
@@ -2747,6 +2783,9 @@ export const compileModuleScalarRuntime = ({
             : candidate.recordValueFieldBindingsByPath.get(target.statementId)?.get(recordFieldPathKey(fieldPath))?.id;
           if (bindingId) return bindingId;
         }
+      }
+      if (target.identity && target.identity.documentId !== rootDocumentId) {
+        return foreignRecordFieldBindingIdFor(target, fieldPath);
       }
       return fieldPath.length === 1
         ? rootRecordPlan?.fieldBindingIdsByValueStatementId.get(target.statementId)?.get(field.fieldIndex)
@@ -3133,6 +3172,18 @@ export const compileModuleScalarRuntime = ({
     if (event.kind === "element") elementOrderById.set(event.elementId, order);
   };
 
+  const importedRecordDefaults = new Map(
+    [...foreignSourceScalars.values()].flatMap(foreign =>
+      [...(foreign.analysis.recordDefaults ?? [])].map(([key, definition]) => [key, { foreign, definition }] as const))
+  );
+  const defaultDocumentsAtStatement = new Map<number, Set<ForeignSourceScalars["documentId"]>>();
+  for (const slot of documentRecordDefaultAnalysis?.foreignRecordDefaultSlots ?? []) {
+    const documentId = importedRecordDefaults.get(slot.defaultKey)?.foreign.documentId;
+    if (!documentId) continue;
+    const documents = defaultDocumentsAtStatement.get(slot.statementIndex) ?? new Set();
+    documents.add(documentId);
+    defaultDocumentsAtStatement.set(slot.statementIndex, documents);
+  }
   const emittedForeignDocumentBindings = new Set<import("../document/multiDocumentPrimitives").DocumentId>();
   const emitForeignDocumentBindings = (documentId: import("../document/multiDocumentPrimitives").DocumentId | undefined) => {
     if (!documentId || emittedForeignDocumentBindings.has(documentId)) return;
@@ -3146,6 +3197,15 @@ export const compileModuleScalarRuntime = ({
     }
   };
 
+  const emitRecordDefaultDependencies = (fields: readonly import("../dsl/moduleSemanticTypes").ModuleRecordConstructorFieldSemantic[]) => {
+    for (const field of fields) {
+      emitForeignDocumentBindings(field.defaultOrigin?.documentId);
+      if (field.valueExpression?.kind === "record" && field.valueExpression.expression?.kind === "constructor") {
+        emitRecordDefaultDependencies(field.valueExpression.expression.constructor.fields);
+      }
+    }
+  };
+
   const bodyRuntimeEntry = (context: InstanceContext, body: ModuleBodyStatementSemantic) =>
     elementForBody(moduleMaterialization, context.path, body.statementId);
 
@@ -3156,6 +3216,12 @@ export const compileModuleScalarRuntime = ({
       return;
     }
     emitForeignDocumentBindings(context.definitionDocumentId);
+    for (const parameter of context.instance.parameterBindings) {
+      if (parameter.value?.kind === "record" && parameter.value.reference.constructor) {
+        emitRecordDefaultDependencies(parameter.value.reference.constructor.fields);
+      }
+    }
+    for (const value of context.definition.recordValues) emitRecordDefaultDependencies(value.fields);
     const runtimeId = instanceElement(moduleMaterialization, context.path);
     const callerPath = context.path.slice(0, -1);
     if (runtimeId) pushEvent({ kind: "element", elementId: runtimeId }, context.instance.statementIndex, callerPath);
@@ -3226,6 +3292,7 @@ export const compileModuleScalarRuntime = ({
 
   for (const [statementIndex, statement] of statements.entries()) {
     if (!include(statement, statementIndex)) continue;
+    for (const documentId of defaultDocumentsAtStatement.get(statementIndex) ?? []) emitForeignDocumentBindings(documentId);
     if (statement.kind === "moduleDefinition") continue;
     if (statement.kind === "moduleInstance") {
       const statementId = stableStatementIdByIndex.get(statementIndex);
@@ -3245,6 +3312,8 @@ export const compileModuleScalarRuntime = ({
       const binding = baseCatalog.bindings.find((candidate) => candidate.kind === "typed" && candidate.statementIndex === statementIndex && candidate.id === `binding:${stableId}`);
       if (statement.kind === "typedDeclaration" && binding) pushEvent({ kind: "binding", bindingId: binding.id }, statementIndex);
       if (statement.kind === "typedDeclaration") {
+        const record = stableId && moduleSemanticAnalysis.rootRecordValuesByStatementId.get(stableId);
+        if (record) emitRecordDefaultDependencies(record.fields);
         // Source-owned record fields are pre-resolved catalog entries rather
         // than ordinary declaration bindings. They still need a source event
         // so Module dependencies observe the record constructor before a
@@ -6581,27 +6650,31 @@ export const compileModuleScalarRuntime = ({
     }
   }
 
-  const documentReferences = (documentBindingAnalysis?.initializerReferences ?? []).map((reference) => remapDocumentReference(reference, bindingsById));
-  // A compiled aggregate document may already include module-runtime references.
-  // Preview lowers those bindings again for its ephemeral synthetic instances;
-  // keep the fresh lowering for any binding it owns rather than adding duplicate
-  // occurrence indexes to the rebuilt graph.
-  const moduleReferenceBindingIds = new Set(moduleReferences.map((reference) => reference.fromBindingId));
-  const combinedReferences = [
-    ...documentReferences.filter((reference) => !moduleReferenceBindingIds.has(reference.fromBindingId)),
-    ...foreignReferences,
-    ...moduleReferences
-  ];
-  const combinedAnalysis = analyzeBindings({
-    catalog: combinedCatalog,
-    initializerReferences: combinedReferences,
-    unavailableBindingIds: new Set([
-      ...disabledBindingIds,
-      ...baseCatalog.bindings
-        .filter((binding) => binding.kind === "typed" && binding.id.startsWith("value-for-binder:"))
-        .map((binding) => binding.id)
-    ])
-  });
+  const unresolvedForeignRecordDefaults = new Set<BindingId>();
+  const recordDefaultDiagnostics: DslDiagnostic[] = [];
+  for (const slot of documentRecordDefaultAnalysis?.foreignRecordDefaultSlots ?? []) {
+    const found = importedRecordDefaults.get(slot.defaultKey);
+    if (!found) {
+      unresolvedForeignRecordDefaults.add(slot.bindingId);
+      recordDefaultDiagnostics.push({
+        severity: "error",
+        code: "record-default-definition-unavailable",
+        line: statements[slot.statementIndex]?.line ?? 1,
+        column: 1,
+        message: "record field default の定義元の型付き初期化式を取得できません。"
+      });
+      continue;
+    }
+    const { foreign, definition } = found;
+    moduleInitializers.set(slot.bindingId, remapTypedExpressionBindingIds(definition.initializer, foreign.bindingIdByLocalId));
+    for (const reference of definition.references) moduleReferences.push({
+      ...reference,
+      fromBindingId: slot.bindingId,
+      span: null, // An imported definition is not an authored caller occurrence.
+      resolution: remapForeignResolution(reference.resolution, foreign)
+    });
+  }
+
   const initializers = new Map<BindingId, TypedScalarExpression>();
   for (const foreign of foreignSourceScalars.values()) {
     for (const statement of foreign.program.statements) {
@@ -6688,6 +6761,10 @@ export const compileModuleScalarRuntime = ({
     if (target.kind === "documentBinding") return bindingsById.get(runtimeBindingIdForDocumentTarget(target));
     if (target.kind === "recordField") {
       const record = target.record;
+      if (record.kind === "recordValue" && record.identity && record.identity.documentId !== rootDocumentId) {
+        const foreignId = foreignRecordFieldBindingIdFor(record, target.fieldPath ?? [target.field]);
+        return foreignId ? bindingsById.get(foreignId) : undefined;
+      }
       const bindingId = record.kind === "recordValueForBinder"
         ? moduleRecordCollectionBinderFieldIdForPath([], record.binderId, target.fieldPath ?? [target.field])
         : record.kind === "recordCollectionIndex"
@@ -7129,10 +7206,64 @@ export const compileModuleScalarRuntime = ({
     return undefined;
   };
 
+  for (const slot of documentRecordDefaultAnalysis?.deferredRecordDefaultProjections ?? []) {
+    const source = moduleSemanticAnalysis.rootRecordValuesByStatementId.get(slot.recordValueStatementId)?.valueExpression;
+    const identity = slot.fieldPath.at(-1);
+    const semantic = source && identity ? moduleRecordFieldExpressionFor(source, {
+      identity, name: slot.fieldName, type: slot.type, fieldPath: slot.fieldPath
+    }) : null;
+    if (!semantic) {
+      unresolvedForeignRecordDefaults.add(slot.bindingId);
+      recordDefaultDiagnostics.push({
+        severity: "error", code: "record-default-definition-unavailable",
+        line: statements[slot.statementIndex]?.line ?? 1, column: 1,
+        message: "record field default を含む値のフィールドを取得できません。"
+      });
+      continue;
+    }
+    const lowered = lowerExpression(
+      semantic,
+      target => rootBindingForTarget(target, slot.statementIndex),
+      bindingsById,
+      rootGeometryPropertyFor,
+      rootCollectionLengthFor,
+      resolvedGeometryBuiltinForRoot,
+      valueId => collectionValueIdFor(valueId, null),
+      sourceOrder => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
+      target => recordParameterCollectionForTargetContext(target, null)
+    );
+    moduleInitializers.set(slot.bindingId, lowered.expression);
+    moduleReferences.push(...lowered.references.map(reference => ({
+      ...reference, fromBindingId: slot.bindingId, span: null
+    })));
+  }
+  const documentReferences = (documentBindingAnalysis?.initializerReferences ?? []).map((reference) => remapDocumentReference(reference, bindingsById));
+  // A compiled aggregate document may already include module-runtime references.
+  // Preview lowers those bindings again for its ephemeral synthetic instances;
+  // keep the fresh lowering for any binding it owns rather than adding duplicate
+  // occurrence indexes to the rebuilt graph.
+  const moduleReferenceBindingIds = new Set(moduleReferences.map((reference) => reference.fromBindingId));
+  const combinedReferences = [
+    ...documentReferences.filter((reference) => !moduleReferenceBindingIds.has(reference.fromBindingId)),
+    ...foreignReferences,
+    ...moduleReferences
+  ];
+  const combinedAnalysis = analyzeBindings({
+    catalog: combinedCatalog,
+    initializerReferences: combinedReferences,
+    unavailableBindingIds: new Set([
+      ...disabledBindingIds,
+      ...unresolvedForeignRecordDefaults,
+      ...baseCatalog.bindings
+        .filter((binding) => binding.kind === "typed" && binding.id.startsWith("value-for-binder:"))
+        .map((binding) => binding.id)
+    ])
+  });
   for (const [bindingId, initializer, statementIndex] of documentBindingAnalysis
     ? (documentBindingAnalysis as BindingAnalysis).catalog.bindings
       .filter((binding) => binding.kind === "typed")
-      .map((binding) => [binding.id, documentScalarProgram?.statements.find((statement) => statement.bindingId === binding.id)?.declaration.initializer, binding.statementIndex] as const)
+      .map((binding) => [binding.id, documentScalarProgram?.statements.find((statement) => statement.bindingId === binding.id)?.declaration.initializer
+        ?? documentRecordDefaultAnalysis?.typedInitializerByBindingId.get(binding.id), binding.statementIndex] as const)
     : []) {
     if (initializer) {
       const statementId = stableStatementIdByIndex.get(statementIndex);
@@ -8841,7 +8972,7 @@ export const compileModuleScalarRuntime = ({
     scalarExecutionPositionByRuntimeElementId.set(entry.runtimeElementId, lastScalarExecutionPosition);
   }
 
-  const diagnostics: DslDiagnostic[] = [...unresolvedGeometryEndpointArguments.values()].map(({ occurrence, owner }) => {
+  const diagnostics: DslDiagnostic[] = recordDefaultDiagnostics.concat([...unresolvedGeometryEndpointArguments.values()].map(({ occurrence, owner }) => {
     const statement = owner?.documentStatementIndex === undefined
       ? undefined
       : moduleRuntimeContext?.documentFor(owner.documentId)?.statements[owner.documentStatementIndex] ??
@@ -8857,7 +8988,7 @@ export const compileModuleScalarRuntime = ({
         ? { logicalSpan: occurrence.span, statementIndex: owner.rootStatementIndex }
         : {})
     };
-  });
+  }));
 
   return {
     diagnostics,

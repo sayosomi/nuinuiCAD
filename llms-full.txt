@@ -2673,20 +2673,36 @@ definition is top-level and its fields use the shared immutable value types:
 ```text
 record Name(
   field: type,
+  optionalAtConstruction: type = initializer,
 )
 ```
 
 ## Parameters and fields
 
-Record constructors are named-only. Every non-optional field must be supplied
-exactly once, with the declared type. An optional field may be supplied once or
-omitted; omission materializes ordinary `none` of that field's `T?` type. Fields
-may be scalar or `choice(...)`,
-`point`, `line`, `path`, a supported one-dimensional collection such as
-`number[]`, `point[]`, or `Metadata[]`, or another named record type. Collection
-element types cannot themselves be arrays. Field defaults are not supported,
-and omission does not create field-specific presence state. A
-record definition's original defining-document identity is its nominal type
+Record constructors are named-only. A field has at most one explicit argument.
+An explicit value (including `none` for `T?`) takes precedence over its default.
+When omitted, the field uses its declared default; without a default, a `T?`
+field uses ordinary `none` and any other field is required.
+
+Fields may be scalar or `choice(...)`, `point`, `line`, `path`, a supported
+one-dimensional collection such as `number[]`, `point[]`, or `Metadata[]`,
+or another named record type. A default uses the same immutable value
+expressions as an explicit argument of that type. Its names resolve where the
+record was defined, not where the constructor is called. Every default is
+statically checked, but only omitted fields select their default at runtime.
+Defaults do not make the fields visible to each other as names.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const allowance: number = 7
+record SeamSize(wide: number = allowance, narrow: number = 1)
+const usual: SeamSize = SeamSize()
+const wider: SeamSize = SeamSize(wide: 10)
+const narrow: number = wider.narrow
+```
+
+A record definition's original defining-document identity is its nominal type
 identity: two definitions with the same name and fields are still different types.
 
 ## Sharing types between saved documents

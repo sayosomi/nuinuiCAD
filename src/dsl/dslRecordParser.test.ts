@@ -128,15 +128,15 @@ describe("record definition parser", () => {
     ]);
   });
 
-  it("accepts immutable geometry, collection, and nested-record fields while retaining optional/default/duplicate rejection", () => {
+  it("accepts immutable geometry, collection, and nested-record fields while retaining optional/empty-default/duplicate rejection", () => {
     const parsed = parseDslRecordDefinitionStatement(
-      "record Invalid(a?: number, b: number = 1, p: point, nested: Other, values: number[], a: string)"
+      "record Invalid(a?: number, b: number =, p: point, nested: Other, values: number[], a: string)"
     );
     const codes = parsed.diagnostics.map((diagnostic) => diagnostic.code);
 
     expect(codes).toEqual(expect.arrayContaining([
       "record-field-optional-unsupported",
-      "record-field-default-unsupported",
+      "record-field-missing-default",
       "record-field-duplicate"
     ]));
     expect(parsed.statement?.fields.filter((field) => field.type).map((field) => [field.name, field.type?.kind])).toEqual([
@@ -182,6 +182,32 @@ describe("record definition parser", () => {
     }))).toEqual([
       { name: "bust", type: "number" },
       { name: "note", type: "string" }
+    ]);
+  });
+
+  it("preserves the logical and physical #1658 initializer spans, independent of the type", () => {
+    const source = [
+      "nui 1",
+      "record Defaults(",
+      "  width: number = max(1, 2),",
+      '  text: string = "a=b",',
+      "  fallback: number? = none,",
+      "  required: number,",
+      ")"
+    ].join("\n");
+    const parsed = parseDsl(source);
+    const record = parsed.statements.find((statement) => statement.kind === "recordDefinition");
+    if (!record) throw new Error("record statement not parsed");
+    expect(parsed.diagnostics).toEqual([]);
+    expect(record.fields.map((field) => [
+      physicalText(source, field.typePhysicalSpan),
+      field.defaultInitializer?.text ?? null,
+      physicalText(source, field.defaultInitializer?.physicalSpan)
+    ])).toEqual([
+      ["number", "max(1, 2)", "max(1, 2)"],
+      ["string", '"a=b"', '"a=b"'],
+      ["number?", "none", "none"],
+      ["number", null, null]
     ]);
   });
 

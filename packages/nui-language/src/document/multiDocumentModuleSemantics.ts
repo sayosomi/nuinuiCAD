@@ -235,6 +235,7 @@ export const analyzeMultiDocumentModuleSemantics = (
   graph: MultiDocumentImportGraph
 ): MultiDocumentModuleSemanticAnalysis => {
   const analysesByDocument = new Map<DocumentId, ModuleSemanticAnalysis>();
+  const recordDefaults = new Map<import("../scalars/bindingCatalog").BindingId, import("../dsl/moduleSemanticTypes").ModuleRecordDefaultSemantic>();
   const diagnostics: MultiDocumentModuleSemanticDiagnostic[] = [];
 
   for (const node of postOrderNodes(graph)) {
@@ -280,10 +281,12 @@ export const analyzeMultiDocumentModuleSemantics = (
         ownerId: statementId, members, useStatementIndex, recipes: [],
         stageDeclarations: prefixes.get(statementId)
       }),
+      externalRecordDefaultResolver: key => recordDefaults.get(key),
       externalRecordDefinitionResolver: (documentId, identity) => graph.nodes.get(documentId)
         ?.artifact.sourceLexicalNamespace.recordSemanticAnalysis?.definitionsByStatementId.get(identity)
     });
     analysesByDocument.set(node.documentId, analysis);
+    for (const [key, definition] of analysis.recordDefaults ?? []) recordDefaults.set(key, definition);
   }
 
   const definitions = [...analysesByDocument.values()].flatMap((analysis) => analysis.definitions);

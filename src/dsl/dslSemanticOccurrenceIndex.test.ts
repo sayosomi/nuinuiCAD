@@ -749,3 +749,25 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
     });
   });
 });
+
+it("#1658 finds a default's definition-site reference without a synthetic caller occurrence", () => {
+  const source = [
+    "nui 1",
+    "const pad: number = 7",
+    "record Seam(width: number = pad)",
+    "const first: Seam = Seam()",
+    "const second: Seam = Seam(width: 10)",
+    "const third: Seam = Seam()"
+  ].join("\n");
+  const ranges = [...source.matchAll(/\bpad\b/g)].map(match => ({ from: match.index, to: match.index + 3 }));
+  const session = createNuiLanguageSession(source);
+  expect(session.definition(ranges[1]!.from + 1)).toEqual({
+    referenceRange: ranges[1], declarationRange: ranges[0]
+  });
+  const rename = session.rename(ranges[1]!.from + 1, "allowance");
+  expect(rename.status).toBe("ok");
+  if (rename.status === "ok") {
+    expect(rename.plan.edits.map(({ from, to, expectedText, newText }) => ({ from, to, expectedText, newText })))
+      .toEqual(ranges.map(range => ({ ...range, expectedText: "pad", newText: "allowance" })));
+  }
+});

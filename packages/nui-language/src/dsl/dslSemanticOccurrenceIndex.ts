@@ -1,3 +1,4 @@
+import { recordDefaultKeyFor } from "../scalars/recordScalarLowering";
 import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { extractOperandLookupIndex } from "./extractSemantic";
@@ -262,6 +263,18 @@ const addTypedOccurrences = (
     if (path.absolute || path.segments.length > 1) addQualifiedPathOccurrences(statementIndex, nameSpan, identity);
     else add("reference", physical.from, physical.to, identity);
   };
+  const recordDefaults = (compiled.sourceSemanticAnalysis ?? compiled.moduleSemanticAnalysis)?.recordDefaults;
+  for (const definition of compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementIndex.values() ?? []) {
+    for (const field of definition.fields) {
+      const value = recordDefaults?.get(recordDefaultKeyFor(definition.statementId, field.fieldIndex))?.value;
+      if (value?.kind !== "scalar") continue;
+      for (const reference of value.expression.references) {
+        if (reference.target?.kind === "documentBinding") {
+          addScalarReference(definition.statementIndex, reference.nameSpan, reference.target.bindingId);
+        }
+      }
+    }
+  }
   for (const binding of analysis.catalog.bindings) {
     const isNonGeometryArray = isDslArrayValueType(binding.declaredType) && !isDslGeometryValueType(binding.declaredType.elementType);
     if (!binding.nameSpan ||
@@ -498,10 +511,11 @@ const addRecordConstructorOccurrences = (
   compiled: CompiledDslDocument,
   add: AddOccurrence,
   statementIndex: number,
-  constructor: { nameSpan: { start: number; end: number }; targetTypeIdentity: string | null; fields: readonly { field: RecordFieldIdentity; labelSpan: { start: number; end: number } }[] }
+  constructor: { nameSpan: { start: number; end: number }; targetTypeIdentity: string | null; fields: readonly { field: RecordFieldIdentity; labelSpan: { start: number; end: number }; defaultOrigin?: unknown }[] }
 ) => {
   if (constructor.targetTypeIdentity) addPhysicalOccurrence(add, compiled, statementIndex, constructor.nameSpan, recordTypeIdentityOccurrence(constructor.targetTypeIdentity), "reference");
   for (const field of constructor.fields) {
+    if (field.defaultOrigin) continue;
     addPhysicalOccurrence(add, compiled, statementIndex, field.labelSpan, recordFieldIdentityOccurrence(field.field), "reference");
   }
 };
