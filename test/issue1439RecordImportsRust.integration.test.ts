@@ -331,6 +331,80 @@ it("#1659 gives each instance its own forward computed dependencies in TS and re
   }
 });
 
+it("#1659 computes only the selected lazy constructor's members", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "record Seam(wide: number) {",
+    "  const double: number = self.notch * 2",
+    "  const notch: number = self.wide + 50 / self.wide",
+    "}",
+    "const absent: Seam? = none",
+    "const recovered: Seam = absent ?? Seam(wide: 10)",
+    "const present: Seam? = Seam(wide: 25)",
+    "const kept: Seam = present ?? Seam(wide: 0)",
+    "const a: number = recovered.notch",
+    "const b: number = recovered.double",
+    "const c: number = kept.notch",
+    "const d: number = kept.double"
+  ].join("\n"));
+  const compiled = fixture.compiled!.doc;
+  const options = buildEvaluationOptions({ compiledDocument: compiled });
+  const prepared = prepareRustEvaluation(fixture.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const reference = evaluateElementsReferencePayload(fixture.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    for (const [name, value] of Object.entries({ a: 15, b: 30, c: 27, d: 54 })) {
+      const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+      expect(binding, name).toBeDefined();
+      expect(result.computedScalarBindings?.get(binding!.id), name).toMatchObject({
+        status: "ok", value: { kind: "number", value }
+      });
+    }
+  }
+});
+
+it("#1659 imports definition-owned dependencies for a lazy constructor without eager instances", async () => {
+  const { graph, analysis, compiled, errors } = await buildRecordImport([
+    "nui 1",
+    'import "./seam.nui" as S',
+    "const offset: number = 101",
+    "const absent: S::Seam? = none",
+    "const fallback: S::Seam = absent ?? S::Seam()",
+    "const result: number = fallback.double"
+  ].join("\n"), {
+    "seam.nui": [
+      "nui 1",
+      "const offset: number = 5",
+      "export record Seam(wide: number = offset + 5) {",
+      "  const double: number = self.notch * 2",
+      "  const notch: number = self.wide + offset",
+      "}"
+    ].join("\n")
+  });
+  expect(graph.valid).toBe(true);
+  expect(analysis.valid, JSON.stringify(analysis.diagnostics)).toBe(true);
+  expect(errors).toEqual([]);
+  if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error("fixture failed to compile");
+  const doc = { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion };
+  const options = buildEvaluationOptions({ compiledDocument: doc });
+  const prepared = prepareRustEvaluation(doc.document.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const reference = evaluateElementsReferencePayload(doc.document.elements, options);
+  const production = await rust.evaluateInput(prepared.input);
+  const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "result");
+  expect(binding).toBeDefined();
+  for (const payload of [reference, production]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({
+      status: "ok", value: { kind: "number", value: 30 }
+    });
+  }
+});
+
 it("#1659 an imported computed expression closes over its defining Source through a facade", async () => {
   const root = [
     "nui 1",

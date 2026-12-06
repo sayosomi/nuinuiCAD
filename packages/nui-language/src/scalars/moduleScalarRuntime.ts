@@ -309,16 +309,19 @@ const foreignDocumentBindingId = (documentId: string, bindingId: BindingId) =>
 
 const remapTypedExpressionBindingIds = (
   expression: TypedScalarExpression,
-  bindingIdByLocalId: ReadonlyMap<BindingId, BindingId>
+  bindingIdByLocalId: ReadonlyMap<BindingId, BindingId>,
+  projectReference?: (reference: Extract<TypedScalarExpression, { kind: "reference" }>) => TypedScalarExpression | undefined
 ): TypedScalarExpression => {
+    const remap = (child: TypedScalarExpression) => remapTypedExpressionBindingIds(child, bindingIdByLocalId, projectReference);
     switch (expression.kind) {
     case "reference":
-      return { ...expression, bindingId: expression.bindingId ? bindingIdByLocalId.get(expression.bindingId) ?? null : null };
+      return projectReference?.(expression) ??
+        { ...expression, bindingId: expression.bindingId ? bindingIdByLocalId.get(expression.bindingId) ?? null : null };
     case "geometryProperty":
       return {
         ...expression,
         ...(expression.forGroupOccurrenceIndex
-          ? { forGroupOccurrenceIndex: remapTypedExpressionBindingIds(expression.forGroupOccurrenceIndex, bindingIdByLocalId) }
+          ? { forGroupOccurrenceIndex: remap(expression.forGroupOccurrenceIndex) }
           : {})
       };
     case "optionalMember":
@@ -331,36 +334,36 @@ const remapTypedExpressionBindingIds = (
                 ? {
                     ...expression.target.receiver,
                     target: expression.target.receiver.target.kind === "forGroupOccurrence" && expression.target.receiver.target.index
-                      ? { ...expression.target.receiver.target, index: remapTypedExpressionBindingIds(expression.target.receiver.target.index, bindingIdByLocalId) }
+                      ? { ...expression.target.receiver.target, index: remap(expression.target.receiver.target.index) }
                       : expression.target.receiver.target
                   }
                 : expression.target.receiver
             }
           : expression.target
       };
-    case "unary": return { ...expression, operand: remapTypedExpressionBindingIds(expression.operand, bindingIdByLocalId) };
+    case "unary": return { ...expression, operand: remap(expression.operand) };
     case "binary": return {
       ...expression,
-      left: remapTypedExpressionBindingIds(expression.left, bindingIdByLocalId),
-      right: remapTypedExpressionBindingIds(expression.right, bindingIdByLocalId)
+      left: remap(expression.left),
+      right: remap(expression.right)
     };
-    case "group": return { ...expression, expression: remapTypedExpressionBindingIds(expression.expression, bindingIdByLocalId) };
+    case "group": return { ...expression, expression: remap(expression.expression) };
     case "valueIf": return {
       ...expression,
-      condition: remapTypedExpressionBindingIds(expression.condition, bindingIdByLocalId),
-      thenBranch: remapTypedExpressionBindingIds(expression.thenBranch, bindingIdByLocalId),
-      elseBranch: remapTypedExpressionBindingIds(expression.elseBranch, bindingIdByLocalId)
+      condition: remap(expression.condition),
+      thenBranch: remap(expression.thenBranch),
+      elseBranch: remap(expression.elseBranch)
     };
     case "valueMatch": return {
       ...expression,
-      scrutinee: remapTypedExpressionBindingIds(expression.scrutinee, bindingIdByLocalId),
-      arms: expression.arms.map((arm) => ({ ...arm, expression: remapTypedExpressionBindingIds(arm.expression, bindingIdByLocalId) }))
+      scrutinee: remap(expression.scrutinee),
+      arms: expression.arms.map((arm) => ({ ...arm, expression: remap(arm.expression) }))
     };
-    case "collectionIndex": return { ...expression, index: remapTypedExpressionBindingIds(expression.index, bindingIdByLocalId) };
+    case "collectionIndex": return { ...expression, index: remap(expression.index) };
     case "call": return {
       ...expression,
       args: expression.args.map((argument) => argument.kind === "scalar"
-        ? { ...argument, expression: remapTypedExpressionBindingIds(argument.expression, bindingIdByLocalId) }
+        ? { ...argument, expression: remap(argument.expression) }
         : argument)
     };
     default: return expression;
@@ -3241,6 +3244,32 @@ export const compileModuleScalarRuntime = ({
     }
   };
 
+  const emitLazyRecordDefinitionDependencies = (
+    expression: ModuleRecordValueExpressionSemantic | null,
+    analysis: RecordSemanticAnalysis | null | undefined
+  ): void => {
+    if (!expression || !analysis) return;
+    if (expression.kind === "if") {
+      emitLazyRecordDefinitionDependencies(expression.thenBranch, analysis);
+      emitLazyRecordDefinitionDependencies(expression.elseBranch, analysis);
+    } else if (expression.kind === "match") {
+      for (const arm of expression.arms) emitLazyRecordDefinitionDependencies(arm.expression, analysis);
+    } else if (expression.kind === "coalesce") {
+      emitLazyRecordDefinitionDependencies(expression.left, analysis);
+      emitLazyRecordDefinitionDependencies(expression.right, analysis);
+    } else if (expression.kind === "constructor") {
+      emitRecordDefaultDependencies(expression.constructor.fields);
+      const definition = analysis.definitionsByStatementId.get(expression.constructor.targetTypeIdentity ?? "");
+      if (!definition) return;
+      for (const { field } of scalarFieldPathsFor(definition, [], analysis)) {
+        const owner = computedDefinitionForField(analysis, field);
+        if (!owner) continue;
+        const templateKey = recordScalarBindingIdForPath(recordComputedReceiverKeyFor(owner.statementId), [field]);
+        emitForeignDocumentBindings(importedRecordDefaults.get(templateKey)?.foreign.documentId);
+      }
+    }
+  };
+
   const bodyRuntimeEntry = (context: InstanceContext, body: ModuleBodyStatementSemantic) =>
     elementForBody(moduleMaterialization, context.path, body.statementId);
 
@@ -3256,7 +3285,10 @@ export const compileModuleScalarRuntime = ({
         emitRecordDefaultDependencies(parameter.value.reference.constructor.fields);
       }
     }
-    for (const value of context.definition.recordValues) emitRecordDefaultDependencies(value.fields);
+    for (const value of context.definition.recordValues) {
+      if (value.value.constructor) emitRecordDefaultDependencies(value.fields);
+      else emitLazyRecordDefinitionDependencies(value.valueExpression, sourceNamespaceForContext(context)?.recordSemanticAnalysis);
+    }
     for (const slot of computedSlotsByContext.get(context) ?? []) {
       emitForeignDocumentBindings(importedRecordDefaults.get(slot.templateId)?.foreign.documentId);
     }
@@ -3350,8 +3382,9 @@ export const compileModuleScalarRuntime = ({
       const binding = baseCatalog.bindings.find((candidate) => candidate.kind === "typed" && candidate.statementIndex === statementIndex && candidate.id === `binding:${stableId}`);
       if (statement.kind === "typedDeclaration" && binding) pushEvent({ kind: "binding", bindingId: binding.id }, statementIndex);
       if (statement.kind === "typedDeclaration") {
-        const record = stableId && moduleSemanticAnalysis.rootRecordValuesByStatementId.get(stableId);
-        if (record) emitRecordDefaultDependencies(record.fields);
+        const record = stableId ? moduleSemanticAnalysis.rootRecordValuesByStatementId.get(stableId) : undefined;
+        if (record?.value.constructor) emitRecordDefaultDependencies(record.fields);
+        else if (record) emitLazyRecordDefinitionDependencies(record.valueExpression, sourceNamespace?.recordSemanticAnalysis);
         // Source-owned record fields are pre-resolved catalog entries rather
         // than ordinary declaration bindings. They still need a source event
         // so Module dependencies observe the record constructor before a
@@ -4047,6 +4080,87 @@ export const compileModuleScalarRuntime = ({
       appendSource(target.collectionValueId, valueId, context, new Set());
     };
 
+    const appendLazyRecordConstructor = (
+      expression: Extract<ModuleRecordValueExpressionSemantic, { kind: "constructor" | "collectionIndex" }>,
+      valueId: string, definition: RecordDefinitionSemantic, analysis: RecordSemanticAnalysis,
+      sourceOrder: number, lower: (semantic: ModuleScalarExpressionSemantic | null) => TypedScalarExpression | null
+    ) => {
+      const typeIdentity = definition.statementId;
+      const seedId = `${valueId}:constructor-seed`;
+      const shape = scalarFieldPathsFor(definition, [], analysis);
+      const fieldFor = ({ field, path, type }: typeof shape[number]) => ({
+        ...field, type, ...(path.length > 1 ? { fieldPath: path } : {})
+      });
+      const byPath = new Map(shape.map(entry => [recordFieldPathKey(entry.path), entry] as const));
+      const ordinary = shape.flatMap(entry => {
+        const { field, path: fieldPath, type } = entry;
+        const body = lower(moduleRecordFieldExpressionFor(expression, { identity: field, name: "", type, fieldPath }));
+        return body ? [{ ...fieldFor(entry), body }] : [];
+      });
+      const computed = expression.kind === "constructor" ? shape.flatMap(entry => {
+        const owner = computedDefinitionForField(analysis, entry.field);
+        if (!owner) return [];
+        const id = recordComputedReceiverKeyFor(owner.statementId);
+        const templateKey = recordScalarBindingIdForPath(id, [entry.field]);
+        const imported = importedRecordDefaults.get(templateKey);
+        const template = imported?.definition ?? documentRecordDefaultAnalysis?.recordDefaults?.get(templateKey);
+        return template ? [{ entry, owner, id, imported, template }] : [];
+      }) : [];
+      const map = (id: string, fields: Extract<ScalarProgramCollection, { kind: "recordMap" }>["fields"]): void => {
+        moduleCollectionValues.push({ valueId: id, kind: "recordMap", sourceValueId: seedId, sourceTypeIdentity: typeIdentity,
+          resultTypeIdentity: typeIdentity, binderId: `${id}:binder`, binderFields: [], fields, sourceOrder });
+      };
+      moduleCollectionValues.push({ valueId: seedId, kind: "literal", members: [{ kind: "record", typeIdentity, fields: [] }] });
+      if (computed.length === 0) {
+        map(valueId, ordinary);
+        return;
+      }
+
+      // Keep each dependency behind a lazy projection of this selected
+      // constructor. The existing collection evaluator follows these paths
+      // on demand, including forward references, without evaluating a sibling
+      // branch or registering an eager Source binding for self.
+      const ordinaryId = `${valueId}:supplied`;
+      map(ordinaryId, ordinary);
+      const projectionIdFor = (path: readonly RecordFieldIdentity[]) => `${valueId}:field:${recordFieldPathKey(path)}`;
+      const computedIdsByPath = new Map(computed.map(({ entry }, index) => [recordFieldPathKey(entry.path), `${valueId}:computed:${index}`] as const));
+      const usedPaths = new Map<string, typeof shape[number]>();
+      const project = (entry: typeof shape[number], span: import("../dsl/dslTypes").DslSpan): TypedScalarExpression => {
+        usedPaths.set(recordFieldPathKey(entry.path), entry);
+        return {
+          kind: "collectionIndex", span, nameSpan: span, name: "self",
+          collectionValueId: projectionIdFor(entry.path), collectionLength: 1,
+          // A synthetic projection of this same constructor has no authored
+          // order of its own (like the existing checked-index scaffold).
+          targetSourceOrder: -1, index: { kind: "numberLiteral", span, value: 0, type: { kind: "number" } }, type: entry.type
+        };
+      };
+      const computedFields = computed.map(({ entry, owner, id, imported, template }) => {
+        const symbolic = new Map(scalarRecordFieldPaths(analysis, owner).map(({ path }) => [
+          recordScalarBindingIdForPath(id, path), [...entry.path.slice(0, -1), ...path]
+        ] as const));
+        const bindingIds = new Map(imported?.foreign.bindingIdByLocalId ?? []);
+        if (!imported) for (const reference of template.references) {
+          if (reference.resolution.kind === "resolved") {
+            const bindingId = reference.resolution.binding.id;
+            bindingIds.set(bindingId, bindingId);
+          }
+        }
+        const body = remapTypedExpressionBindingIds(template.initializer, bindingIds, reference => {
+          const path = reference.bindingId ? symbolic.get(reference.bindingId) : undefined;
+          const target = path ? byPath.get(recordFieldPathKey(path)) : undefined;
+          return target ? project(target, reference.span) : undefined;
+        });
+        map(computedIdsByPath.get(recordFieldPathKey(entry.path))!, [{ ...fieldFor(entry), body }]);
+        return { ...fieldFor(entry), body: project(entry, expression.span) };
+      });
+      for (const [pathKey, entry] of usedPaths) {
+        moduleCollectionValues.push({ valueId: projectionIdFor(entry.path), kind: "recordField",
+          sourceValueId: computedIdsByPath.get(pathKey) ?? ordinaryId, field: fieldFor(entry), sourceOrder });
+      }
+      map(valueId, [...ordinary, ...computedFields]);
+    };
+
     const appendRecordValueExpression = (
       expression: ModuleRecordValueExpressionSemantic,
       valueId: string,
@@ -4183,17 +4297,9 @@ export const compileModuleScalarRuntime = ({
         if (expression.kind === "collectionIndex" || !owner?.value.constructor || inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType)) {
           const analysis = (context ? sourceNamespaceForContext(context) : sourceNamespace)?.recordSemanticAnalysis;
           const definition = analysis?.definitionsByStatementId.get(typeIdentity);
-          if (!definition) return;
-          const seedId = `${valueId}:constructor-seed`;
-          const fields = scalarFieldPathsFor(definition, [], analysis).flatMap(({ field, path: fieldPath, type }) => {
-            const semantic = moduleRecordFieldExpressionFor(expression, { identity: field, name: "", type, fieldPath });
-            const body = lowerControlExpression(semantic ?? null);
-            return body ? [{ ...field, type, body, ...(fieldPath.length > 1 ? { fieldPath } : {}) }] : [];
-          });
-          moduleCollectionValues.push({ valueId: seedId, kind: "literal", members: [{ kind: "record", typeIdentity, fields: [] }] });
-          moduleCollectionValues.push({ valueId, kind: "recordMap", sourceValueId: seedId, sourceTypeIdentity: typeIdentity,
-            resultTypeIdentity: typeIdentity, binderId: `${valueId}:constructor-binder`, binderFields: [], fields,
-            sourceOrder: executionOrderForValue(context?.path ?? [], target.statementIndex) });
+          if (!definition || !analysis) return;
+          appendLazyRecordConstructor(expression, valueId, definition, analysis,
+            executionOrderForValue(context?.path ?? [], target.statementIndex), lowerControlExpression);
           return;
         }
         const member = recordMemberForValueTarget(target, typeIdentity, context);

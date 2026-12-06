@@ -3848,6 +3848,8 @@ export const compileDslDocument = (
     .some(definition => definition.fields.some(field => scalarTypeOfDslValueType(field.type) === null));
   const hasBezierKnots = parsed.statements.some(statement => statement.kind === "element" && statement.type === "bezierCurve" && statement.payloadSpans.intermediates !== undefined);
   const hasDeferredRecordDefaults = Boolean(documentScalarAnalysis?.foreignRecordDefaultSlots?.length || documentScalarAnalysis?.deferredRecordDefaultProjections?.length);
+  const hasComputedRecordMembers = [...sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.values() ?? []]
+    .some(definition => definition.computedFields?.length);
   const moduleSemanticCompilation = hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
@@ -4996,7 +4998,8 @@ export const compileDslDocument = (
       moduleMaterialization: compiled.moduleMaterialization,
       documentBindingAnalysis: documentScalarAnalysis?.bindingAnalysis,
       documentScalarProgram,
-      ...(hasDeferredRecordDefaults && documentScalarAnalysis ? { documentRecordDefaultAnalysis: documentScalarAnalysis } : {}),
+      ...((hasDeferredRecordDefaults || hasComputedRecordMembers) && documentScalarAnalysis
+        ? { documentRecordDefaultAnalysis: documentScalarAnalysis } : {}),
       geometryCarryNextValues: locallyAnalyzedSourceSemanticCompilation?.geometryCarryNextValues,
       collectionCarryInputs: moduleCollectionCarryInputs,
       geometryCollectionCarryInputs: moduleGeometryCollectionCarryInputs,
