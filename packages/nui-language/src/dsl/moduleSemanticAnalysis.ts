@@ -252,6 +252,18 @@ export const isMaterializedForGroupTemplate = (
   return false;
 };
 
+/** This source-owned slot currently applies to ordinary drawables in the
+ * same Module, not to parameters, exported geometry, or generated frames. */
+export const isOrdinaryModuleConstructionInputSite = (
+  statements: readonly DslStatement[],
+  moduleIndex: number,
+  statementIndex: number,
+  ownerStatementIndex: number
+): boolean =>
+  moduleOwnerIndexOf(statements, ownerStatementIndex) === moduleIndex &&
+  !isMaterializedForGroupTemplate(statements, ownerStatementIndex) &&
+  !isMaterializedForGroupTemplate(statements, statementIndex);
+
 export const indexedForGroupTemplateDeclarationsAt = (
   sourceNamespace: SourceLexicalNamespaceIndex,
   statements: readonly DslStatement[],
@@ -4966,9 +4978,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const inputMember = /^input\.([^.]+)$/.exec(reference.property)?.[1];
     if (inputMember && ownerIndex !== null && !reference.occurrenceIndex && !reference.allowOptionalTraversal &&
         lookup.kind === "resolved" && lookup.declaration.kind === "geometry" &&
-        moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) === ownerIndex &&
-        !isMaterializedForGroupTemplate(statements, lookup.declaration.statementIndex) &&
-        !isMaterializedForGroupTemplate(statements, statementIndex)) {
+        isOrdinaryModuleConstructionInputSite(statements, ownerIndex, statementIndex, lookup.declaration.statementIndex)) {
       const declaration = lookup.declaration;
       const metadata = constructionInputMetadata(declaration.statement, inputMember);
       if (metadata.kind !== "number" || !metadata.authored) {

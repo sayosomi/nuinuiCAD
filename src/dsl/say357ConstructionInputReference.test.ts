@@ -91,6 +91,43 @@ describe("numeric construction-input completion", () => {
     const result = completionResult(indexed, "Mark[0].input.dx", "Mark[0].input.".length);
     expect(result?.candidates.map(c => c.label)).toEqual(["dx", "dy"]);
   });
+  it("completes authored number inputs inside their declaring Module only", () => {
+    const local = [
+      "nui 1",
+      "module M() {",
+      "  point Origin = coordinate(x: 0, y: 0)",
+      "  group G {",
+      "    point Lower = offset(from: Origin, dx: 5, dy: 0)",
+      "  }",
+      "  const Pick: number = G::Lower.input.dx",
+      "  export point Result = coordinate(x: G::Lower.input.dy, y: Pick)",
+      "}",
+      "instance I = M()",
+      "const Outside: number = I::Result.input.x"
+    ].join("\n");
+    expect(completionLabels(local, "G::Lower.input.dx", "G::Lower.".length)).toContain("input");
+    expect(completionLabels(local, "G::Lower.input.dy", "G::Lower.input.".length)).toEqual(["dx", "dy"]);
+    const partial = local.replace("G::Lower.input.dx", "G::Lower.input.d");
+    const result = completionResult(partial, "G::Lower.input.d");
+    if (!result) throw new Error("Missing Module numeric input completion");
+    expect(applyCompletion(partial, result, "dx")).toBe(local);
+    expect(completionLabels(local, "I::Result.input.x", "I::Result.input.".length)).toEqual([]);
+  });
+
+  it("does not capture outer input metadata or invent parameters for Module interfaces", () => {
+    const source = [
+      "nui 1",
+      "point Outer = coordinate(x: 5, y: 0)",
+      "module M(P: point) {",
+      "  const Bad: number = Outer.input.x",
+      "  export point Result = coordinate(x: P.input.x, y: 0)",
+      "}",
+      "instance I = M(P: Outer)"
+    ].join("\n");
+    expect(completionLabels(source, "Outer.input.x", "Outer.input.".length)).toEqual([]);
+    expect(completionLabels(source, "P.input.x", "P.input.".length)).toEqual([]);
+  });
+
   it("uses the lexical owner of a qualified input and does not expose Module exports", () => {
     const qualified = [
       "nui 1",

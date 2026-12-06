@@ -35,6 +35,7 @@ import {
   moduleCompletionCandidates,
   moduleGeometryEndpointCandidates,
   moduleGeometryPropertyCandidates,
+  moduleNumericConstructionInputCompletionOwner,
   moduleCollectionLengthCandidates,
   moduleQualifiedCollectionLengthCandidates,
   moduleQualifiedGeometryEndpointCandidates,
@@ -650,12 +651,19 @@ const sourceNumericConstructionInputCandidates = (
       (consuming?.kind !== "typedDeclaration" &&
         (consuming?.kind !== "element" || !isGeometryDeclarationCategory(consuming.category)))) return null;
   if (!"input".startsWith(memberPrefix) && !memberPrefix.startsWith("input.")) return null;
-  const owner = createOrdinaryConstructionInputOwnerResolver(compiled.statements, namespace)(
-    context.elementToken, context.occurrenceIndex !== undefined, statementIndex
-  );
-  const declaring = owner?.declaration.statement;
-  if (!owner || declaring?.kind !== "element" || !isGeometryDeclarationCategory(declaring.category)) return null;
-  const element = compiled.sourceElementsByStatementIndex.get(owner.declaration.statementIndex);
+  const moduleOwner = moduleOwnerIndexOf(compiled.statements, statementIndex);
+  const declaration = moduleOwner === null
+    ? createOrdinaryConstructionInputOwnerResolver(compiled.statements, namespace)(
+        context.elementToken, context.occurrenceIndex !== undefined, statementIndex
+      )?.declaration
+    : context.occurrenceIndex === undefined
+      ? moduleNumericConstructionInputCompletionOwner(compiled, statementIndex, context.elementToken)
+      : null;
+  const declaring = declaration?.statement;
+  if (!declaration || declaring?.kind !== "element" || !isGeometryDeclarationCategory(declaring.category)) {
+    return memberPrefix.startsWith("input.") ? [] : null;
+  }
+  const element = compiled.sourceElementsByStatementIndex.get(declaration.statementIndex);
   const spec = constructionFor(declaring.category, declaring.construction);
   const authored = (spec?.args ?? []).filter(argument => {
     const input = constructionInputMetadata(declaring, argument.arg, element);
@@ -663,7 +671,7 @@ const sourceNumericConstructionInputCandidates = (
   });
   if (authored.length === 0) return [];
   if (!memberPrefix.startsWith("input.")) {
-    return [{ kind: "property", label: "input", identity: `${owner.declaration.statementId}:input`, authoredNumericInput: "namespace" }];
+    return [{ kind: "property", label: "input", identity: `${declaration.statementId}:input`, authoredNumericInput: "namespace" }];
   }
   const prefix = memberPrefix.slice("input.".length);
   return authored.filter(argument => argument.arg.startsWith(prefix)).map(argument => ({
@@ -671,7 +679,7 @@ const sourceNumericConstructionInputCandidates = (
     label: argument.arg,
     detail: "number",
     authoredNumericInput: "argument",
-    identity: `${owner.declaration.statementId}:input:${argument.arg}`,
+    identity: `${declaration.statementId}:input:${argument.arg}`,
     sourceText: `input.${argument.arg}`
   }));
 };

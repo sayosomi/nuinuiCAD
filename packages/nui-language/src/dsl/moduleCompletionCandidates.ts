@@ -1,7 +1,9 @@
+import { extractOperandLookupIndex } from "./extractSemantic";
+import { isOrdinaryModuleConstructionInputSite } from "./moduleSemanticAnalysis";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalToLogicalOffset } from "./logicalStatementSourceMap";
-import { resolveModuleLexicalDeclaration, isModuleLookupVisibleWithinBody } from "./moduleLexicalResolution";
+import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, isModuleLookupVisibleWithinBody } from "./moduleLexicalResolution";
 import { scalarLiteralCandidates } from "../scalars/typedValueCandidates";
 import { BUILTIN_FUNCTION_DEFINITIONS, formatBuiltinFunctionSignatures } from "../scalars/builtinFunctions";
 import { isScalarTypeAssignable } from "../scalars/scalarAssignability";
@@ -20,7 +22,7 @@ import {
 } from "./moduleSemanticTypes";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import { scanCallArgs, type ScannedArg } from "./dslArgScanner";
-import { formatDslReferencePath, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslReferencePath, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { qualifySemanticIdentity } from "../document/multiDocumentPrimitives";
 import {
   isModuleGeometryInterfaceAssignable,
@@ -553,6 +555,21 @@ const lexicalInput = (compiled: CompiledDslDocument, owner: ModuleDefinitionSema
       parameters: owner.parameters.map((parameter, index) => ({ index, name: parameter.name, value: parameter }))
     }] : []
   };
+};
+
+/** Use the same Module-scoped lexical resolution and site admission as
+ * semantic lowering, even when the input member is unfinished. */
+export const moduleNumericConstructionInputCompletionOwner = (
+  compiled: CompiledDslDocument, statementIndex: number, token: string
+) => {
+  const owner = currentModuleDefinition(compiled, statementIndex);
+  const input = lexicalInput(compiled, owner);
+  if (!owner || !input) return null;
+  const lookup = resolveModuleLexicalPath(input, extractOperandLookupIndex(compiled.statements, statementIndex), parseDslReferenceToken(token));
+  return lookup.kind === "resolved" && lookup.declaration.kind === "geometry" &&
+    isOrdinaryModuleConstructionInputSite(compiled.statements, owner.statementIndex, statementIndex, lookup.declaration.statementIndex)
+    ? lookup.declaration
+    : null;
 };
 
 const lookupFor = (compiled: CompiledDslDocument, statementIndex: number, name: string, scopeId?: ScopeId, sourceOrderIndex?: number) => {
