@@ -142,7 +142,7 @@ import type {
   RecordTypeIdentity,
   RecordValueExpressionSemantic
 } from "./recordSemanticAnalysis";
-import { documentRecordTypeIdentity, parseRecordConstructorFields, resolveRecordMember } from "./recordSemanticAnalysis";
+import { documentRecordTypeIdentity, parseRecordConstructorFields, readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
 import {
   qualifySemanticIdentity,
   qualifySourceLocation,
@@ -6095,7 +6095,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const scalarRecordFieldPathsFor = (
     definition: RecordDefinitionSemantic,
     prefix: readonly RecordFieldIdentity[] = []
-  ): readonly { field: RecordFieldSemantic; path: readonly RecordFieldIdentity[]; type: ScalarExpressionType }[] => definition.fields.flatMap((field) => {
+  ): readonly { field: RecordFieldSemantic; path: readonly RecordFieldIdentity[]; type: ScalarExpressionType }[] => readableRecordFields(definition).flatMap((field) => {
     const path = [...prefix, field.identity];
     const type = scalarExpressionTypeOfDslValueType(field.type);
     if (type) return [{ field, path, type }];
@@ -6303,8 +6303,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         fieldPath,
         body: moduleRecordFieldExpressionFor(expression, { ...field, type, fieldPath })
       }));
-      if (fields.some((field) => !field.body)) return null;
-      const fieldsWithBodies = fields.map((field) => ({ ...field, body: field.body! }));
+      const requiresConstructorProjection = (field: (typeof fields)[number]) =>
+        recordDefinitionFor(field.field.recordStatementId)?.computedFields?.some(candidate =>
+          candidate.fieldIndex === field.field.fieldIndex);
+      if (fields.some(field => !field.body && !requiresConstructorProjection(field))) return null;
+      // A direct/reference map can forward computed fields from the binder.
+      // Constructor paths supply inputs only; the runtime extends the map
+      // with definition-owned computed templates on its result member.
+      const fieldsWithBodies = fields.flatMap(field => field.body ? [{ ...field, body: field.body }] : []);
       return {
         statementId: value.statementId,
         statementIndex: value.statementIndex,

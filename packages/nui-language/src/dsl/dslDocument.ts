@@ -3186,7 +3186,7 @@ export const compileDslDocument = (
         if (collectionValue.kind !== "literal") return;
         const definition = recordDefinitionForValueType(collectionRecordType);
         if (!definition) return;
-        const leafFields = (current: typeof definition, prefix: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[] = []): Array<{ path: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[]; field: import("./recordSemanticAnalysis").RecordFieldSemantic; type: ScalarExpressionType }> => current.fields.flatMap((field) => {
+        const leafFields = (current: typeof definition, prefix: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[] = []): Array<{ path: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[]; field: import("./recordSemanticAnalysis").RecordFieldSemantic; type: ScalarExpressionType }> => readableRecordFields(current).flatMap((field) => {
           const path = [...prefix, field.identity];
           const nested = field.type.kind === "record" && field.type.identity
             ? sourceLexicalNamespace!.recordSemanticAnalysis?.definitionsByStatementId.get(field.type.identity)
@@ -3466,7 +3466,7 @@ export const compileDslDocument = (
       if (!isDslRecordValueType(required)) return undefined;
       return recordDefinitionForValueType(required);
     };
-    const recordFieldsFor = (definition: NonNullable<ReturnType<typeof recordDefinitionFor>>, prefix: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[] = []): Array<{ path: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[]; type: ScalarExpressionType }> => definition.fields.flatMap((field) => {
+    const recordFieldsFor = (definition: NonNullable<ReturnType<typeof recordDefinitionFor>>, prefix: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[] = []): Array<{ path: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[]; type: ScalarExpressionType }> => readableRecordFields(definition).flatMap((field) => {
       const path = [...prefix, field.identity];
       const nested = recordDefinitionFor(field.type);
       return nested

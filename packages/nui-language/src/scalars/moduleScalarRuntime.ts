@@ -309,14 +309,12 @@ const foreignDocumentBindingId = (documentId: string, bindingId: BindingId) =>
 
 const remapTypedExpressionBindingIds = (
   expression: TypedScalarExpression,
-  bindingIdByLocalId: ReadonlyMap<BindingId, BindingId>,
-  projectReference?: (reference: Extract<TypedScalarExpression, { kind: "reference" }>) => TypedScalarExpression | undefined
+  bindingIdByLocalId: ReadonlyMap<BindingId, BindingId>
 ): TypedScalarExpression => {
-    const remap = (child: TypedScalarExpression) => remapTypedExpressionBindingIds(child, bindingIdByLocalId, projectReference);
+    const remap = (child: TypedScalarExpression) => remapTypedExpressionBindingIds(child, bindingIdByLocalId);
     switch (expression.kind) {
     case "reference":
-      return projectReference?.(expression) ??
-        { ...expression, bindingId: expression.bindingId ? bindingIdByLocalId.get(expression.bindingId) ?? null : null };
+      return { ...expression, bindingId: expression.bindingId ? bindingIdByLocalId.get(expression.bindingId) ?? null : null };
     case "geometryProperty":
       return {
         ...expression,
@@ -3289,6 +3287,9 @@ export const compileModuleScalarRuntime = ({
       if (value.value.constructor) emitRecordDefaultDependencies(value.fields);
       else emitLazyRecordDefinitionDependencies(value.valueExpression, sourceNamespaceForContext(context)?.recordSemanticAnalysis);
     }
+    for (const mapped of context.definition.mappedRecordCollectionBodies ?? []) {
+      emitLazyRecordDefinitionDependencies(mapped.expression, sourceNamespaceForContext(context)?.recordSemanticAnalysis);
+    }
     for (const slot of computedSlotsByContext.get(context) ?? []) {
       emitForeignDocumentBindings(importedRecordDefaults.get(slot.templateId)?.foreign.documentId);
     }
@@ -3360,9 +3361,13 @@ export const compileModuleScalarRuntime = ({
     scopeExitOrderById.set(context.scopeId, contextEnd);
   };
 
+  const rootRecordMapsByStatement = new Map(moduleSemanticAnalysis.mappedRecordCollectionBodies.map(value =>
+    [value.statementIndex, value.expression] as const));
   for (const [statementIndex, statement] of statements.entries()) {
     if (!include(statement, statementIndex)) continue;
     for (const documentId of defaultDocumentsAtStatement.get(statementIndex) ?? []) emitForeignDocumentBindings(documentId);
+    const mapped = rootRecordMapsByStatement.get(statementIndex);
+    if (mapped) emitLazyRecordDefinitionDependencies(mapped, sourceNamespace?.recordSemanticAnalysis);
     if (statement.kind === "moduleDefinition") continue;
     if (statement.kind === "moduleInstance") {
       const statementId = stableStatementIdByIndex.get(statementIndex);
@@ -4080,6 +4085,105 @@ export const compileModuleScalarRuntime = ({
       appendSource(target.collectionValueId, valueId, context, new Set());
     };
 
+    type RecordMapDescriptor = Extract<ScalarProgramCollection, { kind: "recordMap" }>;
+    const appendRecordMapWithComputedMembers = (
+      base: RecordMapDescriptor,
+      analysis: RecordSemanticAnalysis | null | undefined
+    ): void => {
+      const definition = analysis?.definitionsByStatementId.get(base.resultTypeIdentity);
+      if (!analysis || !definition) {
+        moduleCollectionValues.push(base);
+        return;
+      }
+
+      const typeIdentity = definition.statementId;
+      type FieldShape = Omit<ScalarProgramRecordField, "bindingId">;
+      const keyFor = (field: FieldShape) =>
+        recordFieldPathKey(field.fieldPath ?? [{ recordStatementId: field.recordStatementId, fieldIndex: field.fieldIndex }]);
+      const available = new Map(base.fields.map(({ recordStatementId, fieldIndex, type, fieldPath }) => {
+        const shape: FieldShape = { recordStatementId, fieldIndex, type, ...(fieldPath ? { fieldPath } : {}) };
+        return [keyFor(shape), shape] as const;
+      }));
+      const outputShapes = scalarFieldPathsFor(definition, [], analysis).map(({ field, path, type }) => ({
+        ...field, type, ...(path.length > 1 ? { fieldPath: path } : {})
+      }));
+      const pending = outputShapes.flatMap(shape => {
+        if (available.has(keyFor(shape))) return [];
+        const owner = computedDefinitionForField(analysis, shape);
+        if (!owner) return [];
+        const symbolicReceiverId = recordComputedReceiverKeyFor(owner.statementId);
+        const templateKey = recordScalarBindingIdForPath(symbolicReceiverId, [shape]);
+        const imported = importedRecordDefaults.get(templateKey);
+        const template = imported?.definition ?? documentRecordDefaultAnalysis?.recordDefaults?.get(templateKey);
+        const prefix = shape.fieldPath?.slice(0, -1) ?? [];
+        const symbolicPaths = new Map(scalarRecordFieldPaths(analysis, owner).map(({ path }) => [
+          recordScalarBindingIdForPath(symbolicReceiverId, path), recordFieldPathKey([...prefix, ...path])
+        ] as const));
+        const dependencies = template?.references.flatMap(reference => {
+          const id = reference.resolution.kind === "resolved" ? reference.resolution.binding.id : undefined;
+          const key = id ? symbolicPaths.get(id) : undefined;
+          return key ? [key] : [];
+        }) ?? [];
+        return [{ shape, template, imported, symbolicPaths, dependencies }];
+      });
+      if (pending.length === 0) {
+        moduleCollectionValues.push(base);
+        return;
+      }
+
+      let sourceValueId = `${base.valueId}:inputs`;
+      moduleCollectionValues.push({ ...base, valueId: sourceValueId });
+      let remaining = pending;
+      let ordinal = 0;
+      while (remaining.length > 0) {
+        // Use the already type-checked definition template dependencies to
+        // build successive lazy maps. A binder always reads the same element
+        // index in the prior map, including for nonconstant caller indexes.
+        const ready = remaining.filter(field => field.template && field.dependencies.every(key => available.has(key)));
+        if (ready.length === 0) break;
+        const selected = new Set(ready);
+        remaining = remaining.filter(field => !selected.has(field));
+        const valueId = remaining.length ? `${base.valueId}:computed:${ordinal++}` : base.valueId;
+        const binderId = `${valueId}:binder`;
+        const prior = new Map([...available].map(([key, shape]) => [
+          key, { ...shape, bindingId: `${binderId}:${key}` }
+        ] as const));
+        const span = { start: 0, end: 0 };
+        const fields: RecordMapDescriptor["fields"][number][] = [...prior.values()].map(({ bindingId, ...shape }) => ({
+          ...shape, body: { kind: "reference", bindingId, name: "member", span, nameSpan: span, type: shape.type }
+        }));
+        for (const { shape, template, imported, symbolicPaths } of ready) {
+          if (!template) continue;
+          const bindingIds = new Map(imported?.foreign.bindingIdByLocalId ?? []);
+          for (const reference of template.references) {
+            if (reference.resolution.kind !== "resolved") continue;
+            const id = reference.resolution.binding.id;
+            const key = symbolicPaths.get(id);
+            const binding = key ? prior.get(key) : undefined;
+            if (binding) bindingIds.set(id, binding.bindingId);
+            else if (!imported) bindingIds.set(id, id);
+          }
+          fields.push({ ...shape, body: remapTypedExpressionBindingIds(template.initializer, bindingIds) });
+          available.set(keyFor(shape), shape);
+        }
+        moduleCollectionValues.push({ valueId, kind: "recordMap", sourceValueId, sourceTypeIdentity: typeIdentity,
+          resultTypeIdentity: typeIdentity, binderId, binderFields: [...prior.values()], fields,
+          sourceOrder: base.sourceOrder });
+        sourceValueId = valueId;
+      }
+      if (remaining.length) {
+        // Missing dependencies are a compiler error, not a partially valid
+        // record whose read-only fields silently disappear at runtime.
+        recordDefaultDiagnostics.push({
+          severity: "error", code: "record-computed-definition-unavailable",
+          line: sourceNamespace?.recordSemanticAnalysis?.definitionsByStatementIndex.get(definition.statementIndex)?.statementId === definition.statementId
+            ? statements[definition.statementIndex]?.line ?? 1 : 1,
+          column: 1, message: "計算フィールドの定義元の型付き初期化式を取得できません。"
+        });
+        moduleCollectionValues.push({ valueId: base.valueId, kind: "alias", targetValueId: sourceValueId });
+      }
+    };
+
     const appendLazyRecordConstructor = (
       expression: Extract<ModuleRecordValueExpressionSemantic, { kind: "constructor" | "collectionIndex" }>,
       valueId: string, definition: RecordDefinitionSemantic, analysis: RecordSemanticAnalysis,
@@ -4087,78 +4191,15 @@ export const compileModuleScalarRuntime = ({
     ) => {
       const typeIdentity = definition.statementId;
       const seedId = `${valueId}:constructor-seed`;
-      const shape = scalarFieldPathsFor(definition, [], analysis);
-      const fieldFor = ({ field, path, type }: typeof shape[number]) => ({
-        ...field, type, ...(path.length > 1 ? { fieldPath: path } : {})
-      });
-      const byPath = new Map(shape.map(entry => [recordFieldPathKey(entry.path), entry] as const));
-      const ordinary = shape.flatMap(entry => {
-        const { field, path: fieldPath, type } = entry;
+      const fields = scalarFieldPathsFor(definition, [], analysis).flatMap(({ field, path: fieldPath, type }) => {
         const body = lower(moduleRecordFieldExpressionFor(expression, { identity: field, name: "", type, fieldPath }));
-        return body ? [{ ...fieldFor(entry), body }] : [];
+        return body ? [{ ...field, type, body, ...(fieldPath.length > 1 ? { fieldPath } : {}) }] : [];
       });
-      const computed = expression.kind === "constructor" ? shape.flatMap(entry => {
-        const owner = computedDefinitionForField(analysis, entry.field);
-        if (!owner) return [];
-        const id = recordComputedReceiverKeyFor(owner.statementId);
-        const templateKey = recordScalarBindingIdForPath(id, [entry.field]);
-        const imported = importedRecordDefaults.get(templateKey);
-        const template = imported?.definition ?? documentRecordDefaultAnalysis?.recordDefaults?.get(templateKey);
-        return template ? [{ entry, owner, id, imported, template }] : [];
-      }) : [];
-      const map = (id: string, fields: Extract<ScalarProgramCollection, { kind: "recordMap" }>["fields"]): void => {
-        moduleCollectionValues.push({ valueId: id, kind: "recordMap", sourceValueId: seedId, sourceTypeIdentity: typeIdentity,
-          resultTypeIdentity: typeIdentity, binderId: `${id}:binder`, binderFields: [], fields, sourceOrder });
-      };
       moduleCollectionValues.push({ valueId: seedId, kind: "literal", members: [{ kind: "record", typeIdentity, fields: [] }] });
-      if (computed.length === 0) {
-        map(valueId, ordinary);
-        return;
-      }
-
-      // Keep each dependency behind a lazy projection of this selected
-      // constructor. The existing collection evaluator follows these paths
-      // on demand, including forward references, without evaluating a sibling
-      // branch or registering an eager Source binding for self.
-      const ordinaryId = `${valueId}:supplied`;
-      map(ordinaryId, ordinary);
-      const projectionIdFor = (path: readonly RecordFieldIdentity[]) => `${valueId}:field:${recordFieldPathKey(path)}`;
-      const computedIdsByPath = new Map(computed.map(({ entry }, index) => [recordFieldPathKey(entry.path), `${valueId}:computed:${index}`] as const));
-      const usedPaths = new Map<string, typeof shape[number]>();
-      const project = (entry: typeof shape[number], span: import("../dsl/dslTypes").DslSpan): TypedScalarExpression => {
-        usedPaths.set(recordFieldPathKey(entry.path), entry);
-        return {
-          kind: "collectionIndex", span, nameSpan: span, name: "self",
-          collectionValueId: projectionIdFor(entry.path), collectionLength: 1,
-          // A synthetic projection of this same constructor has no authored
-          // order of its own (like the existing checked-index scaffold).
-          targetSourceOrder: -1, index: { kind: "numberLiteral", span, value: 0, type: { kind: "number" } }, type: entry.type
-        };
-      };
-      const computedFields = computed.map(({ entry, owner, id, imported, template }) => {
-        const symbolic = new Map(scalarRecordFieldPaths(analysis, owner).map(({ path }) => [
-          recordScalarBindingIdForPath(id, path), [...entry.path.slice(0, -1), ...path]
-        ] as const));
-        const bindingIds = new Map(imported?.foreign.bindingIdByLocalId ?? []);
-        if (!imported) for (const reference of template.references) {
-          if (reference.resolution.kind === "resolved") {
-            const bindingId = reference.resolution.binding.id;
-            bindingIds.set(bindingId, bindingId);
-          }
-        }
-        const body = remapTypedExpressionBindingIds(template.initializer, bindingIds, reference => {
-          const path = reference.bindingId ? symbolic.get(reference.bindingId) : undefined;
-          const target = path ? byPath.get(recordFieldPathKey(path)) : undefined;
-          return target ? project(target, reference.span) : undefined;
-        });
-        map(computedIdsByPath.get(recordFieldPathKey(entry.path))!, [{ ...fieldFor(entry), body }]);
-        return { ...fieldFor(entry), body: project(entry, expression.span) };
-      });
-      for (const [pathKey, entry] of usedPaths) {
-        moduleCollectionValues.push({ valueId: projectionIdFor(entry.path), kind: "recordField",
-          sourceValueId: computedIdsByPath.get(pathKey) ?? ordinaryId, field: fieldFor(entry), sourceOrder });
-      }
-      map(valueId, [...ordinary, ...computedFields]);
+      const base: RecordMapDescriptor = { valueId, kind: "recordMap", sourceValueId: seedId, sourceTypeIdentity: typeIdentity,
+        resultTypeIdentity: typeIdentity, binderId: `${valueId}:constructor-binder`, binderFields: [], fields, sourceOrder };
+      if (expression.kind === "constructor") appendRecordMapWithComputedMembers(base, analysis);
+      else moduleCollectionValues.push(base);
     };
 
     const appendRecordValueExpression = (
@@ -4451,7 +4492,7 @@ export const compileModuleScalarRuntime = ({
           ...(field.fieldPath && field.fieldPath.length > 1 ? { fieldPath: field.fieldPath } : {})
         };
       });
-      moduleCollectionValues.push({
+      appendRecordMapWithComputedMembers({
         valueId,
         kind: "recordMap",
         sourceValueId: collectionValueIdFor(value.sourceValueId, context),
@@ -4461,7 +4502,7 @@ export const compileModuleScalarRuntime = ({
         binderFields,
         fields,
         sourceOrder: context ? executionOrderForValue(context.path, value.sourceOrder) : executionPositionForValue([], value.sourceOrder)
-      });
+      }, (context ? sourceNamespaceForContext(context) : sourceNamespace)?.recordSemanticAnalysis);
     };
     function appendRecordFieldProjection(
       expression: ModuleScalarExpressionSemantic | null,
