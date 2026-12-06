@@ -54,6 +54,40 @@ const modifierNamesFor = (source: string, name: string) => {
 };
 
 describe("drawing style batch assignment", () => {
+  it("adds local Style to named instances without replacing their gates, Layer, callee or comment", () => {
+    const source = sourceLines(
+      "nui 1", "layer Finished", "module M() {", "  point Tip = coordinate(x: 0, y: 0)", "}",
+      "group Front {", "  style Local {", "    width: 2px,", "  }",
+      "  instance One(enabled: true, visible: false) in Finished = M() // keep",
+      "  instance Two in Finished = M()", "}"
+    );
+    const current = setup(source);
+    const targets = [current.target("One"), current.target("Two")];
+    const added = planAndApply({ source: current.source, parsed: current.parsed, targets,
+      operation: { kind: "add", modifierName: "Local" } });
+    expect(added.source).toBe(source.replace("instance One(", "instance One[Local](").replace("instance Two in", "instance Two[Local] in"));
+    const next = setup(added.source, 18);
+    const updatedTargets = [next.target("One"), next.target("Two")];
+    expect(next.parsed.diagnostics).toEqual([]);
+    expect(planAndApply({ source: next.source, parsed: next.parsed, targets: updatedTargets,
+      operation: { kind: "add", modifierName: "Local" } }).result.plan.splices).toEqual([]);
+    expect(planAndApply({ source: next.source, parsed: next.parsed, targets: updatedTargets,
+      operation: { kind: "remove", modifierName: "Local" } }).source).toBe(added.source.replaceAll("[Local]", "[]"));
+  });
+
+  it("rejects a whole batch before altering any target when equal names resolve to different Styles", () => {
+    const source = sourceLines(
+      "nui 1", "style Ink {", "  width: 1px,", "}", "point Root = coordinate(x: 1, y: 0)",
+      "group Front {", "  style Ink {", "    width: 2px,", "  }", "  point Inside = coordinate(x: 2, y: 0)", "}"
+    );
+    const current = setup(source);
+    const commit = vi.fn();
+    const result = applyDrawingModifierBatchAssignment({ source: current.source, parsed: current.parsed,
+      targets: [current.target("Root"), current.target("Inside")], operation: { kind: "add", modifierName: "Ink" } }, commit);
+    expect(result).toEqual({ ok: false, reason: "modifier-ambiguous" });
+    expect(commit).not.toHaveBeenCalled();
+  });
+
   it("adds and removes Style on exact anonymous and named headers atomically (#1715)", () => {
     const original = sourceLines(
       "nui 1", "style Guide {", "  width: 2px,", "}", "layer Finished",
@@ -217,10 +251,10 @@ describe("drawing style batch assignment", () => {
   it("supports authored Module-body geometry without materialization semantics", () => {
     const source = sourceLines(
       "nui 1",
-      "style Guide {",
-      "  ",
-      "}",
       "module M() {",
+      "  style Guide {",
+      "    width: 2px,",
+      "  }",
       "  point Internal = coordinate(x: 0, y: 0)",
       "}",
       "instance Use = M()"

@@ -49,6 +49,7 @@ export type ModelSnapshotForShadow = {
   sourceLayerMembershipsByElementId?: DslDocumentData["sourceLayerMembershipsByElementId"];
   transformationRecipes?: DslDocumentData["transformationRecipes"];
   modifiers?: DrawingModifierDefinition[];
+  sourceStylePlacements?: DslDocumentData["sourceStylePlacements"];
   visibilityRoles: VisibilityRole[];
   visibilityProfiles: VisibilityProfile[];
   activeVisibilityProfileId: string;
@@ -69,6 +70,7 @@ export const snapshotToDslData = (snapshot: ModelSnapshotForShadow): DslDocument
     : {}),
   transformationRecipes: snapshot.transformationRecipes ?? [],
   modifiers: snapshot.modifiers ?? [],
+  ...(snapshot.sourceStylePlacements ? { sourceStylePlacements: snapshot.sourceStylePlacements } : {}),
   visibilityRoles: snapshot.visibilityRoles,
   visibilityProfiles: snapshot.visibilityProfiles,
   activeVisibilityProfileId: snapshot.activeVisibilityProfileId,

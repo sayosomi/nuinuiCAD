@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::types::{ElementId, element_id, element_type, parent_group_id};
+use super::types::{element_id, element_type, parent_group_id, ElementId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ElementActivity {

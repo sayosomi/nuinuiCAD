@@ -77,6 +77,26 @@ const geometryTargetIds = (expression: TypedScalarExpression): string[] => {
 };
 
 describe("planInlineModule Checkpoint 1", () => {
+  it("preserves caller Style on the replacement Group and the copied callee-local Style", () => {
+    const source = [
+      "nui 1", "layer Finished", "style Ink {", "  color: #6F2F00,", "}",
+      "module Shape() {", "  style Ink {", "    width: 2px,", "  }",
+      "  line Edge[Ink] = segment(start: (0, 0), end: (10, 0))", "}",
+      "instance Copy[Ink](enabled: true) in Finished = Shape() // keep this note"
+    ].join("\n");
+    const before = plan(source, ["Copy"]);
+    expect(before.result.status, before.result.status === "rejected" ? before.result.message : undefined).toBe("planned");
+    if (before.result.status !== "planned") return;
+    const changed = applyLineSplices(source, before.result.splices);
+    expect(changed).toContain("group Copy[Ink] in Finished { // keep this note");
+    const next = compileCurrent(changed);
+    const group = next.statements.findIndex(stmt => stmt.kind === "group" && stmt.name === "Copy");
+    const drawable = next.statements.findIndex(stmt => stmt.kind === "element" && stmt.enclosing?.statementIndex === group);
+    const index = next.sourceLexicalNamespace!;
+    expect(index.styleSelectorsByStatementIndex.get(group)?.[0]?.declaration?.statement.line).toBe(3);
+    expect(index.styleSelectorsByStatementIndex.get(drawable)?.[0]?.declaration?.statement.enclosing?.statementIndex).toBe(group);
+  });
+
   it("inlines a parameterless local instance as a same-named group and preserves source layout", () => {
     const source = [
       "nui 1",

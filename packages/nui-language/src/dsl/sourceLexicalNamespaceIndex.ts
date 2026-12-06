@@ -122,6 +122,16 @@ const lookupSourceStyle = (
   return { kind: "notVisible" };
 };
 
+export const resolveSourceStyleDeclaration = (
+  index: SourceLexicalNamespaceIndex,
+  statements: readonly DslStatement[],
+  statementIndex: number,
+  name: string
+): SourceStyleLookup => {
+  const scopeId = index.scopeIndex.scopeOfStatement.get(statementIndex);
+  return scopeId ? lookupSourceStyle(index, statements, scopeId, name) : { kind: "notVisible" };
+};
+
 export const sourceStyleDeclarationsInScope = (
   index: SourceLexicalNamespaceIndex, statements: readonly DslStatement[], scopeId: ScopeId
 ): readonly SourceLexicalDeclaration[] =>

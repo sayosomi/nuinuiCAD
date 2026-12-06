@@ -220,11 +220,7 @@ export type StatementMap = {
   statements: StatementInfo[];
   byElementId: Map<ElementId, StatementInfo>;
   elementIdByStatementIndex: Map<number, ElementId>;
-  /** Stable source ownership for document-level style definitions. */
-  byModifierName: Map<string, StatementInfo>;
-  /** Definition ranges keyed by the source style name. */
-  modifierDefinitionRangeByName: Map<string, LineRange>;
-  /** Reconciler-owned identities, present only when typed declarations need them. */
+  /** Reconciler-owned Source identities, including lexically scoped Styles. */
   statementIdByStatementIndex?: Map<number, string>;
   /** Reverse lookup for a current reconciler-owned statement identity. */
   statementIndexByStatementId?: Map<string, number>;
@@ -1042,18 +1038,6 @@ export const buildStatementMap = (
     const info = infos[statementIndex];
     if (info) byElementId.set(elementId, info);
   }
-  const byModifierName = new Map<string, StatementInfo>();
-  const modifierDefinitionRangeByName = new Map<string, LineRange>();
-  for (const info of infos) {
-    const statement = statements[info.statementIndex];
-    if (!includeStatement(statement, info.statementIndex)) continue;
-    if (statement.kind === "modifierDefinition") {
-      if (!byModifierName.has(statement.name)) byModifierName.set(statement.name, info);
-      if (!modifierDefinitionRangeByName.has(statement.name)) {
-        modifierDefinitionRangeByName.set(statement.name, { ...info.range });
-      }
-    }
-  }
   const statementIdByStatementIndex = assignedStatementIds
     ? new Map<number, string>(assignedStatementIds)
     : undefined;
@@ -1115,8 +1099,6 @@ export const buildStatementMap = (
     statements: infos,
     byElementId,
     elementIdByStatementIndex,
-    byModifierName,
-    modifierDefinitionRangeByName,
     ...(statementIdByStatementIndex ? { statementIdByStatementIndex } : {}),
     ...(statementIndexByStatementId ? { statementIndexByStatementId } : {}),
     statementRangeById,

@@ -154,6 +154,38 @@ describe("cadDocumentStore source updates", () => {
     expect(useCadDocumentStore.getState().sourceText).toBe(edited.sourceText);
   });
 
+  it("undoes and redoes a named-instance Style batch as one exact Source edit", () => {
+    const source = [
+      "nui 1", "layer Finished", "module Shape() {",
+      "  line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+      "group G {", "  style Ink {", "    width: 2px,", "  }",
+      "  instance First(enabled: true) in Finished = Shape() // keep",
+      "  instance Second = Shape()", "}"
+    ].join("\n");
+    useCadDocumentStore.getState().commitText(source, "editor");
+    const before = useCadDocumentStore.getState();
+    const snapshot = { normalizedSource: before.sourceText, sourceRevision: before.currentSourceRevision };
+    const parsed = parseDslSnapshot(snapshot);
+    const targets = parsed.statements.flatMap((statement, sourceStatementIndex) => statement.kind === "moduleInstance"
+      ? [{ sourceStatementIndex, sourceRevision: snapshot.sourceRevision }] : []);
+    let writes = 0;
+    const result = applyDrawingModifierBatchAssignment({ source: snapshot, parsed, targets, operation: { kind: "add", modifierName: "Ink" } },
+      splices => {
+        writes++;
+        expect(useCadDocumentStore.getState().commitLineSplices(splices)).toEqual({ status: "applied" });
+      });
+    expect(result.ok).toBe(true);
+    expect(writes).toBe(1);
+    const after = useCadDocumentStore.getState();
+    expect(after.sourceText).toBe(source.replace("First(", "First[Ink](").replace("Second =", "Second[Ink] ="));
+    expect(after.diagnostics).toEqual([]);
+    expect(after.past).toHaveLength(before.past.length + 1);
+    after.undo();
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    useCadDocumentStore.getState().redo();
+    expect(useCadDocumentStore.getState().sourceText).toBe(after.sourceText);
+  });
+
   it("commitLineSplices is a noop when the given splices produce identical text", () => {
     const source = ["nui 1", "const base: number = 1"].join("\n");
     useCadDocumentStore.getState().commitText(source, "test");

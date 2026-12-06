@@ -24,6 +24,36 @@ widths override zero normally. Negative and non-finite values are invalid.
 An inline width must use pixels. Legacy `profile` declarations and Profile override
 blocks are rejected.
 
+## Scope and instance presentation
+
+Declare a Style at the root, inside a Group, or inside a Module. A bare
+selector resolves to the nearest declaration, even if that declaration
+appears later. Another kind of declaration with the same name blocks lookup;
+lookup in a Module does not reach the document root. A Group header uses
+its parent scope.
+
+A named instance can use Styles after its name, before its options and Layer.
+The selector is resolved at the call site and applies to the instance's
+descendants without changing what references inside the Module resolve to.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+style Guide {
+  color: muted,
+  lineType: dashed,
+}
+module Shape() {
+  style Weight {
+    width: 2px,
+  }
+  line Edge[Weight] = segment(start: (0, 0), end: (10, 0))
+}
+instance Use[Guide] = Shape()
+```
+
+Here the edge uses the caller's color and dashes, and the Module's width.
+
 ## Share values with consts
 
 Use bare const names to share the same fixed color, pixel width, or opacity

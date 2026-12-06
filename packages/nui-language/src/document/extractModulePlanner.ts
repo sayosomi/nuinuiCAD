@@ -1,3 +1,4 @@
+import { modifierConstReference } from "../dsl/dslModifierAuthoring";
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
 import {
   createDslSemanticOccurrenceIndex,
@@ -1048,7 +1049,7 @@ const checkpointStructuralDescendantRejection = (
   insideModuleDefinition: boolean
 ): ExtractModuleRejection | null => {
   if (
-    statement.kind === "group" ||
+    statement.kind === "group" || statement.kind === "modifierDefinition" ||
     isConditionalGroupStatement(statement) ||
     isForGroupStatement(statement) ||
     statement.kind === "moduleDefinition" ||
@@ -1380,6 +1381,12 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   for (let statementIndex = 0; statementIndex < compiled.statements.length; statementIndex += 1) {
     const statement = compiled.statements[statementIndex]!;
     if (isStructuralStatement(statement) || !statementInsideOffsets(statement, selectedFrom, selectedTo)) continue;
+    if (statement.kind === "modifierProperty") {
+      if (modifierConstReference(statement.property.key, statement.property.value) !== null) {
+        return reject("unsafe-rewrite", "移動するStyleのプロパティ参照を安全に保持できません。", { statementIndex });
+      }
+      continue;
+    }
     const statementId = statementMap.statementIdByStatementIndex?.get(statementIndex);
     if (!statementId) {
       return reject(
@@ -1519,6 +1526,12 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
         (movedIterationReferences.get(iterationOwnerStatementId) ?? 0) + 1
       );
       continue;
+    }
+
+    if (dependencyIdentity.kind === "modifier") {
+      const owner = statementIndexForId(compiled, dependencyIdentity.statementId);
+      if (owner !== undefined && movedIndexSet.has(owner)) continue;
+      return reject("unsafe-rewrite", "Extract で移動するStyle参照が新しいModuleの外にあります。");
     }
 
     if (moduleIdentityOwnedByMovedSubtree(compiled, dependencyIdentity, movedIndexSet)) continue;
@@ -2087,6 +2100,16 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       ? []
       : [{ statementId: entry.statementId, statementIndex, statement }];
   });
+  for (const moved of movedEntries) {
+    const before = compiled.sourceLexicalNamespace?.styleSelectorsByStatementIndex.get(moved.statementIndex) ?? [];
+    if (!before.length) continue;
+    const newIndex = nextCompiled.statementMap?.statementIndexByStatementId?.get(moved.statementId);
+    const after = newIndex === undefined ? [] : nextCompiled.sourceLexicalNamespace?.styleSelectorsByStatementIndex.get(newIndex) ?? [];
+    if (after.length !== before.length || before.some((selector, slot) =>
+      !selector.declaration || selector.partIndex !== after[slot]?.partIndex ||
+      selector.declaration.statementId !== after[slot]?.declaration?.statementId
+    )) return reject("unsafe-rewrite", "Extract 後のStyle参照が元の定義を指すことを証明できません。", moved);
+  }
   const nextArrayArgumentOccurrences = geometryArrayArgumentOccurrences(nextCompiled, [
     ...nextMovedEntries,
     { statementId: generatedInstance.statementId, statementIndex: generatedInstance.statementIndex, statement: generatedInstanceStatement }

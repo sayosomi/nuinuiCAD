@@ -1,8 +1,9 @@
 import { isGeometryDeclarationCategory } from "../dsl/dslConstructions";
-import { formatDslName, scanDslSource } from "../dsl/dslTokens";
+import { formatDslName, isBareDslName, scanDslSource } from "../dsl/dslTokens";
 import type { DslPhysicalSpan, SourceRevision, SourceSnapshot } from "../dsl/logicalStatementSourceMap";
 import type { DslStatement, ParseDslResult } from "../dsl/dslTypes";
 import type { LineSplice } from "./textPatch";
+import { buildSourceLexicalNamespaceIndex, resolveSourceStyleDeclaration } from "../dsl/sourceLexicalNamespaceIndex";
 
 export type DrawingModifierSourceTarget = {
   readonly sourceStatementIndex: number;
@@ -65,6 +66,9 @@ type ModifierBracketRange = {
 export const analyzeDrawingModifierAssignmentTarget = (
   statement: DslStatement
 ): DrawingModifierTargetEligibility => {
+  if (statement.kind === "moduleInstance") {
+    return statement.name && statement.nameSpan ? { eligible: true } : { eligible: false, reason: "unnamed-target" };
+  }
   if (statement.kind !== "element" && statement.kind !== "group") {
     return { eligible: false, reason: "unsupported-statement-kind" };
   }
@@ -142,23 +146,6 @@ const commaPositionsBetween = (codeMask: string, from: number, to: number): numb
   return positions;
 };
 
-const topLevelModifierDefinitionCount = (
-  statements: readonly DslStatement[],
-  modifierName: string
-): number => {
-  let depth = 0;
-  let count = 0;
-  for (const statement of statements) {
-    if (statement.kind === "blockEnd") {
-      depth = Math.max(0, depth - 1);
-      continue;
-    }
-    if (statement.kind === "modifierDefinition" && depth === 0 && statement.name === modifierName) count += 1;
-    if (statement.opensBlock && statement.kind !== "blockElse") depth += 1;
-  }
-  return count;
-};
-
 const statementHeadRange = (
   source: SourceSnapshot,
   statement: DslStatement
@@ -200,7 +187,7 @@ const addEditsForStatement = (
 
   if (!brackets) {
     if ((statement.modifierNames?.length ?? 0) !== 0) return null;
-    return [{ from: head.to, to: head.to, text: ` [${formatted}]` }];
+    return [{ from: head.to, to: head.to, text: `${statement.kind === "moduleInstance" ? "" : " "}[${formatted}]` }];
   }
 
   const ranges = modifierNameRanges(source, statement);
@@ -341,12 +328,6 @@ export const planDrawingModifierBatchAssignment = (
   const { source, parsed, operation } = input;
   if (!sourceSnapshotMatchesParse(source, parsed)) return { ok: false, reason: "invalid-source-snapshot" };
 
-  if (operation.kind === "add") {
-    const definitionCount = topLevelModifierDefinitionCount(parsed.statements, operation.modifierName);
-    if (definitionCount === 0) return { ok: false, reason: "modifier-undefined" };
-    if (definitionCount > 1) return { ok: false, reason: "modifier-ambiguous" };
-  }
-
   const targets: DrawingModifierSourceTarget[] = [];
   const seen = new Set<string>();
   for (const target of input.targets) {
@@ -357,6 +338,16 @@ export const planDrawingModifierBatchAssignment = (
     targets.push(target);
   }
 
+  if (operation.kind === "add" && targets.length > 0 && !isBareDslName(operation.modifierName)) {
+    return { ok: false, reason: "modifier-undefined" };
+  }
+  // These IDs are only witnesses inside this exact, revision-checked parse.
+  // They never enter the persisted StatementMap or runtime identity space.
+  const namespace = operation.kind === "add" && targets.length > 0
+    ? buildSourceLexicalNamespaceIndex(parsed.statements,
+        new Map(parsed.statements.map((_, index) => [index, `batch-source:${index}`])))
+    : undefined;
+  let targetDeclarationId: string | undefined;
   const codeMask = codeMaskFor(source.normalizedSource);
   const edits: ExactSourceEdit[] = [];
   let changedTargetCount = 0;
@@ -367,6 +358,15 @@ export const planDrawingModifierBatchAssignment = (
     }
     if (!analyzeDrawingModifierAssignmentTarget(statement).eligible) {
       return { ok: false, reason: "ineligible-target", target };
+    }
+    if (namespace) {
+      const binding = resolveSourceStyleDeclaration(namespace, parsed.statements, target.sourceStatementIndex, operation.modifierName);
+      if (binding.kind === "ambiguous") return { ok: false, reason: "modifier-ambiguous" };
+      if (binding.kind !== "resolved") return { ok: false, reason: "modifier-undefined" };
+      if (targetDeclarationId !== undefined && targetDeclarationId !== binding.declaration.statementId) {
+        return { ok: false, reason: "modifier-ambiguous" };
+      }
+      targetDeclarationId = binding.declaration.statementId;
     }
     const statementEdits = operation.kind === "add"
       ? addEditsForStatement(source, codeMask, statement, operation.modifierName)

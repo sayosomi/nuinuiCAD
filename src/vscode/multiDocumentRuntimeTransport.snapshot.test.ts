@@ -1,12 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { compileDslDocument, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import {
-  canvasRuntimePresentationFor,
+  canvasRuntimePresentationFor, deserializeSourceEditingDocument, serializeSourceEditingDocument,
   projectVscodeMultiDocumentCanvasRuntime
 } from "./multiDocumentRuntimeTransport";
 import { buildIssue1651ImportedModuleCanvasEditFixture } from "./testSupport/issue1651ImportedModuleCanvasEditFixture";
 
 describe("multi-document snapshot ownership transport", () => {
+  it("keeps separate same-name Style ranges, placements and runtime bindings after JSON transport", () => {
+    const source = [
+      "nui 1", "style Ink {", "  width: 1px,", "}",
+      "group Front {", "  style Ink {", "    width: 2px,", "  }",
+      "  point Inner[Ink] = coordinate(x: 0, y: 0)", "}",
+      "point Outer[Ink] = coordinate(x: 1, y: 0)"
+    ].join("\n");
+    const current = compileDslDocument(source);
+    expect(current.diagnostics).toEqual([]);
+    const serialized = serializeSourceEditingDocument(current);
+    if (!serialized) throw new Error("expected valid Style source transport");
+    const { compiled, sourceText } = deserializeSourceEditingDocument(JSON.parse(JSON.stringify(serialized)), undefined);
+    expect(sourceText).toBe(source);
+    const declarations = current.sourceLexicalNamespace!.styleDeclarations;
+    expect(declarations.map(declaration => compiled.statementMap.statementRangeById.get(declaration.statementId)?.range))
+      .toEqual([{ startLine: 2, endLine: 4 }, { startLine: 6, endLine: 8 }]);
+    expect(compiled.document.sourceStylePlacements).toEqual(current.document?.sourceStylePlacements);
+    const expected = compiled.document.modifiers!.map(style => style.sourceIdentity);
+    expect(expected.every(Boolean)).toBe(true);
+    expect(new Set(expected).size).toBe(2);
+    for (const [name, index] of [["Outer", 0], ["Inner", 1]] as const) {
+      expect(compiled.document.elements.find(item => item.name === name)?.modifierSourceIdentities).toEqual([expected[index]]);
+    }
+  });
+
   it("carries only exact compiler-verified runtime Source ownership with graph and dependency identity", async () => {
     const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
     const graph = fixture.compiled.moduleRuntimeContext?.graph;

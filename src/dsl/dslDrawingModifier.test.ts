@@ -295,8 +295,11 @@ describe("nui1 drawing style source model", () => {
       ["袖ぐりA", ["基本線", "元袖ぐり"]],
       ["前身頃", ["元袖ぐり", "基本線"]]
     ]);
-    expect(compiled.statementMap?.byModifierName.get("基本線")?.range).toEqual({ startLine: 2, endLine: 4 });
-    expect(compiled.statementMap?.modifierDefinitionRangeByName.get("元袖ぐり")).toEqual({ startLine: 5, endLine: 7 });
+    for (const [name, startLine, endLine] of [["基本線", 2, 4], ["元袖ぐり", 5, 7]] as const) {
+      const declaration = compiled.sourceLexicalNamespace?.styleDeclarations.find(item => item.name === name);
+      expect(declaration).toBeDefined();
+      expect(compiled.statementMap?.statementRangeById.get(declaration!.statementId)?.range).toEqual({ startLine, endLine });
+    }
   });
 
   it("diagnoses same-scope duplicates, illegal nesting, and undefined references", () => {

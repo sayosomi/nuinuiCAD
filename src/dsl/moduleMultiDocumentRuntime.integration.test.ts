@@ -2,7 +2,10 @@ import { createRustStdioParityClient, evaluateWithRustOptions } from "../../test
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { parsePdf } from "../../test/pdfArtifactInspector";
 import { loadFreshNuiDocumentSnapshot } from "../../mcp-server/src/documentSnapshot";
 import { evaluateNuiDocument } from "../../mcp-server/src/documentEvaluation";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -450,6 +453,12 @@ describe("multi-document module runtime", () => {
   }, 125_000);
 
   it("changes only the two import paths when swapping a shape and a palette around a shared saved Helper", async () => {
+    const configuredBinary = process.env.NUINUICAD_RUST_EVALUATION_BINARY;
+    if (!configuredBinary) execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], {
+      cwd: process.cwd(), timeout: 120_000, stdio: "inherit"
+    });
+    const exportBinary = configuredBinary ?? resolve(process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target", "debug",
+      process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio");
     const rootId = "file:///1776-swap/main.nui";
     const file = (name: string) => `file:///1776-swap/${name}.nui`;
     const sourceForm = [
@@ -513,7 +522,8 @@ describe("multi-document module runtime", () => {
       const contour = compiled.document.elements.find(item => item.name === "Contour" && item.parentGroupId === renderer.id)!;
       expect(renderer.modifierSourceIdentities).toEqual([paletteId]);
       expect(contour.modifierSourceIdentities).toEqual([helperId]);
-      for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+      const ts = evaluateCompiled(compiled), rust = evaluateCompiledWithRust(compiled);
+      for (const evaluation of [ts, rust]) {
         expect(evaluation.errors).toEqual([]);
         const geometry = evaluation.computedGeometry.get(contour.id);
         expect(geometry).toMatchObject({
@@ -538,13 +548,42 @@ describe("multi-document module runtime", () => {
         expect(compiled.document.svgOutputs).toHaveLength(1);
         expect(compiled.document.printOutputs).toHaveLength(1);
         for (const output of [...compiled.document.svgOutputs, ...compiled.document.printOutputs]) {
-          const drawables = buildOutputPlan({ compiledDocument: compiled, evaluation, output }).drawables;
+          const plan = buildOutputPlan({ compiledDocument: compiled, evaluation, output });
+          const drawables = plan.drawables;
           expect(drawables).toHaveLength(1);
           expect(drawables[0]).toMatchObject({
             name: "Contour", kind: "polyline", closed: true,
             stroke: { widthMm: 2 * PX_TO_MM, colorHex: strokeHex, style: "dashed" },
             fill: { colorHex: fillHex, opacity: 0.75 }
           });
+          if (evaluation === rust) {
+            const directory = mkdtempSync(join(tmpdir(), "nuinui-1776-output-"));
+            try {
+              const path = join(directory, plan.kind === "svg" ? "pattern.svg" : "pattern.pdf");
+              const request = { id: 17, exportOutput: { path, payload: plan.rustPayload } };
+              const response = JSON.parse(execFileSync(exportBinary, [], {
+                input: JSON.stringify(request) + "\n", encoding: "utf8", timeout: 10_000
+              }).trim());
+              expect(response).toMatchObject({ id: 17, payload: { exported: true } });
+              if (plan.kind === "svg") {
+                const markup = readFileSync(path, "utf8");
+                expect(markup).toContain(`fill="${fillHex}" fill-opacity="0.75" stroke="${strokeHex}"`);
+                expect(markup).toContain(" Z");
+              } else {
+                const pdf = parsePdf(readFileSync(path));
+                expect(pdf.pages).toHaveLength(1);
+                const ops = pdf.pages[0]!.ops;
+                const rgb = (hex: string) => [1, 3, 5].map(start => Number.parseInt(hex.slice(start, start + 2), 16) / 255);
+                for (const [name, color] of [["rg", fillHex], ["RG", strokeHex]] as const) {
+                  expect(ops.some(op => op.op === name && rgb(color).every((value, index) =>
+                    typeof op.args[index] === "number" && Math.abs(op.args[index] - value) < 0.001
+                  ))).toBe(true);
+                }
+              }
+            } finally {
+              rmSync(directory, { force: true, recursive: true });
+            }
+          }
         }
       }
     }
