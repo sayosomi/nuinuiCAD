@@ -992,6 +992,10 @@ export const VSCodeReferencePickOverlay = ({
     ? candidateMenuHits.length > 0 ? candidateMenu : null
     : null;
   const visibleCandidateMenuHits = currentCandidateMenu ? candidateMenuHits : [];
+  // Match activateCandidate's wrap when the live list shrinks.
+  const activeCandidateIndex = currentCandidateMenu
+    ? currentCandidateMenu.activeIndex % visibleCandidateMenuHits.length
+    : 0;
   const livePreviewHit = menuRowPreview ? visibleCandidateMenuHits.find(hit =>
     hit.candidateElementId === menuRowPreview.elementId &&
     referencePickCandidateOptionKey(hit.option) === menuRowPreview.optionKey
@@ -999,9 +1003,7 @@ export const VSCodeReferencePickOverlay = ({
   // Discard the row identity before paint; a removed option must not reclaim
   // the preview if a later visibility update makes it eligible again.
   if (menuRowPreview && !livePreviewHit) setMenuRowPreview(null);
-  const previewHit = livePreviewHit ?? (currentCandidateMenu
-    ? visibleCandidateMenuHits[currentCandidateMenu.activeIndex % visibleCandidateMenuHits.length]
-    : undefined);
+  const previewHit = livePreviewHit ?? visibleCandidateMenuHits[activeCandidateIndex];
   const previewOption = previewHit && canvasVisibleCandidates.find(candidate =>
     candidate.elementId === previewHit.candidateElementId
   )?.options.find(option => referencePickCandidateOptionKey(option) === referencePickCandidateOptionKey(previewHit.option));
@@ -1176,7 +1178,7 @@ export const VSCodeReferencePickOverlay = ({
           <CanvasOverlapCandidateMenu
             anchor={currentCandidateMenu.anchor}
             candidates={pointMenuCandidates}
-            activeIndex={currentCandidateMenu.activeIndex}
+            activeIndex={activeCandidateIndex}
             viewportSize={viewportSize}
             visibleTopInset={visibleTopInset}
             idPrefix="reference-pick-point-candidate"

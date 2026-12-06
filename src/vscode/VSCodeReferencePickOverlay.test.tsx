@@ -1285,6 +1285,23 @@ group H {
       expect(preview()).toBeNull();
       rerender(session);
       expect(preview()).toBeNull();
+
+      fireEvent.pointerDown(viewport, { button: 0, clientX: 324, clientY: 240 });
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      expect(row(other)).toHaveAttribute("aria-selected", "true");
+      assertPreview(other);
+      rerender(withoutHovered);
+      expect(screen.getAllByRole("option")).toEqual([row(initial)]);
+      assertPreview(initial);
+      expect(row(initial)).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("listbox")).toHaveAttribute("aria-activedescendant", row(initial).id);
+      fireEvent.keyDown(window, { key: "Enter" });
+      expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith({
+        candidateElementId: ownerFor(initial),
+        reference: { base: initial }
+      });
+      expect(callbacks.onConfirm).not.toHaveBeenCalled();
+      expect(preview()).toBeNull();
     } finally {
       view.unmount();
       viewport.remove();
