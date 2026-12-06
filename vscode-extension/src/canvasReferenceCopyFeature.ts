@@ -148,6 +148,10 @@ export const createCanvasReferenceCopyFeature = ({
     writing = true;
     try {
       await writeCanonicalReferenceToClipboard(leaf.reference, leaf.kind === "numericProperty" ? leaf.property : undefined);
+    } catch (error) {
+      // The operation was already issued. Its failure belongs to the live
+      // caller only; a retired Webview has no consumer and must not retry.
+      if (!retired) throw error;
     } finally {
       writing = false;
       if (!retired) {

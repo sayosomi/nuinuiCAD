@@ -10013,7 +10013,7 @@ describe("VS Code production document lifecycle", () => {
     expect(mocks.rustProcesses[0]?.dispose).not.toHaveBeenCalled();
   });
 
-  it("#2028 R3 closes a registered Canvas with Reference Copy choosing and lets its replacement copy once", async () => {
+  it.each(["choosing", "issued write rejects"] as const)("#2028 R3 retires a registered Canvas while %s and its replacement copies once", async phase => {
     const source = "nui 1\nline Edge = segment(start: (0, 0), end: (10, 0))";
     const document = documentFor("/tmp/2028-copy.nui", "file:///tmp/2028-copy.nui", source);
     const editor = editorFor(document);
@@ -10044,18 +10044,36 @@ describe("VS Code production document lifecycle", () => {
     const old = await beginCopy(panel);
     const stale = rawMessageHandlerFor(panel);
     const lifetime = enforceNativePanelLifetime(panel);
+    let rejectWrite!: (error: Error) => void;
+    let pending: Promise<{ status: string; message?: string }> | undefined;
+    if (phase === "issued write rejects") {
+      mocks.writeReferenceClipboard.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+        rejectWrite = reject;
+      }));
+      await stale({ ...old, type: "canvasReferenceCopyLeaf", leafKey });
+      pending = stale({ ...old, type: "canvasReferenceCopyConfirmed", leafKey }).then(
+        () => ({ status: "settled" }),
+        (error: unknown) => ({ status: "rejected", message: String(error) })
+      );
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Edge");
+    }
     (panel.dispose as unknown as () => void)();
     const replacement = openPanelFor(editor);
     const live = await beginCopy(replacement);
     await stale({ ...old, type: "canvasReferenceCopyLeaf", leafKey });
     await stale({ ...old, type: "canvasReferenceCopyConfirmed", leafKey });
-    expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+    if (pending) {
+      rejectWrite(new Error("controlled clipboard denial after disposal"));
+      expect(await pending).toEqual({ status: "settled" });
+    }
+    const issued = phase === "issued write rejects" ? 1 : 0;
+    expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(issued);
     await rawMessageHandlerFor(replacement)({ ...live, type: "canvasReferenceCopyLeaf", leafKey });
     const confirm = { ...live, type: "canvasReferenceCopyConfirmed", leafKey };
     await rawMessageHandlerFor(replacement)(confirm);
     await rawMessageHandlerFor(replacement)(confirm);
     expect(lifetime.access).not.toHaveBeenCalled();
-    expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Edge");
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(Array.from({ length: issued + 1 }, () => ["Edge"]));
   });
 
   it("returns the remaining session to its basename title after a collision is disposed", () => {

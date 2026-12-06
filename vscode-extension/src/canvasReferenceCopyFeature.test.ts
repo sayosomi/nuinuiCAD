@@ -119,3 +119,16 @@ it("#2028 R3 lets an already issued clipboard write complete without contacting 
   expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
   expect(post).not.toHaveBeenCalled();
 });
+
+
+it("#2028 R3 still reports a clipboard rejection when the Canvas is live", async () => {
+  const denied = new Error("live clipboard denial");
+  write.mockRejectedValueOnce(denied);
+  const { feature, post, publish, select, confirm } = await setup();
+  publish(identity);
+  await feature.open();
+  await feature.receive(select);
+  await expect(feature.receive(confirm)).rejects.toBe(denied);
+  expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
+  expect(post).toHaveBeenLastCalledWith({ type: "canvasReferenceCopyFinish", requestId: 1, generation: 1 });
+});
