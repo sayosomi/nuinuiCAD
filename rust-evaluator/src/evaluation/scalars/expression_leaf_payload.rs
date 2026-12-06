@@ -403,6 +403,7 @@ pub(crate) fn decode_geometry_property<'a>(
             "geometryCarryPointKey",
             "forGroupOccurrenceTemplateElementId",
             "forGroupOccurrenceIndex",
+            "forGroupInputBindingId",
             "forGroupOccurrencePointKey",
             "geometryCollectionPropertyArgument",
             "geometryCollectionDeclaredMemberType",
@@ -606,6 +607,13 @@ pub(crate) fn decode_geometry_property<'a>(
                 .map_err(|payload_issue| issue(Code::InvalidFieldType, format!("geometryProperty node forGroupOccurrenceIndex is invalid: {payload_issue:?}")))?,
         )),
     };
+    const GENERATED_INPUT_PREFIX: &str = "binding:numeric-construction-input:";
+    let for_group_input_binding_id = match object.get("forGroupInputBindingId") {
+        None => None,
+        Some(value) => Some(value.as_str()
+            .filter(|id| id.starts_with(GENERATED_INPUT_PREFIX) && id.len() > GENERATED_INPUT_PREFIX.len())
+            .ok_or_else(|| issue(Code::InvalidFieldType, "geometryProperty node forGroupInputBindingId must be a numeric construction input binding id"))?),
+    };
     let for_group_point_key = match object.get("forGroupOccurrencePointKey") {
         None | Some(Value::Null) => None,
         Some(value) => Some(
@@ -747,6 +755,22 @@ pub(crate) fn decode_geometry_property<'a>(
             "forGroup occurrence geometryProperty nodes must not carry elementId",
         ));
     }
+    if property.starts_with(GENERATED_INPUT_PREFIX)
+        || (for_group_input_binding_id.is_some()
+            && (for_group_template_element_id.is_none()
+                || for_group_index.is_none()
+                || geometry_value_point_key.is_some()
+                || stage_path.is_some()
+                || !property.starts_with("input.")
+                || scalar_type != ScalarType::Number))
+    {
+        return Err(issue(Code::LiteralTypeMismatch, "generated construction inputs require an indexed numeric target without stage or point access"));
+    }
+    // Retain the compiler's exact input slot as the resolved property key.
+    // Authored property spelling is never a binding identity at runtime.
+    let property = for_group_input_binding_id
+        .map(str::to_owned)
+        .unwrap_or(property);
     Ok(GeometryPropertyPayload {
         expression: TypedScalarExpression::GeometryProperty {
             span,

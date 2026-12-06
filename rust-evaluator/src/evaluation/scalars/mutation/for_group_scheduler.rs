@@ -755,6 +755,21 @@ impl ScalarMutationResolver<'_> {
         outcome
     }
 
+    pub(crate) fn generated_input_binding_ids_for_group(
+        &self,
+        template_id: &str,
+    ) -> HashSet<String> {
+        let Some(owner) = self.program.for_group_owners_by_element_id.get(template_id) else {
+            return HashSet::new();
+        };
+        self.loop_versions_for(&owner.owner_statement_id)
+            .into_iter()
+            .map(|index| &self.program.versions[index].binding_id)
+            .filter(|id| id.starts_with("binding:numeric-construction-input:"))
+            .cloned()
+            .collect()
+    }
+
     fn loop_versions_for(&self, owner_statement_id: &str) -> Vec<usize> {
         self.program
             .versions

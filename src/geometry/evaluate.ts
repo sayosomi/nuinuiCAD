@@ -393,6 +393,16 @@ export const evaluateElements = (
   // remain distinct across those frames, while copied Node snapshots keep IDs.
   const geometryCollectionGenerationByOwner = new Map<string, number>();
   const attemptedGeometryMapOccurrences = new Set<import("@nuinuicad/nui-language").GeometryValueOccurrenceKey>();
+  const generatedInputValues = new Map<string, ReadonlyMap<BindingId, ScalarEvaluation>>();
+  const frameInputIdsByOwner = new Map<string, Set<BindingId>>();
+  for (const version of options.bindingVersions?.versions ?? []) {
+    if (!version.bindingId.startsWith("binding:numeric-construction-input:")) continue;
+    const owner = version.control.ownerChain.at(-1);
+    if (owner?.kind !== "forGroup") continue;
+    const ids = frameInputIdsByOwner.get(owner.ownerStatementId) ?? new Set<BindingId>();
+    ids.add(version.bindingId);
+    frameInputIdsByOwner.set(owner.ownerStatementId, ids);
+  }
   const geometryRuntime = {
     geometryValueErrors,
     attemptedGeometryMapOccurrences,
@@ -415,6 +425,7 @@ export const evaluateElements = (
     activities,
     forGroupGeneratedRows,
     forGroupExpectedOccurrenceCountByTemplateId,
+    generatedInputValues,
     geometryCollectionNodesByValueId
   };
   const evaluateTypedExpression: typeof import("../scalars/expressionEvaluator").evaluateTypedExpression = (expression, environment) =>
@@ -2940,6 +2951,7 @@ export const evaluateElements = (
         let childAncestorIterationVariables: ForGroupIterationBinding[] = ancestorIterationVariables;
         let childAncestorElementIdMap: Map<ElementId, ElementId> = new Map(ancestorElementIdMap);
         let childAncestorOccurrencePath: readonly ForGroupGeneratedOccurrenceStep[] = ancestorOccurrencePath;
+        const frameInputs = frameInputIdsByOwner.get(mutationOwner.ownerStatementId);
         const outcome = linearMutationResolver.runForGroup({
           ownerStatementId: mutationOwner.ownerStatementId,
           loopScopeId: mutationOwner.scopeId,
@@ -2960,8 +2972,16 @@ export const evaluateElements = (
               }
             }
           },
-        ...(immutableForGroupPlan?.geometryCarries?.length || immutableForGroupPlan?.geometryCollectionCarries?.length ? {
-          onIterationComplete: (_frame, context, incomingBindings) => {
+        ...(frameInputs || immutableForGroupPlan?.geometryCarries?.length || immutableForGroupPlan?.geometryCollectionCarries?.length ? {
+          onIterationComplete: (frame, context, incomingBindings) => {
+              if (frameInputs) {
+                const values = new Map<BindingId, ScalarEvaluation>();
+                for (const id of frameInputs) {
+                  const value = frame.read(id);
+                  if (value !== undefined && typeof value !== "number") values.set(id, value);
+                }
+                generatedInputValues.set(JSON.stringify([element.id, context.iterationIndex]), values);
+              }
               const previousStatementForGeometryBinder = activeStatementForGeometryBinder;
               activeStatementForGeometryBinder = iterationGeometryMembersForLoop?.[context.iterationIndex] ?? null;
               try {

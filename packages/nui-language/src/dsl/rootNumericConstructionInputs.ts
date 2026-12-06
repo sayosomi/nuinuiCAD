@@ -1,12 +1,14 @@
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import type { AdditionalRecordScalarPropertyResolution, RecordScalarPropertyIssue } from "../scalars/recordScalarLowering";
-import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
+import { parseScalarExpression } from "../scalars/expressionParser";
+import type { ScalarExpressionResolvedGeometryProperty } from "../scalars/typedExpressionAst";
 import type { BindingSeed, SourceNamespaceBindingResolver } from "../scalars/bindingCatalog";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import type { AdditionalScalarInitializer } from "../scalars/typedDeclarationAnalysis";
 import type { CadElement } from "../types/geometry";
 import { constructionInputMetadata } from "./dslConstructionInputMetadata";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslReferenceToken } from "./dslReferenceTokens";
+import { indexedForGroupTemplateDeclarationsAt } from "./moduleSemanticAnalysis";
 import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type { DslStatement } from "./dslTypes";
 import { scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
@@ -66,20 +68,24 @@ export const rootNumericConstructionInputs = ({
     return elementByStatement.get(index);
   };
   const initializers = new Map<string, AdditionalScalarInitializer>();
-  const resolve = (source: string, index: number) => {
+  type PropertySite = {
+    statementIndex: number;
+    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  };
+  const resolve = (elementName: string, property: string, indexed: boolean, index: number) => {
     const use = inputScopeFor(index);
-    if (!use) return null;
-    const parsed = parseDslSourceReference(source);
-    if (parsed.kind !== "valid") return null;
-    const { property, occurrenceIndex, path } = parsed.reference;
-    const argument = /^input\.([A-Za-z_][A-Za-z0-9_]*)$/u.exec(property ?? "")?.[1];
-    if (!argument || occurrenceIndex !== null) return null;
+    const argument = /^input\.([A-Za-z_][A-Za-z0-9_]*)$/u.exec(property)?.[1];
+    if (!use || !argument || (indexed && use.frameId !== null)) return null;
+    const path = parseDslReferenceToken(elementName);
     const lookup = resolveSourceLexicalPath(namespace, index, path);
-    if (lookup.kind !== "resolved") return null;
-    const { declaration } = lookup;
+    const candidates = indexed && lookup.kind === "undefined" && path.segments.length === 1
+      ? indexedForGroupTemplateDeclarationsAt(namespace, statements, index, path.segments[0]!, null).declarations
+      : [];
+    const declaration = lookup.kind === "resolved" ? lookup.declaration : candidates.length === 1 ? candidates[0] : undefined;
+    if (!declaration || declaration.kind !== "geometry") return null;
     const statement = statements[declaration.statementIndex];
     const owner = inputScopeFor(declaration.statementIndex);
-    if (declaration.kind !== "geometry" || !statement || !owner || owner.frameId !== use.frameId ||
+    if (!statement || !owner || (indexed ? owner.frameId === null : owner.frameId !== use.frameId) ||
         !include(statement, declaration.statementIndex)) return null;
     const metadata = constructionInputMetadata(statement, argument, schemaElementFor(declaration.statementIndex));
     return { declaration, metadata, ownerScopeId: owner.scopeId, frameId: owner.frameId, argument };
@@ -89,13 +95,12 @@ export const rootNumericConstructionInputs = ({
 
   const recognize = (expression: string, index: number) => {
     if (!expression.includes(".input.")) return;
-    const parsed = tokenizeScalarExpression(expression, { start: 0, end: expression.length });
-    for (const token of parsed.tokens) {
-      if (token.kind !== "geometryProperty") continue;
-      const owner = resolve(expression.slice(token.span.start, token.span.end), index);
-      if (owner?.metadata.kind !== "number" || !owner.metadata.authored?.source) continue;
+    const { ast } = parseScalarExpression(expression, { start: 0, end: expression.length });
+    const add = (node: PropertySite["node"]) => {
+      const owner = resolve(node.elementName, node.property, node.occurrenceIndex !== undefined, index);
+      if (owner?.metadata.kind !== "number" || !owner.metadata.authored?.source) return;
       const id = idFor(owner.declaration.statementId, owner.metadata.parameterKey);
-      if (bindingSeeds.has(id)) continue;
+      if (bindingSeeds.has(id)) return;
       const statementIndex = owner.declaration.statementIndex;
       if (owner.frameId !== null) requiresFrameExecution = true;
       bindingSeeds.set(id, {
@@ -105,7 +110,22 @@ export const rootNumericConstructionInputs = ({
         resolutionMode: "preResolvedOnly", catalogOrder: "source"
       });
       initializers.set(id, { bindingId: id, raw: owner.metadata.authored.source, span: owner.metadata.authored.sourceSpan });
-    }
+    };
+    const visit = (node: ScalarExpressionAst): void => {
+      switch (node.kind) {
+        case "geometryProperty": add(node); if (node.occurrenceIndex) visit(node.occurrenceIndex); break;
+        case "collectionIndex": visit(node.index); break;
+        case "recordFieldCollectionIndex": visit(node.receiver); visit(node.index); break;
+        case "optionalMember": visit(node.receiver); break;
+        case "group": visit(node.expression); break;
+        case "unary": visit(node.operand); break;
+        case "binary": visit(node.left); visit(node.right); break;
+        case "valueIf": visit(node.condition); visit(node.thenBranch); if (node.elseBranch) visit(node.elseBranch); break;
+        case "valueMatch": visit(node.scrutinee); node.arms.forEach(arm => visit(arm.expression)); break;
+        case "call": node.args.forEach(arg => visit(arg.expression)); break;
+      }
+    };
+    if (ast) visit(ast);
   };
   const isScalarConst = (statement: DslStatement | undefined): statement is Extract<DslStatement, { kind: "typedDeclaration" }> =>
     statement?.kind === "typedDeclaration" && scalarExpressionTypeOfDslValueType(statement.valueType) !== null;
@@ -123,23 +143,35 @@ export const rootNumericConstructionInputs = ({
     }
   });
 
-  const ownerAt = (source: string, statementIndex: number) => {
+  const ownerAt = ({ statementIndex, node }: PropertySite) => {
     const statement = statements[statementIndex];
-    if (!source.includes(".input.") || (statement?.kind !== "element" && !isScalarConst(statement))) return null;
-    return resolve(source, statementIndex);
+    if (statement?.kind !== "element" && !isScalarConst(statement)) return null;
+    return resolve(node.elementName, node.property, node.occurrenceIndex !== undefined, statementIndex);
   };
-  const bindingFor = (owner: ReturnType<typeof ownerAt>) => {
+  const bindingFor = (owner: ReturnType<typeof resolve>) => {
     if (owner?.metadata.kind !== "number" || !owner.metadata.authored?.source) return null;
     const id = idFor(owner.declaration.statementId, owner.metadata.parameterKey);
     return bindingSeeds.has(id) ? id : null;
   };
   const resolver: SourceNamespaceBindingResolver = (source, statementIndex) => {
-    const bindingId = bindingFor(ownerAt(source, statementIndex));
+    const split = source.indexOf(".input.");
+    if (split < 0) return null;
+    const statement = statements[statementIndex];
+    if (statement?.kind !== "element" && !isScalarConst(statement)) return null;
+    const bindingId = bindingFor(resolve(source.slice(0, split), source.slice(split + 1), false, statementIndex));
     return bindingId === null ? null : { kind: "resolved", bindingId };
   };
-  type PropertySite = {
-    statementIndex: number;
-    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  const occurrenceProperty = (site: PropertySite): ScalarExpressionResolvedGeometryProperty | null => {
+    if (!site.node.occurrenceIndex) return null;
+    const owner = ownerAt(site);
+    const bindingId = bindingFor(owner);
+    if (!owner || !bindingId) return null;
+    const element = schemaElementFor(owner.declaration.statementIndex);
+    return element ? {
+      kind: "forGroupOccurrence", templateElementId: element.id,
+      property: site.node.property, inputBindingId: bindingId,
+      targetSourceOrder: owner.declaration.statementIndex, index: null, type: { kind: "number" }
+    } : null;
   };
   const issueFor = (owner: NonNullable<ReturnType<typeof ownerAt>>, node: PropertySite["node"]): RecordScalarPropertyIssue | null => {
     const { metadata, argument } = owner;
@@ -157,19 +189,18 @@ export const rootNumericConstructionInputs = ({
     };
   };
   const propertyIssue = ({ statementIndex, node }: PropertySite): RecordScalarPropertyIssue | null => {
-    if (node.occurrenceIndex) return null;
-    const owner = ownerAt(`${node.elementName}.${node.property}`, statementIndex);
+    const owner = ownerAt({ statementIndex, node });
     return owner ? issueFor(owner, node) : null;
   };
   // The initializer is authored by the producer, but its property use binds
   // to exactly the same private slot as an ordinary geometry consumer.
   const initializerPropertyResolver = ({ statementIndex, node }: PropertySite): AdditionalRecordScalarPropertyResolution | null => {
-    if (node.occurrenceIndex) return null;
     const name = `${node.elementName}.${node.property}`;
-    const owner = ownerAt(name, statementIndex);
+    const owner = ownerAt({ statementIndex, node });
     if (!owner) return null;
     const issue = issueFor(owner, node);
     if (issue) return { resolution: { kind: "resolvedType", bindingId: null, type: null }, issue };
+    if (node.occurrenceIndex) return null;
     const bindingId = bindingFor(owner);
     if (bindingId === null) return null;
     return {
@@ -184,5 +215,5 @@ export const rootNumericConstructionInputs = ({
       nextOrder.set(seed.statementIndex, sourceOrder + 1);
       return { ...seed, sourceOrder };
     });
-  return { bindings, initializers: [...initializers.values()], resolver, initializerPropertyResolver, propertyIssue, requiresFrameExecution };
+  return { bindings, initializers: [...initializers.values()], resolver, initializerPropertyResolver, occurrenceProperty, propertyIssue, requiresFrameExecution };
 };

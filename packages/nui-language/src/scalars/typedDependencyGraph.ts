@@ -1246,6 +1246,32 @@ export const buildTypedDependencyGraph = ({
     return disabledBindingIds.has(bindingId) ? "disabled" : undefined;
   };
 
+  const elementStatementIndex = new Map<ElementId, number>();
+  for (const [statementIndex, elementId] of elementIdByStatementIndex) elementStatementIndex.set(elementId, statementIndex);
+  const addIndexedInputOwnerDependency = (
+    from: TypedDependencyEndpoint,
+    reference: TypedDependencyGeometryPropertyNode,
+    namespace?: string
+  ): boolean => {
+    if (!reference.forGroupInputBindingId || !reference.forGroupOccurrenceTemplateElementId) return false;
+    let ownerId: ElementId | undefined;
+    let parent = elementsById.get(reference.forGroupOccurrenceTemplateElementId)?.parentGroupId;
+    while (parent) {
+      const container = elementsById.get(parent);
+      if (container?.type === "forGroup") ownerId = parent;
+      parent = container?.parentGroupId;
+    }
+    // An indexed read observes the completed outer expansion, not the
+    // selected template's result geometry (which may be disabled).
+    if (ownerId) add({
+      kind: "geometry-property", from,
+      to: elementEndpoint(elementsById, ownerId, elementStatementIndex.get(ownerId) ?? 0),
+      span: reference.span, requiredness: reference.lazy ? "conditional" : "required",
+      ...(reference.activation ? { activation: reference.activation } : {})
+    }, namespace);
+    return true;
+  };
+
   if (bindingAnalysis) for (const binding of bindingAnalysis.catalog.bindings) {
     if (binding.kind !== "typed") continue;
     const from = bindingEndpoint(bindingAnalysis, binding.id);
@@ -1256,6 +1282,7 @@ export const buildTypedDependencyGraph = ({
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
     for (const reference of geometryPropertiesIn(statement.declaration.initializer)) {
+      if (addIndexedInputOwnerDependency(from, reference)) continue;
       const requiredness = reference.lazy ? "conditional" : "required";
       if (reference.elementId && reference.targetSourceOrder !== null) {
         deferredStageEdges.push({
@@ -1330,8 +1357,6 @@ export const buildTypedDependencyGraph = ({
   // Persist every resolved drawable dependency in the same graph. This uses
   // the structured compiler products rather than searching arbitrary strings
   // against every element id (which made graph construction quadratic).
-  const elementStatementIndex = new Map<ElementId, number>();
-  for (const [statementIndex, elementId] of elementIdByStatementIndex) elementStatementIndex.set(elementId, statementIndex);
   const rootForGroupElementIdByStatementId = new Map<string, ElementId>();
   for (const [statementIndex, statementId] of statementIdByStatementIndex ?? []) {
     const elementId = elementIdByStatementIndex.get(statementIndex);
@@ -1586,6 +1611,7 @@ export const buildTypedDependencyGraph = ({
       }, key);
     }
     if (source.typedExpression) for (const reference of geometryPropertiesIn(source.typedExpression)) {
+      if (addIndexedInputOwnerDependency(elementEndpoint(elementsById, elementId, statementIndex), reference, key)) continue;
       if (reference.elementId) {
         deferredStageEdges.push({
           kind: "geometry-property",

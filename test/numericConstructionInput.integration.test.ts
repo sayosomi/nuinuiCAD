@@ -190,6 +190,54 @@ describe("numeric construction inputs", () => {
     }
   );
 
+  it("uses the selected generated input, not the index or resulting geometry", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "point First = onLine(from: Center.end, distance: Lower[0].input.distance + 1)",
+      "for i in range(min: 2, max: 4, step: 2) {",
+      "  point Lower = onLine(from: Center.end, distance: i + 5, enabled: false)",
+      "}",
+      "const Pick: number = 1",
+      "const Selected: number = Lower[Pick].input.distance",
+      "point Second = onLine(from: Center.end, distance: Selected + 1)",
+      ""
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      for (const [name, x] of [["First", 92], ["Second", 90]] as const) {
+        const id = fixture.elements.find(element => element.name === name)?.id;
+        if (!id) throw new Error("Missing " + name);
+        expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x, y: 0 });
+      }
+    }
+  });
+
+  it.each(["-1", "0.5", "2"])("rejects generated input ordinal %s in both engines", async (ordinal) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "for i in range(min: 2, max: 4, step: 2) {",
+      "  point Lower = onLine(from: Center.end, distance: i + 5)",
+      "}",
+      `point Bad = onLine(from: Center.end, distance: Lower[${ordinal}].input.distance + 1)`,
+      ""
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    const id = fixture.elements.find(element => element.name === "Bad")?.id;
+    if (!id) throw new Error("Missing Bad declaration");
+    for (const engine of [ts, native]) {
+      expect(engine.computedGeometry.has(id)).toBe(false);
+      expect(engine.errors).toEqual([expect.objectContaining({ elementId: id, elementName: "Bad" })]);
+    }
+  });
+
   it("diagnoses cyclic authored inputs via the binding graph", () => {
     const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
       "nui 1",

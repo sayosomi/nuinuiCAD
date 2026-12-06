@@ -3609,7 +3609,8 @@ export const compileDslDocument = (
         additionalGeometryResolver: rootGeometryBuiltinResolver,
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
         additionalGeometryPropertyResolver: (input) => {
-          return immutableCarryCompilation?.collectionLengthPropertyResolver?.(input)
+          return numericConstructionInputs?.occurrenceProperty(input)
+            ?? immutableCarryCompilation?.collectionLengthPropertyResolver?.(input)
             ?? rootGeometryValuePropertyResolver?.(input)
             ?? null;
         },
@@ -4656,6 +4657,7 @@ export const compileDslDocument = (
           };
         },
         additionalGeometryPropertyResolver: (input) =>
+          numericConstructionInputs?.occurrenceProperty(input) ??
           moduleGeometryPropertyResolver?.(input) ?? rootGeometryValuePropertyResolver?.(input) ?? null,
         additionalGeometryResolver: ({ statementIndex, node, expectedGeometryType }) => {
           const statementId = stableStatementIdByIndex.get(statementIndex);
@@ -5121,6 +5123,7 @@ export const compileDslDocument = (
         layouts: compiled.layouts,
         layoutIdsByStatementIndex: compiled.layoutIdsByStatementIndex,
         additionalGeometryPropertyResolver: ({ statementIndex, node }) =>
+          numericConstructionInputs?.occurrenceProperty({ statementIndex, node }) ??
           moduleGeometryPropertyResolver?.({ statementIndex, node }) ??
           rootGeometryValuePropertyResolver?.({ statementIndex, node }) ??
           null,
