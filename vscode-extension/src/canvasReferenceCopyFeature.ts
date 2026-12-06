@@ -42,21 +42,31 @@ export const createCanvasReferenceCopyFeature = ({
   let generation = -1;
   let nextId = 1;
   let writing = false;
+  let retired = false;
+
+  // Terminal disposal is not a live menu cancellation. In particular, an
+  // already issued clipboard write can complete without addressing the panel.
+  const retire = (): void => {
+    retired = true;
+    proof = null;
+    invocation = null;
+  };
 
   const finish = (invocationToFinish = invocation): void => {
-    if (!invocationToFinish || invocationToFinish !== invocation) return;
+    if (retired || !invocationToFinish || invocationToFinish !== invocation) return;
     invocation = null;
     const { id: requestId, proof: { identity } } = invocationToFinish;
     void Promise.resolve(post({ type: "canvasReferenceCopyFinish", requestId, generation: identity.generation }))
       .catch(() => undefined);
   };
   const invalidate = (): void => {
+    if (retired) return;
     proof = null;
     finish();
     availabilityChanged();
   };
   const publish = (next: number, identity: CanvasReferenceCopyIdentity | null, leaves: readonly CanvasReferenceCopyLeaf[]): readonly CanvasReferenceCopyLeaf[] | null => {
-    if (!Number.isSafeInteger(next) || next <= generation) return null;
+    if (retired || !Number.isSafeInteger(next) || next <= generation) return null;
     generation = next;
     finish();
     proof = null;
@@ -79,7 +89,7 @@ export const createCanvasReferenceCopyFeature = ({
   const availableGeneration = (): number | undefined =>
     proof && current(proof.identity) ? proof.identity.generation : undefined;
   const isCurrent = (request: Invocation): boolean =>
-    invocation === request && proof === request.proof && active() && current(request.proof.identity);
+    !retired && invocation === request && proof === request.proof && active() && current(request.proof.identity);
   const awaitGraph = async (request: Invocation): Promise<boolean> => {
     try {
       const { identity } = request.proof;
@@ -90,6 +100,7 @@ export const createCanvasReferenceCopyFeature = ({
     }
   };
   const open = async (menuGeneration?: number): Promise<void> => {
+    if (retired) return;
     const available = availableGeneration();
     if (!active() || available === undefined || !proof || invocation || writing ||
       (menuGeneration !== undefined && menuGeneration !== available)) return;
@@ -137,12 +148,18 @@ export const createCanvasReferenceCopyFeature = ({
     writing = true;
     try {
       await writeCanonicalReferenceToClipboard(leaf.reference, leaf.kind === "numericProperty" ? leaf.property : undefined);
+    } catch (error) {
+      // The operation was already issued. Its failure belongs to the live
+      // caller only; a retired Webview has no consumer and must not retry.
+      if (!retired) throw error;
     } finally {
       writing = false;
-      void Promise.resolve(post({
-        type: "canvasReferenceCopyFinish", requestId: request.id, generation: message.generation
-      })).catch(() => undefined);
+      if (!retired) {
+        void Promise.resolve(post({
+          type: "canvasReferenceCopyFinish", requestId: request.id, generation: message.generation
+        })).catch(() => undefined);
+      }
     }
   };
-  return { publish, invalidate, reset: () => { generation = -1; invalidate(); }, cancel: () => finish(), availableGeneration, open, receive };
+  return { publish, invalidate, retire, reset: () => { generation = -1; invalidate(); }, cancel: () => finish(), availableGeneration, open, receive };
 };

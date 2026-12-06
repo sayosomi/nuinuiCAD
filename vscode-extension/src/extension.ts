@@ -891,8 +891,11 @@ export const activate = (
         !Number.isSafeInteger(message.id) || message.id <= 0)) return;
     // A replaced Webview cannot supersede the new sender's proof, even
     // when the same numeric request ID and publication are used.
-    const senderRetired = () => session.surfaceKind === "canvas" && typeof staleIncarnationId === "string" &&
-      surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession, staleIncarnationId);
+    const senderRetired = () => session.surfaceKind === "canvas" && (
+      sessions.get(session.documentUri, "canvas") !== session ||
+      (typeof staleIncarnationId === "string" &&
+        surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession, staleIncarnationId))
+    );
     if (senderRetired()) return;
     const confirmedStaleSender = session.surfaceKind === "canvas" && typeof staleIncarnationId === "string" &&
       surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, staleIncarnationId);
@@ -3035,6 +3038,7 @@ export const activate = (
         session.document,
         message.runtimeElementId
       );
+      if (sessions.get(session.documentUri, "canvas") !== session) return;
       if (resolved.handled) {
         if (!resolved.value) return;
         const target = resolved.value;
@@ -3050,6 +3054,7 @@ export const activate = (
           return;
         }
         if (
+          !requestIsCurrent() ||
           normalizedSourceFor(targetDocument.getText()) !== target.normalizedSource ||
           (target.sourceIdentity.kind === "dependency-saved" && targetDocument.isDirty) ||
           !normalizedRangeIsSafe(targetDocument, target.range)
@@ -3089,7 +3094,7 @@ export const activate = (
         } catch {
           return;
         }
-        if (redirected && (!requestIsCurrent() || !(await redirected()) || !requestIsCurrent())) return;
+        if (!requestIsCurrent() || (redirected && (!(await redirected()) || !requestIsCurrent()))) return;
         canvasFreePointAtPointerFeature?.setExplicitSourceAuthoringPosition(targetDocument, {
           documentVersion: targetDocument.version,
           line: targetRange.start.line,
@@ -3115,13 +3120,13 @@ export const activate = (
     } catch {
       return;
     }
-    if (!editor || session.document.version !== message.documentVersion) return;
+    if (!editor || sessions.get(session.documentUri, "canvas") !== session || session.document.version !== message.documentVersion) return;
     try {
       await vscode.commands.executeCommand("editor.unfold");
     } catch {
       return;
     }
-    if (session.document.version !== message.documentVersion) return;
+    if (sessions.get(session.documentUri, "canvas") !== session || session.document.version !== message.documentVersion) return;
     canvasFreePointAtPointerFeature?.setExplicitSourceAuthoringPosition(session.document, {
       documentVersion: message.documentVersion,
       line: range.start.line,
@@ -3226,7 +3231,7 @@ export const activate = (
     message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>,
     status: "accepted" | "rejected"
   ): void => {
-    if (message.operationId === undefined) return;
+    if (message.operationId === undefined || sessions.get(session.documentUri, "canvas") !== session) return;
     void session.panel.webview.postMessage({
       type: "canvasCommitResult",
       operationId: message.operationId,
@@ -3405,6 +3410,7 @@ export const activate = (
     };
     let sourceEditorActivated = false;
     const failClosed = (status: "resynced" | "failed") => {
+      if (sessions.get(session.documentUri, "canvas") !== session) return;
       session.pendingCanvasFocus = null;
       session.inFlightCanvasHistory = null;
       updateCoordinatePointCreationContext();
@@ -3454,6 +3460,7 @@ export const activate = (
         preserveFocus: false,
         preview: false
       });
+      if (canvasHistoryHandoffSession !== session || sessions.get(session.documentUri, "canvas") !== session) return;
       sourceEditorActivated = true;
       const nativeHistoryCommand = message.direction === "undo" ? "undo" : "redo";
       await vscode.commands.executeCommand(nativeHistoryCommand);
@@ -3481,28 +3488,50 @@ export const activate = (
     }
   };
 
-  const disposeCanvasSession = (session: DocumentSession): void => {
+  const disposeCanvasSession = (session: DocumentSession, panelClosed = false): void => {
     if (sessions.get(session.documentUri, "canvas") !== session) return;
+    // Native onDidDispose can run while the tab still denotes this Canvas.
+    // Retire exact registry and remembered ownership before any callbacks.
+    sessions.delete(session.documentUri, "canvas");
+    if (lastActiveCanvasSession === session) lastActiveCanvasSession = null;
+    session.inFlightCanvasHistory = null;
+    session.pendingCanvasFocus = null;
+    session.pendingCanvasNavigation = null;
+    session.inFlightCanvasNavigation = null;
+    session.pendingSourceDefinitionRequest = null;
+    session.generatedSelection = null;
+    session.staleCopyEvaluation = undefined;
+    session.graphDiagnosticRequest = undefined;
+    session.referenceCopy?.retire();
+    clearCanvasHistoryHandoff(session);
+
+    // Observation removal is URI-scoped; do not remove a newly registered
+    // replacement if a synchronous teardown callback already opened one.
+    if (!sessions.get(session.documentUri, "canvas")) observationFeature.removeCanvasSession(session.documentUri);
+    handleExtractModuleCanvasSessionDispose(session.document, session.panel);
     session.referencePickGraphReuse?.invalidateDelivery();
-    clearCanvasReferenceCopy(session);
     surfaceFeedbackDiagnostics.disposeSession(session.surfaceFeedbackSession);
     coordinatePointCreationModeRuns.delete(session);
     sourceAuthoringPositionFeature.disposeSession(session, session.document);
     canvasFreePointAtPointerFeature?.disposeSession(session, session.document);
-    if (lastActiveCanvasSession === session) lastActiveCanvasSession = null;
-    session.inFlightCanvasHistory = null;
-    session.pendingCanvasFocus = null;
-    clearCanvasHistoryHandoff(session);
-    sessions.delete(session.documentUri, "canvas");
-    updateActiveCanvasTabContext();
     canvasThemeWarningFeature.removeCanvasSession({
       sessionToken: session,
       sessionDocumentUri: session.documentUri
     });
-    observationFeature.removeCanvasSession(session.documentUri);
     disposeSessionListeners(session);
     updatePanelTitles();
+    updateActiveCanvasTabContext();
     updateCoordinatePointCreationContext();
+
+    const capture = session.canvasOpenCapture;
+    if (capture?.timeout) clearTimeout(capture.timeout);
+    if (panelClosed && capture && !capture.closingForNext &&
+        canvasOpenRun?.config.runId === capture.config.runId) {
+      failCanvasOpenRun("canvas-panel-closed-before-current-frame", canvasOpenRun.latestStatus);
+    }
+    if (panelClosed && benchmarkConfig && !existsSync(benchmarkConfig.resultPath) && !existsSync(`${benchmarkConfig.resultPath}.error.json`)) {
+      writeFileSync(`${benchmarkConfig.resultPath}.error.json`, JSON.stringify({ runId: benchmarkConfig.runId, error: "Performance PoC panel closed before completion" }, null, 2), "utf8");
+    }
   };
 
   const disposeSession = (session: WebviewSession): void => {
@@ -3664,7 +3693,10 @@ export const activate = (
     updateActiveCanvasTabContext();
     updatePanelTitles();
 
-    const post = (message: ExtensionToVscodeMessage) => void panel.webview.postMessage(message);
+    const isCurrentCanvasSession = () => sessions.get(documentUri, "canvas") === session;
+    const post = (message: ExtensionToVscodeMessage) => {
+      if (isCurrentCanvasSession()) void panel.webview.postMessage(message);
+    };
     if (!benchmarkConfig) {
       session.disposables.push(vscode.workspace.onDidChangeTextDocument((event) => {
         if (event.document === session.document && openDocumentAnalysis.isOpen(event.document) &&
@@ -3729,6 +3761,7 @@ export const activate = (
     }
 
     session.disposables.push(panel.onDidChangeViewState(() => {
+      if (!isCurrentCanvasSession()) return;
       observeGeneratedDefinitionFocus(panel);
       if (!panel.active) session.referenceCopy?.cancel();
       syncCanvasVisibility(session);
@@ -3744,6 +3777,7 @@ export const activate = (
     }));
 
     session.disposables.push(panel.webview.onDidReceiveMessage(async (message: VscodeToExtensionMessage) => {
+      if (!isCurrentCanvasSession()) return;
       if (isVscodeSurfaceCompilerFailure(message)) {
         if (message.surface !== "canvas" ||
             sessions.get(session.documentUri, "canvas") !== session ||
@@ -4164,21 +4198,7 @@ export const activate = (
     const editableFocusAttachment = webviewEditableFocusContext?.attach(panel.webview);
     if (editableFocusAttachment) session.disposables.push(editableFocusAttachment);
 
-    panel.onDidDispose(() => {
-      handleExtractModuleCanvasSessionDispose(session.document, session.panel);
-      disposeSession(session);
-      if (session.canvasOpenCapture?.timeout) clearTimeout(session.canvasOpenCapture.timeout);
-      if (
-        session.canvasOpenCapture &&
-        !session.canvasOpenCapture.closingForNext &&
-        canvasOpenRun?.config.runId === session.canvasOpenCapture.config.runId
-      ) {
-        failCanvasOpenRun("canvas-panel-closed-before-current-frame", canvasOpenRun.latestStatus);
-      }
-      if (benchmarkConfig && !existsSync(benchmarkConfig.resultPath) && !existsSync(`${benchmarkConfig.resultPath}.error.json`)) {
-        writeFileSync(`${benchmarkConfig.resultPath}.error.json`, JSON.stringify({ runId: benchmarkConfig.runId, error: "Performance PoC panel closed before completion" }, null, 2), "utf8");
-      }
-    });
+    session.disposables.push(panel.onDidDispose(() => disposeCanvasSession(session, true)));
     return session;
   };
 

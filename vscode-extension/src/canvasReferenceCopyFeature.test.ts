@@ -59,3 +59,76 @@ it("does not request final confirmation if selection changes during saved depend
   expect(post.mock.calls.map(call => call[0])).not.toContainEqual(expect.objectContaining({ type: "canvasReferenceCopyConfirm" }));
   expect(write).not.toHaveBeenCalled();
 });
+
+it("#2028 R3 retires a checking invocation without Finish, confirmation, or a clipboard write", async () => {
+  let finishGraphCheck!: (current: boolean) => void;
+  const graphGate = new Promise<boolean>(resolve => { finishGraphCheck = resolve; });
+  const checkGraph = vi.fn(async () => true).mockImplementationOnce(async () => true)
+    .mockImplementationOnce(() => graphGate);
+  const { feature, post, publish, select, confirm } = await setup(checkGraph);
+  publish({ ...identity, graph: {
+    rootDocumentId: identity.hostDocumentUri, graphRevision: 3, sourceRevision: 4, evaluationRequestId: 5,
+    sourceDocumentId: "file:///library.nui", instancePath: ["G"], sourceStatementId: "line1"
+  } });
+  await feature.open();
+  expect(post.mock.calls.map(([message]) => message)).toEqual([
+    expect.objectContaining({ type: "canvasReferenceCopyOpen" })
+  ]);
+  const checking = feature.receive(select);
+  expect(checkGraph).toHaveBeenCalledTimes(2);
+  post.mockClear();
+  feature.retire();
+  feature.retire();
+  finishGraphCheck(true);
+  await checking;
+  await feature.receive(confirm);
+  publish({ ...identity, generation: 2 });
+  await feature.open();
+  expect(feature.availableGeneration()).toBeUndefined();
+  expect(post).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+
+  const replacement = await setup();
+  replacement.publish(identity);
+  await replacement.feature.open();
+  replacement.feature.cancel();
+  expect(replacement.post).toHaveBeenLastCalledWith({ type: "canvasReferenceCopyFinish", requestId: 1, generation: 1 });
+  await replacement.feature.open();
+  const selected = { ...replacement.select, requestId: 2 };
+  const approved = { ...replacement.confirm, requestId: 2 };
+  await replacement.feature.receive(selected);
+  await replacement.feature.receive(approved);
+  await replacement.feature.receive(approved);
+  expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
+});
+
+it("#2028 R3 lets an already issued clipboard write complete without contacting its retired Canvas", async () => {
+  let completeWrite!: () => void;
+  write.mockImplementationOnce(() => new Promise<void>(resolve => { completeWrite = resolve; }));
+  const { feature, post, publish, select, confirm } = await setup();
+  publish(identity);
+  await feature.open();
+  await feature.receive(select);
+  const writing = feature.receive(confirm);
+  expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
+  post.mockClear();
+  feature.retire();
+  completeWrite();
+  await writing;
+  await feature.receive(confirm);
+  expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
+  expect(post).not.toHaveBeenCalled();
+});
+
+
+it("#2028 R3 still reports a clipboard rejection when the Canvas is live", async () => {
+  const denied = new Error("live clipboard denial");
+  write.mockRejectedValueOnce(denied);
+  const { feature, post, publish, select, confirm } = await setup();
+  publish(identity);
+  await feature.open();
+  await feature.receive(select);
+  await expect(feature.receive(confirm)).rejects.toBe(denied);
+  expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
+  expect(post).toHaveBeenLastCalledWith({ type: "canvasReferenceCopyFinish", requestId: 1, generation: 1 });
+});

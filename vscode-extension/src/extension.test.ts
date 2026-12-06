@@ -577,6 +577,13 @@ vi.mock("vscode", () => {
     StatusBarAlignment: { Left: 1, Right: 2 },
     FileSystemError: class extends Error {},
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
+    DocumentSymbol: class {
+      children: unknown[] = [];
+      constructor(
+        readonly name: string, readonly detail: string, readonly kind: number,
+        readonly range: unknown, readonly selectionRange: unknown
+      ) {}
+    },
     SymbolKind: {
       Module: 1,
       Object: 2,
@@ -935,6 +942,34 @@ const panelFor = (): TestPanel => {
   });
   mocks.panels.push(panel);
   return panel;
+};
+
+// VS Code marks its presentation disposed before invoking onDidDispose.
+const enforceNativePanelLifetime = (panel: TestPanel) => {
+  let disposed = false;
+  const accessedAfterDisposal = vi.fn();
+  const access = (member: string) => {
+    if (!disposed) return;
+    accessedAfterDisposal(member);
+    throw new Error(`Webview is disposed: ${member}`);
+  };
+  for (const member of ["active", "visible", "title", "webview", "reveal"] as const) {
+    let value = panel[member];
+    Object.defineProperty(panel, member, {
+      configurable: true,
+      get: () => { access(member); return value; },
+      set: (next: typeof value) => { access(member); value = next; }
+    });
+  }
+  panel.webview.postMessage.mockImplementation(() => { access("postMessage"); return Promise.resolve(true); });
+  const lateDispose = panel.onDidDispose.mock.calls[0]?.[0] as (() => void) | undefined;
+  if (!lateDispose) throw new Error("Canvas did not register onDidDispose");
+  panel.dispose.mockImplementation(() => {
+    if (disposed) return;
+    disposed = true;
+    lateDispose();
+  });
+  return { access: accessedAfterDisposal, lateDispose };
 };
 
 const rawMessageHandlerFor = (panel: TestPanel) =>
@@ -9768,6 +9803,279 @@ describe("VS Code production document lifecycle", () => {
     expect(mocks.asRelativePath).toHaveBeenCalledWith(documentB.uri, true);
   });
 
+  it.each([false, true])("#2028 R1 routes Canvas commands when native disposal=%s", async shouldDispose => {
+    const a = documentFor("/workspace/patterns/front.nui", "file:///workspace/patterns/front.nui");
+    const b = documentFor("/workspace/archive/front.nui", "file:///workspace/archive/front.nui");
+    const editorA = editorFor(a), editorB = editorFor(b);
+    mocks.asRelativePath.mockImplementation((uri: { toString: () => string }) =>
+      uri.toString().replace("file:///workspace/", "")
+    );
+    setup(false, editorA, [a, b]);
+    const panelA = openPanelFor(editorA);
+    const open = (editor: TestEditor) => {
+      mocks.activeTextEditor = editor;
+      mocks.visibleTextEditors = [editorA, editorB];
+      mocks.textDocuments = [a, b];
+      mocks.activeTabInput = new mocks.TabInputText(editor.document.uri);
+      commandHandlerFor("nuinuiCAD.openCanvas")?.();
+      return mocks.panels.at(-1)!;
+    };
+    const panelB = open(editorB);
+    await publishCanvasObservation(panelA, canvasObservationSnapshotFor(a.version));
+    await publishCanvasObservation(panelB, canvasObservationSnapshotFor(b.version));
+    expect(panelA.title).toBe("patterns/front.nui — nuinuiCAD");
+    expect(panelB.title).toBe("archive/front.nui — nuinuiCAD");
+    panelA.active = true;
+    panelB.active = false;
+    panelB.visible = false;
+    mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+    const native = enforceNativePanelLifetime(panelA);
+    native.access.mockClear();
+
+    if (shouldDispose) {
+      (panelA.dispose as unknown as () => void)();
+      expect(native.access).not.toHaveBeenCalled();
+      expect(vscodeObservationState.snapshot().documents.find(item => item.documentUri === a.uri.toString())?.canvas)
+        .toBeNull();
+      expect(panelB.title).toBe("front.nui — nuinuiCAD");
+    } else {
+      expect(vscodeObservationState.snapshot().documents.find(item => item.documentUri === a.uri.toString())?.canvas)
+        .not.toBeNull();
+      expect(panelA.title).toBe("patterns/front.nui — nuinuiCAD");
+      panelA.active = false;
+    }
+
+    panelB.active = true;
+    panelB.visible = true;
+    mocks.activeTextEditor = editorB;
+    emitTabsChange();
+    emitTabGroupsChange();
+    emitActiveEditorChange(editorB);
+    b.version = 2;
+    b.setSourceText("nui 1\n// live B change\n");
+    emitDocumentChange(b);
+    expect(panelB.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "commitText", sourceText: b.getText(), documentVersion: 2
+    }));
+    if (shouldDispose) {
+      const replacement = open(editorA);
+      expect(replacement === panelA).toBe(false);
+      native.lateDispose();
+      expect(open(editorA) === replacement).toBe(true);
+      a.version = 2;
+      a.setSourceText("nui 1\n// replacement A change\n");
+      emitDocumentChange(a);
+      expect(replacement.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "commitText", sourceText: a.getText(), documentVersion: 2
+      }));
+      expect(native.access).not.toHaveBeenCalled();
+    }
+  });
+
+  it("#2028 R2 keeps the imported graph and live providers healthy through save, Canvas close, and Source reopen", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "nui-2028-"));
+    const rootPath = join(directory, "main.nui");
+    const libPath = join(directory, "library.nui");
+    const source = [
+      "nui 1", 'import "./library.nui" as lib', "instance Piece = lib::Stamp()",
+      "style ProbeInk {", "  color: accent,", "}",
+      "point Probe[ProbeInk] = coordinate(x: 3, y: 4)"
+    ].join("\n");
+    const librarySource = "nui 1\nexport module Stamp() {\n  export point Tip = coordinate(x: 1, y: 2)\n}\n";
+    await Promise.all([writeFile(rootPath, source), writeFile(libPath, librarySource)]);
+    const a = documentFor(rootPath, `file://${rootPath}`, source);
+    const b = documentFor(libPath, `file://${libPath}`, librarySource);
+    a.languageId = "nui";
+    b.languageId = "nui";
+    const editorA = editorFor(a), editorB = editorFor(b);
+    let hover: vscode.HoverProvider | undefined;
+    mocks.registerHoverProvider = (_selector, provider) => { hover = provider; return disposable(); };
+    const host = createVscodeModuleMultiDocumentHost();
+    const context = setup(false, editorA, [a, b], undefined, () => host.start());
+    const observations: string[] = [];
+    const phases = observeVscodeMultiDocumentGraphPhases(event => {
+      if (event.documentUri === a.uri.toString()) observations.push(event.name);
+    });
+    const show = (editor: TestEditor, command: string) => {
+      mocks.activeTextEditor = editor;
+      mocks.activeTabInput = new mocks.TabInputText(editor.document.uri);
+      commandHandlerFor(command)?.();
+      return mocks.panels.at(-1)!;
+    };
+    const currentGraph = async (document: TestDocument) => vi.waitFor(() => {
+      expect(host.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: document.version,
+        snapshot: { graph: { valid: true }, compiled: { document: expect.any(Object) } }
+      });
+    });
+    const graphMessages = (panel: TestPanel) => panel.webview.postMessage.mock.calls.map(([message]) => message)
+      .filter(message => message.type === "multiDocumentGraphPublication");
+    try {
+      const canvasA = show(editorA, "nuinuiCAD.openCanvas");
+      const previewA = show(editorA, "nuinuiCAD.openOutputPreview");
+      const canvasB = show(editorB, "nuinuiCAD.openCanvas");
+      await messageHandlerFor(canvasA)({ type: "webviewReady" });
+      await messageHandlerFor(previewA)({ type: "webviewReady" });
+      await currentGraph(a);
+      canvasA.active = false;
+      canvasA.visible = false;
+      const native = enforceNativePanelLifetime(canvasA);
+      const staleMessage = rawMessageHandlerFor(canvasA);
+      const staleViewState = canvasA.onDidChangeViewState.mock.calls[0]?.[0] as (() => void);
+      native.access.mockClear();
+      (canvasA.dispose as unknown as () => void)();
+      expect(previewA.dispose).not.toHaveBeenCalled();
+      expect(canvasB.dispose).not.toHaveBeenCalled();
+
+      const revised = source.replace("x: 3", "x: 8");
+      await writeFile(rootPath, revised);
+      a.version += 1;
+      a.setSourceText(revised);
+      emitDocumentChange(a);
+      for (const listener of mocks.documentSaveListeners) listener(a);
+      await currentGraph(a);
+      expect(graphMessages(previewA)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ status: "building", documentVersion: 2 }),
+        expect.objectContaining({ status: "current", documentVersion: 2 })
+      ]));
+      expect(graphMessages(previewA)).not.toEqual(expect.arrayContaining([expect.objectContaining({ status: "unavailable" })]));
+      expect(observations).toEqual(expect.arrayContaining(["graphBuildStarted", "currentGraphPrepared"]));
+
+      const nextCanvasA = show(editorA, "nuinuiCAD.openCanvas");
+      const sourceClose = enforceNativePanelLifetime(nextCanvasA);
+      sourceClose.access.mockClear();
+      mocks.textDocuments = [b];
+      mocks.activeTextEditor = editorB;
+      mocks.activeTabInput = new mocks.TabInputText(b.uri);
+      emitDocumentClose(a);
+      expect(canvasB.dispose).not.toHaveBeenCalled();
+
+      const reopened = documentFor(rootPath, a.uri.toString(), revised);
+      reopened.languageId = "nui";
+      mocks.textDocuments = [b, reopened];
+      const reopenedEditor = editorFor(reopened);
+      emitDocumentOpen(reopened);
+      const live = show(reopenedEditor, "nuinuiCAD.openCanvas");
+      await messageHandlerFor(live)({ type: "webviewReady" });
+      await currentGraph(reopened);
+      native.lateDispose();
+      sourceClose.lateDispose();
+      staleViewState();
+      await staleMessage({ type: "webviewReady", incarnationId: "retired-2028" });
+      expect(show(reopenedEditor, "nuinuiCAD.openCanvas") === live).toBe(true);
+      expect(graphMessages(live)).toEqual(expect.arrayContaining([expect.objectContaining({ status: "current" })]));
+      expect(native.access).not.toHaveBeenCalled();
+      expect(sourceClose.access).not.toHaveBeenCalled();
+
+      const provider = mocks.documentSymbolRegistrations[0]!.provider as vscode.DocumentSymbolProvider;
+      const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
+      const doc = reopened as unknown as vscode.TextDocument;
+      const symbols = await provider.provideDocumentSymbols(doc, cancellation);
+      expect(symbols).toEqual(expect.arrayContaining([expect.objectContaining({ name: "Probe" })]));
+      if (!hover) throw new Error("Expected the production Hover provider");
+      const rolePosition = reopened.positionAt(revised.indexOf("accent") + 1);
+      const roleHover = await hover.provideHover(doc, rolePosition as vscode.Position, cancellation);
+      expect(roleHover?.contents).toMatchObject({ value: expect.stringContaining("Theme role: accent") });
+      const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
+      expect(diagnostics.entries.get(reopened.uri.toString()) ?? []).toEqual([]);
+      b.version += 1;
+      b.setSourceText(librarySource + "// live library edit\n");
+      emitDocumentChange(b);
+      expect(canvasB.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "commitText", sourceText: b.getText(), documentVersion: b.version
+      }));
+    } finally {
+      phases.dispose();
+      for (const subscription of context.subscriptions) subscription.dispose();
+      host.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([true, false])("#2028 R2 never posts a pending evaluator outcome to a retired Canvas (success=%s)", async succeeds => {
+    const editor = editorFor();
+    setup(false, editor);
+    const panel = openPanelFor(editor);
+    let complete!: (payload: EvaluationPayload) => void;
+    let fail!: (error: Error) => void;
+    const outcome = new Promise<EvaluationPayload>((resolve, reject) => { complete = resolve; fail = reject; });
+    mocks.evaluateRust = vi.fn(() => outcome);
+    const native = enforceNativePanelLifetime(panel);
+    const pending = rawMessageHandlerFor(panel)({ type: "rustEvaluationRequest", id: 1, input: { request: "pending" } });
+    expect(mocks.evaluateRust).toHaveBeenCalledTimes(1);
+    (panel.dispose as unknown as () => void)();
+    const replacement = openPanelFor(editor);
+    if (succeeds) complete({ computedGeometry: [], errors: [] } as unknown as EvaluationPayload);
+    else fail(new Error("controlled Rust rejection"));
+    await pending;
+    expect(native.access).not.toHaveBeenCalled();
+    expect(replacement.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ id: 1 }));
+    expect(mocks.rustProcesses[0]?.dispose).not.toHaveBeenCalled();
+  });
+
+  it.each(["choosing", "issued write rejects"] as const)("#2028 R3 retires a registered Canvas while %s and its replacement copies once", async phase => {
+    const source = "nui 1\nline Edge = segment(start: (0, 0), end: (10, 0))";
+    const document = documentFor("/tmp/2028-copy.nui", "file:///tmp/2028-copy.nui", source);
+    const editor = editorFor(document);
+    setup(false, editor);
+    mocks.writeReferenceClipboard.mockClear();
+    const panel = openPanelFor(editor);
+    const reference = { base: "Edge" };
+    const leafKey = JSON.stringify([referencePickReferenceKey(reference), null]);
+    const beginCopy = async (current: TestPanel) => {
+      const receive = messageHandlerFor(current);
+      await receive({ type: "webviewReady" });
+      await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+      await receive({
+        type: "canvasReferenceCopyProof", generation: 1, incarnationId: current.incarnationId,
+        identity: {
+          generation: 1, incarnationId: current.incarnationId, hostDocumentUri: document.uri.toString(),
+          documentVersion: document.version, normalizedSource: source, runtimeElementId: "edge"
+        },
+        localLeaves: [{ key: leafKey, optionKey: "body", kind: "geometry", reference,
+          presentation: { kind: "geometry", label: "Edge", reference }, sourceText: "Edge" }]
+      });
+      current.webview.postMessage.mockResolvedValue(true);
+      await commandHandlerFor("nuinuiCAD.copyCanvasReference")?.();
+      const opened = current.webview.postMessage.mock.calls.findLast(([message]) => message.type === "canvasReferenceCopyOpen")?.[0];
+      expect(opened).toMatchObject({ requestId: 1, generation: 1 });
+      return opened as { requestId: number; generation: number };
+    };
+    const old = await beginCopy(panel);
+    const stale = rawMessageHandlerFor(panel);
+    const lifetime = enforceNativePanelLifetime(panel);
+    let rejectWrite!: (error: Error) => void;
+    let pending: Promise<{ status: string; message?: string }> | undefined;
+    if (phase === "issued write rejects") {
+      mocks.writeReferenceClipboard.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+        rejectWrite = reject;
+      }));
+      await stale({ ...old, type: "canvasReferenceCopyLeaf", leafKey });
+      pending = stale({ ...old, type: "canvasReferenceCopyConfirmed", leafKey }).then(
+        () => ({ status: "settled" }),
+        (error: unknown) => ({ status: "rejected", message: String(error) })
+      );
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Edge");
+    }
+    (panel.dispose as unknown as () => void)();
+    const replacement = openPanelFor(editor);
+    const live = await beginCopy(replacement);
+    await stale({ ...old, type: "canvasReferenceCopyLeaf", leafKey });
+    await stale({ ...old, type: "canvasReferenceCopyConfirmed", leafKey });
+    if (pending) {
+      rejectWrite(new Error("controlled clipboard denial after disposal"));
+      expect(await pending).toEqual({ status: "settled" });
+    }
+    const issued = phase === "issued write rejects" ? 1 : 0;
+    expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(issued);
+    await rawMessageHandlerFor(replacement)({ ...live, type: "canvasReferenceCopyLeaf", leafKey });
+    const confirm = { ...live, type: "canvasReferenceCopyConfirmed", leafKey };
+    await rawMessageHandlerFor(replacement)(confirm);
+    await rawMessageHandlerFor(replacement)(confirm);
+    expect(lifetime.access).not.toHaveBeenCalled();
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(Array.from({ length: issued + 1 }, () => ["Edge"]));
+  });
+
   it("returns the remaining session to its basename title after a collision is disposed", () => {
     const documentA = documentFor("/workspace/patterns/front.nui", "file:///workspace/patterns/front.nui");
     const documentB = documentFor("/workspace/archive/front.nui", "file:///workspace/archive/front.nui");
@@ -10034,10 +10342,12 @@ describe("VS Code production document lifecycle", () => {
       });
 
       let currentHandler = oldHandler;
+      let retired: ReturnType<typeof enforceNativePanelLifetime> | undefined;
       if (race === "Source changes without a version bump") {
         document.setSourceText("nui 1\n// current Source after async boundary\n");
         emitDocumentChange(document);
       } else {
+        retired = enforceNativePanelLifetime(oldPanel);
         (oldPanel.dispose as unknown as () => void)();
         const replacementPanel = openPanelFor(editor);
         currentHandler = messageHandlerFor(replacementPanel);
@@ -10048,9 +10358,14 @@ describe("VS Code production document lifecycle", () => {
       releaseAuthority(false);
       await pendingCommit;
       expect(editor.edit).not.toHaveBeenCalled();
-      expect(oldPanel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-        type: "canvasCommitResult", operationId: -301, status: "rejected"
-      }));
+      if (retired) {
+        // Fail closed without delivering a rejection to the dead transport.
+        expect(retired.access).not.toHaveBeenCalled();
+      } else {
+        expect(oldPanel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+          type: "canvasCommitResult", operationId: -301, status: "rejected"
+        }));
+      }
 
       if (race === "Source changes without a version bump") {
         await currentHandler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
