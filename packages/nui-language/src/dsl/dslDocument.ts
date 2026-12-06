@@ -5124,6 +5124,7 @@ export const compileDslDocument = (
           moduleGeometryPropertyResolver?.({ statementIndex, node }) ??
           rootGeometryValuePropertyResolver?.({ statementIndex, node }) ??
           null,
+        additionalPropertyIssue: numericConstructionInputs?.propertyIssue,
         resolveGeometryStageSelection,
         transformationRecipes: compiled.transformationRecipes,
         materializedNumericBindings: moduleScalarCompilation?.materializedNumericBindings

@@ -1,5 +1,5 @@
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
-import type { AdditionalRecordScalarPropertyResolution } from "../scalars/recordScalarLowering";
+import type { AdditionalRecordScalarPropertyResolution, RecordScalarPropertyIssue } from "../scalars/recordScalarLowering";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import type { BindingSeed, SourceNamespaceBindingResolver } from "../scalars/bindingCatalog";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
@@ -75,11 +75,10 @@ export const rootNumericConstructionInputs = ({
     if (declaration.kind !== "geometry" || !statement || ownerScopeId === undefined ||
         !include(statement, declaration.statementIndex)) return null;
     const metadata = constructionInputMetadata(statement, argument, schemaElementFor(declaration.statementIndex));
-    if (metadata.kind !== "number" || !metadata.authored?.source) return null;
-    return { declaration, metadata, ownerScopeId };
+    return { declaration, metadata, ownerScopeId, argument };
   };
-  const idFor = (owner: NonNullable<ReturnType<typeof resolve>>) =>
-    ROOT_NUMERIC_INPUT_BINDING_PREFIX + JSON.stringify([owner.declaration.statementId, owner.metadata.parameterKey]);
+  const idFor = (statementId: string, parameterKey: string) =>
+    ROOT_NUMERIC_INPUT_BINDING_PREFIX + JSON.stringify([statementId, parameterKey]);
 
   const recognize = (expression: string, index: number) => {
     if (!expression.includes(".input.")) return;
@@ -87,8 +86,8 @@ export const rootNumericConstructionInputs = ({
     for (const token of parsed.tokens) {
       if (token.kind !== "geometryProperty") continue;
       const owner = resolve(expression.slice(token.span.start, token.span.end), index);
-      if (!owner || !owner.metadata.authored) continue;
-      const id = idFor(owner);
+      if (owner?.metadata.kind !== "number" || !owner.metadata.authored?.source) continue;
+      const id = idFor(owner.declaration.statementId, owner.metadata.parameterKey);
       if (bindingSeeds.has(id)) continue;
       const statementIndex = owner.declaration.statementIndex;
       bindingSeeds.set(id, {
@@ -116,27 +115,54 @@ export const rootNumericConstructionInputs = ({
     }
   });
 
-  const resolveBinding = (source: string, statementIndex: number) => {
+  const ownerAt = (source: string, statementIndex: number) => {
     const statement = statements[statementIndex];
     if (!source.includes(".input.") || (statement?.kind !== "element" && !isScalarConst(statement))) return null;
-    const owner = resolve(source, statementIndex);
-    if (!owner) return null;
-    const id = idFor(owner);
+    return resolve(source, statementIndex);
+  };
+  const bindingFor = (owner: ReturnType<typeof ownerAt>) => {
+    if (owner?.metadata.kind !== "number" || !owner.metadata.authored?.source) return null;
+    const id = idFor(owner.declaration.statementId, owner.metadata.parameterKey);
     return bindingSeeds.has(id) ? id : null;
   };
   const resolver: SourceNamespaceBindingResolver = (source, statementIndex) => {
-    const bindingId = resolveBinding(source, statementIndex);
+    const bindingId = bindingFor(ownerAt(source, statementIndex));
     return bindingId === null ? null : { kind: "resolved", bindingId };
+  };
+  type PropertySite = {
+    statementIndex: number;
+    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  };
+  const issueFor = (owner: NonNullable<ReturnType<typeof ownerAt>>, node: PropertySite["node"]): RecordScalarPropertyIssue | null => {
+    const { metadata, argument } = owner;
+    if (metadata.kind === "geometry" || (metadata.kind === "number" && metadata.authored !== undefined)) return null;
+    const code = metadata.kind === "number" ? "construction-input-omitted" : metadata.kind === "unknown"
+      ? "construction-input-unknown" : "construction-input-unsupported";
+    const target = `${node.elementName}.input.${argument}`;
+    const message = code === "construction-input-omitted" ? `構築引数「${target}」は明示的に指定されていません。`
+      : code === "construction-input-unknown" ? `構築引数「${target}」は存在しません。`
+      : `構築引数「${target}」は数値の構築入力として参照できません。`;
+    return {
+      code, message,
+      span: { start: node.propertySpan.end - argument.length, end: node.propertySpan.end },
+      presentation: { key: `diagnostic.${code}`, parameters: { target } }
+    };
+  };
+  const propertyIssue = ({ statementIndex, node }: PropertySite): RecordScalarPropertyIssue | null => {
+    if (node.occurrenceIndex) return null;
+    const owner = ownerAt(`${node.elementName}.${node.property}`, statementIndex);
+    return owner ? issueFor(owner, node) : null;
   };
   // The initializer is authored by the producer, but its property use binds
   // to exactly the same private slot as an ordinary geometry consumer.
-  const initializerPropertyResolver = ({ statementIndex, node }: {
-    statementIndex: number;
-    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
-  }): AdditionalRecordScalarPropertyResolution | null => {
+  const initializerPropertyResolver = ({ statementIndex, node }: PropertySite): AdditionalRecordScalarPropertyResolution | null => {
     if (node.occurrenceIndex) return null;
     const name = `${node.elementName}.${node.property}`;
-    const bindingId = resolveBinding(name, statementIndex);
+    const owner = ownerAt(name, statementIndex);
+    if (!owner) return null;
+    const issue = issueFor(owner, node);
+    if (issue) return { resolution: { kind: "resolvedType", bindingId: null, type: null }, issue };
+    const bindingId = bindingFor(owner);
     if (bindingId === null) return null;
     return {
       resolution: { kind: "resolvedType", bindingId, type: { kind: "number" } },
@@ -150,5 +176,5 @@ export const rootNumericConstructionInputs = ({
       nextOrder.set(seed.statementIndex, sourceOrder + 1);
       return { ...seed, sourceOrder };
     });
-  return { bindings, initializers: [...initializers.values()], resolver, initializerPropertyResolver };
+  return { bindings, initializers: [...initializers.values()], resolver, initializerPropertyResolver, propertyIssue };
 };

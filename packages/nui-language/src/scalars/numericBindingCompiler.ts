@@ -37,7 +37,7 @@ import { createElementNameContext } from "../model/elementNames";
 import type { ScalarExpressionAst } from "./expressionAst";
 import type { ScalarExpressionResolvedGeometryTarget, ScalarExpressionResolvedReference, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationOperation, TransformationRecipe, TransformationStageSelection } from "../dsl/transformationRecipes";
-import { prepareRecordScalarExpressionFromCatalog } from "./recordScalarLowering";
+import { prepareRecordScalarExpressionFromCatalog, type RecordScalarPropertyIssue } from "./recordScalarLowering";
 import { isRootNumericConstructionInputBinding } from "../dsl/rootNumericConstructionInputs";
 import { scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput } from "./builtinGeometryArgumentResolution";
@@ -354,7 +354,7 @@ const attributeValueSpan = (statement: DslStatement, attrKey: string): DslSpan |
 
 export const compileNumericBindings = ({
   statements, elementIdByStatementIndex, elements, bindingAnalysis, spans,
-  layouts, layoutIdsByStatementIndex, includeStatement, additionalGeometryPropertyResolver,
+  layouts, layoutIdsByStatementIndex, includeStatement, additionalGeometryPropertyResolver, additionalPropertyIssue,
   resolveGeometryStageSelection, transformationRecipes, materializedNumericBindings, sourceNamespace, additionalGeometryResolver
 }: {
   statements: readonly DslStatement[];
@@ -374,6 +374,10 @@ export const compileNumericBindings = ({
     statementIndex: number;
     node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
   }) => import("./typedExpressionAst").ScalarExpressionResolvedGeometryProperty | null;
+  additionalPropertyIssue?: (input: {
+    statementIndex: number;
+    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  }) => RecordScalarPropertyIssue | null;
   resolveGeometryStageSelection?: (input: { elementId: ElementId; useStatementIndex: number; members: readonly string[] }) => TransformationStageSelection;
   /** Root recipes are supplied after transformation lowering has established
    * stable ids and operation paths. Module recipes use per-instance semantic
@@ -706,14 +710,17 @@ export const compileNumericBindings = ({
           ast: typedParsed.ast,
           statementIndex: candidate.statementIndex,
           catalog: bindingAnalysis.catalog,
-          referenceResolutions: scalarTypecheckReferences
+          referenceResolutions: scalarTypecheckReferences,
+          additionalPropertyIssue: additionalPropertyIssue
+            ? node => additionalPropertyIssue({ statementIndex: candidate.statementIndex, node })
+            : undefined
         });
         if (prepared.issues.length > 0) {
           diagnostics.push(...prepared.issues.map((issue) => diagnosticAt(
             spans,
             candidate.statement,
             { start: candidate.valueSpan.start + issue.span.start, end: candidate.valueSpan.start + issue.span.end },
-            NUMERIC_BINDING_UNRESOLVED_CODE,
+            issue.code.startsWith("construction-input-") ? issue.code : NUMERIC_BINDING_UNRESOLVED_CODE,
             issue.message,
             issue.presentation
           )));

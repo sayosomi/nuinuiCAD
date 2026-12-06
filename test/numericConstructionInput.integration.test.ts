@@ -131,6 +131,31 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it.each([
+    ["noSuchArg", "construction-input-unknown"],
+    ["enabled", "construction-input-unsupported"],
+    ["distance", "construction-input-omitted"]
+  ])("reports %s distinctly in a drawable and in a typed const", (argument, code) => {
+    for (const consumer of [
+      `point Use = onLine(from: Center.end, distance: Lower.input.${argument})`,
+      `const Use: number = Lower.input.${argument}`
+    ]) {
+      const source = [
+        "nui 1",
+        "line Center = segment(start: (0, 0), end: (100, 0))",
+        "point Lower = onLine(from: Center.end, ratio: 0.5, enabled: true)",
+        consumer,
+        ""
+      ].join("\n");
+      const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+      expect(result.status).toBe("fatal");
+      const errors = result.diagnostics.filter(d => d.severity === "error");
+      expect(errors.map(d => d.code)).toEqual([code]);
+      const member = errors[0]?.physicalSpan?.segments.map(segment => source.slice(segment.from, segment.to)).join("");
+      expect(member).toBe(argument);
+    }
+  });
+
   it("diagnoses cyclic authored inputs via the binding graph", () => {
     const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
       "nui 1",

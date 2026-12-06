@@ -138,6 +138,9 @@ export type ExternalRecordScalarAlias = {
 
 export type RecordScalarPropertyIssue = {
   code:
+    | "construction-input-unknown"
+    | "construction-input-unsupported"
+    | "construction-input-omitted"
     | "record-computed-invalid-self-member"
     | "record-field-unknown"
     | "record-field-unavailable"
@@ -1168,13 +1171,15 @@ export const prepareRecordScalarExpressionFromCatalog = ({
   statementIndex,
   catalog,
   referenceResolutions,
-  skipPropertySpanStarts = new Set<number>()
+  skipPropertySpanStarts = new Set<number>(),
+  additionalPropertyIssue
 }: {
   ast: ScalarExpressionAst;
   statementIndex: number;
   catalog: BindingCatalog;
   referenceResolutions: readonly (BindingResolution | ScalarExpressionResolvedReference)[];
   skipPropertySpanStarts?: ReadonlySet<number>;
+  additionalPropertyIssue?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => RecordScalarPropertyIssue | null;
 }): PreparedRecordScalarExpression => {
   const referencesBySpanStart = new Map<number, ScalarExpressionResolvedReference>();
   const dependencies: { bindingId: BindingId; name: string; span: DslSpan }[] = [];
@@ -1183,6 +1188,12 @@ export const prepareRecordScalarExpressionFromCatalog = ({
 
   const visitProperty = (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => {
     if (skipPropertySpanStarts.has(node.span.start)) return;
+    const issue = additionalPropertyIssue?.(node);
+    if (issue) {
+      referencesBySpanStart.set(node.span.start, { kind: "resolvedType", bindingId: null, type: null });
+      issues.push(issue);
+      return;
+    }
     const lookup = catalog.sourceNamespaceBindingResolver?.(
       `${node.elementName}.${node.property}`,
       statementIndex,
