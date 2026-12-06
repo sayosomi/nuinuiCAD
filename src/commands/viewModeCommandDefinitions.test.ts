@@ -148,9 +148,7 @@ describe("fitDrawing", () => {
     viewModeCommandDefinitions.fitDrawing.run({
       evaluation: evaluationFor([lineGeometry("root-line", { x: 0, y: 0 }, { x: 100, y: 50 })], ["root-line"]),
       getCanvasFitDrawingPresentation: () => ({
-        elements,
-        visibilityProfiles: [],
-        activeVisibilityProfileId: null
+        elements
       }),
       getCanvasViewportRect: () => ({ width: 400, height: 300 } as DOMRect)
     });
@@ -187,8 +185,8 @@ instance M = Mark()
       evaluation,
       getCanvasFitDrawingPresentation: () => ({
         elements,
-        visibilityProfiles: compiled.document.visibilityProfiles,
-        activeVisibilityProfileId: compiled.document.activeVisibilityProfileId
+
+
       }),
       getCanvasViewportRect: () => ({ width: 400, height: 300 } as DOMRect)
     });
@@ -210,8 +208,8 @@ instance M = Mark()
       evaluation,
       getCanvasFitDrawingPresentation: () => ({
         elements,
-        visibilityProfiles: [],
-        activeVisibilityProfileId: null,
+
+
         canvasLayerPresentation: {
           layers: [],
           hiddenLayerIds: new Set(),
@@ -251,8 +249,8 @@ instance M = Mark()
       evaluation,
       getCanvasFitDrawingPresentation: () => ({
         elements,
-        visibilityProfiles: [],
-        activeVisibilityProfileId: null,
+
+
         canvasLayerPresentation
       }),
       getCanvasViewportRect: () => ({ width: 400, height: 300 } as DOMRect)
@@ -278,8 +276,8 @@ instance M = Mark()
       evaluation,
       getCanvasFitDrawingPresentation: () => ({
         elements,
-        visibilityProfiles: [],
-        activeVisibilityProfileId: null,
+
+
         canvasLayerPresentation: {
           layers: [],
           hiddenLayerIds: new Set(),
@@ -293,33 +291,32 @@ instance M = Mark()
     expect(useCadUiStore.getState().canvasViewport).toEqual({ zoom: 3.36, panX: -168, panY: 0 });
   });
 
-  it("does not expand Fit bounds for a Module hidden by the active Visibility Profile", () => {
+  it("does not expand Fit bounds for a Module on a hidden Canvas Layer", () => {
     const rootLine = lineElement("root-line", { x: 0, y: 0 }, { x: 100, y: 0 });
     const visibilityGroup: CadElement = {
       id: "construction-group",
       name: "Construction",
       type: "group",
       activity: "visible",
-      visibilityRoleIds: ["construction"]
+
     };
-    const moduleLine = lineElement("profile-hidden-module-line", { x: 1000, y: 0 }, { x: 1100, y: 0 }, "visible", visibilityGroup.id);
+    const moduleLine = lineElement("layer-hidden-module-line", { x: 1000, y: 0 }, { x: 1100, y: 0 }, "visible", visibilityGroup.id);
     const elements = [rootLine, visibilityGroup, moduleLine];
     const evaluation = evaluationFor([
       lineGeometry("root-line", { x: 0, y: 0 }, { x: 100, y: 0 }),
-      lineGeometry("profile-hidden-module-line", { x: 1000, y: 0 }, { x: 1100, y: 0 })
-    ], ["root-line", "construction-group", "profile-hidden-module-line"]);
+      lineGeometry("layer-hidden-module-line", { x: 1000, y: 0 }, { x: 1100, y: 0 })
+    ], ["root-line", "construction-group", "layer-hidden-module-line"]);
 
     viewModeCommandDefinitions.fitDrawing.run({
       evaluation,
       getCanvasFitDrawingPresentation: () => ({
         elements,
-        visibilityProfiles: [{
-          id: "pattern",
-          name: "Pattern",
-          defaultRoleVisible: true,
-          roleVisibility: { construction: false }
-        }],
-        activeVisibilityProfileId: "pattern"
+        canvasLayerPresentation: {
+        layers: [],
+        hiddenLayerIds: new Set(["layer:hidden"]),
+        layerIdByElementId: new Map([["layer-hidden-module-line", "layer:hidden"]]),
+        unmappedModuleDrawableIds: new Set()
+      }
       }),
       getCanvasViewportRect: () => ({ width: 400, height: 300 } as DOMRect)
     });
@@ -338,8 +335,8 @@ instance M = Mark()
     ], ["pick-left", "pick-right"]);
     const getCanvasFitDrawingPresentation = vi.fn(() => ({
       elements: candidateElements,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null
+
+
     }));
 
     viewModeCommandDefinitions.fitDrawing.run({
@@ -382,8 +379,8 @@ instance M = Mark()
     const hostElements = [pointElement("host-left", 0, 0), pointElement("host-right", 100, 50)];
     const getCanvasFitDrawingPresentation = vi.fn(() => ({
       elements: hostElements,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null
+
+
     }));
 
     viewModeCommandDefinitions.fitDrawing.run({
@@ -437,8 +434,8 @@ instance M = Mark()
       evaluation: evaluationFor([textGeometry()], ["text"]),
       getCanvasFitDrawingPresentation: () => ({
         elements: [textElement()],
-        visibilityProfiles: [],
-        activeVisibilityProfileId: null
+
+
       }),
       getCanvasViewportRect: () => ({ width: 400, height: 300 } as DOMRect)
     });

@@ -39,8 +39,8 @@ describe("useCanvasOverlayData", () => {
       pointPickCandidates: [],
       viewportSize: { width: 500, height: 400 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       resolveImageSourceUrl
     }));
 
@@ -90,8 +90,8 @@ describe("useCanvasOverlayData", () => {
       pointPickCandidates,
       viewportSize: { width: 500, height: 400 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       resolveImageSourceUrl: (sourcePath) => sourcePath
     }));
 
@@ -129,8 +129,8 @@ describe("useCanvasOverlayData", () => {
       pointPickCandidates,
       viewportSize: { width: 500, height: 400 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       resolveImageSourceUrl: (sourcePath) => sourcePath
     }));
     expect(result.current.overlayPointPickCandidates).toEqual([]);
@@ -164,8 +164,8 @@ describe("useCanvasOverlayData", () => {
       pointPickCandidates: [],
       viewportSize: { width: 500, height: 400 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       showCanvasPoints: false,
       resolveImageSourceUrl: (sourcePath) => sourcePath
     }));
@@ -180,8 +180,8 @@ describe("useCanvasOverlayData", () => {
       pointPickCandidates,
       viewportSize: { width: 500, height: 400 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       showCanvasPoints: false,
       resolveImageSourceUrl: (sourcePath) => sourcePath
     }));
@@ -225,8 +225,8 @@ describe("useCanvasOverlayData", () => {
       pointPickCandidates: [],
       viewportSize: { width: 500, height: 400 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       resolveImageSourceUrl: (sourcePath) => sourcePath
     }));
 
@@ -265,8 +265,8 @@ describe("useCanvasOverlayData", () => {
       pointPickCandidates: [],
       viewportSize: { width: 500, height: 400 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       moduleMaterialization,
       resolveImageSourceUrl: (sourcePath) => sourcePath
     }));
@@ -305,8 +305,8 @@ describe("useCanvasOverlayData", () => {
       pointPickCandidates: [],
       viewportSize: { width: 500, height: 400 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       resolveImageSourceUrl: (sourcePath) => sourcePath
     }));
 
@@ -337,8 +337,8 @@ describe("useCanvasOverlayData", () => {
       pointPickCandidates: [],
       viewportSize: { width: 500, height: 400 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       resolveImageSourceUrl: (sourcePath) => sourcePath
     }));
 
@@ -377,8 +377,8 @@ describe("useCanvasOverlayData", () => {
       }],
       viewportSize: { width: 500, height: 400 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       resolveImageSourceUrl: (sourcePath) => sourcePath
     }));
 
@@ -410,8 +410,8 @@ describe("useCanvasOverlayData", () => {
         pointPickCandidates,
         viewportSize: { width: 500, height: 400 },
         canvasViewport: { panX: 0, panY: 0, zoom },
-        visibilityProfiles: [],
-        activeVisibilityProfileId: null,
+
+
         resolveImageSourceUrl: (sourcePath) => sourcePath,
       }),
       { initialProps: { sourceElements: elements, zoom: 0.25 } },
@@ -474,8 +474,8 @@ describe("useCanvasOverlayData", () => {
       pointPickCandidates: [],
       viewportSize: { width: 500, height: 400 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       resolveImageSourceUrl: (sourcePath) => sourcePath
     }));
 

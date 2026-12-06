@@ -18,7 +18,6 @@ import type {
   ElementId,
   EvaluationResult,
   PointAnchor,
-  VisibilityProfile
 } from "../types/geometry";
 import type { SelectionSnapshot } from "../state/cadDocumentStore";
 import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
@@ -110,8 +109,6 @@ export type CanvasHostAdapter = {
   canvasTheme: CanvasTheme;
   canvasGridSettings?: CanvasGridSettings;
   presentation?: CanvasPresentation;
-  visibilityProfiles: VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   moduleSemanticContext: ModuleSemanticCandidateContext;
   /** Presentation-only materialization; canonical semantic context remains root-owned. */
   canvasModuleMaterialization?: CanvasModuleMaterialization;

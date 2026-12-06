@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
-import { defaultVisibilityProfile } from "@nuinuicad/nui-language";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import type { CadElement, ComputedGeometry, EvaluationResult } from "../types/geometry";
 import { canvasNavigationContainerTarget } from "./canvasNavigationContainerTarget";
@@ -38,7 +37,6 @@ const materialization = (instanceId: string, descendantIds: string[]): ModuleMat
   evaluationLimitIndex: undefined
 });
 
-const profile = defaultVisibilityProfile();
 const layerPresentation = (hiddenLayerIds: ReadonlySet<string>): CanvasLayerPresentation => ({
   layers: [],
   hiddenLayerIds,
@@ -69,8 +67,8 @@ const targetFor = ({
   evaluationIsCurrent,
   moduleMaterialization,
   canvasLayerPresentation,
-  visibilityProfiles: [profile],
-  activeVisibilityProfileId: profile.id
+
+
 });
 
 describe("canvasNavigationContainerTarget", () => {
@@ -182,32 +180,28 @@ describe("canvasNavigationContainerTarget", () => {
     }
   );
 
-  it("keeps activity and visibility-profile gates authoritative with layer projection", () => {
+  it("keeps activity gates authoritative with Layer projection", () => {
     const elements: CadElement[] = [
       element("group", "group"),
-      { ...element("role-group", "group", "group"), visibilityRoleIds: ["construction"] } as CadElement,
+      { ...element("role-group", "group", "group"),  } as CadElement,
       element("visible", "freePoint", "group"),
       element("inactive", "freePoint", "group", "hidden"),
-      element("profile-hidden", "freePoint", "role-group")
+      element("layer-hidden", "freePoint", "role-group")
     ];
     const evaluation = evaluationFor([
       point("visible", 5, 10),
       point("inactive", -100, -100),
-      point("profile-hidden", 100, 100)
+      point("layer-hidden", 100, 100)
     ]);
-    const visibilityProfile = {
-      id: "draft",
-      name: "Draft",
-      defaultRoleVisible: true,
-      roleVisibility: { construction: false }
-    };
     const sharedInput = {
       runtimeElementIds: ["group"],
       elements,
       evaluation,
       evaluationIsCurrent: true,
-      visibilityProfiles: [visibilityProfile],
-      activeVisibilityProfileId: "draft"
+      canvasLayerPresentation: {
+        ...layerPresentation(new Set(["layer:back"])),
+        layerIdByElementId: new Map([["layer-hidden", "layer:back"]])
+      }
     };
 
     expect(canvasNavigationContainerTarget(sharedInput)).toEqual({
@@ -218,8 +212,8 @@ describe("canvasNavigationContainerTarget", () => {
     expect(canvasNavigationContainerTarget({
       ...sharedInput,
       canvasLayerPresentation: {
-        ...layerPresentation(new Set(["layer:front"])),
-        layerIdByElementId: new Map([["visible", "layer:front"]])
+        ...layerPresentation(new Set(["layer:front", "layer:back"])),
+        layerIdByElementId: new Map([["visible", "layer:front"], ["layer-hidden", "layer:back"]])
       }
     })).toEqual({ status: "no-renderable-geometry" });
   });

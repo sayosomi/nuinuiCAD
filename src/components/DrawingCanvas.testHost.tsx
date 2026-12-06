@@ -46,8 +46,6 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
     const canonicalElements = useCadDocumentStore((state) => state.elements);
     const evaluationLimitIndex = useCadDocumentStore((state) => state.evaluationLimitIndex);
     const compiledDocumentRevision = useCadDocumentStore((state) => state.compiledDocumentRevision);
-    const visibilityProfiles = useCadDocumentStore((state) => state.visibilityProfiles);
-    const activeVisibilityProfileId = useCadDocumentStore((state) => state.activeVisibilityProfileId);
     const moduleMaterialization = useCadDocumentStore((state) => state.doc.moduleMaterialization);
     const moduleSemanticAnalysis = useCadDocumentStore((state) => state.doc.moduleSemanticAnalysis);
     const sourceLexicalNamespace = useCadDocumentStore((state) => state.doc.sourceLexicalNamespace);
@@ -83,17 +81,13 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
       elements,
       canonicalElements,
       evaluationLimitIndex,
-      visibilityProfiles,
-      activeVisibilityProfileId,
       moduleSemanticContext,
       canvasLayerSourceDocuments: []
     }), [
-      activeVisibilityProfileId,
       canonicalElements,
       elements,
       evaluationLimitIndex,
       moduleSemanticContext,
-      visibilityProfiles
     ]);
 
     const canvasPresentation = useRevisionCoherentCanvasPresentation({
@@ -110,8 +104,6 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
       evaluationLimitIndex: canvasPresentation.evaluationLimitIndex,
       compiledDocumentRevision,
       canvasTheme: LEGACY_CANVAS_THEME,
-      visibilityProfiles: canvasPresentation.visibilityProfiles,
-      activeVisibilityProfileId: canvasPresentation.activeVisibilityProfileId,
       moduleSemanticContext: canvasPresentation.moduleSemanticContext,
       selectedElementId,
       selectedElementIds,

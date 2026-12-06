@@ -284,7 +284,7 @@ describe("Canvas host image authority", () => {
     const { result } = renderHook(() => useCanvasOverlayData({
       evaluation, elements, selectedElementId: null, pointPickCandidates: [],
       viewportSize: { width: 200, height: 100 }, canvasViewport: viewport,
-      visibilityProfiles: [], activeVisibilityProfileId: null,
+
       resolveImageSourceUrl: (source) => canvasImageSourceUrl(source, resources)
     }));
     const images: HTMLImageElement[] = [];

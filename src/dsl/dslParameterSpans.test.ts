@@ -27,7 +27,7 @@ const refs: CadElement[] = [
 
 const resolvers = (elements: CadElement[]): DslApplyArgsResolvers => ({
   index: createNameIndex([...refs, ...elements]), line: 1, elementsForExpressions: [...refs, ...elements],
-  nameContext: createElementNameContext([...refs, ...elements]), visibilityRoles: [{ id: "seam", name: "縫い代" }], createIntermediateId: createDefaultIntermediateId,
+  nameContext: createElementNameContext([...refs, ...elements]),  createIntermediateId: createDefaultIntermediateId,
 });
 
 const isContainerElementType = (elementType: Nui1CanonicalElementStatement["elementType"]) =>

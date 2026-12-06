@@ -4859,7 +4859,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
         const { hostAdapter, evaluation } = drawingSurface.props!;
         const input = {
           elements: hostAdapter.elements, evaluation,
-          visibilityProfiles: hostAdapter.visibilityProfiles, activeVisibilityProfileId: hostAdapter.activeVisibilityProfileId,
+
           canvasLayerPresentation: hostAdapter.canvasLayerPresentation
         };
         const visible = effectiveCanvasVisibleElementIds(input);

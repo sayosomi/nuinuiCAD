@@ -130,14 +130,11 @@ describe("module definition compilation guard", () => {
     expect(parsed.statements.some((statement) => (statement as { kind: string }).kind === "atStop")).toBe(false);
   });
 
-  it("does not apply module-body global settings or treat module nui as a duplicate header", () => {
+  it("does not treat module nui as a duplicate header", () => {
     const source = [
       "nui 1",
       "module M() {",
       "  nui 1",
-      "  role inner (name: \"Inner\")",
-      "  view hiddenView (default: false)",
-      "  activeView hiddenView",
       "}",
       "point Root = coordinate(x: 0, y: 0)"
     ].join("\n");
@@ -145,8 +142,6 @@ describe("module definition compilation guard", () => {
 
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.diagnostics.some((diagnostic) => diagnostic.message.includes("文書の先頭に1つだけ"))).toBe(false);
-    expect(compiled.document?.visibilityRoles).toEqual([]);
-    expect(compiled.document?.visibilityProfiles).toHaveLength(1);
   });
 
   it("does not leak module text-template or property-reference errors into runtime compilation", () => {

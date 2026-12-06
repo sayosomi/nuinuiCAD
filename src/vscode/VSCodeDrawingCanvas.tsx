@@ -258,8 +258,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const currentSourceRevision = useCadDocumentStore((state) => state.currentSourceRevision);
     const evaluationLimitIndex = useCadDocumentStore((state) => state.evaluationLimitIndex);
     const compiledDocumentRevision = useCadDocumentStore((state) => state.compiledDocumentRevision);
-    const visibilityProfiles = useCadDocumentStore((state) => state.visibilityProfiles);
-    const activeVisibilityProfileId = useCadDocumentStore((state) => state.activeVisibilityProfileId);
     const moduleMaterialization = useCadDocumentStore((state) => state.doc.moduleMaterialization);
     const moduleSemanticAnalysis = useCadDocumentStore((state) => state.doc.moduleSemanticAnalysis);
     const sourceLexicalNamespace = useCadDocumentStore((state) => state.doc.sourceLexicalNamespace);
@@ -437,8 +435,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const presentationEvaluationLimitIndex = multiDocumentRuntimePresentation
       ? multiDocumentRuntimePresentation.evaluationLimitIndex
       : evaluationLimitIndex;
-    const presentationVisibilityProfiles = multiDocumentRuntimePresentation?.visibilityProfiles ?? visibilityProfiles;
-    const presentationActiveVisibilityProfileId = multiDocumentRuntimePresentation?.activeVisibilityProfileId ?? activeVisibilityProfileId;
     const moduleSemanticContext = useMemo(() => ({
       moduleMaterialization,
       moduleSemanticAnalysis,
@@ -574,8 +570,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         ? multiDocumentRuntimePresentation.sourceEditing?.compiled
         : rejectedRootOnlyPresentation ? undefined : compiledDocument,
       evaluationLimitIndex: presentationEvaluationLimitIndex,
-      visibilityProfiles: presentationVisibilityProfiles,
-      activeVisibilityProfileId: presentationActiveVisibilityProfileId,
       moduleSemanticContext,
       canvasLayerSourceDocuments: suppressUnverifiedGeometry ? [] : multiDocumentRuntimePresentation?.layerSourceDocuments ?? [],
       canvasLayerMaterialization: suppressUnverifiedGeometry || rejectedRootOnlyPresentation
@@ -587,9 +581,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canonicalElements,
       compiledDocument,
       elements,
-      presentationActiveVisibilityProfileId,
       presentationEvaluationLimitIndex,
-      presentationVisibilityProfiles,
       multiDocumentRuntimePresentation,
       rejectedRootOnlyPresentation,
       moduleMaterialization,
@@ -907,12 +899,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const generatedEligibility = useMemo(() => generatedIndex ? canvasGeneratedSelectionEligibility({
       elements: canvasPresentation.elements,
       evaluation,
-      visibilityProfiles: canvasPresentation.visibilityProfiles,
-      activeVisibilityProfileId: canvasPresentation.activeVisibilityProfileId,
       canvasLayerPresentation,
       showCanvasPoints
-    }, generatedIndex) : null, [canvasLayerPresentation, canvasPresentation.activeVisibilityProfileId,
-      canvasPresentation.elements, canvasPresentation.visibilityProfiles, evaluation, generatedIndex, showCanvasPoints]);
+    }, generatedIndex) : null, [canvasLayerPresentation,
+      canvasPresentation.elements, evaluation, generatedIndex, showCanvasPoints]);
     const currentGeneratedEligibility = useCadUiStore(state => state.generatedCanvasSelectionEligibility);
     const generatedHits = useMemo(() => generatedEligibility && currentGeneratedEligibility
       ? new Map([...currentGeneratedEligibility].filter(([id, proof]) => generatedEligibility.get(id)?.frame === proof.frame))
@@ -1511,12 +1501,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         ...(commandId === "fitDrawing" ? {
           getCanvasFitDrawingPresentation: () => pick ? ({
             elements: pickDocument?.elements ?? canvasPresentation.elements,
-            visibilityProfiles: pickDocument?.visibilityProfiles ?? canvasPresentation.visibilityProfiles,
-            activeVisibilityProfileId: pickDocument?.activeVisibilityProfileId ?? canvasPresentation.activeVisibilityProfileId
           }) : ({
             elements: canvasPresentation.elements,
-            visibilityProfiles: canvasPresentation.visibilityProfiles,
-            activeVisibilityProfileId: canvasPresentation.activeVisibilityProfileId,
             canvasLayerPresentation
           })
         } : {}),
@@ -1741,8 +1727,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasModalMode,
       presentation: canvasPresentationAdapter,
       canvasLayerPresentation,
-      visibilityProfiles: canvasPresentation.visibilityProfiles,
-      activeVisibilityProfileId: canvasPresentation.activeVisibilityProfileId,
       moduleSemanticContext: canvasPresentation.moduleSemanticContext,
       canvasModuleMaterialization: canvasPresentation.canvasModuleMaterialization,
       selectedElementId,
@@ -2089,8 +2073,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           canvasTheme={canvasTheme}
           elements={referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements}
           evaluation={referencePickCandidateSnapshot?.evaluation ?? canvasPresentation.renderEvaluation}
-          visibilityProfiles={referencePickCandidateSnapshot?.compiled.document?.visibilityProfiles ?? canvasPresentation.visibilityProfiles}
-          activeVisibilityProfileId={referencePickCandidateSnapshot?.compiled.document?.activeVisibilityProfileId ?? canvasPresentation.activeVisibilityProfileId}
           canvasLayerPresentation={canvasLayerPresentation}
           session={referencePickSession}
           rankPointHits={rankReferencePickPointHits}

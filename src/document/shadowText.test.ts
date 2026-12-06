@@ -211,9 +211,9 @@ describe("safeGenerateShadowFromModel", () => {
     } as unknown as CadElement;
     const afterDoc: DslDocumentData = {
       elements: [danglingElement],
-      visibilityRoles: [],
-      visibilityProfiles: [{ id: "default", name: "通常", defaultRoleVisible: true, roleVisibility: {} }],
-      activeVisibilityProfileId: "default",
+
+
+
       layouts: [],
       printOutputs: [],
       svgOutputs: [],

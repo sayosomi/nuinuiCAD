@@ -19,8 +19,8 @@ describe("createElementPresentationStatusIndex", () => {
       elements: state.elements,
       evaluation: emptyEvaluationResult(state.elements),
       groupFoldById: new Map(),
-      visibilityProfiles: state.visibilityProfiles,
-      activeVisibilityProfileId: state.activeVisibilityProfileId
+
+
     });
 
     const hidden = state.elements.find((element) => element.name === "Hidden")!;
@@ -30,7 +30,6 @@ describe("createElementPresentationStatusIndex", () => {
   });
 
   it("does not project occurrence-owned geometry value errors onto drawable elements or groups", () => {
-    const state = initialCadDocumentState();
     const elements = [
       { id: "group", name: "G", type: "group" as const, activity: "visible" as const },
       { id: "point", name: "P", type: "freePoint" as const, activity: "visible" as const, parentGroupId: "group", x: 0, y: 0 }
@@ -45,8 +44,8 @@ describe("createElementPresentationStatusIndex", () => {
         }]
       },
       groupFoldById: new Map(),
-      visibilityProfiles: state.visibilityProfiles,
-      activeVisibilityProfileId: state.activeVisibilityProfileId
+
+
     });
 
     expect(status.get(elements[1]!.id)?.hasError).toBe(false);

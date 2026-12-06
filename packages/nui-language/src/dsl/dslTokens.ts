@@ -83,7 +83,7 @@ export const unquoteDslString = (value: string) => {
 
 /** A single character allowed in an unquoted bare DSL name/token - anything
  * but whitespace && DSL-structural punctuation. User-authored names
- * (element names, visibility role names, ...) are frequently non-ASCII
+ * (element and Layer names) are frequently non-ASCII
  * (Japanese), so this is deliberately not limited to ASCII identifier
  * characters. */
 export const isBareDslIdentifierChar = (value: string) => /[^\s"'#=()[\]{},;:]/.test(value);

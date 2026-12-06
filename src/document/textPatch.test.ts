@@ -111,9 +111,9 @@ const BASE_SOURCE = [
   "// legacy palette source removed",
   "// retained source-noise line",
   "",
-  'role seam (name: "縫い代")',
-  "view 通常 (default: true, seam: false)",
-  "activeView 通常",
+  "layer seam",
+  "// Layer source anchor",
+  "// Canvas visibility is transient",
   "",
   "// 本体",
   "group G {",
@@ -390,7 +390,7 @@ describe("textPatch 要素の挿入", () => {
   });
 
   it("要素セクションが空の文書への挿入はセクションを新設する", () => {
-    const source = ["nui 1", "", 'role seam (name: "縫い代")'].join("\n");
+    const source = ["nui 1", "", "layer seam"].join("\n");
     const { patched } = applyChange(source, (document) => ({
       ...document,
       elements: [makeElement("point Z = coordinate(x: 9, y: 9)")],
@@ -399,7 +399,7 @@ describe("textPatch 要素の挿入", () => {
     expect(patched.split("\n")).toEqual([
       "nui 1",
       "",
-      'role seam (name: "縫い代")',
+      "layer seam",
       "",
       "point Z = coordinate(",
       "  x: 9,",
@@ -663,72 +663,6 @@ describe("textPatch リネーム伝播", () => {
 
 });
 
-describe("textPatch 非要素セクション", () => {
-
-  it("visibility line rewrites keep a full-source block-comment close before activeView code", () => {
-    const source = [
-      "nui 1",
-      'role seam (name: "縫い代")',
-      "view 通常 (default: true, seam: false)",
-      "view 印刷 (default: true, seam: true)",
-      "/* keep active-view note",
-      "*/ activeView 通常",
-      "point A = coordinate(x: 0, y: 0)"
-    ].join("\n");
-    const { patched } = applyChange(source, (document) => ({
-      ...document,
-      activeVisibilityProfileId: document.visibilityProfiles.find((profile) => profile.name === "印刷")!.id
-    }));
-
-    expect(patched).toContain("/* keep active-view note\n*/ activeView 印刷");
-  });
-
-
-  it("ロール追加は各view行を個別に書き換え、行間コメントを保存する", () => {
-    const source = [
-      "nui 1",
-      'role seam (name: "縫い代")',
-      "view 通常 (default: true, seam: false)",
-      "// ビュー間コメント",
-      "view 印刷 (default: true, seam: true)",
-      "activeView 通常",
-      "point A = coordinate(x: 0, y: 0)"
-    ].join("\n");
-    const { patched } = applyChange(source, (document) => ({
-      ...document,
-      visibilityRoles: [...document.visibilityRoles, { id: "guide", name: "ガイド" }],
-      visibilityProfiles: document.visibilityProfiles.map((profile) => ({
-        ...profile,
-        roleVisibility: { ...profile.roleVisibility, guide: profile.defaultRoleVisible }
-      }))
-    }));
-    expect(patched).toContain('role guide (name: "ガイド")');
-    expect(patched).toContain("// ビュー間コメント");
-    expect(patched).toContain("view 通常 (default: true, seam: false, guide: true)");
-    expect(patched).toContain("view 印刷 (default: true, seam: true, guide: true)");
-  });
-
-  it("activeView の切替はその行だけを書き換える", () => {
-    const source = [
-      "nui 1",
-      'role seam (name: "縫い代")',
-      "view 通常 (default: true, seam: false)",
-      "view 印刷 (default: true, seam: true)",
-      "activeView 通常",
-      "point A = coordinate(x: 0, y: 0)"
-    ].join("\n");
-    const { patched, splices, newDocument } = applyChange(source, (document) => ({
-      ...document,
-      activeVisibilityProfileId: document.visibilityProfiles.find((profile) => profile.name === "印刷")!.id
-    }));
-    expect(newDocument.activeVisibilityProfileId).toBe("印刷");
-    expect(splices).toHaveLength(1);
-    expect(splices[0]).toMatchObject({ startLine: 5, endLine: 5 });
-    expect(patched).toContain("activeView 印刷");
-  });
-
-});
-
 describe("diffDocuments", () => {
   it("update / insert / delete / move と非要素フラグを要約する", () => {
     const old = compileDslDocument(BASE_SOURCE);
@@ -745,7 +679,7 @@ describe("diffDocuments", () => {
           ),
         inserted
       ],
-      activeVisibilityProfileId: document.activeVisibilityProfileId,
+
       evaluationLimitIndex: document.evaluationLimitIndex
     };
     const diff = diffDocuments(document, next);
@@ -754,7 +688,6 @@ describe("diffDocuments", () => {
     expect(kinds.get(elementByName(document, "C").id)).toBe("delete");
     expect(kinds.get(inserted.id)).toBe("insert");
     expect(kinds.has(group.id)).toBe(false);
-    expect(diff.visibility).toBe(false);
   });
 
   it("ungroup を membersKept 付きの delete として要約する", () => {

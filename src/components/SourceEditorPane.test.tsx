@@ -7,7 +7,6 @@ import { initialCadDocumentState, useCadDocumentStore, type DocumentMutationResu
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import type { CadElement } from "../types/geometry";
 import { SourceEditorPane } from "./SourceEditorPane";
-import { VisibilityProfileSettingsDialog } from "./VisibilityProfilePanel";
 
 describe("SourceEditorPane", () => {
   beforeEach(() => {
@@ -76,19 +75,12 @@ describe("SourceEditorPane", () => {
   });
 
 
-  it("opens visibility profile settings from the header button", () => {
-    const screen = render(
-      <>
-        <SourceEditorPane />
-        <VisibilityProfileSettingsDialog />
-      </>
-    );
+  it("does not offer the retired visibility profile settings", () => {
+    const screen = render(<SourceEditorPane />);
 
     expect(globalScreen.queryByRole("dialog", { name: "表示プロファイル" })).not.toBeInTheDocument();
 
-    fireEvent.click(globalScreen.getByRole("button", { name: "表示プロファイル" }));
-
-    expect(globalScreen.getByRole("dialog", { name: "表示プロファイル" })).toBeInTheDocument();
+    expect(globalScreen.queryByRole("button", { name: "表示プロファイル" })).not.toBeInTheDocument();
     screen.unmount();
   });
 

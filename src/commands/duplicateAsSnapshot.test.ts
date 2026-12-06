@@ -1,6 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
-  defaultVisibilityProfile,
   emptyDocument,
   queryDslCanvasSourceDefinition,
   queryDslDocumentSymbols
@@ -81,8 +80,8 @@ const selectedLines = [
 ];
 
 const presentation = {
-  visibilityProfiles: [defaultVisibilityProfile()],
-  activeVisibilityProfileId: defaultVisibilityProfile().id,
+
+
   showCanvasPoints: true
 };
 

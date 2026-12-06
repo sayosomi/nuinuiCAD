@@ -4,15 +4,10 @@ import {
   groupStateByElementId,
   type GroupFoldById
 } from "@nuinuicad/nui-language";
-import {
-  effectiveVisibleElementIdsForProfile,
-  visibilityProfileById
-} from "@nuinuicad/nui-language";
 import type {
   CadElement,
   ElementId,
   EvaluationResult,
-  VisibilityProfile
 } from "../types/geometry";
 
 /** Shared element-state semantics for the Source Editor rail && read-only Inspector. */
@@ -22,7 +17,6 @@ export type ElementPresentationStatus = {
   hasWarning: boolean;
   hiddenSelf: boolean;
   hiddenByGroup: boolean;
-  hiddenByProfile: boolean;
   disabledSelf: boolean;
   disabledByGroup: boolean;
   conditionInactive: boolean;
@@ -55,18 +49,12 @@ export const createElementPresentationStatusIndex = ({
   elements,
   evaluation,
   groupFoldById,
-  visibilityProfiles,
-  activeVisibilityProfileId
 }: {
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
   groupFoldById: GroupFoldById;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string;
 }) => {
   const groupStates = groupStateByElementId([...elements], groupFoldById);
-  const profile = visibilityProfileById([...visibilityProfiles], activeVisibilityProfileId);
-  const profileVisible = effectiveVisibleElementIdsForProfile({ elements: [...elements], profile });
   const baseVisible = evaluation.effectiveVisibleElementIds ?? effectiveVisibleElementIds([...elements]);
   const enabled = evaluation.effectiveEnabledElementIds ?? effectiveEnabledElementIds([...elements]);
   const conditionInactive = evaluation.conditionInactiveElementIds ?? new Set<ElementId>();
@@ -81,7 +69,6 @@ export const createElementPresentationStatusIndex = ({
       hasWarning: warningIds.has(element.id),
       hiddenSelf: element.visible === false || element.activity === "hidden",
       hiddenByGroup: Boolean(groupState?.hiddenByGroupId),
-      hiddenByProfile: element.activity === "visible" && !groupState?.hiddenByGroupId && !profileVisible.has(element.id),
       disabledSelf: element.enabled === false || element.activity === "disabled",
       disabledByGroup: Boolean(groupState?.disabledByGroupId),
       conditionInactive: conditionInactive.has(element.id),

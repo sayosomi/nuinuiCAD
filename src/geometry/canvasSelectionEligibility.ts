@@ -4,7 +4,6 @@ import type {
   CadElement,
   ElementId,
   EvaluationResult,
-  VisibilityProfile
 } from "../types/geometry";
 import { canvasPresentationEligibleElementIds } from "./canvasDrawingBounds";
 import { groupCanvasGeometry } from "./groupCanvasGeometry";
@@ -26,24 +25,18 @@ export const canvasSelectionEligibleElementIds = ({
   elements,
   evaluation,
   moduleMaterialization,
-  visibilityProfiles,
-  activeVisibilityProfileId,
   showCanvasPoints,
   canvasLayerPresentation
 }: {
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
   moduleMaterialization?: Pick<ModuleMaterialization, "instanceBaseGeometrySnapshots">;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   showCanvasPoints: boolean;
   canvasLayerPresentation?: CanvasLayerPresentation;
 }): Set<ElementId> => {
   const ordinaryIds = canvasPresentationEligibleElementIds({
     elements,
     evaluation,
-    visibilityProfiles: [...visibilityProfiles],
-    activeVisibilityProfileId,
     showCanvasPoints,
     canvasLayerPresentation
   });
@@ -54,8 +47,6 @@ export const canvasSelectionEligibleElementIds = ({
       groupId: element.id,
       elements,
       evaluation,
-      visibilityProfiles: [...visibilityProfiles],
-      activeVisibilityProfileId,
       canvasLayerPresentation
     });
     if (geometry?.renderableDescendantIds.length && geometry.bounds) {
@@ -74,8 +65,6 @@ export const canvasSelectionEligibleElementIds = ({
       elements,
       evaluation,
       moduleMaterialization,
-      visibilityProfiles: [...visibilityProfiles],
-      activeVisibilityProfileId,
       canvasLayerPresentation
     });
     if (geometry?.descendantIds.some((descendantId) => ordinaryIds.has(descendantId))) {

@@ -16,7 +16,6 @@ import { createCadElementId } from "../model/cadIds";
 import type { ElementId } from "../types/geometry";
 import type { TypedDependencyGraph } from "../scalars/typedDependencyGraph";
 import { NUMERIC_BINDING_UNRESOLVED_CODE } from "../scalars/numericBindingCompiler";
-import { defaultVisibilityProfile } from "../model/visibilityProfiles";
 import { applyLineSplices, buildTextPatch, UnappliedTextPatchError, type LineSplice } from "./textPatch";
 import { reconcileStatements } from "./statementReconciler";
 import { zipAssignedElementIds } from "./shadowText";
@@ -424,9 +423,6 @@ export const regenerateCanonicalFromModel = (
 const emptyFileSnapshot = (): DslDocumentData => ({
   elements: [],
   modifiers: [],
-  visibilityRoles: [],
-  visibilityProfiles: [defaultVisibilityProfile()],
-  activeVisibilityProfileId: defaultVisibilityProfile().id,
   layouts: [],
   printOutputs: [],
   svgOutputs: [],

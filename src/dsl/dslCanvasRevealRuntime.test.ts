@@ -156,7 +156,7 @@ const revealability = (
 ) => ({
   effectiveVisibleElementIds: new Set(options.visible ?? allIds),
   effectiveEnabledElementIds: new Set(options.enabled ?? allIds),
-  profileVisibleElementIds: new Set(options.profile ?? allIds),
+
   selectionEligibleElementIds: new Set(options.selectionEligible ?? allIds)
 });
 
@@ -275,7 +275,7 @@ describe("queryDslCanvasRevealRuntimeTarget", () => {
       hiddenLayerIds: new Set()
     });
     const selectionEligibleElementIds = canvasPresentationEligibleElementIds({
-      elements, evaluation, visibilityProfiles: [], activeVisibilityProfileId: null,
+      elements, evaluation,
       canvasLayerPresentation, showCanvasPoints: true
     });
     expect(allIds.every(id => id && selectionEligibleElementIds.has(id))).toBe(true);

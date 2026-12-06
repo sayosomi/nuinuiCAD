@@ -9,9 +9,6 @@ import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 const activitySource = [
   "nui 1",
   "point Ordinary = coordinate(x: 7, y: 8)",
-  "role seam (name: \"seam\")",
-  "view Draft (default: false, seam: false)",
-  "activeView Draft",
   "point HiddenSelf = coordinate(x: 0, y: 0, visible: false)",
   "point DisabledSelf = coordinate(x: 1, y: 1, enabled: false)",
   "group HiddenGroup (visible: false) {",
@@ -19,9 +16,6 @@ const activitySource = [
   "}",
   "group DisabledGroup (enabled: false) {",
   "  point DisabledByGroup = coordinate(x: 3, y: 3)",
-  "}",
-  "group ProfileGroup (roles: [seam]) {",
-  "  point HiddenByProfile = coordinate(x: 4, y: 4)",
   "}",
   "if (false) {",
   "  point ConditionInactive = coordinate(x: 5, y: 5)",
@@ -34,7 +28,7 @@ const activitySource = [
 ].join("\n");
 
 describe("#1840 controls for native Source fade removal", () => {
-  it("preserves shared authored, inherited, view and conditional activity", () => {
+  it("preserves shared authored, inherited and conditional activity", () => {
     const snapshot = createLanguageAnalysisSession(activitySource).runtimeEvaluationSnapshot();
     if (!snapshot) throw new Error("expected exact-current compiled Source");
     const { compiled } = snapshot;
@@ -46,8 +40,8 @@ describe("#1840 controls for native Source fade removal", () => {
       elements: document.elements,
       evaluation,
       groupFoldById: new Map(),
-      visibilityProfiles: document.visibilityProfiles,
-      activeVisibilityProfileId: document.activeVisibilityProfileId
+
+
     });
     const statusFor = (name: string) => {
       const element = document.elements.find(item => item.name === name);
@@ -59,7 +53,6 @@ describe("#1840 controls for native Source fade removal", () => {
 
     expect(statusFor("HiddenSelf")).toMatchObject({ hiddenSelf: true, disabledSelf: false });
     expect(statusFor("HiddenByGroup")).toMatchObject({ hiddenByGroup: true, disabledByGroup: false });
-    expect(statusFor("HiddenByProfile")).toMatchObject({ hiddenByProfile: true });
     expect(statusFor("MultiHidden")).toMatchObject({ hiddenSelf: true });
     expect(statusFor("DisabledSelf")).toMatchObject({ disabledSelf: true, isEvaluated: false });
     expect(statusFor("DisabledByGroup")).toMatchObject({ disabledByGroup: true, isEvaluated: false });

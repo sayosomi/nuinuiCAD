@@ -168,7 +168,6 @@ textarea {
 
 .source-editor-pane .cm-eval-hidden-by-group,
 .source-editor-pane .cm-eval-hidden-self,
-.source-editor-pane .cm-eval-hidden-by-profile,
 .source-editor-pane .cm-eval-disabled-by-group,
 .source-editor-pane .cm-eval-disabled-self,
 .source-editor-pane .cm-eval-condition-inactive {
@@ -679,16 +678,6 @@ textarea {
   white-space: nowrap;
 }
 
-.visibility-profile-open-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 30px;
-  padding: 5px 7px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
 .document-status {
   display: flex;
   flex-wrap: wrap;
@@ -791,68 +780,6 @@ textarea {
 .panel-section {
   border-top: 1px solid #d9dbd3;
   padding-top: 14px;
-}
-
-.visibility-profile-panel {
-  display: grid;
-  gap: 10px;
-}
-
-.visibility-profile-controls {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px;
-}
-
-.visibility-profile-actions,
-.visibility-role-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.visibility-profile-actions {
-  grid-column: 1 / -1;
-}
-
-.visibility-profile-actions button,
-.visibility-add-role-button,
-.visibility-role-toggle,
-.visibility-role-delete {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  border: 1px solid #c8cec2;
-  border-radius: 6px;
-  background: #ffffff;
-  color: #252622;
-  padding: 6px 8px;
-  font: inherit;
-  font-size: 12px;
-}
-
-.visibility-profile-actions svg,
-.visibility-add-role-button svg,
-.visibility-role-toggle svg,
-.visibility-role-delete svg {
-  width: 14px;
-  height: 14px;
-}
-
-.visibility-role-list {
-  display: grid;
-  gap: 6px;
-}
-
-.visibility-role-row input {
-  min-width: 0;
-  flex: 1;
-  border: 1px solid #c8cec2;
-  border-radius: 6px;
-  padding: 6px 8px;
-  font: inherit;
-  font-size: 13px;
 }
 
 .visibility-role-toggle,
@@ -1147,7 +1074,6 @@ textarea {
 }
 
 .palette-settings-backdrop,
-.visibility-profile-settings-backdrop,
 .selection-color-picker-backdrop,
 .rename-element-backdrop,
 .image-import-backdrop {
@@ -1162,7 +1088,6 @@ textarea {
 }
 
 .palette-settings,
-.visibility-profile-settings,
 .selection-color-picker,
 .rename-element-dialog,
 .image-import-dialog {
@@ -1188,27 +1113,17 @@ textarea {
   width: min(460px, 100%);
 }
 
-.visibility-profile-settings {
-  width: min(560px, 100%);
-}
-
 .image-import-dialog {
   grid-template-rows: auto minmax(0, 1fr);
   width: min(460px, 100%);
 }
 
 .palette-settings-body,
-.visibility-profile-settings-body,
 .selection-color-picker-list,
 .image-import-form {
   min-height: 0;
   overflow: auto;
   padding: 14px 16px;
-}
-
-.visibility-profile-settings-body .visibility-profile-panel {
-  border-top: 0;
-  padding-top: 0;
 }
 
 .image-import-form,

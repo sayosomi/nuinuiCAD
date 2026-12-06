@@ -21,7 +21,6 @@ export type DslCanvasRevealFailureReason =
 export type DslCanvasRevealRuntimeOmissionCause =
   | "hidden"
   | "disabled"
-  | "profile-excluded"
   | "runtime-target-unavailable";
 
 export type DslCanvasRevealOwnerFallbackCause =

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { ModuleMaterialization, ModuleMaterializationSnapshot } from "@nuinuicad/nui-language";
-import { defaultVisibilityProfile } from "@nuinuicad/nui-language";
 import type { CadElement, ComputedGeometry, EvaluationResult } from "../types/geometry";
 import { moduleInstanceCanvasGeometry } from "./moduleInstanceCanvasGeometry";
 
@@ -69,7 +68,6 @@ const image = (elementId: string): ComputedGeometry => ({
   heightMm: 10
 });
 
-const profiles = [defaultVisibilityProfile()];
 
 const geometryFor = ({
   instanceId,
@@ -86,8 +84,8 @@ const geometryFor = ({
   elements,
   evaluation,
   moduleMaterialization: materialization,
-  visibilityProfiles: profiles,
-  activeVisibilityProfileId: profiles[0]!.id
+
+
 });
 
 describe("moduleInstanceCanvasGeometry", () => {

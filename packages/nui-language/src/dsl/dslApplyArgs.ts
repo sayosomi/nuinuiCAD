@@ -17,7 +17,7 @@ import { descendantIdsForGroup } from "../model/groups";
 import type { ElementNameContext } from "../model/elementNames";
 import { dslValueTypeForParameterDefinition, findParameterDefinition } from "../parameters/parameterDefinitions";
 import { setParameterValue } from "../parameters/parameterAccess";
-import type { CadElement, ElementId, NumericValue, VisibilityRole } from "../types/geometry";
+import type { CadElement, ElementId, NumericValue } from "../types/geometry";
 import {
   resolveAnchor as resolveAnchorFromDsl,
   resolveEndpoint as resolveEndpointFromDsl,
@@ -27,7 +27,7 @@ import {
 import type { RuntimeGeometryInputTarget } from "./moduleGeometryRuntimeLowering";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
-import { splitDslList, unquoteDslString } from "./dslTokens";
+import { unquoteDslString } from "./dslTokens";
 import type { DslDiagnostic, DslSpan } from "./dslTypes";
 import type { ScannedArg } from "./dslArgScanner";
 import { commonArgSpecs, type DslArgSpec, type DslConstructionSpec } from "./dslConstructions";
@@ -148,7 +148,6 @@ export type DslApplyArgsResolvers = DslGeometryResolverOverrides & {
   line: number;
   elementsForExpressions: CadElement[];
   nameContext: ElementNameContext;
-  visibilityRoles?: readonly VisibilityRole[];
   createIntermediateId: () => ElementId;
   normalizeNumeric?: (source: string, currentElement: CadElement) => NumericValue;
   majorVersion?: DslMajorVersion;
@@ -224,10 +223,7 @@ const normalArgs = (spec: DslConstructionSpec, args: readonly ScannedArg[]) => {
   return byName;
 };
 
-const roleIdFor = (roles: readonly VisibilityRole[], token: string) => {
-  const value = unquoteDslString(token);
-  return roles.find((role) => role.id === value || role.name === value)?.id ?? value;
-};
+
 
 export type GeometryLineConsumerPolicy = "readOnly" | "identityMutation";
 
@@ -764,14 +760,6 @@ export const applyArgs = (
         break;
       }
     }
-  }
-
-  const roles = byName.get("roles");
-  if (roles && next.type === "group") {
-    next = {
-      ...next,
-      visibilityRoleIds: splitDslList(roles.value).map((token) => roleIdFor(resolvers.visibilityRoles ?? [], token)),
-    };
   }
 
   const intermediates = byName.get("intermediates");

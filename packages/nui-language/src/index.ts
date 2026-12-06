@@ -48,7 +48,6 @@ export * from "./model/elementFactory";
 export * from "./model/elementNames";
 export * from "./model/pointAnchors";
 export * from "./model/dependencies";
-export * from "./model/visibilityProfiles";
 export * from "./parameters/parameterDefinitions";
 export * from "./parameters/parameterAccess";
 export * from "./geometry/numericExpressions";

@@ -44,7 +44,7 @@ describe("indexGeneratedCanvasSelection", () => {
     const visible = new Set(evaluation.effectiveVisibleElementIds ?? evaluation.computedGeometry.keys());
     visible.delete(first);
     const input = { elements, evaluation: { ...evaluation, effectiveVisibleElementIds: visible },
-      showCanvasPoints: true, visibilityProfiles: [], activeVisibilityProfileId: null };
+      showCanvasPoints: true,   };
     expect([...canvasGeneratedSelectionEligibility(input, index).values()].map(proof => proof.ordinal)).toEqual([1, 2, 3]);
     expect(canvasGeneratedSelectionEligibility({ ...input, showCanvasPoints: false }, index).size).toBe(0);
     expect(rows.every(row => !canvasPresentationEligibleElementIds(input).has(row.generatedElementId))).toBe(true);

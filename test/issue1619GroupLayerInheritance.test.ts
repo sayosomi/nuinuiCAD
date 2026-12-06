@@ -86,6 +86,7 @@ describe("#1619 Slice A Group layer inheritance", () => {
     const serialized = serializeDocumentToDsl(compiled.document!, 1);
     expect(serialized).toContain("group Outer in seam {");
     expect(serialized).toContain("group Inner in outline {");
+    expect(serialized).not.toMatch(/^\s*(?:role|view|activeView)\s/m);
     expect(errors(compile(serialized).compiled)).toEqual([]);
   });
 
@@ -189,7 +190,7 @@ describe("#1619 Slice A Group layer inheritance", () => {
       "style Hidden {",
       "  visible: false,",
       "}",
-      "group G [Hidden] in seam (roles: [], visible: true, enabled: false) {",
+      "group G [Hidden] in seam (visible: true, enabled: false) {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}"
     ].join("\n"));

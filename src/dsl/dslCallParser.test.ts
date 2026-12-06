@@ -48,7 +48,7 @@ describe("DSL nui 1 call parser", () => {
 
   it("parses container headers with inline and following braces", () => {
     expect(parse("group 前身頃 {").statement).toMatchObject({ category: "group", name: "前身頃", opensBlock: true });
-    expect(parse("group 前身頃 (roles: [seam]) {").statement).toMatchObject({ category: "group", opensBlock: true });
+    expect(parse("group 前身頃 (visible: true) {").statement).toMatchObject({ category: "group", opensBlock: true });
     expect(parse("if (見返し > 0)", true).statement).toMatchObject({ category: "if", opensBlock: true, payloadSpans: { condition: { start: 4, end: 11 } } });
     expect(parse("for i in range(min: 0, max: 2, step: 1) {").statement).toMatchObject({ category: "for", opensBlock: true });
     expect(messages("if (x > 0)").join("\n")).toContain("ブロック");

@@ -432,18 +432,14 @@ const sourceReferenceForGeneratedRootCandidate = (
 const candidateVisibility = (
   elements: readonly CadElement[],
   evaluation: EvaluationResult,
-  compiled: CompiledDslDocument,
   includeHidden: boolean
 ) => {
   const sourceElements = [...elements];
   const enabled = evaluation.effectiveEnabledElementIds ?? effectiveEnabledElementIds(sourceElements);
   const evaluated = evaluation.evaluatedElementIds;
-  const document = compiled.document!;
   const canvasVisible = effectiveCanvasVisibleElementIds({
     elements: sourceElements,
     evaluation,
-    visibilityProfiles: document.visibilityProfiles,
-    activeVisibilityProfileId: document.activeVisibilityProfileId
   });
   return (elementId: ElementId, geometryId = elementId, requireGeometryVisibility = false) =>
     (enabled.has(elementId) || enabled.has(geometryId)) &&
@@ -850,7 +846,7 @@ export const referencePickCandidates = ({
   for (const entry of materialization?.executionStatements ?? []) {
     entriesByRuntimeId.set(entry.runtimeElementId, entry);
   }
-  const isVisible = candidateVisibility(elements, evaluation, compiled, includeHidden);
+  const isVisible = candidateVisibility(elements, evaluation, includeHidden);
   const moduleSemanticContext: ModuleSemanticCandidateContext | null = materialization
     ? {
         moduleMaterialization: materialization,

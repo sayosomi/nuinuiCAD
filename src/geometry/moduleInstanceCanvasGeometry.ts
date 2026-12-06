@@ -3,7 +3,6 @@ import type {
   CadElement,
   ElementId,
   EvaluationResult,
-  VisibilityProfile
 } from "../types/geometry";
 import type { CanvasDrawingBounds } from "./canvasDrawingBounds";
 import { evaluationWithCanvasPresentationVisibility } from "./canvasDrawingBounds";
@@ -22,8 +21,6 @@ type ModuleInstanceCanvasGeometryInput = {
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
   moduleMaterialization?: Pick<ModuleMaterialization, "instanceBaseGeometrySnapshots">;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   canvasLayerPresentation?: CanvasLayerPresentation;
 };
 
@@ -37,8 +34,6 @@ export const moduleInstanceCanvasGeometry = ({
   elements,
   evaluation,
   moduleMaterialization,
-  visibilityProfiles,
-  activeVisibilityProfileId,
   canvasLayerPresentation
 }: ModuleInstanceCanvasGeometryInput): ModuleInstanceCanvasGeometry | null => {
   const snapshot = moduleMaterialization?.instanceBaseGeometrySnapshots.find(
@@ -48,8 +43,6 @@ export const moduleInstanceCanvasGeometry = ({
   const presentationEvaluation = evaluationWithCanvasPresentationVisibility({
     elements,
     evaluation,
-    visibilityProfiles,
-    activeVisibilityProfileId,
     canvasLayerPresentation
   });
 
@@ -59,8 +52,6 @@ export const moduleInstanceCanvasGeometry = ({
       descendantIds: snapshot.descendantIds,
       elements,
       evaluation: presentationEvaluation,
-      visibilityProfiles,
-      activeVisibilityProfileId
     })
   };
 };

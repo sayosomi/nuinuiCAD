@@ -110,13 +110,13 @@ describe("DSL parser unnamed statements", () => {
   // always require a block, so the closest equivalent is an unnamed group
   // header carrying an argument before its (mandatory) block.
   it("parses unnamed statements when the keyword is followed by attributes", () => {
-    const parsed = parseDsl(["group (roles: [seam]) {", "}"].join("\n"));
+    const parsed = parseDsl(["group (visible: true) {", "}"].join("\n"));
     expect(parsed.diagnostics).toEqual([]);
     expect(parsed.statements[0]).toMatchObject({ kind: "group", name: "" });
   });
 
   it("keeps named statements named", () => {
-    const parsed = parseDsl(["group 前身頃 (roles: [seam]) {", "}"].join("\n"));
+    const parsed = parseDsl(["group 前身頃 (visible: true) {", "}"].join("\n"));
     expect(parsed.diagnostics).toEqual([]);
     expect(parsed.statements[0]).toMatchObject({ kind: "group", name: "前身頃" });
   });
@@ -125,7 +125,7 @@ describe("DSL parser unnamed statements", () => {
 describe("DSL parser blocks", () => {
   it("accepts a multi-line block header followed by its own opening-brace line", () => {
     const parsed = parseDsl([
-      "group A (roles: [seam]",
+      "group A (visible: true",
       ")",
       "{",
       "  point P = coordinate(x: 0, y: 0)",

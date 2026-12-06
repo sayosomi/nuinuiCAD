@@ -40,7 +40,7 @@ describe("lexical Layer reference completion (#1581)", () => {
 
   it("classifies complete and incomplete Group layer headers with lexical candidates", () => {
     const setup = "nui 1\nlayer outline\nlayer seam\ngroup Outer {\n  layer local\n";
-    for (const site of ["group Inner in | {", "group Inner [Ink] in | (roles: [seam]) {"]) {
+    for (const site of ["group Inner in | {", "group Inner [Ink] in | (visible: true) {"]) {
       const { source, result } = query(setup + site + "\n}");
       const cursor = (setup + site + "\n}").indexOf("|");
       expect(result?.category).toBe("layerReference");

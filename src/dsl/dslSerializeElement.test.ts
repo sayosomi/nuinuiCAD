@@ -171,9 +171,9 @@ describe("DSL nui 1 element serializer", () => {
   });
 
   it("writes group, if, and for headers without block braces", () => {
-    const group = { ...minimal("group"), visibilityRoleIds: ["seam"] };
+    const group = minimal("group");
     expect(serializeElementStatementBlock(group, documentDslRefs([...referenceElements, group]))).toEqual({
-      header: `group ${group.name} (roles: [seam])`, args: [], close: null, argumentSeparator: "comma",
+      header: `group ${group.name}`, args: [], close: null, argumentSeparator: "comma",
     });
     const conditional = minimal("conditionalGroup");
     const loop = minimal("forGroup");

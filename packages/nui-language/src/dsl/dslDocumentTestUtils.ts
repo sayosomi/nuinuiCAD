@@ -1,5 +1,4 @@
 import { expect } from "vitest";
-import { defaultVisibilityProfile } from "../model/visibilityProfiles";
 import { createElementNameContext, resolveElementName } from "../model/elementNames";
 import type { CadElement, ElementId, PointAnchor, Layout } from "../types/geometry";
 import { compileDslToElements } from "./dslCompiler";
@@ -23,9 +22,6 @@ const TEST_DEFAULT_DSL_MAJOR_VERSION: DslMajorVersion = NEW_DOCUMENT_DSL_MAJOR_V
 export const emptyDocument = (): DslDocumentData => ({
   elements: [],
   modifiers: [],
-  visibilityRoles: [],
-  visibilityProfiles: [defaultVisibilityProfile()],
-  activeVisibilityProfileId: defaultVisibilityProfile().id,
   layouts: [],
   printOutputs: [],
   svgOutputs: [],
@@ -113,8 +109,6 @@ export const comparableLayouts = (layouts: readonly Layout[] | undefined, elemen
 export const expectSemanticallyEqualDocuments = (a: DslDocumentData, b: DslDocumentData) => {
   expect(normalizeForComparison(a.elements)).toEqual(normalizeForComparison(b.elements));
   expect(a.modifiers ?? []).toEqual(b.modifiers ?? []);
-  expect(a.visibilityRoles).toEqual(b.visibilityRoles);
-  expect(a.visibilityProfiles).toEqual(b.visibilityProfiles);
   expect(a.evaluationLimitIndex).toBe(b.evaluationLimitIndex);
   expect(a.layouts.length).toBe(b.layouts.length);
 };
@@ -146,8 +140,6 @@ export const dslFlatTextForElements = (elements: CadElement[]): string =>
     {
       ...emptyDocument(),
       elements,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: ""
     },
     TEST_DEFAULT_DSL_MAJOR_VERSION,
     { preserveElementOrder: true }
@@ -164,9 +156,6 @@ export const roundTrip = (source: string) => {
     elements: first.elements,
     transformationRecipes: first.transformationRecipes ?? [],
     modifiers: first.modifiers ?? [],
-    visibilityRoles: first.visibilityRoles ?? [],
-    visibilityProfiles: first.visibilityProfiles?.length ? first.visibilityProfiles : [defaultVisibilityProfile()],
-    activeVisibilityProfileId: first.activeVisibilityProfileId ?? defaultVisibilityProfile().id,
     layouts: first.layouts ?? [],
     printOutputs: first.printOutputs ?? [],
     svgOutputs: first.svgOutputs ?? [],

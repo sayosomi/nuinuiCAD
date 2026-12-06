@@ -585,8 +585,8 @@ describe("renderCanvasGeometry", () => {
     const selectionIds = canvasSelectionEligibleElementIds({
       elements: [owner],
       evaluation,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       showCanvasPoints: true
     });
     const hit = hitTestCanvasGeometry({

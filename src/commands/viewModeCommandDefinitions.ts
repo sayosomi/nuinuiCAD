@@ -27,15 +27,9 @@ const fitDrawing = (context?: CommandContext) => {
   const evaluation = context?.evaluation;
   if (!evaluation) return;
   const elements = presentation ? presentation.elements : effectiveElements(documentState);
-  const visibilityProfiles = presentation ? presentation.visibilityProfiles : documentState.visibilityProfiles;
-  const activeVisibilityProfileId = presentation
-    ? presentation.activeVisibilityProfileId
-    : documentState.activeVisibilityProfileId;
   const drawing = {
     elements,
     evaluation,
-    visibilityProfiles,
-    activeVisibilityProfileId,
     canvasLayerPresentation: presentation?.canvasLayerPresentation
   };
   const bounds = presentation?.canvasLayerPresentation
@@ -199,25 +193,6 @@ export const viewModeCommandDefinitions = {
     id: "closeShortcutSettings",
     label: "ショートカット設定を閉じる",
     run: () => useCadUiStore.getState().setShowShortcutSettings(false)
-  },
-  openVisibilityProfileSettings: {
-    id: "openVisibilityProfileSettings",
-    label: "表示プロファイルを開く",
-    palette: {
-      order: 45.2,
-      keywords: ["visibility", "profile", "role", "表示", "プロファイル", "ロール", "設定"]
-    },
-    run: () => {
-      useCadUiStore.setState({
-        showVisibilityProfileSettings: true,
-        showCommandPalette: false
-      });
-    }
-  },
-  closeVisibilityProfileSettings: {
-    id: "closeVisibilityProfileSettings",
-    label: "表示プロファイルを閉じる",
-    run: () => useCadUiStore.getState().setShowVisibilityProfileSettings(false)
   },
   openCommandRibbonSettings: {
     id: "openCommandRibbonSettings",

@@ -3,7 +3,6 @@ import type {
   CadElement,
   ElementId,
   EvaluationResult,
-  VisibilityProfile
 } from "../types/geometry";
 import { evaluationWithCanvasPresentationVisibility } from "./canvasDrawingBounds";
 import type { CanvasDrawingBounds } from "./canvasDrawingBounds";
@@ -21,8 +20,6 @@ type GroupCanvasGeometryInput = {
   groupId: ElementId;
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   canvasLayerPresentation?: CanvasLayerPresentation;
 };
 
@@ -31,8 +28,6 @@ export const groupCanvasGeometry = ({
   groupId,
   elements,
   evaluation,
-  visibilityProfiles,
-  activeVisibilityProfileId,
   canvasLayerPresentation
 }: GroupCanvasGeometryInput): GroupCanvasGeometry | null => {
   const group = elements.find((element) => element.id === groupId);
@@ -40,8 +35,6 @@ export const groupCanvasGeometry = ({
   const presentationEvaluation = evaluationWithCanvasPresentationVisibility({
     elements,
     evaluation,
-    visibilityProfiles,
-    activeVisibilityProfileId,
     canvasLayerPresentation
   });
 
@@ -51,8 +44,6 @@ export const groupCanvasGeometry = ({
       descendantIds: descendantIdsForGroup([...elements], groupId),
       elements,
       evaluation: presentationEvaluation,
-      visibilityProfiles,
-      activeVisibilityProfileId
     })
   };
 };

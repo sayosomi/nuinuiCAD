@@ -37,12 +37,7 @@ export type GeneratedDoc = {
 export const generateDocumentSource = (params: GeneratedDocParams): GeneratedDoc => {
   const sections: string[][] = [];
   sections.push(["nui 1"]);
-  sections.push([
-    'role seam (name: "縫い代")',
-    "view 通常 (default: true, seam: false)",
-    "view 印刷 (default: true, seam: true)",
-    "activeView 通常"
-  ]);
+  sections.push(["layer seam"]);
 
   const elementLines: string[] = [];
   for (let index = 0; index < params.pointCount; index += 1) {
@@ -147,7 +142,6 @@ export type RandomOp = {
     | "move"
     | "reparent"
     | "evaluationLimitMove"
-    | "profileToggle"
     | "layoutEdit";
   a: number;
   b: number;
@@ -442,30 +436,6 @@ export const applyRandomOp = (document: DslDocumentData, op: RandomOp): AppliedO
         insertedIds: [],
         description: "evaluationLimitMove"
       };
-
-    case "profileToggle": {
-      const profile = pick(document.visibilityProfiles, op.a);
-      const role = pick(document.visibilityRoles, op.b);
-      if (!profile || !role) return fallbackUpdate();
-      return {
-        document: {
-          ...document,
-          visibilityProfiles: document.visibilityProfiles.map((item) =>
-            item.id === profile.id
-              ? {
-                  ...item,
-                  roleVisibility: {
-                    ...item.roleVisibility,
-                    [role.id]: !(item.roleVisibility[role.id] ?? item.defaultRoleVisible)
-                  }
-                }
-              : item
-          )
-        },
-        insertedIds: [],
-        description: `profileToggle ${profile.id}/${role.id}`
-      };
-    }
 
     case "layoutEdit": {
       const layout = pick(document.layouts, op.a);

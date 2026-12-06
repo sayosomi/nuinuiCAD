@@ -339,8 +339,8 @@ const multiDocumentRuntimePublicationFor = (
         evaluationLimitIndex: elements.length
       }
     },
-    visibilityProfiles: [],
-    activeVisibilityProfileId: "",
+
+
     modulePresentation: {
       instanceBaseGeometrySnapshots: [],
       layerSourceDocuments: [],
@@ -5104,8 +5104,6 @@ describe("VSCodeApp Canvas history coordinator", () => {
       activity: element.activity
     }));
     const beforeModifiers = useCadDocumentStore.getState().modifiers;
-    const beforeVisibilityProfiles = useCadDocumentStore.getState().visibilityProfiles;
-    const beforeActiveVisibilityProfileId = useCadDocumentStore.getState().activeVisibilityProfileId;
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
@@ -5125,8 +5123,6 @@ describe("VSCodeApp Canvas history coordinator", () => {
     }
     expect(useCadDocumentStore.getState().elements.map((element) => ({ id: element.id, activity: element.activity }))).toEqual(beforeElements);
     expect(useCadDocumentStore.getState().modifiers).toEqual(beforeModifiers);
-    expect(useCadDocumentStore.getState().visibilityProfiles).toEqual(beforeVisibilityProfiles);
-    expect(useCadDocumentStore.getState().activeVisibilityProfileId).toBe(beforeActiveVisibilityProfileId);
     expect(useCadUiStore.getState().canvasViewport).toEqual(beforeViewport);
   });
 

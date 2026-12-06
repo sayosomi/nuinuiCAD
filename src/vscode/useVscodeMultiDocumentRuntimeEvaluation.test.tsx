@@ -36,8 +36,8 @@ const snapshotFor = (graphRevision: number, elementId: string): VscodeMultiDocum
       evaluationLimitIndex: 1
     }
   },
-  visibilityProfiles: [],
-  activeVisibilityProfileId: "",
+
+
   modulePresentation: {
     instanceBaseGeometrySnapshots: [],
     layerSourceDocuments: [],

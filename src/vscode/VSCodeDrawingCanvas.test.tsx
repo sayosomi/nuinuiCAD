@@ -326,8 +326,8 @@ const graphForGroupImageFixture = () => {
     rootSourceRevision: 7,
     elements,
     evaluationLimitIndex: undefined,
-    visibilityProfiles: [],
-    activeVisibilityProfileId: "default",
+
+
     moduleMaterialization: {
       instanceBaseGeometrySnapshots: [],
       originByRuntimeElementId: new Map<ElementId, CanvasModuleOrigin>([
@@ -908,8 +908,8 @@ describe("VSCodeDrawingCanvas adapter", () => {
       rootSourceRevision: 7,
       elements,
       evaluationLimitIndex: undefined,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: "default",
+
+
       moduleMaterialization: {
         instanceBaseGeometrySnapshots: [],
         originByRuntimeElementId: new Map<ElementId, CanvasModuleOrigin>([
@@ -943,8 +943,8 @@ describe("VSCodeDrawingCanvas adapter", () => {
       pointPickCandidates: [],
       viewportSize: { width: 640, height: 480 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: graphPresentation.visibilityProfiles,
-      activeVisibilityProfileId: graphPresentation.activeVisibilityProfileId,
+
+
       resolveImageSourceUrl: adapter.resolveImageSourceUrl
     }));
 
@@ -995,8 +995,8 @@ describe("VSCodeDrawingCanvas adapter", () => {
       pointPickCandidates: [],
       viewportSize: { width: 640, height: 480 },
       canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-      visibilityProfiles: fixture.graphPresentation.visibilityProfiles,
-      activeVisibilityProfileId: fixture.graphPresentation.activeVisibilityProfileId,
+
+
       resolveImageSourceUrl: adapter.resolveImageSourceUrl
     }));
     const overlayUrls = Object.fromEntries(
@@ -1211,8 +1211,8 @@ export module Probe(x: number) {
       rootSourceRevision: 7,
       elements: [importedMarker],
       evaluationLimitIndex: undefined,
-      visibilityProfiles: rootGraphDocument.document!.visibilityProfiles,
-      activeVisibilityProfileId: rootGraphDocument.document!.activeVisibilityProfileId,
+
+
       moduleMaterialization,
       revealMaterialization,
       layerSourceDocuments: [rootLayerSource, importedLayerSource]
@@ -1247,9 +1247,9 @@ instance N = probe::Probe(x: 10)
       elements: staleDocument.document.elements,
       transformationRecipes: staleDocument.document.transformationRecipes ?? [],
       modifiers: staleDocument.document.modifiers ?? [],
-      visibilityRoles: staleDocument.document.visibilityRoles ?? [],
-      visibilityProfiles: staleDocument.document.visibilityProfiles,
-      activeVisibilityProfileId: staleDocument.document.activeVisibilityProfileId,
+
+
+
       layouts: staleDocument.document.layouts ?? [],
       printOutputs: staleDocument.document.printOutputs ?? [],
       svgOutputs: staleDocument.document.svgOutputs ?? [],

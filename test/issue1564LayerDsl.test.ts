@@ -439,8 +439,8 @@ describe("#1564 source layers", () => {
     const visibleIds = effectiveCanvasVisibleElementIds({
       elements: document.elements,
       evaluation,
-      visibilityProfiles: document.visibilityProfiles,
-      activeVisibilityProfileId: document.activeVisibilityProfileId,
+
+
       canvasLayerPresentation: filtered
     });
 

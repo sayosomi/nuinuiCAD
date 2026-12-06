@@ -33,16 +33,10 @@ reference rather than a second place to edit parser behavior.
 | `for` | `dsl-ref:statement:for` |
 <!-- dsl-ref:statement:place -->
 | `place` | `dsl-ref:statement:place` |
-<!-- dsl-ref:statement:role -->
-| `role` | `dsl-ref:statement:role` |
 <!-- dsl-ref:statement:extract -->
 | `extract` | `dsl-ref:statement:extract` |
 <!-- dsl-ref:statement:transformCopy -->
 | `transformCopy` | `dsl-ref:statement:transformCopy` |
-<!-- dsl-ref:statement:view -->
-| `view` | `dsl-ref:statement:view` |
-<!-- dsl-ref:statement:activeView -->
-| `activeView` | `dsl-ref:statement:activeView` |
 <!-- dsl-ref:statement:layout -->
 | `layout` | `dsl-ref:statement:layout` |
 <!-- dsl-ref:statement:print -->

@@ -8,7 +8,6 @@ export type DslNameSelection = {
 };
 
 const nameBearingKeywords = new Set([
-  "activeView",
   "arc",
   "curve",
   "element",
@@ -17,10 +16,8 @@ const nameBearingKeywords = new Set([
   "point",
   "layout",
   "print",
-  "role",
   "svg",
   "text",
-  "view"
 ]);
 
 type TokenRange = {

@@ -23,7 +23,7 @@ import type {
   SourceExecutionUnit
 } from "@nuinuicad/nui-language";
 import type { ProvenMissingSegmentEndpoints } from "../geometry/rustEvaluationEligibility";
-import type { VisibilityProfile, CadElement, ElementId } from "../types/geometry";
+import type { CadElement, ElementId } from "../types/geometry";
 import type { CanvasModuleMaterialization } from "@nuinuicad/nui-language";
 import { canvasLayerSourceDocumentFor } from "../model/canvasLayerPresentation";
 import type { CanvasLayerSourceDocument } from "../model/canvasLayerPresentation";
@@ -120,8 +120,6 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
   rootSourceRevision: number;
   sourceElementRuntimeIdsByStatementIndex?: readonly (readonly [number, string])[];
   preparedRustEvaluation: PreparedRustEvaluation;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string;
   modulePresentation: {
     instanceBaseGeometrySnapshots: readonly ModuleMaterializationSnapshot[];
     layerSourceDocuments: readonly CanvasLayerSourceDocument[];
@@ -162,8 +160,6 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   rootSourceRevision: number;
   elements: CadElement[];
   evaluationLimitIndex: number | undefined;
-  visibilityProfiles: VisibilityProfile[];
-  activeVisibilityProfileId: string;
   moduleMaterialization: CanvasModuleMaterialization;
   layerSourceDocuments: readonly CanvasLayerSourceDocument[];
   revealMaterialization?: ModuleMaterialization;
@@ -599,8 +595,6 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
       rootDocumentId: String(graph.rootDocumentId),
       rootSourceRevision: graph.rootSource.sourceRevision,
       preparedRustEvaluation,
-      visibilityProfiles: document.document.visibilityProfiles.map((profile) => ({ ...profile })),
-      activeVisibilityProfileId: document.document.activeVisibilityProfileId,
       modulePresentation: {
         instanceBaseGeometrySnapshots: [],
         layerSourceDocuments: [rootLayerSourceDocument],
@@ -620,8 +614,6 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
     rootDocumentId: String(graph.rootDocumentId),
     rootSourceRevision: graph.rootSource.sourceRevision,
     preparedRustEvaluation,
-    visibilityProfiles: document.document.visibilityProfiles.map((profile) => ({ ...profile })),
-    activeVisibilityProfileId: document.document.activeVisibilityProfileId,
     modulePresentation: {
       instanceBaseGeometrySnapshots: materialization.instanceBaseGeometrySnapshots.map((snapshot) => ({
         instanceId: snapshot.instanceId,
@@ -728,8 +720,6 @@ export const projectVscodeMultiDocumentCanvasIdentity = ({
         evaluationLimitIndex: document.document.evaluationLimitIndex
       })
     ),
-    visibilityProfiles: document.document.visibilityProfiles.map((profile) => ({ ...profile })),
-    activeVisibilityProfileId: document.document.activeVisibilityProfileId,
     modulePresentation: {
       instanceBaseGeometrySnapshots: [],
       layerSourceDocuments: [canvasLayerSourceDocumentFor({
@@ -758,8 +748,6 @@ export const canvasRuntimePresentationFor = (
     rootSourceRevision: snapshot.rootSourceRevision,
     elements: snapshot.preparedRustEvaluation.input.elements,
     evaluationLimitIndex: snapshot.preparedRustEvaluation.input.evaluationLimitIndex,
-    visibilityProfiles: [...snapshot.visibilityProfiles],
-    activeVisibilityProfileId: snapshot.activeVisibilityProfileId,
     layerSourceDocuments: [...snapshot.modulePresentation.layerSourceDocuments],
     moduleMaterialization: {
       instanceBaseGeometrySnapshots: snapshot.modulePresentation.instanceBaseGeometrySnapshots,

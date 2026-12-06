@@ -1,6 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { RefObject } from "react";
-import { Layers3 } from "lucide-react";
 import { SourceEditorController } from "../editor/sourceEditorController";
 import type { SourceEditorHandle, SourceEvaluationPublication } from "../editor/sourceEditorTypes";
 import type { DslDiagnostic, DslDiagnosticNavigationTarget } from "@nuinuicad/nui-language";
@@ -12,7 +11,6 @@ import { DocumentDiagnostics } from "./DocumentDiagnostics";
 import { SourceRibbonDock } from "./SourceRibbonDock";
 import { SourceEditorContextMenu, type SourceEditorContextMenuState } from "./SourceEditorContextMenu";
 import { SourceSearchPanel } from "./SourceSearchPanel";
-import { dispatchCommand } from "../commands/commands";
 import type { ElementId } from "../types/geometry";
 
 type SourceEditorPaneProps = {
@@ -177,16 +175,6 @@ export const SourceEditorPane = forwardRef<SourceEditorHandle, SourceEditorPaneP
   return (
     <div className="source-editor-pane-wrapper" data-source-editor-scope="true" inert={inert || undefined}>
       <header className="source-editor-header">
-        <div className="source-editor-header-actions">
-          <button
-            type="button"
-            className="visibility-profile-open-button"
-            onClick={() => dispatchCommand("openVisibilityProfileSettings")}
-          >
-            <Layers3 size={15} aria-hidden="true" />
-            <span className="source-editor-icon-button-label">表示プロファイル</span>
-          </button>
-        </div>
         <p className="document-status" title={currentFilePath ?? "未保存"}>
           <span>{fileNameFromPath(currentFilePath)}</span>
           {dirtySinceSave ? <span className="document-dirty">未保存の変更</span> : null}

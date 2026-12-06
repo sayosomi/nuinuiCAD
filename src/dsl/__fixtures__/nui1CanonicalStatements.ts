@@ -30,7 +30,7 @@ export const nui1CanonicalElementStatements: readonly Nui1CanonicalElementStatem
   { key: "cornerRadiusArcLine", elementType: "cornerRadiusArcLine", construction: "corner", minimal: "arc cornerRadiusArcLine-default-min = corner(end1: AB.start, end2: CD.start, radius: 10, index: 0)", populated: "arc populated = corner(end1: AB.end, end2: AB.end, radius: 12, index: 12)" },
   { key: "text", elementType: "text", construction: "label", minimal: "text text-default-min = label(text: \"テキスト\", anchor: none, size: 3)", populated: "text populated = label(text: \"populated\", anchor: A, size: 12)" },
   { key: "image", elementType: "image", construction: "image", minimal: "image image-default-min = image(source: \"\", origin: (0, 0), naturalWidthPx: 1, naturalHeightPx: 1, sourceDpi: 300, targetPixelsPerMm: 11.811023622047244, scale: 1, angleDeg: 0, mirrorX: false)", populated: "image populated = image(source: \"populated\", origin: A, naturalWidthPx: 12, naturalHeightPx: 12, sourceDpi: 12, targetPixelsPerMm: 12, scale: 12, angleDeg: 12, mirrorX: true)" },
-  { key: "group", elementType: "group", construction: "", minimal: "group group-default-min", populated: "group populated (roles: [seam])" },
+  { key: "group", elementType: "group", construction: "", minimal: "group group-default-min", populated: "group populated (visible: false)" },
   { key: "conditionalGroup", elementType: "conditionalGroup", construction: "", minimal: "if (true)", populated: "if (12 > 0)" },
   { key: "forGroup", elementType: "forGroup", construction: "", minimal: "for i in range(min: 0, max: 2, step: 1)", populated: "for i in range(min: 12, max: 12, step: 12, showGenerated: true)" },
 ] as const;

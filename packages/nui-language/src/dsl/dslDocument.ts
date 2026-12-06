@@ -9,7 +9,6 @@ import {
   resolveElementName,
   type ElementNameContext
 } from "../model/elementNames";
-import { DEFAULT_VISIBILITY_PROFILE_ID, defaultVisibilityProfile } from "../model/visibilityProfiles";
 import type {
   CadElement,
   CadElementType,
@@ -19,8 +18,6 @@ import type {
   Layout,
   PrintOutput,
   SvgOutput,
-  VisibilityProfile,
-  VisibilityRole,
   PointAnchor
 } from "../types/geometry";
 import type { GeometryInputCollectionNode, GeometryInputTarget } from "../model/cadDocumentTypes";
@@ -115,7 +112,6 @@ import {
   documentDslRefs,
   flatRefs,
   serializedStatementLines,
-  serializeVisibilitySettingsLines,
   serializeTransformationRecipeLines,
   type DslLayerMembershipForSerialization,
   type DslSerializerRefs
@@ -166,9 +162,6 @@ export type DslDocumentData = {
   modifiers?: DrawingModifierDefinition[];
   /** Owned by the authored root/Group tree, never inferred from runtime definitions. */
   sourceStylePlacements?: readonly { identity: string; scopeKind: string; groupElementId?: ElementId }[];
-  visibilityRoles: VisibilityRole[];
-  visibilityProfiles: VisibilityProfile[];
-  activeVisibilityProfileId: string;
   layouts: Layout[];
   printOutputs: PrintOutput[];
   svgOutputs: SvgOutput[];
@@ -229,16 +222,14 @@ export type StatementMap = {
   /** Current physical statement range by reconciler-owned source identity. */
   statementRangeById: Map<StatementIdentity, StatementInfo>;
   /**
-   * 非要素文のキー: `role:<id>` / `view:<id>` / `layout:<id>` /
-   * `print:<id>` / `svg:<id>` / `version` / `activeView`。
-   * active系は最後の出現(コンパイラのlast-winsに一致)、versionは最初の出現。
+   * 非要素文のキー: `layout:<id>` / `print:<id>` / `svg:<id>` / `version`。
    */
   byKey: Map<string, StatementInfo>;
   /** 各セクションが存在する場合の最終行(セクション新設時の挿入アンカー)。 */
   sectionEnds: {
     version?: number;
     modifiers?: number;
-    visibility?: number;
+    layers?: number;
     elements?: number;
     layouts?: number;
     outputs?: number;
@@ -806,7 +797,6 @@ export const serializeDocumentToDsl = (
   }
   const sections: string[][] = [
     [`nui ${majorVersion}`, ...(options.headerComment ? [`// ${options.headerComment}`] : [])],
-    serializeVisibilitySettingsLines(data.visibilityRoles, data.visibilityProfiles, data.activeVisibilityProfileId),
     serializeDrawingModifierLines(rootStyles),
     sourceLayerDeclarations
       .filter((layer) => layer.scopeKind === "root")
@@ -915,8 +905,7 @@ export const unsupportedDslMajorVersion = (source: string): number | null =>
  */
 const validateSourceOutputPlacement = (): DslDiagnostic[] => [];
 
-const attrValueOf = (statement: DslStatement, key: string) =>
-  statement.attrs.find((item) => item.key === key)?.value;
+
 
 export const buildStatementMap = (
   statements: DslStatement[],
@@ -995,12 +984,6 @@ export const buildStatementMap = (
       case "modifierDefinition":
         byKey.set(`modifier:${statement.name}`, info);
         break;
-      case "role":
-        byKey.set(`role:${attrValueOf(statement, "id") ?? statement.name}`, info);
-        break;
-      case "view":
-        byKey.set(`view:${attrValueOf(statement, "id") ?? statement.name}`, info);
-        break;
       case "layout": {
         const layoutId = layoutIdsByStatementIndex?.get(statementIndex) ?? statement.name;
         if (layoutId) byKey.set(`layout:${layoutId}`, info);
@@ -1023,9 +1006,6 @@ export const buildStatementMap = (
       }
       case "version":
         setFirst("version", info);
-        break;
-      case "activeView":
-        byKey.set("activeView", info);
         break;
       default:
         break;
@@ -1076,10 +1056,10 @@ export const buildStatementMap = (
     if (!includeStatement(statement, info.statementIndex)) continue;
     if (statement.kind === "version") {
       sectionEnds.version = Math.max(sectionEnds.version ?? 0, info.line);
+    } else if (statement.kind === "layerDeclaration" && !statement.enclosing) {
+      sectionEnds.layers = Math.max(sectionEnds.layers ?? 0, info.line);
     } else if (statement.kind === "modifierDefinition") {
       sectionEnds.modifiers = Math.max(sectionEnds.modifiers ?? 0, info.range.endLine, info.endLine);
-    } else if (statement.kind === "role" || statement.kind === "view" || statement.kind === "activeView") {
-      sectionEnds.visibility = Math.max(sectionEnds.visibility ?? 0, info.line);
     } else if (
       statement.kind === "group" ||
       statement.kind === "element" ||
@@ -6222,9 +6202,6 @@ export const compileDslDocument = (
     };
   }
 
-  const visibilityProfiles = compiled.visibilityProfiles?.length
-    ? compiled.visibilityProfiles
-    : [defaultVisibilityProfile()];
   const layouts = compiled.layouts ?? [];
   const printOutputs = compiled.printOutputs ?? [];
   const svgOutputs = compiled.svgOutputs ?? [];
@@ -6274,10 +6251,6 @@ export const compileDslDocument = (
     transformationRecipes: compiled.documentTransformationRecipes ?? compiled.transformationRecipes ?? [],
     modifiers: compiled.modifiers ?? [],
     ...(sourceStylePlacements.length ? { sourceStylePlacements } : {}),
-    visibilityRoles: compiled.visibilityRoles ?? [],
-    visibilityProfiles,
-    activeVisibilityProfileId:
-      compiled.activeVisibilityProfileId ?? visibilityProfiles[0]?.id ?? DEFAULT_VISIBILITY_PROFILE_ID,
     layouts,
     printOutputs,
     svgOutputs,

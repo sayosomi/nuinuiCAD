@@ -283,7 +283,6 @@ export type CadUiState = CadElementSelection & {
   generatedCanvasSelectionEligibility: GeneratedCanvasSelectionIndex | null;
   showShortcutHelp: boolean;
   showShortcutSettings: boolean;
-  showVisibilityProfileSettings: boolean;
   showCommandRibbonSettings: boolean;
   renameElementPromptTargetId: ElementId | null;
   renameTypedBindingPromptTargetId: BindingId | null;
@@ -338,7 +337,6 @@ export type CadUiState = CadElementSelection & {
   ) => void;
   setShowShortcutHelp: (showShortcutHelp: boolean) => void;
   setShowShortcutSettings: (showShortcutSettings: boolean) => void;
-  setShowVisibilityProfileSettings: (showVisibilityProfileSettings: boolean) => void;
   setShowCommandRibbonSettings: (showCommandRibbonSettings: boolean) => void;
   setRenameElementPromptTargetId: (renameElementPromptTargetId: ElementId | null) => void;
   setRenameTypedBindingPromptTargetId: (renameTypedBindingPromptTargetId: BindingId | null) => void;
@@ -420,7 +418,6 @@ export const initialCadUiState = (): Omit<
   | "setGeneratedCanvasSelectionEligibility"
   | "setShowShortcutHelp"
   | "setShowShortcutSettings"
-  | "setShowVisibilityProfileSettings"
   | "setShowCommandRibbonSettings"
   | "setRenameElementPromptTargetId"
   | "setRenameTypedBindingPromptTargetId"
@@ -482,7 +479,6 @@ export const initialCadUiState = (): Omit<
   generatedCanvasSelectionEligibility: null,
   showShortcutHelp: false,
   showShortcutSettings: false,
-  showVisibilityProfileSettings: false,
   showCommandRibbonSettings: false,
   renameElementPromptTargetId: null,
   renameTypedBindingPromptTargetId: null,
@@ -659,8 +655,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
     }),
   setShowShortcutHelp: (showShortcutHelp) => set({ showShortcutHelp }),
   setShowShortcutSettings: (showShortcutSettings) => set({ showShortcutSettings }),
-  setShowVisibilityProfileSettings: (showVisibilityProfileSettings) =>
-    set({ showVisibilityProfileSettings }),
   setShowCommandRibbonSettings: (showCommandRibbonSettings) =>
     set({ showCommandRibbonSettings }),
   setRenameElementPromptTargetId: (renameElementPromptTargetId) => set({ renameElementPromptTargetId }),

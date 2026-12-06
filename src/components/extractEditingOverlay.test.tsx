@@ -28,7 +28,7 @@ describe("extract source editing overlays", () => {
     const layerPresentation = projectCanvasLayerPresentation({ compiledDocument: input.compiled, elements: input.elements, evaluation: input.evaluation });
     const { result, rerender } = renderHook(({ selected }: { selected: string | null }) => useCanvasOverlayData({
       compiledDocument: input.compiled, evaluation: input.evaluation, elements: input.elements,
-      selectedElementId: selected, pointPickCandidates: [], viewportSize: { width: 500, height: 400 }, canvasViewport: { panX: 0, panY: 0, zoom: 1 }, visibilityProfiles: [], activeVisibilityProfileId: null,
+      selectedElementId: selected, pointPickCandidates: [], viewportSize: { width: 500, height: 400 }, canvasViewport: { panX: 0, panY: 0, zoom: 1 },
       canvasLayerPresentation: { ...layerPresentation, hiddenLayerIds: new Set([layerPresentation.layers.find(l => l.name === "draft")!.id]) },
       resolveImageSourceUrl: path => path
     }), { initialProps: { selected: part.id as string | null } });

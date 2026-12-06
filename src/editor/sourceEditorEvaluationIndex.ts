@@ -14,7 +14,6 @@ import type { CadElement,
   ElementId,
   EvaluationResult,
   ForGroupGeneratedRow,
-  VisibilityProfile
 } from "../types/geometry";
 import type { StatementRange, StatementRangeIndex } from "./statementRangeIndex";
 
@@ -77,16 +76,12 @@ export const createEvaluationDecorationIndex = ({
   elements,
   evaluation,
   groupFoldById,
-  visibilityProfiles,
-  activeVisibilityProfileId,
   pickCandidates
 }: {
   ranges: StatementRangeIndex;
   elements: readonly CadElement[];
   evaluation: EvaluationResult | null;
   groupFoldById: GroupFoldById;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string;
   pickCandidates: readonly PickCandidate[];
 }): EvaluationDecorationIndex => {
   if (!evaluation) return { statuses: [], statusByLineFrom: new Map(), generatedWidgets: [], pickLines: [] };
@@ -94,8 +89,6 @@ export const createEvaluationDecorationIndex = ({
     elements,
     evaluation,
     groupFoldById,
-    visibilityProfiles,
-    activeVisibilityProfileId,
   });
   const byId = new Map(elements.map((element) => [element.id, element]));
   const statuses: IndexedLineStatus[] = [];

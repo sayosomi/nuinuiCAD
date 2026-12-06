@@ -255,7 +255,7 @@ describe("DSL compiler", () => {
     const result = compileDslToElements("point A = coordinate(x: 0, y: 0, locked: true)", { elements: [] });
 
     expect(result.diagnostics.map((item) => item.message)).toContain(
-      "construction「coordinate」に引数「locked」はありません。候補: x、y、enabled、visible、id、roles、parent、branch。"
+      "construction「coordinate」に引数「locked」はありません。候補: x、y、enabled、visible、id、parent、branch。"
     );
     expect(result.elements).toHaveLength(0);
   });
@@ -264,7 +264,7 @@ describe("DSL compiler", () => {
     const result = compileDslToElements("point A = coordinate(x: 0, y: 0, vars: 1)", { elements: [] });
 
     expect(result.diagnostics.map((item) => item.message)).toContain(
-      "construction「coordinate」に引数「vars」はありません。候補: x、y、enabled、visible、id、roles、parent、branch。"
+      "construction「coordinate」に引数「vars」はありません。候補: x、y、enabled、visible、id、parent、branch。"
     );
     expect(result.elements).toHaveLength(0);
   });
@@ -273,7 +273,7 @@ describe("DSL compiler", () => {
     const result = compileDslToElements("point A = coordinate(x: 0, y: 0, varIds: 1)", { elements: [] });
 
     expect(result.diagnostics.map((item) => item.message)).toContain(
-      "construction「coordinate」に引数「varIds」はありません。候補: x、y、enabled、visible、id、roles、parent、branch。"
+      "construction「coordinate」に引数「varIds」はありません。候補: x、y、enabled、visible、id、parent、branch。"
     );
     expect(result.elements).toHaveLength(0);
   });
@@ -486,58 +486,7 @@ describe("DSL compiler", () => {
     expect(source).toContain("intermediates: [");
   });
 
-  it("compiles and serializes visibility roles and profiles", () => {
-    const result = compileDslToElements(
-      [
-        'role seam (name: "縫い代")',
-        'role notch (name: "ノッチ")',
-        "view 通常 (default: false, seam: false, notch: false)",
-        "view 印刷 (default: false, seam: true, notch: true)",
-        "activeView 通常",
-        "group 前身頃 {",
-        "}",
-        "group 前身頃縫い代 (parent: 前身頃, roles: [seam]) {",
-        "}",
-        "point 印刷対象 = coordinate(x: 0, y: 0)"
-      ].join("\n"),
-      {
-        elements: [],
-        visibilityRoles: [],
-        visibilityProfiles: [],
-        activeVisibilityProfileId: ""
-      }
-    );
 
-    expect(result.diagnostics).toEqual([]);
-    expect(result.visibilityRoles).toEqual([
-      { id: "seam", name: "縫い代" },
-      { id: "notch", name: "ノッチ" }
-    ]);
-    expect(result.visibilityProfiles).toEqual([
-      {
-        id: "通常",
-        name: "通常",
-        defaultRoleVisible: false,
-        roleVisibility: { seam: false, notch: false }
-      },
-      {
-        id: "印刷",
-        name: "印刷",
-        defaultRoleVisible: false,
-        roleVisibility: { seam: true, notch: true }
-      }
-    ]);
-    expect(result.activeVisibilityProfileId).toBe("通常");
-    expect(result.elements[1]).toMatchObject({
-      type: "group",
-      visibilityRoleIds: ["seam"]
-    });
-    expect(serializeElementsToDsl(result.elements, {
-      visibilityRoles: result.visibilityRoles,
-      visibilityProfiles: result.visibilityProfiles,
-      activeVisibilityProfileId: result.activeVisibilityProfileId
-    })).toContain("group 前身頃縫い代");
-  });
 });
 
 // A mid-edit, genuinely unterminated call (no closing quote, no closing paren)

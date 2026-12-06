@@ -1410,6 +1410,11 @@ on the value occurrence and do not allocate a drawable identity.
 
 ## Groups and computation/presentation gates
 
+Canvas visibility grouping uses Layers. The legacy declarations `role`, `view`,
+and `activeView`, and the old `roles:` assignment, are not valid nui1 syntax.
+Canvas Layer toggles do not change evaluation or the explicit Layer selection
+of `print` and `svg` outputs.
+
 `group` combines four roles:
 
 - UI hierarchy

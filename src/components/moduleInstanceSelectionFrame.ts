@@ -4,7 +4,7 @@ import { moduleInstanceCanvasGeometry } from "../geometry/moduleInstanceCanvasGe
 import { isGroupElement } from "@nuinuicad/nui-language";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import type { CanvasViewport } from "../state/cadUiStore";
-import type { CadElement, ElementId, EvaluationResult, VisibilityProfile } from "../types/geometry";
+import type { CadElement, ElementId, EvaluationResult } from "../types/geometry";
 import { worldToScreen, type ViewportSize } from "./canvasViewport";
 
 export type ModuleInstanceSelectionFrameOverlay = {
@@ -30,8 +30,6 @@ export const moduleInstanceSelectionFrameOverlays = ({
   evaluation,
   moduleMaterialization,
   canvasLayerPresentation,
-  visibilityProfiles,
-  activeVisibilityProfileId,
   viewportSize,
   canvasViewport
 }: {
@@ -40,8 +38,6 @@ export const moduleInstanceSelectionFrameOverlays = ({
   evaluation: EvaluationResult;
   moduleMaterialization?: Pick<ModuleMaterialization, "instanceBaseGeometrySnapshots">;
   canvasLayerPresentation?: CanvasLayerPresentation;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   viewportSize: ViewportSize;
   canvasViewport: CanvasViewport;
 }): ModuleInstanceSelectionFrameOverlay[] => {
@@ -57,8 +53,6 @@ export const moduleInstanceSelectionFrameOverlays = ({
           evaluation,
           moduleMaterialization,
           canvasLayerPresentation,
-          visibilityProfiles,
-          activeVisibilityProfileId
         })
       : isGroupElement(element)
         ? groupCanvasGeometry({
@@ -66,8 +60,6 @@ export const moduleInstanceSelectionFrameOverlays = ({
             elements,
             evaluation,
             canvasLayerPresentation,
-            visibilityProfiles,
-            activeVisibilityProfileId
           })
         : null;
     if (!geometry?.bounds || geometry.renderableDescendantIds.length === 0) return [];

@@ -842,18 +842,21 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module Outer() {",
-      '  role hidden (name: "hidden")',
       "  module Inner() {",
       "    const value: number = 1",
       "  }",
       "}",
       "point Root = coordinate(x: 1, y: 1)"
     ].join("\n"));
-    expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "module-forbidden-body-statement" })]));
+    expect(compiled.diagnostics).toEqual([]);
     const definitions = compiled.moduleSemanticAnalysis!.definitions;
     expect(definitions.find((definition) => definition.name === "Outer")?.localScalars).toEqual([]);
     expect(definitions.find((definition) => definition.name === "Inner")?.localScalars).toHaveLength(1);
-    expect(compiled.document).toBeNull();
+    const forbidden = compileWithIds("nui 1\nmodule Outer() {\n  layout Draft {\n  }\n}");
+    expect(forbidden.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "statement-top-level-only" })
+    ]));
+    expect(forbidden.document).toBeNull();
   });
 
   it("resolves source geometry in a module body without creating runtime IDs", () => {
@@ -880,7 +883,7 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  group G (roles: [seam]) {",
+      "  group G (visible: true) {",
       "    for i in range(min: 0, max: 2, step: 1) {",
       "      point P = coordinate(x: i * 10, y: 0)",
       "    }",

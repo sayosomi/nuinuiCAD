@@ -410,8 +410,8 @@ const createFakeCanvasHostAdapter = (
     evaluationLimitIndex: undefined,
     compiledDocumentRevision: 0,
     canvasTheme: LEGACY_CANVAS_THEME,
-    visibilityProfiles: [],
-    activeVisibilityProfileId: null,
+
+
     moduleSemanticContext: {},
     selectedElementId: useCadStore.getState().selectedElementId,
     selectedElementIds: useCadStore.getState().selectedElementIds,
@@ -658,8 +658,8 @@ describe("DrawingCanvas rendering", () => {
         canvasTheme: LEGACY_CANVAS_THEME,
         elements: [],
         evaluation,
-        visibilityProfiles: [],
-        activeVisibilityProfileId: null,
+
+
         session,
         onHover: callbacks.onHover,
         onSelect: callbacks.onSelect,
@@ -1053,8 +1053,8 @@ describe("DrawingCanvas rendering", () => {
       canvasPresentationEligibleElementIds({
         elements: hostAdapter.elements,
         evaluation,
-        visibilityProfiles: [],
-        activeVisibilityProfileId: null,
+
+
         showCanvasPoints: true
       })
     );
@@ -3623,8 +3623,8 @@ describe("DrawingCanvas point dragging", () => {
     const eligibleIds = canvasPresentationEligibleElementIds({
       elements,
       evaluation,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       showCanvasPoints: true
     });
     expect(generatedIds.every((elementId) => !eligibleIds.has(elementId))).toBe(true);
@@ -3753,8 +3753,8 @@ describe("DrawingCanvas point dragging", () => {
     expect(canvasPresentationEligibleElementIds({
       elements: view.elements,
       evaluation: view.evaluation,
-      visibilityProfiles: [],
-      activeVisibilityProfileId: null,
+
+
       showCanvasPoints: true
     }).has(mirrorId)).toBe(false);
 

@@ -2916,8 +2916,8 @@ export const activate = (
       const { result } = accepted;
       const evaluation = result.decoded ??= evaluationPayloadToResult(result.payload);
       const eligibility = result.generatedEligibility ??= canvasGeneratedSelectionEligibility({
-        elements: document.elements, visibilityProfiles: document.visibilityProfiles,
-        activeVisibilityProfileId: document.activeVisibilityProfileId, evaluation, showCanvasPoints: true
+        elements: document.elements,
+        evaluation, showCanvasPoints: true
       }, indexGeneratedCanvasSelection({ elements: document.elements, evaluation, frame: {} }));
       const occurrence = eligibility.get(proof.generatedElementId);
       if (!occurrence || occurrence.templateElementId !== proof.templateElementId ||
@@ -4102,8 +4102,8 @@ export const activate = (
           const document = stale?.continuity.oldCompiled.document;
           if (stale && document) {
             const eligible = canvasPresentationEligibleElementIds({
-              elements: document.elements, visibilityProfiles: document.visibilityProfiles,
-              activeVisibilityProfileId: document.activeVisibilityProfileId, evaluation: stale.result, showCanvasPoints: true
+              elements: document.elements,
+              evaluation: stale.result, showCanvasPoints: true
             });
             const proof = proveStaleCanvasReference({
               continuity: stale.continuity, elementId: identity.runtimeElementId,
@@ -4129,8 +4129,8 @@ export const activate = (
             const document = compiled.document;
             if (generated && document) {
               result.generatedEligibility ??= canvasGeneratedSelectionEligibility({
-                elements: document.elements, visibilityProfiles: document.visibilityProfiles,
-                activeVisibilityProfileId: document.activeVisibilityProfileId, evaluation, showCanvasPoints: true
+                elements: document.elements,
+                evaluation, showCanvasPoints: true
               }, indexGeneratedCanvasSelection({ elements: document.elements, evaluation, frame: {} }));
             }
             const selectionInput = { compiled, evaluation, selectedElementId: identity.runtimeElementId };

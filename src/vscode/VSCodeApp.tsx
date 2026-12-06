@@ -69,7 +69,6 @@ import {
   canvasModalModeFor
 } from "./pickModeCanvasPolicy";
 import { effectiveDrawElementIds, effectiveEvaluationElementIds } from "@nuinuicad/nui-language";
-import { effectiveVisibleElementIdsForProfile, visibilityProfileById } from "@nuinuicad/nui-language";
 import { creationPlacementForTarget, applyCreationPlacement } from "../model/elementCreationPlacement";
 import { emitCreationRecipe, creationRecipeForType } from "../commands/creationRecipes";
 import {
@@ -2173,12 +2172,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         duplicateSnapshotAuthorityIsCurrent: authorityIsCurrent,
         duplicateSnapshotSelectionIsCurrent: selectionIsCurrent,
         duplicateSnapshotCanvasPresentation: {
-          visibilityProfiles: graphBacked
-            ? runtimePresentation?.visibilityProfiles ?? initialState.visibilityProfiles
-            : initialState.visibilityProfiles,
-          activeVisibilityProfileId: graphBacked
-            ? runtimePresentation?.activeVisibilityProfileId ?? initialState.activeVisibilityProfileId
-            : initialState.activeVisibilityProfileId,
           showCanvasPoints: canvasUi.showCanvasPoints,
           canvasLayerPresentation: layerPresentation
         },
@@ -2383,20 +2376,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const drawingModifiers = current.state.modifiers ?? [];
       const effectiveVisibleElementIds = effectiveDrawElementIds(runtimeElements, drawingModifiers);
       const effectiveEnabledElementIds = effectiveEvaluationElementIds(runtimeElements, drawingModifiers);
-      const activeVisibilityProfile = visibilityProfileById(
-        current.state.visibilityProfiles,
-        current.state.activeVisibilityProfileId
-      );
-      const profileVisibleElementIds = effectiveVisibleElementIdsForProfile({
-        elements: [...runtimeElements],
-        profile: activeVisibilityProfile
-      });
       const selectionEligibleIds = computeCanvasSelectionEligibleElementIds({
         elements: runtimeElements,
         evaluation: currentEvaluation,
         moduleMaterialization: runtimePresentation?.revealMaterialization ?? current.compiled.moduleMaterialization,
-        visibilityProfiles: current.state.visibilityProfiles,
-        activeVisibilityProfileId: current.state.activeVisibilityProfileId,
         showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
         canvasLayerPresentation: layerPresentation
       });
@@ -2436,7 +2419,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           elements: runtimeElements,
           effectiveVisibleElementIds,
           effectiveEnabledElementIds,
-          profileVisibleElementIds,
           selectionEligibleElementIds: revealEligibleIds
         });
         if (revealResult.status !== "resolved") continue;
@@ -2447,8 +2429,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                 groupId: runtimeElementId,
                 elements: runtimeElements,
                 evaluation: currentEvaluation,
-                visibilityProfiles: current.state.visibilityProfiles,
-                activeVisibilityProfileId: current.state.activeVisibilityProfileId
               })?.renderableDescendantIds ?? []
             : [runtimeElementId];
           for (const selectionId of descendants) {
@@ -2947,8 +2927,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const drawingModifiers = currentState.modifiers ?? [];
         const effectiveVisibleElementIds = effectiveDrawElementIds(runtimeElements, drawingModifiers);
         const effectiveEnabledElementIds = effectiveEvaluationElementIds(runtimeElements, drawingModifiers);
-        const presentationVisibilityProfiles = runtimePresentation?.visibilityProfiles ?? currentState.visibilityProfiles;
-        const presentationActiveVisibilityProfileId = runtimePresentation?.activeVisibilityProfileId ?? currentState.activeVisibilityProfileId;
         const layerPresentation = projectCanvasLayerPresentation({
           compiledDocument: graphBackedProjectedRequest
             ? effectiveCompiledDocument(currentHostSource!.state)
@@ -2959,20 +2937,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           evaluation: currentEvaluation,
           hiddenLayerIds: useCadUiStore.getState().hiddenCanvasLayerIds
         });
-        const activeVisibilityProfile = visibilityProfileById(
-          presentationVisibilityProfiles,
-          presentationActiveVisibilityProfileId
-        );
-        const profileVisibleElementIds = effectiveVisibleElementIdsForProfile({
-          elements: [...runtimeElements],
-          profile: activeVisibilityProfile
-        });
         const selectionEligibleIds = computeCanvasSelectionEligibleElementIds({
           elements: runtimeElements,
           evaluation: currentEvaluation,
           moduleMaterialization: runtimeModuleMaterialization,
-          visibilityProfiles: presentationVisibilityProfiles,
-          activeVisibilityProfileId: presentationActiveVisibilityProfileId,
           showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
           canvasLayerPresentation: layerPresentation
         });
@@ -2980,7 +2948,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           elements: runtimeElements,
           effectiveVisibleElementIds,
           effectiveEnabledElementIds,
-          profileVisibleElementIds,
           selectionEligibleElementIds: selectionEligibleIds
         };
         const revealResult = graphBackedProjectedRequest
@@ -3016,8 +2983,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             evaluationIsCurrent: currentEvaluationIsCurrent,
             moduleMaterialization: runtimeModuleMaterialization,
             canvasLayerPresentation: layerPresentation,
-            visibilityProfiles: presentationVisibilityProfiles,
-            activeVisibilityProfileId: presentationActiveVisibilityProfileId
           });
           if (containerTarget.status === "stale") {
             deferredCanvasNavigationRequestRef.current = message;
@@ -3055,8 +3020,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                   elementId: primarySelectionId,
                   elements: runtimeElements,
                   evaluation: currentEvaluation,
-                  visibilityProfiles: presentationVisibilityProfiles,
-                  activeVisibilityProfileId: presentationActiveVisibilityProfileId
                 })
               : null
           );

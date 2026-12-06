@@ -1,6 +1,5 @@
 import { effectiveVisibleElementIds } from "@nuinuicad/nui-language";
 import { isContainerElement } from "@nuinuicad/nui-language";
-import { effectiveVisibleElementIdsForProfile, visibilityProfileById } from "@nuinuicad/nui-language";
 import { runtimeOnlyElementTypes } from "../types/geometry";
 import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
@@ -13,7 +12,6 @@ import type {
   ComputedText,
   ElementId,
   EvaluationResult,
-  VisibilityProfile
 } from "../types/geometry";
 
 export type CanvasDrawingBounds = {
@@ -130,34 +128,28 @@ const canvasTextDrawableExtent = (text: Pick<ComputedText, "text" | "fontSize">)
 };
 
 /**
- * Resolves the same activity/profile visibility set used by the production
- * Canvas overlay. Generated for-group geometry inherits its template's
- * profile decision through the evaluator-provided relationship.
+ * Applies the selected Canvas Layers to the evaluator's canonical drawable visibility.
  */
 export const effectiveCanvasVisibleElementIds = ({
   elements,
   evaluation,
-  visibilityProfiles,
-  activeVisibilityProfileId,
   canvasLayerPresentation
 }: {
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   canvasLayerPresentation?: CanvasLayerPresentation;
 }): Set<string> => {
-  const documentElements = [...elements];
-  const baseVisibleIds = evaluation.effectiveVisibleElementIds ?? effectiveVisibleElementIds(documentElements);
-  const profile = visibilityProfileById([...visibilityProfiles], activeVisibilityProfileId);
-  const profileVisibleIds = effectiveVisibleElementIdsForProfile({ elements: documentElements, profile });
-  const templateIdByGeneratedId = new Map(
-    (evaluation.forGroupGeneratedRows ?? []).map((row) => [row.generatedElementId, row.templateElementId])
+  const authoredVisible = effectiveVisibleElementIds([...elements]);
+  const evaluatedVisible = evaluation.effectiveVisibleElementIds;
+  if (!evaluatedVisible) return canvasLayerVisibleElementIds(authoredVisible, canvasLayerPresentation);
+
+  // Keep the authored activity/ancestor gate for both ordinary elements and
+  // generated rows. The evaluator still owns whether each row is visible.
+  const templateByGeneratedId = new Map(
+    (evaluation.forGroupGeneratedRows ?? []).map(row => [row.generatedElementId, row.templateElementId])
   );
-  const activityAndProfileVisibleIds = new Set([...baseVisibleIds].filter((id) =>
-    profileVisibleIds.has(templateIdByGeneratedId.get(id) ?? id)
-  ));
-  return canvasLayerVisibleElementIds(activityAndProfileVisibleIds, canvasLayerPresentation);
+  const drawableIds = new Set([...evaluatedVisible].filter(id => authoredVisible.has(templateByGeneratedId.get(id) ?? id)));
+  return canvasLayerVisibleElementIds(drawableIds, canvasLayerPresentation);
 };
 
 /**
@@ -168,14 +160,10 @@ export const effectiveCanvasVisibleElementIds = ({
 export const evaluationWithCanvasPresentationVisibility = ({
   elements,
   evaluation,
-  visibilityProfiles,
-  activeVisibilityProfileId,
   canvasLayerPresentation
 }: {
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   canvasLayerPresentation?: CanvasLayerPresentation;
 }): EvaluationResult => canvasLayerPresentation
   ? {
@@ -183,8 +171,6 @@ export const evaluationWithCanvasPresentationVisibility = ({
       effectiveVisibleElementIds: effectiveCanvasVisibleElementIds({
         elements,
         evaluation,
-        visibilityProfiles,
-        activeVisibilityProfileId,
         canvasLayerPresentation
       })
     }
@@ -288,21 +274,15 @@ export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibili
 export const visibleCanvasDrawingBounds = ({
   elements,
   evaluation,
-  visibilityProfiles,
-  activeVisibilityProfileId,
   canvasLayerPresentation
 }: {
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   canvasLayerPresentation?: CanvasLayerPresentation;
 }): CanvasDrawingBounds | null => {
   const visibleIds = effectiveCanvasVisibleElementIds({
     elements,
     evaluation,
-    visibilityProfiles,
-    activeVisibilityProfileId,
     canvasLayerPresentation
   });
   const elementById = new Map(elements.map((element) => [element.id, element]));
@@ -378,22 +358,16 @@ export const canvasElementDrawingBounds = ({
   elementId,
   elements,
   evaluation,
-  visibilityProfiles,
-  activeVisibilityProfileId,
   canvasLayerPresentation
 }: {
   elementId: string;
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
-  visibilityProfiles: readonly VisibilityProfile[];
-  activeVisibilityProfileId: string | null;
   canvasLayerPresentation?: CanvasLayerPresentation;
 }): CanvasDrawingBounds | null => {
   const visibleIds = effectiveCanvasVisibleElementIds({
     elements,
     evaluation,
-    visibilityProfiles,
-    activeVisibilityProfileId,
     canvasLayerPresentation
   });
   if (!visibleIds.has(elementId)) return null;

@@ -13,9 +13,6 @@ import { isElementDslStatement } from "../dsl/dslParser";
 import { commonArgSpecs, constructionForElementType } from "../dsl/dslConstructions";
 import {
   documentDslRefs,
-  serializeActiveViewLine,
-  serializeRoleLine,
-  serializeViewLine,
   type DslSerializerRefs
 } from "../dsl/dslSerializer";
 import { serializeElementStatementBlock, serializeElementStatementLogical } from "../dsl/dslSerializeElement";
@@ -57,7 +54,6 @@ export type ElementChange =
 
 export type DocumentDiff = {
   elements: ElementChange[];
-  visibility: boolean;
   sourceOutputIds: { changed: string[]; removed: string[]; added: string[] };
   activeSourceOutput: boolean;
   evaluationLimit: boolean;
@@ -297,17 +293,6 @@ export const diffDocuments = (oldDoc: DslDocumentData, newDoc: DslDocumentData):
 
   return {
     elements,
-    visibility:
-      [
-        ...oldDoc.visibilityRoles.map(serializeRoleLine),
-        ...oldDoc.visibilityProfiles.map((profile) => serializeViewLine(profile, oldDoc.visibilityRoles)),
-        serializeActiveViewLine(oldDoc.activeVisibilityProfileId)
-      ].join("\n") !==
-      [
-        ...newDoc.visibilityRoles.map(serializeRoleLine),
-        ...newDoc.visibilityProfiles.map((profile) => serializeViewLine(profile, newDoc.visibilityRoles)),
-        serializeActiveViewLine(newDoc.activeVisibilityProfileId)
-      ].join("\n"),
     sourceOutputIds,
     activeSourceOutput: oldPlan.activeSourceOutputLine !== newPlan.activeSourceOutputLine,
     evaluationLimit: oldDoc.evaluationLimitIndex !== newDoc.evaluationLimitIndex
@@ -670,140 +655,9 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
       // printLayoutはcanonicalに常にelementsより後なので、その手前にanchorする。
       const { sectionEnds } = statementMap;
       const anchor =
-        sectionEnds.visibility ?? sectionEnds.version ?? 0;
+        Math.max(sectionEnds.layers ?? 0, sectionEnds.modifiers ?? 0, sectionEnds.version ?? 0);
       insertBefore(ops, anchor + 1, anchor > 0 ? ["", ...texts] : texts);
     }
-  }
-};
-
-// ==== 表示ロール・プロファイルセクション ====
-
-const patchVisibility = (input: TextPatchInput, ops: PatchOps) => {
-  const { old, newDocument } = input;
-  const oldDocument = old.document!;
-  const statementMap = old.statementMap!;
-
-  const oldSection = [
-    ...oldDocument.visibilityRoles.map(serializeRoleLine),
-    ...oldDocument.visibilityProfiles.map((profile) => serializeViewLine(profile, oldDocument.visibilityRoles)),
-    serializeActiveViewLine(oldDocument.activeVisibilityProfileId)
-  ].join("\n");
-  const newSection = [
-    ...newDocument.visibilityRoles.map(serializeRoleLine),
-    ...newDocument.visibilityProfiles.map((profile) => serializeViewLine(profile, newDocument.visibilityRoles)),
-    serializeActiveViewLine(newDocument.activeVisibilityProfileId)
-  ].join("\n");
-  if (oldSection === newSection) return;
-
-  const attrOf = (statementIndex: number, key: string) =>
-    old.statements[statementIndex].attrs.find((attr) => attr.key === key)?.value;
-  const roleStatements = statementMap.statements
-    .filter((info) => info.kind === "role")
-    .map((info) => ({ info, id: attrOf(info.statementIndex, "id") ?? old.statements[info.statementIndex].name }));
-  const viewStatements = statementMap.statements
-    .filter((info) => info.kind === "view")
-    .map((info) => ({ info, id: attrOf(info.statementIndex, "id") ?? old.statements[info.statementIndex].name }));
-  const activeViewInfo = statementMap.byKey.get("activeView");
-
-  const newRoleLines = newDocument.visibilityRoles.map(serializeRoleLine);
-  const newViewLines = newDocument.visibilityProfiles.map((profile) =>
-    serializeViewLine(profile, newDocument.visibilityRoles)
-  );
-  const newActiveLine = serializeActiveViewLine(newDocument.activeVisibilityProfileId);
-
-  if (roleStatements.length === 0 && viewStatements.length === 0 && !activeViewInfo) {
-    const { sectionEnds } = statementMap;
-    const anchor = sectionEnds.version ?? 0;
-    const lines = [...newRoleLines, ...newViewLines, newActiveLine];
-    insertBefore(ops, anchor + 1, anchor > 0 ? ["", ...lines] : lines);
-    return;
-  }
-
-  // 保持ロール/ビューの順序が変わったらセクション書き直し(稀なパス)。
-  const oldRoleById = new Map(oldDocument.visibilityRoles.map((role) => [role.id, role]));
-  const oldProfileById = new Map(oldDocument.visibilityProfiles.map((profile) => [profile.id, profile]));
-  const newRoleById = new Map(newDocument.visibilityRoles.map((role) => [role.id, role]));
-  const newProfileById = new Map(newDocument.visibilityProfiles.map((profile) => [profile.id, profile]));
-  const keptRolesOldOrder = roleStatements.map((item) => item.id).filter((id) => newRoleById.has(id));
-  const keptRolesNewOrder = newDocument.visibilityRoles.map((role) => role.id).filter((id) =>
-    roleStatements.some((item) => item.id === id)
-  );
-  const keptViewsOldOrder = viewStatements.map((item) => item.id).filter((id) => newProfileById.has(id));
-  const keptViewsNewOrder = newDocument.visibilityProfiles.map((profile) => profile.id).filter((id) =>
-    viewStatements.some((item) => item.id === id)
-  );
-  if (
-    keptRolesOldOrder.join(" ") !== keptRolesNewOrder.join(" ") ||
-    keptViewsOldOrder.join(" ") !== keptViewsNewOrder.join(" ")
-  ) {
-    const sectionLines = [
-      ...roleStatements.map((item) => item.info.line),
-      ...viewStatements.map((item) => item.info.line),
-      ...(activeViewInfo ? [activeViewInfo.line] : [])
-    ];
-    for (const line of sectionLines) setLineOp(ops, line, null);
-    insertBefore(ops, Math.min(...sectionLines), [...newRoleLines, ...newViewLines, newActiveLine]);
-    return;
-  }
-
-  const replaceOrKeep = (line: number, previous: string | undefined, desired: string | undefined) => {
-    const rawOldLine = old.sourceLines[line - 1] ?? "";
-    if (desired === undefined) {
-      setLineOp(ops, line, null);
-      return;
-    }
-    if (previous === desired) return;
-    const replacement = preserveDslLineComments(desired, sourceLexicalLineAt(old, line));
-    if (replacement !== rawOldLine) setLineOp(ops, line, replacement);
-  };
-
-  for (const item of roleStatements) {
-    const oldRole = oldRoleById.get(item.id);
-    const newRole = newRoleById.get(item.id);
-    replaceOrKeep(
-      item.info.line,
-      oldRole ? serializeRoleLine(oldRole) : undefined,
-      newRole ? serializeRoleLine(newRole) : undefined
-    );
-  }
-  for (const item of viewStatements) {
-    const oldProfile = oldProfileById.get(item.id);
-    const newProfile = newProfileById.get(item.id);
-    replaceOrKeep(
-      item.info.line,
-      oldProfile ? serializeViewLine(oldProfile, oldDocument.visibilityRoles) : undefined,
-      newProfile ? serializeViewLine(newProfile, newDocument.visibilityRoles) : undefined
-    );
-  }
-
-  // 追加ロール/ビュー。ロールは既存ロール行の末尾(無ければ先頭ビュー行の直前)、
-  // ビューは既存ビュー行の末尾(無ければ activeView 行の直前)へ。
-  const lastRoleLine = roleStatements.length > 0 ? Math.max(...roleStatements.map((item) => item.info.line)) : undefined;
-  const firstViewLine = viewStatements.length > 0 ? Math.min(...viewStatements.map((item) => item.info.line)) : undefined;
-  const lastViewLine = viewStatements.length > 0 ? Math.max(...viewStatements.map((item) => item.info.line)) : undefined;
-  for (const role of newDocument.visibilityRoles) {
-    if (roleStatements.some((item) => item.id === role.id)) continue;
-    const anchor = lastRoleLine !== undefined ? lastRoleLine + 1 : firstViewLine ?? (activeViewInfo ? activeViewInfo.line : 0);
-    insertBefore(ops, anchor, [serializeRoleLine(role)]);
-  }
-  for (const profile of newDocument.visibilityProfiles) {
-    if (viewStatements.some((item) => item.id === profile.id)) continue;
-    const anchor =
-      lastViewLine !== undefined
-        ? lastViewLine + 1
-        : activeViewInfo
-          ? activeViewInfo.line
-          : lastRoleLine !== undefined
-            ? lastRoleLine + 1
-            : 0;
-    insertBefore(ops, anchor, [serializeViewLine(profile, newDocument.visibilityRoles)]);
-  }
-
-  if (activeViewInfo) {
-    replaceOrKeep(activeViewInfo.line, serializeActiveViewLine(oldDocument.activeVisibilityProfileId), newActiveLine);
-  } else {
-    const anchor = lastViewLine !== undefined ? lastViewLine + 1 : lastRoleLine !== undefined ? lastRoleLine + 1 : 0;
-    insertBefore(ops, anchor, [newActiveLine]);
   }
 };
 
@@ -988,7 +842,7 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
   if (infoById.size === 0) {
     // セクション新設。printLayoutはcanonicalに常にelementsより後。
     const { sectionEnds } = statementMap;
-    const anchor = sectionEnds.elements ?? sectionEnds.visibility ?? sectionEnds.version ?? 0;
+    const anchor = sectionEnds.elements ?? Math.max(sectionEnds.layers ?? 0, sectionEnds.modifiers ?? 0, sectionEnds.version ?? 0);
     const lines = [
       ...newPlan.blocks.flatMap((block) => block.lines),
       ...(newPlan.activeSourceOutputLine ? [newPlan.activeSourceOutputLine] : [])
@@ -1135,7 +989,6 @@ export const buildTextPatch = (input: TextPatchInput): LineSplice[] => {
   }
   const ops: PatchOps = { lineOps: new Map(), insertsBefore: new Map() };
   if (!input.skipElements) patchElements(input, ops);
-  patchVisibility(input, ops);
   patchSourceOutputs(input, ops);
   return buildSplicesFromOps(input.old.sourceLines.length, ops);
 };

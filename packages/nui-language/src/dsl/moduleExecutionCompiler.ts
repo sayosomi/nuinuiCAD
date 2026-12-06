@@ -16,9 +16,7 @@ import type {
   CadElement,
   Layout,
   PrintOutput,
-  SvgOutput,
-  VisibilityProfile,
-  VisibilityRole
+  SvgOutput
 } from "../types/geometry";
 import type { DslMajorVersion } from "./dslVersion";
 import type { MaterializedExecutionStatement, ModuleMaterialization } from "./moduleMaterialization";
@@ -32,7 +30,6 @@ type ApplyStatement = (
   diagnostics: DslDiagnostic[],
   elementsForExpressions: CadElement[],
   nameContext: ElementNameContext,
-  visibilityRoles?: VisibilityRole[],
   majorVersion?: DslMajorVersion,
   geometryResolvers?: DslGeometryResolverOverrides,
   statementIndex?: number
@@ -53,15 +50,6 @@ type BuildSourceOutputModel = (input: {
   svgOutputs: SvgOutput[];
   layoutIdsByStatementIndex: Map<number, string>;
   outputIdsByStatementIndex: Map<number, string>;
-};
-
-type MaterializedVisibilitySettings = {
-  visibilityRoles: VisibilityRole[];
-  visibilityProfiles: VisibilityProfile[];
-  activeVisibilityProfileId?: string;
-  layouts?: Layout[];
-  printOutputs?: PrintOutput[];
-  svgOutputs?: SvgOutput[];
 };
 
 const attr = (attrs: DslAttribute[], key: string) => attrs.find((item) => item.key === key)?.value;
@@ -92,7 +80,6 @@ export const compileMaterializedExecution = ({
   statements,
   context,
   diagnostics,
-  visibilitySettings,
   buildSourceOutputModel,
   materialization,
   moduleGeometryRuntime,
@@ -101,7 +88,6 @@ export const compileMaterializedExecution = ({
   statements: DslStatement[];
   context: CompileDslContext;
   diagnostics: DslDiagnostic[];
-  visibilitySettings: MaterializedVisibilitySettings;
   materialization: ModuleMaterialization;
   moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
   applyStatement: ApplyStatement;
@@ -210,7 +196,6 @@ export const compileMaterializedExecution = ({
       diagnostics,
       index.elements,
       index.nameContext,
-      visibilitySettings.visibilityRoles,
       context.majorVersion,
       {
         ...moduleGeometryRuntime?.resolversByRuntimeElementId.get(entry.runtimeElementId),
@@ -252,9 +237,6 @@ export const compileMaterializedExecution = ({
     elements,
     selectedElementId: selectedElementIds[0] ?? null,
     selectedElementIds,
-    visibilityRoles: visibilitySettings.visibilityRoles,
-    visibilityProfiles: visibilitySettings.visibilityProfiles,
-    activeVisibilityProfileId: visibilitySettings.activeVisibilityProfileId,
     layouts: outputModel.layouts,
     printOutputs: outputModel.printOutputs,
     svgOutputs: outputModel.svgOutputs,

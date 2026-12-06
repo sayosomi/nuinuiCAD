@@ -370,8 +370,6 @@ export const planDuplicateAsSnapshot = ({
   const visibleIds = effectiveCanvasVisibleElementIds({
     elements,
     evaluation,
-    visibilityProfiles: presentation.visibilityProfiles,
-    activeVisibilityProfileId: presentation.activeVisibilityProfileId,
     canvasLayerPresentation: presentation.canvasLayerPresentation
   });
   const usedIds = new Set<ElementId>([
@@ -489,8 +487,6 @@ const runDuplicateAsSnapshot = (context?: CommandContext): DocumentMutationResul
     return reportFailure({ targetId: null, reason: "Canvas選択が古くなったため、スナップショットを中止しました。" });
   }
   const presentation = context.duplicateSnapshotCanvasPresentation ?? {
-    visibilityProfiles: document.visibilityProfiles,
-    activeVisibilityProfileId: document.activeVisibilityProfileId,
     showCanvasPoints: ui.showCanvasPoints
   };
   const result = planDuplicateAsSnapshot({

@@ -53,8 +53,8 @@ describe("#1761 selected reference candidates", () => {
   const visibilityFor = (compiled: CompiledDslDocument, evaluation: EvaluationResult) =>
     canvasPresentationEligibleElementIds({
       elements: compiled.document!.elements,
-      visibilityProfiles: compiled.document!.visibilityProfiles,
-      activeVisibilityProfileId: compiled.document!.activeVisibilityProfileId,
+
+
       evaluation,
       showCanvasPoints: true
     });
