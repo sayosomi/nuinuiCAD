@@ -397,6 +397,38 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it("does not rewalk permutations of several inactive Module feedback paths", async () => {
+    const names = Array.from({ length: 8 }, (_, index) => `Spoke${index + 1}`);
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Pattern() {",
+      "  for i in range(min: 2, max: 4, step: 2) {",
+      ...names.map((name, index) =>
+        `    point ${name} = coordinate(x: if (i < -${index + 1}) { Hub.x } else { Lower.input.x }, y: 1)`
+      ),
+      `    point Hub = coordinate(x: ${names.map(name => name + ".x").join(" + ")}, y: 2)`,
+      "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
+      "  }",
+      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "}",
+      "instance I = Pattern()",
+      "point Read = coordinate(x: I::Anchor.x + 1, y: 3)"
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const engine of [ts, native]) {
+      expect.soft(engine.errors).toEqual([]);
+      const hubs = [...engine.computedGeometry.values()].flatMap(point =>
+        point.kind === "point" && point.y === 2 ? [point.x] : []
+      );
+      expect.soft(hubs.sort((left, right) => left - right)).toEqual([56, 72]);
+      const read = fixture.elements.find(element => element.name === "Read");
+      expect(read).toBeDefined();
+      expect.soft(engine.computedGeometry.get(read!.id)).toMatchObject({ kind: "point", x: 1, y: 3 });
+    }
+  });
+
   it("does not add final-geometry edges for mutually independent root inputs", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

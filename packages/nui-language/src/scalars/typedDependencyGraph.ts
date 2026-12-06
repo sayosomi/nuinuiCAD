@@ -2803,32 +2803,60 @@ export const buildTypedDependencyGraph = ({
       name: snapshot.instanceId,
       statementIndex: elementStatementIndex.get(snapshot.instanceId) ?? 0
     };
-    const pending = endpointsForSnapshot(snapshot, instancePath)
-      .filter((endpoint) => endpointBelongsToInstance(endpoint, snapshot, instancePath))
-      .map((endpoint) => ({ endpoint, activation: undefined as TypedDependencyActivation | undefined }));
-    const visited = new Set<string>();
+    type SnapshotVisit = {
+      endpoint: TypedDependencyEndpoint;
+      activation?: TypedDependencyActivation;
+      span: DslSpan | null;
+    };
+    const pending: SnapshotVisit[] = [];
+    const reached = new Map<string, SnapshotVisit[]>();
+    const implies = (
+      stronger: TypedDependencyActivation | undefined,
+      weaker: TypedDependencyActivation | undefined
+    ): boolean => {
+      if (!weaker?.guards.length) return true;
+      if (!stronger || stronger.guards.length < weaker.guards.length) return false;
+      return weaker.guards.every(assumption => stronger.guards.some(guard =>
+        guard.controllerId === assumption.controllerId && guard.branch === assumption.branch &&
+        guard.staticSelection === assumption.staticSelection && guard.controllerKind === assumption.controllerKind
+      ));
+    };
+    const enqueue = (visit: SnapshotVisit) => {
+      const id = endpointId(visit.endpoint);
+      const known = reached.get(id) ?? [];
+      // A weaker path covers all continuations of a stronger path. Evaluate
+      // this as a set of branch assignments, without changing guard order
+      // on the representative path used by controller evaluation.
+      if (known.some(prior => implies(visit.activation, prior.activation))) return;
+      reached.set(id, [...known.filter(prior => !implies(prior.activation, visit.activation)), visit]);
+      pending.push(visit);
+    };
+
+    // Register every internal seed before following feedback edges. All
+    // paths back into a seed are already covered by its empty conjunction.
+    for (const endpoint of endpointsForSnapshot(snapshot, instancePath)) {
+      if (endpointBelongsToInstance(endpoint, snapshot, instancePath)) enqueue({ endpoint, span: null });
+    }
     while (pending.length > 0) {
       const current = pending.pop()!;
       const currentId = endpointId(current.endpoint);
-      const visitKey = `${currentId}:${JSON.stringify(current.activation?.guards ?? [])}`;
-      if (visited.has(visitKey)) continue;
-      visited.add(visitKey);
+      if (!reached.get(currentId)?.includes(current)) continue;
       for (const edge of dependentsByEndpointId.get(currentId) ?? []) {
-        const source = edge.from;
         const activation = extendSnapshotActivation(current.activation, edge.activation);
         if (activation === null) continue;
-        if (source.kind === "element" && !endpointBelongsToInstance(source, snapshot, instancePath)) {
-          add({
-            kind: "geometry",
-            from: source,
-            to: occurrence,
-            span: edge.span,
-            requiredness: activation?.guards.length ? "conditional" : "required",
-            ...(activation ? { activation } : {})
-          }, undefined, true);
-        }
-        pending.push({ endpoint: source, activation });
+        enqueue({ endpoint: edge.from, activation, span: edge.span });
       }
+    }
+    for (const visits of reached.values()) for (const { endpoint: source, activation, span } of visits) {
+      if (source.kind !== "element" || endpointBelongsToInstance(source, snapshot, instancePath)) continue;
+      add({
+        kind: "geometry",
+        from: source,
+        to: occurrence,
+        span,
+        requiredness: activation?.guards.length ? "conditional" : "required",
+        ...(activation ? { activation } : {})
+      }, undefined, true);
     }
   }
 
