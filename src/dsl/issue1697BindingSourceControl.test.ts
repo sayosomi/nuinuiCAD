@@ -148,7 +148,8 @@ describe("Issue #1697 numeric binding source controls", () => {
     const offsetStart = source.indexOf("offset", source.indexOf("point D"));
     expect(numeric?.references.map((reference) => reference.name)).toEqual(["offset"]);
     expect(numeric?.references[0]?.physicalNameSpan?.segments).toEqual([{ from: offsetStart, to: offsetStart + "offset".length }]);
-    expect(numeric?.expression.slice(numeric.references[0]!.expressionStart, numeric.references[0]!.expressionEnd))
-      .toBe("offset");
+    const mappedReference = numeric?.references[0];
+    if (!numeric || !mappedReference || mappedReference.expressionStart === null) throw new Error("Missing normalized numeric reference mapping");
+    expect(numeric.expression.slice(mappedReference.expressionStart, mappedReference.expressionEnd)).toBe("offset");
   });
 });

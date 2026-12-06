@@ -59,6 +59,7 @@ import { isCompilableDslStatement, isCanonicalValueBindingDeclaration, isInUnlow
 import { compilePropertyReferenceSyntax } from "./dslPropertyReferenceSyntax";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
 import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { rootNumericConstructionInputs } from "./rootNumericConstructionInputs";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, isDslValueTypeAssignable, nominalRecordTypeOfDslValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType, type DslArrayValueType } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement, geometryArrayDeferredModuleExportId, geometryArrayModuleOwnerIndexOf, moduleParameterByName } from "./geometryArraySemanticAnalysis";
@@ -3585,6 +3586,15 @@ export const compileDslDocument = (
     return { values, carries };
   };
 
+  const numericConstructionInputs = sourceLexicalNamespace ? rootNumericConstructionInputs({
+    statements: parsed.statements,
+    namespace: sourceLexicalNamespace,
+    elementForStatement: (statementIndex) => {
+      const id = compiled.elementIdsByStatementIndex?.get(statementIndex);
+      return id ? compiled.elements.find(element => element.id === id) : undefined;
+    },
+    include: includeStatement
+  }) : undefined;
   let scalarAnalysisCompilation = stableStatementIdByIndex
     ? analyzeTypedDeclarations({
         statements: parsed.statements,
@@ -3615,15 +3625,18 @@ export const compileDslDocument = (
           ...rootValueForBodyBindingSeeds,
           ...iterationRecordFieldBindingSeeds,
           ...rootImmutableCarryBindings,
+          ...(numericConstructionInputs?.bindings ?? []),
           ...geometryCarryControllerBindings
         ],
         additionalBindingResolver: (name, statementIndex, scopeId) =>
-          immutableCarryCompilation?.resolver(name, statementIndex, scopeId)
+          numericConstructionInputs?.resolver(name, statementIndex, scopeId)
+          ?? immutableCarryCompilation?.resolver(name, statementIndex, scopeId)
           ?? rootValueForBodyBindingResolver?.(name, statementIndex, scopeId)
           ?? null,
         additionalInitializers: [
           ...rootValueForBodyInitializers,
           ...rootImmutableCarryInitializers,
+          ...(numericConstructionInputs?.initializers ?? []),
           ...geometryCarryControllerInitializers
         ],
         ...(iterationRecordPropertyResolver || immutableCarryCompilation?.recordPropertyResolver
@@ -4073,6 +4086,10 @@ export const compileDslDocument = (
         };
       };
       const additionalBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex) => {
+        const input = numericConstructionInputs?.resolver(
+          name, statementIndex, sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(statementIndex) ?? sourceLexicalNamespace.scopeIndex.rootScopeId
+        );
+        if (input) return input;
         const carryBinding = immutableCarryCompilation?.resolver(
           name,
           statementIndex,
@@ -4390,6 +4407,7 @@ export const compileDslDocument = (
           ...rootValueForBodyBindingSeeds,
           ...iterationRecordFieldBindingSeeds,
           ...rootImmutableCarryBindings,
+          ...(numericConstructionInputs?.bindings ?? []),
           ...geometryCarryControllerBindings,
           ...usableExportBindingSeeds
         ],
@@ -4397,6 +4415,7 @@ export const compileDslDocument = (
         additionalInitializers: [
           ...rootValueForBodyInitializers,
           ...rootImmutableCarryInitializers,
+          ...(numericConstructionInputs?.initializers ?? []),
           ...geometryCarryControllerInitializers
         ],
         nonProgramBindingIds: geometryCarryControllerNonProgramBindingIds,

@@ -38,6 +38,7 @@ import type { ScalarExpressionAst } from "./expressionAst";
 import type { ScalarExpressionResolvedGeometryTarget, ScalarExpressionResolvedReference, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationOperation, TransformationRecipe, TransformationStageSelection } from "../dsl/transformationRecipes";
 import { prepareRecordScalarExpressionFromCatalog } from "./recordScalarLowering";
+import { isRootNumericConstructionInputBinding } from "../dsl/rootNumericConstructionInputs";
 import { scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput } from "./builtinGeometryArgumentResolution";
 import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
@@ -51,11 +52,13 @@ export type CompiledNumericBindingReference = {
   nameSpan: DslSpan;
   /** Exact parser-projected bare-name source span; absent means fail closed for rename/cursor. */
   physicalNameSpan: DslPhysicalSpan | null;
-  /** Offsets in the normalized NumericValue.expression, never source text. */
-  expressionStart: number;
-  expressionEnd: number;
   site: BindingReferenceSite;
-};
+} & (
+  /** Offsets in the normalized NumericValue.expression, never source text. */
+  | { expressionStart: number; expressionEnd: number }
+  /** Authored dependency present only in the canonical typed expression. */
+  | { expressionStart: null; expressionEnd: null }
+);
 
 export type CompiledNumericBinding = {
   parameterKey: string;
@@ -819,6 +822,17 @@ export const compileNumericBindings = ({
     }
     const references: CompiledNumericBindingReference[] = [];
     for (const { reference, bindingId } of typedRefs) {
+      if (typedExpression && isRootNumericConstructionInputBinding(bindingId)) {
+        references.push({
+          bindingId, name: reference.name, span: reference.span, nameSpan: reference.nameSpan,
+          physicalNameSpan: null, expressionStart: null, expressionEnd: null,
+          site: {
+            scopeId: bindingAnalysis.catalog.scopeIndex.scopeOfStatement.get(candidate.statementIndex) ?? bindingAnalysis.catalog.scopeIndex.rootScopeId,
+            statementIndex: candidate.statementIndex
+          }
+        });
+        continue;
+      }
       const typedReference = typedReferenceSpans.find((candidateReference) =>
         candidateReference.name === reference.name &&
         !references.some((used) => used.expressionStart === candidateReference.span.start)

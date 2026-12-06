@@ -52,6 +52,18 @@ export type NumericBindingRuntimeSource = {
   }[];
 };
 
+const spliceReferences = (binding: CompiledNumericBinding): NumericBindingRuntimeEntry["references"] =>
+  binding.references.flatMap(reference => {
+    if (reference.expressionStart === null) {
+      if (!binding.typedExpression) throw new Error("Typed-only numeric reference has no typed expression");
+      return [];
+    }
+    return [{
+      bindingId: reference.bindingId, name: reference.name,
+      expressionStart: reference.expressionStart, expressionEnd: reference.expressionEnd
+    }];
+  });
+
 /** Re-keys a source-statement occurrence exactly once.  The entry retains
  * both canonical element identity && parameter path; expression equality is
  * only an additional fail-closed integrity check, never an identity lookup. */
@@ -81,12 +93,7 @@ export const buildNumericBindingRuntimeEntries = (
         parameterKey: binding.parameterKey,
         expression: binding.expression,
         ...(binding.typedExpression ? { typedExpression: binding.typedExpression } : {}),
-        references: binding.references.map((reference) => ({
-          bindingId: reference.bindingId,
-          name: reference.name,
-          expressionStart: reference.expressionStart,
-          expressionEnd: reference.expressionEnd
-        }))
+        references: spliceReferences(binding)
       });
     }
   }
@@ -98,12 +105,7 @@ export const buildNumericBindingRuntimeEntries = (
       parameterKey: binding.parameterKey,
       expression: binding.expression,
       ...(binding.typedExpression ? { typedExpression: binding.typedExpression } : {}),
-      references: binding.references.map((reference) => ({
-        bindingId: reference.bindingId,
-        name: reference.name,
-        expressionStart: reference.expressionStart,
-        expressionEnd: reference.expressionEnd
-      }))
+      references: spliceReferences(binding)
     });
   }
   return entries;
@@ -118,12 +120,7 @@ export const buildTransformationNumericBindingRuntimeEntries = (
   parameterKey: binding.parameterKey,
   expression: binding.expression,
   ...(binding.typedExpression ? { typedExpression: binding.typedExpression } : {}),
-  references: binding.references.map((reference) => ({
-    bindingId: reference.bindingId,
-    name: reference.name,
-    expressionStart: reference.expressionStart,
-    expressionEnd: reference.expressionEnd
-  }))
+  references: spliceReferences(binding)
 }));
 
 export const groupNumericBindingRuntimeEntriesByElement = (

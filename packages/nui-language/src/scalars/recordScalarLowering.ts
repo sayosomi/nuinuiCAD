@@ -1,3 +1,4 @@
+import { isRootNumericConstructionInputBinding } from "../dsl/rootNumericConstructionInputs";
 import type { ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic, ModuleRecordFieldSourceTarget } from "../dsl/moduleSemanticTypes";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
@@ -1188,6 +1189,8 @@ export const prepareRecordScalarExpressionFromCatalog = ({
       scopeId
     );
     if (lookup?.kind === "resolved") {
+      // Occurrence-qualified construction inputs are not ordinary root slots.
+      if (node.occurrenceIndex && isRootNumericConstructionInputBinding(lookup.bindingId)) return;
       const binding = catalog.bindingsById.get(lookup.bindingId);
       if (!binding || binding.kind !== "typed") {
         referencesBySpanStart.set(node.span.start, { kind: "resolvedType", bindingId: null, type: null });
