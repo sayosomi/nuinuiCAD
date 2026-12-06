@@ -33,7 +33,7 @@ import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatement
 import { isElementDslStatement, parseDsl, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
 import { formatDslReferencePath, parseDslReferenceToken, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
-import { DEFAULT_SOURCE_LAYER_ID, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type {
   CompileDslContext,
   CompileDslResult,
@@ -129,11 +129,15 @@ const isTopLevelModifierDefinition = (
 const modifierDefinitionsFromStatements = (
   statements: readonly DslStatement[],
   sourceNamespace: SourceLexicalNamespaceIndex | undefined,
-  diagnostics: DslDiagnostic[]
+  diagnostics: DslDiagnostic[],
+  documentId?: string
 ): DrawingModifierDefinition[] => {
   let propertyIndices: Map<DslModifierProperty, number> | undefined;
+  const declarations = new Map(sourceNamespace?.styleDeclarations.map(declaration => [declaration.statementIndex, declaration]));
   return statements.flatMap((statement, ownerIndex) => {
-    if (!isTopLevelModifierDefinition(statement)) return [];
+    if (statement.kind !== "modifierDefinition") return [];
+    const declaration = declarations.get(ownerIndex);
+    if (sourceNamespace ? !declaration : !isTopLevelModifierDefinition(statement)) return [];
     const properties = modifierPropertiesFrom(statement);
     // The structural compile runs before the document builds its canonical
     // lexical namespace. Resolve only in the namespace-backed pass.
@@ -177,7 +181,7 @@ const modifierDefinitionsFromStatements = (
         else properties.fillOpacity = literal.value;
       }
     }
-    return [{ name: statement.name, ...properties }];
+    return [{ name: statement.name, sourceIdentity: sourceStyleIdentity(declaration!.statementId, documentId), ...properties }];
   });
 };
 
@@ -1965,7 +1969,8 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     }
     : buildSourceOutputModel;
   const sourceNamespace = context.sourceLexicalResolution?.sourceNamespace;
-  const modifiers = modifierDefinitionsFromStatements(parsed.statements, sourceNamespace, diagnostics);
+  const rootDocumentId = context.moduleRuntimeContext?.rootDocumentId;
+  const modifiers = modifierDefinitionsFromStatements(parsed.statements, sourceNamespace, diagnostics, rootDocumentId);
   // Same missing-attribute-value carve-out as dslDocument.ts's fatal gates:
   // an intentionally-blank `key:` value must not prevent every other
   // statement in the document from compiling into elements.
@@ -2002,50 +2007,38 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     includeStatement
   });
   const documentMode = context.mode === "document";
-  const moduleAwareCompilation = documentMode && context.moduleSemanticAnalysis && context.stableStatementIdByIndex;
-  // Drawing Modifier references belong to the source document, not to the
-  // materialized runtime element list. Validate every geometry/group
-  // declaration against the document-level style definitions before the
-  // selected compilation path continues. The module-aware call sees the full
-  // source AST, including declarations inside Module bodies; the ordinary
-  // preflight retains its existing module-subtree exclusion.
-  const modifierNames = new Set(modifiers.map((modifier) => modifier.name));
-  const modifierStatements = moduleAwareCompilation
-    ? parsed.statements
-    : parsed.statements.filter((statement, statementIndex) => isCompilableDslStatement(parsed.statements, statementIndex));
-  const referencedModifierNames = new Set<string>();
-  for (const statement of modifierStatements) {
-    if (!isElementDslStatement(statement)) continue;
-    for (const modifierName of statement.modifierNames ?? []) {
-      referencedModifierNames.add(modifierName);
-      if (!modifierNames.has(modifierName)) {
-        const unresolvedStyle = diagnostic(
-          statement.line,
-          `未定義の style です: ${modifierName}`,
-          "undefined-drawing-style",
-          { name: modifierName }
-        );
-        diagnostics.push(unresolvedStyle);
-        independentDiagnostics?.add(unresolvedStyle);
+  if (!documentMode) {
+    const modifierNames = new Set(modifiers.map((modifier) => modifier.name));
+    const modifierStatements = parsed.statements.filter((statement, statementIndex) => isCompilableDslStatement(parsed.statements, statementIndex));
+    for (const statement of modifierStatements) {
+      if (!isElementDslStatement(statement)) continue;
+      for (const modifierName of statement.modifierNames ?? []) {
+        if (!modifierNames.has(modifierName)) {
+          const unresolvedStyle = diagnostic(
+            statement.line,
+            `未定義の style です: ${modifierName}`,
+            "undefined-drawing-style",
+            { name: modifierName }
+          );
+          diagnostics.push(unresolvedStyle);
+          independentDiagnostics?.add(unresolvedStyle);
+        }
       }
     }
   }
-  for (const [statementIndex, statement] of parsed.statements.entries()) {
-    if (!isTopLevelModifierDefinition(statement) || !statement.name || !statement.nameSpan) continue;
-    if (referencedModifierNames.has(statement.name)) continue;
-    diagnostics.push({
-      severity: "warning",
-      line: statement.line,
-      column: statement.nameSpan.start + 1,
-      code: "unused-drawing-style",
-      message: `Style「${statement.name}」はどこからも使用されていません。`,
-      presentation: {
-        key: "diagnostic.unused-drawing-style",
-        parameters: { name: statement.name }
-      },
-      logicalSpan: statement.nameSpan,
-      statementIndex
-    });
+  if (sourceNamespace) {
+    const referenced = new Set([...sourceNamespace.styleSelectorsByStatementIndex.values()].flatMap(selectors =>
+      selectors.flatMap(selector => selector.declaration ? [selector.declaration.statementId] : [])
+    ));
+    for (const declaration of sourceNamespace.styleDeclarations) {
+      if (referenced.has(declaration.statementId) || !declaration.nameSpan) continue;
+      diagnostics.push({
+        severity: "warning", line: declaration.statement.line, column: declaration.nameSpan.start + 1,
+        code: "unused-drawing-style", message: `Style「${declaration.name}」はどこからも使用されていません。`,
+        presentation: { key: "diagnostic.unused-drawing-style", parameters: { name: declaration.name } },
+        logicalSpan: declaration.nameSpan, statementIndex: declaration.statementIndex
+      });
+    }
   }
   if (documentMode && context.moduleSemanticAnalysis && context.stableStatementIdByIndex) {
     const moduleMaterialization = materializeModuleExecution({
@@ -2064,6 +2057,13 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       sourceNamespace: context.sourceLexicalResolution?.sourceNamespace
     });
     diagnostics.push(...moduleGeometryRuntime.diagnostics);
+    const materializedDocuments = new Set(moduleMaterialization.executionStatements.flatMap(entry =>
+      entry.origin?.sourceDocumentId && entry.origin.sourceDocumentId !== rootDocumentId ? [entry.origin.sourceDocumentId] : []
+    ));
+    for (const documentId of materializedDocuments) {
+      const owner = context.moduleRuntimeContext?.documentFor(documentId);
+      if (owner) modifiers.push(...modifierDefinitionsFromStatements(owner.statements, owner.sourceLexicalNamespace, diagnostics, documentId));
+    }
     const materialized = compileMaterializedExecution({
       statements: parsed.statements,
       context,
@@ -2284,10 +2284,12 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       ),
       statement
     );
+    const styleIds = sourceStyleIdsForStatement(sourceNamespace, statement, statementIndexOf.get(statement)!, rootDocumentId);
+    const withStyle = styleIds === undefined ? compiled : { ...compiled, modifierSourceIdentities: styleIds };
     if (current) {
-      updates.set(id, compiled);
+      updates.set(id, withStyle);
     } else {
-      insertions.push(compiled);
+      insertions.push(withStyle);
     }
   }
 

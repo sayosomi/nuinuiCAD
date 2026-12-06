@@ -130,14 +130,17 @@ const parseConditionEvaluationTraces = (value: unknown): Map<ElementId, Conditio
 
 const parseModifierWinner = (value: unknown, path: string): DrawingModifierPropertyWinner | null => {
   if (value === null) return null;
-  if (!isPlainObject(value) || Object.keys(value).length !== 2 ||
+  if (!isPlainObject(value) ||
+    Object.keys(value).some(key => key !== "ownerElementId" && key !== "modifierName" && key !== "modifierSourceIdentity") ||
+    ("modifierSourceIdentity" in value && (typeof value.modifierSourceIdentity !== "string" || !value.modifierSourceIdentity)) ||
     typeof value.ownerElementId !== "string" || !value.ownerElementId ||
     typeof value.modifierName !== "string" || !value.modifierName) {
     return failModifierInspection(`${path}.winner is malformed`);
   }
   return {
     ownerElementId: value.ownerElementId,
-    modifierName: value.modifierName
+    modifierName: value.modifierName,
+    ...(typeof value.modifierSourceIdentity === "string" ? { modifierSourceIdentity: value.modifierSourceIdentity } : {})
   };
 };
 

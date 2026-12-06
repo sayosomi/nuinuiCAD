@@ -60,6 +60,7 @@ export type ReconcileOptions = {
       | "svg"
       | "place"
       | "layerDeclaration"
+      | "modifierDefinition"
       | "import"
       | "fileReExport"
   ) => StatementIdentity;
@@ -197,6 +198,7 @@ export const reconcileStatements = (
     statement.kind === "svg" ||
     statement.kind === "place" ||
     statement.kind === "layerDeclaration" ||
+    statement.kind === "modifierDefinition" ||
     statement.kind === "import" ||
     statement.kind === "fileReExport";
   const identityKindOf = (statement: DslStatement) =>
@@ -212,6 +214,7 @@ export const reconcileStatements = (
     statement.kind === "svg" ||
     statement.kind === "place" ||
     statement.kind === "layerDeclaration" ||
+    statement.kind === "modifierDefinition" ||
     statement.kind === "import" ||
     statement.kind === "fileReExport"
       ? statement.kind === "transformation" ? `transformation:${statement.construction}` : statement.kind
@@ -435,6 +438,7 @@ export const reconcileStatements = (
       statement.kind === "svg" ||
       statement.kind === "place" ||
       statement.kind === "layerDeclaration" ||
+      statement.kind === "modifierDefinition" ||
       statement.kind === "import" ||
       statement.kind === "fileReExport"
       ? createStatementId(statement.kind)

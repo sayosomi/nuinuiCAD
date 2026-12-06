@@ -1,5 +1,6 @@
 import { createRustStdioParityClient, evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { loadFreshNuiDocumentSnapshot } from "../../mcp-server/src/documentSnapshot";
@@ -144,7 +145,8 @@ it.each(["plain", "annotated"])("#1831 %s local and saved imported Source have f
   expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   expect(compiled.document?.layouts[0]).toMatchObject({ scale: 2.4, placements: [{ at: { x: 7, y: 8 }, scale: 3.2 }] });
   expect(compiled.document?.modifiers).toEqual(expect.arrayContaining([
-    { name: "S", widthPx: 1.5, fillOpacity: 0.5 }, { name: "ViaConst", widthPx: 1.25, fillOpacity: 0.25 }
+    expect.objectContaining({ name: "S", widthPx: 1.5, fillOpacity: 0.5 }),
+    expect.objectContaining({ name: "ViaConst", widthPx: 1.25, fillOpacity: 0.25 })
   ]));
   expect(compiled.document?.printOutputs[0]?.overlap).toBe(19);
   expect(compiled.document?.svgOutputs[0]?.margin).toBe(18);
@@ -369,6 +371,58 @@ beforeAll(() => {
 }, 125_000);
 
 describe("multi-document module runtime", () => {
+  it("keeps geometry and palettes independently swappable across saved Module documents", async () => {
+    const shape = (length: number) => [
+      "nui 1", "export module Shape() {",
+      `  export line Edge = segment(start: (0, 0), end: (${length}, 0))`, "}"
+    ].join("\n");
+    const palette = (color: string) => [
+      "nui 1", "export module Paint(edge: line) {",
+      "  style Ink {", `    color: ${color},`, "    width: 2px,", "  }",
+      "  line Drawn[Ink] = segment(start: edge.start, end: edge.end)", "}"
+    ].join("\n");
+    const materializedMain = rootSource("file:///1776/main.nui", [
+      "nui 1", 'import "./short.nui" as short', 'import "./long.nui" as long',
+      'import "./brown.nui" as brown', 'import "./blue.nui" as blue',
+      "instance Short = short::Shape()", "instance Long = long::Shape()",
+      "instance ShortBrown = brown::Paint(edge: Short::Edge)",
+      "instance ShortBlue = blue::Paint(edge: Short::Edge)",
+      "instance LongBrown = brown::Paint(edge: Long::Edge)",
+      "instance LongBlue = blue::Paint(edge: Long::Edge)"
+    ].join("\n"));
+    const dependencies = new Map([
+      ["short", shape(10)], ["long", shape(25)], ["brown", palette("#6F2F00")], ["blue", palette("#144BFF")]
+    ].map(([name, source]) => [
+      `${materializedMain.documentId}|./${name}.nui`, savedSource(`file:///1776/${name}.nui`, `${name}-v1`, source!)
+    ] as const));
+    const { graph, compiled } = await compileImported(materializedMain, dependencies);
+    expect(graph.diagnostics).toEqual([]);
+    expect(compiled.diagnostics).toEqual([]);
+    const elements = compiled.document!.elements;
+    const inkDefinitions = compiled.document!.modifiers!.filter(style => style.name === "Ink");
+    expect(inkDefinitions).toHaveLength(2);
+    expect(new Set(inkDefinitions.map(style => style.sourceIdentity)).size).toBe(2);
+    for (const result of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+      expect(result.errors).toEqual([]);
+      const resolutions = effectiveDrawingModifierResolutionsFromResult(result);
+      for (const [name, length, hex] of [
+        ["ShortBrown", 10, "#6f2f00"], ["ShortBlue", 10, "#144bff"],
+        ["LongBrown", 25, "#6f2f00"], ["LongBlue", 25, "#144bff"]
+      ] as const) {
+        const instance = elements.find(element => element.name === name)!;
+        const drawn = elements.find(element => element.name === "Drawn" && element.parentGroupId === instance.id)!;
+        const style = inkDefinitions.find(style => style.color?.kind === "fixed" && style.color.hex === hex)!;
+        expect(result.computedGeometry.get(drawn.id)).toMatchObject({
+          kind: "line", start: { x: 0, y: 0 }, end: { x: length, y: 0 }
+        });
+        expect(result.effectiveDrawingModifierStrokes?.get(drawn.id)).toEqual({ widthPx: 2, style: "solid", color: { kind: "fixed", hex } });
+        expect(resolutions.get(drawn.id)?.color.winner).toEqual({
+          ownerElementId: drawn.id, modifierName: "Ink", modifierSourceIdentity: style.sourceIdentity
+        });
+      }
+    }
+  }, 125_000);
+
   it("compiles and evaluates a fully-qualified Module export edge target (#1702)", async () => {
     const { compiled } = await compileIssue1702Edge("body_front::seam::corner::copy2.end");
     const errors = compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error");

@@ -7,6 +7,7 @@ import { effectiveDrawingModifierResolutionsFromResult } from "../src/model/draw
 import { isFillEligibleClosedPath } from "../src/geometry/linePaths";
 import {
   evaluateWithRustFixture,
+  fixtureFromSource,
   isRustEligibleFixture,
   normalizeParityPayload,
   optionsFor,
@@ -17,6 +18,35 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const runRustParity = import.meta.env.VITE_RUN_RUST_PARITY === "1";
 
 describe.skipIf(!runRustParity)("Drawing Modifier inspection Rust parity", () => {
+  it("matches independent winners for equal Style names in three scopes", () => {
+    const fixture = fixtureFromSource([
+      "nui 1", "style Ink {", "  width: 1px,", "}",
+      "group Left {", "  style Ink {", "    width: 2px,", "  }",
+      "  point A[Ink] = coordinate(x: 0, y: 0)", "}",
+      "group Right {", "  point B[Ink] = coordinate(x: 1, y: 0)",
+      "  style Ink {", "    width: 3px,", "  }", "}",
+      "point C[Ink] = coordinate(x: 2, y: 0)"
+    ].join("\n"));
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+    const definitions = fixture.compiled?.doc.document.modifiers;
+    const identities = [2, 3, 1].map(width => definitions?.find(style => style.widthPx === width)?.sourceIdentity);
+    expect(identities.every(Boolean)).toBe(true);
+    expect(new Set(identities).size).toBe(3);
+    for (const payload of [tsPayload, rustPayload]) {
+      const resolved = effectiveDrawingModifierResolutionsFromResult(evaluationPayloadToResult(payload));
+      for (const [index, name] of ["A", "B", "C"].entries()) {
+        const element = fixture.elements.find(candidate => candidate.name === name)!;
+        expect(resolved.get(element.id)?.widthPx).toEqual({
+          value: [2, 3, 1][index],
+          winner: { ownerElementId: element.id, modifierName: "Ink", modifierSourceIdentity: identities[index] }
+        });
+      }
+    }
+  }, 30000);
+
   it("emits the same ordinary Style winner metadata from TS and Rust", () => {
     const fixture = readParityFixture(repoRoot, "nui1-drawing-modifier-cascade.nui");
     const styled = fixture.elements.find((element) => element.name === "Styled");
@@ -40,7 +70,7 @@ describe.skipIf(!runRustParity)("Drawing Modifier inspection Rust parity", () =>
     expect(rustResolution).toEqual(tsResolution);
     expect(tsResolution?.widthPx).toEqual({
       value: 0.5,
-      winner: { ownerElementId: styled.id, modifierName: "Guide" }
+      winner: { ownerElementId: styled.id, modifierName: "Guide", modifierSourceIdentity: styled.modifierSourceIdentities?.[0] }
     });
   }, 30000);
 
@@ -71,19 +101,19 @@ describe.skipIf(!runRustParity)("Drawing Modifier inspection Rust parity", () =>
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     expect(resolutions.get(inherited.id)?.widthPx).toEqual({
       value: 0,
-      winner: { ownerElementId: parent.id, modifierName: "FillOnly" }
+      winner: { ownerElementId: parent.id, modifierName: "FillOnly", modifierSourceIdentity: parent.modifierSourceIdentities?.[0] }
     });
     expect(resolutions.get(zeroNoFill.id)?.widthPx).toEqual({
       value: 0,
-      winner: { ownerElementId: zeroNoFill.id, modifierName: "PlainZero" }
+      winner: { ownerElementId: zeroNoFill.id, modifierName: "PlainZero", modifierSourceIdentity: zeroNoFill.modifierSourceIdentities?.[0] }
     });
     expect(resolutions.get(positive.id)?.widthPx).toEqual({
       value: 1.5,
-      winner: { ownerElementId: positive.id, modifierName: "PositiveFill" }
+      winner: { ownerElementId: positive.id, modifierName: "PositiveFill", modifierSourceIdentity: positive.modifierSourceIdentities?.[0] }
     });
     expect(resolutions.get(laterPositive.id)?.widthPx).toEqual({
       value: 2.5,
-      winner: { ownerElementId: laterPositive.id, modifierName: "Positive" }
+      winner: { ownerElementId: laterPositive.id, modifierName: "Positive", modifierSourceIdentity: laterPositive.modifierSourceIdentities?.[0] }
     });
     expect(resolutions.get(defaultWidth.id)?.widthPx).toEqual({ value: 1, winner: null });
     expect(rustResolutions.get(inherited.id)?.widthPx).toEqual(resolutions.get(inherited.id)?.widthPx);

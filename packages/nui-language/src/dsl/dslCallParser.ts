@@ -225,7 +225,7 @@ const matchingSquareClose = (source: string, open: number) => {
   return -1;
 };
 
-const topLevelWordIndex = (source: string, word: string, start = 0, end = source.length) => {
+export const topLevelWordIndex = (source: string, word: string, start = 0, end = source.length) => {
   let quote: string | null = null;
   let depth = 0;
   for (let index = start; index < end; index += 1) {

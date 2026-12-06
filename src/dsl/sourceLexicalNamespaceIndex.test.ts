@@ -12,6 +12,52 @@ const parseWithStableIds = (source: string) => {
 };
 
 describe("source lexical namespace index", () => {
+  it("resolves exact Style declarations in lexical scope, including Group headers and forward references", () => {
+    const source = [
+      "nui 1", "style Guide {", "  width: 1px,", "}",
+      "group Outer[Guide] {",
+      "  point A[Guide] = coordinate(x: 0, y: 0)",
+      "  style Guide {", "    width: 2px,", "  }",
+      "  group Inner[Guide] {",
+      "    style Guide {", "      width: 3px,", "    }",
+      "    point B[Guide] = coordinate(x: 0, y: 1)", "  }", "}",
+      "point C[Guide] = coordinate(x: 0, y: 2)"
+    ].join("\n");
+    const { parsed, stableIds } = parseWithStableIds(source);
+    const index = buildSourceLexicalNamespaceIndex(parsed.statements, stableIds);
+    expect(parsed.diagnostics).toEqual([]);
+    expect(index.diagnostics).toEqual([]);
+    const idsByDefinitionLine = new Map([[2, "stable-1"], [7, "stable-6"], [11, "stable-10"]]);
+    expect(index.styleDeclarations.map(item => [item.statement.line, item.statementId])).toEqual([...idsByDefinitionLine]);
+    expect([...index.styleSelectorsByStatementIndex].map(([statementIndex, selectors]) =>
+      [parsed.statements[statementIndex]?.name, selectors[0]?.declaration?.statementId]
+    )).toEqual([
+      ["Outer", "stable-1"], ["A", "stable-6"], ["Inner", "stable-6"], ["B", "stable-10"], ["C", "stable-1"]
+    ]);
+  });
+
+  it("rejects a shadowing non-Style and a Style outside a closed Module, but uses the caller's Style on the instance", () => {
+    const source = [
+      "nui 1", "style Guide {", "  width: 1px,", "}",
+      "group Outer {", "  point Guide = coordinate(x: 0, y: 0)",
+      "  point A[Guide] = coordinate(x: 1, y: 0)", "}",
+      "module Shape() {", "  point B[Guide] = coordinate(x: 2, y: 0)", "}",
+      "instance Use[Guide] = Shape()"
+    ].join("\n");
+    const { parsed, stableIds } = parseWithStableIds(source);
+    const index = buildSourceLexicalNamespaceIndex(parsed.statements, stableIds);
+    expect(parsed.diagnostics).toEqual([]);
+    expect(index.diagnostics.map(item => [item.line, item.code])).toEqual([
+      [7, "style-reference-not-style"], [10, "style-reference-inaccessible"]
+    ]);
+    for (const item of index.diagnostics) {
+      const from = source.indexOf("[Guide]", source.split("\n").slice(0, item.line - 1).join("\n").length) + 1;
+      expect(item.physicalSpan?.segments).toEqual([{ from, to: from + "Guide".length }]);
+    }
+    const instanceIndex = parsed.statements.findIndex(statement => statement.kind === "moduleInstance");
+    expect(index.styleSelectorsByStatementIndex.get(instanceIndex)?.[0]?.declaration?.statementId).toBe("stable-1");
+  });
+
   it("indexes module, group, geometry, and typed declarations in their enclosing lexical scopes", () => {
     const { parsed, stableIds } = parseWithStableIds(
       [

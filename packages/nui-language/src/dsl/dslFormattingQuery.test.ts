@@ -159,11 +159,13 @@ describe("nui source formatting query", () => {
     expect(formatted).toContain("  fillOpacity: Opacity,");
     const { compiled } = compileAndEvaluate(formatted);
     expect(compiled.document.modifiers).toEqual([
-      { name: "Fill", fill: { kind: "fixed", hex: "#238946" }, widthPx: 0, fillOpacity: 0.4 }
+      { name: "Fill", fill: { kind: "fixed", hex: "#238946" }, widthPx: 0, fillOpacity: 0.4, sourceIdentity: expect.any(String) }
     ]);
     const reload = compileFreshCanonicalText(formatted);
     expect(isLastGoodDslDocument(reload.doc)).toBe(true);
-    expect(reload.doc.document.modifiers).toEqual(compiled.document.modifiers);
+    expect(reload.doc.document.modifiers).toEqual(compiled.document.modifiers?.map(style => ({
+      ...style, sourceIdentity: expect.any(String)
+    })));
   });
 
   it("formats anonymous Style clauses without inventing names (#1715)", () => {

@@ -198,9 +198,9 @@ describe("#1801 Style const references", () => {
       const result = compiled(draft, revision);
       expect(result.diagnostics.filter(item => item.severity === "error")).toEqual([]);
       expect(result.document?.modifiers).toEqual([
-        { name: "Outline", widthPx: lineWidth, color: { kind: "fixed", hex } },
+        { name: "Outline", widthPx: lineWidth, color: { kind: "fixed", hex }, sourceIdentity: expect.any(String) },
         {
-          name: "Detail",
+          name: "Detail", sourceIdentity: expect.any(String),
           color: { kind: "themeRole", role: "accent" },
           widthPx: lineWidth,
           fill: { kind: "fixed", hex },
@@ -275,7 +275,7 @@ describe("#1801 Style const references", () => {
     const result = compiled(draft);
     expect(result.diagnostics.filter(item => item.severity === "error")).toEqual([]);
     expect(result.document?.modifiers).toEqual([
-      { name: "Swatches", color: { kind: "themeRole", role: "accent" }, fill: { kind: "none" } }
+      { name: "Swatches", color: { kind: "themeRole", role: "accent" }, fill: { kind: "none" }, sourceIdentity: expect.any(String) }
     ]);
     for (const [field, reserved] of [["color", "accent"], ["fill", "none"]] as const) {
       const token = `${field}: ${reserved}`;
