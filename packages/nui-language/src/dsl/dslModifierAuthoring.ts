@@ -4,7 +4,7 @@ import type {
   DrawingModifierStrokeStyle
 } from "../types/geometry";
 import type { DslSpan } from "./dslTypes";
-import { scanDslNumericLiteralMetadata } from "./dslNumericLiteralMetadata";
+import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { IDENTIFIER_PATTERN, scanScalarSourceLiteral } from "../scalars/literalScanner";
 import { choiceAfterStep, stepDslNumericLiteral, type DslValueStepDirection } from "./dslValueStep";
 
@@ -35,20 +35,8 @@ const themeRoles = new Set<string>(themeColorOptions);
 const fixedColor = /^#[0-9a-fA-F]{6}$/;
 
 const widthLiteral = /^(\d+(?:\.\d*)?|\.\d+)(px)/;
-const decimalPrefix = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/;
-
-const modifierNumericParts = (source: string, pattern: RegExp) => {
-  const raw = pattern.exec(source)?.[0];
-  if (!raw) return null;
-  const metadata = scanDslNumericLiteralMetadata(source, raw.length, source.length);
-  if (raw.length === source.length) return { raw, metadata: null };
-  return metadata?.kind === "valid" && metadata.metadata.span.end === source.length
-    ? { raw, metadata: metadata.metadata }
-    : null;
-};
-
 export const parseModifierWidthValue = (value: string): { value: number } | ModifierValueParseFailure => {
-  const parts = modifierNumericParts(value.trim(), widthLiteral);
+  const parts = authoredNumericLiteralParts(value.trim(), widthLiteral);
   const width = parts ? Number(parts.raw.slice(0, -2)) : NaN;
   return Number.isFinite(width) && width >= 0
     ? { value: width }
@@ -83,8 +71,6 @@ export const parseModifierFillValue = (value: string): { value: DrawingModifierF
     : { value: parsed.value };
 };
 
-const decimalNumber = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
-
 // A direct literal keeps its existing grammar, even if a const has the same
 // name as a reserved color. Only defer a bare Source name to compilation.
 export const modifierConstExpectedType = (key: string): "string" | "number" | null =>
@@ -101,7 +87,7 @@ export const modifierConstReference = (key: string, value: string): string | nul
 };
 
 export const parseModifierFillOpacityValue = (value: string): { value: number } | ModifierValueParseFailure => {
-  const parts = modifierNumericParts(value.trim(), decimalPrefix);
+  const parts = authoredNumericLiteralParts(value.trim());
   const opacity = parts ? Number(parts.raw) : NaN;
   if (!Number.isFinite(opacity)) {
     return { message: "style の fillOpacity は有限な数値で指定してください。", code: "style-fill-opacity-invalid-number" };
@@ -130,8 +116,9 @@ export const parseModifierConstLiteral = (key: string, initializer: string): Mod
       kind: "error", code: "style-const-invalid-color", message: "#RRGGBB の固定色で指定してください。"
     };
   }
-  if (!decimalNumber.test(source)) return notLiteral("数値");
-  const value = Number(source);
+  const parts = authoredNumericLiteralParts(source);
+  if (!parts) return notLiteral("数値");
+  const value = Number(parts.raw);
   if (key === "width") {
     return Number.isFinite(value) && value >= 0 ? { kind: "numeric", value } : {
       kind: "error", code: "style-const-invalid-width", message: "有限な非負の数値で指定してください。"
@@ -151,7 +138,7 @@ export const modifierPropertyAuthoringTokens = (key: string, value: string, valu
   const trimmed = value.trim();
   if (modifierConstReference(key, trimmed)) return [];
   if (key === "width") {
-    const parts = modifierNumericParts(trimmed, widthLiteral);
+    const parts = authoredNumericLiteralParts(trimmed, widthLiteral);
     if (!parts) return [];
     const unit = start + parts.raw.length - 2;
     return [
@@ -165,7 +152,7 @@ export const modifierPropertyAuthoringTokens = (key: string, value: string, valu
   }
   if (key === "visible") return [{ kind: "value", span: { start, end: start + trimmed.length } }];
   if (key === "fillOpacity") {
-    const parts = modifierNumericParts(trimmed, decimalPrefix);
+    const parts = authoredNumericLiteralParts(trimmed);
     return [{ kind: "value", span: { start, end: start + (parts?.raw.length ?? trimmed.length) } }];
   }
   return [];

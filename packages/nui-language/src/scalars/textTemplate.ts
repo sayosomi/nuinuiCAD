@@ -13,6 +13,7 @@
 // geometry-property holes are classified from the same typed geometry metadata
 // used by the other scalar frontends.
 
+import { lowerAuthoredGeometryNumeric } from "../geometry/numericExpressions";
 import type { CadElement, ElementId } from "../types/geometry";
 import type { DslDiagnostic, DslSpan, DslStatement } from "../dsl/dslTypes";
 import type { DslStatementInclusion } from "../dsl/dslCompilationGuard";
@@ -216,7 +217,7 @@ export const analyzeTextTemplate = (
     span: hole.raw.span,
     contentSpan: hole.raw.contentSpan,
     cookedInsertOffset: hole.raw.cookedInsertOffset,
-    raw: source.slice(hole.raw.contentSpan.start, hole.raw.contentSpan.end)
+    raw: lowerAuthoredGeometryNumeric(source.slice(hole.raw.contentSpan.start, hole.raw.contentSpan.end))
   });
 
   for (const segment of scanned.segments) {

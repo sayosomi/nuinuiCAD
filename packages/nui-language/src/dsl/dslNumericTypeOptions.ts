@@ -16,7 +16,10 @@ export type DslNumericTypeOptionDiagnostic = {
 export type DslNumericTypeOptionsParseResult = {
   options: DslNumericTypeOptions | null;
   diagnostics: DslNumericTypeOptionDiagnostic[];
+  optionSpans?: readonly DslNumericOptionSpan[];
 };
+
+export type DslNumericOptionSpan = { key: keyof DslNumericTypeOptions; keySpan: DslSpan; valueSpan: DslSpan };
 
 const numericLiteral = /^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:e[+-]?\d+)?$/i;
 
@@ -79,12 +82,13 @@ export const parseDslNumericTypeOptions = (
 
   const options: DslNumericTypeOptions = {};
   const seen = new Set<string>();
+  const optionSpans: DslNumericOptionSpan[] = [];
   for (const part of splitCommas(source, inner)) {
     const colon = source.indexOf(":", part.start);
     const keySpan = trimSpan(source, part.start, colon < 0 ? part.end : colon);
     const valueSpan = trimSpan(source, colon < 0 ? part.end : colon + 1, part.end);
     const key = source.slice(keySpan.start, keySpan.end);
-    if (colon < 0 || keySpan.start === keySpan.end || valueSpan.start === valueSpan.end) {
+    if (colon < 0 || colon >= part.end || keySpan.start === keySpan.end || valueSpan.start === valueSpan.end) {
       diagnostics.push(diagnostic("number の設定は key: 数値 で指定してください。", part));
       continue;
     }
@@ -108,12 +112,13 @@ export const parseDslNumericTypeOptions = (
       continue;
     }
     options[key] = value;
+    optionSpans.push({ key, keySpan, valueSpan });
   }
 
   if (options.min !== undefined && options.max !== undefined && options.min > options.max) {
     diagnostics.push(diagnostic("min は max 以下にしてください。", typeSpan));
   }
-  return { options: diagnostics.length === 0 ? options : null, diagnostics };
+  return diagnostics.length === 0 ? { options, diagnostics, optionSpans } : { options: null, diagnostics };
 };
 
 /** Canonical `number(...)` text. Presence && output order are source-contractual. */

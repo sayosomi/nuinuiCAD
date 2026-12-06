@@ -1,3 +1,4 @@
+import { scanDslNumericLiteralMetadata } from "../dsl/dslNumericLiteralMetadata";
 // Scalar literal token scanner: single-pass, linear-time tokenizer for
 // string/number/boolean/choice literal tokens within a caller-supplied
 // source span. Shared by declaration, expression, && text-template parsing.
@@ -267,7 +268,7 @@ export const scanScalarLiteral = (source: string, span: ScalarSpan): ScalarLiter
 
 /** Recognizes a complete literal in a source value position. Bare words
  * other than booleans and built-in constants belong to reference parsing. */
-export const scanScalarSourceLiteral = (source: string): ScalarLiteralToken | null => {
+export const scanScalarSourceLiteral = (source: string, authoredNumeric = false): ScalarLiteralToken | null => {
   if (source.startsWith("@")) {
     const raw = source.slice(1);
     return IDENTIFIER_PATTERN.exec(raw)?.[0] === raw
@@ -275,6 +276,11 @@ export const scanScalarSourceLiteral = (source: string): ScalarLiteralToken | nu
       : null;
   }
   const literal = scanScalarLiteral(source, { start: 0, end: source.length });
-  return literal.kind !== "error" && literal.kind !== "choice" && literal.span.end === source.length
-    ? literal : null;
+  if (literal.kind === "error" || literal.kind === "choice") return null;
+  if (literal.span.end === source.length) return literal;
+  if (!authoredNumeric || literal.kind !== "number" || !/^[.0-9]/.test(literal.raw)) return null;
+  const suffix = scanDslNumericLiteralMetadata(source, literal.span.end, source.length);
+  return suffix?.kind === "valid" && suffix.metadata.span.end === source.length
+    ? { ...literal, span: { start: 0, end: source.length } }
+    : null;
 };

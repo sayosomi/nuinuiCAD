@@ -1,3 +1,4 @@
+import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
@@ -198,9 +199,9 @@ const coordinatePair = (value: string) => {
 type NumericLiteral = { value: number; finite: boolean };
 
 const numericLiteral = (source: string): NumericLiteral | null => {
-  const value = lowerNumericLiteralMetadata(source).trim();
-  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return null;
-  const number = Number(value);
+  const literal = authoredNumericLiteralParts(source.trim());
+  if (!literal) return null;
+  const number = Number(literal.raw);
   return { value: number, finite: Number.isFinite(number) };
 };
 
@@ -1757,6 +1758,7 @@ export const buildSourceOutputModel = ({
   const validateNumericOptions = (statement: DslStatement, statementIndex: number, keys: readonly string[]) => {
     for (const attribute of statement.attrs) {
       if (!keys.includes(attribute.key)) continue;
+      if (authoredNumericLiteralParts(attribute.value.trim())) continue;
       const { error } = numericLiteralSourceProjection(attribute.value);
       if (error?.code !== "invalid-number-literal-options") continue;
       diagnostics.push({

@@ -1,9 +1,10 @@
-import { parseDslNumericTypeOptions, type DslNumericTypeOptions } from "./dslNumericTypeOptions";
+import { parseDslNumericTypeOptions, type DslNumericOptionSpan, type DslNumericTypeOptions } from "./dslNumericTypeOptions";
 import type { DslSpan } from "./dslTypes";
 
 export type DslNumericLiteralMetadata = {
   span: DslSpan;
   options: DslNumericTypeOptions;
+  optionSpans: readonly DslNumericOptionSpan[];
 };
 
 type ScanResult =
@@ -25,8 +26,21 @@ export const scanDslNumericLiteralMetadata = (source: string, open: number, end:
   if (span.end === open + 2 || source.slice(open + 1, close).trim() === "") {
     return { kind: "invalid", span, message: "数値リテラルには step、min、max のいずれかを指定してください。" };
   }
-  const { options, diagnostics } = parseDslNumericTypeOptions(source, span);
-  if (options) return { kind: "valid", metadata: { span, options } };
+  const { options, diagnostics, optionSpans } = parseDslNumericTypeOptions(source, span);
+  if (options) return { kind: "valid", metadata: { span, options, optionSpans: optionSpans ?? [] } };
   const first = diagnostics[0];
   return { kind: "invalid", span: first?.span ?? span, message: first?.message ?? "数値リテラルの設定が無効です。" };
+};
+
+/** The decimal fast paths use this grammar; the scalar and geometry expression lexers own theirs. */
+export const authoredDecimalPrefix = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/;
+
+export const authoredNumericLiteralParts = (source: string, prefix = authoredDecimalPrefix) => {
+  const raw = prefix.exec(source)?.[0];
+  if (!raw) return null;
+  if (raw.length === source.length) return { raw, metadata: null };
+  const suffix = scanDslNumericLiteralMetadata(source, raw.length, source.length);
+  return suffix?.kind === "valid" && suffix.metadata.span.end === source.length
+    ? { raw, metadata: suffix.metadata }
+    : null;
 };

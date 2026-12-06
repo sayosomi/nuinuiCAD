@@ -3068,7 +3068,7 @@ export const compileDslDocument = (
     const registeredOptionalCollectionBinderIds = new Set<string>();
     const scalarValueForCollectionLiteral = (sourceText: string, type: ScalarExpressionType): ScalarValue | null => {
       if (sourceText.trim() === "none") return type.kind === "optional" ? { kind: "none" } : null;
-      const literal = scanScalarSourceLiteral(sourceText);
+      const literal = scanScalarSourceLiteral(sourceText, true);
       if (!literal) return null;
       const choiceType = type.kind === "choice"
         ? type
@@ -3480,7 +3480,7 @@ export const compileDslDocument = (
           members.push({ kind: "literal", type: elementType, value: { kind: "none" } });
           continue;
         }
-        const literal = scanScalarSourceLiteral(member.text);
+        const literal = scanScalarSourceLiteral(member.text, true);
         if (literal) {
           const choiceType = elementType?.kind === "choice"
             ? elementType

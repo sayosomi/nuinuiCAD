@@ -67,6 +67,39 @@ it("#1831 diagnoses malformed options on real geometry and output attributes", (
   expect(new Set(errors.map(diagnostic => diagnostic.line))).toEqual(new Set([3, 5, 6, 8]));
 });
 
+it.each(["", "(step: 0.1)"])("#1831 Style uses literal const values and keeps domains (%s)", suffix => {
+  const source = [
+    "nui 1",
+    `const W: number = 1.5${suffix}`,
+    `const Opacity: number = 0.5${suffix}`,
+    "style S {", "  width: W,", "  fillOpacity: Opacity,", "}",
+    "line Edge [S] = segment(start: (0, 0), end: (10, 0))"
+  ].join("\n");
+  const compiled = compileDslDocument(source);
+  expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  expect(compiled.document?.modifiers).toEqual([{ name: "S", widthPx: 1.5, fillOpacity: 0.5 }]);
+  const invalid = source.replace("1.5", "-1.5").replace("0.5", "1.5");
+  expect(compileDslDocument(invalid).diagnostics.map(d => d.code)).toEqual(expect.arrayContaining([
+    "style-const-invalid-width", "style-const-invalid-fill-opacity"
+  ]));
+});
+
+it.each(["", "(step: 1)"])("#1831 preserves output's decimal fast path (%s)", suffix => {
+  const compiled = compileDslDocument([
+    "nui 1", "group G {", "  point P = coordinate(x: 0, y: 0)", "}",
+    `layout L(scale: 1e2${suffix}) {`, `  place G(at: (0, 0), scale: 2.${suffix})`, "}"
+  ].join("\n"));
+  expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  expect(compiled.document?.layouts[0]).toMatchObject({ scale: 100, placements: [{ scale: 2 }] });
+});
+
+it.each(["5(step: 1)6", "5(step: 1).2"])("#1831 rejects extra numeric tokens after a suffix (%s)", expression => {
+  const source = ["nui 1", "group G {", `  point P = coordinate(x: ${expression}, y: 0)`, "}",
+    `layout L(scale: ${expression}) {`, "  place G(at: (0, 0))", "}"].join("\n");
+  expect(new Set(compileDslDocument(source).diagnostics.filter(d => d.code === "invalid-number-literal-options").map(d => d.line)))
+    .toEqual(new Set([3, 5]));
+});
+
 describe("dslDocument round-trip matrix", () => {
   it("round-trips freePoint via coordinate literal", () => {
     const { document, parsed } = roundTrip("point A = coordinate(x: 12.5,y: -30)");

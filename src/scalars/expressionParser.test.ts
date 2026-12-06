@@ -52,7 +52,8 @@ describe("parseScalarExpression / literal nodes", () => {
   });
 
   it.each(["5()", "5(step: 0)", "5(step: 1, step: 2)", "5(min: 10, max: 1)",
-    "5(unknown: 1)", "5(step: 1", "pi(step: 1)", "(5)(step: 1)"
+    "5(step: -1)", "5(step: 1e999)", "5(min: 1e999)", "5(step: 1 + 2)", "5(step: (1))",
+    "5(step: 1)6", "5(step: 1).2", "5(unknown: 1)", "5(step: 1", "pi(step: 1)", "(5)(step: 1)"
   ])("#1831 rejects metadata on invalid syntax: %s", source => {
     expect(parseErr(source).span.start).toBeGreaterThanOrEqual(0);
   });

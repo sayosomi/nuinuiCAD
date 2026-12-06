@@ -317,8 +317,15 @@ export const tokenizeScalarExpression = (source: string, span: ScalarSpan): Scal
       return { tokens, error: { code: "invalid-number-literal-options", span: annotation.span, message: annotation.message } };
     }
     if (annotation?.kind === "valid") {
+      const suffixEnd = annotation.metadata.span.end;
+      if (/^(?:[0-9]|\.[0-9]|[\p{L}_@])/u.test(source.slice(suffixEnd, end))) {
+        return {
+          tokens,
+          error: { code: "invalid-number-literal-options", span: { start: suffixEnd, end: suffixEnd + 1 }, message: "数値リテラルの設定の後に余分なトークンがあります。" }
+        };
+      }
       tokens.push({ kind: "literal", literal: result, numericMetadata: annotation.metadata });
-      index = annotation.metadata.span.end;
+      index = suffixEnd;
     } else {
       tokens.push({ kind: "literal", literal: result });
       index = result.span.end;
