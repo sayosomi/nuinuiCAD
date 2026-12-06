@@ -184,6 +184,32 @@ export const resolveDocumentGeometryProperty = (
   if (reference.type.kind !== "number" && reference.type.kind !== "choice") {
     return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
   }
+  if (reference.forGroupInputBindingId) {
+    const templateId = reference.forGroupOccurrenceTemplateElementId;
+    const parameterKey = /^input\.([A-Za-z_][A-Za-z0-9_]*)$/u.exec(reference.property)?.[1];
+    const expectedId = templateId && parameterKey
+      ? "binding:numeric-construction-input:" + JSON.stringify([templateId, parameterKey])
+      : null;
+    if (!templateId || reference.forGroupInputBindingId !== expectedId ||
+        reference.forGroupOccurrenceIndex?.type?.kind !== "number" || reference.type.kind !== "number" ||
+        reference.targetSourceOrder === null || !Number.isFinite(reference.targetSourceOrder) ||
+        reference.elementId !== null || reference.stagePath !== undefined ||
+        reference.forGroupOccurrencePointKey !== undefined ||
+        reference.geometryValueOccurrence !== undefined || reference.geometryValuePointKey !== undefined ||
+        reference.geometryValueBinderId !== undefined || reference.geometryCarryBindingId !== undefined ||
+        reference.geometryCarryPointKey !== undefined || reference.collectionValueId !== undefined ||
+        reference.collectionLength !== undefined || reference.geometryCollectionPropertyArgument !== undefined ||
+        reference.geometryCollectionDeclaredMemberType !== undefined || reference.geometryCollectionPointKey !== undefined) {
+      return { status: "error", type: reference.type, issueCode: "evaluation-collection-index-unavailable" };
+    }
+    const { row, error } = selectGeneratedOccurrenceRow(
+      geometry, templateId, reference.forGroupOccurrenceIndex, sourceOrder, resolveOccurrenceIndex
+    );
+    if (error) return error;
+    const result = row && geometry.generatedInputValues?.get(JSON.stringify([row.forGroupId, row.iterationIndex]))
+      ?.get(expectedId);
+    return result || { status: "error", type: reference.type, issueCode: "evaluation-collection-index-unavailable", bindingId: expectedId };
+  }
   const collectionPropertyArgument = reference.geometryCollectionPropertyArgument;
   if (collectionPropertyArgument) {
     const target = collectionPropertyArgument.target;
@@ -251,16 +277,6 @@ export const resolveDocumentGeometryProperty = (
       : { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
   }
   if (reference.forGroupOccurrenceTemplateElementId) {
-    if (reference.forGroupInputBindingId) {
-      const { row, error } = selectGeneratedOccurrenceRow(
-        geometry, reference.forGroupOccurrenceTemplateElementId, reference.forGroupOccurrenceIndex ?? null,
-        sourceOrder, resolveOccurrenceIndex
-      );
-      if (error) return error;
-      const result = row && geometry.generatedInputValues?.get(JSON.stringify([row.forGroupId, row.iterationIndex]))
-        ?.get(reference.forGroupInputBindingId);
-      return result || { status: "error", type: reference.type, issueCode: "evaluation-collection-index-unavailable", bindingId: reference.forGroupInputBindingId };
-    }
     const currentId = reference.forGroupOccurrenceIndex == null
       ? currentFrameElementIds?.get(reference.forGroupOccurrenceTemplateElementId) : undefined;
     const row = currentId ? { generatedElementId: currentId } : generatedOccurrenceRowFor(

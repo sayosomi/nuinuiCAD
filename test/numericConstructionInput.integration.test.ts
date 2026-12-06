@@ -238,6 +238,64 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it("rejects indexed input targets forged with another valid slot in the same frame", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "for i in range(min: 2, max: 4, step: 2) {",
+      "  point A = offset(from: Origin, dx: i + 5, dy: 25)",
+      "  point B = offset(from: Origin, dx: i + 50, dy: 0)",
+      "}",
+      "point Test = coordinate(x: A[0].input.dx, y: 0)",
+      "point Other = coordinate(x: B[0].input.dx, y: A[0].input.dy)",
+      ""
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const target = fixture.elements.find(element => element.name === "Test");
+    const other = fixture.elements.find(element => element.name === "Other");
+    if (!target || !other) throw new Error("Missing Test or Other declaration");
+    const occurrence = (id: string, key: string) => {
+      const binding = options.numericBindingEntries?.find(entry => entry.elementId === id && entry.parameterKey === key);
+      const ast = binding?.typedExpression;
+      if (!binding || ast?.kind !== "geometryProperty" || !ast.forGroupInputBindingId) {
+        throw new Error("Missing exact indexed input sidecar");
+      }
+      return { binding, ast, slot: ast.forGroupInputBindingId };
+    };
+    const good = occurrence(target.id, "x");
+    const wrongOwner = occurrence(other.id, "x");
+    const wrongParameter = occurrence(other.id, "y");
+
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    expect(native.errors).toEqual([]);
+    expect(native.computedGeometry.get(target.id)).toMatchObject({ kind: "point", x: 7, y: 0 });
+    expect(native.computedGeometry.get(other.id)).toMatchObject({ kind: "point", x: 52, y: 25 });
+
+    const forge = (fields: Partial<typeof good.ast>) => ({
+      ...options,
+      numericBindingEntries: options.numericBindingEntries?.map(entry => entry === good.binding
+        ? { ...entry, typedExpression: { ...good.ast, ...fields } } : entry)
+    });
+    for (const foreignSlot of [wrongOwner.slot, wrongParameter.slot]) {
+      const forged = forge({ forGroupInputBindingId: foreignSlot });
+      await expect(rust.evaluate(fixture.elements, forged)).rejects.toThrow(/indexed construction input slot identity/u);
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, forged));
+      expect(ts.computedGeometry.has(target.id)).toBe(false);
+      expect(ts.errors).toEqual([expect.objectContaining({ elementId: target.id })]);
+    }
+    for (const conflicting of [
+      { geometryValueBinderId: "conflicting-binder" },
+      { geometryCarryBindingId: "conflicting-carry" },
+      { geometryValueOccurrence: { sourceStatementId: "conflicting-value", instancePath: [] } }
+    ]) {
+      const forged = forge(conflicting);
+      await expect(rust.evaluate(fixture.elements, forged)).rejects.toThrow(/indexed construction input target shape/u);
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, forged));
+      expect(ts.computedGeometry.has(target.id)).toBe(false);
+      expect(ts.errors).toEqual([expect.objectContaining({ elementId: target.id })]);
+    }
+  });
+
   it("diagnoses cyclic authored inputs via the binding graph", () => {
     const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
       "nui 1",

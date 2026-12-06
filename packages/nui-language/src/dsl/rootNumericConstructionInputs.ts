@@ -87,11 +87,16 @@ export const rootNumericConstructionInputs = ({
     const owner = inputScopeFor(declaration.statementIndex);
     if (!statement || !owner || (indexed ? owner.frameId === null : owner.frameId !== use.frameId) ||
         !include(statement, declaration.statementIndex)) return null;
-    const metadata = constructionInputMetadata(statement, argument, schemaElementFor(declaration.statementIndex));
-    return { declaration, metadata, ownerScopeId: owner.scopeId, frameId: owner.frameId, argument };
+    const element = schemaElementFor(declaration.statementIndex);
+    const slotOwnerId = owner.frameId === null ? declaration.statementId : element?.id;
+    if (!slotOwnerId) return null;
+    const metadata = constructionInputMetadata(statement, argument, element);
+    return { declaration, metadata, ownerScopeId: owner.scopeId, frameId: owner.frameId, argument, element, slotOwnerId };
   };
-  const idFor = (statementId: string, parameterKey: string) =>
-    ROOT_NUMERIC_INPUT_BINDING_PREFIX + JSON.stringify([statementId, parameterKey]);
+  // Frame slots use the compiled author's template id, not the generated
+  // clone id, so each evaluator can verify the same member-owner tuple.
+  const idFor = (owner: NonNullable<ReturnType<typeof resolve>>, parameterKey: string) =>
+    ROOT_NUMERIC_INPUT_BINDING_PREFIX + JSON.stringify([owner.slotOwnerId, parameterKey]);
 
   const recognize = (expression: string, index: number) => {
     if (!expression.includes(".input.")) return;
@@ -99,7 +104,7 @@ export const rootNumericConstructionInputs = ({
     const add = (node: PropertySite["node"]) => {
       const owner = resolve(node.elementName, node.property, node.occurrenceIndex !== undefined, index);
       if (owner?.metadata.kind !== "number" || !owner.metadata.authored?.source) return;
-      const id = idFor(owner.declaration.statementId, owner.metadata.parameterKey);
+      const id = idFor(owner, owner.metadata.parameterKey);
       if (bindingSeeds.has(id)) return;
       const statementIndex = owner.declaration.statementIndex;
       if (owner.frameId !== null) requiresFrameExecution = true;
@@ -150,7 +155,7 @@ export const rootNumericConstructionInputs = ({
   };
   const bindingFor = (owner: ReturnType<typeof resolve>) => {
     if (owner?.metadata.kind !== "number" || !owner.metadata.authored?.source) return null;
-    const id = idFor(owner.declaration.statementId, owner.metadata.parameterKey);
+    const id = idFor(owner, owner.metadata.parameterKey);
     return bindingSeeds.has(id) ? id : null;
   };
   const resolver: SourceNamespaceBindingResolver = (source, statementIndex) => {
@@ -165,11 +170,10 @@ export const rootNumericConstructionInputs = ({
     if (!site.node.occurrenceIndex) return null;
     const owner = ownerAt(site);
     const bindingId = bindingFor(owner);
-    if (!owner || !bindingId) return null;
-    const element = schemaElementFor(owner.declaration.statementIndex);
-    return element ? {
-      kind: "forGroupOccurrence", templateElementId: element.id,
-      property: site.node.property, inputBindingId: bindingId,
+    if (owner?.metadata.kind !== "number" || !bindingId) return null;
+    return owner.element ? {
+      kind: "forGroupOccurrence", templateElementId: owner.element.id,
+      property: `input.${owner.metadata.parameterKey}`, inputBindingId: bindingId,
       targetSourceOrder: owner.declaration.statementIndex, index: null, type: { kind: "number" }
     } : null;
   };
