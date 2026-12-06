@@ -69,6 +69,12 @@ export type SourceLexicalNamespaceIndex = {
   geometryArraySemanticAnalysis: GeometryArraySemanticAnalysis | null;
 };
 
+/** Selector errors do not invalidate a current root's import graph; the
+ * document compiler still treats them as fatal and owns their finalization. */
+export const isSourceStyleSelectorDiagnostic = ({ code }: DslDiagnostic): boolean =>
+  code === "undefined-drawing-style" || code === "style-reference-inaccessible" ||
+  code === "style-reference-not-style" || code === "style-reference-ambiguous";
+
 export const DEFAULT_SOURCE_LAYER_ID = "source-layer:builtin:default";
 
 const closedModuleScopeChain = (scopeIndex: LexicalScopeIndex, scopeId: ScopeId): readonly ScopeId[] => {

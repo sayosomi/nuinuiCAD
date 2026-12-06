@@ -5,6 +5,7 @@ import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
 import { parseDslSnapshot } from "../dsl/dslParser";
 import {
   buildSourceLexicalNamespaceIndex,
+  isSourceStyleSelectorDiagnostic,
   type SourceLexicalDeclaration,
   type SourceLexicalExternalNamespaceResolver,
   type SourceLexicalNamespaceIndex
@@ -366,6 +367,7 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
     // the saved dependency catalogs have been resolved below. Lexical
     // collisions remain decidable in the file-local artifact.
     !sourceLexicalNamespace.diagnostics.some((diagnostic) => diagnostic.severity === "error" &&
+      (source.kind !== "root-current" || !isSourceStyleSelectorDiagnostic(diagnostic)) &&
       (imports.length === 0 || diagnostic.code === "source-namespace-collision"));
 
   return {
@@ -613,7 +615,8 @@ const buildImportGraph = async <Metadata>(
     const sourceLexicalNamespace = artifact.imports.length === 0 ? artifact.sourceLexicalNamespace
       : bindDocumentRecordSemantics(artifact, dependencyArtifacts, externalNamespaceResolver);
     if (sourceLexicalNamespace !== artifact.sourceLexicalNamespace) node.artifact = { ...artifact, sourceLexicalNamespace };
-    node.valid = node.valid && publicApi.valid && !sourceLexicalNamespace.diagnostics.some(item => item.severity === "error");
+    node.valid = node.valid && publicApi.valid && !sourceLexicalNamespace.diagnostics.some(item => item.severity === "error" &&
+      (artifact.source.kind !== "root-current" || !isSourceStyleSelectorDiagnostic(item)));
     return node;
   };
 

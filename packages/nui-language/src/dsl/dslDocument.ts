@@ -67,6 +67,7 @@ import type { GenericArraySourceTarget, GenericArrayValueSemantic } from "./geom
 import { type DslArrayMappedValue, type DslArraySemanticValue } from "./geometryArraySemantics";
 import {
   buildSourceLexicalNamespaceIndex,
+  isSourceStyleSelectorDiagnostic,
   sourceStyleIdentity,
   resolveSourceLexicalDeclaration,
   resolveSourceLexicalPath,
@@ -1607,18 +1608,26 @@ export const compileDslDocument = (
       ...(physicalSpan ? { physicalSpan } : {})
     };
   };
-  const projectedIndependentDiagnostics = independentPreflightDiagnostics?.size
+  const projectedIndependentDiagnostics = independentPreflightDiagnostics
     ? new Set<DslDiagnostic>() : undefined;
   const projectedCompilerDiagnostics = compiled.diagnostics.map(diagnostic => {
     const projected = withDiagnosticPresentation(projectCompilerDiagnostic(diagnostic));
     if (independentPreflightDiagnostics?.has(diagnostic)) projectedIndependentDiagnostics?.add(projected);
     return projected;
   });
+  const projectedNamespaceDiagnostics = (sourceLexicalNamespace?.diagnostics ?? []).map(diagnostic => {
+    const projected = withDiagnosticPresentation(diagnostic);
+    if (independentPreflightDiagnostics && isSourceStyleSelectorDiagnostic(diagnostic)) {
+      projectedIndependentDiagnostics?.add(projected);
+    }
+    return projected;
+  });
   const baseDiagnostics = [
     ...versionValidation.diagnostics.map(withDiagnosticPresentation),
     ...sourceOutputPlacementDiagnostics.map(withDiagnosticPresentation),
+    ...projectedNamespaceDiagnostics.filter(isSourceStyleSelectorDiagnostic),
     ...projectedCompilerDiagnostics,
-    ...(sourceLexicalNamespace?.diagnostics ?? []).map(withDiagnosticPresentation),
+    ...projectedNamespaceDiagnostics.filter(item => !isSourceStyleSelectorDiagnostic(item)),
     ...collectionSourceDiagnostics.map(withDiagnosticPresentation)
   ];
 
@@ -5058,6 +5067,7 @@ export const compileDslDocument = (
   const allDiagnostics = [
     ...versionValidation.diagnostics,
     ...sourceOutputPlacementDiagnostics,
+    ...(sourceLexicalNamespace?.diagnostics ?? []).filter(isSourceStyleSelectorDiagnostic),
     ...compiled.diagnostics.map((diagnostic) =>
       (diagnostic.code === "undefined-geometry-reference" || diagnostic.code === "unused-drawing-style" ||
         diagnostic.code === "source-reference-undefined" ||
@@ -5068,7 +5078,7 @@ export const compileDslDocument = (
         ? projectCompilerDiagnostic(diagnostic)
         : diagnostic
     ),
-    ...(sourceLexicalNamespace?.diagnostics ?? []),
+    ...(sourceLexicalNamespace?.diagnostics ?? []).filter(item => !isSourceStyleSelectorDiagnostic(item)),
     ...(immutableCarryCompilation?.diagnostics ?? []),
     ...scalarAnalysisCompilation.diagnostics,
     ...(moduleScalarCompilation?.diagnostics ?? []),

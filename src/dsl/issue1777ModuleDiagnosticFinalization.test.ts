@@ -6,6 +6,7 @@ import {
 } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics,
+  analyzeMultiDocumentSource,
   buildMultiDocumentImportGraph,
   documentIdFromHost,
   moduleDeclarationContributor,
@@ -574,6 +575,22 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
     ]));
     expect(compiled.diagnostics.filter(d => d.code === "undefined-drawing-style")).toHaveLength(1);
     expect(compiled.diagnostics.filter(d => d.code === "module-undefined-export")).toHaveLength(1);
+  });
+
+  it("does not admit a saved dependency with a broken Style selector", async () => {
+    const brokenLibrary = librarySource.replace("  export line Side", "  export line Side[MissingStyle]");
+    expect(brokenLibrary).not.toBe(librarySource);
+    const { graph, library, compiled } = await compileGraphRoot(mainSource("A::P"), 82, {
+      dependencySource: brokenLibrary, expectValidGraph: false
+    });
+    const dependency = analyzeMultiDocumentSource(library);
+    expect(graph.valid).toBe(false);
+    expect(graph.edges).toEqual(expect.arrayContaining([expect.objectContaining({ status: "failed", failureReason: "invalid-source", targetDocumentId: library.documentId })]));
+    expect(dependency.syntaxValid).toBe(false);
+    expect(dependency.sourceLexicalNamespace.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "undefined-drawing-style", severity: "error" })
+    ]));
+    expect(compiled.document).toBeNull();
   });
 
   it("keeps independent errors from multiple producer sites and recovers on the next revision", async () => {

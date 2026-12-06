@@ -29,13 +29,13 @@ const sourceFor = (lines: string[]) => {
   return compiled.doc;
 };
 
-const simpleSource = (extra: string[] = []) => sourceFor([
+const simpleSource = (extra: string[] = [], lineStyle = "") => sourceFor([
   "nui 1",
   ...extra,
   "group G {",
   "  point A = coordinate(x: 0, y: 0)",
   "  point B = coordinate(x: 10, y: 0)",
-  "  line AB = segment(start: A, end: B)",
+  `  line AB${lineStyle ? `[${lineStyle}]` : ""} = segment(start: A, end: B)`,
   "  text Label = label(text: \"AB\", anchor: A, size: 10)",
   "}",
   "layout L {",
@@ -1464,9 +1464,7 @@ describe("SAY-64 output core", () => {
   });
 
   it("includes final stroke width and deterministic text bounds", () => {
-    const doc = simpleSource(["style Heavy {", "  width: 4px,", "  color: #FF3355,", "}"]);
-    const line = doc.document.elements.find((element) => element.name === "AB")!;
-    line.modifierNames = ["Heavy"];
+    const doc = simpleSource(["style Heavy {", "  width: 4px,", "  color: #FF3355,", "}"], "Heavy");
     const plan = buildOutputPlan({ compiledDocument: doc, output: output(doc, "S"), evaluation: evaluationFor(doc) });
     expect(plan.renderedBounds.minX).toBeLessThan(0);
     expect(plan.renderedBounds.maxX).toBeGreaterThan(10);
@@ -2189,9 +2187,8 @@ describe("SAY-64 output core", () => {
       warning: "#73320d",
       error: "#b91c1c"
     });
-    const doc = simpleSource(["style Fixed {", "  color: #Ab12Ef,", "}"]);
+    const doc = simpleSource(["style Fixed {", "  color: #Ab12Ef,", "}"], "Fixed");
     const line = doc.document.elements.find((element) => element.name === "AB")!;
-    line.modifierNames = ["Fixed"];
     const plan = buildOutputPlan({ compiledDocument: doc, output: output(doc, "S"), evaluation: evaluationFor(doc) });
     const fixedDrawable = plan.drawables.find((drawable) => drawable.elementId === line.id);
     if (!fixedDrawable || fixedDrawable.kind === "text") throw new Error("missing fixed-color line");

@@ -1,5 +1,5 @@
 import { parsePdf, type PdfOp as Op } from "../../test/pdfArtifactInspector";
-import { canonicalRegressionSource } from "../../test/canonicalRegressionSource";
+import { scopedStyleRegressionSource } from "../../test/canonicalRegressionSource";
 import { createHash } from "node:crypto";
 import { spawn, execFileSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -54,7 +54,7 @@ const observations: object[] = [];
 const compiled = new Map<Frozen, ReturnType<typeof compile>>();
 const compile = (c: Frozen) => {
   expect(hash(c.source)).toBe(c.sha256);
-  const r = compileFreshCanonicalText(canonicalRegressionSource(c.source));
+  const r = compileFreshCanonicalText(scopedStyleRegressionSource(c.source));
   if (r.status === "fatal") throw new Error(`${c.id}/${c.variant} ${JSON.stringify(r.diagnostics)}`);
   expect(r.doc.diagnostics.filter(d => d.severity === "error"), `${c.id}/${c.variant}`).toEqual([]);
   return r.doc;
@@ -482,8 +482,8 @@ describe("Issue 1458 actual production encoded physical artifacts", () => {
     for (const c of cases.filter(c => c.id === id)) {
       if (id === "R8" && c.variant === "after") {
         const before = cases.find(x => x.id === id && x.variant === "before")!;
-        const beforeSource = canonicalRegressionSource(before.source);
-        const afterSource = canonicalRegressionSource(c.source);
+        const beforeSource = scopedStyleRegressionSource(before.source);
+        const afterSource = scopedStyleRegressionSource(c.source);
         const current = compileFreshCanonicalText(beforeSource);
         const line = beforeSource.split("\n").findIndex(s => s.includes("line Edge"));
         const patch = commitLineSplicePatch(current, [{ startLine: line + 1, endLine: line + 1, replacementLines: [afterSource.split("\n")[line]] }]);
