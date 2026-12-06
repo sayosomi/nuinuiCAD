@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { notifyDotCiCompletion } from "./dotCiCompletion.mjs";
 
@@ -21,12 +22,13 @@ const markerComment = { user: bot, body: expectedMarker + "\nPrevious notificati
 
 const harness = ({
   payload = run, responses = [payload, payload], prResponses = [pr, pr],
-  listing = { total_count: 1, workflow_runs: [payload] }, pages = [[]], postError, eventPatch
+  listing = { total_count: 1, workflow_runs: [payload] }, finalListing = listing, pages = [[]], postError, eventPatch
 } = {}) => {
   const received = [];
   const posts = [];
   let runReads = 0;
   let prReads = 0;
+  let listingReads = 0;
   const fetchImpl = async (urlString, init) => {
     const url = new URL(urlString);
     assert.equal(url.origin, "https://api.github.com");
@@ -47,7 +49,7 @@ const harness = ({
     else if (path === "/actions/runs") {
       assert.equal(url.searchParams.get("head_sha"), head);
       assert.equal(url.searchParams.get("event"), "pull_request");
-      data = listing;
+      data = listingReads++ === 0 ? listing : finalListing;
     } else if (path === commentPath) {
       data = pages[Number(url.searchParams.get("page")) - 1];
     } else assert.fail("Unexpected API route: " + path);
@@ -71,7 +73,7 @@ for (const conclusion of ["success", "failure", "cancelled", "timed_out", "actio
       body: expectedMarker + "\nGitHub Actions CI: **" + conclusion + "** for PR #17 at " + head +
         ". [Run 51, attempt 1](https://github.com/sayosomi/nuinuiCAD/actions/runs/51/attempts/1)."
     }]);
-    assert.deepEqual(h.received.slice(-3), [["GET", "/actions/runs/51"], ["GET", "/pulls/17"], ["POST", commentPath]]);
+    assert.deepEqual(h.received.slice(-4), [["GET", "/actions/runs/51"], ["GET", "/pulls/17"], ["GET", "/actions/runs"], ["POST", commentPath]]);
   });
 }
 
@@ -141,4 +143,25 @@ test("sanitizes POST errors and does not retry", async () => {
   const h = harness({ postError: 503 });
   await assert.rejects(h.go(), /^Error: GitHub CI notification request failed \(post CI status, HTTP 503\)$/u);
   assert.deepEqual(h.received.filter(([method]) => method === "POST"), [["POST", commentPath]]);
+});
+
+test("does not publish a result superseded during comment enumeration", async () => {
+  const newer = { ...run, id: 52, status: "in_progress", conclusion: null };
+  const h = harness({ finalListing: { total_count: 2, workflow_runs: [newer, run] } });
+  assert.equal(await h.go(), "stale");
+  assert.deepEqual(h.posts, []);
+  assert.equal(h.received.at(-1)[1], "/actions/runs");
+});
+
+test("does not post if the final authoritative run listing cannot verify this result", async () => {
+  const h = harness({ finalListing: { total_count: 0, workflow_runs: [] } });
+  assert.equal(await h.go(), "unverified");
+  assert.deepEqual(h.posts, []);
+});
+
+test("uses actual Actions expression delimiters for run serialization, checkout and job token", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/dot-ci-completion.yml", import.meta.url), "utf8");
+  const expressions = [...workflow.matchAll(/\$\{\{\s*(github\.[a-z0-9_.]+)\s*\}\}/gu)].map(match => match[1]);
+  assert.deepEqual(expressions, ["github.event.workflow_run.id", "github.sha", "github.token"]);
+  assert.doesNotMatch(workflow, /\$\{(?!\{)/u);
 });

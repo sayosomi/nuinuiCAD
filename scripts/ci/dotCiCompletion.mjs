@@ -82,12 +82,17 @@ export const notifyDotCiCompletion = async ({ event, environment = process.env, 
   if (!verifyRun(latest) || !currentPr(await request(prPath, "current PR"))) return "stale";
 
   const query = new URLSearchParams({ event: "pull_request", head_sha: run.head_sha, per_page: "100" });
-  const runs = await request("/actions/runs?" + query, "runs for exact head");
-  if (!Array.isArray(runs?.workflow_runs) || !Number.isInteger(runs.total_count) ||
-      runs.total_count < 1 || runs.total_count !== runs.workflow_runs.length ||
-      !runs.workflow_runs.some(v => verifyRun(v))) return "unverified";
-  if (runs.workflow_runs.some(v => v?.id > run.id && v.workflow_id === run.workflow_id &&
-      v.event === "pull_request" && sameAssociation(associatedPr(v, repoId), association))) return "stale";
+  const currentRunDisposition = async () => {
+    const runs = await request("/actions/runs?" + query, "runs for exact head");
+    if (!Array.isArray(runs?.workflow_runs) || !Number.isInteger(runs.total_count) ||
+        runs.total_count < 1 || runs.total_count !== runs.workflow_runs.length ||
+        !runs.workflow_runs.some(v => verifyRun(v))) return "unverified";
+    if (runs.workflow_runs.some(v => v?.id > run.id && v.workflow_id === run.workflow_id &&
+        v.event === "pull_request" && sameAssociation(associatedPr(v, repoId), association))) return "stale";
+    return null;
+  };
+  const disposition = await currentRunDisposition();
+  if (disposition) return disposition;
 
   const marker = markerFor(run.id, run.run_attempt);
   let complete = false;
@@ -105,6 +110,9 @@ export const notifyDotCiCompletion = async ({ event, environment = process.env, 
 
   // Revalidate immediately before the only write. Dot also revalidates on wake.
   if (!verifyRun(await request(runPath, "final run")) || !currentPr(await request(prPath, "final PR"))) return "stale";
+  const finalDisposition = await currentRunDisposition();
+  if (finalDisposition) return finalDisposition;
+
   const runLink = "https://github.com/" + repo + "/actions/runs/" + run.id + "/attempts/" + run.run_attempt;
   await request(commentPath, "post CI status", {
     body: marker + "\nGitHub Actions CI: **" + run.conclusion + "** for PR #" + association.number +
