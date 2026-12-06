@@ -38,6 +38,12 @@ const queryIncomplete = (source: string, position = source.length) => queryDslCo
 });
 
 describe("queryDslCompletion", () => {
+  it("#1831 completes the partial option key in an unfinished template at end of input", () => {
+    const source = 'nui 1\ntext T = label(text: "${5(m';
+    const completion = queryIncomplete(source);
+    expect(labels(completion).map(label => label.replace(/:.*/, ""))).toEqual(expect.arrayContaining(["min", "max"]));
+    expect(completion?.replacementRange).toEqual({ from: source.length - 1, to: source.length });
+  });
   it("keeps incomplete bare RHS references in the owning initializer (#1535)", () => {
     const source = "nui 1\nconst amount: number = 8\nconst result: number =\n  am";
     const result = exactQuery(source, "\n  am");

@@ -333,13 +333,16 @@ export const queryDslSourceValueStepIntent = (
     const defaults = statement.parameters.filter(parameter => parameter.defaultSpan && inSpan(parameter.defaultSpan));
     if (defaults.length !== 1) return { kind: "none" };
     const parameter = defaults[0]!;
-    return typedFiniteAt(parameter.defaultSpan!, parameter.valueType) ??
-      (dslRequiredValueTypeOf(parameter.valueType)?.kind === "number" ? nativeAt(parameter.defaultSpan!) : { kind: "none" });
+    const numeric = numericAt(parameter.defaultSpan!);
+    if (numeric && dslRequiredValueTypeOf(parameter.valueType)?.kind !== "record") return numericIntent(numeric);
+    return typedFiniteAt(parameter.defaultSpan!, parameter.valueType) ?? { kind: "none" };
   }
 
   if (statement.kind === "typedDeclaration" && dslRequiredValueTypeOf(statement.valueType)?.kind === "number") {
     const span = statement.payloadSpans.initializer;
     if (!span || !inSpan(span)) return { kind: "none" };
+    const literal = numericAt(span);
+    if (literal?.options) return numericIntent(literal);
     if (statement.numericTypeOptions) return custom(typedPlan(source, compiled, statement, index, selection, direction));
     return nativeAt(span);
   }
@@ -347,6 +350,11 @@ export const queryDslSourceValueStepIntent = (
   if (statement.kind === "typedDeclaration" && statement.payloadSpans.initializer) {
     const span = statement.payloadSpans.initializer;
     if (inSpan(span)) {
+      const declared = dslRequiredValueTypeOf(statement.valueType);
+      if (declared?.kind === "boolean" || declared?.kind === "choice") {
+        const numeric = numericAt(span);
+        if (numeric) return numericIntent(numeric);
+      }
       const finite = typedFiniteAt(span, statement.valueType);
       if (finite) return finite;
     }
@@ -379,6 +387,8 @@ export const queryDslSourceValueStepIntent = (
       const field = definition?.fields.find(field => field.fieldIndex === selected.field.fieldIndex);
       if (!field) return { kind: "none", needsGraph: true };
       const requiredType = dslRequiredValueTypeOf(field.type);
+      const numeric = requiredType?.kind === "record" ? null : numericAt(selected.valueSpan);
+      if (numeric && (numeric.options || requiredType?.kind === "boolean" || requiredType?.kind === "choice")) return numericIntent(numeric);
       if (requiredType?.kind === "number") {
         return field.numericTypeOptions ? { kind: "noop" } : nativeAt(selected.valueSpan);
       }
@@ -447,6 +457,8 @@ export const queryDslSourceValueStepIntent = (
     if (!parameter) return { kind: "none" };
     const requiredType = dslRequiredValueTypeOf(parameter.valueType);
     const { valueSpan } = authored[0]!;
+    const numeric = requiredType?.kind === "record" ? null : numericAt(valueSpan);
+    if (numeric && (numeric.options || requiredType?.kind === "boolean" || requiredType?.kind === "choice")) return numericIntent(numeric);
     const finite = typedFiniteAt(valueSpan, parameter.valueType);
     if (finite) return finite;
     if (requiredType?.kind !== "number") return { kind: "none" };
@@ -457,8 +469,7 @@ export const queryDslSourceValueStepIntent = (
     const textTemplate = compiled.textTemplates?.get(propertyBindingOccurrenceKey(index, "text"));
     const matchingHole = textTemplate?.segments.find(segment => segment.kind === "hole" && inSpan(segment.contentSpan));
     if (matchingHole?.kind === "hole") {
-      const explicit = numericAt(matchingHole.contentSpan);
-      return explicit?.options ? numericIntent(explicit) : { kind: "none" };
+      return numericIntent(numericAt(matchingHole.contentSpan));
     }
     const carries = statement.forCarries?.filter(carry => inSpan(carry.initializerSpan));
     if (carries?.length === 1 && dslRequiredValueTypeOf(carries[0]!.valueType)?.kind === "number") {

@@ -344,6 +344,33 @@ describe("#1830 Source Value Step intent", () => {
     }
   });
 
+  it.each([
+    ["const Flag: boolean = 5(step: 0.1) > 2"],
+    ["module M(flag: boolean = 5(step: 0.1) > 2) {\n}"],
+    ["record R(flag: boolean)\nconst V: R = R(flag: 5(step: 0.1) > 2)"],
+    ["module M(flag: boolean) {\n}\ninstance V = M(flag: 5(step: 0.1) > 2)"]
+  ])("#1831 steps a numeric operand without overriding the enclosing finite-value contract", line => {
+    const source = "nui 1\n" + line;
+    const compiled = compile(source);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const start = source.indexOf("5(step");
+    const intent = queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 }, semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end: start + 1 }], direction: 1
+    });
+    expect(intent).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: start + 1, newText: "5.1" } } });
+  });
+
+  it("#1831 permits native dispatch from a plain numeric operand in a real template hole", () => {
+    const source = 'nui 1\ntext T = label(text: "n=${5(step: 0.1) + 2}", anchor: none, size: 3)';
+    const compiled = compile(source);
+    const start = source.indexOf("2}");
+    expect(queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 }, semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end: start + 1 }], direction: 1
+    })).toMatchObject({ kind: "native", range: { from: start, to: start + 1 } });
+  });
+
   it("#1831 applies literal-owned options through the real saved graph and both fixture owners", async () => {
     const rootDocumentId = documentIdFromHost("file:///issue-1831/main.nui");
     const depId = documentIdFromHost("file:///issue-1831/library.nui");

@@ -319,6 +319,11 @@ const scalarPropertyOrHoleCompletionContext = (
   const { definition } = parameter;
   if (definition.kind !== "text" && definition.kind !== "choice" && definition.kind !== "boolean") return null;
 
+  const openHole = definition.kind === "text" ? templateHoleContentSpanAt(code, span, pos) : null;
+  if (openHole) {
+    const options = numericLiteralOptionCompletionContextAt(code.slice(openHole.start, openHole.end), pos - openHole.start);
+    if (options) return { kind: "numericTypeOption", ...options, from: openHole.start + options.from, to: openHole.start + options.to };
+  }
   const propertyContext = propertyScalarValueCompletionContext(code, span, pos, definition);
   if (propertyContext?.kind === "geometryProperty") {
     return {
@@ -563,8 +568,9 @@ export const dslCompletionContextAt = (
     const segment = template?.kind === "string" ? template.segments.find(
       part => part.kind === "hole" && pos >= part.contentSpan.start && pos <= part.contentSpan.end
     ) : null;
-    if (segment?.kind === "hole") {
-      const { start, end } = segment.contentSpan;
+    const hole = segment?.kind === "hole" ? segment.contentSpan : text ? templateHoleContentSpanAt(code, text, pos) : null;
+    if (hole) {
+      const { start, end } = hole;
       const options = numericLiteralOptionCompletionContextAt(code.slice(start, end), pos - start);
       if (options) numericOptions = { ...options, from: start + options.from, to: start + options.to };
     }
