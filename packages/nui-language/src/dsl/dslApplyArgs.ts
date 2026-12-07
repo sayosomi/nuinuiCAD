@@ -605,7 +605,9 @@ export const applyArgs = (
         // this stays silent here so a valid binding doesn't also get a
         // spurious "must be true/false" error. Any other unparseable value
         // still gets this diagnostic exactly as before.
-        if (parsed === null && !isScalarExpressionCandidateSource(value) && parseDslSourceReference(value.trim()).kind !== "valid") {
+        const scalarCandidate = parsed === null &&
+          (isScalarExpressionCandidateSource(value) || parseDslSourceReference(value.trim()).kind === "valid");
+        if (parsed === null && !scalarCandidate) {
           diagnostics.push(diagnostic(
             resolvers.line,
             `${parameterKey} は true/false で指定してください。`,
@@ -623,6 +625,10 @@ export const applyArgs = (
             visible,
             activity: !enabled ? "disabled" : !visible ? "hidden" : "visible"
           } as CadElement;
+          if (parameterKey === "visible") {
+            if (scalarCandidate) next.visibleFromScalar = true;
+            else delete next.visibleFromScalar;
+          }
         }
         break;
       }

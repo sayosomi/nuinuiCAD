@@ -139,9 +139,19 @@ export const effectiveCanvasVisibleElementIds = ({
   evaluation: EvaluationResult;
   canvasLayerPresentation?: CanvasLayerPresentation;
 }): Set<string> => {
-  const authoredVisible = effectiveVisibleElementIds([...elements]);
   const evaluatedVisible = evaluation.effectiveVisibleElementIds;
-  if (!evaluatedVisible) return canvasLayerVisibleElementIds(authoredVisible, canvasLayerPresentation);
+  if (!evaluatedVisible) {
+    return canvasLayerVisibleElementIds(effectiveVisibleElementIds([...elements]), canvasLayerPresentation);
+  }
+
+  // The evaluator's visible IDs already include the actual value of a dynamic
+  // gate. Remove only the compiler's authored placeholder from the hard-gate
+  // projection, including when it is on an ancestor of a generated occurrence.
+  const authoredVisible = effectiveVisibleElementIds(elements.map(element =>
+    element.visibleFromScalar && element.visible === false && element.activity !== "disabled"
+      ? { ...element, visible: true, activity: "visible" }
+      : element
+  ));
 
   // Keep the authored activity/ancestor gate for both ordinary elements and
   // generated rows. The evaluator still owns whether each row is visible.

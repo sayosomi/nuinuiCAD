@@ -59,6 +59,8 @@ export type CadElementBase = {
   enabled?: boolean;
   /** Presentation gate. Omitted legacy model values mean visible. */
   visible?: boolean;
+  /** Authored visible is a nonliteral source placeholder, not a literal hard hide. */
+  visibleFromScalar?: true;
   /** User-facing status projection retained for existing outline affordances. */
   activity: "visible" | "hidden" | "disabled";
   /** Authored names, retained for source presentation and serialization. */

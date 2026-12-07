@@ -4,6 +4,7 @@ import {
   canvasElementDrawingBounds,
   canvasPresentationEligibleElementIds,
   currentCanvasFitDrawingBounds,
+  effectiveCanvasVisibleElementIds,
   visibleCanvasDrawingBounds
 } from "./canvasDrawingBounds";
 
@@ -422,6 +423,28 @@ describe("canvasPresentationEligibleElementIds", () => {
     });
 
     expect(ids).toEqual(new Set(["visible"]));
+  });
+
+  it("does not infer drawable visibility from a dynamic placeholder or override a literal gate", () => {
+    const dynamic = {
+      ...element("dynamic", "freePoint", "hidden"),
+      visible: false,
+      visibleFromScalar: true as const
+    };
+    const disabled = { ...dynamic, id: "disabled", activity: "disabled" as const, enabled: false };
+    const literalAncestor = { ...element("parent", "group", "hidden"), visible: false };
+    const descendant = { ...dynamic, id: "descendant", parentGroupId: "parent" };
+    const literal = { ...element("literal", "freePoint", "hidden"), visible: false };
+    const elements = [dynamic, disabled, literalAncestor, descendant, literal];
+    const base = evaluationFor([], []);
+    expect(effectiveCanvasVisibleElementIds({ elements, evaluation: base })).toEqual(new Set());
+    const { effectiveVisibleElementIds: _, ...missingVisibility } = base;
+    void _;
+    expect(effectiveCanvasVisibleElementIds({ elements, evaluation: missingVisibility })).toEqual(new Set());
+    expect(effectiveCanvasVisibleElementIds({
+      elements,
+      evaluation: { ...base, effectiveVisibleElementIds: new Set(elements.map(item => item.id).concat("unknown")) }
+    })).toEqual(new Set(["dynamic"]));
   });
 
   it("requires a normal computed presentation and a real text anchor", () => {
