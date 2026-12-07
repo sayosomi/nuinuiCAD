@@ -1,3 +1,4 @@
+import { outputPlaceSnapPointsFor, outputPlaceSnapSnapshotFor, type OutputPlaceSnapPoint } from "../output/outputPlaceSnap";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent } from "react";
 import { CommandRibbonView } from "../components/CommandRibbonView";
 import { canvasThemeCssVariables, LEGACY_CANVAS_THEME } from "../components/canvasTheme";
@@ -2384,24 +2385,39 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     });
   }, []);
 
-  const beginPlaceDrag = useCallback((projection: (typeof placeProjections)[number]) => {
+  const beginPlaceDrag = useCallback((projection: (typeof placeProjections)[number], sourcePoint?: OutputPlaceSnapPoint) => {
     if (
       outputPreviewPlaceCommitPendingRef.current !== null ||
       placeHistoryProjectionRef.current !== null ||
       placeDragPreview ||
-      !plan ||
+      !plan || plan !== activePlan ||
       !currentDragPlanIdentity ||
       !canonicalSelectedCandidate ||
       plan.placements.filter((placement) => placement.id === projection.placeId).length !== 1
     ) return null;
-    const proof = beginOutputPreviewPlaceDrag({
+    const admission = beginOutputPreviewPlaceDrag({
       projection,
       normalizedSource: normalizedSourceForDrag(sourceText),
       currentSourceRevision,
       documentVersion: latestHostDocumentVersionRef.current,
       plan
     });
-    if (!proof) return null;
+    if (!admission) return null;
+    const placement = plan.placements.find(candidate => candidate.id === projection.placeId)!;
+    const verifiedPoint = sourcePoint?.placeId === projection.placeId
+      ? outputPlaceSnapPointsFor(placement).find(candidate =>
+        candidate.drawableIndex === sourcePoint.drawableIndex &&
+        candidate.segmentIndex === sourcePoint.segmentIndex && candidate.endpoint === sourcePoint.endpoint &&
+        candidate.point.x === sourcePoint.point.x && candidate.point.y === sourcePoint.point.y)
+      : undefined;
+    if (sourcePoint && !verifiedPoint) return null;
+    const proof: OutputPreviewPlaceDragProof = {
+      ...admission,
+      snap: {
+        source: verifiedPoint?.point ?? { x: admission.x.literal, y: admission.y.literal },
+        candidates: outputPlaceSnapSnapshotFor(plan, projection.placeId)
+      }
+    };
     if (graphContextRef.current) graphDragProofRef.current = proof;
     const context = graphContextRef.current;
     const source = hostSourceRef.current;
@@ -2420,7 +2436,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
       phase: "dragging"
     });
     return proof;
-  }, [canonicalCandidates, canonicalCompiledDocument, canonicalSelectedCandidate, currentDragPlanIdentity, currentSourceRevision, placeDragPreview, plan, setPlaceDragPreviewCurrent, sourceText]);
+  }, [activePlan, canonicalCandidates, canonicalCompiledDocument, canonicalSelectedCandidate, currentDragPlanIdentity, currentSourceRevision, placeDragPreview, plan, setPlaceDragPreviewCurrent, sourceText]);
 
   const previewPlaceDrag = useCallback((
     proof: OutputPreviewPlaceDragProof,
@@ -2989,6 +3005,8 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
             </svg>
             <OutputPreviewPlaceOverlay
               projections={placeProjections}
+              snapPlan={placeDragPreview?.phase === "dragging" ? placeDragPreview.basePlan :
+                placeDragPreview || placeHistoryProjection ? null : activePlan}
               sourceText={effectiveSourceText}
               viewportSize={viewportSize}
               viewport={viewport}

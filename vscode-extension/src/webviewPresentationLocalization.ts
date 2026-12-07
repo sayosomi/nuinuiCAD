@@ -210,6 +210,8 @@ export const webviewPresentationTranslationCatalog = {
   "canvas.coordinateConversion.error.baseRequired": { en: "Select a base point or enter a reference name.", ja: "基準点を選択するか、参照名を入力してください。" },
   "canvas.coordinateConversion.error.applyFailed": { en: "The conversion result could not be applied to the Source Editor.", ja: "変換結果をSource Editorへ反映できませんでした。" },
 
+  "output.place.pointHandle": { en: "Move place from point", ja: "この点を基準に配置を移動" },
+  "output.place.snapTarget": { en: "Snap target", ja: "スナップ先" },
   "output.place.ariaLabel": { en: "Place {name}", ja: "{name}を配置" },
   "output.place.candidateMenu": { en: "Overlapping place handles", ja: "重なっている配置ハンドル" },
   "output.place.detailsAriaLabel": { en: "Place details for {name}", ja: "{name}の配置詳細" },

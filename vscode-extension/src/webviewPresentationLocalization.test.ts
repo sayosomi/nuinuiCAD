@@ -160,3 +160,10 @@ describe("Webview presentation localization", () => {
     expect(Object.keys(english.strings)).toEqual(Object.keys(webviewPresentationTranslationCatalog));
   });
 });
+
+it("includes localized labels for source point handles and snap cues", () => {
+  expect(webviewPresentationFor("en").strings["output.place.pointHandle"]).toBe("Move place from point");
+  expect(webviewPresentationFor("ja").strings["output.place.pointHandle"]).toBe("この点を基準に配置を移動");
+  expect(webviewPresentationFor("en").strings["output.place.snapTarget"]).toBe("Snap target");
+  expect(webviewPresentationFor("ja").strings["output.place.snapTarget"]).toBe("スナップ先");
+});
