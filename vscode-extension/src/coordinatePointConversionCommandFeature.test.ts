@@ -9,12 +9,14 @@ import { commitLineSplicePatch, compileFreshCanonicalText, type LineSplice } fro
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import type { NuiRuntimeEvaluationRequest } from "./runtimeEvaluationService";
+import type { CoordinatePointConversionOutputTarget } from "./coordinatePointConversionPresentation";
 
 const mocks = vi.hoisted(() => ({
   activeTextEditor: undefined as TestEditor | undefined,
   textDocuments: [] as TestDocument[],
   evaluateCurrent: vi.fn(),
   showErrorMessage: vi.fn(),
+  showInformationMessage: vi.fn(),
   showQuickPick: vi.fn(),
   showTextDocument: vi.fn(),
   ensureCanvas: vi.fn(),
@@ -42,7 +44,7 @@ vi.mock("vscode", () => ({
       return mocks.activeTextEditor ? [mocks.activeTextEditor] : [];
     },
     showErrorMessage: mocks.showErrorMessage,
-    showInformationMessage: async () => undefined,
+    showInformationMessage: mocks.showInformationMessage,
     showTextDocument: mocks.showTextDocument,
     onDidChangeActiveTextEditor: (listener: (editor?: TestEditor) => void) => {
       mocks.activeEditorListeners.push(listener);
@@ -118,7 +120,8 @@ const documentFor = (source = "nui 1\n"): TestDocument => ({
   offsetAt: ({ line, character }) => source.split("\n").slice(0, line).reduce((length, text) => length + text.length + 1, character)
 });
 
-const featureFor = () => registerVscodeCoordinatePointConversionFeature({
+const featureFor = (output?: CoordinatePointConversionOutputTarget) => registerVscodeCoordinatePointConversionFeature({
+  output: output ? () => output : undefined,
   languageAnalysisSessionFor: () => {
     mocks.acquireSession();
     return {
@@ -133,6 +136,13 @@ const featureFor = () => registerVscodeCoordinatePointConversionFeature({
   applySourceLineSplices: mocks.applySplices,
 });
 
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+
 const settle = async (): Promise<void> => {
   for (let index = 0; index < 6; index += 1) await Promise.resolve();
 };
@@ -142,6 +152,7 @@ afterEach(() => {
   mocks.writable = true;
   mocks.commands.clear();
   mocks.showErrorMessage.mockReset();
+  mocks.showInformationMessage.mockReset();
   mocks.showQuickPick.mockReset();
   mocks.showTextDocument.mockReset();
   mocks.ensureCanvas.mockReset();
@@ -349,6 +360,194 @@ describe("explicit coordinate Source conversion", () => {
     expect(pointAfter.x).toBeCloseTo(13, 9);
     expect(pointAfter.y).toBeCloseTo(24, 9);
     feature.dispose();
+  });
+
+  it.each([
+    [VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, /dx: 3,\s+dy: 4/],
+    [VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, /angle: 53\.13010235415\d+,\s+distance: 5/]
+  ])("#2074 completes %s independently of an undismissed success notice", async (id, expected) => {
+    const { document, editor, compiled, evaluate, snapshotFor } = fixtureFor();
+    const evaluation = deferred<void>();
+    const picker = deferred<void>();
+    const commit = deferred<void>();
+    const notice = deferred<undefined>();
+    const evaluationStarted = deferred<void>();
+    const pickerStarted = deferred<void>();
+    const commitStarted = deferred<void>();
+    const noticeShown = deferred<void>();
+    let committed: ReturnType<typeof commitLineSplicePatch> | undefined;
+    let complete = false;
+    let beforeDismissal: { commandComplete: boolean; sourceRestorations: number } | undefined;
+    mocks.evaluateCurrent.mockImplementation(async (request: NuiRuntimeEvaluationRequest) => {
+      evaluationStarted.resolve();
+      await evaluation.promise;
+      return snapshotFor(request);
+    });
+    mocks.showQuickPick.mockImplementation(async (items: Array<{ label: string }>) => {
+      pickerStarted.resolve();
+      await picker.promise;
+      return items.find(item => item.label === "Base");
+    });
+    mocks.applySplices.mockImplementation(async (recipient: TestEditor, version: number, rawSource: string, splices: LineSplice[]) => {
+      expect(recipient).toBe(editor);
+      expect(version).toBe(1);
+      expect(rawSource).toBe(coordinateFixture);
+      commitStarted.resolve();
+      await commit.promise;
+      const result = commitLineSplicePatch(compiled, splices);
+      if (result.status !== "committed") throw new Error("expected conversion transaction to commit");
+      committed = result;
+      document.getText = () => result.value.sourceText;
+      document.version += 1;
+      return true;
+    });
+    mocks.showInformationMessage.mockImplementation(() => {
+      noticeShown.resolve();
+      return notice.promise;
+    });
+    mocks.showTextDocument.mockResolvedValue(editor);
+    const feature = featureFor();
+    const running = Promise.resolve(mocks.commands.get(id)!()).then(() => { complete = true; });
+    const pendingBeforeCommit = (): void => {
+      expect(complete).toBe(false);
+      expect(document.getText()).toBe(coordinateFixture);
+      expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+      expect(mocks.showTextDocument).not.toHaveBeenCalled();
+    };
+    try {
+      await evaluationStarted.promise;
+      pendingBeforeCommit();
+      evaluation.resolve();
+      await pickerStarted.promise;
+      pendingBeforeCommit();
+      picker.resolve();
+      await commitStarted.promise;
+      pendingBeforeCommit();
+      commit.resolve();
+      await noticeShown.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+
+      expect(mocks.applySplices).toHaveBeenCalledOnce();
+      expect(document.version).toBe(2);
+      expect(document.getText()).toContain("from: Base");
+      expect(document.getText()).toMatch(expected);
+      expect(document.getText()).toContain("point Other = coordinate(x: 16, y: 28)");
+      expect(document.getText()).toContain("line Use = segment(start: Target, end: Base)");
+      if (committed?.status !== "committed") throw new Error("expected committed Source before notification");
+      const candidate = committed.value.doc;
+      const target = candidate.document.elements.find(element => element.name === "Target")!;
+      expect(evaluate(candidate).computedGeometry.get(target.id)).toMatchObject({
+        kind: "point", x: expect.closeTo(13, 8), y: expect.closeTo(24, 8)
+      });
+      expect(mocks.showInformationMessage).toHaveBeenCalledExactlyOnceWith("nuinuiCAD: Converted 1 coordinate point(s).");
+      beforeDismissal = {
+        commandComplete: complete,
+        sourceRestorations: mocks.showTextDocument.mock.calls.length
+      };
+    } finally {
+      evaluation.resolve();
+      picker.resolve();
+      commit.resolve();
+      notice.resolve(undefined);
+      try {
+        await running;
+      } finally {
+        feature.dispose();
+      }
+    }
+    expect(complete).toBe(true);
+    expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, {
+      preserveFocus: false, preview: false, selection: editor.selection
+    });
+    expect(mocks.applySplices).toHaveBeenCalledOnce();
+    expect(beforeDismissal, "committed conversion must not wait for notice dismissal").toEqual({
+      commandComplete: true,
+      sourceRestorations: 1
+    });
+  });
+
+  it("#2074 retires a refused edit without waiting and ignores late notification failures", async () => {
+    const { document, editor, snapshotFor } = fixtureFor();
+    const output = { clear: vi.fn(), appendLine: vi.fn(), show: vi.fn() };
+    const old = deferred<string | undefined>();
+    const latest = deferred<string | undefined>();
+    const report = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = new Error("notification response failed");
+    mocks.evaluateCurrent.mockImplementation(async (request: NuiRuntimeEvaluationRequest) => snapshotFor(request));
+    mocks.showQuickPick.mockImplementation(async (items: Array<{ label: string }>) => items.find(item => item.label === "Base"));
+    mocks.applySplices.mockResolvedValue(false);
+    mocks.showErrorMessage.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
+    const feature = featureFor(output);
+    const runs: Promise<unknown>[] = [];
+    try {
+      for (const id of [VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID]) {
+        let complete = false;
+        runs.push(Promise.resolve(mocks.commands.get(id)!()).then(() => { complete = true; }));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(complete).toBe(true);
+      }
+      expect(mocks.showErrorMessage.mock.calls).toEqual(Array.from({ length: 2 }, () => [
+        "nuinuiCAD: Could not apply coordinate-point conversion.", "Show Details"
+      ]));
+      expect(mocks.applySplices).toHaveBeenCalledTimes(2);
+      expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(coordinateFixture);
+      expect(document.version).toBe(1);
+      expect(output.appendLine).toHaveBeenCalledTimes(2);
+      expect(output.appendLine).toHaveBeenLastCalledWith(expect.stringContaining("Mode: angle-distance"));
+      expect(output.show).not.toHaveBeenCalled();
+
+      const nextEditor = { ...editor, document: documentFor() };
+      mocks.activeTextEditor = nextEditor;
+      for (const listener of mocks.activeEditorListeners) listener(nextEditor);
+      feature.dispose();
+      latest.resolve("Show Details");
+      old.reject(error);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(output.show).toHaveBeenCalledExactlyOnceWith(true);
+      expect(output.clear).toHaveBeenCalledTimes(2);
+      expect(output.appendLine).toHaveBeenCalledTimes(2);
+      expect(output.appendLine).toHaveBeenLastCalledWith(expect.stringContaining("Mode: angle-distance"));
+      expect(mocks.showTextDocument).not.toHaveBeenCalled();
+      expect(mocks.activeTextEditor).toBe(nextEditor);
+      expect(mocks.applySplices).toHaveBeenCalledTimes(2);
+      expect(document.getText()).toBe(coordinateFixture);
+      expect(report).toHaveBeenCalledExactlyOnceWith("nuinuiCAD: Coordinate-point conversion presentation failed.", error);
+    } finally {
+      old.resolve(undefined);
+      latest.resolve(undefined);
+      feature.dispose();
+      report.mockRestore();
+      await Promise.allSettled(runs);
+    }
+  });
+
+  it.each(["throws", "rejects"] as const)("#2074 contains a no-target notice that %s", async (failure) => {
+    const document = documentFor();
+    mocks.activeTextEditor = { document, selection: { active: { line: 0, character: 0 } } };
+    mocks.textDocuments.push(document);
+    mocks.evaluateCurrent.mockResolvedValue(undefined);
+    const error = new Error("notification unavailable");
+    const report = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.showErrorMessage.mockImplementation(() => {
+      if (failure === "throws") throw error;
+      return Promise.reject(error);
+    });
+    const feature = featureFor();
+    try {
+      await mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID)!();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+        "nuinuiCAD: No coordinate point can be converted at the Source Editor cursor position."
+      );
+      expect(report).toHaveBeenCalledExactlyOnceWith("nuinuiCAD: Coordinate-point conversion presentation failed.", error);
+      expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+      expect(mocks.showTextDocument).not.toHaveBeenCalled();
+      expect(mocks.applySplices).not.toHaveBeenCalled();
+    } finally {
+      feature.dispose();
+      report.mockRestore();
+    }
   });
 
   it.each(["caret", "edit", "editor", "close"] as const)("does not expose stale evaluation when %s changes in flight", async (change) => {

@@ -412,12 +412,21 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     skippedTargetCount: request.targetIds.length
   }, documentVersion);
 
-  const presentResult = async (result: ReturnType<typeof conversionResultFor>): Promise<void> => {
-    await presentCoordinatePointConversionResult(result, output?.(), {
+  // VS Code resolves nonmodal messages on dismissal or action, not when shown.
+  // Notification failures must not reject a completed conversion or retry its edit.
+  const presentWithoutWaiting = (present: () => PromiseLike<unknown>): void => {
+    const run = async (): Promise<unknown> => present();
+    void run().catch((error: unknown) => {
+      console.warn("nuinuiCAD: Coordinate-point conversion presentation failed.", error);
+    });
+  };
+
+  const presentResult = (result: Parameters<typeof presentCoordinatePointConversionResult>[0]): void => {
+    presentWithoutWaiting(() => presentCoordinatePointConversionResult(result, output?.(), {
       showInformationMessage: (message) => vscode.window.showInformationMessage(message),
       showWarningMessage: (message, action) => vscode.window.showWarningMessage(message, action),
       showErrorMessage: (message, action) => vscode.window.showErrorMessage(message, action)
-    }, displayLanguageFor());
+    }, displayLanguageFor()));
   };
   const presentationText = (key: string): string =>
     coordinatePointConversionTranslatorFor(displayLanguageFor())(key);
@@ -490,11 +499,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
             } satisfies import("../../src/vscode/protocol").ExtensionToVscodeMessage);
           }
         }
-        void presentCoordinatePointConversionResult(result, output?.(), {
-          showInformationMessage: (message) => vscode.window.showInformationMessage(message),
-          showWarningMessage: (message, action) => vscode.window.showWarningMessage(message, action),
-          showErrorMessage: (message, action) => vscode.window.showErrorMessage(message, action)
-        }, displayLanguageFor());
+        presentResult(result);
         if (result.origin === "source") {
           void vscode.window.showTextDocument(current.editor.document, {
             viewColumn: current.editor.viewColumn,
@@ -666,7 +671,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     const revalidated = await revalidateNativeRequest(current);
     if (current.sourceAdmission && activeNativeRequest !== current) return;
     if (revalidated.status === "rejected") {
-      await presentResult(rejectedResultFor(current.request, revalidated.reason, current.editor.document.version));
+      presentResult(rejectedResultFor(current.request, revalidated.reason, current.editor.document.version));
       return;
     }
     if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
@@ -676,7 +681,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         code: "base-not-candidate",
         message: presentationText("coordinatePointConversion.revalidation.baseNotCandidate")
       };
-      await presentResult(rejectedResultFor(current.request, reason, current.editor.document.version));
+      presentResult(rejectedResultFor(current.request, reason, current.editor.document.version));
       return;
     }
 
@@ -689,11 +694,11 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     });
     const applied = applyCoordinatePointConversionPlan(plan, snapshot);
     if (applied.status === "rejected") {
-      await presentResult(conversionResultFor(current.request, "rejected", applied.plan, current.editor.document.version));
+      presentResult(conversionResultFor(current.request, "rejected", applied.plan, current.editor.document.version));
       return;
     }
     if (applied.status === "noop") {
-      await presentResult(conversionResultFor(current.request, "noop", applied.plan, current.editor.document.version));
+      presentResult(conversionResultFor(current.request, "noop", applied.plan, current.editor.document.version));
       return;
     }
 
@@ -707,7 +712,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         code: "revalidation-failed",
         message: presentationText("coordinatePointConversion.revalidation.canvasSelectionMappingFailed")
       };
-      await presentResult(rejectedResultFor(current.request, reason, current.editor.document.version));
+      presentResult(rejectedResultFor(current.request, reason, current.editor.document.version));
       return;
     }
 
@@ -718,7 +723,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       applied.plan.splices
     );
     if (!edited) {
-      await presentResult(conversionResultFor(current.request, "rejected", applied.plan, current.editor.document.version));
+      presentResult(conversionResultFor(current.request, "rejected", applied.plan, current.editor.document.version));
       return;
     }
 
@@ -731,7 +736,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         successfulTargetSourceStatementIndexes: [...successfulCanvasTargetSourceStatementIndexes!]
       } satisfies import("../../src/vscode/protocol").ExtensionToVscodeMessage);
     }
-    await presentResult(conversionResultFor(current.request, "applied", applied.plan, documentVersion));
+    presentResult(conversionResultFor(current.request, "applied", applied.plan, documentVersion));
     if (current.request.origin === "source") {
       void vscode.window.showTextDocument(current.editor.document, {
         preserveFocus: false,
@@ -745,7 +750,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     const revalidated = await revalidateNativeRequest(current);
     if (current.sourceAdmission && activeNativeRequest !== current) return;
     if (revalidated.status === "rejected") {
-      await presentResult(rejectedResultFor(current.request, revalidated.reason, current.editor.document.version));
+      presentResult(rejectedResultFor(current.request, revalidated.reason, current.editor.document.version));
       return;
     }
 
@@ -763,7 +768,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
           code: "revalidation-failed",
           message: presentationText("coordinatePointConversion.revalidation.canvasOpenedStale")
         };
-        await presentResult(rejectedResultFor(current.request, reason, current.editor.document.version));
+        presentResult(rejectedResultFor(current.request, reason, current.editor.document.version));
         return;
       }
     }
@@ -790,7 +795,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         (sourceStatementIndex === undefined || sourceTargetId === undefined ||
           revalidated.snapshot.proof.documentKey !== current.request.documentUri ||
           revalidated.session.targetIds.length !== 1 || revalidated.session.targetIds[0] !== sourceTargetId)) {
-      await presentResult(rejectedResultFor(current.request, {
+      presentResult(rejectedResultFor(current.request, {
         code: "revalidation-failed",
         message: presentationText("coordinatePointConversion.revalidation.documentChanged")
       }, current.editor.document.version));
@@ -843,7 +848,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         code: "revalidation-failed",
         message: presentationText("coordinatePointConversion.revalidation.evaluationUnavailable")
       };
-      await presentResult(rejectedResultFor(initialRequest, reason, editor.document.version));
+      presentResult(rejectedResultFor(initialRequest, reason, editor.document.version));
       return;
     }
 
@@ -851,7 +856,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       ? resolveCanvasTargetIdsFor(canvasTargetSources ?? [], currentSnapshot, displayLanguageFor())
       : null;
     if (resolvedCanvasTargets?.status === "rejected") {
-      await presentResult(rejectedResultFor(initialRequest, resolvedCanvasTargets.reason, editor.document.version));
+      presentResult(rejectedResultFor(initialRequest, resolvedCanvasTargets.reason, editor.document.version));
       return;
     }
     const resolvedTargetIds = resolvedCanvasTargets?.status === "resolved"
@@ -871,7 +876,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       snapshot: { document: canonical, evaluation: currentSnapshot.evaluation }
     });
     if (started.status === "rejected") {
-      await presentResult(rejectedResultFor(request, started.reason, editor.document.version));
+      presentResult(rejectedResultFor(request, started.reason, editor.document.version));
       return;
     }
     const native: ActiveNativeRequest = {
@@ -935,9 +940,9 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     }
     if (!current || !resolution) {
       if (disposed || (pendingSource !== null && pendingSource !== admission)) return;
-      void vscode.window.showErrorMessage(
+      presentWithoutWaiting(() => vscode.window.showErrorMessage(
         coordinatePointConversionTranslatorFor(displayLanguageFor())("coordinatePointConversion.source.noTarget")
-      );
+      ));
       return;
     }
     await startNative(mode, "source", [resolution.targetId], editor, resolution.snapshot, null, null, resolution.sourceStatementIndex);
