@@ -66,7 +66,9 @@ import { VSCodeCanvasRibbonOverlay } from "./VSCodeCanvasRibbonOverlay";
 import { VSCodeReferencePickOverlay } from "./VSCodeReferencePickOverlay";
 import { VSCodeReferencePickModeStatus } from "./VSCodeReferencePickModeStatus";
 import { CommandLineBar } from "../components/CommandLineBar";
-import { PickModeStatus } from "../components/PickModeStatus";
+import { PickModeStatus, PickModeStatusView } from "../components/PickModeStatus";
+import { pointAnchorName } from "../components/commandLineProgress";
+import { sourceReferenceText } from "../model/moduleSemanticCandidateBoundary";
 import type { RibbonPosition } from "../components/commandRibbonFloatingGeometry";
 import type { CommandRibbonPresentationActionItem } from "../components/CommandRibbonView";
 import { LEGACY_CANVAS_THEME, type CanvasTheme } from "../components/canvasTheme";
@@ -1923,6 +1925,46 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       return true;
     }, [coordinatePointConversionSession]);
 
+    const finishCoordinateConversionPick = useCallback(() => {
+      const ui = useCadUiStore.getState();
+      if (compilerEditingBlocked || graphFramePinned || !coordinatePointConversionSession ||
+          !isCoordinatePointConversionPickTarget(ui.activePointPickTarget)) return false;
+      const entry = ui.activePickModeSession?.draft.find(candidate => candidate.kind === "point");
+      if (!entry || entry.kind !== "point") return false;
+      const baseKey = coordinatePointConversionBaseKeyForPick({
+        session: coordinatePointConversionSession,
+        anchor: entry.anchor,
+        ...(entry.sourceReference ? { sourceReference: entry.sourceReference } : {})
+      });
+      return baseKey ? confirmCoordinatePointConversion({
+        requestId: coordinatePointConversionSession.requestId, baseKey
+      }) : false;
+    }, [compilerEditingBlocked, confirmCoordinatePointConversion, coordinatePointConversionSession, graphFramePinned]);
+
+    const sourceConversionPickId = coordinatePointConversionCanvasBasePick && coordinatePointConversionSession?.origin === "source"
+      ? coordinatePointConversionSession.requestId : null;
+    const focusedConversionPickId = useRef<number | null>(null);
+    useEffect(() => {
+      if (sourceConversionPickId === null) return;
+      const focus = () => {
+        const viewport = canvasFocusRef.current;
+        if (!viewport?.ownerDocument.hasFocus() || focusedConversionPickId.current === sourceConversionPickId ||
+            !isCoordinatePointConversionPickTarget(useCadUiStore.getState().activePointPickTarget)) return;
+        viewport.focus({ preventScroll: true });
+        if (viewport.ownerDocument.activeElement === viewport) focusedConversionPickId.current = sourceConversionPickId;
+      };
+      focus();
+      window.addEventListener("focus", focus);
+      return () => window.removeEventListener("focus", focus);
+    }, [canvasFocusRef, sourceConversionPickId, activePointPickTarget]);
+
+    const conversionDraft = isCoordinatePointConversionPickTarget(activePointPickTarget) && activePickModeSession?.kind === "point"
+      ? activePickModeSession.draft.find(entry => entry.kind === "point") : undefined;
+    const conversionDraftLabel = conversionDraft?.kind === "point"
+      ? sourceReferenceText(conversionDraft.sourceReference ?? null) ??
+        pointAnchorName(conversionDraft.anchor, canvasPresentation.elements)
+      : null;
+
     const hostAdapter = useMemo<CanvasHostAdapter>(() => ({
       compiledDocument: canvasPresentation.compiledDocument,
       elements: canvasPresentation.elements,
@@ -2191,27 +2233,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         if (coordinatePointConversionCanvasBasePick && commandId === "applySelectedPickCandidate" && pointPickAction) {
           return applyCoordinatePointConversionBasePick(pointPickAction);
         }
+        if (coordinatePointConversionCanvasBasePick && commandId === "finishPickMode") {
+          return finishCoordinateConversionPick();
+        }
         const commandContext = pickCandidateAuthority
           ? { ...creationCommandContext, pickCandidateAuthority }
           : creationCommandContext;
-        if (!coordinatePointConversionCanvasBasePick || commandId !== "finishPickMode") {
-          return dispatchCommand(commandId, commandContext);
-        }
-
-        const draft = useCadUiStore.getState().activePickModeSession?.draft ?? [];
-        const result = dispatchCommand(commandId, commandContext);
-        if (!result) return result;
-        const entry = draft.find((candidate) => candidate.kind === "point");
-        if (!entry || entry.kind !== "point") return result;
-        const baseKey = coordinatePointConversionBaseKeyForPick({
-          session: coordinatePointConversionSession,
-          anchor: entry.anchor,
-          ...(entry.sourceReference ? { sourceReference: entry.sourceReference } : {})
-        });
-        if (!baseKey) return result;
-        selectCoordinatePointConversionBase(baseKey);
-        confirmCoordinatePointConversion();
-        return result;
+        return dispatchCommand(commandId, commandContext);
       },
       filterPointPickCandidates: coordinatePointConversionSession &&
         isCoordinatePointConversionPickTarget(activePointPickTarget)
@@ -2267,6 +2295,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           onMoveDraftEntry={moveReferencePickDraftEntry}
           onRemoveDraftEntry={removeReferencePickDraftEntry}
         />
+      ) : coordinatePointConversionSession && isCoordinatePointConversionPickTarget(activePointPickTarget) ? (
+        <PickModeStatusView model={{
+          targetLabel: activePickModeSession?.targetDisplayLabel ?? "__coordinate-point-conversion__ / base",
+          instruction: "Canvasから点を選択",
+          currentSelection: conversionDraftLabel,
+          finishDisabled: !conversionDraftLabel,
+          onFinish: finishCoordinateConversionPick
+        }} />
       ) : matchingPickModeSessionForTargets(activePickModeSession, {
         point: activePointPickTarget,
         numericReference: activeNumericReferencePickTarget,
@@ -2440,6 +2476,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       startCoordinatePointConversionPick,
       confirmCoordinatePointConversion,
       cancelCoordinatePointConversion,
+      finishCoordinateConversionPick,
+      conversionDraftLabel,
       hasCoordinatePointConversionTarget
     ]);
 

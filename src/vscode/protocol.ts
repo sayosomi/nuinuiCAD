@@ -372,6 +372,13 @@ export type VscodeToExtensionMessage =
       coordinatePointConversionRequestId?: number;
     }
   | {
+      type: "coordinatePointConversionStarted";
+      requestId: number;
+      documentUri: string;
+      documentVersion: number;
+      sourceStatementIndex: number;
+    }
+  | {
       type: "coordinatePointConversionResult";
       requestId: number;
       operationId: number;

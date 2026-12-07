@@ -2582,6 +2582,288 @@ describe("VS Code production document lifecycle", () => {
   });
 
   it.each([
+    { gesture: "button overlap", useEnter: false, overlap: true },
+    { gesture: "button chooses Use.end instead of coincident Base", useEnter: false, overlap: true, derived: true },
+    { gesture: "Enter overlap", useEnter: true, overlap: true },
+    { gesture: "Enter single control", useEnter: true, overlap: false },
+    { gesture: "Enter new Canvas", useEnter: true, overlap: true, newlyOpened: true },
+    { gesture: "Enter after same-document caret move", useEnter: true, overlap: true, caretMove: true },
+    { gesture: "polar button overlap", useEnter: false, overlap: true, polar: true },
+    { gesture: "polar Enter after same-document split focus", useEnter: true, overlap: true, polar: true, caretMove: true, split: true },
+    { gesture: "cancel before delayed started acknowledgement", useEnter: true, overlap: true, holdStart: true },
+    { gesture: "Esc retires Pick and restores Source", useEnter: true, overlap: true, cancel: true },
+    { gesture: "source edit retires started Pick", useEnter: true, overlap: true, invalidate: "edit" },
+    { gesture: "other text document retires started Pick", useEnter: true, overlap: true, invalidate: "document" }
+  ])("#1914 actual Host and Canvas confirmation: $gesture", async ({ useEnter, overlap, gesture, newlyOpened, caretMove, polar, split, holdStart, cancel, invalidate, derived }) => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1914-overlap-"));
+    const path = join(folder, "convert.nui");
+    const source = [
+      "nui 1", "point Base = coordinate(x: 10, y: 20)", "point Target = coordinate(x: 13, y: 24)",
+      overlap ? "point Other = coordinate(x: 16, y: 28)" : "point Other = coordinate(x: 80, y: 80)", ...(overlap ? ["line Use = segment(start: Target, end: Base)"] : []), ""
+    ].join("\n");
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const targetName = derived ? "Other" : "Target";
+    const caret = doc.positionAt(source.indexOf(targetName));
+    editor.selection = { active: caret, anchor: caret, start: caret, end: caret };
+    editor.edit.mockImplementation(async (apply) => {
+      const replacements: { from: number; to: number; text: string }[] = [];
+      apply({
+        replace: (range: vscode.Range, replacement: string) => {
+          replacements.push({ from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: replacement });
+        },
+        insert: () => { throw new Error("unexpected native insertion"); }
+      });
+      if (!replacements.length) throw new Error("native edit emitted no edits");
+      let updated = doc.getText();
+      for (const edit of replacements.sort((a,b) => b.from - a.from)) {
+        updated = updated.slice(0, edit.from) + edit.text + updated.slice(edit.to);
+      }
+      doc.setSourceText(updated);
+      doc.version += 1;
+      doc.isDirty = true;
+      emitDocumentChange(doc, undefined, replacements);
+      return true;
+    });
+    const host = createVscodeModuleMultiDocumentHost();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const previousApi = vscodeWebviewApi();
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, top: 0, left: 0, width: 500, height: 400, right: 500, bottom: 400, toJSON: () => ({})
+    } as DOMRect);
+    const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+      get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+      set: () => true
+    }) as CanvasRenderingContext2D);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const incoming: VscodeToExtensionMessage[] = [];
+    const outgoing: ExtensionToVscodeMessage[] = [];
+    const jobs = new Set<Promise<unknown>>();
+    const errors: unknown[] = [];
+    let panel: TestPanel | undefined;
+    let mounted: ReturnType<typeof render> | undefined;
+    try {
+      await writeFile(path, source);
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [doc], undefined, () => host.start());
+      const command = commandHandlerFor(polar
+        ? "nuinuiCAD.convertPointToAngleDistanceOffset" : "nuinuiCAD.convertPointToXYOffset")!;
+      mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string }[]) => items.find(item => item.kind === "canvas"));
+      let opening: Promise<unknown> | undefined;
+      if (newlyOpened) {
+        opening = Promise.resolve(command());
+        await vi.waitFor(() => expect(mocks.panels.at(-1)).toBeDefined());
+        panel = mocks.panels.at(-1);
+      } else panel = openPanelFor(editor);
+      if (!panel) throw Error("native command did not open a Canvas");
+      const canvasPanel = panel;
+      canvasPanel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        outgoing.push(message);
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
+        return Promise.resolve(true);
+      });
+      let delayedStart: VscodeToExtensionMessage | undefined;
+      const sendToHost = (message: VscodeToExtensionMessage) => {
+        for (const [handler] of canvasPanel.webview.onDidReceiveMessage.mock.calls) {
+          const task = Promise.resolve().then(() => handler(JSON.parse(JSON.stringify(message))))
+            .catch(error => { errors.push(error); });
+          jobs.add(task);
+          void task.then(() => jobs.delete(task));
+        }
+      };
+      const api: VscodeWebviewApi = { postMessage: message => {
+        incoming.push(message);
+        if (holdStart && message.type === "coordinatePointConversionStarted") delayedStart = message;
+        else sendToHost(message);
+      } };
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      setVscodeWebviewApi(api);
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?issue1914-exact-overlap"
+      );
+      mounted = render(createElement(VSCodeApp, { api }));
+      const viewport = mounted.container.querySelector<HTMLDivElement>("[data-canvas-viewport='true']")!;
+      expect(viewport).toBeTruthy();
+      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      await vi.waitFor(() => expect(incoming).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: 1 })));
+      // VS Code has the original Source editor/caret at the command boundary.
+      mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+      await act(async () => { await (opening ?? command()); });
+      await vi.waitFor(() => expect(useCadUiStore.getState().activePickModeSession).not.toBeNull());
+      expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+      const start = outgoing.find(m => m.type === "coordinatePointConversionStart");
+      expect(start).toMatchObject({ origin: "source", canvasBasePick: true, documentVersion: 1 });
+      const started = () => incoming.find(m => m.type === "coordinatePointConversionStarted");
+      const focusReveals = () => canvasPanel.reveal.mock.calls.filter(([, preserveFocus]) => preserveFocus === false);
+      if (holdStart) {
+        expect(delayedStart).toMatchObject({ type: "coordinatePointConversionStarted", requestId: start?.requestId });
+        expect(focusReveals()).toHaveLength(0);
+        const otherCaret = doc.positionAt(source.indexOf("Other"));
+        await act(async () => {
+          editor.selection = { active: otherCaret, anchor: otherCaret, start: otherCaret, end: otherCaret };
+          for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+        });
+        await act(async () => {
+          sendToHost(delayedStart!);
+          await Promise.all([...jobs]);
+        });
+        expect(focusReveals()).toHaveLength(0);
+        expect(useCadUiStore.getState().activePickModeSession).toBeNull();
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(doc.getText()).toBe(source);
+        return;
+      }
+      await vi.waitFor(() => expect(focusReveals()).toHaveLength(1));
+      expect(started()).toMatchObject({ requestId: start?.requestId, documentVersion: 1, sourceStatementIndex: derived ? 3 : 2 });
+      await act(async () => {
+        sendToHost(started()!);
+        await Promise.all([...jobs]);
+      });
+      expect(focusReveals()).toHaveLength(1);
+      const base = worldToScreen({ x: 10, y: 20 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+      await act(async () => {
+        fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: base.x, clientY: base.y, pointerId: 1914 });
+        fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: base.x, clientY: base.y, pointerId: 1914 });
+      });
+      if (overlap) {
+        const rows = Array.from(mounted.container.querySelectorAll(".measurement-candidate-menu [role='menuitem']"));
+        expect(rows.map(row => row.textContent)).toEqual(expect.arrayContaining(["Base", expect.stringMatching(/^Use\./)]));
+        await act(async () => { fireEvent.click(rows.find(row => derived ? /^Use\./.test(row.textContent ?? "") : row.textContent === "Base")!); });
+      }
+      const draft = useCadUiStore.getState().activePickModeSession?.draft;
+      expect(draft).toHaveLength(1);
+      const baseId = useCadDocumentStore.getState().elements.find(e => e.name === (derived ? "Use" : "Base"))!.id;
+      expect(draft?.[0]).toMatchObject({ kind: "point", anchor: derived
+        ? { mode: "derived", elementId: baseId, pointKey: "end" }
+        : { mode: "reference", pointId: baseId } });
+      if (draft?.[0]?.kind === "point" && draft[0].sourceReference) {
+        expect(draft[0].sourceReference).toMatchObject(derived ? { base: "Use", pointKey: "end" } : { base: "Base" });
+      }
+      expect(incoming.filter(m => m.type === "canvasCommit")).toHaveLength(0);
+      expect(doc.getText()).toBe(source);
+      if (invalidate) {
+        const oldShows = mocks.showTextDocument.mock.calls.length;
+        const edited = source + "// separate user change\n";
+        await act(async () => {
+          if (invalidate === "edit") {
+            doc.setSourceText(edited);
+            doc.version += 1;
+            doc.isDirty = true;
+            emitDocumentChange(doc);
+          } else {
+            const different = documentFor(join(folder,"other.nui"));
+            const differentEditor = editorFor(different);
+            mocks.textDocuments.push(different);
+            mocks.activeTextEditor = differentEditor;
+            mocks.activeTabInput = new mocks.TabInputText(different.uri);
+            emitActiveEditorChange(differentEditor);
+          }
+          await Promise.all([...jobs]);
+        });
+        await act(async () => {
+          sendToHost(started()!);
+          await Promise.all([...jobs]);
+        });
+        expect(useCadUiStore.getState().activePickModeSession).toBeNull();
+        expect(focusReveals()).toHaveLength(1);
+        expect(mocks.showTextDocument).toHaveBeenCalledTimes(oldShows);
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(doc.getText()).toBe(invalidate === "edit" ? edited : source);
+        return;
+      }
+      if (cancel) {
+        const oldShows = mocks.showTextDocument.mock.calls.length;
+        await act(async () => {
+          viewport.focus();
+          fireEvent.keyDown(viewport, { key: "Escape" });
+          await Promise.all([...jobs]);
+        });
+        expect(useCadUiStore.getState().activePickModeSession).toBeNull();
+        expect(mocks.showTextDocument).toHaveBeenCalledTimes(oldShows + 1);
+        expect(mocks.showTextDocument).toHaveBeenLastCalledWith(doc, expect.objectContaining({
+          selection: { active: caret, anchor: caret, start: caret, end: caret }, preserveFocus: false
+        }));
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(doc.getText()).toBe(source);
+        return;
+      }
+      if (useEnter) {
+        if (caretMove) {
+          const other = doc.positionAt(source.indexOf("Other"));
+          await act(async () => {
+            const sameDocumentEditor = split ? editorFor(doc) : editor;
+            if (split) {
+              mocks.activeTextEditor = sameDocumentEditor;
+              mocks.visibleTextEditors = [editor, sameDocumentEditor];
+              emitActiveEditorChange(sameDocumentEditor);
+            }
+            sameDocumentEditor.selection = { active: other, anchor: other, start: other, end: other };
+            for (const listener of mocks.selectionChangeListeners) listener({ textEditor: sameDocumentEditor });
+            await Promise.all([...jobs]);
+            mocks.activeTextEditor = editor; // Native edit bridge reuses the originating visible editor.
+            if (split) emitActiveEditorChange(editor);
+          });
+          expect(useCadUiStore.getState().activePickModeSession?.draft).toEqual(draft);
+        }
+        mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        await act(async () => { viewport.focus(); });
+        expect(window.document.activeElement).toBe(viewport);
+        await act(async () => { fireEvent.keyDown(viewport, { key: "Enter" }); await Promise.all([...jobs]); });
+      } else {
+        const finish = Array.from(mounted.container.querySelectorAll("button")).find(el =>
+          /Finish|選択を完了/.test(el.getAttribute("aria-label") ?? el.textContent ?? ""));
+        expect(finish).toBeDefined();
+        await act(async () => { fireEvent.click(finish!); await Promise.all([...jobs]); });
+      }
+      const writes = incoming.filter(m => m.type === "canvasCommit");
+      const replies = outgoing.filter(m => m.type === "canvasCommitResult" || m.type === "coordinatePointConversionCancel");
+      const confirmation = JSON.stringify({ gesture, draft, replies, active: window.document.activeElement?.className,
+        pickAfter: useCadUiStore.getState().activePickModeSession?.draft, nativeEdits: editor.edit.mock.calls.length });
+      expect(errors).toEqual([]);
+      expect(writes, confirmation).toHaveLength(1);
+      expect(writes[0]).toMatchObject({ expectedDocumentVersion: 1, coordinatePointConversionRequestId: start?.requestId });
+      if (derived) {
+        expect(writes[0]!.sourceText).toMatch(/point Other = offset\(\s*from: Use\.end,\s*dx: 6,\s*dy: 8/);
+      } else if (polar) {
+        expect(writes[0]!.sourceText).toMatch(/point Target = polar\(\s*from: Base,\s*angle: 53\.130102[0-9]*,\s*distance: 5/);
+      } else {
+        expect(writes[0]!.sourceText).toMatch(/point Target = offset\(\s*from: Base,\s*dx: 3,\s*dy: 4/);
+      }
+      await vi.waitFor(() => expect(editor.edit).toHaveBeenCalledTimes(1));
+      expect(doc.getText()).toBe(writes[0]!.sourceText);
+      const compiled = compileDslDocument(doc.getText());
+      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const target = compiled.document.elements.find(element => element.name === targetName)!;
+      const geometry = evaluateElementsReference(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })).computedGeometry.get(target.id);
+      expect(geometry).toMatchObject({ kind: "point" });
+      if (geometry?.kind !== "point") throw Error("target did not evaluate as a point");
+      expect(geometry.x).toBeCloseTo(derived ? 16 : 13, 9);
+      expect(geometry.y).toBeCloseTo(derived ? 28 : 24, 9);
+      expect(editor.edit.mock.calls[0]?.[1]).toEqual({ undoStopBefore: true, undoStopAfter: true });
+      expect(doc.getText()).toContain(derived ? "point Target = coordinate(x: 13, y: 24)" :
+        overlap ? "point Other = coordinate(x: 16, y: 28)" : "point Other = coordinate(x: 80, y: 80)");
+      if (overlap) expect(doc.getText()).toContain("line Use = segment(start: Target, end: Base)");
+    } finally {
+      mounted?.unmount();
+      await Promise.allSettled([...jobs]);
+      panel?.dispose();
+      host.dispose();
+      await rust.dispose();
+      if (previousApi) setVscodeWebviewApi(previousApi);
+      width.mockRestore(); height.mockRestore(); rect.mockRestore(); ctx.mockRestore();
+      vi.unstubAllGlobals();
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
     { name: "#1761 imported", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
     { name: "#2035 imported ordinary Edge dirty dependency", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
     { name: "#2035 stale-graph ordinary F12", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, graphReplacementProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
@@ -13840,6 +14122,14 @@ describe("VS Code production document lifecycle", () => {
         targetIds: readonly string[];
       };
     expect(startRequest).toBeDefined();
+    await conversionMessageHandler({
+      type: "coordinatePointConversionStarted",
+      requestId: startRequest.requestId,
+      documentUri: startRequest.documentUri,
+      documentVersion: document.version,
+      sourceStatementIndex: 2
+    });
+    expect(panel.reveal).toHaveBeenCalledWith(vscode.ViewColumn.Beside, false);
 
     const committedSource = `${source}\n// converted\n`;
     editor.edit.mockImplementationOnce(async (callback: (builder: typeof editor.editBuilder) => void) => {
