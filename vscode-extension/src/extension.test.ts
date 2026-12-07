@@ -2599,14 +2599,43 @@ describe("VS Code production document lifecycle", () => {
     const evaluate = vi.fn(rust.evaluateInput);
     const graphTrace: VscodeMultiDocumentGraphPhaseEvent[] = [];
     const graphObserver = observeVscodeMultiDocumentGraphPhases(event => { graphTrace.push(event); });
-    const querySites: { id: string; site: string }[] = [];
+    // Use the same sequence for real store transitions and wire/query observations.
+    // Keep identities fixture-local and never put arbitrary source data in the trace.
+    const observations: { order: number; kind: string; detail: object }[] = [];
+    let eventOrder = 0;
+    const observe = (kind: string, detail: object) => {
+      if (observations.length === 64) observations.shift();
+      observations.push({ order: ++eventOrder, kind, detail });
+    };
+    const objects = new WeakMap<object, number>();
+    let objectId = 0;
+    const idFor = (value: object | undefined): number | "unavailable" => {
+      if (!value) return "unavailable";
+      const known = objects.get(value);
+      if (known !== undefined) return known;
+      objects.set(value, ++objectId);
+      return objectId;
+    };
+    type UiState = ReturnType<typeof useCadUiStore.getState>;
+    const authority = (ui: UiState) => {
+      const subject = ui.selectionSubject;
+      const hiddenIds = ui.hiddenCanvasLayerIds;
+      return {
+        visibility: { object: idFor(hiddenIds), size: hiddenIds.size, sample: [...hiddenIds].slice(0, 12) },
+        selection: {
+          element: ui.selectedElementId, count: ui.selectedElementIds.length, sample: ui.selectedElementIds.slice(0, 12),
+          subject: subject.kind === "generated" ? {
+            kind: subject.kind, id: subject.generatedElementId, template: subject.templateElementId,
+            ordinal: subject.ordinal, frame: idFor(subject.frame), visibilityToken: idFor(subject.visibilityToken)
+          } : subject.kind === "binding" ? { kind: subject.kind, id: subject.bindingId } : { kind: subject.kind }
+        }
+      };
+    };
     const observeSelected = <T extends { selectedElementId: string }, R>(query: (input: T) => R) =>
       (input: T): R => {
-        if (querySites.length < 24) {
-          const site = new Error().stack?.split("\n").find(line =>
-            /[\\/](extension\.ts|VSCodeDrawingCanvas\.tsx):/.test(line));
-          querySites.push({ id: input.selectedElementId, site: site?.trim() ?? "unavailable" });
-        }
+        const site = new Error().stack?.split("\n").find(line =>
+          /[\\/](extension\.ts|VSCodeDrawingCanvas\.tsx):/.test(line));
+        observe("query", { id: input.selectedElementId, site: site?.trim() ?? "unavailable", ...authority(useCadUiStore.getState()) });
         return query(input);
       };
     const originalGenerated = referencePickCandidatesModule.referencePickCandidateForSelectedGeneratedOccurrence;
@@ -2635,6 +2664,7 @@ describe("VS Code production document lifecycle", () => {
     const previousApi = vscodeWebviewApi();
     const errors: unknown[] = [];
     const pending = new Set<Promise<void>>();
+    let stopUiObservation: (() => void) | undefined;
     try {
       await writeFile(rootPath, source);
       if (imported || identityOnly || rootOnly) await writeFile(libraryPath, library);
@@ -2670,6 +2700,9 @@ describe("VS Code production document lifecycle", () => {
       };
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
+        if (message.type === "canvasReferenceCopyProofResult") {
+          observe("result", { generation: message.generation, leafCount: message.leaves.length });
+        }
         if (heldProofResults && message.type === "canvasReferenceCopyProofResult" && message.leaves.length > 0) {
           heldProofResults.push(message);
           return Promise.resolve(true);
@@ -2685,6 +2718,12 @@ describe("VS Code production document lifecycle", () => {
       const api: VscodeWebviewApi = {
         postMessage: message => {
           toHost.push(message);
+          if (message.type === "canvasReferenceCopyProof") {
+            observe("proof", {
+              generation: message.generation, retired: message.identity === null,
+              id: message.identity?.runtimeElementId ?? "unavailable", ...authority(useCadUiStore.getState())
+            });
+          }
           const wire = alterLocalProof?.(message) ?? message;
           const request = handle(JSON.parse(JSON.stringify(wire))).catch(error => { errors.push(error); });
           pending.add(request);
@@ -2694,6 +2733,17 @@ describe("VS Code production document lifecycle", () => {
       setVscodeWebviewApi(api);
       useCadDocumentStore.setState(initialCadDocumentState());
       useCadUiStore.setState(initialCadUiState());
+      stopUiObservation = useCadUiStore.subscribe((next, previous) => {
+        const before = previous.hiddenCanvasLayerIds;
+        const after = next.hiddenCanvasLayerIds;
+        if (before === after && next.selectionSubject === previous.selectionSubject &&
+            next.selectedElementId === previous.selectedElementId && next.selectedElementIds === previous.selectedElementIds) return;
+        observe("ui", {
+          visibilityReplaced: before !== after,
+          membershipChanged: before !== after && (before.size !== after.size || [...before].some(id => !after.has(id))),
+          previous: authority(previous), next: authority(next)
+        });
+      });
       const compileBefore = { ...copyCompilerTrace };
       // Keep the real renderer's module identity separate from the later
       // observation-only test, which deliberately mocks the Canvas.
@@ -2828,6 +2878,7 @@ describe("VS Code production document lifecycle", () => {
             if (!firstProof) throw new Error("Missing live selected proof");
             if (isReplayFixture) {
               const before = snapshots();
+              observe("controlled replay", { generation: firstProof.generation });
               await act(async () => { await handle(structuredClone(firstProof!)); });
               expect.soft(snapshots(), "same-generation replay must not run selected work").toEqual(before);
             }
@@ -2835,6 +2886,7 @@ describe("VS Code production document lifecycle", () => {
             const original = ui.hiddenCanvasLayerIds;
             const replacement = new Set(original);
             const before = snapshots();
+            const transitionStart = eventOrder;
             await act(async () => {
               useCadUiStore.setState({ hiddenCanvasLayerIds: replacement });
               await Promise.all([...pending]);
@@ -2847,6 +2899,18 @@ describe("VS Code production document lifecycle", () => {
               before, after
             };
             expect(visibilityControl).toMatchObject({ sameMembership: true, sameObject: false });
+            expect(observations.filter(event => event.order > transitionStart)).toContainEqual(expect.objectContaining({
+              kind: "ui", detail: expect.objectContaining({
+                visibilityReplaced: true, membershipChanged: false,
+                previous: expect.objectContaining({ visibility: expect.objectContaining({ object: idFor(original) }) }),
+                next: expect.objectContaining({
+                  visibility: expect.objectContaining({ object: idFor(replacement) }),
+                  selection: expect.objectContaining(generated
+                    ? { subject: expect.objectContaining({ kind: "generated", id: subject.id }) }
+                    : { element: subject.id, sample: expect.arrayContaining([subject.id]) })
+                })
+              })
+            }));
             expect(after, "equivalent visibility must not retire or recompute selected proof").toEqual(before);
           }
         }
@@ -2855,12 +2919,13 @@ describe("VS Code production document lifecycle", () => {
           .toEqual(subjects.map(subject => subject.id));
         if (isReplayFixture && firstProof && subjects.length > 1) {
           const before = snapshots();
+          observe("controlled older replay", { generation: firstProof.generation });
           await act(async () => { await handle(structuredClone(firstProof!)); });
           expect(snapshots(), "superseded generation must not run selected work").toEqual(before);
         }
       } catch (error) {
         process.stderr.write(`[Copy Reference selected work] ${JSON.stringify({
-          visibilityControl, querySites,
+          visibilityControl, observations,
           proofs: outgoingProofs().slice(-12).map(({ generation, identity, incarnationId }) => ({
             generation, retired: !identity, incarnationId, documentVersion: identity?.documentVersion,
             selected: identity?.runtimeElementId, ordinal: identity?.generated?.ordinal,
@@ -3051,7 +3116,11 @@ describe("VS Code production document lifecycle", () => {
         await replayLate(editable);
 
         const oldLayer = await beginConfirmation();
+        const hideStart = eventOrder;
         await act(async () => useCadUiStore.getState().toggleCanvasLayerVisibility(DEFAULT_SOURCE_LAYER_ID));
+        expect(observations.filter(event => event.order > hideStart)).toContainEqual(expect.objectContaining({
+          kind: "ui", detail: expect.objectContaining({ visibilityReplaced: true, membershipChanged: true })
+        }));
         await replayLate(oldLayer);
         await act(async () => useCadUiStore.getState().toggleCanvasLayerVisibility(DEFAULT_SOURCE_LAYER_ID));
         await select(current.id);
@@ -3474,6 +3543,7 @@ describe("VS Code production document lifecycle", () => {
       }
       expect(errors).toEqual([]);
     } finally {
+      stopUiObservation?.();
       mounted?.unmount();
       setVscodeWebviewApi(previousApi ?? { postMessage: () => undefined });
       await Promise.all([...pending]);
