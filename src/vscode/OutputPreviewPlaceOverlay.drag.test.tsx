@@ -355,3 +355,44 @@ describe("OutputPreviewPlaceOverlay drag lifecycle", () => {
     expect(callbacks.onCancelDrag).toHaveBeenCalledWith(proof);
   });
 });
+
+it("#2066 routes overlapping point surfaces to the actual nearest source without losing an origin", () => {
+  const stroke = { widthMm: 1, style: "solid", colorHex: "#000000" } as const;
+  const moving = projection();
+  const other = { ...projection(), placeId: "other", groupName: "Other", transformedOrigin: { x: 35, y: 20 } };
+  const at = moving.transformedOrigin;
+  const placements = [{
+    id: moving.placeId, groupId: moving.groupId, at, origin: { x: 0, y: 0 }, scale: 1, mirror: false, angleDeg: 0,
+    drawables: [{ kind: "line" as const, elementId: "line", name: "Line", stroke, start: { x: 11.5, y: 20 }, end: { x: 35, y: 20 } }]
+  }];
+  const onBeginDrag = vi.fn((p: OutputPlaceProjection, candidate?: { point: { x: number; y: number } }) => ({
+    ...proof, placeId: p.placeId, snap: { source: candidate?.point ?? p.transformedOrigin, candidates: { points: [], edges: [] } }
+  }));
+  const { container } = renderDragOverlay({
+    projections: [moving, other], snapPlan: { placements } as ComponentProps<typeof OutputPreviewPlaceOverlay>["snapPlan"], onBeginDrag
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Place Front" }));
+  const markers = () => [...container.querySelectorAll<HTMLButtonElement>("button[data-place-point]")];
+  const down = (button: HTMLButtonElement, clientX: number, pointerId: number) =>
+    fireEvent.pointerDown(button, { button: 0, buttons: 1, pointerId, clientX, clientY: 110 });
+  const move = (button: HTMLButtonElement, clientX: number, pointerId: number) =>
+    fireEvent.pointerMove(button, { buttons: 1, pointerId, clientX, clientY: 110 });
+  const first = markers()[0]!;
+  down(first, 220, 61); // DOM point center at 223, but pointer is exactly on the origin.
+  expect(onBeginDrag).toHaveBeenLastCalledWith(moving);
+  move(first, 240, 61);
+  expect(markers()).toHaveLength(2); // capture target was not unmounted
+  expect(markers().every(marker => marker.getAttribute("aria-hidden") === "true")).toBe(true);
+  fireEvent.pointerCancel(first, { pointerId: 61 });
+  expect(markers().every(marker => !marker.hasAttribute("aria-hidden"))).toBe(true);
+
+  down(first, 223, 62);
+  expect(onBeginDrag).toHaveBeenLastCalledWith(moving, expect.objectContaining({ point: { x: 11.5, y: 20 } }));
+  move(first, 243, 62);
+  expect(first.style.left).toBe("243px");
+  expect(markers()[1]).toHaveAttribute("aria-hidden", "true");
+  fireEvent.pointerCancel(first, { pointerId: 62 });
+
+  down(markers()[1]!, 270, 63); // the selected place's second marker actually covers another origin
+  expect(onBeginDrag).toHaveBeenLastCalledWith(other);
+});

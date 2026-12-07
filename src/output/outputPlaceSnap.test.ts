@@ -1,5 +1,8 @@
 import { expect, it } from "vitest";
-import type { OutputDrawable, OutputPlacementPlan, OutputPlan } from "./outputCore";
+import { buildOutputPlan, type OutputDrawable, type OutputPlacementPlan, type OutputPlan } from "./outputCore";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { outputPlaceSnapCorrectionFor, outputPlaceSnapPointsFor, outputPlaceSnapSnapshotFor } from "./outputPlaceSnap";
 
 const stroke = { widthMm: 1, style: "solid", colorHex: "#000000" } as const;
@@ -86,4 +89,51 @@ it("compares whole point and page corrections without mixing axes, preferring th
   const page = outputPlaceSnapCorrectionFor(snapshot, { x: 187, y: 91 }, 1);
   expect(page).toMatchObject({ kind: "page", x: 190 });
   expect(page).not.toHaveProperty("y");
+});
+
+it("takes independently calculated transformed endpoints, visible mirror sides and mirrorCopy segments from a real plan", () => {
+  const source = [
+    "nui 1",
+    "layer draft",
+    "style Hidden {",
+    "  visible: false,",
+    "}",
+    "group G {",
+    "  point Origin = coordinate(x: 2, y: 3)",
+    "  line Core = segment(start: (5, 7), end: (9, 7))",
+    "  line Other = segment(start: (6, 8), end: (10, 8))",
+    "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Core, Other])",
+    "  line Omitted in draft = segment(start: (201, 300), end: (205, 300))",
+    "  line Invisible[Hidden] = segment(start: (301, 400), end: (305, 400))",
+    "  line Disabled = segment(start: (401, 500), end: (405, 500), enabled: false)",
+    "}",
+    "layout L {",
+    "  place G(origin: G::Origin, at: (100, 50), scale: 2, angle: 90, mirror: true)",
+    "  place G(at: (20, 30), mirror: both)",
+    "}",
+    "svg S(layout: L, layers: [default], margin: 0)"
+  ].join("\n");
+  const compiled = compileFreshCanonicalText(source);
+  expect(compiled.diagnostics).toEqual([]);
+  if (compiled.status === "fatal") throw new Error("fixture did not compile");
+  const doc = compiled.doc;
+  const evaluation = evaluateElementsReference(doc.document.elements, buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex }));
+  const actual = buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[0]!, evaluation });
+  const [transformed, mirrored] = actual.placements;
+  if (!transformed || !mirrored) throw new Error("missing accepted placements");
+  const coordinatePairs = (placement: OutputPlacementPlan) => outputPlaceSnapPointsFor(placement)
+    .map(({ point: p }) => [Number(p.x.toFixed(10)), Number(p.y.toFixed(10))]);
+  // (5,7)-(2,3)=(3,4); mirror, scale and rotate give (-8,-6); add at.
+  expect(coordinatePairs(transformed).slice(0, 2)).toEqual([[92, 44], [92, 36]]);
+  expect(coordinatePairs(mirrored)).toEqual([
+    [25, 37], [29, 37], [26, 38], [30, 38],
+    [15, 37], [11, 37], [14, 38], [10, 38],
+    [15, 37], [11, 37], [14, 38], [10, 38],
+    [25, 37], [29, 37], [26, 38], [30, 38]
+  ]);
+  const snap = outputPlaceSnapSnapshotFor(actual, transformed.id);
+  expect(snap.points).toHaveLength(16);
+  expect(new Set(snap.points.map(({ drawableIndex, segmentIndex, endpoint }) =>
+    `${drawableIndex}:${segmentIndex}:${endpoint}`)).size).toBe(16);
+  expect(snap.points.every(p => p.placeId === mirrored.id)).toBe(true);
 });

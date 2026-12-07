@@ -1683,9 +1683,13 @@ describe("Output Preview application", () => {
       "svg S(layout: L, layers: [default], margin: 10)"
     ].join("\n");
     const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
-    mocks.evaluateOutputPlan.mockImplementation(async ({ compiledDocument, output }: Parameters<typeof actual.evaluateOutputPlan>[0]) =>
-      actual.evaluateOutputPlan({ compiledDocument, output }));
-    renderFixture(fixture);
+    const acceptedPlans: OutputPlan[] = [];
+    mocks.evaluateOutputPlan.mockImplementation(async ({ compiledDocument, output }: Parameters<typeof actual.evaluateOutputPlan>[0]) => {
+      const plan = await actual.evaluateOutputPlan({ compiledDocument, output });
+      acceptedPlans.push(plan);
+      return plan;
+    });
+    const view = renderFixture(fixture);
     sendImportedSource(fixture);
     await screen.findByLabelText("Output preview");
     const before = geometryPathData().map(lineScreenPoints);
@@ -1717,6 +1721,12 @@ describe("Output Preview application", () => {
     expect(snapped[0]![0].x).toBeCloseTo(target.x, 8);
     expect(snapped[0]![0].y).toBeCloseTo(target.y, 8);
     expect(snapped[1]).toEqual(before[1]);
+    fireEvent.keyDown(window, { key: "Shift" });
+    expect(screen.queryByRole("img", { name: "Snap target" })).toBeNull();
+    const shifted = geometryPathData().map(lineScreenPoints);
+    expect(shifted[0]![0].x).toBeCloseTo(source.x, 8); // vertical motion locks x
+    fireEvent.keyUp(window, { key: "Shift" });
+    expect(geometryPathData().map(lineScreenPoints)).toEqual(snapped);
     await act(async () => {
       fireEvent.pointerMove(marker, { ...pointer, ...near, clientY: near.clientY - 25, buttons: 1 });
     });
@@ -1728,9 +1738,45 @@ describe("Output Preview application", () => {
     await act(async () => { fireEvent.pointerUp(marker, { ...pointer, ...near, buttons: 0 }); });
     const commits = placeCommitMessages();
     expect(commits).toHaveLength(1);
-    expect(sourceAfterPlaceCommit(fixture, commits[0]!)).toBe(
-      fixture.replace("place Moving(at: (100, 50))", "place Moving(at: (110, 70))"));
+    const changed = fixture.replace("place Moving(at: (100, 50))", "place Moving(at: (110, 70))");
+    expect(sourceAfterPlaceCommit(fixture, commits[0]!)).toBe(changed);
     expect(screen.queryByRole("img", { name: "Snap target" })).toBeNull();
+    dispatchPaletteExport();
+    expect(outputExportRequestMessages()).toHaveLength(0);
+
+    const hostCommit = (sourceText: string, documentVersion: number, reason: "edit" | "undo" | "redo") =>
+      postWindowMessage({ type: "commitText", sourceText, documentVersion, hostDocumentUri: importedRootUri, reason });
+    const expectAccepted = async (x: number, y: number) => {
+      await waitFor(() => {
+        const last = acceptedPlans.at(-1);
+        expect(last?.placements[0]?.at).toEqual({ x, y });
+        expect(last?.placements[1]?.at).toEqual({ x: 100, y: 50 });
+        expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBeTruthy();
+      });
+      expect(screen.queryByRole("img", { name: "Snap target" })).toBeNull();
+    };
+    hostCommit(changed, 2, "edit");
+    await expectAccepted(110, 70);
+    expect(geometryPathData().map(lineScreenPoints)).toEqual(snapped);
+    dispatchPaletteExport();
+    expect(outputExportRequestMessages().at(-1)?.payload).toEqual(acceptedPlans.at(-1)?.rustPayload);
+    hostCommit(fixture, 3, "undo");
+    await expectAccepted(100, 50);
+    expect(geometryPathData().map(lineScreenPoints)).toEqual(before);
+    hostCommit(changed, 4, "redo");
+    await expectAccepted(110, 70);
+    expect(geometryPathData().map(lineScreenPoints)).toEqual(snapped);
+
+    view.unmount();
+    renderFixture(changed);
+    sendImportedSource(changed);
+    await screen.findByLabelText("Output preview");
+    await expectAccepted(110, 70);
+    expect(acceptedPlans.at(-1)?.placements[0]?.drawables[0]).toMatchObject({ start: { x: 120, y: 90 } });
+    hostCommit(changed.replace("place Target(at: (100, 50))", "place Target(at: (150, 50))"), 2, "edit");
+    await waitFor(() => expect(acceptedPlans.at(-1)?.placements[1]?.at).toEqual({ x: 150, y: 50 }));
+    expect(acceptedPlans.at(-1)?.placements[0]?.at).toEqual({ x: 110, y: 70 });
+    expect(placeCommitMessages()).toHaveLength(1);
   });
 
   it("projects standalone placement while dragging without compiling or evaluating", async () => {
@@ -3543,6 +3589,12 @@ describe("Output Preview application", () => {
     const pointPointer = { button: 0, buttons: 1, pointerId: 20661, clientX: end.x, clientY: end.y };
     await act(async () => {
       fireEvent.pointerDown(marker, pointPointer);
+      fireEvent.pointerMove(marker, { ...pointPointer, clientX: end.x + (380 - 186) * dragViewport.zoom - 4 });
+    });
+    expect(displayedEndpointX()).toBeCloseTo(380 - 4 / dragViewport.zoom, 7);
+    expect(origins()).toEqual([{ x: -10, y: -10 }, { x: 180, y: -10 }]);
+    expect(screen.queryByRole("img", { name: "Snap target" })).toBeNull(); // unaccepted second page
+    await act(async () => {
       fireEvent.pointerMove(marker, { ...pointPointer, clientX: end.x + 4.001 * dragViewport.zoom });
     });
     expect(screen.getByRole("img", { name: "Snap target" })).toHaveAttribute("data-output-place-snap", "page");
@@ -3660,6 +3712,79 @@ describe("Output Preview application", () => {
       outputKey: acceptedRequest.outputKey,
       payload: acceptedPlan.rustPayload
     }));
+
+    // Once that second page is canonical, a new gesture can use its outer edge.
+    const currentOrigin = screen.getByRole<HTMLButtonElement>("button", { name: "Place G" });
+    const pin = { button: 0, pointerId: 20664, clientX: Number.parseFloat(currentOrigin.style.left), clientY: Number.parseFloat(currentOrigin.style.top) };
+    fireEvent.pointerDown(currentOrigin, { ...pin, buttons: 1 });
+    fireEvent.pointerUp(currentOrigin, { ...pin, buttons: 0 });
+    fireEvent.click(currentOrigin);
+    const secondMarker = screen.getAllByRole("button", { name: "Move place from point" })[1]!;
+    const acceptedEnd = lineScreenPoints(geometryPathData()[0]!)[1];
+    const nextPointer = { button: 0, buttons: 1, pointerId: 20662, clientX: acceptedEnd.x, clientY: acceptedEnd.y };
+    const nearSecondEdgeX = acceptedEnd.x + (380 - 190.001) * dragViewport.zoom - 4;
+    await act(async () => {
+      fireEvent.pointerDown(secondMarker, nextPointer);
+      fireEvent.pointerMove(secondMarker, { ...nextPointer, clientX: nearSecondEdgeX });
+    });
+    expect(screen.getByRole("img", { name: "Snap target" })).toHaveAttribute("data-output-place-snap", "page");
+    expect(displayedEndpointX()).toBeCloseTo(380, 7);
+    sendGraphPublication({
+      type: "multiDocumentGraphPublication", status: "building", graph: null,
+      hostDocumentUri: importedRootUri, documentVersion: 2, outputPreview: { sequence: 4 }
+    });
+    expect(screen.queryByRole("img", { name: "Snap target" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Move place from point" })).toBeNull();
+    fireEvent.pointerUp(secondMarker, { ...nextPointer, clientX: nearSecondEdgeX, buttons: 0 });
+    expect(placeCommitMessages()).toHaveLength(1);
+
+  });
+
+  it("#2066 commits the exact usable edge by vertex and rejoins the canonical print plan", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const fixture = printPageBoundarySource(180, 5);
+    const { compiled, publication, plan } = await planForImportedTwoPlaceRoot(fixture, "print");
+    const svg = await renderPublishedOutputPlan(fixture, publication, plan);
+    const size = { width: viewportRect.width, height: viewportRect.height };
+    const bounds = outputPreviewFitBoundsFor(plan);
+    if (!bounds) throw new Error("missing print fit bounds");
+    const viewport = fitOutputPreviewViewport(bounds, size);
+    fireEvent.click(screen.getByRole("button", { name: "Place G" }));
+    const marker = screen.getAllByRole("button", { name: "Move place from point" })[1]!;
+    const endpoint = lineScreenPoints(geometryPathData()[0]!)[1];
+    const start = { pointerId: 20663, button: 0, buttons: 1, clientX: endpoint.x, clientY: endpoint.y };
+    const finish = { ...start, clientX: endpoint.x + 5 * viewport.zoom + 4 };
+    await act(async () => {
+      fireEvent.pointerDown(marker, start);
+      fireEvent.pointerMove(marker, finish);
+    });
+    expect(screen.getByRole("img", { name: "Snap target" })).toHaveAttribute("data-output-place-snap", "page");
+    expect(outputPreviewScreenToWorld(lineScreenPoints(geometryPathData()[0]!)[1], size, viewport).x).toBeCloseTo(190, 8);
+    expect(svg.querySelectorAll('[data-output-preview-layer="page-fill"]')).toHaveLength(1);
+    await act(async () => { fireEvent.pointerUp(marker, { ...finish, buttons: 0 }); });
+    expect(placeCommitMessages()).toHaveLength(1);
+    const updated = sourceAfterPlaceCommit(fixture, placeCommitMessages()[0]!);
+    expect(updated).toBe(fixture.replace("place G(at: (5, 0))", "place G(at: (10, 0))"));
+    dispatchPaletteExport();
+    expect(outputExportRequestMessages()).toHaveLength(0);
+
+    const ids = new Map(compiled.statementMap?.statementIdByStatementIndex ?? []);
+    const { compiled: after, publication: current } = await importedGraphPublication(updated, 2, 2, importedDependency, importedRootUri, ids);
+    if (!isLastGoodDslDocument(after)) throw new Error("invalid print rejoin fixture");
+    const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
+    const accepted = await actual.evaluateOutputPlan({ compiledDocument: after, output: after.document.printOutputs[0]! });
+    expect(accepted.placements[0]?.at).toEqual({ x: 10, y: 0 });
+    expect(accepted.drawables[0]).toMatchObject({ end: { x: 190, y: 20 } });
+    expect(accepted.print).toMatchObject({ columns: 1, rows: 1 });
+    postWindowMessage({ type: "commitText", sourceText: updated, documentVersion: 2, hostDocumentUri: importedRootUri, reason: "edit" });
+    sendGraphPublication(current);
+    await waitFor(() => expect(outputPreviewPlanRequests()).toHaveLength(2));
+    const req = outputPreviewPlanRequests()[1]!;
+    postWindowMessage({ type: "outputPreviewPlanResult", requestId: req.requestId, graphAuthority: req.graphAuthority, plan: accepted });
+    await waitFor(() => expect(outputExportAvailabilityMessages().at(-1)?.outputKey).toBe(req.outputKey));
+    expect(screen.queryByRole("img", { name: "Snap target" })).toBeNull();
+    dispatchPaletteExport();
+    expect(outputExportRequestMessages().at(-1)?.payload).toEqual(accepted.rustPayload);
   });
 
   it.each(["invalid graph", "changed saved dependency", "root Source mismatch", "mismatched document version", "root URI mismatch"] as const)(
