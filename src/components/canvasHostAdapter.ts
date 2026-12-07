@@ -178,6 +178,7 @@ export type CanvasHostAdapter = {
   getCanvasSelectionSnapshot: () => SelectionSnapshot;
   /** Identifies the active document/host, independent of a particular evaluation. */
   selectionSessionScope?: string;
+  publishOverlapFocusWatch?: (menuToken: number, active: boolean) => void;
   cancelCanvasSelectionSession: (
     previousSelection: SelectionSnapshot,
     currentEligibleIds: ReadonlySet<ElementId>

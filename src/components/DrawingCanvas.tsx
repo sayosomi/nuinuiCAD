@@ -142,7 +142,7 @@ type DrawingCanvasProps = {
 export type DrawingCanvasHandle = {
   isCanvasReferenceCopyReady?: () => boolean;
   hasProvisionalOverlap?: () => boolean;
-  cancelProvisionalOverlap?: () => boolean;
+  cancelProvisionalOverlap?: (menuToken?: number) => boolean;
   isStaleReferenceCopyElementVisible?: (id: ElementId) => boolean;
   clearPendingCanvasPointerIntent: () => void;
   clearEditorFocusReservation: () => void;
@@ -190,8 +190,11 @@ type VisualDragAction = CanvasPointDragAction | CanvasBezierHandleDragAction;
 type CanvasOverlapSessionState = CanvasOverlapCandidateSession & {
   generatedVisibilityTokens?: ReadonlyMap<ElementId, object>;
   authority: { scope?: string; sourceRevision: number };
-  menuIdentity: object;
+  menuIdentity: number;
 };
+
+// Monotonic across Canvas remounts inside this webview incarnation.
+let nextOverlapMenuToken = 0;
 
 type CanvasRectangleSelectionSessionState = {
   pointerId: number;
@@ -1641,6 +1644,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const session = overlapCandidateSessionRef.current;
     if (!session) return false;
     setOverlapSession(null);
+    hostAdapter.publishOverlapFocusWatch?.(session.menuIdentity, false);
     overlapWheelDeltaRef.current = 0;
     clearHoveredElement();
     if (overlapAuthorityIsCurrent(session)) {
@@ -1671,7 +1675,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setOverlapCandidateSession(next);
   }, [overlapAuthorityIsCurrent, overlapGeneratedProofsAreCurrent, previewOverlapSelection]);
 
-  const confirmOverlapCandidate = useCallback((index: number, menuIdentity: object) => {
+  const confirmOverlapCandidate = useCallback((index: number, menuIdentity: number) => {
     const session = overlapCandidateSessionRef.current;
     if (!session || session.menuIdentity !== menuIdentity || !Number.isInteger(index) || index < 0 || index >= session.candidates.length) return;
     const candidate = session.candidates[index];
@@ -1707,19 +1711,21 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (proof?.visibilityToken) generatedVisibilityTokens.set(candidate.elementId, proof.visibilityToken);
     }
     previewOverlapSelection(before, first.elementId, selectionMode);
+    const menuIdentity = ++nextOverlapMenuToken;
     setOverlapSession({
       anchor,
       candidates: [...candidates],
       activeIndex: 0,
       selectionMode,
       selectionBefore: before,
-      menuIdentity: {},
+      menuIdentity,
       authority: {
         scope: hostAdapter.selectionSessionScope,
         sourceRevision: hostAdapter.getCurrentCanonicalDocument().sourceRevision
       },
       ...(generatedVisibilityTokens.size > 0 ? { generatedVisibilityTokens } : {})
     });
+    hostAdapter.publishOverlapFocusWatch?.(menuIdentity, true);
     clearHoveredElement();
     return true;
   }, [
@@ -1988,7 +1994,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
   useImperativeHandle(ref, () => ({
     hasProvisionalOverlap: () => overlapCandidateSessionRef.current !== null,
-    cancelProvisionalOverlap: cancelOverlapSession,
+    cancelProvisionalOverlap: (menuToken) =>
+      (menuToken === undefined || overlapCandidateSessionRef.current?.menuIdentity === menuToken) &&
+      cancelOverlapSession(),
     isCanvasReferenceCopyReady: () => canvasReferenceCopyReady && !generatedGesture.current && !staleReferenceClick.current &&
       !overlapCandidateSessionRef.current && !panDragRef.current &&
       pendingPointerStateRef.current.kind !== "waiting",

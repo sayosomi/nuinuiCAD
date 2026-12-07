@@ -4783,9 +4783,28 @@ line Joined = join(paths: ${paths}, closed: false)`;
           expect(useCadUiStore.getState().selectedElementId).toBe(d);
           expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
         } else if (operation === "native focus") {
-          await send({ type: "canvasOverlapFocusLost", documentVersion: 0 });
+          const activeWatch = () => messages().findLast(
+            (item): item is Extract<VscodeToExtensionMessage, { type: "canvasOverlapFocusWatch" }> =>
+              item.type === "canvasOverlapFocusWatch" && item.active
+          );
+          const firstWatch = activeWatch()!;
+          expect(firstWatch).toMatchObject({ documentVersion: 1, menuToken: expect.any(Number) });
+          await send({ ...firstWatch, type: "canvasOverlapFocusLost", documentVersion: 0 });
           expect(menu()).toBeInTheDocument();
-          await send({ type: "canvasOverlapFocusLost", documentVersion: 1 });
+          await act(async () => fireEvent.keyDown(viewport, { key: "Escape" }));
+          expect(menu()).toBeNull();
+          await act(async () => {
+            fireEvent.pointerDown(viewport, { pointerId: 5, button: 0, buttons: 1, clientX: 250, clientY: 200 });
+            fireEvent.pointerUp(viewport, { pointerId: 5, button: 0, buttons: 0, clientX: 250, clientY: 200 });
+          });
+          expect(menu()).toBeInTheDocument();
+          await send({ ...firstWatch, type: "canvasOverlapFocusLost" });
+          expect(menu()).toBeInTheDocument();
+          const secondWatch = activeWatch()!;
+          expect(secondWatch.menuToken).toBeGreaterThan(firstWatch.menuToken);
+          await send({ ...secondWatch, type: "canvasOverlapFocusLost", incarnationId: "retired-webview" });
+          expect(menu()).toBeInTheDocument();
+          await send({ ...secondWatch, type: "canvasOverlapFocusLost" });
           expect(useCadUiStore.getState()).toMatchObject(baseline);
           expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
         } else {

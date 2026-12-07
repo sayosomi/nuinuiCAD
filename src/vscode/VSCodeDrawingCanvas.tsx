@@ -1946,6 +1946,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       },
       getCanvasSelectionSnapshot: () => canvasSelectionSnapshot(),
       selectionSessionScope: JSON.stringify([hostRootDocumentId, hostDocumentEpoch, surfaceFeedbackIncarnationId]),
+      publishOverlapFocusWatch: (menuToken, active) => {
+        if (documentVersion !== null && surfaceFeedbackIncarnationId) {
+          vscodeWebviewApi()?.postMessage({
+            type: "canvasOverlapFocusWatch", documentVersion, incarnationId: surfaceFeedbackIncarnationId,
+            menuToken, active
+          });
+        }
+      },
       cancelCanvasSelectionSession: (previousSelection, currentEligibleIds) =>
         cancelCanvasSelectionSession(previousSelection, canvasPresentation.elements, currentEligibleIds),
       previewCanvasSelection: (previousSelection, elementId, selectionMode) =>
@@ -2239,6 +2247,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       hostRootDocumentId,
       hostDocumentEpoch,
       surfaceFeedbackIncarnationId,
+      documentVersion,
       referenceCopy.available,
       referenceCopy.popup,
       referenceCopy.choose,
@@ -2266,7 +2275,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       clearEditorFocusReservation: () => drawingCanvasRef.current?.clearEditorFocusReservation(),
       finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
       hasProvisionalOverlap: () => drawingCanvasRef.current?.hasProvisionalOverlap?.() ?? false,
-      cancelProvisionalOverlap: () => drawingCanvasRef.current?.cancelProvisionalOverlap?.() ?? false,
+      cancelProvisionalOverlap: (menuToken) => drawingCanvasRef.current?.cancelProvisionalOverlap?.(menuToken) ?? false,
       isReferencePickActive: () => referencePickActiveRef.current,
       receiveCanvasReferenceCopy: referenceCopy.receive,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")

@@ -1655,15 +1655,25 @@ describe("VS Code production document lifecycle", () => {
     })]);
   });
 
-  it("#2057 signals in-app Canvas focus loss, not temporary OS window blur", () => {
+  it("#2057 signals in-app Canvas focus loss, not temporary OS window blur", async () => {
     const document = documentFor("/tmp/overlap.nui", "file:///tmp/overlap.nui", "nui 1\npoint A = coordinate(x: 0, y: 0)");
     setup(false, editorFor(document));
     const panel = openPanelFor();
+    const handle = messageHandlerFor(panel);
+    await handle({ type: "webviewReady" });
+    const incarnationId = panel.incarnationId!;
+    const watchFor = (menuToken: number, active = true) => handle({
+      type: "canvasOverlapFocusWatch", documentVersion: document.version, incarnationId, menuToken, active
+    });
     const cancellations = () => panel.webview.postMessage.mock.calls.filter(([message]) =>
       message.type === "canvasOverlapFocusLost"
     );
     const originalWindowFocus = mocks.windowFocused;
     try {
+      await watchFor(1);
+      await watchFor(2);
+      await watchFor(1, false);
+      await watchFor(1);
       mocks.windowFocused = false;
       panel.active = false;
       emitPanelViewState(panel);
@@ -1674,7 +1684,16 @@ describe("VS Code production document lifecycle", () => {
       expect(cancellations()).toHaveLength(0);
       panel.active = false;
       emitPanelViewState(panel);
-      expect(cancellations()).toEqual([[{ type: "canvasOverlapFocusLost", documentVersion: document.version }]]);
+      expect(cancellations()).toEqual([[{
+        type: "canvasOverlapFocusLost", documentVersion: document.version, incarnationId, menuToken: 2
+      }]]);
+      await watchFor(2);
+      expect(cancellations()).toHaveLength(1);
+      await watchFor(3);
+      expect(cancellations()).toHaveLength(2);
+      expect(cancellations()[1]).toMatchObject([{
+        documentVersion: document.version, incarnationId, menuToken: 3
+      }]);
     } finally {
       mocks.windowFocused = originalWindowFocus;
     }

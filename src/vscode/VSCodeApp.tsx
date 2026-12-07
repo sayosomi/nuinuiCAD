@@ -3045,8 +3045,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           degradations: revealResult.degradations
         });
       } else if (message.type === "canvasOverlapFocusLost") {
-        if (message.documentVersion === latestHostDocumentVersionRef.current) {
-          drawingCanvasRef.current?.cancelProvisionalOverlap?.();
+        if (message.documentVersion === latestHostDocumentVersionRef.current &&
+            message.incarnationId === surfaceFeedbackIncarnationId &&
+            Number.isSafeInteger(message.menuToken) && message.menuToken > 0) {
+          drawingCanvasRef.current?.cancelProvisionalOverlap?.(message.menuToken);
         }
       } else if (message.type === "focusCanvas") {
         if (latestCanvasNavigationRequestRef.current !== message.requestId) return;
