@@ -999,17 +999,19 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     ),
     [overlayIdentityCandidates, previewElementIds, selectionEligibleElementIds]
   );
+  // Generated points use current read-only hit proof for labels, not authored selection eligibility.
   const displayOverlayIdentityCandidates = useMemo(
     () => {
       const authoredElementIds = new Set(elements.map(({ id }) => id));
       return overlayIdentityCandidates.filter(({ elementId, kind }) =>
         !previewElementIds.has(elementId) && (
           selectionEligibleElementIds.has(elementId) ||
-          (!authoredElementIds.has(elementId) && kind !== "point")
+          (!authoredElementIds.has(elementId) &&
+            (kind !== "point" || generatedHitEligibility?.has(elementId)))
         )
       );
     },
-    [elements, overlayIdentityCandidates, previewElementIds, selectionEligibleElementIds]
+    [elements, generatedHitEligibility, overlayIdentityCandidates, previewElementIds, selectionEligibleElementIds]
   );
   const interactiveOverlayIdentityCandidatesById = useMemo(
     () => new Map(interactiveOverlayIdentityCandidates.map((candidate) => [candidate.elementId, candidate])),

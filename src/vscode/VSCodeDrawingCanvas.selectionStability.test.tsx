@@ -4,9 +4,11 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { createRef } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { evaluateElements } from "../geometry/evaluate";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
 import type { CadElement, EvaluationResult } from "../types/geometry";
 import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
@@ -248,6 +250,175 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     }
 
     vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+  });
+
+  it("#2055 labels each current nested generated Point by identity without changing selection", async () => {
+    const source = [
+      "nui 1",
+      "point First = coordinate(x: -5, y: 0)",
+      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "    point P = coordinate(x: i * 10 + j, y: 5)",
+      "  }",
+      "}",
+      "point Last = coordinate(x: 16, y: 0)",
+      "line Guide = segment(start: First, end: Last)"
+    ].join("\n");
+    const store = useCadDocumentStore.getState();
+    store.replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const doc = useCadDocumentStore.getState();
+    expect(doc.currentCompiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    const evaluation = evaluateElementsReference(doc.elements, buildEvaluationOptions({
+      compiledDocument: doc.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const idsAtX = new Map((evaluation.forGroupGeneratedRows ?? []).map(row => {
+      const point = evaluation.computedGeometry.get(row.generatedElementId);
+      if (point?.kind !== "point") throw new Error("Expected generated point geometry");
+      expect(point.y).toBe(5);
+      return [point.x, row.generatedElementId] as const;
+    }));
+    expect(evaluation.forGroupGeneratedRows).toHaveLength(4);
+    expect([...idsAtX.keys()].sort((a, b) => a - b)).toEqual([0, 1, 10, 11]);
+    expect(new Set(idsAtX.values()).size).toBe(4);
+    const ui = useCadUiStore.getState();
+    ui.setShowCanvasPoints(true);
+    ui.setShowCanvasPointNames(true);
+    ui.setShowCanvasGeometryNames(false);
+    const state = evaluationState(evaluation, doc.compiledDocumentRevision, doc.compiledDocumentRevision);
+    const view = render(renderCurrent(evaluation, state));
+    const labels = () => Array.from(view.container.querySelectorAll<SVGTextElement>("[data-element-identity]"));
+    const labelFor = (id: string) => labels().find(label => label.getAttribute("data-element-identity") === id);
+    const generatedLabels = () => labels().filter(label => [...idsAtX.values()].includes(label.dataset.elementIdentity!));
+    const assertAnchors = () => {
+      for (const [x, name] of [[0, "[j=0] P"], [1, "[j=1] P"], [10, "[j=0] P"], [11, "[j=1] P"]] as const) {
+        const label = labelFor(idsAtX.get(x)!);
+        const anchor = worldToScreen({ x, y: 5 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+        expect(label).toHaveTextContent(name);
+        expect(Number(label?.getAttribute("x"))).toBeCloseTo(anchor.x + 8);
+        expect(Number(label?.getAttribute("y"))).toBeCloseTo(anchor.y - 8);
+        expect(label?.style.fontSize).toBe("12px");
+        expect(label?.style.pointerEvents).toBe("none");
+      }
+    };
+    const generatedProof = () => useCadUiStore.getState().generatedCanvasSelectionEligibility;
+    expect([...generatedProof()?.keys() ?? []].sort()).toEqual([...idsAtX.values()].sort());
+    expect(useCadUiStore.getState().selectionSubject.kind).not.toBe("generated");
+    expect(labels().filter(label => !generatedLabels().includes(label)).map(label => label.textContent).sort()).toEqual(["First", "Last"]);
+    // Base RED: the real VSCodeDrawingCanvas/DrawingCanvas/CanvasOverlay path
+    // publishes all four eligible occurrences but drops their identity labels.
+    expect(generatedLabels()).toHaveLength(4);
+    expect(labels()).toHaveLength(6);
+    assertAnchors();
+    act(() => ui.setCanvasViewport({ panX: 31, panY: -15, zoom: 12 }));
+    assertAnchors();
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const hoverAt = (x: number, y: number, pointerId: number) => {
+      const point = worldToScreen({ x, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+      fireEvent.pointerMove(viewport, { clientX: point.x, clientY: point.y, pointerId, buttons: 0 });
+    };
+    act(() => ui.setShowCanvasGeometryNames(true));
+    expect(labels().filter(label => !generatedLabels().includes(label)).map(label => label.textContent).sort()).toEqual(["First", "Guide", "Last"]);
+    act(() => ui.setShowCanvasPointNames(false));
+    expect(labels().map(label => label.textContent)).toEqual(["Guide"]);
+
+    const p = worldToScreen({ x: 0, y: 5 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+    hoverAt(0, 5, 1);
+    await waitFor(() => expect(labelFor(idsAtX.get(0)!)).toHaveClass("overlay-element-identity-hovered"));
+    clickRenderedGeometry(viewport, { clientX: p.x, clientY: p.y });
+    expect(labelFor(idsAtX.get(0)!)).toHaveClass("overlay-element-identity-primary-selected");
+    act(() => ui.setShowCanvasPointNames(true));
+    expect(generatedLabels()).toHaveLength(4);
+    act(() => ui.setShowCanvasPoints(false));
+    expect(generatedLabels()).toHaveLength(0);
+    expect(generatedProof()?.size ?? 0).toBe(0);
+    act(() => ui.setShowCanvasPoints(true));
+    expect(generatedLabels()).toHaveLength(4);
+
+    // Overlap uses the existing hover popup only while names are not persistent.
+    act(() => ui.setCanvasViewport({ panX: 0, panY: 0, zoom: 4 }));
+    const hoverMenu = () => view.container.querySelector(".canvas-hover-identity-candidate-menu");
+    act(() => ui.setShowCanvasPointNames(false));
+    hoverAt(0.5, 5, 3);
+    await waitFor(() => expect(hoverMenu()?.querySelectorAll('[role="option"]')).toHaveLength(2));
+    expect(generatedLabels()).toHaveLength(0);
+    act(() => ui.setShowCanvasPointNames(true));
+    expect(hoverMenu()).toBeNull();
+    expect(generatedLabels()).toHaveLength(4);
+
+    const [first, ...remaining] = evaluation.forGroupGeneratedRows!;
+    const ambiguous = { ...evaluation, forGroupGeneratedRows: [first!, ...remaining, { ...first!, iterationIndex: 999 }] };
+    view.rerender(renderCurrent(ambiguous, evaluationState(ambiguous, doc.compiledDocumentRevision, state.evaluationRequestRevision + 1)));
+    expect(labelFor(first!.generatedElementId)).toBeUndefined();
+    expect(generatedLabels()).toHaveLength(3);
+    const firstId = first!.generatedElementId;
+    const visible = new Set(evaluation.effectiveVisibleElementIds);
+    const enabled = new Set(evaluation.effectiveEnabledElementIds);
+    const computedGeometry = new Map(evaluation.computedGeometry);
+    visible.delete(firstId);
+    enabled.delete(firstId);
+    computedGeometry.delete(firstId);
+    const invalidVariants = [
+      { effectiveVisibleElementIds: visible },
+      { effectiveEnabledElementIds: enabled },
+      { conditionInactiveElementIds: new Set([firstId]) },
+      { computedGeometry },
+      { forGroupGeneratedRows: remaining }
+    ];
+    invalidVariants.forEach((override, index) => {
+      const invalid = { ...evaluation, ...override };
+      view.rerender(renderCurrent(invalid, evaluationState(invalid, doc.compiledDocumentRevision, state.evaluationRequestRevision + 2 + index)));
+      expect(labelFor(firstId)).toBeUndefined();
+      expect(generatedLabels()).toHaveLength(3);
+    });
+    act(() => useCadDocumentStore.setState({ previewElements: [...doc.elements] }));
+    expect(generatedLabels()).toHaveLength(0);
+    act(() => useCadDocumentStore.setState({ previewElements: null }));
+    const stale = { ...state, evaluationRequestRevision: state.evaluationRequestRevision + 7, isStale: true };
+    view.rerender(renderCurrent(evaluation, stale));
+    expect(generatedLabels()).toHaveLength(0);
+    expect(generatedProof()?.size ?? 0).toBe(0);
+    view.rerender(renderCurrent(evaluation, { ...state, evaluationRequestRevision: state.evaluationRequestRevision + 8 }));
+    expect(generatedLabels()).toHaveLength(4);
+    assertAnchors();
+    const after = useCadDocumentStore.getState();
+    expect(after.sourceText).toBe(doc.sourceText);
+    expect(after.past).toBe(doc.past);
+
+    const presentSource = (next: string) => {
+      act(() => store.replaceTextDocument(next, { currentFilePath: null, dirtySinceSave: false }));
+      const current = useCadDocumentStore.getState();
+      expect(current.currentCompiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+      const evaluated = evaluateElementsReference(current.elements, buildEvaluationOptions({
+        compiledDocument: current.doc, evaluationLimitIndex: undefined
+      }));
+      expect(evaluated.errors).toEqual([]);
+      view.rerender(renderCurrent(evaluated, evaluationState(evaluated, current.compiledDocumentRevision, current.compiledDocumentRevision)));
+      return evaluated;
+    };
+    const layerSource = source.replace("nui 1", "nui 1\nlayer marks")
+      .replace("point P = ", "point P in marks = ").replace("i * 10", "i * 12");
+    presentSource(layerSource.replaceAll("showGenerated: true", "showGenerated: false"));
+    expect(generatedProof()?.size ?? 0).toBe(0);
+    expect(labels().map(label => label.textContent).sort()).toEqual(["First", "Guide", "Last"]);
+    const recovered = presentSource(layerSource);
+    const recoveredRows = recovered.forGroupGeneratedRows!;
+    expect(recoveredRows).toHaveLength(4);
+    expect(recoveredRows.map(row => recovered.computedGeometry.get(row.generatedElementId))
+      .map(point => point?.kind === "point" ? point.x : null).sort((x, y) => Number(x) - Number(y))).toEqual([0, 1, 12, 13]);
+    for (const row of recoveredRows) {
+      const point = recovered.computedGeometry.get(row.generatedElementId);
+      if (point?.kind !== "point") throw new Error("Expected recovered point geometry");
+      const anchor = worldToScreen(point, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+      expect(Number(labelFor(row.generatedElementId)?.getAttribute("x"))).toBeCloseTo(anchor.x + 8);
+    }
+    const toggleLayer = () => fireEvent.click(screen.getByRole("checkbox", { name: "Show layer marks" }));
+    toggleLayer();
+    expect(generatedProof()?.size ?? 0).toBe(0);
+    expect(labels().map(label => label.textContent).sort()).toEqual(["First", "Guide", "Last"]);
+    toggleLayer();
+    expect(generatedProof()?.size).toBe(4);
+    expect(labels()).toHaveLength(7);
   });
 
   it.each([
