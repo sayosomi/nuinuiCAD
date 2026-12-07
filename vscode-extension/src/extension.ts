@@ -4124,7 +4124,9 @@ export const activate = (
           return;
         }
         const { identity } = message;
-        if (identity.incarnationId !== message.incarnationId) return;
+        if (identity.incarnationId !== message.incarnationId || !session.referenceCopy.canPublish(message.generation)) return;
+        // Admission and publish stay synchronous; publish still validates freshness
+        // after leaf construction. Replay must not reconstruct graph candidates.
         let leaves = identity.graph || identity.staleGraph ? [] : message.localLeaves ?? [];
         if (identity.staleGraph && !message.localLeaves && canvasReferenceCopyIdentityIsCurrent(session, identity)) {
           const stale = currentStaleCanvasReferenceCopy(session, identity);
