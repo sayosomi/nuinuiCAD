@@ -213,7 +213,8 @@
         "command": "nuinuiCAD.copyCanvasReference",
         "key": "ctrl+c",
         "mac": "cmd+c",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainEmptyCopy) && !inputFocus && !nuinuiCAD.webviewEditableFocus",
+        "args": { "canvasCopyShortcut": true }
       },
       {
         "command": "nuinuiCAD.goToSourceDefinition",

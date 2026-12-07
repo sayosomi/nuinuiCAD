@@ -10,7 +10,7 @@ import { canvasReferenceCopyPopupFits, useVSCodeCanvasReferenceCopy, type Canvas
 import { VSCodeCanvasReferenceCopyPopup } from "./VSCodeCanvasReferenceCopyPopup";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import { canvasImageSourceUrl } from "./canvasImageResources";
-import type { CanvasMissingDefinitionDisplay, VscodeCanvasGraphCommitAuthority, VscodeCanvasImageResources } from "./protocol";
+import type { CanvasRefusalDisplayIdentity, VscodeCanvasGraphCommitAuthority, VscodeCanvasImageResources } from "./protocol";
 import type { RefObject } from "react";
 import { shallow } from "zustand/shallow";
 import { useShallow } from "zustand/react/shallow";
@@ -149,8 +149,10 @@ type VSCodeDrawingCanvasProps = {
     lastGoodSourceRevision: number;
   } | null;
   documentVersion?: number | null;
-  missingDefinitionDisplay?: CanvasMissingDefinitionDisplay | null;
-  publishMissingDefinitionDisplay?: (gate: number, display: CanvasMissingDefinitionDisplay | null, documentVersion: number) => void;
+  emptyCopyDisplay?: CanvasRefusalDisplayIdentity | null;
+  publishEmptyCopyDisplay?: (gate: number, display: CanvasRefusalDisplayIdentity | null, documentVersion: number) => void;
+  missingDefinitionDisplay?: CanvasRefusalDisplayIdentity | null;
+  publishMissingDefinitionDisplay?: (gate: number, display: CanvasRefusalDisplayIdentity | null, documentVersion: number) => void;
   feedbackGraphIdentity?: VscodeCanvasFeedbackGraphIdentity | null;
   verifiedLocalFrameGraphAssociation?: {
     normalizedSource: string;
@@ -194,6 +196,7 @@ const mutationFeedbackMessage = (value: unknown): string | null =>
 export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
   receiveCanvasReferenceCopy?: (message: CanvasReferenceCopyToWebview) => void;
   isReferencePickActive: () => boolean;
+  hasCurrentEmptyCopyDisplay?: (gate: number) => boolean;
   hasCurrentMissingDefinitionDisplay?: (gate: number) => boolean;
   fitDrawing: () => void;
 };
@@ -225,6 +228,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     staleCanvasPresentation = null,
     documentVersion = null,
     feedbackGraphIdentity = null,
+    emptyCopyDisplay = null,
+    publishEmptyCopyDisplay,
     missingDefinitionDisplay = null,
     publishMissingDefinitionDisplay,
     verifiedLocalFrameGraphAssociation = null,
@@ -1164,10 +1169,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     }, []);
     const copyEligible = useCadUiStore(state => selectedElementId !== null &&
       state.canvasSelectionEligibleElementIds?.has(selectedElementId) === true);
-    const copyFrameCurrent = referenceCopyReady && copyEligible && !canvasModalMode && !commandLineSession &&
+    const copySurfaceCurrent = referenceCopyReady && !canvasModalMode && !commandLineSession &&
       !compilerEditingBlocked && !graphFramePinned && !canvasPresentation.isPinned &&
       canvasPresentation.hasCoherentSnapshot && !staleCanvasPresentation && !awaitingHostGraph &&
       evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, presentationCompiledDocumentRevision);
+    const copyFrameCurrent = copySurfaceCurrent && copyEligible;
     const staleCopyFrame = stalePresentationIsCurrent && !suppressUnverifiedGeometry &&
       canvasPresentation.renderEvaluation === evaluation && canvasPresentation.hasCoherentSnapshot && !canvasModalMode && !commandLineSession && postCanvasReferenceCopy ? staleCanvasReferenceCopyFrame : null;
     const [staleCopySubject, setStaleCopySubject] = useState<{
@@ -1465,6 +1471,47 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       isCurrent: copySelectionIsCurrent,
       popupFits: copyPopupFits
     });
+    const [emptySelectionEpoch, setEmptySelectionEpoch] = useState(0);
+    const emptyCopyOffer = useMemo(() => emptyCopyDisplay && copySurfaceCurrent &&
+      documentVersion !== null && !suppressUnverifiedGeometry && !staleCopySubject && !referenceCopy.popup &&
+      selectionSubject.kind === "elements" && selectedElementId === null && selectedElementIds.length === 0
+      ? { display: emptyCopyDisplay, documentVersion, sourceText, displayed: canvasPresentation.renderEvaluationState, selectionEpoch: emptySelectionEpoch }
+      : null, [emptyCopyDisplay, copySurfaceCurrent, documentVersion, suppressUnverifiedGeometry, staleCopySubject,
+      referenceCopy.popup, selectionSubject, selectedElementId, selectedElementIds, sourceText, canvasPresentation.renderEvaluationState, emptySelectionEpoch]);
+    const currentEmptyCopyOffer = useRef<typeof emptyCopyOffer>(null);
+    const emptyCopyGate = useRef(0);
+    useLayoutEffect(() => {
+      if (!publishEmptyCopyDisplay) return;
+      // Invalidate even an empty → selected → empty cycle batched into one
+      // render. This observes selection; it does not own or mutate it.
+      return useCadUiStore.subscribe((next, previous) => {
+        if (!currentEmptyCopyOffer.current || (next.selectedElementId === previous.selectedElementId &&
+            next.selectedElementIds === previous.selectedElementIds && next.selectionSubject === previous.selectionSubject &&
+            next.activePickModeSession === previous.activePickModeSession &&
+            next.hiddenCanvasLayerIds === previous.hiddenCanvasLayerIds)) return;
+        const prior = currentEmptyCopyOffer.current;
+        currentEmptyCopyOffer.current = null;
+        publishEmptyCopyDisplay(++emptyCopyGate.current, null, prior.documentVersion);
+        setEmptySelectionEpoch(epoch => epoch + 1);
+      });
+    }, [publishEmptyCopyDisplay]);
+    useLayoutEffect(() => {
+      const prior = currentEmptyCopyOffer.current;
+      currentEmptyCopyOffer.current = emptyCopyOffer;
+      if (emptyCopyOffer || prior) {
+        const version = emptyCopyOffer?.documentVersion ?? prior!.documentVersion;
+        publishEmptyCopyDisplay?.(++emptyCopyGate.current, emptyCopyOffer?.display ?? null, version);
+      }
+    }, [emptyCopyOffer, publishEmptyCopyDisplay]);
+    const hasCurrentEmptyCopyDisplay = useCallback((gate: number): boolean => {
+      const offer = currentEmptyCopyOffer.current;
+      const ui = useCadUiStore.getState();
+      const doc = useCadDocumentStore.getState();
+      return Boolean(offer && gate === emptyCopyGate.current && doc.sourceText === offer.sourceText &&
+        doc.previewElements === null && ui.selectionSubject.kind === "elements" &&
+        ui.selectedElementId === null && ui.selectedElementIds.length === 0 && !ui.activePickModeSession &&
+        !referencePickActiveRef.current && drawingCanvasRef.current?.isCanvasEmptyCopyReady?.());
+    }, []);
     const retireReferenceCopy = referenceCopy.retire;
     const selectStaleReference = useCallback((elementId: string | null) => {
       retireReferenceCopy();
@@ -2356,9 +2403,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       isReferencePickActive: () => referencePickActiveRef.current,
       receiveCanvasReferenceCopy: referenceCopy.receive,
       hasCurrentMissingDefinitionDisplay,
+      hasCurrentEmptyCopyDisplay,
       hasCurrentPrivateCopyRefusal: referenceCopy.hasCurrentPrivateRefusal,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")
-    }), [dispatchSharedCanvasCommand, hasCurrentMissingDefinitionDisplay, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive]);
+    }), [dispatchSharedCanvasCommand, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive]);
 
     // An imported graph's ephemeral edit preview stays in the shared edit
     // boundary. The graph evaluator and canonical frame read the Host snapshot.
