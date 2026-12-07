@@ -3285,8 +3285,14 @@ export const activate = (
       session.document.version !== message.documentVersion
     ) return;
 
+    const inactiveTransferRequestIsCurrent = () =>
+      nextNavigationRequestId === message.requestId + 1 &&
+      sessions.get(session.documentUri, "canvas") === session &&
+      session.document.version === message.documentVersion &&
+      session.inFlightCanvasHistory === null && canvasHistoryHandoffSession === null;
     const beginInactiveTransfer = (document: vscode.TextDocument, placement: CanvasDefinitionPlacement) => {
-      if (!placement.group) return undefined;
+      // A delayed Host lookup must not open Source or replace a newer focus guard.
+      if (!placement.group || !inactiveTransferRequestIsCurrent()) return undefined;
       const focus = generatedDefinitionFocusFor(session.panel);
       if (!focus?.beginTransfer(document, placement)) return undefined;
       inactiveDefinitionTransfer = { requestId: message.requestId, focus };
@@ -3397,7 +3403,7 @@ export const activate = (
     if (placement.group && !focus) return;
     const requestIsCurrent = () => sessions.get(session.documentUri, "canvas") === session &&
       session.document.version === message.documentVersion &&
-      (!focus || nextNavigationRequestId === message.requestId + 1);
+      (!focus || inactiveTransferRequestIsCurrent());
     const range = vscodeRangeForNormalized(session.document, session.document.getText(), message.range);
     let editor: vscode.TextEditor | undefined;
     try {
