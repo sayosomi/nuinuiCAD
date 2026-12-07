@@ -172,6 +172,17 @@ export const CanvasOverlay = ({
       </g>
     );
   };
+  const selectedLabels = selectedElementIdSet.size > 0
+    ? overlayTexts.filter(({ text }) => selectedElementIdSet.has(text.elementId))
+    : [];
+  const labelTextProps = ({ text, screen, fontSizePx }: CanvasOverlayText) => ({
+    text: text.text,
+    x: screen.x,
+    y: screen.y,
+    anchor: "top-left" as const,
+    fontSize: fontSizePx,
+    transform: text.angleDeg ? `rotate(${-(text.angleDeg % 360)} ${screen.x} ${screen.y})` : undefined
+  });
   const pointNamesEnabled = showCanvasPointNames;
   const geometryNamesEnabled = showCanvasGeometryNames;
   const identityCandidatesById = new Map<ElementId, CanvasIdentityCandidate>();
@@ -376,24 +387,30 @@ export const CanvasOverlay = ({
         />
       </g>
     ))}
-    {overlayTexts.map(({ text, screen, fontSizePx }) => {
+    {selectedLabels.length > 0 ? (
+      <g aria-hidden="true" pointerEvents="none">
+        {selectedLabels.map(label => (
+          <LabelTextRuns
+            key={label.text.elementId}
+            {...labelTextProps(label)}
+            className="overlay-text-selection-emphasis"
+          />
+        ))}
+      </g>
+    ) : null}
+    {overlayTexts.map(label => {
+      const { text } = label;
       const isSelected = selectedElementIdSet.has(text.elementId);
       const modifierStroke = effectiveDrawingModifierStrokes?.get(text.elementId);
       const documentColor = modifierStroke
         ? drawingModifierColor(modifierStroke, canvasTheme)
         : canvasTheme.foreground;
-      const fill = isSelected ? canvasTheme.selection : documentColor;
       return (
         <LabelTextRuns
           key={text.elementId}
-          text={text.text}
-          x={screen.x}
-          y={screen.y}
-          anchor="top-left"
-          fontSize={fontSizePx}
+          {...labelTextProps(label)}
           className={isSelected ? "overlay-selected-text" : "overlay-text"}
-          fill={fill}
-          transform={text.angleDeg ? `rotate(${-(text.angleDeg % 360)} ${screen.x} ${screen.y})` : undefined}
+          fill={isSelected ? canvasTheme.selection : documentColor}
         />
       );
     })}

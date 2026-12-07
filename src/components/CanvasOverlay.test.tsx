@@ -79,6 +79,20 @@ const renderOverlay = (
   />
 );
 
+const launchLabelCssChromium = async () => {
+  const executablePath = [
+    process.env.CHROME_BIN?.trim(),
+    "/usr/bin/google-chrome",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    chromium.executablePath()
+  ].find(path => {
+    if (!path) return false;
+    try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+  });
+  if (!executablePath) throw new Error("Chromium required for the label CSS regression: set CHROME_BIN or install Playwright Chromium");
+  return chromium.launch({ executablePath, headless: true });
+};
+
 describe("CanvasOverlay text rendering", () => {
   const textTheme = { ...LEGACY_CANVAS_THEME, foreground: "#112233", warning: "#aabbcc" };
 
@@ -192,18 +206,7 @@ describe("CanvasOverlay text rendering", () => {
       view.unmount();
       return result;
     };
-    const candidates = [
-      process.env.CHROME_BIN?.trim(),
-      "/usr/bin/google-chrome",
-      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-      chromium.executablePath()
-    ];
-    const executablePath = candidates.find(path => {
-      if (!path) return false;
-      try { accessSync(path, constants.X_OK); return true; } catch { return false; }
-    });
-    if (!executablePath) throw new Error("Chromium required for the label CSS regression: set CHROME_BIN or install Playwright Chromium");
-    const browser = await chromium.launch({ executablePath, headless: true });
+    const browser = await launchLabelCssChromium();
     try {
       const page = await browser.newPage();
       const css = await readFile("src/styles.css", "utf8");
@@ -216,7 +219,7 @@ describe("CanvasOverlay text rendering", () => {
       await page.setContent(`<style>${css}</style>${stages.map(stage =>
         `<section id="${stage.name}">${rendered(stage.literal, stage.selected)}</section>`).join("")}`);
       for (const stage of stages) {
-        const observed = await page.locator(`#${stage.name} .drawing-overlay text`).evaluateAll(nodes =>
+        const observed = await page.locator(`#${stage.name} .drawing-overlay text:not(.overlay-text-selection-emphasis)`).evaluateAll(nodes =>
           Object.fromEntries(nodes.map(node => {
             const style = getComputedStyle(node);
             return [node.textContent, {
@@ -238,6 +241,121 @@ describe("CanvasOverlay text rendering", () => {
         expect(observed["Point name"]?.fill).toBe("rgb(17, 34, 51)");
         expect(observed["Geometry name"]?.fill).toBe("rgb(32, 91, 129)");
         expect(observed["Existing preview name"]?.fill).toBe("rgb(85, 102, 119)");
+      }
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  it("#1698 paints a pointer-transparent glyph emphasis behind selected labels only", async () => {
+    const source = [
+      "nui 1",
+      "style Ink {",
+      "  color: #008000,",
+      "}",
+      'text Small [Ink] = label(text: "AB\\n日本", anchor: (35, -40), size: 10, angleDeg: 35)',
+      'text Large = label(text: "REJECT", anchor: (100, -180), size: 100)',
+      'text Plain = label(text: "Plain", anchor: (350, -90), size: 10)'
+    ].join("\n");
+    const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+    const compiled = compileDslDocument(source, {
+      preparsed,
+      assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `selected-glyph:${i}`]))
+    });
+    if (!isLastGoodDslDocument(compiled)) throw new Error(`Expected valid glyph fixture: ${JSON.stringify(compiled.diagnostics)}`);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const labels = ["Small", "Large", "Plain"].map(name => {
+      const text = [...evaluation.computedGeometry.values()].find(geometry => geometry.name === name);
+      if (text?.kind !== "text" || !text.anchor) throw new Error(`Missing glyph fixture ${name}`);
+      return { text, screen: { x: text.anchor.x, y: -text.anchor.y }, fontSizePx: text.fontSize };
+    });
+    const [small, large] = labels;
+    const smallId = small!.text.elementId;
+    const largeId = large!.text.elementId;
+    const light = { ...textTheme, selection: "#236789", background: "#faf0ea" };
+    const dark = { ...textTheme, foreground: "#eeeeee", selection: "#80d8ff", background: "#17202a" };
+    const cases = [
+      { name: "initial", theme: light, selection: "rgb(35, 103, 137)", halo: "rgb(250, 240, 234)", selected: false, hover: false },
+      { name: "selected-light", theme: light, selection: "rgb(35, 103, 137)", halo: "rgb(250, 240, 234)", selected: true, hover: false },
+      { name: "hover-dark", theme: dark, selection: "rgb(128, 216, 255)", halo: "rgb(23, 32, 42)", selected: true, hover: true },
+      { name: "leave-dark", theme: dark, selection: "rgb(128, 216, 255)", halo: "rgb(23, 32, 42)", selected: true, hover: false },
+      { name: "cleared-dark", theme: dark, selection: "rgb(128, 216, 255)", halo: "rgb(23, 32, 42)", selected: false, hover: false }
+    ];
+    const browser = await launchLabelCssChromium();
+    try {
+      const page = await browser.newPage();
+      const css = await readFile("src/styles.css", "utf8");
+      await page.setContent(`<style>${css}</style>${cases.map(({ name, theme, selected, hover }) => {
+        const view = renderOverlay(labels, {
+          canvasTheme: theme, effectiveDrawingModifierStrokes: evaluation.effectiveDrawingModifierStrokes,
+          selectedElementId: selected ? smallId : null,
+          selectedElementIdSet: new Set(selected ? [smallId, largeId, "line"] : []),
+          hoveredElementIds: new Set(hover ? [smallId] : []),
+          hoverRepresentativeElementId: hover ? smallId : null,
+          overlayLines: [overlayLine("line")]
+        });
+        const markup = view.container.innerHTML;
+        view.unmount();
+        return `<section id="${name}">${markup}</section>`;
+      }).join("")}`);
+      for (const stage of cases) {
+        const observed = await page.locator(`#${stage.name} .drawing-overlay`).evaluate(svg => {
+          const foregroundSelector = "text:is(.overlay-text, .overlay-selected-text)";
+          const foreground = Array.from(svg.querySelectorAll(foregroundSelector));
+          const emphasis = [...svg.querySelectorAll("text.overlay-text-selection-emphasis")];
+          const geometry = (node: Element) => ({
+            x: node.getAttribute("x"),
+            y: node.getAttribute("y"),
+            fontSize: getComputedStyle(node).fontSize,
+            transform: node.getAttribute("transform"),
+            runs: [...node.querySelectorAll("tspan")].map(run => [
+              run.textContent, run.getAttribute("x"), run.getAttribute("y")
+            ])
+          });
+          return {
+            foreground: foreground.map(node => ({
+              geometry: geometry(node),
+              fill: getComputedStyle(node).fill,
+              halo: getComputedStyle(node).stroke,
+              width: getComputedStyle(node).strokeWidth,
+              selected: node.classList.contains("overlay-selected-text")
+            })),
+            emphasis: emphasis.map(node => {
+              const style = getComputedStyle(node);
+              return {
+                geometry: geometry(node),
+                behind: foreground.every(label => (node.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0),
+                hidden: node.parentElement?.getAttribute("aria-hidden") === "true",
+                fill: style.fill, stroke: style.stroke, width: style.strokeWidth,
+                opacity: style.opacity, pointerEvents: style.pointerEvents
+              };
+            }),
+            selectedLineCount: svg.querySelectorAll(".overlay-selected-line").length
+          };
+        });
+        expect(observed.foreground, stage.name).toHaveLength(3);
+        const [smallText, largeText, plainText] = observed.foreground;
+        expect(smallText, stage.name).toMatchObject({
+          geometry: { x: "35", y: "40", fontSize: "10px", transform: "rotate(-35 35 40)", runs: [["AB", "35", "48"], ["日本", "35", "60"]] },
+          fill: stage.selected ? stage.selection : "rgb(0, 128, 0)", halo: stage.halo, width: "3px", selected: stage.selected
+        });
+        expect(largeText, stage.name).toMatchObject({
+          geometry: { x: "100", y: "180", fontSize: "100px", transform: null, runs: [["REJECT", "100", "260"]] },
+          fill: stage.selected ? stage.selection : stage.theme === dark ? "rgb(238, 238, 238)" : "rgb(17, 34, 51)", selected: stage.selected
+        });
+        expect(plainText, stage.name).toMatchObject({
+          fill: stage.theme === dark ? "rgb(238, 238, 238)" : "rgb(17, 34, 51)", selected: false
+        });
+        expect(observed.selectedLineCount > 0, stage.name).toBe(stage.selected);
+
+        expect.soft(observed.emphasis, stage.name).toEqual(stage.selected ? [smallText, largeText].map(label => ({
+          geometry: label!.geometry, behind: true, hidden: true, fill: "none",
+          stroke: stage.selection, width: "7px", opacity: "0.3", pointerEvents: "none"
+        })) : []);
       }
     } finally {
       await browser.close();
