@@ -327,6 +327,18 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     await waitFor(() => expect(labelFor(idsAtX.get(0)!)).toHaveClass("overlay-element-identity-hovered"));
     clickRenderedGeometry(viewport, { clientX: p.x, clientY: p.y });
     expect(labelFor(idsAtX.get(0)!)).toHaveClass("overlay-element-identity-primary-selected");
+
+    // The anchored primary name must not be repeated among the overlap names.
+    act(() => ui.setCanvasViewport({ panX: 0, panY: 0, zoom: 4 }));
+    hoverAt(0.5, 5, 2);
+    const hoverMenu = () => view.container.querySelector(".canvas-hover-identity-candidate-menu");
+    const popupNames = () => Array.from(hoverMenu()?.querySelectorAll("strong") ?? [], option => option.textContent);
+    await waitFor(() => expect(popupNames()).toEqual(["[j=1] P"]));
+    expect(useCadUiStore.getState().selectionSubject).toMatchObject({
+      kind: "generated", generatedElementId: idsAtX.get(0)
+    });
+    expect(generatedLabels()).toHaveLength(1);
+    expect(labelFor(idsAtX.get(0)!)).toHaveClass("overlay-element-identity-primary-selected");
     act(() => ui.setShowCanvasPointNames(true));
     expect(generatedLabels()).toHaveLength(4);
     act(() => ui.setShowCanvasPoints(false));
@@ -337,7 +349,6 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
 
     // Overlap uses the existing hover popup only while names are not persistent.
     act(() => ui.setCanvasViewport({ panX: 0, panY: 0, zoom: 4 }));
-    const hoverMenu = () => view.container.querySelector(".canvas-hover-identity-candidate-menu");
     act(() => ui.setShowCanvasPointNames(false));
     hoverAt(0.5, 5, 3);
     await waitFor(() => expect(hoverMenu()?.querySelectorAll('[role="option"]')).toHaveLength(2));
