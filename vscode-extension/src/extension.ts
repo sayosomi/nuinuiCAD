@@ -2199,13 +2199,18 @@ export const activate = (
       unusedItemsRequestByDocument.get(document) === request &&
       activeNuiTextEditorForCommand()?.document === document &&
       documentIsCurrent();
-    const reportUnavailable = () => {
+    const reportUnavailable = (sourceError = false) => {
       if (!canFinishRequest()) return;
       if (explicitUnusedItemsByUri.delete(key)) refreshDiagnosticCollectionFor(new Set([key]));
       const japanese = extensionDisplayLanguage().toLowerCase().split("-")[0] === "ja";
-      void vscode.window.showWarningMessage(japanese
-        ? "現在のソースでは未使用項目を検出できません。"
-        : "Cannot find unused items in the current Source.");
+      const message = sourceError
+        ? (japanese
+          ? "ソースにエラーがあるため、未使用項目を検出できません。問題パネルでエラーを確認し、修正してから再試行してください。"
+          : "Cannot find unused items because the Source contains errors. Check the Problems panel, fix the errors, and try again.")
+        : (japanese
+          ? "現在のソースでは未使用項目を検出できません。"
+          : "Cannot find unused items in the current Source.");
+      void vscode.window.showWarningMessage(message);
     };
 
     // Borrow the existing Source authority; never acquire a session or ask
@@ -2262,14 +2267,24 @@ export const activate = (
     }
 
     let available = true;
-    const warnings = analyzeDslLintDiagnostics(compiled, () => { available = false; });
+    let sourceError = false;
+    const warnings = analyzeDslLintDiagnostics(compiled, reason => {
+      available = false;
+      sourceError = reason === "source-error";
+    });
     const diagnostics = warnings
       .map(warning => toCompilerDiagnostic(rawSource, warning))
       .filter((warning): warning is CompilerDiagnostic => warning !== null)
       .map(warning => toVscodeDiagnostic(document, warning));
     // Saved bytes can change while lint is computing, before VS Code's
     // watcher publishes an invalidation. Re-prove them at the commit boundary.
-    if (!available || !canPublish() || graph && (!(await proveSavedGraph()) || !canPublish())) {
+    if (!available) {
+      // Only a local exact-current snapshot proves that the inspected
+      // Source itself caused this refusal. Keep ambiguous graph cases generic.
+      reportUnavailable(sourceError && !graph && canPublish());
+      return;
+    }
+    if (!canPublish() || graph && (!(await proveSavedGraph()) || !canPublish())) {
       reportUnavailable();
       return;
     }

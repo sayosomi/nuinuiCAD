@@ -17508,7 +17508,10 @@ it.each([false, true])("#1918 native open, Canvas authority and live Observation
   }
 });
 
-it("#2032 registers actual Canvas runtime diagnostics and Find Unused Items preserves the H3 errors", async () => {
+it.each([
+  ["en", "Cannot find unused items because the Source contains errors. Check the Problems panel, fix the errors, and try again."],
+  ["ja", "ソースにエラーがあるため、未使用項目を検出できません。問題パネルでエラーを確認し、修正してから再試行してください。"]
+])("#2092 #2032 preserves actual runtime errors and explains refused inspection (%s)", async (locale, message) => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2032-command-"));
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -17548,6 +17551,8 @@ it("#2032 registers actual Canvas runtime diagnostics and Find Unused Items pres
     doc.languageId = "nui";
     const editor = editorFor(doc);
     mocks.evaluateRust = rust.evaluateInput;
+    mocks.displayLanguage = locale;
+    resetDslLintCallsForTest();
     setup(false, editor, [doc], undefined, () => graphHost.start());
     mocks.showTextDocument.mockResolvedValue(editor);
     const panel = openPanelFor(editor);
@@ -17629,8 +17634,13 @@ it("#2032 registers actual Canvas runtime diagnostics and Find Unused Items pres
     const spinnerBeforeCommand = canvasUpdateStatusItemFor().visible;
     expect(spinnerBeforeCommand).toBe(false);
     mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+    mocks.showWarningMessage.mockClear();
+    expect(dslLintCallsForTest(invalidSource)).toEqual([0, 0]);
     await act(async () => { await findUnused!(); });
-    expect(mocks.showWarningMessage).toHaveBeenCalledWith("Cannot find unused items in the current Source.");
+    const actual = mocks.showWarningMessage.mock.calls;
+    process.stdout.write(`[#2092 Base/candidate] ${locale} local v${doc.version}, lint/index=${JSON.stringify(dslLintCallsForTest(invalidSource))}, warning=${JSON.stringify(actual)}\n`);
+    expect.soft(actual).toEqual([[message]]);
+    expect.soft(dslLintCallsForTest(invalidSource)).toEqual([1, 0]);
     expect(mandatory()).toEqual(beforeCommand);
     expect(doc.getText()).toBe(invalidSource);
     expect(progress()).toBe(progressBeforeCommand);
@@ -17650,8 +17660,19 @@ it("#2032 registers actual Canvas runtime diagnostics and Find Unused Items pres
     })));
     await vi.waitFor(() => expect(progress()).toBe(false));
     expect(mandatory()).toEqual([]);
+    const repaired = doc.getText();
+    expect(dslLintCallsForTest(repaired)).toEqual([0, 0]);
+    mocks.showWarningMessage.mockClear();
+    await act(async () => { await findUnused!(); });
+    expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+    expect(dslLintCallsForTest(repaired)).toEqual([1, 1]);
+    expect(entries().filter(d => String(d.code).startsWith("unused-")).map(d => d.code).sort()).toEqual([
+      "unused-module-parameter", "unused-private-module", "unused-typed-declaration"
+    ]);
     expect(bridgeErrors).toEqual([]);
   } finally {
+    resetDslLintCallsForTest(false);
+    mocks.displayLanguage = "en";
     mounted?.unmount();
     await Promise.allSettled(pending);
     setVscodeWebviewApi(previousApi);
@@ -17971,7 +17992,10 @@ it.each([false, true])("#1918 publishes only explicit current warnings and prese
     expect(dslLintCallsForTest(normalized + "\n" + brokenLine)).toEqual([0, 0]);
     expect(dslLintCallsForTest(normalized)).toEqual([2, 2]);
     await inspect!();
-    expect(mocks.showWarningMessage).toHaveBeenCalledWith("Cannot find unused items in the current Source.");
+    expect(mocks.showWarningMessage.mock.calls).toEqual([[
+      imported ? "Cannot find unused items in the current Source." :
+        "Cannot find unused items because the Source contains errors. Check the Problems panel, fix the errors, and try again."
+    ]]);
     expect(codes()).toContain("undefined-binding");
     expect(lint()).toEqual([]);
 

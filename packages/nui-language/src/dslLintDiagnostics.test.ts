@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as semanticIndex from "./dsl/dslSemanticOccurrenceIndex";
 import { AutomationDocument } from "./document/automationDocument";
 import { analyzeDslLintDiagnostics } from "./dsl/dslLintDiagnostics";
 
@@ -149,13 +150,55 @@ instance Use = Draft(selected: ${value}, unused: true)`;
 
   it("distinguishes unavailable lint from a successful empty inspection", () => {
     const reasons: string[] = [];
-    const onUnavailable = () => reasons.push("unavailable");
+    const onUnavailable = (reason: string) => reasons.push(reason);
     const current = compiledFor("nui 1\npoint P = coordinate(x: 0, y: 0)");
-    const invalid = compiledFor("nui 1\npoint P = coordinate(x: missing, y: 0)");
+    const recoverable = compiledFor("nui 1\npoint P = coordinate(x: 0, y: 0)\nconst broken: number = 8 + missing");
+    const withoutProof = compiledFor("nui 1\npoint P = coordinate(x: missing, y: 0)");
     expect(analyzeDslLintDiagnostics(current, onUnavailable)).toEqual([]);
     expect(reasons).toEqual([]);
-    expect(analyzeDslLintDiagnostics(invalid, onUnavailable)).toEqual([]);
-    expect(reasons).toEqual(["unavailable"]);
+    expect(recoverable.bindingIssueDiagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "undefined-binding", severity: "error" })
+    ]));
+    expect(analyzeDslLintDiagnostics(recoverable, onUnavailable)).toEqual([]);
+    expect(reasons).toEqual(["source-error"]);
+    expect(analyzeDslLintDiagnostics(withoutProof, onUnavailable)).toEqual([]);
+    expect(analyzeDslLintDiagnostics({ ...recoverable, statementMap: null }, onUnavailable)).toEqual([]);
+    expect(reasons).toEqual(["source-error", "unavailable", "unavailable"]);
+    expect(analyzeDslLintDiagnostics({
+      ...recoverable,
+      bindingIssueDiagnostics: recoverable.bindingIssueDiagnostics?.map(error => ({
+        ...error, physicalSpan: undefined
+      }))
+    }, onUnavailable)).toEqual([]);
+    expect(reasons).toEqual(["source-error", "unavailable", "unavailable", "unavailable"]);
+  });
+
+  it.each([
+    ["point P = coordinate(x: 1, y: 2)", "duplicate-element-name"],
+    ["module M() {\n point Q = coordinate(x: nope, y: 0)\n}", "module-undefined-reference"]
+  ])("keeps the reason generic when %s does not yield an exact semantic snapshot", (broken, code) => {
+    const compiled = compiledFor(`nui 1\npoint P = coordinate(x: 0, y: 0)\n${broken}`);
+    expect(compiled.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ severity: "error", code })
+    ]));
+    const unavailable = vi.fn();
+    expect(analyzeDslLintDiagnostics(compiled, unavailable)).toEqual([]);
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith("unavailable");
+  });
+
+  it("does not mistake an occurrence-index exception for a Source error or an empty success", () => {
+    const compiled = compiledFor("nui 1\nconst unused: number = 1");
+    const failure = vi.spyOn(semanticIndex, "createDslSemanticOccurrenceIndex").mockImplementationOnce(() => {
+      throw new Error("index unavailable");
+    });
+    const unavailable = vi.fn();
+    try {
+      expect(analyzeDslLintDiagnostics(compiled, unavailable)).toEqual([]);
+      expect(unavailable).toHaveBeenCalledExactlyOnceWith("unavailable");
+      expect(analyzeDslLintDiagnostics(compiled)).toHaveLength(1);
+    } finally {
+      failure.mockRestore();
+    }
   });
 
   it("fails closed when the exact-current semantic proof is unavailable", () => {
