@@ -2246,7 +2246,7 @@ const propertySourceFor = (
   semantic: ModuleScalarExpressionSemantic,
   loweredExpression: TypedScalarExpression
 ): ScalarValueSource | undefined => {
-  if (semantic.references.length === 0) return undefined;
+  if (semantic.references.length === 0 && parameterKey !== "visible") return undefined;
   const parameter = findParameterDefinition(element, parameterKey);
   const expectedType = scalarTypeForParameterDefinition(parameter);
   const loweredType = loweredExpression.type && !isDslOptionalValueType(loweredExpression.type) ? loweredExpression.type : null;

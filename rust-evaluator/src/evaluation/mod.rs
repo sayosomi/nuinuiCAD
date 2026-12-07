@@ -3327,13 +3327,28 @@ fn evaluate_document_input_with_scalar_program(
                 .filter(|selector| selector.mode == InspectionMode::Ordered),
         )
     });
+    // Ordered presentation gates read the version current at the consumer,
+    // never the empty pre-execution snapshot used for computation admission.
+    let mut ordered_visible_by_element_id =
+        HashMap::<ElementId, Vec<ValidatedPropertyBinding>>::new();
+    let mut ordered_visibility_values = HashMap::<ElementId, bool>::new();
     let entries_by_element_id: HashMap<ElementId, Vec<ValidatedPropertyBinding>> =
         property_bindings
             .into_iter()
             .flatten()
             .chain(text_property_bindings.into_iter().flatten())
             .fold(HashMap::new(), |mut map, entry| {
-                map.entry(entry.element_id.clone()).or_default().push(entry);
+                if scalar_mutation_resolver.is_some()
+                    && entry.parameter_key == "visible"
+                    && !template_descendant_ids.contains(&entry.element_id)
+                {
+                    ordered_visible_by_element_id
+                        .entry(entry.element_id.clone())
+                        .or_default()
+                        .push(entry);
+                } else {
+                    map.entry(entry.element_id.clone()).or_default().push(entry);
+                }
                 map
             });
     let numeric_entries_by_element_id: HashMap<ElementId, Vec<ValidatedNumericBinding>> =
@@ -3417,7 +3432,7 @@ fn evaluate_document_input_with_scalar_program(
     let original_elements = state.elements.clone();
     let source_effective_drawing_modifier_strokes =
         effective_drawing_modifier_stroke_by_runtime(&source_effective_drawing_modifier_runtime);
-    let source_effective_drawing_modifier_resolutions =
+    let mut source_effective_drawing_modifier_resolutions =
         effective_drawing_modifier_resolution_by_runtime(
             &source_effective_drawing_modifier_runtime,
         );
@@ -4491,6 +4506,20 @@ fn evaluate_document_input_with_scalar_program(
             complete_attempt_and_continue!();
         }
 
+        if let Some(entries) = ordered_visible_by_element_id.get(&id) {
+            let visible = apply_gate_bindings(
+                &element,
+                Some(entries),
+                geometry_input_scalar_binding_resolver,
+                &state,
+                current_source_order,
+            )
+            .ok()
+            .and_then(|element| element.get("visible").and_then(Value::as_bool))
+            .unwrap_or(false);
+            ordered_visibility_values.insert(id.clone(), visible);
+        }
+
         for (binding_key, target) in module_parameter_occurrence_targets
             .get(&id)
             .into_iter()
@@ -5252,6 +5281,36 @@ fn evaluate_document_input_with_scalar_program(
             inspection_result.or_else(|| selector.unavailable())
         }
     });
+
+    if !ordered_visibility_values.is_empty() {
+        let mut visible_elements = original_elements.clone();
+        for element in &mut visible_elements {
+            if let Some(visible) =
+                element_id(element).and_then(|id| ordered_visibility_values.get(&id))
+            {
+                if let Some(object) = element.as_object_mut() {
+                    object.insert("visible".to_owned(), Value::Bool(*visible));
+                }
+            }
+        }
+        let drawing_runtime = effective_drawing_modifier_runtime_by_element_id(
+            &visible_elements,
+            Some(&state.drawing_modifiers),
+        );
+        let activities = effective_activity_by_runtime(&drawing_runtime);
+        source_effective_drawing_modifier_resolutions =
+            effective_drawing_modifier_resolution_by_runtime(&drawing_runtime);
+        let mut final_visible = effective_element_ids(&visible_elements, &activities, true)
+            .into_iter()
+            .filter(|id| evaluated_ids.contains(id))
+            .collect::<Vec<_>>();
+        final_visible.extend(
+            effective_visible_element_ids
+                .into_iter()
+                .filter(|id| !evaluated_ids.contains(id)),
+        );
+        effective_visible_element_ids = final_visible;
+    }
 
     let mut effective_drawing_modifier_strokes = original_elements
         .iter()

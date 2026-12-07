@@ -1040,7 +1040,13 @@ export const analyzeModuleBody = ({
       if (spec) {
         const specialArgs = [...(spec.args ?? []), ...commonArgSpecs].filter((arg) => arg.special);
         const definitionsByArg = new Map(getParameterDefinitionsForType(spec.elementType).map((parameter) => [parameter.key, parameter]));
-        for (const arg of spec.args) {
+        // The scalar gate is a common argument, not part of each construction's
+        // own parameter list. Keep its authored expression in Module scope.
+        const visibleGate = commonArgSpecs.find(arg => arg.arg === "visible");
+        const scalarArgs = visibleGate && !spec.args.some(arg => arg.arg === "visible")
+          ? [...spec.args, visibleGate]
+          : spec.args;
+        for (const arg of scalarArgs) {
           if (arg.special || !arg.parameterKey && !definitionsByArg.has(arg.arg)) continue;
           const parameterKey = arg.parameterKey ?? arg.arg;
           if (statement.kind === "element" && statement.extractPart && parameterKey === "source") continue;
@@ -1048,6 +1054,7 @@ export const analyzeModuleBody = ({
           const valueSpan = statement.payloadSpans[arg.arg] ?? statement.payloadSpans[parameterKey];
           if (!parameter || !valueSpan) continue;
           const value = localTextValue(input, statementIndex, valueSpan, statement.attrs.find((attr) => attr.key === arg.arg)?.value ?? "");
+          if (parameterKey === "visible" && /^(?:true|false)$/.test(value.trim())) continue;
           if (["reference", "lineEndpointReference", "lineReference", "lineReferenceList"].includes(parameter.kind)) {
             const expected = parameter.kind === "reference" || parameter.kind === "lineEndpointReference" ? "point" : "line";
             if (parameter.kind === "lineReferenceList") {
