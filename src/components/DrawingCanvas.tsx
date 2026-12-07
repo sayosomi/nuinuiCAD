@@ -999,17 +999,19 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     ),
     [overlayIdentityCandidates, previewElementIds, selectionEligibleElementIds]
   );
+  // Generated points use current read-only hit proof for labels, not authored selection eligibility.
   const displayOverlayIdentityCandidates = useMemo(
     () => {
       const authoredElementIds = new Set(elements.map(({ id }) => id));
       return overlayIdentityCandidates.filter(({ elementId, kind }) =>
         !previewElementIds.has(elementId) && (
           selectionEligibleElementIds.has(elementId) ||
-          (!authoredElementIds.has(elementId) && kind !== "point")
+          (!authoredElementIds.has(elementId) &&
+            (kind !== "point" || generatedHitEligibility?.has(elementId)))
         )
       );
     },
-    [elements, overlayIdentityCandidates, previewElementIds, selectionEligibleElementIds]
+    [elements, generatedHitEligibility, overlayIdentityCandidates, previewElementIds, selectionEligibleElementIds]
   );
   const interactiveOverlayIdentityCandidatesById = useMemo(
     () => new Map(interactiveOverlayIdentityCandidates.map((candidate) => [candidate.elementId, candidate])),
@@ -1022,16 +1024,17 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const hoverRepresentativeElementId = hoverIdentityState?.candidates.length === 1
     ? hoverIdentityState.candidates[0]?.elementId ?? null
     : null;
+  const primaryIdentityLabelId = hostAdapter.generatedSelection?.highlightedElementId ?? selectedElementId;
   const hoverIdentityCandidatePopup = useMemo(() => {
     if (!hoverIdentityState || hoverIdentityState.candidates.length < 2) return null;
     const popupCandidates = hoverIdentityState.candidates.filter((candidate) => {
       const persistent = candidate.kind === "point" ? showCanvasPointNames : showCanvasGeometryNames;
-      return !persistent && candidate.elementId !== selectedElementId;
+      return !persistent && candidate.elementId !== primaryIdentityLabelId;
     });
     return popupCandidates.length > 0
       ? { pointer: hoverIdentityState.pointer, candidates: popupCandidates }
       : null;
-  }, [hoverIdentityState, selectedElementId, showCanvasGeometryNames, showCanvasPointNames]);
+  }, [hoverIdentityState, primaryIdentityLabelId, showCanvasGeometryNames, showCanvasPointNames]);
   const generatedAndAuthoredHitOverlays = useMemo(() => {
     if (!generatedHitEligibility?.size) return null;
     const selectable = (id: ElementId) => !previewElementIds.has(id) &&
@@ -3251,7 +3254,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             pickSelectedElementIdSet={pickSelectedElementIdSet}
             draftPointPickReferenceKeys={draftPointPickReferenceKeys}
             pickCandidateLineIds={pickCandidateLineIds}
-            selectedElementId={hostAdapter.generatedSelection?.highlightedElementId ?? selectedElementId}
+            selectedElementId={primaryIdentityLabelId}
             canvasTheme={canvasTheme}
             effectiveDrawingModifierStrokes={evaluation.effectiveDrawingModifierStrokes}
             overlayIdentityCandidates={displayOverlayIdentityCandidates}
