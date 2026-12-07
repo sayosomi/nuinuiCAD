@@ -611,3 +611,79 @@ describe("#1831 final literal Step regressions", () => {
   });
 
 });
+
+describe("#2095 Instance own boolean options", () => {
+  const makeSource = (invocation: string) => [
+    "nui 1", "style Ink {", "  width: 2px,", "}", "layer finished",
+    "module Shape(y: number, enabled: boolean = true) {",
+    "  line Mark = segment(start: (0, y), end: (20, y))", "}", invocation
+  ].join("\n");
+  it.each([
+    ["enabled", "true", 1, "inside"], ["enabled", "false", -1, "after"],
+    ["enabled", "true", -1, "exact"], ["enabled", "false", 1, "inside"],
+    ["visible", "true", 1, "after"], ["visible", "false", -1, "inside"],
+    ["visible", "true", -1, "inside"], ["visible", "false", 1, "exact"],
+  ] as const)("edits the own %s %s literal (step %s, %s)", (option, literal, direction, mode) => {
+    const invocation = option === "enabled"
+      ? `instance One[Ink](enabled: ${literal}, visible: false) in finished = Shape(y: 30, enabled: false)`
+      : `instance One[Ink](\n enabled: true,\n visible: ${literal}, // keep this\n) in finished = Shape(y: 30, enabled: false)`;
+    const normalizedSource = makeSource(invocation);
+    const compiled = compile(normalizedSource, 11);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const start = normalizedSource.indexOf(literal, normalizedSource.indexOf(option + ":", normalizedSource.indexOf("instance One")));
+    const end = start + literal.length;
+    const replacement = literal === "true" ? "false" : "true";
+    const target = mode === "after" ? { start: end, end } : mode === "exact" ? { start, end } : { start: start + 1, end: start + 1 };
+    const intent = queryDslSourceValueStepIntent({
+      source: { normalizedSource, sourceRevision: 11 },
+      semantic: { sourceRevision: 11, compiled },
+      selections: [target], direction
+    });
+    expect(intent).toEqual({ kind: "edit", plan: {
+      sourceRevision: 11,
+      edit: { from: start, to: end, expectedText: literal, newText: replacement },
+      selection: { start, end: start + replacement.length }
+    } });
+    if (intent.kind !== "edit") throw new Error("missing edit");
+    const { from, to, newText } = intent.plan.edit;
+    expect(normalizedSource.slice(0, from) + newText + normalizedSource.slice(to))
+      .toBe(makeSource(invocation.replace(`${option}: ${literal}`, `${option}: ${replacement}`)));
+  });
+
+  it.each([
+    ['instance One(enabled: "true") = Shape(y: 30)', '"true"'],
+    ["instance One(enabled: @yes) = Shape(y: 30)", "@yes"],
+    ["instance One(visible: 1 == 1) = Shape(y: 30)", "1 =="],
+    ["instance One(visible: true, visible: false) = Shape(y: 30)", "true"],
+    ["instance One(other: true) = Shape(y: 30)", "true"],
+    ["instance One(enabled: true) = Missing()", "true"]
+  ])("refuses invalid, referenced, quoted, or unresolved options (%s)", (invocation, token) => {
+    const normalizedSource = makeSource(invocation);
+    const start = normalizedSource.indexOf(token, normalizedSource.indexOf("instance One"));
+    const out = queryDslSourceValueStepIntent({
+      source: { normalizedSource, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled: compile(normalizedSource) },
+      selections: [{ start, end: start }], direction: 1
+    });
+    expect(["none", "noop"]).toContain(out.kind);
+  });
+
+  it("keeps partial, multi and stale selections distinct from the callee's same-name argument", () => {
+    const normalizedSource = makeSource("instance One(enabled: true, visible: false) = Shape(y: 30, enabled: false)");
+    const from = normalizedSource.indexOf("true", normalizedSource.indexOf("instance One"));
+    const callee = normalizedSource.lastIndexOf("false");
+    const compiled = compile(normalizedSource, 4);
+    const input = {
+      source: { normalizedSource, sourceRevision: 4 },
+      semantic: { sourceRevision: 4, compiled },
+      direction: 1 as const
+    };
+    expect(queryDslSourceValueStepIntent({ ...input, selections: [{ start: from, end: from + 2 }] }).kind).not.toMatch(/edit|native/);
+    expect(queryDslSourceValueStepIntent({ ...input, selections: [{ start: from, end: from }, { start: callee, end: callee }] })).toEqual({ kind: "none" });
+    expect(queryDslSourceValueStepIntent({
+      ...input, source: { ...input.source, sourceRevision: 5 }, selections: [{ start: from, end: from }]
+    })).toEqual({ kind: "none" });
+    expect(queryDslSourceValueStepIntent({ ...input, selections: [{ start: callee, end: callee }] }))
+      .toMatchObject({ kind: "edit", plan: { edit: { from: callee, expectedText: "false", newText: "true" } } });
+  });
+});
