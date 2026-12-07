@@ -5,6 +5,7 @@
 use super::super::bindings::select_collection_match_arm;
 use super::super::bindings::ScalarDocumentBindingResolver;
 use super::*;
+use crate::evaluation::conditional_dependency_runtime::ConditionalDependencyGraph;
 use crate::evaluation::for_group::PreparedForGroupIterations;
 use crate::evaluation::geometry_value_runtime::evaluate_geometry_value_program_parts;
 use crate::evaluation::scalar_expression_runtime::{
@@ -620,6 +621,123 @@ impl ScalarMutationResolver<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_frame_input_dependencies(
+        &mut self,
+        graph: &ConditionalDependencyGraph,
+        branch_selections: &HashMap<String, String>,
+        loop_bindings: &HashMap<String, usize>,
+        executed: &mut HashSet<usize>,
+        endpoint_id: String,
+        source_order: usize,
+        environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
+        state: &mut EvaluationState,
+    ) -> Result<(), ForGroupExecutionError> {
+        if loop_bindings.is_empty() {
+            return Ok(());
+        }
+        // Resolve guards against this iteration, then release only the
+        // canonical prerequisite closure containing an authored input.
+        enum Visit {
+            Dependencies(String, usize),
+            Enter(usize),
+            Exit(usize),
+        }
+        let is_input = |id: &str| id.starts_with("binding:numeric-construction-input:");
+        loop {
+            let mut stack = vec![Visit::Dependencies(endpoint_id.clone(), source_order)];
+            let mut visiting = HashSet::new();
+            let mut ready = HashSet::new();
+            let mut adjacency = HashMap::new();
+            let mut blocked = HashSet::new();
+            let mut ordered = Vec::new();
+            let mut reaches_input = false;
+            while let Some(step) = stack.pop() {
+                match step {
+                    Visit::Dependencies(endpoint, order) => {
+                        let (bindings, pending) = graph.frame_direct_binding_dependencies(
+                            &endpoint,
+                            branch_selections,
+                            |expression, locals| {
+                                self.evaluate_frame_expression(
+                                    expression,
+                                    order,
+                                    environment,
+                                    state,
+                                    Some(locals),
+                                )
+                            },
+                        );
+                        stack.extend(
+                            bindings
+                                .iter()
+                                .rev()
+                                .filter_map(|id| loop_bindings.get(*id).copied().map(Visit::Enter)),
+                        );
+                        adjacency.insert(endpoint, (bindings, pending));
+                    }
+                    Visit::Enter(index) => {
+                        let version = &self.program.versions[index];
+                        // Do not release input slots across an unselected or
+                        // not-yet-selected statement branch.
+                        if !self.for_group_control_active(version) {
+                            blocked.insert(version.binding_id.clone());
+                            continue;
+                        }
+                        reaches_input |= is_input(&version.binding_id);
+                        if ready.contains(&index)
+                            || (executed.contains(&index) && is_input(&version.binding_id))
+                        {
+                            continue;
+                        }
+                        if !visiting.insert(index) {
+                            return Ok(());
+                        }
+                        stack.push(Visit::Exit(index));
+                        stack.push(Visit::Dependencies(
+                            format!("binding:{}", version.binding_id),
+                            version.source_order,
+                        ));
+                    }
+                    Visit::Exit(index) => {
+                        visiting.remove(&index);
+                        ready.insert(index);
+                        if executed.contains(&index) {
+                            continue;
+                        }
+                        let binding_id = &self.program.versions[index].binding_id;
+                        if adjacency.get(&format!("binding:{binding_id}")).is_some_and(
+                            |(bindings, pending)| {
+                                *pending || bindings.iter().any(|id| blocked.contains(*id))
+                            },
+                        ) {
+                            blocked.insert(binding_id.clone());
+                        } else {
+                            ordered.push(index);
+                        }
+                    }
+                }
+            }
+            if !reaches_input || ordered.is_empty() {
+                break;
+            }
+            for index in ordered {
+                if executed.insert(index) {
+                    self.execute_for_group_version(index, environment, state)?;
+                }
+            }
+            if blocked.is_empty()
+                && !adjacency
+                    .get(&endpoint_id)
+                    .is_some_and(|(_, pending)| *pending)
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_for_group<F>(
         &mut self,
         element_id: &str,
@@ -627,6 +745,8 @@ impl ScalarMutationResolver<'_> {
         prepared_iterations: PreparedForGroupIterations,
         statements: Vec<ForGroupExecutionStatement>,
         state: &mut EvaluationState,
+        dependency_graph: Option<&ConditionalDependencyGraph>,
+        branch_selections: &HashMap<String, String>,
         mut execute_statement: F,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>
     where
@@ -649,6 +769,20 @@ impl ScalarMutationResolver<'_> {
             .expect("validated forGroup mutation payload must contain the owner")
             .clone();
         let loop_versions = self.loop_versions_for(&owner.owner_statement_id);
+        let loop_bindings: HashMap<String, usize> = if dependency_graph.is_some()
+            && loop_versions.iter().any(|&index| {
+                self.program.versions[index]
+                    .binding_id
+                    .starts_with("binding:numeric-construction-input:")
+            }) {
+            loop_versions
+                .iter()
+                .map(|&index| (self.program.versions[index].binding_id.clone(), index))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let mut executed = HashSet::new();
         let mut version_index = 0usize;
         let mut active_iteration = None;
         let plan = ForGroupExecutionPlan {
@@ -725,6 +859,7 @@ impl ScalarMutationResolver<'_> {
                     self.geometry_requests.refresh_frame_occurrence(&occurrence);
                 }
                 version_index = 0;
+                executed.clear();
                 self.reset_loop_conditional_results();
             }
             while version_index < loop_versions.len()
@@ -733,7 +868,49 @@ impl ScalarMutationResolver<'_> {
             {
                 let version_index_in_program = loop_versions[version_index];
                 version_index += 1;
+                if executed.contains(&version_index_in_program) {
+                    continue;
+                }
+                if let Some(graph) = dependency_graph.filter(|_| !loop_bindings.is_empty()) {
+                    let endpoint = format!(
+                        "binding:{}",
+                        self.program.versions[version_index_in_program].binding_id
+                    );
+                    self.prepare_frame_input_dependencies(
+                        graph,
+                        branch_selections,
+                        &loop_bindings,
+                        &mut executed,
+                        endpoint,
+                        self.program.versions[version_index_in_program].source_order,
+                        environment,
+                        state,
+                    )?;
+                    executed.insert(version_index_in_program);
+                }
                 self.execute_for_group_version(version_index_in_program, environment, state)?;
+            }
+            if let (
+                Some(graph),
+                ForGroupExecutionStatement::Element {
+                    template_element_id,
+                    ..
+                },
+            ) = (
+                dependency_graph.filter(|_| !loop_bindings.is_empty()),
+                context.statement,
+            ) {
+                let endpoint = format!("element:{template_element_id}");
+                self.prepare_frame_input_dependencies(
+                    graph,
+                    branch_selections,
+                    &loop_bindings,
+                    &mut executed,
+                    endpoint,
+                    context.statement.source_order(),
+                    environment,
+                    state,
+                )?;
             }
             if matches!(context.statement, ForGroupExecutionStatement::Exit { .. }) {
                 self.commit_for_group_carries(
@@ -753,6 +930,21 @@ impl ScalarMutationResolver<'_> {
         }
         self.pop_loop_conditional_results();
         outcome
+    }
+
+    pub(crate) fn generated_input_binding_ids_for_group(
+        &self,
+        template_id: &str,
+    ) -> HashSet<String> {
+        let Some(owner) = self.program.for_group_owners_by_element_id.get(template_id) else {
+            return HashSet::new();
+        };
+        self.loop_versions_for(&owner.owner_statement_id)
+            .into_iter()
+            .map(|index| &self.program.versions[index].binding_id)
+            .filter(|id| id.starts_with("binding:numeric-construction-input:"))
+            .cloned()
+            .collect()
     }
 
     fn loop_versions_for(&self, owner_statement_id: &str) -> Vec<usize> {
@@ -866,27 +1058,39 @@ impl ScalarMutationResolver<'_> {
         environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
     ) -> ScalarEvaluation {
+        let evaluation =
+            self.evaluate_frame_expression(expression, source_order, environment, state, None);
+        result_for_declared_type(evaluation, declared_type, binding_id)
+    }
+
+    fn evaluate_frame_expression(
+        &self,
+        expression: &super::super::types::TypedScalarExpression,
+        source_order: usize,
+        environment: &ForGroupExecutionEnvironment<ScalarEvaluation>,
+        state: &mut EvaluationState,
+        locals: Option<&HashMap<String, ScalarEvaluation>>,
+    ) -> ScalarEvaluation {
         let resolver = ForGroupExecutionBindingResolver {
             resolver: self,
             environment,
         };
         let mut execution =
             super::super::expression_evaluator::ExpressionEvaluation::new(expression);
-        let evaluation =
-            crate::evaluation::scalar_expression_runtime::drive_expression_geometry_demands(
-                &resolver,
-                state,
-                |state| {
-                    let lookup = ForGroupExecutionEvaluationEnvironment {
-                        resolver: self,
-                        environment,
-                        state,
-                        source_order,
-                    };
-                    execution.resume(&lookup)
-                },
-            );
-        result_for_declared_type(evaluation, declared_type, binding_id)
+        crate::evaluation::scalar_expression_runtime::drive_expression_geometry_demands(
+            &resolver,
+            state,
+            |state| {
+                let lookup = ForGroupExecutionEvaluationEnvironment {
+                    resolver: self,
+                    environment,
+                    state,
+                    source_order,
+                    locals,
+                };
+                execution.resume(&lookup)
+            },
+        )
     }
 }
 
@@ -1745,6 +1949,7 @@ struct ForGroupExecutionEvaluationEnvironment<'a, 'b> {
     environment: &'b ForGroupExecutionEnvironment<ScalarEvaluation>,
     state: &'b EvaluationState,
     source_order: usize,
+    locals: Option<&'b HashMap<String, ScalarEvaluation>>,
 }
 
 impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, '_> {
@@ -1779,9 +1984,14 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
     }
 
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
-        self.environment
-            .read(binding_id)
-            .map(scalar_evaluation_for_loop_read)
+        self.locals
+            .and_then(|locals| locals.get(binding_id))
+            .cloned()
+            .or_else(|| {
+                self.environment
+                    .read(binding_id)
+                    .map(scalar_evaluation_for_loop_read)
+            })
             .unwrap_or_else(|| self.resolver.resolve(binding_id, self.state))
     }
 

@@ -115,8 +115,9 @@ insertion.
 
 ### Construction-input members
 
-An accessible geometry declaration exposes supported single-geometry
-construction inputs through a dedicated `input` member namespace:
+An accessible geometry declaration exposes supported construction inputs
+through a dedicated `input` member namespace. For a geometry-valued input,
+the declared interface remains `point`, `line`, or `path`:
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -126,22 +127,36 @@ point B = offset(from: A, dx: 10, dy: 0)
 point C = offset(from: B.input.from, dx: 5, dy: 0)
 ```
 
-The indexed form is also supported for generated geometry:
-`B[0].input.from`. The owner is resolved lexically (including Module privacy
-and export rules) before the input name is checked. `B.input` is incomplete.
-Only construction inputs with one static geometry value are exposed, and the
-static type remains exactly `point`, `line`, or `path`; scalar, boolean,
-string, choice, collection, transformation, gate, and style inputs are not
-reflected. An unknown key and an existing-but-unsupported key produce
-different diagnostics.
+An explicitly supplied numeric argument can also be read as a `number`:
 
-An input member aliases the original construction expression. It does not read
-the owner's later transformations or final geometry, and `visible` or
-`enabled` does not rewrite the alias. The resolved dependency is scheduled by
-the normal document graph, including ordinary unavailable and cycle errors.
-Serialization preserves the authored `B.input.from` spelling. Construction
-inputs of private Module implementation geometry are not exposed through a
-public or materialized Module geometry.
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+line Center = segment(start: (0, 0), end: (100, 0))
+point Lower = onLine(from: Center.end, distance: 5)
+point Upper = onLine(from: Center.end, distance: Lower.input.distance + 28)
+```
+
+Here `Upper` uses a distance of 33. Editing the original `distance: 5` to
+`distance: 10` changes that to 38, without editing `Upper`. The same rule
+works for an authored formula: it is evaluated using the original author's
+scope and dependencies. `Lower.input.distance` is not `Lower.distance`, and
+does not depend on `Lower` being visible or enabled or on its final geometry.
+
+Write an index to identify a supported generated occurrence, for example
+`Mark[0].input.dx` when `Mark` explicitly supplies `dx`. The owner is resolved
+lexically before the argument name is checked. Inside a Module, ordinary
+drawable inputs can be used within that Module's scope; exporting the drawable
+does not expose its construction inputs to the caller.
+
+`B.input` is incomplete. An unknown argument, an argument of an unsupported
+type, and an omitted numeric argument are distinct errors. Boolean, string,
+choice, collection, record, transformation, gate, and style inputs are not
+reflected, and omitted numeric defaults are never exposed. The usual
+dependency and cycle checks still apply. Formatting and source-backed
+edits preserve the authored member spelling. In VS Code, hover the numeric
+member to see the authored expression or use Go to Definition to find the
+argument.
 
 ## Geometry and collection properties
 

@@ -601,6 +601,7 @@ const checkNode = (
         ...(resolved?.kind === "forGroupOccurrence" ? {
           forGroupOccurrenceTemplateElementId: resolved.templateElementId,
           forGroupOccurrenceIndex: occurrenceIndex,
+          ...(resolved.inputBindingId ? { forGroupInputBindingId: resolved.inputBindingId } : {}),
           ...(resolved.pointKey ? { forGroupOccurrencePointKey: resolved.pointKey } : {})
         } : {}),
         ...(resolved?.kind === "geometryCollectionIndex" ? {

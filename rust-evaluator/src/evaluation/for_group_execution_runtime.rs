@@ -13,6 +13,8 @@ use crate::evaluation::scalars::{ForGroupExecutionEnvironment, ForGroupExecution
 use crate::evaluation::types::element_name;
 
 pub(super) struct ForGroupExecutionRuntime<'a> {
+    dependency_graph: Option<&'a ConditionalDependencyGraph>,
+    branch_selections: &'a HashMap<String, String>,
     original_elements: &'a [Value],
     transformation_recipes: &'a [Value],
     base_effective_enabled_ids: &'a HashSet<ElementId>,
@@ -32,6 +34,8 @@ pub(super) struct ForGroupExecutionRuntime<'a> {
 impl<'a> ForGroupExecutionRuntime<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
+        dependency_graph: Option<&'a ConditionalDependencyGraph>,
+        branch_selections: &'a HashMap<String, String>,
         original_elements: &'a [Value],
         transformation_recipes: &'a [Value],
         base_effective_enabled_ids: &'a HashSet<ElementId>,
@@ -48,6 +52,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
     ) -> Self {
         Self {
+            dependency_graph,
+            branch_selections,
             original_elements,
             transformation_recipes,
             base_effective_enabled_ids,
@@ -113,20 +119,43 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         let mut current_iteration_variable = Value::Null;
         let mut current_occurrence_path = ancestor_occurrence_path.to_vec();
         let mut current_child_ancestor_element_id_map = ancestor_element_id_map.clone();
-        let instance_is_visible = element_id(instance_for_group)
-            .is_some_and(|id| self.effective_visible_element_ids.contains(&id));
+        let loop_id = element_id(instance_for_group);
+        let instance_is_visible = loop_id
+            .as_ref()
+            .is_some_and(|id| self.effective_visible_element_ids.contains(id));
+        let input_binding_ids =
+            resolver.generated_input_binding_ids_for_group(&template_for_group_id);
         resolver.run_for_group(
             &template_for_group_id,
             environment,
             prepared_iterations,
             statements,
             state,
+            self.dependency_graph,
+            self.branch_selections,
             |resolver, environment, context, state| {
                 let ForGroupExecutionStatement::Element {
                     template_element_id,
                     ..
                 } = context.statement
                 else {
+                    // Snapshot resolved authored input slots before leaving this frame.
+                    // The frame identity is the generated loop instance plus its ordinal.
+                    if let Some(loop_id) =
+                        loop_id.as_ref().filter(|_| !input_binding_ids.is_empty())
+                    {
+                        let loop_resolver = resolver.for_group_binding_resolver(environment);
+                        let values = input_binding_ids
+                            .iter()
+                            .map(|id| {
+                                let value = loop_resolver.resolve_binding(id, state);
+                                (id.clone(), value)
+                            })
+                            .collect();
+                        state
+                            .generated_input_values
+                            .insert((loop_id.clone(), context.iteration_index), values);
+                    }
                     return Ok(ForGroupExecutionRunOutcome::Completed);
                 };
                 if expanded_iteration != Some(context.iteration_index) {
@@ -248,12 +277,13 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         }
         let loop_binding_resolver = resolver.for_group_binding_resolver(environment);
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
-            match apply_numeric_bindings(
+            match apply_numeric_bindings_in_frame(
                 &generated_element,
                 Some(entries),
                 &loop_binding_resolver,
                 resolver.source_order_for_element(&template_id),
                 state,
+                Some(ancestor_element_id_map),
             ) {
                 Ok(materialized) => generated_element = materialized,
                 Err(errors) => {

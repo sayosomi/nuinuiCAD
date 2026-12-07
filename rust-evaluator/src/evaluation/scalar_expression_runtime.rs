@@ -65,6 +65,29 @@ pub(crate) fn for_group_occurrence_element_id(
             return Ok(runtime_id);
         }
     }
+    let row = for_group_occurrence_row(
+        state,
+        resolver,
+        template_element_id,
+        index,
+        current_source_order,
+    )?;
+    if !state
+        .computed_geometry
+        .contains_key(&row.generated_element_id)
+    {
+        return Err("evaluation-collection-index-unavailable".to_owned());
+    }
+    Ok(row.generated_element_id.clone())
+}
+
+fn for_group_occurrence_row<'a>(
+    state: &'a EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    template_element_id: &str,
+    index: Option<&TypedScalarExpression>,
+    current_source_order: Option<f64>,
+) -> Result<&'a super::types::ForGroupGeneratedRow, String> {
     let rows = state
         .for_group_generated_rows
         .iter()
@@ -95,16 +118,9 @@ pub(crate) fn for_group_occurrence_element_id(
     } else {
         return Err("evaluation-collection-index-unavailable".to_owned());
     };
-    let row = rows
-        .get(ordinal)
-        .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
-    if !state
-        .computed_geometry
-        .contains_key(&row.generated_element_id)
-    {
-        return Err("evaluation-collection-index-unavailable".to_owned());
-    }
-    Ok(row.generated_element_id.clone())
+    rows.get(ordinal)
+        .copied()
+        .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())
 }
 
 pub(crate) fn lookup_for_group_geometry_property(
@@ -112,6 +128,32 @@ pub(crate) fn lookup_for_group_geometry_property(
     resolver: &dyn ScalarDocumentBindingResolver,
     request: ForGroupGeometryPropertyRequest<'_>,
 ) -> ScalarEvaluation {
+    if request
+        .property
+        .starts_with("binding:numeric-construction-input:")
+    {
+        let result = for_group_occurrence_row(
+            state,
+            resolver,
+            request.template_element_id,
+            request.index,
+            request.current_source_order,
+        )
+        .and_then(|row| {
+            state
+                .generated_input_values
+                .get(&(row.for_group_id.clone(), row.iteration_index))
+                .and_then(|values| values.get(request.property))
+                .cloned()
+                .ok_or_else(|| "evaluation-collection-index-unavailable".to_owned())
+        });
+        return result.unwrap_or_else(|issue_code| ScalarEvaluation::Error {
+            r#type: ScalarType::Number,
+            issue_code,
+            binding_id: Some(request.property.to_owned()),
+            context: None,
+        });
+    }
     let current_id = request
         .current_element_ids
         .filter(|_| request.index.is_none())

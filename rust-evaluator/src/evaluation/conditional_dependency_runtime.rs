@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::scalars::{
-    validate_typed_expression_payload, ScalarDocumentBindingResolver, ScalarValue,
-    TypedScalarExpression,
+    validate_typed_expression_payload, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarType,
+    ScalarValue, TypedScalarExpression,
 };
 use super::types::{DependencyError, ElementId, EvaluationState, GeometryValueOccurrence};
 
@@ -85,6 +85,7 @@ struct RawConditionalDependencyGuard {
     controller_kind: Option<String>,
     static_selection: Option<String>,
     controller_expression: Option<Value>,
+    controller_binder_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -117,6 +118,7 @@ struct ConditionalDependencyGuard {
     controller_kind: Option<String>,
     static_selection: Option<String>,
     controller_expression: Option<TypedScalarExpression>,
+    controller_binder_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -229,12 +231,20 @@ pub(crate) fn decode_conditional_dependency_graph(
                             .map(validate_typed_expression_payload)
                             .transpose()
                             .map_err(|error| error.message)?;
+                        if raw_guard.controller_binder_id.as_ref().is_some_and(|id| {
+                            id.is_empty()
+                                || raw_guard.branch != "match:some"
+                                || controller_expression.is_none()
+                        }) {
+                            return Err("invalid optional match controller binder".to_owned());
+                        }
                         Ok::<_, String>(ConditionalDependencyGuard {
                             controller_id: raw_guard.controller_id,
                             branch: raw_guard.branch,
                             controller_kind: raw_guard.controller_kind,
                             static_selection: raw_guard.static_selection,
                             controller_expression,
+                            controller_binder_id: raw_guard.controller_binder_id,
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -639,6 +649,95 @@ impl ConditionalDependencyGraph {
                     .then(|| binding_id.to_owned())
             })
             .collect()
+    }
+
+    pub(crate) fn frame_direct_binding_dependencies<'a>(
+        &'a self,
+        endpoint_id: &str,
+        branch_selections: &HashMap<String, String>,
+        mut evaluate_controller: impl FnMut(
+            &TypedScalarExpression,
+            &HashMap<String, ScalarEvaluation>,
+        ) -> ScalarEvaluation,
+    ) -> (Vec<&'a str>, bool) {
+        let mut bindings = Vec::new();
+        let mut pending = false;
+        for entry in self
+            .geometry_prerequisite_index_by_key
+            .get(endpoint_id)
+            .into_iter()
+            .flat_map(|index| &self.geometry_prerequisite_nodes[*index].outgoing)
+        {
+            let edge = &self.edges[entry.edge_index];
+            if edge.to.kind != "binding" {
+                continue;
+            }
+            let active = edge.requiredness.as_deref() != Some("conditional")
+                || edge.activation.as_ref().map_or(true, |activation| {
+                    let mut locals = HashMap::new();
+                    activation.guards.iter().all(|guard| {
+                        match guard.static_selection.as_deref() {
+                            Some("selected") => return true,
+                            Some("unselected") => return false,
+                            _ => {}
+                        }
+                        if let Some(expression) =
+                            guard.controller_expression.as_ref().filter(|_| {
+                                guard.controller_kind.as_deref() != Some("geometry-value-coalesce")
+                            })
+                        {
+                            match evaluate_controller(expression, &locals) {
+                                ScalarEvaluation::Ok { r#type, value } => {
+                                    if let ScalarType::Optional { value_type } = &r#type {
+                                        if guard.branch.starts_with("match:") {
+                                            let branch = if matches!(value, ScalarValue::None) {
+                                                "match:none"
+                                            } else {
+                                                "match:some"
+                                            };
+                                            if branch == "match:some" && guard.branch == branch {
+                                                if let Some(binder_id) = &guard.controller_binder_id
+                                                {
+                                                    locals.insert(
+                                                        binder_id.clone(),
+                                                        ScalarEvaluation::Ok {
+                                                            r#type: value_type.as_ref().clone(),
+                                                            value,
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                            return guard.branch == branch;
+                                        }
+                                    }
+                                    let branch =
+                                        if matches!(guard.branch.as_str(), "left" | "right") {
+                                            "right"
+                                        } else {
+                                            &guard.branch
+                                        };
+                                    branch_for_controller_value(
+                                        &value,
+                                        &HashSet::from([branch.to_owned()]),
+                                    )
+                                    .as_deref()
+                                        == Some(guard.branch.as_str())
+                                }
+                                ScalarEvaluation::Error { .. } => {
+                                    pending = true;
+                                    false
+                                }
+                            }
+                        } else {
+                            branch_selections.get(&guard.controller_id) == Some(&guard.branch)
+                        }
+                    })
+                });
+            if active {
+                bindings.push(edge.to.id.as_str());
+            }
+        }
+        (bindings, pending)
     }
 
     /// Binding endpoints on an active forward scalar dependency edge. Both
@@ -2163,6 +2262,7 @@ mod tests {
                 requiredness: Some("conditional".to_owned()),
                 activation: Some(ConditionalDependencyActivation {
                     guards: vec![ConditionalDependencyGuard {
+                        controller_binder_id: None,
                         controller_id: "controller".to_owned(),
                         branch: "then".to_owned(),
                         controller_kind: None,
@@ -2522,6 +2622,7 @@ mod tests {
             geometry_input_targets: HashMap::new(),
             geometry_collection_nodes: HashMap::new(),
             geometry_value_binders: HashMap::new(),
+            generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
             for_group_expected_occurrence_count_by_template_id: HashMap::new(),
             pre_mutation_geometry: HashMap::new(),
@@ -2642,6 +2743,7 @@ mod tests {
              static_selection: Option<&str>,
              controller_expression: Option<TypedScalarExpression>| {
                 ConditionalDependencyGuard {
+                    controller_binder_id: None,
                     controller_id: controller_id.to_owned(),
                     branch: branch.to_owned(),
                     controller_kind: controller_kind.map(str::to_owned),
@@ -3031,6 +3133,7 @@ mod tests {
             requiredness: Some("conditional".to_owned()),
             activation: Some(ConditionalDependencyActivation {
                 guards: vec![ConditionalDependencyGuard {
+                    controller_binder_id: None,
                     controller_id: "geometry-value:chosen\0choice".to_owned(),
                     branch: "then".to_owned(),
                     controller_kind: None,
@@ -3086,6 +3189,7 @@ mod tests {
                 requiredness: Some("conditional".to_owned()),
                 activation: Some(ConditionalDependencyActivation {
                     guards: vec![ConditionalDependencyGuard {
+                        controller_binder_id: None,
                         controller_id: "outer-controller".to_owned(),
                         branch: "then".to_owned(),
                         controller_kind: None,
@@ -3293,6 +3397,7 @@ mod tests {
                 requiredness: Some("conditional".to_owned()),
                 activation: Some(ConditionalDependencyActivation {
                     guards: vec![ConditionalDependencyGuard {
+                        controller_binder_id: None,
                         controller_id: "controller".to_owned(),
                         branch: "then".to_owned(),
                         controller_kind: None,

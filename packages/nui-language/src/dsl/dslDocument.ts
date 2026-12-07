@@ -58,7 +58,9 @@ import { formatNumericValueForDsl } from "./dslExpressionFormat";
 import { isCompilableDslStatement, isCanonicalValueBindingDeclaration, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
 import { compilePropertyReferenceSyntax } from "./dslPropertyReferenceSyntax";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
-import { commonArgSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
+import { constructionInputMetadata, projectNumericConstructionInputReferences, type NumericConstructionInputSourceReference } from "./dslConstructionInputMetadata";
+import { rootNumericConstructionInputs } from "./rootNumericConstructionInputs";
+import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, isDslValueTypeAssignable, nominalRecordTypeOfDslValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType, type DslArrayValueType } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement, geometryArrayDeferredModuleExportId, geometryArrayModuleOwnerIndexOf, moduleParameterByName } from "./geometryArraySemanticAnalysis";
 import type { GenericArraySourceTarget, GenericArrayValueSemantic } from "./geometryArraySemanticAnalysis";
@@ -119,7 +121,6 @@ import {
 import { serializeElementStatementBlock, type SerializedStatement } from "./dslSerializeElement";
 import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "./dslTypes";
 import type { DslValueType } from "./dslValueTypes";
-import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { formatDslReferencePath, formatDslReferenceToken, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
@@ -305,6 +306,8 @@ export type CompiledDslDocument = {
   typedDependencyGraph?: TypedDependencyGraph;
   /** Task 2 source-only lexical declarations, including inert module bodies. */
   sourceLexicalNamespace?: SourceLexicalNamespaceIndex;
+  /** Exact authored numeric input member sites for Hover and Definition. */
+  numericConstructionInputReferences?: ReadonlyMap<number, NumericConstructionInputSourceReference>;
   /** Source-only semantic projection used by host-neutral Definition Query. */
   sourceSemanticAnalysis?: ModuleSemanticAnalysis;
   /** Task 3 source-only module semantic result; never contains runtime geometry || instance IDs. */
@@ -3585,6 +3588,15 @@ export const compileDslDocument = (
     return { values, carries };
   };
 
+  const numericConstructionInputs = sourceLexicalNamespace ? rootNumericConstructionInputs({
+    statements: parsed.statements,
+    namespace: sourceLexicalNamespace,
+    elementForStatement: (statementIndex) => {
+      const id = compiled.elementIdsByStatementIndex?.get(statementIndex);
+      return id ? compiled.elements.find(element => element.id === id) : undefined;
+    },
+    include: includeStatement
+  }) : undefined;
   let scalarAnalysisCompilation = stableStatementIdByIndex
     ? analyzeTypedDeclarations({
         statements: parsed.statements,
@@ -3599,7 +3611,8 @@ export const compileDslDocument = (
         additionalGeometryResolver: rootGeometryBuiltinResolver,
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
         additionalGeometryPropertyResolver: (input) => {
-          return immutableCarryCompilation?.collectionLengthPropertyResolver?.(input)
+          return numericConstructionInputs?.occurrenceProperty(input)
+            ?? immutableCarryCompilation?.collectionLengthPropertyResolver?.(input)
             ?? rootGeometryValuePropertyResolver?.(input)
             ?? null;
         },
@@ -3615,21 +3628,25 @@ export const compileDslDocument = (
           ...rootValueForBodyBindingSeeds,
           ...iterationRecordFieldBindingSeeds,
           ...rootImmutableCarryBindings,
+          ...(numericConstructionInputs?.bindings ?? []),
           ...geometryCarryControllerBindings
         ],
         additionalBindingResolver: (name, statementIndex, scopeId) =>
-          immutableCarryCompilation?.resolver(name, statementIndex, scopeId)
+          numericConstructionInputs?.resolver(name, statementIndex, scopeId)
+          ?? immutableCarryCompilation?.resolver(name, statementIndex, scopeId)
           ?? rootValueForBodyBindingResolver?.(name, statementIndex, scopeId)
           ?? null,
         additionalInitializers: [
           ...rootValueForBodyInitializers,
           ...rootImmutableCarryInitializers,
+          ...(numericConstructionInputs?.initializers ?? []),
           ...geometryCarryControllerInitializers
         ],
-        ...(iterationRecordPropertyResolver || immutableCarryCompilation?.recordPropertyResolver
+        ...(numericConstructionInputs || iterationRecordPropertyResolver || immutableCarryCompilation?.recordPropertyResolver
           ? {
               additionalRecordPropertyResolver: (input: { statementIndex: number; node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }> }) =>
-                iterationRecordPropertyResolver?.(input) ?? immutableCarryCompilation?.recordPropertyResolver?.(input) ?? null
+                numericConstructionInputs?.initializerPropertyResolver(input)
+                ?? iterationRecordPropertyResolver?.(input) ?? immutableCarryCompilation?.recordPropertyResolver?.(input) ?? null
             }
           : {}),
         nonProgramBindingIds: geometryCarryControllerNonProgramBindingIds
@@ -3665,36 +3682,18 @@ export const compileDslDocument = (
     ownerStatementIndex: number;
     argument: string;
   }) => {
-    const statement = parsed.statements[ownerStatementIndex];
-    if (statement?.kind !== "element" || !isGeometryDeclarationCategory(statement.category)) return { kind: "unknown" as const };
-    const construction = constructionFor(statement.category, statement.construction);
-    const argumentSpec = [
-      ...(construction?.args ?? []),
-      ...commonArgSpecs
-    ].find((candidate) => candidate.arg === argument);
-    if (!argumentSpec) return { kind: "unknown" as const };
-    const element = compiled.elementIdsByStatementIndex?.get(ownerStatementIndex)
-      ? compiled.elements.find((candidate) => candidate.id === compiled.elementIdsByStatementIndex?.get(ownerStatementIndex))
-      : undefined;
-    const schemaElement = element ?? ({ type: statement.type, intermediatePoints: [] } as never);
-    const parameterKey = argumentSpec.parameterKey ?? argumentSpec.arg;
-    const definition = getParameterDefinitions(schemaElement).find((candidate) => candidate.key === parameterKey);
-    const valueType = dslValueTypeForParameterDefinition(definition);
-    const supported = definition &&
-      (definition.kind === "reference" || definition.kind === "lineEndpointReference" || definition.kind === "lineReference") &&
-      valueType !== null &&
-      (valueType.kind === "point" || valueType.kind === "line" || valueType.kind === "path");
-    if (!supported) return { kind: "unsupported" as const, parameterKey };
-    const attribute = statement.attrs.find((candidate) => candidate.key === argument);
+    const ownerElementId = compiled.elementIdsByStatementIndex?.get(ownerStatementIndex);
+    const element = ownerElementId ? compiled.elements.find(candidate => candidate.id === ownerElementId) : undefined;
+    const input = constructionInputMetadata(parsed.statements[ownerStatementIndex], argument, element);
+    if (input.kind === "unknown") return input;
+    if (input.kind !== "geometry") return { kind: "unsupported" as const, parameterKey: input.parameterKey };
     return {
       kind: "supported" as const,
-      parameterKey,
-      interfaceType: valueType.kind,
-      allowCoordinate: definition.allowCoordinate,
-      ...(attribute ? { source: attribute.value, sourceSpan: { start: attribute.valueStart, end: attribute.valueEnd } } : {}),
-      ...(compiled.elementIdsByStatementIndex?.get(ownerStatementIndex)
-        ? { ownerElementId: compiled.elementIdsByStatementIndex.get(ownerStatementIndex) }
-        : {})
+      parameterKey: input.parameterKey,
+      interfaceType: input.interfaceType,
+      allowCoordinate: input.allowCoordinate,
+      ...input.authored,
+      ...(ownerElementId ? { ownerElementId } : {})
     };
   };
   const locallyAnalyzedSourceSemanticCompilation = sourceLexicalNamespace && stableStatementIdByIndex
@@ -4091,6 +4090,10 @@ export const compileDslDocument = (
         };
       };
       const additionalBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex) => {
+        const input = numericConstructionInputs?.resolver(
+          name, statementIndex, sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(statementIndex) ?? sourceLexicalNamespace.scopeIndex.rootScopeId
+        );
+        if (input) return input;
         const carryBinding = immutableCarryCompilation?.resolver(
           name,
           statementIndex,
@@ -4408,6 +4411,7 @@ export const compileDslDocument = (
           ...rootValueForBodyBindingSeeds,
           ...iterationRecordFieldBindingSeeds,
           ...rootImmutableCarryBindings,
+          ...(numericConstructionInputs?.bindings ?? []),
           ...geometryCarryControllerBindings,
           ...usableExportBindingSeeds
         ],
@@ -4415,6 +4419,7 @@ export const compileDslDocument = (
         additionalInitializers: [
           ...rootValueForBodyInitializers,
           ...rootImmutableCarryInitializers,
+          ...(numericConstructionInputs?.initializers ?? []),
           ...geometryCarryControllerInitializers
         ],
         nonProgramBindingIds: geometryCarryControllerNonProgramBindingIds,
@@ -4447,6 +4452,8 @@ export const compileDslDocument = (
           };
         },
         additionalRecordPropertyResolver: ({ statementIndex, node }) => {
+          const constructionInput = numericConstructionInputs?.initializerPropertyResolver({ statementIndex, node });
+          if (constructionInput) return constructionInput;
           const carryResolution = immutableCarryCompilation?.recordPropertyResolver?.({ statementIndex, node });
           if (carryResolution) return carryResolution;
           const selectedRecordLookup = resolveSourceLexicalDeclaration(sourceLexicalNamespace, statementIndex, node.elementName);
@@ -4652,6 +4659,7 @@ export const compileDslDocument = (
           };
         },
         additionalGeometryPropertyResolver: (input) =>
+          numericConstructionInputs?.occurrenceProperty(input) ??
           moduleGeometryPropertyResolver?.(input) ?? rootGeometryValuePropertyResolver?.(input) ?? null,
         additionalGeometryResolver: ({ statementIndex, node, expectedGeometryType }) => {
           const statementId = stableStatementIdByIndex.get(statementIndex);
@@ -4976,6 +4984,7 @@ export const compileDslDocument = (
       stableStatementIdByIndex,
       moduleSemanticAnalysis: moduleSemanticCompilation,
       moduleMaterialization: compiled.moduleMaterialization,
+      numericConstructionInputs,
       documentBindingAnalysis: documentScalarAnalysis?.bindingAnalysis,
       documentScalarProgram,
       ...((hasDeferredRecordDefaults || hasComputedRecordMembers) && documentScalarAnalysis
@@ -5117,9 +5126,11 @@ export const compileDslDocument = (
         layouts: compiled.layouts,
         layoutIdsByStatementIndex: compiled.layoutIdsByStatementIndex,
         additionalGeometryPropertyResolver: ({ statementIndex, node }) =>
+          numericConstructionInputs?.occurrenceProperty({ statementIndex, node }) ??
           moduleGeometryPropertyResolver?.({ statementIndex, node }) ??
           rootGeometryValuePropertyResolver?.({ statementIndex, node }) ??
           null,
+        additionalPropertyIssue: numericConstructionInputs?.propertyIssue,
         resolveGeometryStageSelection,
         transformationRecipes: compiled.transformationRecipes,
         materializedNumericBindings: moduleScalarCompilation?.materializedNumericBindings
@@ -5177,6 +5188,7 @@ export const compileDslDocument = (
       })
     : undefined;
   const rootRequiresExecutionOrdering = Boolean(
+    numericConstructionInputs?.requiresControlExecution ||
     immutableCarryCompilation?.carries.length ||
     immutableCarryCompilation?.declarations.some((declaration) =>
       isDslArrayValueType(dslRequiredValueTypeOf(declaration.valueType)) ||
@@ -6258,8 +6270,15 @@ export const compileDslDocument = (
   };
 
   const statementMap = currentSourceStatementMap();
+  const numericConstructionInputReferences = projectNumericConstructionInputReferences(
+    parsed.statements, spans, [
+      ...numericConstructionInputs?.sourceSites ?? [],
+      ...moduleSemanticCompilation?.numericConstructionInputSites ?? []
+    ]
+  );
 
   return {
+    ...(numericConstructionInputReferences.size ? { numericConstructionInputReferences } : {}),
     document,
     majorVersion: versionValidation.majorVersion,
     statements: parsed.statements,

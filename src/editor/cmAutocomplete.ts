@@ -279,7 +279,13 @@ const asQueryCompletions = (
     }
     if (candidate.kind === "type") return { label: candidate.label, type: "type" };
     if (candidate.kind === "construction" || candidate.kind === "recordConstructor") return { label: candidate.label, apply: candidate.kind === "recordConstructor" ? `${candidate.label}(` : candidate.label, detail: candidate.detail, type: "function" };
-    if (candidate.kind === "property") return { label: candidate.label, type: "constant" };
+    if (candidate.kind === "property") {
+      return {
+        label: candidate.label,
+        type: "constant",
+        ...(candidate.authoredNumericInput ? { apply: insertion, detail: candidate.detail } : {})
+      };
+    }
     if (candidate.kind === "module") return { label: candidate.label, type: "class" };
     if (candidate.kind === "operator") return { label: candidate.label, type: "keyword" };
     if (candidate.kind === "layer") return { label: candidate.label, apply: insertion, type: "constant" };
@@ -776,12 +782,25 @@ export const createDslCompletionSource = (options: DslAutocompleteOptions): Comp
   // source grammar can filter and rank its candidates.
   if (!context.explicit && referenceToken === "") return null;
 
-  const liveCompiled = completionContext.kind === "layerReference" ? options.currentSourceSemanticMetadata?.(input.source) : undefined;
+  const publishedSemantic = semanticSnapshotForQuery(options);
+  // An unfinished input member can be absent from the last good document.
+  // Reuse the controller's canonical live compile only for this source-only
+  // lane (and layers); ordinary evaluated properties keep their own gate.
+  const needsLiveNumericInput = completionContext.kind === "elementParameter" &&
+    !completionContext.sigil &&
+    !completionContext.expectedGeometryEndpoint &&
+    completionContext.expectedScalarType.kind === "number" &&
+    input.lineText.slice(completionContext.from, input.localPos).startsWith("input.") &&
+    !semanticSnapshotMatchesInput(input, publishedSemantic);
+  const currentCompiled = completionContext.kind === "layerReference" || needsLiveNumericInput
+    ? options.currentSourceSemanticMetadata?.(input.source)
+    : undefined;
+  const liveCompiled = currentCompiled?.spans.sourceMap.source === input.source ? currentCompiled : undefined;
   const semanticInput = liveCompiled
     ? { sourceRevision: liveCompiled.spans.sourceMap.sourceRevision, semantic: {
         sourceRevision: liveCompiled.spans.sourceMap.sourceRevision, compiled: liveCompiled
       } }
-    : semanticSnapshotForQuery(options);
+    : publishedSemantic;
   const neutralQuery = queryDslCompletion({
     source: { normalizedSource: input.source, sourceRevision: semanticInput.sourceRevision },
     position: context.pos,
@@ -921,6 +940,13 @@ export const createDslCompletionSource = (options: DslAutocompleteOptions): Comp
     completions = neutralCompletions;
     usesNeutralQuery = neutralQuery !== null;
     disablesCompletionFiltering = true;
+  } else if (completionContext.kind === "elementParameter" && neutralSemanticIsCurrent &&
+      neutralQuery?.candidates.some((candidate) => candidate.authoredNumericInput === "argument")) {
+    completions = neutralCompletions;
+    usesNeutralQuery = true;
+    // The shared query filters the argument prefix. CodeMirror would filter
+    // the label (e.g. dx) against the whole editable run (input.d).
+    disablesCompletionFiltering = true;
   } else if (completionContext.kind === "elementParameter") {
     // Rust evaluation is asynchronous (useEvaluationEngine.ts): while it
     // hasn't caught up with the live document, computedGeometry/
@@ -941,6 +967,15 @@ export const createDslCompletionSource = (options: DslAutocompleteOptions): Comp
       errors: options.evaluationErrors() ?? [],
       evaluationIsCurrent: options.evaluationIsCurrent?.() ?? true
     });
+    if (neutralSemanticIsCurrent && neutralQuery) {
+      const namespaceOptions = neutralCompletions.filter((_, index) =>
+        neutralQuery.candidates[index]?.authoredNumericInput === "namespace"
+      );
+      if (namespaceOptions.length > 0) {
+        completions = [...completions, ...namespaceOptions];
+        usesNeutralQuery = true;
+      }
+    }
   } else if (completionContext.kind === "geometryArrayValue") {
     if (neutralQuery && neutralCompletions.length > 0 &&
       (!semanticInput.semantic || neutralSemanticIsCurrent || neutralHasSourceCandidates)) {

@@ -35,6 +35,7 @@ import {
   moduleCompletionCandidates,
   moduleGeometryEndpointCandidates,
   moduleGeometryPropertyCandidates,
+  moduleNumericConstructionInputCompletionOwner,
   moduleCollectionLengthCandidates,
   moduleQualifiedCollectionLengthCandidates,
   moduleQualifiedGeometryEndpointCandidates,
@@ -89,6 +90,8 @@ import { collectionLengthForValueId, collectionValueSemanticForStatement } from 
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { DEFAULT_SOURCE_LAYER_ID, sourceLayerDeclarationsInScope, sourceStyleDeclarationsInScope } from "./sourceLexicalNamespaceIndex";
 import { resolveTransformationStageSelection, type TransformationRecipe } from "./transformationRecipes";
+import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { createOrdinaryConstructionInputOwnerResolver } from "./rootNumericConstructionInputs";
 
 export type DslCompletionCandidateKind =
   | "keyword"
@@ -115,7 +118,9 @@ export type DslCompletionCandidate = {
   detail?: string;
   identity?: string;
   documentation?: ModuleDocumentation;
-  /** Canonical source spelling when a semantic label requires quoting. */
+  /** Authored construction inputs are source-only, not evaluated properties. */
+  authoredNumericInput?: "namespace" | "argument";
+  /** Canonical source spelling when a semantic label requires quoting or qualification. */
   sourceText?: string;
 };
 
@@ -632,6 +637,53 @@ const sourceConstructionInputCandidates = (
       identity: candidate.identity,
       sourceText: `${ownerToken}.input.${candidate.label}`
     }));
+};
+
+const sourceNumericConstructionInputCandidates = (
+  compiled: CompiledDslDocument,
+  statementIndex: number,
+  context: Extract<DslCompletionContext, { kind: "elementParameter" }>,
+  memberPrefix: string
+): DslCompletionCandidate[] | null => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const consuming = compiled.statements[statementIndex];
+  if (!namespace || context.sigil || context.expectedScalarType.kind !== "number" ||
+      (consuming?.kind !== "typedDeclaration" &&
+        (consuming?.kind !== "element" || !isGeometryDeclarationCategory(consuming.category)))) return null;
+  if (!"input".startsWith(memberPrefix) && !memberPrefix.startsWith("input.")) return null;
+  // Authored construction inputs require a direct owner, not optional traversal.
+  if (context.optional) return memberPrefix.startsWith("input.") ? [] : null;
+  const moduleOwner = moduleOwnerIndexOf(compiled.statements, statementIndex);
+  const declaration = moduleOwner === null
+    ? createOrdinaryConstructionInputOwnerResolver(compiled.statements, namespace)(
+        context.elementToken, context.occurrenceIndex !== undefined, statementIndex
+      )?.declaration
+    : moduleNumericConstructionInputCompletionOwner(
+        compiled, statementIndex, context.elementToken, context.occurrenceIndex !== undefined
+      );
+  const declaring = declaration?.statement;
+  if (!declaration || declaring?.kind !== "element" || !isGeometryDeclarationCategory(declaring.category)) {
+    return memberPrefix.startsWith("input.") ? [] : null;
+  }
+  const element = compiled.sourceElementsByStatementIndex.get(declaration.statementIndex);
+  const spec = constructionFor(declaring.category, declaring.construction);
+  const authored = (spec?.args ?? []).filter(argument => {
+    const input = constructionInputMetadata(declaring, argument.arg, element);
+    return input.kind === "number" && input.authored !== undefined;
+  });
+  if (authored.length === 0) return [];
+  if (!memberPrefix.startsWith("input.")) {
+    return [{ kind: "property", label: "input", identity: `${declaration.statementId}:input`, authoredNumericInput: "namespace" }];
+  }
+  const prefix = memberPrefix.slice("input.".length);
+  return authored.filter(argument => argument.arg.startsWith(prefix)).map(argument => ({
+    kind: "property",
+    label: argument.arg,
+    detail: "number",
+    authoredNumericInput: "argument",
+    identity: `${declaration.statementId}:input:${argument.arg}`,
+    sourceText: `input.${argument.arg}`
+  }));
 };
 
 const sourceGeometryQualifiedMembers = (
@@ -1483,6 +1535,9 @@ const queryCandidates = (
         context.expectedGeometryEndpointStageMembers
       );
     }
+    const propertyPrefix = input.lineText.slice(context.from, input.localPosition);
+    const numericInputs = sourceNumericConstructionInputCandidates(compiled, statementIndex, context, propertyPrefix);
+    if (numericInputs && propertyPrefix.startsWith("input.")) return numericInputs;
     const recordCandidates = sourceRecordPropertyCandidates(compiled, statementIndex, context.elementToken, position);
     if (recordCandidates.length > 0) return recordCandidates;
     const qualifiedCollectionCandidates = moduleQualifiedCollectionLengthCandidates(compiled, statementIndex, context.elementToken, undefined, statementIndex);
@@ -1521,7 +1576,7 @@ const queryCandidates = (
     const collectionCandidates = sourceCollectionLengthCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType);
     return collectionCandidates.length > 0
       ? collectionCandidates
-      : sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType);
+      : [...sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType), ...(numericInputs ?? [])];
   }
   if (context.kind === "typedInitializer" || context.kind === "conditionExpression" || context.kind === "propertyScalarValue" || context.kind === "templateHole") {
     return scalarCandidatesAt(context, input, position, semantic, compiled, exact, statementIndex);
@@ -1760,7 +1815,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   const statementIndex = strictStatementIndex >= 0
     ? strictStatementIndex
     : statementIndexForAuthoring(compiled, authoring ?? undefined, exact);
-  let candidates = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery);
+  let candidates: DslCompletionCandidate[] = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery);
 
   // Module scalar references are intentionally additive to ordinary scalar
   // candidates, but only through the existing source semantic Module owner.
@@ -1812,6 +1867,12 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   );
 
   const logicalRange = replacementRangeInLogicalText(input.lineText, context);
+  if (candidates.some((candidate) => candidate.authoredNumericInput)) {
+    // The prefix ends at the caret for candidate selection. Applying the
+    // candidate replaces the rest of that identifier, not adjacent syntax.
+    const suffix = input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];
+    logicalRange.to += suffix?.length ?? 0;
+  }
   const replacementRange = input.authoring
     ? projectDslCallAuthoringRange(input.authoring, logicalRange)
     : projectReplacementRange(input, logicalRange);

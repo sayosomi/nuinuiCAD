@@ -204,8 +204,8 @@ const geometryPropertyMetadataFor = (
       type
     };
   }
-  if (target.kind === "recordField") {
-    throw new Error("moduleScalarExpression: record field properties are lowered as scalar references");
+  if (target.kind === "recordField" || target.kind === "constructionInputScalarSlot") {
+    throw new Error("moduleScalarExpression: scalar slots are lowered as scalar references");
   }
   return { elementId: target.definitionStatementId, property: target.property, targetSourceOrder: -1, type };
 };
@@ -585,11 +585,11 @@ const resolveAndTypecheck = ({
           // Record-field resolution owns and typechecks its selected record
           // index. The scalar AST below becomes one reference, so feeding its
           // removed index into this pass leaves an unconsumed resolution.
-          if (node.occurrenceIndex) {
-            const firstIndexResolution = resolvedTypes.length;
-            resolve(node.occurrenceIndex, boundNames, collectionMatchBinders);
-            if (resolution.target?.kind === "recordField") resolvedTypes.splice(firstIndexResolution);
-          }
+          const firstIndexResolution = resolvedTypes.length;
+          const occurrenceIndex = node.occurrenceIndex
+            ? resolve(node.occurrenceIndex, boundNames, collectionMatchBinders)
+            : undefined;
+          if (resolution.target?.kind === "recordField") resolvedTypes.splice(firstIndexResolution);
           geometryProperties.push({
             geometryName: node.elementName,
             property: node.property,
@@ -600,12 +600,15 @@ const resolveAndTypecheck = ({
             type: resolution.type,
             resolution: resolution.resolution
           });
-          if (resolution.target?.kind === "recordField") {
+          if (resolution.target?.kind === "recordField" || resolution.target?.kind === "constructionInputScalarSlot") {
+            const target: ModuleSourceTarget = resolution.target.kind === "constructionInputScalarSlot"
+              ? { kind: "moduleLocal", statementId: resolution.target.statementId, statementIndex: resolution.target.statementIndex }
+              : resolution.target;
             const recordReference = {
               name: `${node.elementName}.${node.property}`,
               nameSpan: { start: node.elementNameSpan.start, end: node.propertySpan.end },
               span: node.span,
-              target: resolution.target,
+              target,
               resolution: resolution.resolution === "resolved" ? "resolved" as const : "invalid" as const
             };
             resolvedReferences.push(recordReference);
@@ -626,7 +629,9 @@ const resolveAndTypecheck = ({
           );
           if (resolution.diagnostic) diagnostics.push(resolution.diagnostic);
           if (!resolution.target) invalidGeometryProperty = true;
-          return node;
+          // Typecheck the resolved ordinal, not the original AST: a numeric
+          // construction-input property in it may now be a scalar reference.
+          return occurrenceIndex ? { ...node, occurrenceIndex } : node;
         }
       case "group": return { ...node, expression: resolve(node.expression, boundNames, collectionMatchBinders) };
       case "unary": return { ...node, operand: resolve(node.operand, boundNames, collectionMatchBinders) };

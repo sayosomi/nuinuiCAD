@@ -2,6 +2,7 @@ import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { elementTypeCategories, type CadElement, type ElementId } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslStatement } from "./dslTypes";
+import { numericConstructionInputReferenceAt } from "./dslConstructionInputMetadata";
 import {
   createDslSemanticOccurrenceIndex,
   dslSemanticOccurrenceAt,
@@ -122,6 +123,23 @@ export const queryDslComputedRecordHoverTarget = ({
     range: { from: occurrence.from, to: occurrence.to },
     markdown: `\`\`\`nui\n${definition.name}.${field.name}: number\n\`\`\`\n\nRead-only computed field.`
   } : null;
+};
+
+/** Show the authored argument, without requesting runtime geometry. */
+export const queryDslNumericConstructionInputHoverTarget = ({
+  source, position, semantic
+}: DslGeometryHoverQueryInput): DslPlaceMirrorHoverTarget | null => {
+  if (!semanticIsExact(source, semantic)) return null;
+  const input = numericConstructionInputReferenceAt(
+    semantic.compiled.numericConstructionInputReferences, source.normalizedSource, position
+  );
+  if (!input) return null;
+  const marks = input.authoredSource.match(/`+/g) ?? [];
+  const fence = "`".repeat(marks.reduce((length, run) => Math.max(length, run.length + 1), 3));
+  return {
+    range: input.referenceRange,
+    markdown: `${fence}nui\n${input.argument}: ${input.authoredSource}\n${fence}\n\nAuthored construction input (number), not evaluated geometry.`
+  };
 };
 
 const isSupportedNamedGeometry = (element: CadElement | undefined): element is CadElement =>

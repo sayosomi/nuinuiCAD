@@ -61,7 +61,9 @@ import {
 import {
   queryDslCanvasSourceDefinitionQualified,
   queryDslDefinition,
+  queryDslNumericConstructionInputHoverTarget,
   queryDslReferences,
+  type DslPlaceMirrorHoverTarget,
   type NormalizedSourceRange
 } from "@nuinuicad/nui-language";
 import { vscodeMultiDocumentGraphSnapshot, type VscodeMultiDocumentGraphPublication } from "../../src/vscode/multiDocumentGraphTransport";
@@ -1137,6 +1139,29 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       return { kind: "unavailable" } as const;
     }
     return { kind: "current", compiled, normalizedSource, sourceRevision } as const;
+  }
+
+  /** Static Hover may read a settled graph but does not activate a root or
+   * build a search index. Revalidate saved bytes before publishing a match. */
+  async numericConstructionInputHoverFor(
+    document: vscode.TextDocument,
+    normalizedPosition: number
+  ): Promise<VscodeMultiDocumentHandled<DslPlaceMirrorHoverTarget | null>> {
+    const state = this.diagnosticsStateFor(document);
+    if (state.status !== "current") return { handled: true, value: null };
+    if (state.owner === "local") return { handled: false };
+
+    const { snapshot } = state;
+    const { compiled, graph } = snapshot;
+    const { normalizedSource, sourceRevision } = graph.rootSource;
+    if (!compiled) return { handled: true, value: null };
+    const value = queryDslNumericConstructionInputHoverTarget({
+      source: { normalizedSource, sourceRevision },
+      position: normalizedPosition,
+      semantic: { compiled, sourceRevision }
+    });
+    if (!value || !(await this.isSavedGraphSnapshotCurrent(document, snapshot))) return { handled: true, value: null };
+    return { handled: true, value };
   }
 
   async provideDefinition(

@@ -341,6 +341,16 @@ export type ModuleParentReferenceSemantic = {
 export type ModuleGeometryPropertySourceTarget =
   | ModuleRecordFieldSourceTarget
   | {
+      /** Source-only owner and the instance-local scalar slot for its authored argument. */
+      kind: "constructionInputScalarSlot";
+      statementId: StatementIdentity;
+      statementIndex: number;
+      ownerStatementId: StatementIdentity;
+      parameterKey: string;
+      authoredSpan: DslSpan;
+      identity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
+    }
+  | {
       kind: "geometryCarry";
       bindingId: BindingId;
       statementId: StatementIdentity;
@@ -431,6 +441,7 @@ export type ModuleGeometryPropertySourceTarget =
     }
   | {
       kind: "forGroupOccurrenceProperty";
+      numericInputParameterKey?: string;
       statementId: StatementIdentity;
       statementIndex: number;
       category: DslGeometryDeclarationCategory;
@@ -1095,6 +1106,19 @@ export type ModuleDefinitionSemantic = {
     bindingKind: "const";
     initializer: ModuleScalarExpressionSemantic | null;
   }[];
+  /** Compiler-private slots; not members of the Module source namespace. */
+  numericConstructionInputs?: readonly {
+    statementId: StatementIdentity;
+    statementIndex: number;
+    ownerStatementId: StatementIdentity;
+    parameterKey: string;
+    generated: boolean;
+    name: string;
+    identity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
+    type: { kind: "number" };
+    bindingKind: "const";
+    initializer: ModuleScalarExpressionSemantic;
+  }[];
   /** Scalar/choice value-for bodies are Module-owned semantic expressions;
    * their binder target is rematerialized per runtime instance. */
   mappedScalarCollectionBodies: readonly {
@@ -1183,6 +1207,8 @@ export type ModuleSemanticAnalysis = {
   callEdges: readonly ModuleCallEdge[];
   /** Source-only qualified scalar references in root typed declarations. */
   rootScalarExpressionsByStatementId: ReadonlyMap<StatementIdentity, ModuleScalarExpressionSite>;
+  /** Authored numeric input sites selected by the same-Module scalar resolver. */
+  numericConstructionInputSites?: readonly import("./dslConstructionInputMetadata").NumericConstructionInputSourceSite[];
   /** Source-only numeric scalar expressions in root geometry inputs. */
   rootElementScalarExpressionsByStatementId: ReadonlyMap<StatementIdentity, readonly ModuleScalarExpressionSite[]>;
   /** Source-only qualified geometry references in the root document. */

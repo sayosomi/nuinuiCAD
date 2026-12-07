@@ -1,7 +1,9 @@
+import { extractOperandLookupIndex } from "./extractSemantic";
+import { indexedForGroupTemplateDeclarationsAt, isIndexedModuleConstructionInputSite, isUnindexedModuleConstructionInputSite } from "./moduleSemanticAnalysis";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalToLogicalOffset } from "./logicalStatementSourceMap";
-import { resolveModuleLexicalDeclaration, isModuleLookupVisibleWithinBody } from "./moduleLexicalResolution";
+import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, isModuleLookupVisibleWithinBody } from "./moduleLexicalResolution";
 import { scalarLiteralCandidates } from "../scalars/typedValueCandidates";
 import { BUILTIN_FUNCTION_DEFINITIONS, formatBuiltinFunctionSignatures } from "../scalars/builtinFunctions";
 import { isScalarTypeAssignable } from "../scalars/scalarAssignability";
@@ -20,7 +22,7 @@ import {
 } from "./moduleSemanticTypes";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import { scanCallArgs, type ScannedArg } from "./dslArgScanner";
-import { formatDslReferencePath, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslReferencePath, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { qualifySemanticIdentity } from "../document/multiDocumentPrimitives";
 import {
   isModuleGeometryInterfaceAssignable,
@@ -553,6 +555,34 @@ const lexicalInput = (compiled: CompiledDslDocument, owner: ModuleDefinitionSema
       parameters: owner.parameters.map((parameter, index) => ({ index, name: parameter.name, value: parameter }))
     }] : []
   };
+};
+
+/** Use the same Module-scoped lexical resolution and site admission as
+ * semantic lowering, even when the input member is unfinished. */
+export const moduleNumericConstructionInputCompletionOwner = (
+  compiled: CompiledDslDocument, statementIndex: number, token: string, indexed: boolean
+) => {
+  const owner = currentModuleDefinition(compiled, statementIndex);
+  const input = lexicalInput(compiled, owner);
+  if (!owner || !input) return null;
+  const path = parseDslReferenceToken(token);
+  const lookupIndex = extractOperandLookupIndex(compiled.statements, statementIndex);
+  const lookup = resolveModuleLexicalPath(input, lookupIndex, path);
+  if (lookup.kind === "resolved" && lookup.declaration.kind === "geometry") {
+    const declarationIndex = lookup.declaration.statementIndex;
+    const admitted = indexed
+      ? isIndexedModuleConstructionInputSite(compiled.statements, owner.statementIndex, statementIndex, declarationIndex)
+      : isUnindexedModuleConstructionInputSite(compiled.statements, owner.statementIndex, statementIndex, declarationIndex);
+    return admitted ? lookup.declaration : null;
+  }
+  if (!indexed || lookup.kind !== "undefined" || path.absolute || path.segments.length !== 1) return null;
+  const { declarations } = indexedForGroupTemplateDeclarationsAt(
+    input.sourceNamespace, compiled.statements, lookupIndex, token, owner.statementIndex
+  );
+  const declaration = declarations.length === 1 ? declarations[0] : undefined;
+  return declaration && isIndexedModuleConstructionInputSite(
+    compiled.statements, owner.statementIndex, statementIndex, declaration.statementIndex
+  ) ? declaration : null;
 };
 
 const lookupFor = (compiled: CompiledDslDocument, statementIndex: number, name: string, scopeId?: ScopeId, sourceOrderIndex?: number) => {

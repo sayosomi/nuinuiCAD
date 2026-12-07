@@ -74,7 +74,7 @@ import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import type { TextTemplateAst } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
-import type { ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
+import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
@@ -244,6 +244,14 @@ const geometryMutationTargetIds = (element: CadElement): ElementId[] => {
   return Array.from(new Set(targetIds));
 };
 
+const branchForController = (value: Extract<ScalarEvaluation, { status: "ok" }>["value"], branches: readonly string[]) => {
+  if (branches.includes("right")) return value.kind === "none" ? "right" : "left";
+  if (value.kind === "boolean") return value.value ? "then" : "else";
+  if (value.kind === "choice") return `match:${value.value}`;
+  if (value.kind === "none") return branches.includes("match:none") ? "match:none" : "right";
+  return branches.includes("match:some") ? "match:some" : undefined;
+};
+
 export const evaluateElements = (
   elements: CadElement[],
   options: EvaluateElementsOptions = {}
@@ -393,6 +401,18 @@ export const evaluateElements = (
   // remain distinct across those frames, while copied Node snapshots keep IDs.
   const geometryCollectionGenerationByOwner = new Map<string, number>();
   const attemptedGeometryMapOccurrences = new Set<import("@nuinuicad/nui-language").GeometryValueOccurrenceKey>();
+  const generatedInputValues = new Map<string, ReadonlyMap<BindingId, ScalarEvaluation>>();
+  const frameInputIdsByOwner = new Map<string, Set<BindingId>>();
+  for (const version of options.bindingVersions?.versions ?? []) {
+    if (!version.bindingId.startsWith("binding:numeric-construction-input:")) continue;
+    // The innermost enclosing loop owns the slot even when a statement
+    // condition is the innermost control owner.
+    const owner = [...version.control.ownerChain].reverse().find(candidate => candidate.kind === "forGroup");
+    if (!owner) continue;
+    const ids = frameInputIdsByOwner.get(owner.ownerStatementId) ?? new Set<BindingId>();
+    ids.add(version.bindingId);
+    frameInputIdsByOwner.set(owner.ownerStatementId, ids);
+  }
   const geometryRuntime = {
     geometryValueErrors,
     attemptedGeometryMapOccurrences,
@@ -415,6 +435,7 @@ export const evaluateElements = (
     activities,
     forGroupGeneratedRows,
     forGroupExpectedOccurrenceCountByTemplateId,
+    generatedInputValues,
     geometryCollectionNodesByValueId
   };
   const evaluateTypedExpression: typeof import("../scalars/expressionEvaluator").evaluateTypedExpression = (expression, environment) =>
@@ -527,7 +548,7 @@ export const evaluateElements = (
     const activePrerequisitesByVersionId = new Map<string, NonNullable<TypedDependencyGraph>["edges"]>();
     const dependencyScheduledVersionIds = new Set<string>();
     for (const version of versions) {
-      if (version.control.kind !== "linear" || !options.typedDependencyGraph) continue;
+      if (!isDocumentDependencyScheduledVersion(version) || !options.typedDependencyGraph) continue;
       const prerequisites = (options.typedDependencyGraph.directByEndpointId.get(`binding:${version.bindingId}`) ?? [])
         .filter(graphEdgeIsActive);
       activePrerequisitesByVersionId.set(version.id, prerequisites);
@@ -539,7 +560,10 @@ export const evaluateElements = (
         const targetVersion = targetVersionId ? options.bindingVersions?.versionsById.get(targetVersionId) : undefined;
         return targetVersion !== undefined && targetVersion.sourceOrder > version.sourceOrder;
       });
-      if ((hasGeometryPrerequisite || hasForwardBindingPrerequisite || geometryControllerBindingIds.has(version.bindingId)) &&
+      // Geometry can advance the source cursor past a document branch before
+      // its condition runs. Even a literal local must wait for that decision.
+      if ((version.control.kind === "conditionalBranch" || hasGeometryPrerequisite ||
+        hasForwardBindingPrerequisite || geometryControllerBindingIds.has(version.bindingId)) &&
         typedDependencyEndpointRankById.has(`binding:${version.bindingId}`)) {
         dependencyScheduledVersionIds.add(version.id);
       }
@@ -548,7 +572,7 @@ export const evaluateElements = (
         const targetVersionId = options.bindingVersions?.versionIdsByBindingId.get(edge.to.id)?.at(-1);
         const targetVersion = targetVersionId ? options.bindingVersions?.versionsById.get(targetVersionId) : undefined;
         const isForwardBindingPrerequisite = targetVersion !== undefined && targetVersion.sourceOrder > version.sourceOrder;
-        if (isForwardBindingPrerequisite && targetVersion?.control.kind === "linear" &&
+        if (isForwardBindingPrerequisite && targetVersion && isDocumentDependencyScheduledVersion(targetVersion) &&
           typedDependencyEndpointRankById.has(typedDependencyEndpointId(edge.to))) {
           dependencyScheduledVersionIds.add(targetVersion.id);
         }
@@ -579,7 +603,7 @@ export const evaluateElements = (
         const bindingId = pending.pop()!;
         const versionId = options.bindingVersions?.versionIdsByBindingId.get(bindingId)?.at(-1);
         const version = versionId ? options.bindingVersions?.versionsById.get(versionId) : undefined;
-        if (!version || version.control.kind !== "linear" || closure.has(version.id)) continue;
+        if (!version || !isDocumentDependencyScheduledVersion(version) || closure.has(version.id)) continue;
         closure.add(version.id);
         hasForwardPrerequisite ||= version.sourceOrder > input.sourceOrder;
         for (const edge of activePrerequisitesByVersionId.get(version.id) ?? []) {
@@ -601,13 +625,13 @@ export const evaluateElements = (
     while (propagated) {
       propagated = false;
       for (const version of versions) {
-        if (version.control.kind !== "linear" || dependencyScheduledVersionIds.has(version.id) ||
+        if (!isDocumentDependencyScheduledVersion(version) || dependencyScheduledVersionIds.has(version.id) ||
           !typedDependencyEndpointRankById.has(`binding:${version.bindingId}`)) continue;
         const hasScheduledBindingPrerequisite = (activePrerequisitesByVersionId.get(version.id) ?? []).some((edge) => {
           if (edge.to.kind !== "binding") return false;
           const targetVersionId = options.bindingVersions?.versionIdsByBindingId.get(edge.to.id)?.at(-1);
           const targetVersion = targetVersionId ? options.bindingVersions?.versionsById.get(targetVersionId) : undefined;
-          return targetVersion?.control.kind === "linear" && dependencyScheduledVersionIds.has(targetVersion.id);
+          return targetVersion && isDocumentDependencyScheduledVersion(targetVersion) && dependencyScheduledVersionIds.has(targetVersion.id);
         });
         if (hasScheduledBindingPrerequisite) {
           dependencyScheduledVersionIds.add(version.id);
@@ -616,7 +640,7 @@ export const evaluateElements = (
       }
     }
     for (const version of versions) {
-      if (version.control.kind !== "linear" || !dependencyScheduledVersionIds.has(version.id)) continue;
+      if (!isDocumentDependencyScheduledVersion(version) || !dependencyScheduledVersionIds.has(version.id)) continue;
       const rank = typedDependencyEndpointRankById.get(`binding:${version.bindingId}`);
       if (rank === undefined) continue;
       executionPositions.set(version.id, rank);
@@ -629,7 +653,7 @@ export const evaluateElements = (
         const targetVersion = targetVersionId ? options.bindingVersions?.versionsById.get(targetVersionId) : undefined;
         const isForwardBindingPrerequisite = targetVersion !== undefined && targetVersion.sourceOrder > version.sourceOrder;
         return isForwardBindingPrerequisite ||
-          (targetVersion?.control.kind === "linear" && dependencyScheduledVersionIds.has(targetVersion.id))
+          (targetVersion && isDocumentDependencyScheduledVersion(targetVersion) && dependencyScheduledVersionIds.has(targetVersion.id))
           ? [typedDependencyEndpointId(edge.to)]
           : [];
       });
@@ -942,6 +966,10 @@ export const evaluateElements = (
     sourceOrder: number,
     lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([])
   ): ScalarEvaluation => {
+    if (reference.forGroupInputBindingId !== undefined) {
+      return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, undefined,
+        (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding));
+    }
     const carryProperty = resolveGeometryCarryPropertyForEvaluation(reference);
     if (carryProperty) return carryProperty;
     if (reference.elementId && activeForGroupElementIdMap.has(reference.elementId)) {
@@ -2475,7 +2503,9 @@ export const evaluateElements = (
             return conditionValue === undefined ? null : conditionValue === 0 ? "else" : "then";
           })();
       conditionalGroupStates.set(element.id, activeBranch);
-      const ownerStatementId = options.conditionalOwnerStatementIdByElementId?.get((sourceElement ?? element).id);
+      const templateId = (sourceElement ?? element).id;
+      const ownerStatementId = options.moduleConditionalOwnerStatementIdByElementId?.get(templateId) ??
+        options.conditionalOwnerStatementIdByElementId?.get(templateId);
       // A module conditional may guard geometry-only output and therefore have
       // no scalar version in the linear mutation graph. Its branch state still
       // controls descendant evaluation, but it has no mutation frame to
@@ -2940,8 +2970,51 @@ export const evaluateElements = (
         let childAncestorIterationVariables: ForGroupIterationBinding[] = ancestorIterationVariables;
         let childAncestorElementIdMap: Map<ElementId, ElementId> = new Map(ancestorElementIdMap);
         let childAncestorOccurrencePath: readonly ForGroupGeneratedOccurrenceStep[] = ancestorOccurrencePath;
+        const frameInputs = frameInputIdsByOwner.get(mutationOwner.ownerStatementId);
         const outcome = linearMutationResolver.runForGroup({
           ownerStatementId: mutationOwner.ownerStatementId,
+          ...(frameInputs && options.typedDependencyGraph ? {
+            activeBindingPrerequisites: (
+              endpointId: string,
+              evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
+            ) => {
+              const bindings: BindingId[] = [];
+              let pending = false;
+              for (const edge of options.typedDependencyGraph!.directByEndpointId.get(endpointId) ?? []) {
+                if (edge.to.kind !== "binding") continue;
+                let active = true;
+                if (edge.requiredness === "conditional") {
+                  // Each guard path owns its lexical introductions. Neither
+                  // sibling paths nor the next iteration inherit its values.
+                  const locals = new Map<BindingId, ScalarEvaluation>();
+                  for (const guard of edge.activation?.guards ?? []) {
+                    if (guard.staticSelection === "selected") continue;
+                    if (guard.staticSelection === "unselected") { active = false; break; }
+                    let branch: string | undefined;
+                    if (guard.controllerExpression && guard.controllerKind !== "geometry-value-coalesce") {
+                      const evaluation = evaluateController(guard.controllerExpression, locals);
+                      if (evaluation.status === "ok") {
+                        const { type, value } = evaluation;
+                        branch = type.kind === "optional" && guard.branch.startsWith("match:")
+                          ? (value.kind === "none" ? "match:none" : "match:some")
+                          : branchForController(value, guard.branch === "left" || guard.branch === "right" ? ["right"] : [guard.branch]);
+                        if (guard.controllerBinderId && guard.branch === "match:some" &&
+                            branch === guard.branch && type.kind === "optional" && value.kind !== "none") {
+                          const inner = type.valueType;
+                          if (inner.kind === "number" || inner.kind === "boolean" || inner.kind === "string" || inner.kind === "choice") {
+                            locals.set(guard.controllerBinderId, { status: "ok", type: inner, value });
+                          }
+                        }
+                      } else pending = true;
+                    } else branch = conditionalBranchSelections.get(guard.controllerId);
+                    if (branch !== guard.branch) { active = false; break; }
+                  }
+                }
+                if (active) bindings.push(edge.to.id);
+              }
+              return { bindings, pending };
+            }
+          } : {}),
           loopScopeId: mutationOwner.scopeId,
           // This is the compiler's established iteration binding identity.
           iterationBindingId: mutationOwner.iterationBindingId ?? `binding:iteration:${mutationOwner.ownerStatementId}`,
@@ -2960,8 +3033,16 @@ export const evaluateElements = (
               }
             }
           },
-        ...(immutableForGroupPlan?.geometryCarries?.length || immutableForGroupPlan?.geometryCollectionCarries?.length ? {
-          onIterationComplete: (_frame, context, incomingBindings) => {
+        ...(frameInputs || immutableForGroupPlan?.geometryCarries?.length || immutableForGroupPlan?.geometryCollectionCarries?.length ? {
+          onIterationComplete: (frame, context, incomingBindings) => {
+              if (frameInputs) {
+                const values = new Map<BindingId, ScalarEvaluation>();
+                for (const id of frameInputs) {
+                  const value = frame.read(id);
+                  if (value !== undefined && typeof value !== "number") values.set(id, value);
+                }
+                generatedInputValues.set(JSON.stringify([element.id, context.iterationIndex]), values);
+              }
               const previousStatementForGeometryBinder = activeStatementForGeometryBinder;
               activeStatementForGeometryBinder = iterationGeometryMembersForLoop?.[context.iterationIndex] ?? null;
               try {
@@ -3917,17 +3998,7 @@ export const evaluateElements = (
           ...collectionLookupsForEvaluation(Number.POSITIVE_INFINITY)
         });
         if (evaluation.status !== "ok") continue;
-        const branch = candidate.branches.includes("right")
-          ? (evaluation.value.kind === "none" ? "right" : "left")
-          : evaluation.value.kind === "boolean"
-          ? (evaluation.value.value ? "then" : "else")
-          : evaluation.value.kind === "choice"
-            ? `match:${evaluation.value.value}`
-            : evaluation.value.kind === "none"
-              ? (candidate.branches.includes("match:none") ? "match:none" : "right")
-              : candidate.branches.includes("match:some")
-                ? "match:some"
-                : undefined;
+        const branch = branchForController(evaluation.value, candidate.branches);
         if (!branch) continue;
         conditionalBranchSelections.set(candidate.controllerId, branch);
         changed = true;
@@ -4072,7 +4143,7 @@ export const evaluateElements = (
 
   const pendingElements = evaluatedElements.filter((element) => !templateDescendantIds.has(element.id));
   const hasGeometryPropertyTimeline = Boolean(options.bindingVersions?.versions.some((version) =>
-    version.control.kind === "linear" &&
+    isDocumentDependencyScheduledVersion(version) &&
     options.typedDependencyGraph && typedDependencyBindingHasActiveGeometryPrerequisite(
       options.typedDependencyGraph,
       version.bindingId,

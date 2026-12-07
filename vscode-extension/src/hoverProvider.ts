@@ -10,6 +10,7 @@ import {
   type GeometryHoverReference
 } from "../../src/geometry/geometryHoverPresentation";
 import type { NuiRuntimeEvaluationService } from "./runtimeEvaluationService";
+import { activeVscodeMultiDocumentHost } from "./multiDocumentHost";
 import {
   normalizedOffsetFromRaw,
   normalizedSourceFor,
@@ -153,7 +154,8 @@ export const createNuiHoverProvider = (
     const rawSource = document.getText();
     const session = sessionFor(document);
     if (session.getSource() !== rawSource) session.replaceSource(rawSource);
-    const normalizedOffset = normalizedOffsetFromRaw(rawSource, document.offsetAt(position));
+    const rawOffset = document.offsetAt(position);
+    const normalizedOffset = normalizedOffsetFromRaw(rawSource, rawOffset);
     const themeRole = session.themeRoleColors().find(({ range }) => normalizedOffset >= range.from && normalizedOffset < range.to);
     if (themeRole) {
       return new vscode.Hover(
@@ -169,6 +171,31 @@ export const createNuiHoverProvider = (
       return new vscode.Hover(
         new vscode.MarkdownString(placeMirror.markdown),
         vscodeRangeForNormalized(document, rawSource, placeMirror.range)
+      );
+    }
+
+    // The lexical check only gates graph access. The compiler still owns
+    // whether this particular token is an accessible numeric input.
+    let memberStart = rawOffset;
+    while (memberStart > 0 && /[A-Za-z0-9_]/.test(rawSource[memberStart - 1]!)) memberStart -= 1;
+    const inputPrefix = ".input.";
+    const onInputMember = memberStart >= inputPrefix.length &&
+      rawSource.slice(memberStart - inputPrefix.length, memberStart) === inputPrefix;
+    const standalone = onInputMember ? currentCompiledSemanticSnapshotFor(session) : undefined;
+    // Positive source-snapshot proof, not the graph host's transient status,
+    // decides whether a standalone result is safe for this buffer.
+    const localInput = Boolean(standalone && !standalone.compiled.statements.some(statement => statement.kind === "import"));
+    const graphHost = onInputMember && !localInput ? activeVscodeMultiDocumentHost() : null;
+    const inputDocumentVersion = document.version;
+    const graphInput = graphHost ? await graphHost.numericConstructionInputHoverFor(document, normalizedOffset) : null;
+    if (graphHost && (token.isCancellationRequested || document.version !== inputDocumentVersion || document.getText() !== rawSource)) return undefined;
+    const numericInput = localInput
+      ? session.numericConstructionInputHover(normalizedOffset)
+      : graphInput?.handled ? graphInput.value : null;
+    if (numericInput) {
+      return new vscode.Hover(
+        new vscode.MarkdownString(numericInput.markdown),
+        vscodeRangeForNormalized(document, rawSource, numericInput.range)
       );
     }
 

@@ -58,6 +58,9 @@ export const numericSourceForModuleValue = (
   // analysis, including its canonical iteration BindingId.
   let runtimeReady = true;
   if (!value || site.expression.type?.kind !== "number") return undefined;
+  const hasTypedNumericInputSlot = loweredExpression?.type?.kind === "number" &&
+    site.expression.geometryProperties.some(({ target }) => target?.kind === "constructionInputScalarSlot" ||
+      (target?.kind === "forGroupOccurrenceProperty" && target.numericInputParameterKey !== undefined));
 
   const { tokens } = tokenizeScalarExpression(value.expression, { start: 0, end: value.expression.length });
   const matches = tokens.filter((token) => token.kind === "reference");
@@ -107,7 +110,8 @@ export const numericSourceForModuleValue = (
         parameterKey,
         expression: value.expression,
         references: compiledReferences,
-        typedExpression: loweredExpression
+        typedExpression: loweredExpression,
+        ...(hasTypedNumericInputSlot ? { hasTypedNumericInputSlot: true as const } : {})
       };
     }
     return compiledReferences.length === 0
@@ -118,6 +122,7 @@ export const numericSourceForModuleValue = (
     parameterKey,
     expression: value.expression,
     references: compiledReferences,
-    ...(loweredExpression ? { typedExpression: loweredExpression } : {})
+    ...(loweredExpression ? { typedExpression: loweredExpression } : {}),
+    ...(hasTypedNumericInputSlot ? { hasTypedNumericInputSlot: true as const } : {})
   };
 };

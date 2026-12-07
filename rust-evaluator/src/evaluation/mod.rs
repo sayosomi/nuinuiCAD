@@ -2920,6 +2920,7 @@ fn evaluate_document_input_with_scalar_program(
             .map(|(value_id, node)| (value_id, std::sync::Arc::new(node)))
             .collect(),
         geometry_value_binders: HashMap::new(),
+        generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
         for_group_expected_occurrence_count_by_template_id: HashMap::new(),
         computed_geometry_order: Vec::new(),
@@ -3549,8 +3550,15 @@ fn evaluate_document_input_with_scalar_program(
                         .versions
                         .iter()
                         .filter_map(|version| {
+                            // A graph-ordered geometry read can cross a branch's
+                            // authored position before selection is known. Queue
+                            // its locals even if they have no other prerequisites.
+                            let is_conditional =
+                                version.control.get("kind").and_then(Value::as_str)
+                                    == Some("conditionalBranch");
                             if !ScalarMutationResolver::is_dependency_scheduled_version(version)
-                                || !scheduled_binding_ids.contains(&version.binding_id)
+                                || (!is_conditional
+                                    && !scheduled_binding_ids.contains(&version.binding_id))
                             {
                                 return None;
                             }
@@ -4614,6 +4622,8 @@ fn evaluate_document_input_with_scalar_program(
                 resolver.consume_for_group_source_range(&owner_statement_id, exit_source_order);
                 let mut environment = resolver.begin_for_group_environment();
                 let mut runtime = ForGroupExecutionRuntime::new(
+                    conditional_dependency_graph.as_ref(),
+                    &conditional_branch_selections,
                     &original_elements,
                     &transformation_recipes,
                     &base_effective_enabled_ids,

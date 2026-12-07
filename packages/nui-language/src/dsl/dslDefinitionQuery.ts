@@ -14,6 +14,7 @@ import {
 } from "./dslSemanticOccurrenceIndex";
 import type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { numericConstructionInputReferenceAt } from "./dslConstructionInputMetadata";
 import { parseDslSourceReference, parseDslSourceReferenceAt, readDslReferencePathSegments } from "./dslReferenceTokens";
 import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes";
 
@@ -497,6 +498,11 @@ const qualifiedPathDefinitionRangeAt = (
 export const queryDslDefinition = ({ source, position, semantic }: DslDefinitionQueryInput): DslDefinitionQueryResult | null => {
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
   if (!semanticIsExact(source, semantic) || !semantic?.compiled) return null;
+
+  const input = numericConstructionInputReferenceAt(
+    semantic.compiled.numericConstructionInputReferences, source.normalizedSource, position
+  );
+  if (input) return { referenceRange: input.referenceRange, declarationRange: input.declarationRange };
 
   const occurrenceIndex = createDslSemanticOccurrenceIndex(
     semantic.compiled,

@@ -323,24 +323,30 @@ Geometry[index].input.argument
 
 The owner is resolved through the ordinary lexical and Module identity rules
 before its construction interface is inspected. `input` alone is incomplete
-and is not a value. Only a single geometry-valued construction argument whose
-static interface is exactly `point`, strict `line`, or broad `path` is exposed.
-The exposed interface is the argument's declared static interface; a `path`
-input remains `path` even when its current geometry is more specific. Scalar,
-boolean, string, choice, collection, transformation, gate, style, Drawing
-Modifier/Profile, and other non-construction arguments are not reflected.
+and is not a value. An exposed argument is either one geometry value of the
+declared static interface (`point`, strict `line`, or broad `path`), or one
+explicitly supplied `number` construction argument. A `path` input remains
+`path` even when its current geometry is more specific. Omitted numeric
+arguments do not expose defaults. Boolean, string, choice, collection, record,
+transformation, gate, style, Drawing Modifier/Profile, and other
+non-construction arguments are not reflected.
 
-An input reference aliases the original input expression, not the owner's
-resulting geometry, later transformation stage, final shape, visibility, or
-enabled state. Its dependency is lowered through the existing geometry target
-boundary, so unavailable, invalid, and cyclic dependencies use the ordinary
-dependency diagnostics and canonical graph. The authored `input` spelling is
-preserved by source serialization. Public or materialized Module geometry does
-not expose private implementation construction inputs to callers; supported
-input members are available only within their legal semantic scope.
+An input reference reads the original construction expression in the author's
+lexical context, not the owner's resulting geometry, later transformation
+stage, final shape, visibility, or enabled state. A numeric input's value
+includes the author's scalar and geometry dependencies. Reading an independent
+input does not by itself depend on evaluating the owner's geometry. For example,
+two drawables can read each other's literal inputs without creating a cycle.
+Geometry-valued arguments still use the geometry target boundary, and both
+kinds of input use the ordinary dependency graph and cycle diagnostics.
 
-Unknown input keys and existing but unsupported keys are distinct
-diagnostics; `input.*` is not interpreted as a numeric geometry-property read.
+The authored `input` spelling is preserved by formatting and source-backed
+edits. Public or materialized Module geometry does not expose private
+construction inputs to callers; access remains subject to the lexical owner,
+Module instance and applicable generated occurrence. Unknown keys, existing
+but unsupported keys, and omitted numeric input values are distinct errors.
+An `input` member is not a computed geometry property: `Point.input.dx` does
+not define `Point.dx`.
 
 ### Scalar geometry-property reads
 

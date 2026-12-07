@@ -1,6 +1,7 @@
 // Incremental Task 31/33 mutation evaluator. It consumes Task 30's completed
-// graph && runtime Task 25 branch results only; source parsing/resolution &&
-// branch-expression evaluation remain outside this module.
+// graph and runtime Task 25 statement-branch results. Frame prerequisite
+// lookup can evaluate compiler-provided scalar guards in the current frame;
+// source parsing, resolution and statement-branch selection stay outside.
 import type { BindingId } from "@nuinuicad/nui-language";
 import type {
   BindingControlOwner,
@@ -31,6 +32,7 @@ import { isScalarExpressionTypeAssignable } from "@nuinuicad/nui-language";
 import type { ScalarProgramCollection } from "@nuinuicad/nui-language";
 import type {
   ScalarExpressionResolvedGeometryTarget,
+  TypedScalarExpression,
   TypedScalarGeometryPropertyReferenceNode
 } from "@nuinuicad/nui-language";
 
@@ -82,6 +84,9 @@ export type ForGroupExecutionStatement = {
 };
 export type ForGroupExecutionExecutionPlan = {
   ownerStatementId: string;
+  activeBindingPrerequisites?: (
+    endpointId: string, evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
+  ) => { bindings: readonly BindingId[]; pending: boolean };
   loopScopeId: string;
   iterationBindingId: BindingId;
   iterationValues: readonly number[];
@@ -101,6 +106,14 @@ export type ForGroupExecutionExecutionContext = {
   iterationIndex: number;
   iterationValue: number;
 };
+
+/** Document versions can use the dependency order, but loop versions
+ * must stay inside their per-iteration scheduler. Branch-local versions
+ * still require their existing runtime control result before execution. */
+export const isDocumentDependencyScheduledVersion = (version: BindingVersion): boolean =>
+  version.control.kind === "linear" ||
+  (version.control.kind === "conditionalBranch" &&
+    !version.control.ownerChain.some(owner => owner.kind === "forGroup"));
 
 const unavailable = (bindingId: BindingId): ScalarEvaluation => ({
   status: "error", type: { kind: "number" }, issueCode: "evaluation-binding-unavailable", bindingId
@@ -193,6 +206,17 @@ export const createIncrementalLinearMutationEvaluator = (
   const collectionValuesById = new Map((collectionValues ?? []).map((value) => [value.valueId, value] as const));
   let nextVersionIndex = 0;
   const pendingDependencyVersions = new Map<BindingVersionId, BindingVersion>();
+  const retainedDependencyScopes = new Set<string>();
+  const queueDependencyVersion = (version: BindingVersion) => {
+    if (historyByVersionId.has(version.id)) return;
+    pendingDependencyVersions.set(version.id, version);
+    // A later statement can provide geometry to an earlier selected branch.
+    // Retain its compiler-resolved frames until the document graph drains.
+    // Unselected branches never open a frame; loops use their own scheduler.
+    for (const owner of version.control.ownerChain) {
+      if (owner.kind === "conditionalBranch") retainedDependencyScopes.add(owner.scopeId);
+    }
+  };
   let activeLoopEnvironment: ReturnType<typeof createForGroupExecutionEnvironment<ScalarEvaluation>> | undefined;
   const conditionalResultFor = (ownerStatementId: string) => {
     for (let index = loopConditionalResults.length - 1; index >= 0; index -= 1) {
@@ -386,7 +410,7 @@ export const createIncrementalLinearMutationEvaluator = (
   const retireFramesBefore = (sourceOrder: number) => {
     for (let index = frames.length - 1; index >= 0; index -= 1) {
       const frame = frames[index];
-      if (frame.exitSourceOrder >= sourceOrder) continue;
+      if (frame.exitSourceOrder >= sourceOrder || retainedDependencyScopes.has(frame.scopeId)) continue;
       for (const bindingId of frame.localBindingIds) currentByBindingId.delete(bindingId);
       frames.splice(index, 1);
     }
@@ -443,6 +467,11 @@ export const createIncrementalLinearMutationEvaluator = (
     });
   };
 
+  const dependencyScopeIsLive = (version: BindingVersion): boolean => {
+    const owner = version.control.ownerChain.at(-1);
+    return !owner || frames.some(frame => frame.scopeId === owner.scopeId);
+  };
+
   const advanceDependencyReadyVersionsThrough = (
     executionPosition: number,
     dependencyExecutionPositionByVersionId: ReadonlyMap<BindingVersionId, number>,
@@ -455,7 +484,8 @@ export const createIncrementalLinearMutationEvaluator = (
       const prerequisitesExecuted = (dependencyScheduledPrerequisiteVersionIdsByVersionId?.get(version.id) ?? [])
         .every((prerequisiteVersionId) => historyByVersionId.has(prerequisiteVersionId));
       return rank !== undefined && rank <= executionPosition &&
-        (!dependencyReadyVersionIds || dependencyReadyVersionIds.has(version.id)) && prerequisitesExecuted
+        (!dependencyReadyVersionIds || dependencyReadyVersionIds.has(version.id)) && prerequisitesExecuted &&
+        activeControl(version) === "active" && dependencyScopeIsLive(version)
         ? [{ version, rank }]
         : [];
     }).sort((left, right) =>
@@ -465,8 +495,8 @@ export const createIncrementalLinearMutationEvaluator = (
     );
     for (const versionId of getEarlyDependencyVersionIds?.() ?? []) {
       const version = graph.versionsById.get(versionId);
-      if (version?.control.kind === "linear" && !historyByVersionId.has(versionId)) {
-        pendingDependencyVersions.set(versionId, version);
+      if (version && isDocumentDependencyScheduledVersion(version) && !historyByVersionId.has(versionId)) {
+        queueDependencyVersion(version);
       }
     }
     let ready = readyVersions();
@@ -485,7 +515,13 @@ export const createIncrementalLinearMutationEvaluator = (
       );
       pendingDependencyVersions.clear();
       for (const version of remaining) {
-        if (!historyByVersionId.has(version.id)) execute(version);
+        if (historyByVersionId.has(version.id)) continue;
+        if (activeControl(version) === "active" && !dependencyScopeIsLive(version)) {
+          historyByVersionId.set(version.id, {
+            versionId: version.id, statementId: statementIdFor(version), bindingId: version.bindingId,
+            status: "skipped-control"
+          });
+        } else execute(version);
       }
     }
   };
@@ -504,6 +540,22 @@ export const createIncrementalLinearMutationEvaluator = (
     return index >= 0 && !owners.slice(index + 1).some((owner) => owner.kind === "forGroup");
   });
 
+  const evaluateFrameExpression = (
+    expression: TypedScalarExpression, sourceOrder: number,
+    locals?: ReadonlyMap<BindingId, ScalarEvaluation>
+  ): ScalarEvaluation =>
+    evaluateTypedExpression(expression, {
+      ...(collectionResolver ? collectionResolver.environmentFor(sourceOrder) : {}),
+      lookupBinding: bindingId => locals?.get(bindingId) ?? resolveCurrent(bindingId),
+      ...(resolveCollectionLength ? {
+        lookupCollectionLength: (collectionValueId: string) =>
+          resolveCollectionLength(collectionValueId, sourceOrder) ??
+          collectionResolver?.environmentFor(sourceOrder).lookupCollectionLength?.(collectionValueId)
+      } : {}),
+      ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, sourceOrder) } : {}),
+      ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, sourceOrder) } : {})
+    });
+
   const executeLoopVersion = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
     const control = activeControl(version, true);
     if (control !== "active") {
@@ -515,17 +567,7 @@ export const createIncrementalLinearMutationEvaluator = (
     }
     const evaluation = version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
-      : resultForDeclaredType(evaluateTypedExpression(version.initializer, {
-        lookupBinding: resolveCurrent,
-        ...(collectionResolver ? collectionResolver.environmentFor(version.sourceOrder) : {}),
-        ...(resolveCollectionLength ? {
-          lookupCollectionLength: (collectionValueId: string) =>
-            resolveCollectionLength(collectionValueId, version.sourceOrder) ??
-            collectionResolver?.environmentFor(version.sourceOrder).lookupCollectionLength?.(collectionValueId)
-        } : {}),
-        ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, version.sourceOrder) } : {}),
-        ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, version.sourceOrder) } : {})
-      }), version.declaredType);
+      : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder), version.declaredType);
     const isLoopLocal = version.control.ownerChain.length > 0;
     if (isLoopLocal) frame.declareLocal(version.bindingId, evaluation);
     else frame.commit(version.bindingId, evaluation);
@@ -550,9 +592,9 @@ export const createIncrementalLinearMutationEvaluator = (
       retireFramesBefore(version.sourceOrder);
       nextVersionIndex += 1;
       if (dependencyScheduleActive &&
-        version.control.kind === "linear" &&
+        isDocumentDependencyScheduledVersion(version) &&
         dependencyExecutionPositionByVersionId!.has(version.id)) {
-        pendingDependencyVersions.set(version.id, version);
+        queueDependencyVersion(version);
         continue;
       }
       if (dependencyScheduleActive) {
@@ -606,6 +648,8 @@ export const createIncrementalLinearMutationEvaluator = (
     dependencyScheduledPrerequisiteVersionIdsByVersionId?: ReadonlyMap<BindingVersionId, readonly BindingVersionId[]>
   ): LinearMutationEvaluation => {
     advanceTo(position, dependencyExecutionPositionByVersionId, true, undefined, dependencyScheduledPrerequisiteVersionIdsByVersionId);
+    retainedDependencyScopes.clear();
+    retireFramesBefore(position.sourceOrder);
     return {
       resultsByBindingId: new Map(finalBindingOrder.flatMap((bindingId) => {
         const result = currentByBindingId.get(bindingId);
@@ -656,11 +700,77 @@ export const createIncrementalLinearMutationEvaluator = (
     let versionIndex = 0;
     let activeIterationIndex = -1;
     const iterationConditionalResults = new Map<string, "then" | "else" | null>();
+    const isInputSlot = (version: BindingVersion) => version.bindingId.startsWith("binding:numeric-construction-input:");
+    const activeBindingPrerequisites = plan.activeBindingPrerequisites;
+    const loopBindingVersions = activeBindingPrerequisites && loopVersions.some(isInputSlot)
+      ? new Map(loopVersions.map(version => [version.bindingId, version]))
+      : undefined;
+    const executed = new Set<BindingVersionId>();
+    const executeOnce = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
+      if (!loopBindingVersions || !executed.has(version.id)) {
+        if (loopBindingVersions) executed.add(version.id);
+        executeLoopVersion(version, frame);
+      }
+    };
+    // Resolve the compiler's guards using this iteration's bindings. A
+    // controller can read a slot released by a previous pass, so retry only
+    // when the current walk executed a new version.
+    const prepareFrameInputs = (endpointId: string, sourceOrder: number, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
+      if (!loopBindingVersions || !activeBindingPrerequisites) return;
+      type Visit = { kind: "dependencies"; endpoint: string; order: number } |
+        { kind: "enter" | "exit"; version: BindingVersion };
+      for (;;) {
+        const stack: Visit[] = [{ kind: "dependencies", endpoint: endpointId, order: sourceOrder }];
+        const visiting = new Set<BindingVersionId>();
+        const ready = new Set<BindingVersionId>();
+        const adjacency = new Map<string, ReturnType<typeof activeBindingPrerequisites>>();
+        const blocked = new Set<BindingId>();
+        const ordered: BindingVersion[] = [];
+        let reachesInput = false;
+        while (stack.length) {
+          const step = stack.pop()!;
+          if (step.kind === "dependencies") {
+            const prerequisites = activeBindingPrerequisites(step.endpoint, (expression, locals) => evaluateFrameExpression(expression, step.order, locals));
+            adjacency.set(step.endpoint, prerequisites);
+            for (let i = prerequisites.bindings.length - 1; i >= 0; i--) {
+              const version = loopBindingVersions.get(prerequisites.bindings[i]!);
+              if (version) stack.push({ kind: "enter", version });
+            }
+          } else if (step.kind === "enter") {
+            const { version } = step;
+            // Only a statement branch already selected in this frame may
+            // release its hidden input slot ahead of the source cursor.
+            if (activeControl(version, true) !== "active") {
+              blocked.add(version.bindingId);
+              continue;
+            }
+            reachesInput ||= isInputSlot(version);
+            if (ready.has(version.id) || (executed.has(version.id) && isInputSlot(version))) continue;
+            if (visiting.has(version.id)) return;
+            visiting.add(version.id);
+            stack.push({ kind: "exit", version }, { kind: "dependencies", endpoint: `binding:${version.bindingId}`, order: version.sourceOrder });
+          } else {
+            const { version } = step;
+            visiting.delete(version.id);
+            ready.add(version.id);
+            if (executed.has(version.id)) continue;
+            const prerequisites = adjacency.get(`binding:${version.bindingId}`);
+            if (prerequisites?.pending || prerequisites?.bindings.some(id => blocked.has(id))) blocked.add(version.bindingId);
+            else ordered.push(version);
+          }
+        }
+        if (!reachesInput || !ordered.length) return;
+        for (const version of ordered) executeOnce(version, frame);
+        if (!blocked.size && !adjacency.get(endpointId)?.pending) return;
+      }
+    };
     const runVersionsBefore = (sourceOrder: number, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
       while (versionIndex < loopVersions.length && loopVersions[versionIndex].sourceOrder < sourceOrder) {
         const version = loopVersions[versionIndex];
         versionIndex += 1;
-        executeLoopVersion(version, frame);
+        if (executed.has(version.id)) continue;
+        prepareFrameInputs(`binding:${version.bindingId}`, version.sourceOrder, frame);
+        executeOnce(version, frame);
       }
     };
     // The regular cursor must never traverse this loop's static body versions.
@@ -757,9 +867,11 @@ export const createIncrementalLinearMutationEvaluator = (
           activeIterationIndex = context.iterationIndex;
           plan.onIterationStart?.();
           versionIndex = 0;
+          executed.clear();
           iterationConditionalResults.clear();
         }
         runVersionsBefore(context.statement.sourceOrder, _frame);
+        if (context.statement.templateElementId) prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
         return executeStatement(context.statement, context);
       });
       if (!outerEnvironment) {

@@ -12,6 +12,8 @@ import type {
   PointAnchor
 } from "../types/geometry";
 import { getDirectParentIds } from "../model/dependencies";
+import { getParameterValue } from "../parameters/parameterAccess";
+import { isNumericExpression } from "../geometry/numericExpressions";
 import type { BindingAnalysis, BindingIssue } from "./bindingAnalysis";
 import type { BindingId } from "./bindingCatalog";
 import type { BindingVersionGraph, ImmutableGeometryCarryTargetPlan, ImmutableForGroupPlan } from "./bindingVersions";
@@ -46,6 +48,8 @@ export type TypedDependencyActivationGuard = {
   staticSelection?: "selected" | "unselected";
   /** The compiler-owned controller AST for dynamic runtime activation. */
   controllerExpression?: TypedScalarExpression;
+  /** Compiler-owned local introduced by the selected optional-match arm. */
+  controllerBinderId?: BindingId;
 };
 
 export type TypedDependencyActivation = {
@@ -218,6 +222,21 @@ const appendActivationGuard = (
   guards: [...(activation?.guards ?? []), guard]
 });
 
+const scalarMatchArmGuard = (
+  node: Extract<TypedScalarExpression, { kind: "valueMatch" }>,
+  arm: Extract<TypedScalarExpression, { kind: "valueMatch" }>["arms"][number]
+): TypedDependencyActivationGuard => {
+  const selected = node.scrutinee.kind === "choiceLiteral" ? node.scrutinee.value : undefined;
+  return {
+    controllerId: `scalar:${node.span.start}`,
+    branch: `match:${arm.label}`,
+    ...(arm.label === "some" && arm.binderId ? { controllerBinderId: arm.binderId } : {}),
+    ...(selected === undefined
+      ? { controllerExpression: node.scrutinee }
+      : { staticSelection: arm.label === selected ? "selected" : "unselected" })
+  };
+};
+
 const scopeActivationToSource = (
   activation: TypedDependencyActivation | undefined,
   source: TypedDependencyEndpoint,
@@ -277,18 +296,11 @@ export const referencesIn = (
     }
     else if (node.kind === "valueMatch") {
       visit(node.scrutinee, lazy, activation, localBindingIds);
-      const selectedLabel = node.scrutinee.kind === "choiceLiteral" ? node.scrutinee.value : undefined;
       node.arms.forEach((arm) => {
         const armLocalBindingIds = arm.binderId
           ? new Set([...localBindingIds, arm.binderId])
           : localBindingIds;
-        visit(arm.expression, true, appendActivationGuard(activation, {
-          controllerId: `scalar:${node.span.start}`,
-          branch: `match:${arm.label}`,
-          ...(selectedLabel === undefined
-            ? { controllerExpression: node.scrutinee }
-            : { staticSelection: arm.label === selectedLabel ? "selected" : "unselected" })
-        }), armLocalBindingIds);
+        visit(arm.expression, true, appendActivationGuard(activation, scalarMatchArmGuard(node, arm)), armLocalBindingIds);
       });
     }
     else if (node.kind === "collectionIndex") {
@@ -450,14 +462,7 @@ export const geometryPropertiesIn = (expression: TypedScalarExpression): readonl
     }
     else if (node.kind === "valueMatch") {
       visit(node.scrutinee, lazy, activation);
-      const selectedLabel = node.scrutinee.kind === "choiceLiteral" ? node.scrutinee.value : undefined;
-      node.arms.forEach((arm) => visit(arm.expression, true, appendActivationGuard(activation, {
-        controllerId: `scalar:${node.span.start}`,
-        branch: `match:${arm.label}`,
-        ...(selectedLabel === undefined
-          ? { controllerExpression: node.scrutinee }
-          : { staticSelection: arm.label === selectedLabel ? "selected" : "unselected" })
-      })));
+      node.arms.forEach((arm) => visit(arm.expression, true, appendActivationGuard(activation, scalarMatchArmGuard(node, arm))));
     }
     else if (node.kind === "collectionIndex") visit(node.index, lazy, activation);
     else if (node.kind === "call") node.args.forEach((argument) => {
@@ -941,14 +946,7 @@ const geometryMeasurementArgumentsIn = (expression: TypedScalarExpression): Geom
       }]);
     } else if (node.kind === "valueMatch") {
       visit(node.scrutinee, guards);
-      const selectedLabel = node.scrutinee.kind === "choiceLiteral" ? node.scrutinee.value : undefined;
-      node.arms.forEach((arm) => visit(arm.expression, [...guards, {
-        controllerId: `scalar:${node.span.start}`,
-        branch: `match:${arm.label}`,
-        ...(selectedLabel === undefined
-          ? { controllerExpression: node.scrutinee }
-          : { staticSelection: arm.label === selectedLabel ? "selected" : "unselected" })
-      }]));
+      node.arms.forEach((arm) => visit(arm.expression, [...guards, scalarMatchArmGuard(node, arm)]));
     }
   };
   visit(expression);
@@ -1246,6 +1244,40 @@ export const buildTypedDependencyGraph = ({
     return disabledBindingIds.has(bindingId) ? "disabled" : undefined;
   };
 
+  const elementStatementIndex = new Map<ElementId, number>();
+  for (const [statementIndex, elementId] of elementIdByStatementIndex) elementStatementIndex.set(elementId, statementIndex);
+  // An ordinary property read of a generated sibling is represented by
+  // its template identity, not elementId. Its result/stage edge must survive
+  // when the same typed expression also reads an independent authored slot.
+  const sameFrameGeometryPropertyOwner = (reference: TypedDependencyGeometryPropertyNode) =>
+    !reference.forGroupInputBindingId && !reference.forGroupOccurrenceIndex
+      ? reference.forGroupOccurrenceTemplateElementId
+      : undefined;
+
+  const addIndexedInputOwnerDependency = (
+    from: TypedDependencyEndpoint,
+    reference: TypedDependencyGeometryPropertyNode,
+    namespace?: string
+  ): boolean => {
+    if (!reference.forGroupInputBindingId || !reference.forGroupOccurrenceTemplateElementId) return false;
+    let ownerId: ElementId | undefined;
+    let parent = elementsById.get(reference.forGroupOccurrenceTemplateElementId)?.parentGroupId;
+    while (parent) {
+      const container = elementsById.get(parent);
+      if (container?.type === "forGroup") ownerId = parent;
+      parent = container?.parentGroupId;
+    }
+    // An indexed read observes the completed outer expansion, not the
+    // selected template's result geometry (which may be disabled).
+    if (ownerId) add({
+      kind: "geometry-property", from,
+      to: elementEndpoint(elementsById, ownerId, elementStatementIndex.get(ownerId) ?? 0),
+      span: reference.span, requiredness: reference.lazy ? "conditional" : "required",
+      ...(reference.activation ? { activation: reference.activation } : {})
+    }, namespace);
+    return true;
+  };
+
   if (bindingAnalysis) for (const binding of bindingAnalysis.catalog.bindings) {
     if (binding.kind !== "typed") continue;
     const from = bindingEndpoint(bindingAnalysis, binding.id);
@@ -1256,12 +1288,14 @@ export const buildTypedDependencyGraph = ({
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
     for (const reference of geometryPropertiesIn(statement.declaration.initializer)) {
+      if (addIndexedInputOwnerDependency(from, reference)) continue;
       const requiredness = reference.lazy ? "conditional" : "required";
-      if (reference.elementId && reference.targetSourceOrder !== null) {
+      const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
+      if (ownerId && reference.targetSourceOrder !== null) {
         deferredStageEdges.push({
           kind: "geometry-property",
           from,
-          ownerId: reference.elementId,
+          ownerId,
           stagePath: reference.stagePath ?? ["final"],
           span: reference.span,
           requiredness,
@@ -1330,8 +1364,6 @@ export const buildTypedDependencyGraph = ({
   // Persist every resolved drawable dependency in the same graph. This uses
   // the structured compiler products rather than searching arbitrary strings
   // against every element id (which made graph construction quadratic).
-  const elementStatementIndex = new Map<ElementId, number>();
-  for (const [statementIndex, elementId] of elementIdByStatementIndex) elementStatementIndex.set(elementId, statementIndex);
   const rootForGroupElementIdByStatementId = new Map<string, ElementId>();
   for (const [statementIndex, statementId] of statementIdByStatementIndex ?? []) {
     const elementId = elementIdByStatementIndex.get(statementIndex);
@@ -1389,8 +1421,22 @@ export const buildTypedDependencyGraph = ({
   for (const [key, source] of propertyBindings ?? []) {
     if (source.kind === "expression") addTypedScalarGeometryDependencies(key, source.expression);
   }
+  const resolvedInputSlotValuesByElementId = new Map<ElementId, Set<NumericValue>>();
   for (const { elementId, source } of numericOccurrences.values()) {
     addTypedScalarGeometryDependenciesForElement(elementId, source.parameterKey, source.typedExpression);
+    if (!source.hasTypedNumericInputSlot || source.typedExpression?.type?.kind !== "number") continue;
+    const element = elementsById.get(elementId);
+    if (!element) continue;
+    const value = getParameterValue(element, source.parameterKey) as NumericValue | undefined;
+    if (value === undefined || !isNumericExpression(value) || value.expression !== source.expression) continue;
+    // Skip this one raw scan, not the target geometry ID globally: another
+    // argument of the same drawable may truly need the owner's geometry.
+    const ownedValues = resolvedInputSlotValuesByElementId.get(elementId) ?? new Set<NumericValue>();
+    ownedValues.add(value);
+    resolvedInputSlotValuesByElementId.set(elementId, ownedValues);
+    const owned = new Set(scalarOwnedParameterKeysByElementId.get(elementId) ?? []);
+    owned.add(source.parameterKey);
+    scalarOwnedParameterKeysByElementId.set(elementId, owned);
   }
   for (const [key, expression] of conditionalGroupConditions ?? []) {
     addTypedScalarGeometryDependencies(key, expression);
@@ -1420,6 +1466,7 @@ export const buildTypedDependencyGraph = ({
     }
     const typedScalarGeometryDependencyIds = typedScalarGeometryDependencyIdsByElementId.get(element.id) ?? new Set<ElementId>();
     const dependencies = new Map<ElementId, TypedDependencyRequiredness>((getDirectParentIds(element, {
+      skipNumericValues: resolvedInputSlotValuesByElementId.get(element.id),
       textTemplatesByElementId: new Map(
         [...(textTemplates ?? [])].map(([key, template]) => [elementIdByStatementIndex.get(Number(key.slice(0, key.indexOf(":")))), template] as const)
           .filter((entry): entry is readonly [ElementId, TextTemplateAst] => Boolean(entry[0]))
@@ -1586,11 +1633,13 @@ export const buildTypedDependencyGraph = ({
       }, key);
     }
     if (source.typedExpression) for (const reference of geometryPropertiesIn(source.typedExpression)) {
-      if (reference.elementId) {
+      if (addIndexedInputOwnerDependency(elementEndpoint(elementsById, elementId, statementIndex), reference, key)) continue;
+      const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
+      if (ownerId) {
         deferredStageEdges.push({
           kind: "geometry-property",
           from: elementEndpoint(elementsById, elementId, statementIndex),
-          ownerId: reference.elementId,
+          ownerId,
           stagePath: reference.stagePath ?? ["final"],
           span: reference.span,
           requiredness: reference.lazy ? "conditional" : "required",
@@ -2723,6 +2772,29 @@ export const buildTypedDependencyGraph = ({
       .map(({ candidateId }) => endpointsById.get(candidateId)!)
       .filter((endpoint): endpoint is TypedDependencyEndpoint => endpoint !== undefined);
   };
+  // Snapshot closure visits a conjunction of compiler-owned guards. Taking
+  // another trip around a conditional cycle does not add a new assumption.
+  // Preserve the first occurrence/order for controller prefix evaluation, but
+  // never visit a statically impossible or contradictory path.
+  const extendSnapshotActivation = (
+    current: TypedDependencyActivation | undefined,
+    next: TypedDependencyActivation | undefined
+  ): TypedDependencyActivation | undefined | null => {
+    if (!next?.guards.length) return current;
+    const guards = [...(current?.guards ?? [])];
+    const branches = new Map(guards.map(guard => [guard.controllerId, guard.branch]));
+    for (const guard of next.guards) {
+      if (guard.staticSelection === "unselected") return null;
+      const branch = branches.get(guard.controllerId);
+      if (branch !== undefined) {
+        if (branch !== guard.branch) return null;
+        continue;
+      }
+      branches.set(guard.controllerId, guard.branch);
+      guards.push(guard);
+    }
+    return guards.length === current?.guards.length ? current : { guards };
+  };
   for (const snapshot of moduleMaterialization?.instanceBaseGeometrySnapshots ?? []) {
     const instancePath = instancePathFor(snapshot);
     const occurrence: TypedDependencyEndpoint = {
@@ -2731,33 +2803,60 @@ export const buildTypedDependencyGraph = ({
       name: snapshot.instanceId,
       statementIndex: elementStatementIndex.get(snapshot.instanceId) ?? 0
     };
-    const pending = endpointsForSnapshot(snapshot, instancePath)
-      .filter((endpoint) => endpointBelongsToInstance(endpoint, snapshot, instancePath))
-      .map((endpoint) => ({ endpoint, activation: undefined as TypedDependencyActivation | undefined }));
-    const visited = new Set<string>();
+    type SnapshotVisit = {
+      endpoint: TypedDependencyEndpoint;
+      activation?: TypedDependencyActivation;
+      span: DslSpan | null;
+    };
+    const pending: SnapshotVisit[] = [];
+    const reached = new Map<string, SnapshotVisit[]>();
+    const implies = (
+      stronger: TypedDependencyActivation | undefined,
+      weaker: TypedDependencyActivation | undefined
+    ): boolean => {
+      if (!weaker?.guards.length) return true;
+      if (!stronger || stronger.guards.length < weaker.guards.length) return false;
+      return weaker.guards.every(assumption => stronger.guards.some(guard =>
+        guard.controllerId === assumption.controllerId && guard.branch === assumption.branch &&
+        guard.staticSelection === assumption.staticSelection && guard.controllerKind === assumption.controllerKind
+      ));
+    };
+    const enqueue = (visit: SnapshotVisit) => {
+      const id = endpointId(visit.endpoint);
+      const known = reached.get(id) ?? [];
+      // A weaker path covers all continuations of a stronger path. Evaluate
+      // this as a set of branch assignments, without changing guard order
+      // on the representative path used by controller evaluation.
+      if (known.some(prior => implies(visit.activation, prior.activation))) return;
+      reached.set(id, [...known.filter(prior => !implies(prior.activation, visit.activation)), visit]);
+      pending.push(visit);
+    };
+
+    // Register every internal seed before following feedback edges. All
+    // paths back into a seed are already covered by its empty conjunction.
+    for (const endpoint of endpointsForSnapshot(snapshot, instancePath)) {
+      if (endpointBelongsToInstance(endpoint, snapshot, instancePath)) enqueue({ endpoint, span: null });
+    }
     while (pending.length > 0) {
       const current = pending.pop()!;
       const currentId = endpointId(current.endpoint);
-      const visitKey = `${currentId}:${JSON.stringify(current.activation?.guards ?? [])}`;
-      if (visited.has(visitKey)) continue;
-      visited.add(visitKey);
+      if (!reached.get(currentId)?.includes(current)) continue;
       for (const edge of dependentsByEndpointId.get(currentId) ?? []) {
-        const source = edge.from;
-        const activation = edge.activation
-          ? { guards: [...(current.activation?.guards ?? []), ...edge.activation.guards] }
-          : current.activation;
-        if (source.kind === "element" && !endpointBelongsToInstance(source, snapshot, instancePath)) {
-          add({
-            kind: "geometry",
-            from: source,
-            to: occurrence,
-            span: edge.span,
-            requiredness: activation?.guards.length ? "conditional" : "required",
-            ...(activation ? { activation } : {})
-          }, undefined, true);
-        }
-        pending.push({ endpoint: source, activation });
+        const activation = extendSnapshotActivation(current.activation, edge.activation);
+        if (activation === null) continue;
+        enqueue({ endpoint: edge.from, activation, span: edge.span });
       }
+    }
+    for (const visits of reached.values()) for (const { endpoint: source, activation, span } of visits) {
+      if (source.kind !== "element" || endpointBelongsToInstance(source, snapshot, instancePath)) continue;
+      add({
+        kind: "geometry",
+        from: source,
+        to: occurrence,
+        span,
+        requiredness: activation?.guards.length ? "conditional" : "required",
+        ...(activation ? { activation } : {})
+      }, undefined, true);
     }
   }
 
