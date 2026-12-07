@@ -74,6 +74,24 @@ describe("#1939 selected scalar inspection through production Rust stdio", () =>
       expect(evaluationPayloadToResult({ ...inspected, inspectionResult: corrupted }).inspectionResult).toBeUndefined();
       expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: selector }).inspectionResult)
         .toEqual(expected);
+      const operand = {
+        ...selector,
+        targetPath: [{ role: "argument", index: 0 }, { role: "left" }],
+        targetSpan: { start: 27, end: 28 }
+      };
+      const actualOperand = (await rust.evaluateInput({ ...input, inspectionSelector: operand as ScalarInspectionSelector })).inspectionResult;
+      expect(actualOperand?.status).toBe("ok");
+      if (actualOperand?.status === "ok") expect(actualOperand.nodes.map(row => row.value.value)).toEqual([100]);
+      for (const extra of [{ extra: true }, { "\n": '"\\\n'.repeat(67_000) }]) {
+        const malformedRole = {
+          ...operand, targetPath: [{ role: "argument", index: 0 }, { role: "left", ...extra }]
+        };
+        const rejectedRole = await rust.evaluateInput({
+          ...input, inspectionSelector: malformedRole as unknown as ScalarInspectionSelector
+        });
+        expect.soft(rejectedRole).not.toHaveProperty("inspectionResult");
+        expect.soft(rejectedRole).toEqual(baseline);
+      }
       const wrongMode: ScalarInspectionSelector = ordered
         ? { ...address, mode: "ordinary" }
         : { ...address, mode: "ordered", versionId: proof.versionId, statementId: proof.statementId };

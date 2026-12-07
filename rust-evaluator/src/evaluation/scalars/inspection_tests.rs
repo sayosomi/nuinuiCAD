@@ -122,3 +122,36 @@ fn applies_conservative_json_boundary_before_retaining_wire_rows() {
         }
     }
 }
+
+#[test]
+fn raw_roles_are_closed_before_selector_deserialization_or_budgeting() {
+    let selector_for = |role: Value| {
+        json!({
+            "mode": "ordinary", "bindingId": "source", "sourceOrder": 1,
+            "rootSpan": {"start": 1, "end": 4}, "targetSpan": {"start": 1, "end": 2},
+            "targetPath": [role]
+        })
+    };
+    for role in ["left", "right", "operand", "expression"] {
+        assert!(InspectionSelector::parse(&selector_for(json!({"role": role}))).is_some());
+        assert!(
+            InspectionSelector::parse(&selector_for(json!({"role": role, "extra": true})))
+                .is_none()
+        );
+        assert!(
+            InspectionSelector::parse(&selector_for(json!({"role": role, "index": 0}))).is_none()
+        );
+    }
+    assert!(
+        InspectionSelector::parse(&selector_for(json!({"role": "argument", "index": 0}))).is_some()
+    );
+    for malformed in [
+        json!({"role": "argument"}),
+        json!({"role": "argument", "index": 0.5}),
+        json!({"role": "argument", "index": 20_000}),
+        json!({"role": "argument", "index": 0, "extra": true}),
+        json!({"role": "left", "\n": "\"\\\n".repeat(67_000)}),
+    ] {
+        assert!(InspectionSelector::parse(&selector_for(malformed)).is_none());
+    }
+}

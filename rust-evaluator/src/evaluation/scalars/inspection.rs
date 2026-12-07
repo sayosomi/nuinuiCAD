@@ -48,6 +48,25 @@ enum Role {
     Argument { index: usize },
 }
 
+impl Role {
+    // Validate the original map before budgeting or deserializing the
+    // selector. An internally tagged Serde unit visitor may ignore extras.
+    fn from_closed_json(input: &Value) -> Option<Self> {
+        let fields = input.as_object()?;
+        match (fields.get("role")?.as_str()?, fields.len()) {
+            ("operand", 1) => Some(Self::Operand),
+            ("left", 1) => Some(Self::Left),
+            ("right", 1) => Some(Self::Right),
+            ("expression", 1) => Some(Self::Expression),
+            ("argument", 2) => {
+                let index = usize::try_from(fields.get("index")?.as_u64()?).ok()?;
+                (index < MAX_NODES).then_some(Self::Argument { index })
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Span {
@@ -178,7 +197,7 @@ impl InspectionSelector {
         }
         let mut path = 2;
         for (index, raw) in route.iter().enumerate() {
-            path = append_role_bound(path, Role::deserialize(raw).ok()?, index > 0)?;
+            path = append_role_bound(path, Role::from_closed_json(raw)?, index > 0)?;
             if path > MAX_BYTES {
                 return None;
             }
@@ -190,10 +209,6 @@ impl InspectionSelector {
         if selector.source_order as u64 > MAX_SAFE_INTEGER
             || selector.root_span.end as u64 > MAX_SAFE_INTEGER
             || !selector.root_span.contains(selector.target_span)
-            || selector
-                .target_path
-                .iter()
-                .any(|role| matches!(role, Role::Argument { index } if *index >= MAX_NODES))
         {
             return None;
         }
