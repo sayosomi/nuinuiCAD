@@ -1534,7 +1534,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return currentHostSource
       ? {
           documentVersion: expectedDocumentVersion,
-          normalizedSource: currentHostSource.source.normalizedSource
+          normalizedSource: currentHostSource.source.normalizedSource,
+          hostDocumentUri: currentHostSource.source.hostDocumentUri
         }
       : null;
   }, [currentHostSourceAuthorityFor]);

@@ -10,7 +10,7 @@ import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload"
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import { worldToScreen } from "../../src/components/canvasViewport";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { realpathSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -53,6 +53,7 @@ import {
   CANVAS_GRID_SPACING_SETTING
 } from "../../src/components/canvasGrid";
 import type { ExtensionToVscodeMessage, VscodeCanvasObservationSnapshot, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
+import { useVSCodeCoordinatePointConversionSession } from "../../src/vscode/useVSCodeCoordinatePointConversionSession";
 import { setVscodeWebviewApi, vscodeWebviewApi } from "../../src/vscode/vscodeWebviewApiContext";
 import * as referencePickCandidatesModule from "../../src/model/referencePickCandidates";
 import { OutputPreviewApp } from "../../src/vscode/OutputPreviewApp";
@@ -12785,6 +12786,117 @@ describe("VS Code production document lifecycle", () => {
       canvasBasePick: true,
       targetIds: [targetId]
     })));
+  });
+
+  it.each([
+    ["caret", "pending", true],
+    ["editor", "pending", false],
+    ["caret", "active", true],
+    ["editor", "active", false]
+  ] as const)("#1914 retires a dispatched Source Pick: %s, %s evaluation, cancel delivered=%s", async (change, phase, deliverCancel) => {
+    const source = "nui 1\npoint Base = coordinate(x: 10, y: 20)\npoint Target = coordinate(x: 13, y: 24)";
+    const path = "/tmp/coordinate-conversion-retirement.nui";
+    const document = documentFor(path, `file://${path}`, source);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const caret = { line: 2, character: source.split("\n")[2]!.indexOf("Target") };
+    editor.selection = { active: caret, anchor: caret, start: caret, end: caret };
+    setup(false, editor, [document]);
+    mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string }[]) =>
+      items.find(item => item.kind === "canvas")
+    );
+
+    await commandHandlerFor("nuinuiCAD.convertPointToXYOffset")?.();
+    const panel = mocks.panels.at(-1)!;
+    const [handler] = panel.webview.onDidReceiveMessage.mock.calls[0]!;
+    const incarnationId = await confirmRawCanvasIncarnation(panel, handler);
+    const ready = { type: "webviewAuthoritativeDocumentReady", documentVersion: 1, incarnationId };
+    await handler(ready);
+    await panel.webview.onDidReceiveMessage.mock.calls[1]![0](ready);
+    const start = panel.webview.postMessage.mock.calls.map(([message]) => message)
+      .find(message => message.type === "coordinatePointConversionStart") as Extract<
+        ExtensionToVscodeMessage, { type: "coordinatePointConversionStart" }
+      >;
+    expect(start).toMatchObject({ origin: "source", canvasBasePick: true });
+
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const local = useCadDocumentStore.getState();
+    const evaluation = evaluateElementsReference(local.doc.document.elements,
+      buildEvaluationOptions({ compiledDocument: local.doc, evaluationLimitIndex: undefined }));
+    let evaluationIsCurrent = phase === "active";
+    const writes: Array<Promise<unknown>> = [];
+    const postCanvasCommit = vi.fn((operationId?: number, coordinatePointConversionRequestId?: number) => {
+      const { sourceText, sourceUpdate } = useCadDocumentStore.getState();
+      if (sourceUpdate.kind !== "model-patch") throw new Error("expected the conversion's model patch");
+      writes.push(handler({
+        type: "canvasCommit", mutationKind: "model-patch", expectedDocumentVersion: 1,
+        hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
+        operationId, coordinatePointConversionRequestId, sourceText,
+        splices: sourceUpdate.splices
+      }));
+    });
+    const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
+      api: { postMessage: message => { void handler(message); } },
+      currentAuthorityFor: () => ({ documentVersion: 1, normalizedSource: source,
+        hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)) }),
+      currentContextFor: () => ({
+        document: { sourceText: source, doc: local.doc, docText: local.docText, diagnostics: local.diagnostics,
+          bindingIssueDiagnostics: local.bindingIssueDiagnostics, typedDependencyGraph: local.typedDependencyGraph },
+        source: { normalizedSource: source, sourceRevision: local.doc.statementMap.sourceRevision },
+        evaluation, evaluationIsCurrent
+      }),
+      postCanvasCommit
+    }));
+    const deliver = (message: unknown) => act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data: JSON.parse(JSON.stringify(message)) }));
+    });
+    try {
+      deliver(start);
+      expect(hook.result.current.session !== null).toBe(phase === "active");
+      if (change === "editor") {
+        const second = editorFor(document);
+        mocks.activeTextEditor = second;
+        emitActiveEditorChange(second);
+        mocks.activeTextEditor = editor;
+        emitActiveEditorChange(editor);
+      } else {
+        const other = { line: 1, character: 7 };
+        editor.selection = { active: other, anchor: other, start: other, end: other };
+        for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+        editor.selection = { active: caret, anchor: caret, start: caret, end: caret };
+        for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+      }
+      const cancel = panel.webview.postMessage.mock.calls.map(([message]) => message)
+        .find(message => message.type === "coordinatePointConversionCancel");
+      if (deliverCancel && cancel) deliver(cancel);
+      evaluationIsCurrent = true;
+      hook.rerender();
+      deliver(start); // An in-flight duplicate must not revive a cancelled request.
+      if (hook.result.current.session) {
+        act(() => hook.result.current.setQuery("Base"));
+        act(() => hook.result.current.confirm());
+      }
+      await Promise.all(writes);
+      const result = panel.webview.postMessage.mock.calls.map(([message]) => message)
+        .find(message => message.type === "canvasCommitResult");
+      if (deliverCancel) {
+        expect(postCanvasCommit).not.toHaveBeenCalled();
+        expect(hook.result.current.session).toBeNull();
+      } else {
+        // Intentionally hold cancellation in transport until after confirmation.
+        expect(postCanvasCommit).toHaveBeenCalledOnce();
+        expect(result).toMatchObject({ status: "rejected", documentVersion: 1 });
+      }
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(source);
+      expect(cancel).toMatchObject({ requestId: start.requestId });
+    } finally {
+      hook.unmount();
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+    }
   });
 
   it("keeps the explicit Canvas conversion commit connected to one terminal result", async () => {

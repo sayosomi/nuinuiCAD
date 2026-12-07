@@ -822,11 +822,7 @@ export const activate = (
   let refreshNativeColorProvider: () => void = () => undefined;
   let canvasFreePointAtPointerFeature: VscodeCanvasFreePointAtPointerFeature | null = null;
   let coordinatePointConversionOutputChannel: vscode.OutputChannel | null = null;
-  let handleCoordinatePointConversionCommitStart: (
-    document: vscode.TextDocument,
-    requestId: number,
-    operationId: number
-  ) => void = () => undefined;
+  let handleCoordinatePointConversionCommitStart: VscodeCoordinatePointConversionFeature["handleCommitStart"] = () => false;
   let handleCoordinatePointConversionDocumentChange = (_document: vscode.TextDocument): void => { void _document; };
   let handleCoordinatePointConversionDocumentClose = (_document: vscode.TextDocument): void => { void _document; };
   let handleInlineModuleCanvasTargetsPublication: VscodeInlineModuleCommandFeature["handleCanvasTargetsPublication"] = () => undefined;
@@ -3445,13 +3441,17 @@ export const activate = (
     if (message.operationId !== undefined && message.coordinatePointConversionRequestId === undefined) {
       canvasFreePointAtPointerFeature?.markCanvasEdit(message.operationId);
     }
-    if (message.coordinatePointConversionRequestId !== undefined && message.operationId !== undefined) {
-      handleCoordinatePointConversionCommitStart(
-        session.document,
-        message.coordinatePointConversionRequestId,
-        message.operationId,
-        normalizedSourceFor(message.sourceText)
-      );
+    if (message.coordinatePointConversionRequestId !== undefined &&
+        (message.operationId === undefined || !handleCoordinatePointConversionCommitStart(
+          document,
+          session.panel,
+          message.coordinatePointConversionRequestId,
+          message.operationId,
+          normalizedSourceFor(message.sourceText)
+        ))) {
+      resync(session);
+      postCanvasCommitResult(session, message, "rejected");
+      return;
     }
     let editResult: Thenable<boolean>;
     try {
