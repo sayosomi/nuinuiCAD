@@ -687,3 +687,36 @@ describe("#2095 Instance own boolean options", () => {
       .toMatchObject({ kind: "edit", plan: { edit: { from: callee, expectedText: "false", newText: "true" } } });
   });
 });
+
+it.each([
+  "instance One(enabled: true, visible:) = M()",
+  "instance One(\n  enabled: true,\n  visible:\n) = M()",
+  "instance One(enabled:, visible: true) = M()",
+])("#2095 refuses a valid gate in the same incomplete statement (%s)", invocation => {
+  const normalizedSource = ["nui 1", "module M() {", "}", invocation].join("\n");
+  const compiled = compile(normalizedSource, 8);
+  const errors = compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error");
+  expect(errors).toEqual(expect.arrayContaining([
+    expect.objectContaining({ code: "missing-attribute-value" })
+  ]));
+  const start = normalizedSource.indexOf("true") + 1;
+  expect(queryDslSourceValueStepIntent({
+    source: { normalizedSource, sourceRevision: 8 },
+    semantic: { sourceRevision: 8, compiled },
+    selections: [{ start, end: start }], direction: 1
+  }).kind).not.toMatch(/edit|native/);
+});
+
+it("#2095 still steps a complete Instance beside an unrelated incomplete statement", () => {
+  const normalizedSource = "nui 1\nmodule M() {\n}\ninstance Broken(visible:) = M()\ninstance Good(enabled: true) = M()";
+  const compiled = compile(normalizedSource, 8);
+  expect(compiled.diagnostics).toEqual(expect.arrayContaining([
+    expect.objectContaining({ code: "missing-attribute-value" })
+  ]));
+  const start = normalizedSource.indexOf("true");
+  expect(queryDslSourceValueStepIntent({
+    source: { normalizedSource, sourceRevision: 8 },
+    semantic: { sourceRevision: 8, compiled },
+    selections: [{ start, end: start + 4 }], direction: -1
+  })).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: start + 4, expectedText: "true", newText: "false" } } });
+});

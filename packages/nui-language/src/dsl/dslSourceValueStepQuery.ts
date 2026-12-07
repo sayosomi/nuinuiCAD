@@ -495,7 +495,18 @@ export const queryDslSourceValueStepIntent = (
     }
     const instance = compiled.moduleSemanticAnalysis?.instances.find(instance => instance.statementIndex === index);
     if (!instance?.callee || instance.calleeResolution !== "resolved") return { kind: "none", needsGraph: true };
-    if (optionSpan) return finiteAt(optionSpan, ["false", "true"]);
+    if (optionSpan) {
+      // A missing sibling value has no physical segments. Scope the line
+      // fallback to this invocation, so other commands and statements keep
+      // their existing diagnostic behavior.
+      if (compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
+          diagnostic.physicalSpan?.segments.length === 0 &&
+          diagnostic.line >= statement.documentRange.startLine &&
+          diagnostic.line <= statement.documentRange.endLine)) {
+        return { kind: "noop" };
+      }
+      return finiteAt(optionSpan, ["false", "true"]);
+    }
     const definition = instance.callee.definition ??
       compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity) ??
       (!instance.callee.definitionDocumentId ||
