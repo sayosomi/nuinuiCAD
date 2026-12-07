@@ -15829,77 +15829,87 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     }), 1);
   });
 
-  it("#2091 superseded local F12 cannot open a tab or displace the newer focus guard", async () => {
-    const source = "nui 1\npoint Old = coordinate(x: 0, y: 0)\npoint New = coordinate(x: 10, y: 0)";
-    const doc = documentFor("/tmp/f12-overlap.nui", "file:///tmp/f12-overlap.nui", source);
-    const editor = editorFor(doc);
-    editor.viewColumn = 3;
-    const completions: (() => void)[] = [];
-    const resolveDefinition = vi.fn(() => new Promise<{ handled: false }>(resolve => {
-      completions.push(() => resolve({ handled: false }));
-    }));
-    mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
-      onDiagnosticsChanged: vi.fn(),
-      canvasSourceDefinitionFor: resolveDefinition
-    };
-    setup(false, editor, [doc]);
-    const panel = openPanelFor(editor);
-    const canvasInput = mocks.activeTabInput;
-    const sourceInput = new mocks.TabInputText(doc.uri);
-    const canvasGroup = Object.assign(mockTabGroup(1, true), { tabs: [{ input: canvasInput }] });
-    const sourceGroup = Object.assign(mockTabGroup(3, true), { tabs: [{ input: sourceInput }] });
-    mocks.visibleTextEditors = [];
-    mocks.tabGroupsForDefinition = [sourceGroup, canvasGroup];
-    const other = documentFor("/tmp/f12-other.nui", "file:///tmp/f12-other.nui", source);
-    const focusSource = () => {
-      mocks.activeTabColumn = 3;
-      mocks.activeTabInput = sourceInput;
-      mocks.activeTextEditor = editor;
-      panel.active = false;
+  it.each(["inactive", "visible"] as const)(
+    "#2091 superseded local F12 cannot open a $0 tab or displace the newer focus guard",
+    async (placementAtOldCompletion) => {
+      const source = "nui 1\npoint Old = coordinate(x: 0, y: 0)\npoint New = coordinate(x: 10, y: 0)";
+      const doc = documentFor("/tmp/f12-overlap.nui", "file:///tmp/f12-overlap.nui", source);
+      const editor = editorFor(doc);
+      editor.viewColumn = 3;
+      const completions: (() => void)[] = [];
+      const resolveDefinition = vi.fn(() => new Promise<{ handled: false }>(resolve => {
+        completions.push(() => resolve({ handled: false }));
+      }));
+      mocks.multiDocumentHost = {
+        diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
+        onDiagnosticsChanged: vi.fn(),
+        canvasSourceDefinitionFor: resolveDefinition
+      };
+      setup(false, editor, [doc]);
+      const panel = openPanelFor(editor);
+      const canvasInput = mocks.activeTabInput;
+      const sourceInput = new mocks.TabInputText(doc.uri);
+      const canvasGroup = Object.assign(mockTabGroup(1, true), { tabs: [{ input: canvasInput }] });
+      const sourceGroup = Object.assign(mockTabGroup(3, true), { tabs: [{ input: sourceInput }] });
+      mocks.visibleTextEditors = [];
+      mocks.tabGroupsForDefinition = [sourceGroup, canvasGroup];
+      const other = documentFor("/tmp/f12-other.nui", "file:///tmp/f12-other.nui", source);
+      const focusSource = () => {
+        mocks.activeTabColumn = 3;
+        mocks.activeTabInput = sourceInput;
+        mocks.activeTextEditor = editor;
+        panel.active = false;
+        emitTabsChange();
+        emitActiveEditorChange(editor);
+      };
+      let completeNative!: () => void;
+      mocks.showTextDocument.mockImplementationOnce(() => new Promise(resolve => {
+        completeNative = () => { focusSource(); resolve(editor); };
+      })).mockResolvedValue(editor);
+      let completeUnfold: (() => void) | undefined;
+      const execute = mocks.executeCommand.getMockImplementation();
+      mocks.executeCommand.mockImplementation((...args) => args[0] === "editor.unfold" && !completeUnfold
+        ? new Promise<void>(resolve => { completeUnfold = resolve; })
+        : execute?.(...args));
+      const navigate = (name: "Old" | "New") => {
+        commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
+        const request = [...panel.webview.postMessage.mock.calls].reverse().find(([m]) => m?.type === "canvasSourceDefinitionRequest")?.[0] as { requestId: number };
+        const from = source.indexOf(name);
+        return messageHandlerFor(panel)({
+          type: "canvasSourceDefinitionResult", requestId: request.requestId, documentVersion: 1,
+          runtimeElementId: name, range: { from, to: from + name.length }
+        });
+      };
+      const old = navigate("Old");
+      const latest = navigate("New");
+      await vi.waitFor(() => expect(completions).toHaveLength(2));
+      completions[1]!();
+      await vi.waitFor(() => expect(completeNative).toBeDefined());
+      if (placementAtOldCompletion === "visible") {
+        completeNative();
+        await vi.waitFor(() => expect(completeUnfold).toBeDefined());
+        // Native activation of the newer request also makes its Source editor visible.
+        mocks.visibleTextEditors = [editor];
+      }
+      completions[0]!();
+      await old;
+      if (placementAtOldCompletion === "inactive") {
+        completeNative();
+        await vi.waitFor(() => expect(completeUnfold).toBeDefined());
+      }
+      expect(editor.selection.active).toMatchObject(doc.positionAt(source.indexOf("New")));
+      mocks.activeTabColumn = 1;
+      mocks.activeTabInput = new mocks.TabInputText(other.uri);
+      mocks.activeTextEditor = editorFor(other);
       emitTabsChange();
-      emitActiveEditorChange(editor);
-    };
-    let completeNative!: () => void;
-    mocks.showTextDocument.mockImplementationOnce(() => new Promise(resolve => {
-      completeNative = () => { focusSource(); resolve(editor); };
-    })).mockResolvedValue(editor);
-    let completeUnfold!: () => void;
-    const execute = mocks.executeCommand.getMockImplementation();
-    mocks.executeCommand.mockImplementation((...args) => args[0] === "editor.unfold"
-      ? new Promise<void>(resolve => { completeUnfold = resolve; })
-      : execute?.(...args));
-    const navigate = (name: "Old" | "New") => {
-      commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
-      const request = [...panel.webview.postMessage.mock.calls].reverse().find(([m]) => m?.type === "canvasSourceDefinitionRequest")?.[0] as { requestId: number };
-      const from = source.indexOf(name);
-      return messageHandlerFor(panel)({
-        type: "canvasSourceDefinitionResult", requestId: request.requestId, documentVersion: 1,
-        runtimeElementId: name, range: { from, to: from + name.length }
+      focusSource();
+      completeUnfold!();
+      await latest;
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(doc, {
+        viewColumn: 3, preserveFocus: false, preview: false
       });
-    };
-    const old = navigate("Old");
-    const latest = navigate("New");
-    await vi.waitFor(() => expect(completions).toHaveLength(2));
-    completions[1]!();
-    await vi.waitFor(() => expect(completeNative).toBeDefined());
-    completions[0]!();
-    await old;
-    completeNative();
-    await vi.waitFor(() => expect(completeUnfold).toBeDefined());
-    expect(editor.selection.active).toMatchObject(doc.positionAt(source.indexOf("New")));
-    mocks.activeTabColumn = 1;
-    mocks.activeTabInput = new mocks.TabInputText(other.uri);
-    mocks.activeTextEditor = editorFor(other);
-    emitTabsChange();
-    focusSource();
-    completeUnfold();
-    await latest;
-    expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(doc, {
-      viewColumn: 3, preserveFocus: false, preview: false
+      expect(editor.revealRange).not.toHaveBeenCalled();
     });
-    expect(editor.revealRange).not.toHaveBeenCalled();
-  });
 
   it("falls back to the current root Source range when the multi-document host declines ownership", async () => {
     const source = "nui 1\npoint Root = coordinate(x: 0, y: 0)";

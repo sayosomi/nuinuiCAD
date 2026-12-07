@@ -3285,14 +3285,14 @@ export const activate = (
       session.document.version !== message.documentVersion
     ) return;
 
-    const inactiveTransferRequestIsCurrent = () =>
+    const sourceDefinitionRequestIsCurrent = () =>
       nextNavigationRequestId === message.requestId + 1 &&
       sessions.get(session.documentUri, "canvas") === session &&
       session.document.version === message.documentVersion &&
       session.inFlightCanvasHistory === null && canvasHistoryHandoffSession === null;
     const beginInactiveTransfer = (document: vscode.TextDocument, placement: CanvasDefinitionPlacement) => {
       // A delayed Host lookup must not open Source or replace a newer focus guard.
-      if (!placement.group || !inactiveTransferRequestIsCurrent()) return undefined;
+      if (!placement.group || !sourceDefinitionRequestIsCurrent()) return undefined;
       const focus = generatedDefinitionFocusFor(session.panel);
       if (!focus?.beginTransfer(document, placement)) return undefined;
       inactiveDefinitionTransfer = { requestId: message.requestId, focus };
@@ -3322,10 +3322,7 @@ export const activate = (
         const target = resolved.value;
         const redirected = target.revalidateSourceAuthority;
         const rootSource = target.sourceIdentity.kind === "root-current" ? session.document.getText() : undefined;
-        const requestIsCurrent = () => session.document.version === message.documentVersion &&
-          sessions.get(session.documentUri, "canvas") === session &&
-          nextNavigationRequestId === message.requestId + 1 &&
-          session.inFlightCanvasHistory === null && canvasHistoryHandoffSession === null &&
+        const requestIsCurrent = () => sourceDefinitionRequestIsCurrent() &&
           (rootSource === undefined || (session.document.getText() === rootSource &&
             matchesOpenCanvasDefinitionRoot(session, target)));
         let targetDocument = session.document;
@@ -3397,13 +3394,13 @@ export const activate = (
       }
     }
 
-    if (!message.range || !normalizedRangeIsSafe(session.document, message.range)) return;
+    // The Host can decline after a newer request already showed Source.
+    // Check ownership before selecting any placement, not just inactive reuse.
+    if (!sourceDefinitionRequestIsCurrent() || !message.range ||
+        !normalizedRangeIsSafe(session.document, message.range)) return;
     const placement = canvasDefinitionPlacementFor(session.document);
     const focus = beginInactiveTransfer(session.document, placement);
     if (placement.group && !focus) return;
-    const requestIsCurrent = () => sessions.get(session.documentUri, "canvas") === session &&
-      session.document.version === message.documentVersion &&
-      (!focus || inactiveTransferRequestIsCurrent());
     const range = vscodeRangeForNormalized(session.document, session.document.getText(), message.range);
     let editor: vscode.TextEditor | undefined;
     try {
@@ -3416,14 +3413,14 @@ export const activate = (
     } catch {
       return;
     }
-    if (!editor || !requestIsCurrent() || (focus && !focus.bindSource(editor))) return;
+    if (!editor || !sourceDefinitionRequestIsCurrent() || (focus && !focus.bindSource(editor))) return;
     if (placement.group) editor.selection = new vscode.Selection(range.start, range.start);
     try {
       await vscode.commands.executeCommand("editor.unfold");
     } catch {
       return;
     }
-    if (!requestIsCurrent() || focus?.observe() === false) return;
+    if (!sourceDefinitionRequestIsCurrent() || focus?.observe() === false) return;
     canvasFreePointAtPointerFeature?.setExplicitSourceAuthoringPosition(session.document, {
       documentVersion: message.documentVersion,
       line: range.start.line,
