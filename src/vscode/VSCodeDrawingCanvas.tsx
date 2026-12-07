@@ -2140,6 +2140,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           key={referenceCopy.popup!.id}
           viewportSize={viewportSize}
           visibleTopInset={layout.canvasModeChromeHeight}
+          selectionAnchor={layout.referenceCopyAnchorFor?.(referenceCopy.popup!.proof.identity.runtimeElementId)}
           focusRef={canvasFocusRef}
           restoreFocus={restoreReferenceCopyFocus}
           elementId={referenceCopy.popup!.proof.identity.runtimeElementId}

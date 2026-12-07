@@ -1399,6 +1399,189 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(edit).not.toHaveBeenCalled();
   });
 
+  it("#2054 places Reference Copy by the confirmed ordinary and generated Canvas identity", async () => {
+    const source = [
+      "nui 1",
+      "point Left = coordinate(x: -170, y: 80)",
+      "for i in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+      "  point Mark = coordinate(x: -140 + i * 140, y: -40)",
+      "}",
+      "point Right = coordinate(x: 170, y: 80)",
+      "line Crossing = segment(start: (-170, -40), end: (-110, -40))"
+    ].join("\n");
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const doc = useCadDocumentStore.getState();
+    const evaluation = evaluateElements(doc.elements, buildEvaluationOptions({
+      compiledDocument: doc.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const canvasRef = createRef<VSCodeDrawingCanvasHandle>();
+    const focusRef = createRef<HTMLDivElement>();
+    const post = vi.fn<(message: CanvasReferenceCopyFromWebview) => void>();
+    const ui = useCadUiStore.getState();
+    ui.setShowCanvasPoints(true);
+    ui.setCanvasViewport({ panX: 0, panY: 0, zoom: 1 });
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+      const popup = this.classList.contains("reference-pick-candidate-tree");
+      const width = popup ? 100 : 500, height = popup ? 80 : 400;
+      return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: height, width, height, toJSON: () => ({}) };
+    });
+    const view = render(<VSCodeDrawingCanvas
+      ref={canvasRef}
+      evaluation={evaluation}
+      evaluationState={evaluationState(evaluation, doc.compiledDocumentRevision, doc.compiledDocumentRevision)}
+      canvasFocusRef={focusRef}
+      documentVersion={5}
+      hostRootDocumentId="file:///root.nui"
+      surfaceFeedbackIncarnationId="canvas-incarnation"
+      postCanonicalSourceText={vi.fn()}
+      postCanvasReferenceCopy={post}
+      isCanvasReferenceCopyAuthorityCurrent={identity => identity.normalizedSource === source}
+      currentReferencePickAuthorityFor={() => null}
+    />);
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const ids = new Map((evaluation.forGroupGeneratedRows ?? []).map(row => {
+      const point = evaluation.computedGeometry.get(row.generatedElementId);
+      if (point?.kind !== "point") throw new Error("Expected a generated Mark");
+      return [point.x, row.generatedElementId] as const;
+    }));
+    expect([...ids.keys()]).toEqual([-140, 0, 140]);
+    const cases = [
+      { x: -170, y: 80, id: doc.elements.find(item => item.name === "Left")!.id },
+      ...[-140, 0, 140].map(x => ({ x, y: -40, id: ids.get(x)! })),
+      { x: 170, y: 80, id: doc.elements.find(item => item.name === "Right")!.id }
+    ];
+    const { canvasViewport: originalViewport } = useCadUiStore.getState();
+    const originalHistory = useCadDocumentStore.getState().past;
+    const lefts: number[] = [];
+    for (const [index, target] of cases.entries()) {
+      const point = worldToScreen(target, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+      if (index === 0 || index === cases.length - 1) {
+        await act(async () => useCadUiStore.getState().setSelectedElementId(target.id));
+      } else {
+        // Use an off-center hit to distinguish click position from the bounds center.
+        clickRenderedGeometry(viewport, { clientX: point.x + 3, clientY: point.y }, 200 + index);
+        if (index === 1) {
+          const row = [...viewport.querySelectorAll<HTMLButtonElement>(".canvas-overlap-candidate-menu--ordinary button")]
+            .find(item => item.id === `canvas-overlap-candidate-${target.id}`);
+          expect(row).toBeDefined();
+          fireEvent.click(row!);
+        }
+      }
+      const findProof = () => post.mock.calls.map(([message]) => message).reverse().find(
+        (message): message is Extract<CanvasReferenceCopyFromWebview, { type: "canvasReferenceCopyProof"; identity: CanvasReferenceCopyIdentity }> =>
+          message.type === "canvasReferenceCopyProof" && message.identity?.runtimeElementId === target.id
+      );
+      await waitFor(() => expect(findProof()).toBeDefined());
+      const proof = findProof();
+      if (!proof?.localLeaves || proof.localLeaves.length < 2) throw new Error(`Missing authorized copy candidates for figure ${index}`);
+      act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+        type: "canvasReferenceCopyProofResult", generation: proof.generation, leaves: proof.localLeaves!,
+      }));
+      // A separate right-click does not rebind the selected figure.
+      fireEvent.contextMenu(viewport, { clientX: 481, clientY: 21 });
+      act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+        type: "canvasReferenceCopyOpen", generation: proof.generation, requestId: 300 + index
+      }));
+      const popup = view.container.querySelector<HTMLElement>(".reference-pick-candidate-tree")!;
+      expect(popup).toBeTruthy();
+      lefts.push(Number.parseFloat(popup.style.left));
+      fireEvent.keyDown(screen.getByRole("tree"), { key: "Escape" });
+      expect(view.container.querySelector(".reference-pick-candidate-tree")).toBeNull();
+    }
+    // Authored x=80/420 use the current bound center. Generated x=113/253/393
+    // retain the exact confirmed hit. Width is mocked at 100px: flip if needed.
+    expect(lefts).toEqual([92, 125, 265, 281, 308]);
+    expect(useCadUiStore.getState().canvasViewport).toEqual(originalViewport);
+
+    const leftTarget = cases[0]!;
+    const rightTarget = cases.at(-1)!;
+    const proofFor = (id: string) => post.mock.calls.map(([message]) => message).reverse().find(
+      (message): message is Extract<CanvasReferenceCopyFromWebview, { type: "canvasReferenceCopyProof"; identity: CanvasReferenceCopyIdentity }> =>
+        message.type === "canvasReferenceCopyProof" && message.identity?.runtimeElementId === id
+    );
+    const popupForSelection = async (requestId: number, expected: [string, string], rightClickOther = false) => {
+      await waitFor(() => expect(proofFor(leftTarget.id)?.localLeaves?.length).toBeGreaterThan(1));
+      const proof = proofFor(leftTarget.id)!;
+      const before = useCadUiStore.getState();
+      const documentBefore = useCadDocumentStore.getState();
+      const writes = post.mock.calls.filter(([message]) => message.type === "canvasReferenceCopyLeaf").length;
+      act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+        type: "canvasReferenceCopyProofResult", generation: proof.generation, leaves: proof.localLeaves!,
+      }));
+      if (rightClickOther) {
+        // The other circle is actually rendered at the right-click location.
+        const other = [...viewport.querySelectorAll<SVGCircleElement>(".drawing-overlay circle")]
+          .find(circle => circle.getAttribute("cx") === "420" && circle.getAttribute("cy") === "120");
+        expect(other).toBeDefined();
+        fireEvent.contextMenu(other!, { button: 2, clientX: 420, clientY: 120 });
+        expect(useCadUiStore.getState().selectedElementId).toBe(leftTarget.id);
+        expect(proofFor(leftTarget.id)?.generation).toBe(proof.generation);
+      }
+      act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+        type: "canvasReferenceCopyOpen", generation: proof.generation, requestId
+      }));
+      const popup = view.container.querySelector<HTMLElement>(".reference-pick-candidate-tree");
+      expect([popup?.style.left, popup?.style.top]).toEqual(expected);
+      fireEvent.keyDown(screen.getByRole("tree"), { key: "Escape" });
+      expect(view.container.querySelector(".reference-pick-candidate-tree")).toBeNull();
+      expect(useCadUiStore.getState().selectedElementIds).toBe(before.selectedElementIds);
+      expect(useCadUiStore.getState().canvasViewport).toBe(before.canvasViewport);
+      expect(useCadDocumentStore.getState().sourceText).toBe(documentBefore.sourceText);
+      expect(useCadDocumentStore.getState().past).toBe(documentBefore.past);
+      expect(useCadDocumentStore.getState().selectionPast).toBe(documentBefore.selectionPast);
+      expect(post.mock.calls.filter(([message]) => message.type === "canvasReferenceCopyLeaf")).toHaveLength(writes);
+    };
+
+    // Authored left center=(80,120), confirmed hit=(83,120). A right-click
+    // on the actual right circle at (420,120) must not steal its anchor.
+    await act(async () => clickRenderedGeometry(viewport, { clientX: 83, clientY: 120 }, 260));
+    expect(useCadUiStore.getState().selectedElementId).toBe(leftTarget.id);
+    await popupForSelection(390, ["95px", "132px"], true);
+
+    // Keep exactly the same selection; now its center=(206,104), distinct
+    // from both old screen pixels and a reprojected off-center click.
+    act(() => useCadUiStore.getState().setCanvasViewport({ panX: 160, panY: 0, zoom: 1.2 }));
+    expect(useCadUiStore.getState().selectedElementId).toBe(leftTarget.id);
+    await popupForSelection(391, ["218px", "116px"]);
+
+    // A new click at (209,104) is accepted, but focus/selection history can
+    // select another figure and return to the same ID without a new click.
+    await act(async () => clickRenderedGeometry(viewport, { clientX: 209, clientY: 104 }, 261));
+    await popupForSelection(392, ["221px", "116px"]);
+    const oldGeneration = proofFor(leftTarget.id)!.generation;
+    await act(async () => {
+      useCadUiStore.getState().setSelectedElementId(rightTarget.id);
+      useCadUiStore.getState().setSelectedElementId(leftTarget.id);
+    });
+    await waitFor(() => expect(proofFor(leftTarget.id)!.generation).toBeGreaterThan(oldGeneration));
+    await popupForSelection(393, ["218px", "116px"]);
+
+    const target = cases[0]!;
+    await act(async () => useCadUiStore.getState().setSelectedElementId(target.id));
+    act(() => useCadUiStore.getState().setCanvasViewport({ panX: -100, panY: 10, zoom: 1.3 }));
+    const proof = post.mock.calls.map(([message]) => message).reverse().find(
+      (message): message is Extract<CanvasReferenceCopyFromWebview, { type: "canvasReferenceCopyProof"; identity: CanvasReferenceCopyIdentity }> =>
+        message.type === "canvasReferenceCopyProof" && message.identity?.runtimeElementId === target.id
+    );
+    if (!proof?.localLeaves) throw new Error("Expected current ordinary proof after pan and zoom");
+    act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+      type: "canvasReferenceCopyProofResult", generation: proof.generation, leaves: proof.localLeaves!
+    }));
+    act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+      type: "canvasReferenceCopyOpen", generation: proof.generation, requestId: 400
+    }));
+    // Its current bounds center is (-71,106): an authorized authored
+    // selection may be offscreen, but its popup stays in the viewport.
+    const clipped = view.container.querySelector<HTMLElement>(".reference-pick-candidate-tree");
+    expect(clipped?.style.left).toBe("12px");
+    expect(clipped?.style.top).toBe("118px");
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "Escape" });
+    expect(useCadDocumentStore.getState().past).toEqual(originalHistory);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(post.mock.calls.some(([message]) => message.type === "canvasReferenceCopyLeaf")).toBe(false);
+  });
+
   it.each([false, true])("clears a real Canvas selection on blank release, multiple=%s", (multiple) => {
     useCadDocumentStore.getState().replaceTextDocument(baseline, {
       currentFilePath: null,

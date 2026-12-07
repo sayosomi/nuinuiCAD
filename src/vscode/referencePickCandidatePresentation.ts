@@ -180,6 +180,7 @@ export type ReferencePickBrowseRow = {
   position: number;
   siblingCount: number;
   parentId?: string;
+  heading?: { id: string; label: string };
 };
 
 export const visibleReferencePickBrowseRows = (
@@ -196,3 +197,19 @@ export const visibleReferencePickBrowseRows = (
   append(roots, 1);
   return rows;
 };
+
+/** Copy keeps the canonical root as a heading, not as a selectable tree row. */
+export const visibleReferenceCopyRows = (
+  roots: readonly BrowseCandidateBranch[],
+  expanded: ReadonlySet<string>,
+  bodyLabel: string
+): ReferencePickBrowseRow[] => roots.flatMap(root => {
+  const children = root.children.map(node => {
+    if (node.kind !== "leaf" || node.property !== undefined) return node;
+    return { ...node, label: node.hit.option.reference.pointKey ?? bodyLabel };
+  });
+  return visibleReferencePickBrowseRows(children, expanded).map(row => ({
+    ...row,
+    heading: { id: root.id, label: root.label }
+  }));
+});

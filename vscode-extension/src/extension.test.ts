@@ -10,7 +10,7 @@ import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload"
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import { worldToScreen } from "../../src/components/canvasViewport";
-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { realpathSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -975,6 +975,15 @@ const enforceNativePanelLifetime = (panel: TestPanel) => {
     lateDispose();
   });
   return { access: accessedAfterDisposal, lateDispose };
+};
+
+// Copy now presents canonical identity as a static group heading. Resolve the
+// exact visible row within that group; clipboard assertions stay canonical.
+const findCopyReferenceLeaf = async (popup: HTMLElement, identity: string, label: "start" | "Body") => {
+  const group = await within(popup).findByRole("group", { name: identity, exact: true });
+  const leaf = await within(group).findByRole("treeitem", { name: label, exact: true });
+  expect(leaf).not.toHaveAttribute("aria-expanded");
+  return leaf;
 };
 
 const rawMessageHandlerFor = (panel: TestPanel) =>
@@ -2888,8 +2897,7 @@ describe("VS Code production document lifecycle", () => {
       const openAndChoose = async (literal: string, context?: object) => {
         await act(async () => { await (context ? command(context) : command()); });
         const popup = await screen.findByRole("tree", { name: "Copy Reference" });
-        await act(async () => { fireEvent.keyDown(popup, { key: "Enter" }); });
-        const leaf = await screen.findByRole("treeitem", { name: `${literal}.start`, exact: true });
+        const leaf = await findCopyReferenceLeaf(popup, literal, "start");
         await act(async () => { fireEvent.click(leaf); });
       };
       const select = async (id: string) => {
@@ -3531,8 +3539,7 @@ describe("VS Code production document lifecycle", () => {
             // A vulnerable Webview exposes the substituted choice and confirms
             // it through the actual registered clipboard command.
             const substituted = wrongReference === "ordinal" ? "Mark[1]" : "DifferentMark[2]";
-            await act(async () => { fireEvent.keyDown(popup, { key: "Enter" }); });
-            const leaf = await screen.findByRole("treeitem", { name: `${substituted}.start`, exact: true });
+            const leaf = await findCopyReferenceLeaf(popup, substituted, "start");
             await act(async () => { fireEvent.click(leaf); await Promise.all([...pending]); });
           }
           expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
@@ -4572,15 +4579,9 @@ describe("VS Code production document lifecycle", () => {
       };
       const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
       const open = async (context?: object) => act(async () => { await (context ? command(context) : command()); });
-      const chooseReference = async (literal: string) => {
+      const chooseReference = async (identity: string, label: "start" | "Body") => {
         const popup = await screen.findByRole("tree", { name: "Copy Reference" });
-        await act(async () => { fireEvent.keyDown(popup, { key: "Enter" }); });
-        const item = await vi.waitFor(() => {
-          const leaf = screen.queryAllByRole("treeitem", { name: literal, exact: true })
-            .find(row => !row.hasAttribute("aria-expanded"));
-          if (!leaf) throw Error(`missing exact selectable leaf ${literal}`);
-          return leaf;
-        });
+        const item = await findCopyReferenceLeaf(popup, identity, label);
         await act(async () => { fireEvent.click(item); });
         await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
       };
@@ -4595,11 +4596,11 @@ describe("VS Code production document lifecycle", () => {
       expect(context).toMatchObject({ webviewSection: "staleReferenceCopy", "nuinuiCAD.canvasCanCopyReference": true,
         "nuinuiCAD.canvasHasSelection": false, "nuinuiCAD.canvasCanSelectInstance": false });
       await open(context);
-      await chooseReference("Visible.start");
+      await chooseReference("Visible", "start");
       await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start"));
 
       await open();
-      await chooseReference("Visible.start");
+      await chooseReference("Visible", "start");
       await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(2));
       await open();
       fireEvent.keyDown(await screen.findByRole("tree", { name: "Copy Reference" }), { key: "Escape" });
@@ -4612,7 +4613,7 @@ describe("VS Code production document lifecycle", () => {
       await click(10, 20);
       await assertSelection(tip, "after selecting the imported point");
       await open();
-      await chooseReference("N::Tip");
+      await chooseReference("N::Tip", "Body");
       await vi.waitFor(() => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["Visible.start"], ["Visible.start"], ["N::Tip"]]));
 
       // This layer is declared and used only by the saved imported Module.

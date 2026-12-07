@@ -1,18 +1,20 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { candidateWheelDeltaFor } from "../components/canvasCandidateWheel";
+import type { ScreenPoint } from "../components/DrawingCanvasHitTest";
 import type { ViewportSize } from "../components/canvasViewport";
 import { canvasReferenceCopyPopupFits } from "./useVSCodeCanvasReferenceCopy";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
-import { referencePickBrowseTree, visibleReferencePickBrowseRows } from "./referencePickCandidatePresentation";
+import { referencePickBrowseTree, visibleReferenceCopyRows } from "./referencePickCandidatePresentation";
 import { referencePickReferenceKey } from "./referencePickProtocol";
 import { activeBrowseRow, navigateReferencePickTree, referencePickPopupCanScroll, referencePickPopupForWheel } from "./referencePickTreeNavigation";
 import { VSCodeReferencePickCandidateTree } from "./VSCodeReferencePickCandidateTree";
 
 export const VSCodeCanvasReferenceCopyPopup = ({
-  viewportSize, visibleTopInset, focusRef, restoreFocus, elementId, leaves, label, onChoose, onCancel
+  viewportSize, visibleTopInset, selectionAnchor, focusRef, restoreFocus, elementId, leaves, label, onChoose, onCancel
 }: {
   viewportSize: ViewportSize;
   visibleTopInset: number;
+  selectionAnchor?: ScreenPoint | null;
   focusRef: RefObject<HTMLDivElement | null>;
   restoreFocus: () => void;
   elementId: string;
@@ -26,11 +28,15 @@ export const VSCodeCanvasReferenceCopyPopup = ({
     candidateElementId: elementId, option: leaf.presentation
   }))), [elementId, leaves]);
   const [state, setState] = useState<{ activeId?: string; expanded: ReadonlySet<string> }>(() => ({ expanded: new Set() }));
-  const rows = useMemo(() => visibleReferencePickBrowseRows(tree, state.expanded), [state.expanded, tree]);
+  const bodyLabel = document.documentElement.lang.startsWith("ja") ? "本体" : "Body";
+  const rows = useMemo(() => visibleReferenceCopyRows(tree, state.expanded, bodyLabel), [state.expanded, tree, bodyLabel]);
   const active = activeBrowseRow(rows, state.activeId);
-  const [anchor] = useState(() => ({
-    x: viewportSize.width / 2, y: visibleTopInset + (viewportSize.height - visibleTopInset) / 2
-  }));
+  const anchor = selectionAnchor && Number.isFinite(selectionAnchor.x) && Number.isFinite(selectionAnchor.y)
+    ? {
+        x: Math.min(viewportSize.width, Math.max(0, selectionAnchor.x)),
+        y: Math.min(viewportSize.height, Math.max(visibleTopInset, selectionAnchor.y))
+      }
+    : { x: viewportSize.width / 2, y: visibleTopInset + (viewportSize.height - visibleTopInset) / 2 };
   const remainder = useRef(0);
   const navigate = useCallback((key: string | number, clickedId?: string) => {
     const result = navigateReferencePickTree(rows, state, key, clickedId);
@@ -95,6 +101,7 @@ export const VSCodeCanvasReferenceCopyPopup = ({
         viewportSize={viewportSize}
         visibleTopInset={visibleTopInset}
         rows={rows}
+        leafAffordance="copy"
         expanded={state.expanded}
         activeId={active.node.id}
         ariaLabel={label}

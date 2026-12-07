@@ -1,5 +1,5 @@
 import { createRef } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 import { VSCodeCanvasReferenceCopyPopup } from "./VSCodeCanvasReferenceCopyPopup";
@@ -11,7 +11,17 @@ const leaves = [base, { ...base, pointKey: "start" }].map(reference => ({
   optionKey: "geometry", sourceText: "pointKey" in reference ? "Straight.start" : "Straight",
   presentation: { kind: "geometry", label: "Straight", reference }
 } satisfies CanvasReferenceCopyLeaf));
-const fixture = () => {
+const properties = ["length", "startPoint.x", "startPoint.y"] as const;
+const propertyLeaves = properties.map(property => ({
+  kind: "numericProperty",
+  reference: base,
+  property,
+  key: JSON.stringify([referencePickReferenceKey(base), property]),
+  optionKey: "numeric",
+  sourceText: `Straight.${property}`,
+  presentation: { kind: "numericProperty", label: "Straight", reference: base, subgeometry: { kind: "body" }, properties: [property] }
+} satisfies CanvasReferenceCopyLeaf));
+const fixture = (copyLeaves: readonly CanvasReferenceCopyLeaf[] = [...leaves, ...propertyLeaves]) => {
   const ref = createRef<HTMLDivElement>();
   const onChoose = vi.fn();
   const onCancel = vi.fn();
@@ -25,7 +35,7 @@ const fixture = () => {
         focusRef={ref}
         restoreFocus={vi.fn()}
         elementId="line"
-        leaves={leaves}
+        leaves={copyLeaves}
         label="Copy Reference"
         onChoose={onChoose}
         onCancel={onCancel}
@@ -35,17 +45,59 @@ const fixture = () => {
   return { ...view, onChoose, onCancel, onBackgroundPointerDown };
 };
 
-it("focuses the tree, expands without copying, and confirms its active leaf on Enter", () => {
+it("#2054 exposes exact body and endpoint entries under a noninteractive identity", () => {
+  const { onChoose } = fixture();
+  expect(screen.getByRole("heading", { name: "Straight" })).toBeVisible();
+  expect(screen.queryByRole("treeitem", { name: "Straight" })).toBeNull();
+  expect(screen.getByRole("treeitem", { name: "Body" })).toBeVisible();
+  fireEvent.click(screen.getByRole("treeitem", { name: "start" }));
+  expect(onChoose).toHaveBeenCalledExactlyOnceWith(leaves[1]!.key);
+});
+
+it("keeps the nested branch disclosure separate from keyboard copy", () => {
   const { onChoose, onCancel } = fixture();
   const tree = screen.getByRole("tree", { name: "Copy Reference" });
   expect(tree).toHaveFocus();
-  fireEvent.keyDown(tree, { key: "Enter" });
+  expect(screen.getByRole("treeitem", { name: "length" })).toBeVisible();
+  const branch = screen.getByRole("treeitem", { name: "startPoint" });
+  expect(branch).toHaveAttribute("aria-expanded", "false");
+  expect(branch.querySelector('[data-affordance="disclosure"]')).not.toBeNull();
+  fireEvent.click(branch);
   expect(onChoose).not.toHaveBeenCalled();
+  expect(branch).toHaveAttribute("aria-expanded", "true");
+  fireEvent.keyDown(tree, { key: "ArrowRight" });
   fireEvent.keyDown(tree, { key: "ArrowDown" });
+  expect(screen.getByRole("treeitem", { name: ".y" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("treeitem", { name: ".y" }).querySelector('[data-affordance="copy"]')).not.toBeNull();
+  fireEvent.keyDown(tree, { key: "ArrowLeft" });
+  fireEvent.keyDown(tree, { key: "ArrowLeft" });
+  expect(branch).toHaveAttribute("aria-expanded", "false");
+  expect(onChoose).not.toHaveBeenCalled();
+  fireEvent.keyDown(tree, { key: "Enter" });
+  fireEvent.keyDown(tree, { key: "ArrowRight" });
   fireEvent.keyDown(tree, { key: "ArrowDown" });
   fireEvent.keyDown(tree, { key: "Enter" });
-  expect(onChoose).toHaveBeenCalledExactlyOnceWith(leaves[1]!.key);
+  expect(onChoose).toHaveBeenCalledExactlyOnceWith(propertyLeaves[2]!.key);
   expect(onCancel).not.toHaveBeenCalled();
+});
+
+it("preserves qualified headings and exact ordinal leaves when one display selection has multiple roots", () => {
+  const display = [2, 7].map(occurrenceIndex => {
+    const reference = { base: "module::Mark", occurrenceIndex };
+    return {
+      ...leaves[0]!,
+      reference,
+      key: JSON.stringify([referencePickReferenceKey(reference), null]),
+      sourceText: `module::Mark[${occurrenceIndex}]`,
+      presentation: { kind: "geometry", label: "Mark", reference }
+    } satisfies CanvasReferenceCopyLeaf;
+  });
+  const { onChoose } = fixture(display);
+  const first = screen.getByRole("group", { name: "module::Mark[2]" });
+  const second = screen.getByRole("group", { name: "module::Mark[7]" });
+  expect(within(first).getByRole("treeitem", { name: "Body" })).toBeVisible();
+  fireEvent.click(within(second).getByRole("treeitem", { name: "Body" }));
+  expect(onChoose).toHaveBeenCalledExactlyOnceWith(display[1]!.key);
 });
 
 it("cancels on Escape or outside pointer without activating a leaf or selecting behind the popup", () => {

@@ -1183,6 +1183,7 @@ export const VSCodeReferencePickOverlay = ({
             visibleTopInset={visibleTopInset}
             idPrefix="reference-pick-point-candidate"
             className="reference-pick-candidate-menu"
+            referencePickAffordance
             ariaLabel={session.target?.expectedGeometryInterface === "point" || session.target?.role === "numericPropertyBase"
               ? presentation?.text("canvas.referencePick.menu.pointCandidates", "Reference Pick point candidates") ?? "Reference Pick point candidates"
               : geometryMenuLabel}
@@ -1210,6 +1211,7 @@ export const VSCodeReferencePickOverlay = ({
             viewportSize={viewportSize}
             visibleTopInset={visibleTopInset}
             idPrefix="reference-pick-numeric-property"
+            referencePickAffordance
             ariaLabel={presentation?.text(
               "canvas.referencePick.menu.numericProperties",
               "Reference Pick numeric properties"
