@@ -4973,6 +4973,23 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.canvas-reference-copy-heading {
+  padding: 8px 10px 4px;
+  color: var(--canvas-foreground);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.reference-candidate-affordance {
+  display: inline-block;
+  min-width: 1em;
+  margin-inline-end: 0.35em;
+}
+
+.reference-candidate-affordance::before {
+  content: attr(data-glyph);
+}
+
 .reference-pick-candidate-tree button {
   grid-template-columns: minmax(0, 1fr);
   gap: 2px;

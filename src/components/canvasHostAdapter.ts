@@ -55,6 +55,8 @@ export type CanvasWorldPoint = { x: number; y: number };
 
 export type CanvasHostOverlayLayout = {
   canvasModeChromeHeight: number;
+  /** Current rendered position for an already-authorized copy target. */
+  referenceCopyAnchorFor?: (elementId: ElementId) => { x: number; y: number } | null;
 };
 
 export type CanvasPointPickAction = {

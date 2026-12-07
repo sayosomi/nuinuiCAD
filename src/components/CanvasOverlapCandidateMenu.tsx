@@ -2,6 +2,21 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { CanvasMeasuredPopup } from "./CanvasMeasuredPopup";
 import type { ViewportSize } from "./canvasViewport";
 
+export const ReferenceCandidateAffordance = ({ kind, expanded, legacyText = false }: {
+  kind: "copy" | "pick" | "disclosure";
+  expanded?: boolean;
+  legacyText?: boolean;
+}) => {
+  const glyph = kind === "disclosure" ? expanded ? "▾" : "▸" : kind === "copy" ? "⧉" : "◉";
+  return (
+    <span aria-hidden="true" data-affordance={kind}
+      className={legacyText ? undefined : "reference-candidate-affordance"}
+      data-glyph={legacyText ? undefined : glyph}>
+      {legacyText ? `${glyph} ` : null}
+    </span>
+  );
+};
+
 export type CanvasOverlapCandidatePresentation = {
   id: string;
   name: string | null;
@@ -20,6 +35,7 @@ type CanvasOverlapCandidateMenuProps = {
   unnamedLabel?: string;
   className?: string;
   autoFocus?: boolean;
+  referencePickAffordance?: boolean;
   contextMenuData?: string;
   disclosure?: { label: string; expanded: boolean; onToggle: () => void };
   activateFocusedOptionOnEnter?: boolean;
@@ -40,6 +56,7 @@ export const CanvasOverlapCandidateMenu = ({
   unnamedLabel = "(unnamed)",
   className = "",
   autoFocus = false,
+  referencePickAffordance = false,
   contextMenuData,
   disclosure,
   activateFocusedOptionOnEnter = false,
@@ -113,7 +130,10 @@ export const CanvasOverlapCandidateMenu = ({
         onActivate(index);
       }}
     >
-      <strong>{candidate.name?.trim() || unnamedLabel}</strong>
+      <strong>
+        {referencePickAffordance ? <ReferenceCandidateAffordance kind="pick" /> : null}
+        {candidate.name?.trim() || unnamedLabel}
+      </strong>
       <small>{candidate.detail}</small>
       {candidate.groupPath !== undefined ? (
         <small className="canvas-overlap-candidate-menu__group-path">{candidate.groupPath}</small>
@@ -172,6 +192,7 @@ export const CanvasOverlapCandidateMenu = ({
               disclosure.onToggle();
             }}
           >
+            {referencePickAffordance ? <ReferenceCandidateAffordance kind="disclosure" expanded={disclosure.expanded} /> : null}
             {disclosure.label}
           </button>
         </div>

@@ -76,6 +76,7 @@ import {
   screenSelectionRectangleBetween,
   type CanvasRectangleMembershipMode
 } from "./canvasRectangleSelection";
+import { canvasDrawingBoundsForVisibleIds } from "../geometry/canvasDrawingBounds";
 import { canvasThemeCssVariables } from "./canvasTheme";
 import type {
   CanvasOverlayData,
@@ -192,6 +193,7 @@ type CanvasOverlapSessionState = CanvasOverlapCandidateSession & {
   generatedVisibilityTokens?: ReadonlyMap<ElementId, object>;
   authority: { scope?: string; sourceRevision: number };
   menuIdentity: number;
+  referenceCopyFrame?: { evaluation: EvaluationResult; viewport: CanvasViewport; size: ViewportSize };
 };
 
 // Monotonic across Canvas remounts inside this webview incarnation.
@@ -1590,6 +1592,56 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     return transition.resolve;
   }, [captureLedger]);
 
+  const referenceCopyClick = useRef<{
+    elementId: ElementId;
+    screen: ScreenPoint;
+    evaluation: EvaluationResult;
+    viewport: CanvasViewport;
+    size: ViewportSize;
+    scope?: string;
+    revision: number;
+    selection: ReturnType<typeof useCadUiStore.getState>["selectionSubject"];
+    selectedElementIds: readonly ElementId[];
+  } | null>(null);
+  const rememberReferenceCopyClick = useCallback((elementId: ElementId, screen: ScreenPoint) => {
+    if (!hostAdapter.publishCanvasReferenceCopyReady) return;
+    const ui = useCadUiStore.getState();
+    const selection = ui.selectionSubject;
+    const selected = selection.kind === "generated" ? selection.generatedElementId === elementId
+      : selection.kind === "elements" && ui.selectedElementIds.length === 1 && ui.selectedElementIds[0] === elementId;
+    if (!selected) return;
+    referenceCopyClick.current = {
+      elementId, screen, evaluation, viewport: canvasViewport, size: viewportSize,
+      scope: hostAdapter.selectionSessionScope,
+      revision: hostAdapter.getCurrentCanonicalDocument().sourceRevision,
+      selection, selectedElementIds: ui.selectedElementIds
+    };
+  }, [canvasViewport, evaluation, hostAdapter, viewportSize]);
+  const referenceCopyAnchorFor = (elementId: ElementId): ScreenPoint | null => {
+    const geometry = evaluation.computedGeometry.get(elementId);
+    if (!geometry || (!visibleElementIds.has(elementId) && !generatedHitEligibility?.has(elementId))) return null;
+    const click = referenceCopyClick.current;
+    const ui = useCadUiStore.getState();
+    if (click?.elementId === elementId &&
+        click.evaluation === evaluation && click.viewport === canvasViewport && click.size === viewportSize &&
+        click.scope === hostAdapter.selectionSessionScope &&
+        click.revision === hostAdapter.getCurrentCanonicalDocument().sourceRevision &&
+        click.selection === ui.selectionSubject && click.selectedElementIds === ui.selectedElementIds) return click.screen;
+    // A keyboard/Palette selection or changed viewport uses this drawable's
+    // actual render geometry. The existing bounds routine receives one entry.
+    const bounds = canvasDrawingBoundsForVisibleIds({
+      evaluation: { ...evaluation, computedGeometry: new Map([[elementId, geometry]]) },
+      visibleIds: new Set([elementId]),
+      elementById: new Map()
+    });
+    if (!bounds) return null;
+    const point = worldToScreen(
+      { x: (bounds.minX + bounds.maxX) / 2, y: (bounds.minY + bounds.maxY) / 2 },
+      viewportSize, canvasViewport
+    );
+    return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
+  };
+
   const selectionModeFor = (intent: PendingCanvasPointerIntent) =>
     intent.modifiers.metaKey || intent.modifiers.ctrlKey
       ? "toggle" as const
@@ -1687,8 +1739,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     }
     if (index !== session.activeIndex) activateOverlapCandidate(index);
     finishOverlapSession(true);
-  }, [activateOverlapCandidate, cancelOverlapSession, finishOverlapSession, overlapAuthorityIsCurrent,
-    overlapGeneratedProofsAreCurrent, selectionEligibleElementIds]);
+    const frame = session.referenceCopyFrame;
+    if (session.selectionMode === "replace" && frame?.evaluation === evaluation &&
+        frame.viewport === canvasViewport && frame.size === viewportSize) {
+      rememberReferenceCopyClick(candidate.elementId, session.anchor);
+    }
+  }, [activateOverlapCandidate, cancelOverlapSession, canvasViewport, evaluation, finishOverlapSession, overlapAuthorityIsCurrent,
+    overlapGeneratedProofsAreCurrent, rememberReferenceCopyClick, selectionEligibleElementIds, viewportSize]);
 
   const cycleOverlapCandidate = useCallback((offset: number) => {
     const session = overlapCandidateSessionRef.current;
@@ -1720,6 +1777,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       selectionMode,
       selectionBefore: before,
       menuIdentity,
+      ...(hostAdapter.publishCanvasReferenceCopyReady
+        ? { referenceCopyFrame: { evaluation, viewport: canvasViewport, size: viewportSize } }
+        : {}),
       authority: {
         scope: hostAdapter.selectionSessionScope,
         sourceRevision: hostAdapter.getCurrentCanonicalDocument().sourceRevision
@@ -1731,11 +1791,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     return true;
   }, [
     canvasModalMode,
+    canvasViewport,
     clearHoveredElement,
+    evaluation,
     generatedHitEligibility,
     hostAdapter,
     previewOverlapSelection,
-    setOverlapSession
+    setOverlapSession,
+    viewportSize
   ]);
 
   const canvasReferenceCopyReady = !canvasModalMode && !commandLineSession &&
@@ -2239,6 +2302,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       previewOverlapSelection(overlapSelectionBefore, elementId, selectionMode);
     } else {
       hostAdapter.selectElement(elementId, selectionMode);
+      if (selectionMode === "replace") rememberReferenceCopyClick(elementId, screen);
     }
     if (!interactiveOverlayPoints.some(({ point }) => point.elementId === elementId)) {
       scheduleEditorFocus(intent.pointerId, intent.pointerReleased);
@@ -2332,7 +2396,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     openOverlapSession,
     previewOverlapSelection,
     viewportSize.height,
-    viewportSize.width
+    viewportSize.width,
+    rememberReferenceCopyClick
   ]);
 
   const staleTargetHintAt = (event: ReactPointerEvent<HTMLDivElement>): ElementId | null => {
@@ -3123,7 +3188,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         if (hits[0]?.elementId !== generated.elementId) return;
         const candidates = identityCandidatesForHits(hits, true);
         if (candidates.length > 1) openOverlapSession(screen, candidates, "replace");
-        else hostAdapter.generatedSelection?.onSelect(generated.elementId);
+        else {
+          hostAdapter.generatedSelection?.onSelect(generated.elementId);
+          rememberReferenceCopyClick(generated.elementId, screen);
+        }
       }
       return;
     }
@@ -3351,7 +3419,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
               presentation={hostAdapter.presentation?.axisLock}
             />
           ) : null}
-          {hostAdapter.renderHostDrawingOverlay?.(viewportSize, { canvasModeChromeHeight })}
+          {hostAdapter.renderHostDrawingOverlay?.(viewportSize, {
+            canvasModeChromeHeight,
+            referenceCopyAnchorFor: hostAdapter.canvasReferenceCopyPopupOpen ? referenceCopyAnchorFor : undefined
+          })}
           <CanvasCandidateMenus
             measurementCandidateMenu={measurementCandidateMenu}
             pointPickCandidateMenu={pointPickCandidateMenu}

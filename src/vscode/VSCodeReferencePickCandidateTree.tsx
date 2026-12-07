@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ReferenceCandidateAffordance } from "../components/CanvasOverlapCandidateMenu";
 import { CanvasMeasuredPopup } from "../components/CanvasMeasuredPopup";
 import { CANVAS_POPUP_MARGIN_PX } from "../components/canvasPopupPlacement";
 import type { ScreenPoint } from "../components/DrawingCanvasHitTest";
@@ -13,6 +14,7 @@ export const VSCodeReferencePickCandidateTree = ({
   expanded,
   activeId,
   ariaLabel,
+  leafAffordance,
   detailFor,
   onActivate,
   onRestoreFocus
@@ -24,6 +26,7 @@ export const VSCodeReferencePickCandidateTree = ({
   expanded: ReadonlySet<string>;
   activeId: string;
   ariaLabel: string;
+  leafAffordance?: "copy" | "pick";
   detailFor: (node: ReferencePickBrowseRow["node"]) => string;
   onActivate: (id: string) => void;
   onRestoreFocus: () => void;
@@ -33,7 +36,7 @@ export const VSCodeReferencePickCandidateTree = ({
   const [popupMeasurementRevision, setPopupMeasurementRevision] = useState(0);
   const activeIndex = rows.findIndex(({ node }) => node.id === activeId);
   const itemId = (index: number) => `${idPrefix}-${index}`;
-  const measurementKey = JSON.stringify(rows.map(({ node }) => [node.id, node.label, detailFor(node)]));
+  const measurementKey = JSON.stringify(rows.map(({ node, heading }) => [node.id, node.label, heading?.label, detailFor(node)]));
   const onPopupMeasured = useCallback(() => {
     setPopupMeasurementRevision((revision) => revision + 1);
   }, []);
@@ -65,6 +68,52 @@ export const VSCodeReferencePickCandidateTree = ({
     else if (rowRect.bottom > scrollBottom) popup.scrollTop += rowRect.bottom - scrollBottom;
   }, [activeId, activeIndex, measurementKey, popupMeasurementRevision, viewportSize.height, viewportSize.width, visibleTopInset]);
 
+  const groups: { heading: NonNullable<ReferencePickBrowseRow["heading"]>; items: { row: ReferencePickBrowseRow; index: number }[] }[] = [];
+  rows.forEach((row, index) => {
+    if (!row.heading) return;
+    const previous = groups.at(-1);
+    if (previous?.heading.id === row.heading.id) previous.items.push({ row, index });
+    else groups.push({ heading: row.heading, items: [{ row, index }] });
+  });
+
+  const renderRow = ({ node, level, position, siblingCount }: ReferencePickBrowseRow, index: number) => {
+    const isExpanded = node.kind === "branch" ? expanded.has(node.id) : undefined;
+    const active = node.id === activeId;
+    const detail = detailFor(node);
+    const id = itemId(index);
+    const labelId = `${id}-label`;
+    const detailId = `${id}-detail`;
+    return (
+      <button
+        key={node.id}
+        id={id}
+        aria-labelledby={detail ? `${labelId} ${detailId}` : labelId}
+        type="button"
+        role="treeitem"
+        tabIndex={-1}
+        aria-level={level}
+        aria-posinset={position}
+        aria-setsize={siblingCount}
+        aria-expanded={isExpanded}
+        aria-selected={active}
+        className={active ? "is-active" : undefined}
+        style={{ paddingInlineStart: 8 + Math.min(level - 1, 4) * 10 }}
+        onPointerDown={event => event.preventDefault()}
+        onClick={() => {
+          treeRef.current?.focus({ preventScroll: true });
+          onActivate(node.id);
+        }}
+      >
+        <strong id={labelId}>
+          {isExpanded !== undefined ? <ReferenceCandidateAffordance kind="disclosure" expanded={isExpanded} legacyText={!leafAffordance} />
+            : leafAffordance ? <ReferenceCandidateAffordance kind={leafAffordance} /> : null}
+          {node.label}
+        </strong>
+        {detail ? <small id={detailId}>{detail}</small> : null}
+      </button>
+    );
+  };
+
   return (
     <CanvasMeasuredPopup
       className="canvas-overlap-candidate-menu reference-pick-candidate-tree"
@@ -86,42 +135,17 @@ export const VSCodeReferencePickCandidateTree = ({
           ? { maxHeight: Math.max(0, Math.min(418, viewportSize.height - 2 * CANVAS_POPUP_MARGIN_PX - 2)) }
           : undefined}
       >
-        {rows.map(({ node, level, position, siblingCount }, index) => {
-          const isExpanded = node.kind === "branch" ? expanded.has(node.id) : undefined;
-          const active = node.id === activeId;
-          const detail = detailFor(node);
-          const id = itemId(index);
-          const labelId = `${id}-label`;
-          const detailId = `${id}-detail`;
+        {rows[0]?.heading ? groups.map(({ heading, items }, index) => {
+          const headingId = `${idPrefix}-heading-${index}`;
           return (
-            <button
-              key={node.id}
-              id={id}
-              aria-labelledby={detail ? `${labelId} ${detailId}` : labelId}
-              type="button"
-              role="treeitem"
-              tabIndex={-1}
-              aria-level={level}
-              aria-posinset={position}
-              aria-setsize={siblingCount}
-              aria-expanded={isExpanded}
-              aria-selected={active}
-              className={active ? "is-active" : undefined}
-              style={{ paddingInlineStart: 8 + Math.min(level - 1, 4) * 10 }}
-              onPointerDown={event => event.preventDefault()}
-              onClick={() => {
-                treeRef.current?.focus({ preventScroll: true });
-                onActivate(node.id);
-              }}
-            >
-              <strong id={labelId}>
-                {isExpanded !== undefined ? <span aria-hidden="true">{isExpanded ? "▾ " : "▸ "}</span> : null}
-                {node.label}
-              </strong>
-              {detail ? <small id={detailId}>{detail}</small> : null}
-            </button>
+            <div role="group" aria-labelledby={headingId} key={heading.id}>
+              <div role="heading" aria-level={3} id={headingId} className="canvas-reference-copy-heading">
+                {heading.label}
+              </div>
+              {items.map(({ row, index }) => renderRow(row, index))}
+            </div>
           );
-        })}
+        }) : rows.map(renderRow)}
       </div>
     </CanvasMeasuredPopup>
   );

@@ -17,7 +17,7 @@ import {
   startVscodeReferencePickCanvasSession,
   type VscodeReferencePickCanvasSession
 } from "../src/vscode/referencePickCanvasSession";
-import { referencePickTargetProofFor } from "../src/vscode/referencePickProtocol";
+import { referencePickReferenceKey, referencePickTargetProofFor } from "../src/vscode/referencePickProtocol";
 
 const repositoryRoot = resolve(process.cwd());
 const systemChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -327,6 +327,7 @@ const hostAdapter = {
       const dismiss = () => { activeScenario = "cancelled"; render(); };
       return h(VSCodeCanvasReferenceCopyPopup, {
         viewportSize, visibleTopInset: layout.canvasModeChromeHeight, focusRef: canvasFocusRef,
+        selectionAnchor: { x: viewportSize.width - 15, y: layout.canvasModeChromeHeight + 20 },
         restoreFocus: () => canvasFocusRef.current?.focus(), elementId: "Base", leaves, label: "Copy Reference",
         onCancel: () => { canceled.push("referenceCopy"); dismiss(); },
         onChoose: (key) => { selected.push(key); dismiss(); }
@@ -2050,16 +2051,23 @@ const expectPopupOption = async (page: import("playwright").Page, label: string)
 };
 
 
-it("#1761 keeps the production Copy Reference tree bounded, scrollable and exclusively hit-testable", async () => {
+it("#2054 keeps the production Copy Reference headings and leaves accessible in a narrow pane", async () => {
   const { page, pageErrors } = await mountCanvas(196, 184);
   try {
     await page.evaluate(() => window.issue1899Fixture.setScenario("referenceCopy"));
     const popup = page.locator("[data-canvas-reference-copy-ui] > .canvas-overlap-candidate-menu");
     const tree = popup.getByRole("tree", { name: "Copy Reference" });
     await tree.waitFor({ state: "visible" });
-    await tree.press("ArrowRight");
+    const identity = tree.getByRole("heading", { name: "Front::VeryLongPatternSeamCandidate" });
+    expect(await identity.count()).toBe(1);
+    expect(await identity.getAttribute("tabindex")).toBeNull();
+    expect(await tree.getByRole("treeitem", { name: "Body", exact: true }).count()).toBe(1);
+    expect(await tree.getByRole("treeitem", { name: "start", exact: true }).count()).toBe(1);
+    expect(await tree.getByRole("treeitem", { name: "length", exact: true }).count()).toBe(1);
     const endBranch = tree.getByRole("treeitem", { name: "endPoint", exact: true });
     await endBranch.click();
+    expect(await endBranch.getAttribute("aria-expanded")).toBe("true");
+    expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([]);
     const leaf = tree.getByRole("treeitem", { name: ".y", exact: true });
     await leaf.scrollIntoViewIfNeeded();
     const box = await leaf.boundingBox();
@@ -2070,11 +2078,14 @@ it("#1761 keeps the production Copy Reference tree bounded, scrollable and exclu
     });
     expect(hit).toBe(true);
     const bounds = await popupMetrics(page, "[data-canvas-reference-copy-ui] > .canvas-overlap-candidate-menu");
-    expect(bounds.left).toBeGreaterThanOrEqual(0);
-    expect(bounds.top).toBeGreaterThanOrEqual(56);
+    assertContained(bounds, 196, 184, bounds.topInset);
+    expect(bounds.scrollports).toHaveLength(1);
     expect(await page.locator(".canvas-layer-panel").evaluate(node => getComputedStyle(node).visibility)).toBe("hidden");
     await leaf.click();
     await popup.waitFor({ state: "detached" });
+    expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([
+      JSON.stringify([referencePickReferenceKey({ base: "Front::VeryLongPatternSeamCandidate" }), "endPoint.y"])
+    ]);
     expect(await page.locator(".canvas-layer-panel").evaluate(node => getComputedStyle(node).visibility)).toBe("visible");
     expect(pageErrors).toEqual([]);
   } finally {
