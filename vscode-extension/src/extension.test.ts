@@ -56,6 +56,7 @@ import type { ExtensionToVscodeMessage, VscodeCanvasObservationSnapshot, VscodeT
 import { useVSCodeCoordinatePointConversionSession } from "../../src/vscode/useVSCodeCoordinatePointConversionSession";
 import { setVscodeWebviewApi, vscodeWebviewApi } from "../../src/vscode/vscodeWebviewApiContext";
 import * as referencePickCandidatesModule from "../../src/model/referencePickCandidates";
+import * as canvasFreePointFeature from "./canvasFreePointAtPointerFeature";
 import { OutputPreviewApp } from "../../src/vscode/OutputPreviewApp";
 import {
   outputPreviewLayoutSourceRangeFor,
@@ -14363,7 +14364,8 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
             kind: "root-current",
             documentId: document.uri.toString(),
             sourceRevision: 12
-          }
+          },
+          rootAuthorityIsCurrent: () => true
         }
       })
     };
@@ -14411,6 +14413,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
           normalizedSource: source,
           range: { from, to: from + 5 },
           sourceIdentity: { kind: "root-current", documentId: document.uri.toString(), sourceRevision: 1 },
+          rootAuthorityIsCurrent: () => true,
           revalidateSourceAuthority: revalidate
         }
       })
@@ -14449,6 +14452,122 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     } else {
       expect(editor.selection).toBe(before);
       expect(editor.revealRange).not.toHaveBeenCalled();
+    }
+  });
+
+  it("#1843 B1 refuses a retired ordinary alias graph while native focus is pending", async () => {
+    const directory = await mkdtemp(join(realpathSync(tmpdir()), "nui-1843-focus-"));
+    const alias = join(directory, "opened-alias");
+    const actualPath = join(directory, "root.nui");
+    const openedPath = join(alias, "root.nui");
+    const libraryPath = join(directory, "library.nui");
+    const source = ["nui 1", 'import "./library.nui" as lib', "instance Use = lib::Panel()",
+      "point Root = coordinate(x: 4, y: 5)"].join("\n");
+    const library = "nui 1\nexport module Panel() {\n  line Edge = segment(start: (0, 0), end: (10, 5))\n}";
+    const doc = documentFor(openedPath, vscode.Uri.file(openedPath).toString(), source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const native = doc as unknown as vscode.TextDocument;
+    const host = createVscodeModuleMultiDocumentHost();
+    const register = canvasFreePointFeature.registerVscodeCanvasFreePointAtPointerFeature;
+    const authoring = vi.fn();
+    const registerSpy = vi.spyOn(canvasFreePointFeature, "registerVscodeCanvasFreePointAtPointerFeature")
+      .mockImplementation((...args) => {
+        const feature = register(...args);
+        const setPosition = feature.setExplicitSourceAuthoringPosition.bind(feature);
+        vi.spyOn(feature, "setExplicitSourceAuthoringPosition").mockImplementation((...input) => {
+          authoring(...input);
+          return setPosition(...input);
+        });
+        return feature;
+      });
+    let panel: TestPanel | undefined;
+    let releaseFocus: (() => void) | undefined;
+    let pending: Promise<unknown> | undefined;
+    const settled = async () => {
+      const state = host.diagnosticsStateFor(native);
+      if (state.status !== "current" || state.owner !== "multi-document") throw new Error("Expected current root graph");
+      return state.snapshot;
+    };
+    try {
+      await symlink(directory, alias, "dir");
+      await writeFile(actualPath, source);
+      await writeFile(libraryPath, library);
+      expect(realpathSync(openedPath)).toBe(actualPath);
+      expect(doc.uri.toString()).not.toBe(vscode.Uri.file(actualPath).toString());
+      mocks.useRealCanonicalUris = true;
+      setup(false, editor, [doc], undefined, () => host.start());
+      panel = openPanelFor(editor);
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: 1
+      }));
+      expect(registerSpy).toHaveBeenCalledOnce();
+      const first = await settled();
+      expect(first.graph.valid).toBe(true);
+      const idFor = (snapshot: typeof first) => {
+        const id = snapshot.compiled?.document?.elements.find(element => element.name === "Root")?.id;
+        if (!id) throw new Error("Expected real ordinary root drawable");
+        return id;
+      };
+      const invoke = async (runtimeElementId: string) => {
+        await commandHandlerFor("nuinuiCAD.goToSourceDefinition")!();
+        const request = panel!.webview.postMessage.mock.calls.map(([message]) => message)
+          .findLast(message => message.type === "canvasSourceDefinitionRequest");
+        expect(request).toBeDefined();
+        return messageHandlerFor(panel!)({
+          type: "canvasSourceDefinitionResult", requestId: request.requestId,
+          documentVersion: doc.version, runtimeElementId
+        });
+      };
+      const before = editor.selection;
+      const originalUnfolds = mocks.executeCommand.mock.calls.filter(([command]) => command === "editor.unfold").length;
+      mocks.showTextDocument.mockImplementationOnce(() => new Promise(resolve => {
+        releaseFocus = () => resolve(editor);
+      }));
+      pending = invoke(idFor(first));
+      await vi.waitFor(() => expect(releaseFocus).toBeTypeOf("function"));
+      expect(mocks.showTextDocument.mock.lastCall?.[0]).toBe(doc);
+      expect(mocks.showTextDocument.mock.lastCall?.[1]).not.toHaveProperty("selection");
+      expect(editor.selection).toBe(before);
+
+      await writeFile(libraryPath, library.replace("(10, 5)", "(12, 5)"));
+      const watcher = mocks.savedFileWatchers[0]?.change;
+      expect(watcher).toBeDefined();
+      watcher!(vscode.Uri.file(libraryPath));
+      await vi.waitFor(async () => {
+        const current = await settled();
+        expect(current.graph.valid).toBe(true);
+        expect(current.graph).not.toBe(first.graph);
+        expect(current.graphRevision).not.toBe(first.graphRevision);
+      });
+      expect(doc.getText()).toBe(source);
+      expect(doc.version).toBe(1);
+      releaseFocus!();
+      await pending;
+      expect.soft(editor.selection, "old result cannot move the caret").toBe(before);
+      expect.soft(editor.revealRange, "old result cannot reveal the range").not.toHaveBeenCalled();
+      expect.soft(authoring, "old result cannot publish Source authoring position").not.toHaveBeenCalled();
+      expect.soft(mocks.executeCommand.mock.calls.filter(([command]) => command === "editor.unfold")).toHaveLength(originalUnfolds);
+
+      expect(mocks.openTextDocument).not.toHaveBeenCalled();
+      const subsequent = await settled();
+      const revealBeforeCurrent = editor.revealRange?.mock.calls.length ?? 0;
+      const authoringBeforeCurrent = authoring.mock.calls.length;
+      mocks.showTextDocument.mockResolvedValue(editor);
+      await invoke(idFor(subsequent));
+      const caret = doc.positionAt(source.indexOf("Root ="));
+      expect(editor.selection.active).toEqual(caret);
+      expect(editor.revealRange).toHaveBeenCalledTimes(revealBeforeCurrent + 1);
+      expect(authoring).toHaveBeenCalledTimes(authoringBeforeCurrent + 1);
+      expect(authoring).toHaveBeenLastCalledWith(doc, { documentVersion: 1, line: caret.line, character: caret.character });
+      expect(doc.getText()).toBe(source);
+    } finally {
+      releaseFocus?.();
+      await pending?.catch(() => undefined);
+      panel?.dispose();
+      registerSpy.mockRestore();
+      host.dispose();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

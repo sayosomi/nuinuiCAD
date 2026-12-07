@@ -2983,7 +2983,8 @@ export const activate = (
     String(target.sourceIdentity.documentId) === session.hostDocumentUri &&
     target.targetUri.toString() === session.documentUri &&
     documentKey(session.document) === session.documentUri &&
-    openDocumentAnalysis.isOpen(session.document);
+    openDocumentAnalysis.isOpen(session.document) &&
+    target.rootAuthorityIsCurrent?.() === true;
 
   const beginGeneratedSourceDefinition = async (
     session: DocumentSession,
@@ -3043,6 +3044,7 @@ export const activate = (
     const rootNormalizedSource = normalizedSourceFor(rootSource);
     let normalizedSource = proof.normalizedSource;
     let range = message.range;
+    let rootAuthorityIsCurrent: (() => boolean) | undefined;
     let revalidateSourceAuthority: (() => Promise<boolean>) | undefined;
     if (proof.graph || identityOnly) {
       if (!host) return;
@@ -3057,6 +3059,7 @@ export const activate = (
         const target = resolution.value;
         normalizedSource = target.normalizedSource;
         range = target.range;
+        rootAuthorityIsCurrent = target.rootAuthorityIsCurrent;
         revalidateSourceAuthority = target.revalidateSourceAuthority;
       } else return; // A qualified graph cannot fall back to a local range.
     }
@@ -3066,7 +3069,8 @@ export const activate = (
     const targetIsCurrent = () => openDocumentAnalysis.isOpen(targetDocument) &&
       targetDocument.version === targetVersion && targetDocument.getText() === rootSource &&
       rootNormalizedSource === normalizedSource &&
-      normalizedRangeIsSafe(targetDocument, targetNormalizedRange);
+      normalizedRangeIsSafe(targetDocument, targetNormalizedRange) &&
+      rootAuthorityIsCurrent?.() !== false;
     const allAuthoritiesCurrent = async () => await graphIsCurrent() &&
       (!revalidateSourceAuthority || await revalidateSourceAuthority()) && requestIsCurrent() && targetIsCurrent();
     if (!await allAuthoritiesCurrent() || !beforeNativeFocus()) return;
@@ -3157,8 +3161,8 @@ export const activate = (
           sessions.get(session.documentUri, "canvas") === session &&
           nextNavigationRequestId === message.requestId + 1 &&
           session.inFlightCanvasHistory === null && canvasHistoryHandoffSession === null &&
-          (rootSource === undefined || (matchesOpenCanvasDefinitionRoot(session, target) &&
-            session.document.getText() === rootSource));
+          (rootSource === undefined || (session.document.getText() === rootSource &&
+            matchesOpenCanvasDefinitionRoot(session, target)));
         let targetDocument = session.document;
         if (rootSource === undefined) {
           try {

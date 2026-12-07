@@ -249,6 +249,8 @@ export type VscodeCanvasSourceDefinitionTarget = {
   range: NormalizedSourceRange;
   sourceIdentity: DocumentSourceIdentity;
   /** Host-only handoff proof for a redirect from an imported Module body. */
+  /** Rechecks the exact captured root without rebuilding or reading dependencies. */
+  rootAuthorityIsCurrent?: () => boolean;
   revalidateSourceAuthority?: () => Promise<boolean>;
 };
 
@@ -1873,6 +1875,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         normalizedSource: targetSource.normalizedSource,
         range: target.range,
         sourceIdentity: target.source,
+        ...(target.source.kind === "root-current" ? { rootAuthorityIsCurrent: currentRoot } : {}),
         ...(revalidateSourceAuthority ? { revalidateSourceAuthority } : {})
       }
     };
