@@ -29,6 +29,7 @@ pub(super) struct ForGroupExecutionRuntime<'a> {
     conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
     condition_inactive_ids: &'a mut HashSet<ElementId>,
     for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
+    visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
 }
 
 impl<'a> ForGroupExecutionRuntime<'a> {
@@ -50,6 +51,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
         condition_inactive_ids: &'a mut HashSet<ElementId>,
         for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
+        visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
             dependency_graph,
@@ -68,6 +70,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             conditional_group_states,
             condition_inactive_ids,
             for_group_effective_show_generated_ids,
+            visibility_admissions,
         }
     }
 
@@ -191,6 +194,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     &rows,
                     show_generated,
                     instance_is_visible,
+                    loop_id.as_deref(),
                     ancestor_iteration_variables,
                     &current_child_ancestor_element_id_map,
                     &current_iteration_variable,
@@ -224,6 +228,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         rows: &[types::ForGroupGeneratedRow],
         show_generated: bool,
         instance_is_visible: bool,
+        loop_id: Option<&str>,
         ancestor_iteration_variables: &[Value],
         ancestor_element_id_map: &HashMap<ElementId, ElementId>,
         current_iteration_variable: &Value,
@@ -247,6 +252,17 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         };
+        if show_generated {
+            if let (Some(admissions), Some(loop_id)) =
+                (self.visibility_admissions.as_mut(), loop_id)
+            {
+                admissions.push(GeneratedVisibilityAdmission {
+                    id: generated_id.clone(),
+                    loop_id: loop_id.to_owned(),
+                    template_id: template_id.clone(),
+                });
+            }
+        }
         if show_generated
             && instance_is_visible
             && self.effective_visible_element_ids.contains(&template_id)

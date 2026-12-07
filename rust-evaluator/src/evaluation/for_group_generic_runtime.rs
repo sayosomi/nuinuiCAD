@@ -30,6 +30,7 @@ pub(super) struct GenericForGroupRuntime<'a> {
     conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
     condition_inactive_ids: &'a mut HashSet<ElementId>,
     for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
+    visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
 }
 
 impl<'a> GenericForGroupRuntime<'a> {
@@ -51,6 +52,7 @@ impl<'a> GenericForGroupRuntime<'a> {
         conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
         condition_inactive_ids: &'a mut HashSet<ElementId>,
         for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
+        visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
             original_elements,
@@ -69,6 +71,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             conditional_group_states,
             condition_inactive_ids,
             for_group_effective_show_generated_ids,
+            visibility_admissions,
         }
     }
 
@@ -103,8 +106,10 @@ impl<'a> GenericForGroupRuntime<'a> {
             for_group_owned_template_ids(self.original_elements, &template_for_group_id)
                 .into_iter()
                 .collect();
-        let instance_is_visible = element_id(instance_for_group)
-            .is_some_and(|id| self.effective_visible_element_ids.contains(&id));
+        let loop_id = element_id(instance_for_group);
+        let instance_is_visible = loop_id
+            .as_ref()
+            .is_some_and(|id| self.effective_visible_element_ids.contains(id));
 
         let iteration_binding_id = format!("binding:iteration:{template_for_group_id}");
         let previous_geometry_binder = state.geometry_value_binders.remove(&iteration_binding_id);
@@ -162,6 +167,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     template_id,
                     effective_show_generated,
                     instance_is_visible,
+                    loop_id.as_deref(),
                     &child_ancestor_iteration_variables,
                     &child_ancestor_iteration_binding_ids,
                     &child_ancestor_iteration_value_overrides,
@@ -186,6 +192,7 @@ impl<'a> GenericForGroupRuntime<'a> {
         template_id: ElementId,
         effective_show_generated: bool,
         instance_is_visible: bool,
+        loop_id: Option<&str>,
         ancestor_iteration_variables: &[Value],
         ancestor_iteration_binding_ids: &[String],
         ancestor_iteration_value_overrides: &[Option<scalars::ScalarEvaluation>],
@@ -196,6 +203,17 @@ impl<'a> GenericForGroupRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return;
         };
+        if effective_show_generated {
+            if let (Some(admissions), Some(loop_id)) =
+                (self.visibility_admissions.as_mut(), loop_id)
+            {
+                admissions.push(GeneratedVisibilityAdmission {
+                    id: generated_id.clone(),
+                    loop_id: loop_id.to_owned(),
+                    template_id: template_id.clone(),
+                });
+            }
+        }
         if effective_show_generated
             && instance_is_visible
             && self.effective_visible_element_ids.contains(&template_id)

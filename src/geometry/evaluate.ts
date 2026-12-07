@@ -739,10 +739,26 @@ export const evaluateElements = (
       ? evaluation.value.value
       : element[key];
   };
+  // An ordered binding has meaning only after its owner has executed. Keep
+  // visibility out of the early pass; unlike enabled, it cannot gate compute.
+  const orderedVisibleEntries = new Map(
+    linearMutationEnabled
+      ? (options.propertyBindingEntries ?? []).filter(entry => entry.parameterKey === "visible" && !templateDescendantIds.has(entry.elementId))
+          .map(entry => [entry.elementId, entry] as const)
+      : []
+  );
+  const orderedVisibilityValues = new Map<ElementId, boolean>();
+  const orderedGeneratedVisibility: {
+    id: ElementId;
+    loopId: ElementId;
+    templateId: ElementId;
+  }[] = [];
+
   const gateElements = elements.map((element) => ({
     ...element,
     enabled: gateValueFor(element, "enabled") ?? (element.enabled ?? element.activity !== "disabled"),
-    visible: gateValueFor(element, "visible") ?? (element.visible ?? element.activity === "visible")
+    visible: (orderedVisibleEntries.has(element.id) ? undefined : gateValueFor(element, "visible")) ??
+      (element.visible ?? element.activity === "visible")
   }));
   drawingModifierRuntime = effectiveDrawingModifierRuntimeById(
     gateElements,
@@ -2319,6 +2335,9 @@ export const evaluateElements = (
     showGenerated: boolean,
     forGroupElement: CadElement
   ) => {
+    if (showGenerated && orderedVisibleEntries.size) {
+      orderedGeneratedVisibility.push({ id: generatedElement.id, loopId: forGroupElement.id, templateId: templateElement.id });
+    }
     if (
       showGenerated &&
       effectiveVisibleIds.has(forGroupElement.id) &&
@@ -2441,6 +2460,18 @@ export const evaluateElements = (
     const resolveScalarGeometryProperty = (
       reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>
     ): ScalarEvaluation => resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding);
+
+    const visibleEntry = !sourceElement ? orderedVisibleEntries.get(element.id) : undefined;
+    if (visibleEntry) {
+      const result = visibleEntry.expression
+        ? evaluateTypedExpression(visibleEntry.expression, {
+          lookupBinding,
+          lookupGeometryProperty: resolveScalarGeometryProperty
+        })
+        : visibleEntry.bindingId ? lookupBinding(visibleEntry.bindingId) : undefined;
+      orderedVisibilityValues.set(element.id, result?.status === "ok" &&
+        result.value.kind === "boolean" && result.value.value);
+    }
 
     const numericEntriesForElement = numericBindingEntriesByElementId?.get((sourceElement ?? element).id);
     if (numericEntriesForElement?.length && !hasFailedGeometryPrerequisite((sourceElement ?? element).id)) {
@@ -3179,7 +3210,10 @@ export const evaluateElements = (
     // iteration sees the same resolved value uniformly (boolean/choice
     // bindings never vary per iteration; that is loop-mutation territory,
     // out of scope here).
-    const propertyBindingEntriesForElement = propertyBindingEntriesByElementId?.get((sourceElement ?? element).id);
+    const propertyEntries = propertyBindingEntriesByElementId?.get((sourceElement ?? element).id);
+    const propertyBindingEntriesForElement = visibleEntry
+      ? propertyEntries?.filter(entry => entry.parameterKey !== "visible")
+      : propertyEntries;
     let elementToEvaluate: CadElement = element;
     if (propertyBindingEntriesForElement?.length) {
       const materialized = materializePropertyBoundElement(
@@ -4273,6 +4307,35 @@ export const evaluateElements = (
           binding.type.kind === evaluation.type.kind && binding.value.kind === evaluation.value.kind &&
           "value" in binding.value && "value" in evaluation.value && Object.is(binding.value.value, evaluation.value.value));
       inspectionResult = inspection.result(corroborated ? evaluation : undefined);
+    }
+  }
+
+  if (orderedVisibilityValues.size) {
+    const finalDrawingRuntime = effectiveDrawingModifierRuntimeById(
+      gateElements.map(element => {
+        const visible = orderedVisibilityValues.get(element.id);
+        return visible === undefined ? element : { ...element, visible };
+      }),
+      options.drawingModifiers
+    );
+    const finalActivities = effectiveElementActivityByRuntime(finalDrawingRuntime);
+    const finalResolutions = effectiveDrawingModifierResolutionsByRuntime(finalDrawingRuntime);
+    effectiveVisibleIds.clear();
+    for (const element of elements) {
+      const resolution = finalResolutions.get(element.id);
+      if (resolution) effectiveDrawingModifierResolutions.set(element.id, resolution);
+      const visible = evaluatedElementIds.has(element.id) &&
+        activityAllowsDrawing(effectiveElementActivity(element, finalActivities).activity) &&
+        resolution?.visible.value !== false;
+      if (visible) effectiveVisibleIds.add(element.id);
+    }
+    // Replay the earlier admissions, not the loop or any scalar. Traversal
+    // records a nested loop before any of its evaluated children.
+    for (const { id, loopId, templateId } of orderedGeneratedVisibility) {
+      if (effectiveVisibleIds.has(loopId) && effectiveVisibleIds.has(templateId) &&
+          effectiveEnabledIds.has(id) && !conditionInactiveElementIds.has(id)) {
+        effectiveVisibleIds.add(id);
+      }
     }
   }
 
