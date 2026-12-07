@@ -17508,6 +17508,42 @@ it.each([false, true])("#1918 native open, Canvas authority and live Observation
   }
 });
 
+const observeFindUnusedCommandWork = (host: VscodeMultiDocumentHost) => {
+  type Work = { compile: number; graph: number; sessions: number; saved: number };
+  const context = new AsyncLocalStorage<Work>();
+  const count = (key: "compile" | "graph" | "saved") => {
+    const work = context.getStore();
+    if (work) work[key]++;
+  };
+  setDslCompilerEntryObserverForTest(() => count("compile"));
+  const graph = observeVscodeMultiDocumentGraphPhases(event => { if (event.name === "graphBuildStarted") count("graph"); });
+  const original = host.isSavedGraphSnapshotCurrent.bind(host);
+  let failNextSavedProof = false;
+  const saved = vi.spyOn(host, "isSavedGraphSnapshotCurrent").mockImplementation((...args) => {
+    count("saved");
+    if (failNextSavedProof && context.getStore()) {
+      failNextSavedProof = false;
+      throw new Error("saved authority read failed");
+    }
+    return original(...args);
+  });
+  return {
+    failNextSavedProof: () => { failNextSavedProof = true; },
+    run: async (command: () => unknown) => {
+      const work: Work = { compile: 0, graph: 0, sessions: 0, saved: 0 };
+      const sessions = observationInstrumentation.languageSessions.length;
+      await act(async () => { await context.run(work, command); });
+      work.sessions = observationInstrumentation.languageSessions.length - sessions;
+      return work;
+    },
+    dispose: () => {
+      saved.mockRestore();
+      graph.dispose();
+      setDslCompilerEntryObserverForTest();
+    }
+  };
+};
+
 it.each([
   ["en", "Cannot find unused items because the Source contains errors. Check the Problems panel, fix the errors, and try again."],
   ["ja", "ソースにエラーがあるため、未使用項目を検出できません。問題パネルでエラーを確認し、修正してから再試行してください。"]
@@ -17516,6 +17552,7 @@ it.each([
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   const graphHost = createVscodeModuleMultiDocumentHost();
+  const observeCommand = observeFindUnusedCommandWork(graphHost);
   const previousApi = vscodeWebviewApi();
   const pending = new Set<Promise<void>>();
   const bridgeErrors: unknown[] = [];
@@ -17550,7 +17587,15 @@ it.each([
     const doc = documentFor(path, `file://${path}`, validSource);
     doc.languageId = "nui";
     const editor = editorFor(doc);
-    mocks.evaluateRust = rust.evaluateInput;
+    const runtimePoints: Array<{ version: number; x: number; y: number }> = [];
+    mocks.evaluateRust = async input => {
+      const version = doc.version;
+      const result = await rust.evaluateInput(input);
+      for (const point of result.computedGeometry) {
+        if (point.kind === "point" && point.name === "P") runtimePoints.push({ version, x: point.x, y: point.y });
+      }
+      return result;
+    };
     mocks.displayLanguage = locale;
     resetDslLintCallsForTest();
     setup(false, editor, [doc], undefined, () => graphHost.start());
@@ -17599,6 +17644,7 @@ it.each([
     }, { timeout: 3000 });
     await vi.waitFor(() => expect(progress()).toBe(false));
     expect(mandatory()).toEqual([]);
+    expect(runtimePoints.filter(point => point.version === 1).at(-1)).toEqual({ version: 1, x: 5, y: 0 });
     const brokenLine = "const broken: number = 8 + missing";
     const invalidSource = `${validSource}\n${brokenLine}`;
     doc.version++;
@@ -17636,9 +17682,10 @@ it.each([
     mocks.activeTabInput = new mocks.TabInputText(doc.uri);
     mocks.showWarningMessage.mockClear();
     expect(dslLintCallsForTest(invalidSource)).toEqual([0, 0]);
-    await act(async () => { await findUnused!(); });
+    const commandWork = await observeCommand.run(findUnused!);
+    expect(commandWork).toEqual({ compile: 0, graph: 0, sessions: 0, saved: 0 });
     const actual = mocks.showWarningMessage.mock.calls;
-    process.stdout.write(`[#2092 Base/candidate] ${locale} local v${doc.version}, lint/index=${JSON.stringify(dslLintCallsForTest(invalidSource))}, warning=${JSON.stringify(actual)}\n`);
+    process.stdout.write(`[#2092 Base/candidate] ${locale} local v${doc.version}, work=${JSON.stringify(commandWork)}, lint/index=${JSON.stringify(dslLintCallsForTest(invalidSource))}, warning=${JSON.stringify(actual)}\n`);
     expect.soft(actual).toEqual([[message]]);
     expect.soft(dslLintCallsForTest(invalidSource)).toEqual([1, 0]);
     expect(mandatory()).toEqual(beforeCommand);
@@ -17660,17 +17707,27 @@ it.each([
     })));
     await vi.waitFor(() => expect(progress()).toBe(false));
     expect(mandatory()).toEqual([]);
+    expect(runtimePoints.filter(point => point.version === 3).at(-1)).toEqual({ version: 3, x: 8, y: 0 });
     const repaired = doc.getText();
     expect(dslLintCallsForTest(repaired)).toEqual([0, 0]);
     mocks.showWarningMessage.mockClear();
-    await act(async () => { await findUnused!(); });
+    const repairedWork = await observeCommand.run(findUnused!);
+    expect(repairedWork).toEqual({ compile: 0, graph: 0, sessions: 0, saved: 0 });
     expect(mocks.showWarningMessage).not.toHaveBeenCalled();
     expect(dslLintCallsForTest(repaired)).toEqual([1, 1]);
-    expect(entries().filter(d => String(d.code).startsWith("unused-")).map(d => d.code).sort()).toEqual([
-      "unused-module-parameter", "unused-private-module", "unused-typed-declaration"
+    expect(entries().filter(d => String(d.code).startsWith("unused-")).map(d => ({
+      code: d.code, severity: d.severity,
+      span: [d.range.start.line, d.range.start.character, d.range.end.line, d.range.end.character],
+      text: repaired.slice(doc.offsetAt(d.range.start), doc.offsetAt(d.range.end))
+    }))).toEqual([
+      { code: "unused-typed-declaration", severity: 1, span: [1, 6, 1, 16], text: "OtherSpare" },
+      { code: "unused-module-parameter", severity: 1, span: [2, 22, 2, 27], text: "extra" },
+      { code: "unused-private-module", severity: 1, span: [4, 7, 4, 14], text: "Private" }
     ]);
+    process.stdout.write(`[#2092 Base/candidate] ${locale} repaired v${doc.version}, work=${JSON.stringify(repairedWork)}, lint/index=${JSON.stringify(dslLintCallsForTest(repaired))}\n`);
     expect(bridgeErrors).toEqual([]);
   } finally {
+    observeCommand.dispose();
     resetDslLintCallsForTest(false);
     mocks.displayLanguage = "en";
     mounted?.unmount();
@@ -17687,6 +17744,105 @@ it.each([
     await rm(folder, { recursive: true, force: true });
   }
 }, 25_000);
+
+it.each([
+  ["en", "Cannot find unused items in the current Source."],
+  ["ja", "現在のソースでは未使用項目を検出できません。"]
+])("#2092 refuses unproven graph authority through the registered command (%s)", async (locale, fallback) => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2092-authority-"));
+  const path = join(folder, "root.nui");
+  const library = join(folder, "lib.nui");
+  const source = ['nui 1', 'import "./lib.nui" as lib', 'instance Use = lib::Public()',
+    'const Spare: number = 42'].join("\n");
+  const dependency = "nui 1\nexport module Public() {\n}\n";
+  try {
+    await writeFile(path, source);
+    await writeFile(library, dependency);
+    const doc = documentFor(path, `file://${path}`, source);
+    const editor = editorFor(doc);
+    const native = doc as unknown as vscode.TextDocument;
+    mocks.displayLanguage = locale;
+    resetDslLintCallsForTest();
+    setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const inspect = commandHandlerFor("nuinuiCAD.findUnusedItems")!;
+    const warnings = () => ((mocks.diagnosticCollections[0]!.entries.get(doc.uri.toString()) ?? []) as vscode.Diagnostic[])
+      .filter(item => item.code === "unused-typed-declaration");
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: "multi-document", documentVersion: doc.version
+    }));
+    const current = host.diagnosticsStateFor(native);
+    if (current.status !== "current" || current.owner !== "multi-document" || !current.snapshot.compiled) {
+      throw new Error("Expected real compiled import graph");
+    }
+    const { compiled } = current.snapshot;
+    const observeCommand = observeFindUnusedCommandWork(host);
+    const diagnostics = vi.spyOn(host, "diagnosticsStateFor");
+    const expectRefusal = async (reason: string, saved: number, graph = 0) => {
+      mocks.showWarningMessage.mockClear();
+      resetDslLintCallsForTest();
+      const work = await observeCommand.run(inspect);
+      expect(work, reason).toEqual({ compile: 0, graph, sessions: 0, saved });
+      expect(dslLintCallsForTest(source), reason).toEqual([0, 0]);
+      expect(mocks.showWarningMessage.mock.calls, reason).toEqual([[fallback]]);
+      expect(warnings(), reason).toEqual([]);
+      expect(doc.getText(), reason).toBe(source);
+      process.stdout.write(`[#2092 Base/candidate] ${locale} ${reason}, work=${JSON.stringify(work)}, lint/index=[0,0]\n`);
+    };
+
+    try {
+      // Positive control borrows the real graph and reads saved bytes twice.
+      const work = await observeCommand.run(inspect);
+      expect(work).toEqual({ compile: 0, graph: 0, sessions: 0, saved: 2 });
+      expect(dslLintCallsForTest(source)).toEqual([1, 1]);
+      expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+      expect(warnings()).toHaveLength(1);
+      expect(editor.edit).not.toHaveBeenCalled();
+      process.stdout.write(`[#2092 Base/candidate] ${locale} current import, work=${JSON.stringify(work)}, lint/index=[1,1]\n`);
+
+      // Change only one proof at the registered Host boundary. The positive
+      // control, actual compiler/graph, and lint implementation stay real.
+      const cases: ReadonlyArray<readonly [string, VscodeMultiDocumentDiagnosticsState]> = [
+        ["building graph", { status: "building", documentVersion: doc.version, rootGeneration: current.rootGeneration }],
+        ["unavailable graph", { status: "unavailable", documentVersion: null, rootGeneration: current.rootGeneration }],
+        ["stale graph version", { ...current, documentVersion: doc.version - 1 }],
+        ["missing compiled proof", { ...current, snapshot: { ...current.snapshot, compiled: null } }],
+        ["mismatched compiled Source", { ...current, snapshot: { ...current.snapshot, compiled: {
+          ...compiled, spans: { ...compiled.spans, sourceMap: {
+            ...compiled.spans.sourceMap, source: compiled.spans.sourceMap.source + "\n// other Source"
+          } }
+        } } }],
+        ["mismatched compiled revision", { ...current, snapshot: { ...current.snapshot, compiled: {
+          ...compiled, spans: { ...compiled.spans, sourceMap: {
+            ...compiled.spans.sourceMap, sourceRevision: compiled.spans.sourceMap.sourceRevision + 1
+          } }
+        } } }]
+      ];
+      for (const [reason, invalid] of cases) {
+        diagnostics.mockReturnValueOnce(invalid);
+        await expectRefusal(reason, 0);
+      }
+      observeCommand.failNextSavedProof();
+      await expectRefusal("saved proof throws", 1);
+
+      // Deliberately withhold the watcher: the real saved-byte proof must
+      // reject despite the still-current cached compiler graph.
+      await writeFile(library, dependency.replace("Public", "Changed"));
+      expect(host.diagnosticsStateFor(native)).toEqual(current);
+      // The pre-existing saved-byte invalidation route rebuilds the stale graph once.
+      await expectRefusal("saved bytes changed", 1, 1);
+      expect(editor.edit).not.toHaveBeenCalled();
+    } finally {
+      diagnostics.mockRestore();
+      observeCommand.dispose();
+    }
+  } finally {
+    mocks.displayLanguage = "en";
+    resetDslLintCallsForTest(false);
+    await rm(folder, { recursive: true, force: true });
+  }
+});
 
 it("#2038 settles cold imported bare-Missing Canvas progress and draws on repair", async () => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2038-cold-"));
@@ -18566,7 +18722,7 @@ it.each([
   const trace: Array<{ operation: string; fromFeature: boolean }> = [];
   const count = (operation: string, fromFeature = provenance()) => trace.push({ operation, fromFeature });
   observationInstrumentation.evaluationInspection = operation => count(operation, true);
-  const graph = observeVscodeMultiDocumentGraphPhases(() => count("graph"));
+  const graph = observeVscodeMultiDocumentGraphPhases(event => { if (event.name === "graphBuildStarted") count("graph"); });
   const diagnosticsStateFor = VscodeMultiDocumentHost.prototype.diagnosticsStateFor;
   const stateSpy = vi.spyOn(VscodeMultiDocumentHost.prototype, "diagnosticsStateFor")
     .mockImplementation(function (this: VscodeMultiDocumentHost, candidate) {
