@@ -17844,6 +17844,79 @@ it.each([
   }
 });
 
+it.each([
+  ["en", "Cannot find unused items in the current Source."],
+  ["ja", "現在のソースでは未使用項目を検出できません。"]
+])("#2092 distinguishes a real lint analysis exception from empty success (%s)", async (locale, fallback) => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2092-lint-"));
+  const path = join(folder, "root.nui");
+  const source = "nui 1\nconst used: number = 5\npoint P = coordinate(x: used, y: 0)";
+  try {
+    await writeFile(path, source);
+    const doc = documentFor(path, `file://${path}`, source);
+    const editor = editorFor(doc);
+    const native = doc as unknown as vscode.TextDocument;
+    mocks.displayLanguage = locale;
+    resetDslLintCallsForTest();
+    setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const inspect = commandHandlerFor("nuinuiCAD.findUnusedItems")!;
+    const occurrenceIndex = await import("../../packages/nui-language/src/dsl/dslSemanticOccurrenceIndex");
+    const collection = mocks.diagnosticCollections[0]!;
+    const entries = () => collection.entries.get(doc.uri.toString());
+    await vi.waitFor(() => {
+      expect(host.diagnosticsStateFor(native)).toMatchObject({
+        status: "current", owner: "local", documentVersion: doc.version
+      });
+      expect(entries()).toEqual([]);
+    });
+    expect(dslLintCallsForTest(source)).toEqual([0, 0]);
+    const observeCommand = observeFindUnusedCommandWork(host);
+    try {
+      const versionsBefore = [doc.version, doc.getText()];
+      const publishesBefore = collection.set.mock.calls.length;
+      const thrown = vi.spyOn(occurrenceIndex, "createDslSemanticOccurrenceIndex")
+        .mockImplementationOnce(() => { throw new Error("test: occurrence index unavailable"); });
+      try {
+        const work = await observeCommand.run(inspect);
+        expect(work).toEqual({ compile: 0, graph: 0, sessions: 0, saved: 0 });
+        // This one call throws before the pass-through index counter runs.
+        expect(thrown).toHaveBeenCalledTimes(1);
+        expect(thrown.mock.calls[0]?.[0].spans.sourceMap.source).toBe(source);
+        expect(dslLintCallsForTest(source)).toEqual([1, 0]);
+        expect(mocks.showWarningMessage.mock.calls).toEqual([[fallback]]);
+        expect(collection.set.mock.calls).toHaveLength(publishesBefore);
+        expect(entries()).toEqual([]);
+        expect([doc.version, doc.getText()]).toEqual(versionsBefore);
+        expect(editor.edit).not.toHaveBeenCalled();
+        process.stdout.write(`[#2092 Base/candidate] ${locale} local index exception, work=${JSON.stringify(work)}, lint/index-attempt=[1,1]\n`);
+      } finally {
+        thrown.mockRestore();
+      }
+
+      // Same proof and source: letting the real index run yields a valid
+      // empty result, not an unavailable notice or an edit.
+      mocks.showWarningMessage.mockClear();
+      resetDslLintCallsForTest();
+      const work = await observeCommand.run(inspect);
+      expect(work).toEqual({ compile: 0, graph: 0, sessions: 0, saved: 0 });
+      expect(dslLintCallsForTest(source)).toEqual([1, 1]);
+      expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+      expect(entries()).toEqual([]);
+      expect([doc.version, doc.getText()]).toEqual(versionsBefore);
+      expect(editor.edit).not.toHaveBeenCalled();
+      process.stdout.write(`[#2092 Base/candidate] ${locale} local empty success, work=${JSON.stringify(work)}, lint/index-attempt=[1,1]\n`);
+    } finally {
+      observeCommand.dispose();
+    }
+  } finally {
+    mocks.displayLanguage = "en";
+    resetDslLintCallsForTest(false);
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 it("#2038 settles cold imported bare-Missing Canvas progress and draws on repair", async () => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2038-cold-"));
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
@@ -18722,7 +18795,7 @@ it.each([
   const trace: Array<{ operation: string; fromFeature: boolean }> = [];
   const count = (operation: string, fromFeature = provenance()) => trace.push({ operation, fromFeature });
   observationInstrumentation.evaluationInspection = operation => count(operation, true);
-  const graph = observeVscodeMultiDocumentGraphPhases(event => { if (event.name === "graphBuildStarted") count("graph"); });
+  const graph = observeVscodeMultiDocumentGraphPhases(() => count("graph"));
   const diagnosticsStateFor = VscodeMultiDocumentHost.prototype.diagnosticsStateFor;
   const stateSpy = vi.spyOn(VscodeMultiDocumentHost.prototype, "diagnosticsStateFor")
     .mockImplementation(function (this: VscodeMultiDocumentHost, candidate) {
