@@ -37,7 +37,7 @@ const sameInstancePath = (left: readonly string[], right: readonly string[]) =>
 const originFor = (elementId: ElementId, context: ModuleSemanticCandidateContext) =>
   context.moduleMaterialization?.originByRuntimeElementId.get(elementId);
 
-const exportForOrigin = (
+const definitionForOrigin = (
   origin: NonNullable<ReturnType<typeof originFor>>,
   context: ModuleSemanticCandidateContext
 ) => {
@@ -45,7 +45,20 @@ const exportForOrigin = (
     ? context.moduleRuntimeContext.definitionFor(origin.moduleDefinitionIdentity)
     : context.moduleSemanticAnalysis?.definitionsByStatementId.get(origin.moduleDefinitionStatementId);
   if (origin.moduleDefinitionIdentity && definition?.documentId !== origin.moduleDefinitionIdentity.documentId) return undefined;
-  return definition?.exports.find((entry) => entry.exportedStatementId === origin.sourceStatementId);
+  return definition;
+};
+
+const exportForOrigin = (origin: NonNullable<ReturnType<typeof originFor>>, context: ModuleSemanticCandidateContext) =>
+  definitionForOrigin(origin, context)?.exports.find(entry => entry.exportedStatementId === origin.sourceStatementId);
+
+/** A bound Module body origin and its resolved definition, not a failed
+ * root lookup alone, establish the private refusal. */
+export const isPrivateModuleReferenceOrigin = (elementId: ElementId, context: ModuleSemanticCandidateContext): boolean => {
+  const origin = originFor(elementId, context);
+  if (origin?.kind !== "moduleBody" || !origin.instancePath.length || !origin.sourceStatementId) return false;
+  const definition = definitionForOrigin(origin, context);
+  return Boolean(definition && definition.statementId === origin.moduleDefinitionStatementId &&
+    (origin.instancePath.length > 1 || !definition.exports.some(entry => entry.exportedStatementId === origin.sourceStatementId)));
 };
 
 const sourceNameCache = new WeakMap<object, ReadonlyMap<string, string>>();

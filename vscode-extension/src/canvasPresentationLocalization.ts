@@ -18,6 +18,14 @@ export const canvasPresentationTranslationCatalog = {
     en: "nuinuiCAD: Place the pointer on the Canvas before running this command.",
     ja: "nuinuiCAD: 実行する前に Canvas 上へポインターを置いてください。"
   },
+  "canvas.refusalOverlap": {
+    en: "nuinuiCAD: Confirm the overlapping selection candidate first.",
+    ja: "nuinuiCAD: 先に重複選択の候補を確定してください。"
+  },
+  "canvas.refusalPrivateModule": {
+    en: "nuinuiCAD: Cannot copy a reference to private Module geometry.",
+    ja: "nuinuiCAD: 非公開のModule内図形は参照をコピーできません。"
+  },
   "canvas.noActiveCanvas": {
     en: "nuinuiCAD: No active Canvas is available. Open Canvas and try again.",
     ja: "nuinuiCAD: アクティブな Canvas がありません。Canvas を開いてから再試行してください。"

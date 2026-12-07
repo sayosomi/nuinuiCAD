@@ -213,13 +213,13 @@
         "command": "nuinuiCAD.copyCanvasReference",
         "key": "ctrl+c",
         "mac": "cmd+c",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanCopyReference && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.goToSourceDefinition",
         "key": "f12",
         "mac": "f12",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || (nuinuiCAD.canvasCanDefineGeneratedSelection && !nuinuiCAD.webviewEditableFocus)) && !inputFocus"
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || ((nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap) && !nuinuiCAD.webviewEditableFocus)) && !inputFocus"
       }
     ],
     "menus": {
@@ -717,14 +717,14 @@
         "command": "nuinuiCAD.copyCanvasReference",
         "title": "%command.copyCanvasReference.title%",
         "category": "nuinuiCAD",
-        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanCopyReference"
+        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy)"
       },
       {
         "command": "nuinuiCAD.goToSourceDefinition",
         "title": "%command.goToSourceDefinition.title%",
         "shortTitle": "%command.goToSourceDefinition.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection)"
+        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap)"
       },
       {
         "command": "nuinuiCAD.revealInCanvas",

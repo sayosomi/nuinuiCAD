@@ -1,3 +1,4 @@
+import { isPrivateModuleReferenceOrigin } from "../model/moduleSemanticCandidateBoundary";
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
 import { selectGeneratedCanvasOccurrence } from "../commands/selectionCommands";
 import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
@@ -1202,7 +1203,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         compiled: local.compiled, evaluation: local.evaluation, selectedElementId,
         canvasEligibleElementIds: eligibleIds
       }));
-      return localLeaves.length ? { hiddenLayerIds: copyHiddenLayerIds, identity: {
+      const localPrivateModule = localLeaves.length === 0 && isPrivateModuleReferenceOrigin(selectedElementId, {
+        moduleMaterialization: local.compiled.moduleMaterialization,
+        moduleSemanticAnalysis: local.compiled.moduleSemanticAnalysis,
+        moduleRuntimeContext: local.compiled.moduleRuntimeContext
+      });
+      return localLeaves.length || localPrivateModule ? { hiddenLayerIds: copyHiddenLayerIds,
+        ...(localPrivateModule ? { localPrivateModule: true } : {}), identity: {
         ...identity,
         ...(hasFeedbackGraphIdentity && verifiedLocalFrameGraphAssociation ? { localGraph: {
           graphRevision: verifiedLocalFrameGraphAssociation.graphIdentity.graphRevision,
@@ -1313,8 +1320,19 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         const runtime = multiDocumentRuntimePresentation;
         const editing = runtime.sourceEditing;
         if (canvasReferenceCopyEvaluationRequestId === null || runtime.rootDocumentId !== hostRootDocumentId ||
-            runtime.moduleMaterialization.originByRuntimeElementId.has(occurrence.templateElementId) ||
             !editing || editing.sourceText !== normalizedSource || editing.sourceRevision !== runtime.rootSourceRevision) return null;
+        const moduleOrigin = runtime.moduleMaterialization.originByRuntimeElementId.get(occurrence.templateElementId);
+        if (moduleOrigin) {
+          if (moduleOrigin.kind !== "moduleBody" || !moduleOrigin.sourceDocumentId || !moduleOrigin.sourceStatementId) return null;
+          return { ...presentation, graphPrivateTemplateId: occurrence.templateElementId, identity: {
+            ...identity, graph: {
+              rootDocumentId: runtime.rootDocumentId, graphRevision: runtime.graphRevision,
+              sourceRevision: runtime.rootSourceRevision, evaluationRequestId: canvasReferenceCopyEvaluationRequestId,
+              sourceDocumentId: moduleOrigin.sourceDocumentId, sourceStatementId: moduleOrigin.sourceStatementId,
+              instancePath: moduleOrigin.instancePath
+            }
+          } };
+        }
         const { statementMap } = editing.compiled;
         const info = statementMap.byElementId.get(occurrence.templateElementId);
         const statementId = info && statementMap.statementIdByStatementIndex?.get(info.statementIndex);
@@ -1341,7 +1359,19 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         compiled: local.compiled, evaluation, selectedElementId: id, eligibleOccurrences
       });
       const localLeaves = canvasReferenceCopyLeavesForCandidate(candidate);
-      if (!candidate || !localLeaves.length) return null;
+      if (!candidate || !localLeaves.length) {
+        if (!isPrivateModuleReferenceOrigin(occurrence.templateElementId, {
+          moduleMaterialization: local.compiled.moduleMaterialization,
+          moduleSemanticAnalysis: local.compiled.moduleSemanticAnalysis,
+          moduleRuntimeContext: local.compiled.moduleRuntimeContext
+        })) return null;
+        return { ...presentation, localPrivateModule: true, identity: {
+          ...identity, ...(hasFeedbackGraphIdentity && verifiedLocalFrameGraphAssociation ? { localGraph: {
+            graphRevision: verifiedLocalFrameGraphAssociation.graphIdentity.graphRevision,
+            sourceRevision: verifiedLocalFrameGraphAssociation.graphIdentity.sourceRevision
+          } } : {})
+        } };
+      }
       return { ...presentation, localLeaves, identity: {
         ...identity, generated: buildOccurrence(candidate.identity.sourceStatementId, currentSourceRevision),
         ...(hasFeedbackGraphIdentity && verifiedLocalFrameGraphAssociation ? { localGraph: {
@@ -1371,7 +1401,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       const selected = prepared.identity.runtimeElementId;
       if (ui.activePickModeSession || !shallow(ui.hiddenCanvasLayerIds, prepared.hiddenLayerIds) || state.previewElements !== null) return false;
       if (prepared.identity.staleGraph) return drawingCanvasRef.current?.isStaleReferenceCopyElementVisible?.(selected) === true;
-      if (prepared.identity.generated) {
+      if (prepared.generatedVisibilityToken) {
         const subject = ui.selectionSubject;
         return Boolean(prepared.generatedVisibilityToken && subject.kind === "generated" &&
           subject.generatedElementId === selected && subject.visibilityToken === prepared.generatedVisibilityToken &&
@@ -1423,11 +1453,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           !shallow(next.hiddenCanvasLayerIds, previous.hiddenCanvasLayerIds) ||
           next.activePickModeSession !== previous.activePickModeSession ||
           (copyPreparationRef.current?.identity.staleGraph && next.showCanvasPoints !== previous.showCanvasPoints) ||
-          (copyPreparationRef.current?.identity.generated &&
+          (copyPreparationRef.current?.generatedVisibilityToken &&
             next.generatedCanvasSelectionEligibility?.get(copyPreparationRef.current.identity.runtimeElementId)?.visibilityToken !==
               copyPreparationRef.current.generatedVisibilityToken) ||
           (copyPreparationRef.current && !copyPreparationRef.current.identity.staleGraph &&
-            !copyPreparationRef.current.identity.generated &&
+            !copyPreparationRef.current.generatedVisibilityToken &&
             next.canvasSelectionEligibleElementIds?.has(copyPreparationRef.current.identity.runtimeElementId) !== true)) {
           retireReferenceCopy();
         }
@@ -2279,12 +2309,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       clearPendingCanvasPointerIntent: () => drawingCanvasRef.current?.clearPendingCanvasPointerIntent(),
       clearEditorFocusReservation: () => drawingCanvasRef.current?.clearEditorFocusReservation(),
       finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
-      hasProvisionalOverlap: () => drawingCanvasRef.current?.hasProvisionalOverlap?.() ?? false,
+      hasProvisionalOverlap: (menuToken) => drawingCanvasRef.current?.hasProvisionalOverlap?.(menuToken) ?? false,
       cancelProvisionalOverlap: (menuToken) => drawingCanvasRef.current?.cancelProvisionalOverlap?.(menuToken) ?? false,
       isReferencePickActive: () => referencePickActiveRef.current,
       receiveCanvasReferenceCopy: referenceCopy.receive,
+      hasCurrentPrivateCopyRefusal: referenceCopy.hasCurrentPrivateRefusal,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")
-    }), [dispatchSharedCanvasCommand, referenceCopy.receive]);
+    }), [dispatchSharedCanvasCommand, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive]);
 
     // An imported graph's ephemeral edit preview stays in the shared edit
     // boundary. The graph evaluator and canonical frame read the Host snapshot.

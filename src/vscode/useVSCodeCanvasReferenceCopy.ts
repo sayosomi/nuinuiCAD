@@ -11,6 +11,8 @@ export type CanvasReferenceCopyPreparation = {
   localLeaves?: readonly CanvasReferenceCopyLeaf[];
   hiddenLayerIds: ReadonlySet<string>;
   generatedVisibilityToken?: object;
+  localPrivateModule?: true;
+  graphPrivateTemplateId?: string;
 };
 
 export const canvasReferenceCopyPopupFits = (viewport: ViewportSize, top: number): boolean =>
@@ -19,6 +21,7 @@ export const canvasReferenceCopyPopupFits = (viewport: ViewportSize, top: number
 type Proof = CanvasReferenceCopyPreparation & {
   generation: number;
   leaves: readonly CanvasReferenceCopyLeaf[];
+  privateModule?: true;
 };
 type CopyRequest = {
   proof: Proof;
@@ -101,7 +104,9 @@ export const useVSCodeCanvasReferenceCopy = ({
         generation: next,
         incarnationId: preparation.identity.incarnationId,
         identity: { ...preparation.identity, generation: next },
-        localLeaves: preparation.localLeaves
+        localLeaves: preparation.localLeaves,
+        ...(preparation.localPrivateModule ? { localPrivateModule: true } : {}),
+        ...(preparation.graphPrivateTemplateId ? { graphPrivateTemplateId: preparation.graphPrivateTemplateId } : {})
       });
     });
     return () => { disposed = true; };
@@ -134,7 +139,11 @@ export const useVSCodeCanvasReferenceCopy = ({
       return;
     }
     if (message.type === "canvasReferenceCopyProofResult") {
-      if (proof.leaves.length) return;
+      if (proof.leaves.length || proof.privateModule) return;
+      if (message.privateModule === true && !proof.identity.staleGraph && !message.leaves.length) {
+        proof.privateModule = true;
+        return;
+      }
       const generated = proof.identity.generated;
       if (generated && !proof.identity.graph) {
         const localLeaves = proof.localLeaves;
@@ -174,5 +183,9 @@ export const useVSCodeCanvasReferenceCopy = ({
       post?.({ ...message, type: "canvasReferenceCopyConfirmed" });
     }
   }, [choose, isCurrent, popupFits, post, retire, stop]);
-  return { available, popup, refused, receive, choose, cancel, retire };
+  const hasCurrentPrivateRefusal = useCallback((generation: number): boolean => {
+    const proof = proofRef.current;
+    return Boolean(proof?.privateModule && proof.generation === generation && isCurrent(proof));
+  }, [isCurrent]);
+  return { available, popup, refused, hasCurrentPrivateRefusal, receive, choose, cancel, retire };
 };

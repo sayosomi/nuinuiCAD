@@ -158,3 +158,24 @@ it("#2047 keeps pre-query admission aligned with null, invalid, reset and retire
   expect(publish({ ...identity, generation: 2 })).toBeNull();
   expect(feature.availableGeneration()).toBeUndefined();
 });
+
+it("#2053 retains a refusal independently of clipboard availability and retires it with the proof", async () => {
+  const { feature, current, post, publish } = await setup();
+  expect(feature.publish(1, identity, [], true)).toEqual([]);
+  expect(feature.availableGeneration()).toBeUndefined();
+  expect(feature.privateRefusalGeneration()).toBe(1);
+  await feature.open();
+  expect(post).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+  current.mockReturnValueOnce(false);
+  expect(feature.privateRefusalGeneration()).toBeUndefined();
+  expect(feature.publish(1, identity, [], false)).toBeNull();
+  expect(feature.privateRefusalGeneration()).toBe(1);
+  feature.publish(2, null, []);
+  expect(feature.privateRefusalGeneration()).toBeUndefined();
+  expect(publish({ ...identity, generation: 3 })).toHaveLength(1);
+  expect(feature.availableGeneration()).toBe(3);
+  expect(feature.privateRefusalGeneration()).toBeUndefined();
+  feature.retire();
+  expect(feature.privateRefusalGeneration()).toBeUndefined();
+});
