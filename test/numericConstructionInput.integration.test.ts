@@ -101,6 +101,47 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it.each(["before", "after", "nested"])("reads a branch input with its root geometry prerequisite %s the branch", async position => {
+    const datum = "point Datum = coordinate(x: 9, y: 0)";
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const Choose: boolean = true",
+      ...(position === "before" ? [datum] : []),
+      "if (Choose) {",
+      ...(position === "nested" ? [
+        "  const Bias: number = 3",
+        "  if (Choose) {",
+        "    const Result: number = Lower.input.x + 1",
+        "    point Read = coordinate(x: Result, y: 10)",
+        "    point Lower = coordinate(x: Datum.x + Bias, y: 0, enabled: false)",
+        "  }"
+      ] : [
+        "  point Read = coordinate(x: Lower.input.x + 1, y: 10)",
+        "  point Lower = coordinate(x: Datum.x, y: 0, enabled: false)"
+      ]),
+      "}",
+      ...(position !== "before" ? [datum] : [])
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    const id = fixture.elements.find(element => element.name === "Read")?.id;
+    if (!id) throw new Error("Missing Read declaration");
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      expect(engine.computedGeometry.get(id)).toMatchObject({
+        kind: "point", x: position === "nested" ? 13 : 10, y: 10
+      });
+      const privateVersions = options.bindingVersions?.versions.filter(version =>
+        version.control.ownerChain.some(owner => owner.kind === "conditionalBranch")
+      ) ?? [];
+      expect(privateVersions.length).toBeGreaterThan(0);
+      for (const version of privateVersions) {
+        expect(engine.computedScalarBindings?.has(version.bindingId)).toBe(false);
+      }
+    }
+  });
+
   it("preserves numeric and geometry input spellings after formatting and a Canvas model edit", async () => {
     const source = [
       "nui 1",

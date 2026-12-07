@@ -62,6 +62,7 @@ pub(crate) struct ScalarMutationResolver<'a> {
     current: HashMap<BindingId, ScalarEvaluation>,
     next_version_index: usize,
     pending_dependency_versions: Vec<usize>,
+    retained_dependency_scopes: HashSet<String>,
     history: Vec<Value>,
     conditional_results: HashMap<String, Option<String>>,
     loop_conditional_results: Vec<HashMap<String, Option<String>>>,
@@ -99,6 +100,7 @@ impl<'a> ScalarMutationResolver<'a> {
             current: HashMap::new(),
             next_version_index: 0,
             pending_dependency_versions: Vec::new(),
+            retained_dependency_scopes: HashSet::new(),
             history: Vec::new(),
             conditional_results: HashMap::new(),
             loop_conditional_results: Vec::new(),
@@ -151,9 +153,7 @@ impl<'a> ScalarMutationResolver<'a> {
                     .execution_positions
                     .contains_key(&version.binding_id)
             {
-                if !self.pending_dependency_versions.contains(&version_index) {
-                    self.pending_dependency_versions.push(version_index);
-                }
+                self.queue_dependency_version(version_index);
             } else {
                 self.advance_pending_dependency_versions_through(
                     dependency_execution_position,
@@ -210,9 +210,7 @@ impl<'a> ScalarMutationResolver<'a> {
                         .execution_positions
                         .contains_key(&version.binding_id)
                 {
-                    if !self.pending_dependency_versions.contains(&version_index) {
-                        self.pending_dependency_versions.push(version_index);
-                    }
+                    self.queue_dependency_version(version_index);
                 } else {
                     let version_geometry_execution_position = geometry_values
                         .binding_schedule
@@ -421,6 +419,7 @@ impl<'a> ScalarMutationResolver<'a> {
             dependency_order_available,
             state,
         );
+        self.retained_dependency_scopes.clear();
         self.retire_before(usize::MAX);
     }
     pub(crate) fn is_dependency_scheduled_version(version: &ValidatedBindingVersion) -> bool {
@@ -445,6 +444,32 @@ impl<'a> ScalarMutationResolver<'a> {
                 | Some(ValidatedBindingCatalogOrder::Append)
                 | None => true,
             }
+    }
+    fn queue_dependency_version(&mut self, index: usize) {
+        if self.pending_dependency_versions.contains(&index) {
+            return;
+        }
+        let version = &self.program.versions[index];
+        if self.history.iter().any(|entry| {
+            entry.get("versionId").and_then(Value::as_str) == Some(version.version_id.as_str())
+        }) {
+            return;
+        }
+        self.pending_dependency_versions.push(index);
+        // A later source statement may produce geometry for an earlier
+        // selected branch. Release its frames after the document graph drains.
+        if let Some(chain) = version.control.get("ownerChain").and_then(Value::as_array) {
+            self.retained_dependency_scopes
+                .extend(chain.iter().filter_map(|owner| {
+                    if owner.get("kind").and_then(Value::as_str) != Some("conditionalBranch") {
+                        return None;
+                    }
+                    owner
+                        .get("scopeId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                }));
+        }
     }
     fn dependency_scope_is_live(&self, version: &ValidatedBindingVersion) -> bool {
         version
@@ -472,13 +497,8 @@ impl<'a> ScalarMutationResolver<'a> {
             if binding_schedule
                 .early_binding_ids
                 .contains(&version.binding_id)
-                && !self.pending_dependency_versions.contains(&index)
-                && !self.history.iter().any(|entry| {
-                    entry.get("versionId").and_then(Value::as_str)
-                        == Some(version.version_id.as_str())
-                })
             {
-                self.pending_dependency_versions.push(index);
+                self.queue_dependency_version(index);
             }
         }
         let mut ready = self
@@ -839,7 +859,11 @@ impl<'a> ScalarMutationResolver<'a> {
     }
     fn retire_before(&mut self, source_order: usize) {
         for index in (0..self.frames.len()).rev() {
-            if self.frames[index].exit_source_order >= source_order {
+            if self.frames[index].exit_source_order >= source_order
+                || self
+                    .retained_dependency_scopes
+                    .contains(&self.frames[index].scope_id)
+            {
                 continue;
             }
             for binding_id in self.frames[index].locals.clone() {

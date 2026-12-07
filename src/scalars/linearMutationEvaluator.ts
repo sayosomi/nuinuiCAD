@@ -206,6 +206,17 @@ export const createIncrementalLinearMutationEvaluator = (
   const collectionValuesById = new Map((collectionValues ?? []).map((value) => [value.valueId, value] as const));
   let nextVersionIndex = 0;
   const pendingDependencyVersions = new Map<BindingVersionId, BindingVersion>();
+  const retainedDependencyScopes = new Set<string>();
+  const queueDependencyVersion = (version: BindingVersion) => {
+    if (historyByVersionId.has(version.id)) return;
+    pendingDependencyVersions.set(version.id, version);
+    // A later statement can provide geometry to an earlier selected branch.
+    // Retain its compiler-resolved frames until the document graph drains.
+    // Unselected branches never open a frame; loops use their own scheduler.
+    for (const owner of version.control.ownerChain) {
+      if (owner.kind === "conditionalBranch") retainedDependencyScopes.add(owner.scopeId);
+    }
+  };
   let activeLoopEnvironment: ReturnType<typeof createForGroupExecutionEnvironment<ScalarEvaluation>> | undefined;
   const conditionalResultFor = (ownerStatementId: string) => {
     for (let index = loopConditionalResults.length - 1; index >= 0; index -= 1) {
@@ -399,7 +410,7 @@ export const createIncrementalLinearMutationEvaluator = (
   const retireFramesBefore = (sourceOrder: number) => {
     for (let index = frames.length - 1; index >= 0; index -= 1) {
       const frame = frames[index];
-      if (frame.exitSourceOrder >= sourceOrder) continue;
+      if (frame.exitSourceOrder >= sourceOrder || retainedDependencyScopes.has(frame.scopeId)) continue;
       for (const bindingId of frame.localBindingIds) currentByBindingId.delete(bindingId);
       frames.splice(index, 1);
     }
@@ -485,7 +496,7 @@ export const createIncrementalLinearMutationEvaluator = (
     for (const versionId of getEarlyDependencyVersionIds?.() ?? []) {
       const version = graph.versionsById.get(versionId);
       if (version && isDocumentDependencyScheduledVersion(version) && !historyByVersionId.has(versionId)) {
-        pendingDependencyVersions.set(versionId, version);
+        queueDependencyVersion(version);
       }
     }
     let ready = readyVersions();
@@ -583,7 +594,7 @@ export const createIncrementalLinearMutationEvaluator = (
       if (dependencyScheduleActive &&
         isDocumentDependencyScheduledVersion(version) &&
         dependencyExecutionPositionByVersionId!.has(version.id)) {
-        pendingDependencyVersions.set(version.id, version);
+        queueDependencyVersion(version);
         continue;
       }
       if (dependencyScheduleActive) {
@@ -637,6 +648,8 @@ export const createIncrementalLinearMutationEvaluator = (
     dependencyScheduledPrerequisiteVersionIdsByVersionId?: ReadonlyMap<BindingVersionId, readonly BindingVersionId[]>
   ): LinearMutationEvaluation => {
     advanceTo(position, dependencyExecutionPositionByVersionId, true, undefined, dependencyScheduledPrerequisiteVersionIdsByVersionId);
+    retainedDependencyScopes.clear();
+    retireFramesBefore(position.sourceOrder);
     return {
       resultsByBindingId: new Map(finalBindingOrder.flatMap((bindingId) => {
         const result = currentByBindingId.get(bindingId);
