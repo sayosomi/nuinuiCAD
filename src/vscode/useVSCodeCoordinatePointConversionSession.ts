@@ -119,6 +119,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
   const pendingSourceAdmission = useRef<SourceCanvasAdmission | null>(null);
   const activeSourceAdmission = useRef<SourceCanvasAdmission | null>(null);
   const latestStartId = useRef(0);
+  const latestCancelledSourceId = useRef(0);
   const pendingOperationRef = useRef<PendingOperation | null>(null);
   const nextOperationIdRef = useRef(1);
 
@@ -275,9 +276,21 @@ export const useVSCodeCoordinatePointConversionSession = ({
   useEffect(() => {
     const onMessage = (event: MessageEvent<ExtensionToVscodeMessage>) => {
       const message = event.data;
+      if (message.type === "coordinatePointConversionCancel") {
+        if (!Number.isSafeInteger(message.requestId) || message.requestId < 1) return;
+        latestCancelledSourceId.current = Math.max(latestCancelledSourceId.current, message.requestId);
+        if (pendingStartRef.current?.origin === "source" && pendingStartRef.current.requestId === message.requestId) {
+          pendingStartRef.current = null;
+          pendingSourceAdmission.current = null;
+        }
+        if (sessionRef.current?.origin === "source" && sessionRef.current.requestId === message.requestId) {
+          replaceSession(null);
+        }
+        return;
+      }
       if (message.type === "coordinatePointConversionStart") {
         if (!Number.isSafeInteger(message.requestId) || message.requestId < 1 ||
-            (message.origin === "source" && message.requestId <= latestStartId.current)) return;
+            (message.origin === "source" && message.requestId <= Math.max(latestStartId.current, latestCancelledSourceId.current))) return;
         latestStartId.current = Math.max(latestStartId.current, message.requestId);
         pendingSourceAdmission.current = null;
         pendingStartRef.current = message;

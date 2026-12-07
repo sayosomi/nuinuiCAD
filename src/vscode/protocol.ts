@@ -495,6 +495,7 @@ export type ExtensionToVscodeMessage =
       /** The existing conversion session is being used as a Canvas base-pick adapter. */
       canvasBasePick?: boolean;
     }
+  | { type: "coordinatePointConversionCancel"; requestId: number }
   | {
       type: "coordinatePointConversionSelection";
       requestId: number;

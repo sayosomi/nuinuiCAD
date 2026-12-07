@@ -68,7 +68,9 @@ export type CoordinatePointConversionFeatureHost = {
 };
 
 export type VscodeCoordinatePointConversionFeature = vscode.Disposable & {
-  handleCommitStart: (document: vscode.TextDocument, requestId: number, operationId: number, sourceText?: string) => void;
+  handleCommitStart: (
+    document: vscode.TextDocument, panel: vscode.WebviewPanel, requestId: number, operationId: number, sourceText: string
+  ) => boolean;
   handleDocumentChange: (document: vscode.TextDocument) => void;
   handleDocumentClose: (document: vscode.TextDocument) => void;
 };
@@ -90,6 +92,7 @@ type ActiveRequest = {
   request: CoordinatePointConversionStartRequest;
   canvasTargetSources: readonly CoordinatePointConversionCanvasTarget[] | null;
   selection: vscode.Selection;
+  dispatched: boolean;
   ownedCommitOperationId: number | null;
   ownedCommitSourceText: string | null;
   ownedCommitChangeObserved: boolean;
@@ -419,10 +422,33 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   const presentationText = (key: string): string =>
     coordinatePointConversionTranslatorFor(displayLanguageFor())(key);
 
+  const retireCanvasRequest = (notifyCanvas = true): void => {
+    const current = activeRequest;
+    if (!current) return;
+    activeRequest = null;
+    current.disposable.dispose();
+    if (notifyCanvas && current.dispatched && current.request.origin === "source") {
+      void current.endpoint.panel.webview.postMessage({
+        type: "coordinatePointConversionCancel",
+        requestId: current.request.requestId
+      } satisfies import("../../src/vscode/protocol").ExtensionToVscodeMessage);
+    }
+  };
+
   const cancelActiveRequest = (): void => {
     activeNativeRequest = null;
-    activeRequest?.disposable.dispose();
-    activeRequest = null;
+    retireCanvasRequest();
+  };
+
+  const sourceCanvasOwnerIsCurrent = (current: ActiveRequest): boolean => {
+    const document = current.editor.document;
+    const focusedEditor = vscode.window.activeTextEditor;
+    return (!focusedEditor || focusedEditor === current.editor) &&
+      document === current.endpoint.document &&
+      document.version === current.request.documentVersion &&
+      vscode.workspace.textDocuments.includes(document) &&
+      normalizedSourceFor(document.getText()) === current.request.sourceTarget?.normalizedSource &&
+      selectionEquals(current.editor.selection, current.selection);
   };
 
   const sendActiveRequest = (current: ActiveRequest): void => {
@@ -432,11 +458,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       !sameDocument(current.editor.document, current.endpoint.document) ||
       !current.endpoint.isAuthoritativeReady()
     ) return;
-    if (current.request.origin === "source" &&
-        (current.editor.document !== current.endpoint.document ||
-          !vscode.workspace.textDocuments.includes(current.editor.document) ||
-          normalizedSourceFor(current.editor.document.getText()) !== current.request.sourceTarget?.normalizedSource ||
-          !selectionEquals(current.editor.selection, current.selection))) return;
+    if (current.request.origin === "source" && !sourceCanvasOwnerIsCurrent(current)) return;
+    current.dispatched = true;
     void current.endpoint.panel.webview.postMessage(current.request);
   };
 
@@ -486,7 +509,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     });
     const panelDisposable = current.endpoint.panel.onDidDispose(() => {
       if (activeRequest !== current) return;
-      activeRequest = null;
+      retireCanvasRequest(false);
     });
     current.disposable = vscode.Disposable.from(webviewDisposable, panelDisposable);
     sendActiveRequest(current);
@@ -504,13 +527,13 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       request,
       canvasTargetSources,
       selection: editor.selection,
+      dispatched: false,
       ownedCommitOperationId: null,
       ownedCommitSourceText: null,
       ownedCommitChangeObserved: false,
       disposable: { dispose: () => undefined }
     };
-    activeRequest?.disposable.dispose();
-    activeRequest = null;
+    retireCanvasRequest();
     attachRequest(current);
   };
 
@@ -959,8 +982,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     if (pendingSource && editor !== pendingSource.editor) pendingSource = null;
     const sent = activeRequest;
     if (sent?.request.origin === "source" && sent.ownedCommitOperationId === null && editor && editor !== sent.editor) {
-      sent.disposable.dispose();
-      activeRequest = null;
+      retireCanvasRequest();
     }
   });
   const selectionListener = vscode.window.onDidChangeTextEditorSelection((event) => {
@@ -971,23 +993,20 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     const sent = activeRequest;
     if (sent?.request.origin === "source" && sent.ownedCommitOperationId === null && event.textEditor === sent.editor &&
         !selectionEquals(event.textEditor.selection, sent.selection)) {
-      sent.disposable.dispose();
-      activeRequest = null;
+      retireCanvasRequest();
     }
   });
   const handleDocumentChange = (document: vscode.TextDocument): void => {
     runtimeEvaluation.invalidateDocument(documentKey(document));
     if (activeRequest && sameDocument(document, activeRequest.editor.document)) {
       if (activeRequest.ownedCommitOperationId === null) {
-        activeRequest.disposable.dispose();
-        activeRequest = null;
+        retireCanvasRequest();
       } else if (
         activeRequest.ownedCommitChangeObserved ||
         (activeRequest.ownedCommitSourceText !== null &&
           normalizedSourceFor(document.getText()) !== activeRequest.ownedCommitSourceText)
       ) {
-        activeRequest.disposable.dispose();
-        activeRequest = null;
+        retireCanvasRequest();
       } else {
         activeRequest.ownedCommitChangeObserved = true;
       }
@@ -997,8 +1016,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   const handleDocumentClose = (document: vscode.TextDocument): void => {
     runtimeEvaluation.closeDocument(documentKey(document));
     if (activeRequest && sameDocument(document, activeRequest.editor.document)) {
-      activeRequest.disposable.dispose();
-      activeRequest = null;
+      retireCanvasRequest();
     }
     if (activeNativeRequest && sameDocument(document, activeNativeRequest.editor.document)) {
       activeNativeRequest = null;
@@ -1014,20 +1032,26 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       dispose: () => {
         disposed = true;
         activeNativeRequest = null;
-        activeRequest?.disposable.dispose();
-        activeRequest = null;
+        retireCanvasRequest(false);
         runtimeEvaluation.dispose();
         pendingSource = null;
       }
     }
   ) as VscodeCoordinatePointConversionFeature;
-  disposable.handleCommitStart = (document, requestId, operationId, sourceText) => {
-    if (!activeRequest || !sameDocument(document, activeRequest.editor.document)) return;
-    if (activeRequest.request.origin === "source" && document !== activeRequest.editor.document) return;
-    if (activeRequest.request.requestId !== requestId) return;
-    activeRequest.ownedCommitOperationId = operationId;
-    activeRequest.ownedCommitSourceText = sourceText ?? null;
-    activeRequest.ownedCommitChangeObserved = false;
+  disposable.handleCommitStart = (document, panel, requestId, operationId, sourceText) => {
+    const current = activeRequest;
+    if (!current || !current.dispatched || current.endpoint.panel !== panel ||
+        !sameDocument(document, current.editor.document) || current.request.requestId !== requestId ||
+        current.ownedCommitOperationId !== null) return false;
+    if (current.request.origin === "source" &&
+        (document !== current.editor.document || !sourceCanvasOwnerIsCurrent(current))) {
+      retireCanvasRequest();
+      return false;
+    }
+    current.ownedCommitOperationId = operationId;
+    current.ownedCommitSourceText = sourceText;
+    current.ownedCommitChangeObserved = false;
+    return true;
   };
   disposable.handleDocumentChange = handleDocumentChange;
   disposable.handleDocumentClose = handleDocumentClose;

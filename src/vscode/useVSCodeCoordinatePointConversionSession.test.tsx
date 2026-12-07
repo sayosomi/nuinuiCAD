@@ -160,6 +160,29 @@ describe("useVSCodeCoordinatePointConversionSession", () => {
     hook.unmount();
   });
 
+  it("ignores a cancelled Source start even when cancellation arrives first and preserves unrelated Picks", () => {
+    const { ids, current, wire } = sourceStart();
+    const postCanvasCommit = vi.fn();
+    const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
+      api: { postMessage: vi.fn() }, currentContextFor: () => current, currentAuthorityFor: sourceAuthority, postCanvasCommit
+    }));
+    const cancel = { type: "coordinatePointConversionCancel", requestId: wire.requestId } as const;
+    dispatch(cancel);
+    dispatch(wire);
+    expect(hook.result.current.session).toBeNull();
+    dispatch({ ...request, requestId: wire.requestId + 1, targetIds: [ids.goodId], canvasBasePick: true });
+    const canvas = hook.result.current.session;
+    expect(canvas?.origin).toBe("canvas");
+    dispatch(cancel);
+    expect(hook.result.current.session).toBe(canvas);
+    dispatch({ ...wire, requestId: wire.requestId + 2 });
+    expect(hook.result.current.session?.origin).toBe("source");
+    dispatch(cancel);
+    expect(hook.result.current.session?.requestId).toBe(wire.requestId + 2);
+    expect(postCanvasCommit).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
   it("posts an owned commit without applying pre-edit Canvas target IDs", () => {
     useCadDocumentStore.getState().replaceTextDocument(source, {
       currentFilePath: "/tmp/conversion.nui",
