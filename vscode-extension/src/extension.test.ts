@@ -2587,6 +2587,8 @@ describe("VS Code production document lifecycle", () => {
     { gesture: "Enter overlap", useEnter: true, overlap: true },
     { gesture: "Enter single control", useEnter: true, overlap: false },
     { gesture: "Enter new Canvas", useEnter: true, overlap: true, newlyOpened: true },
+    { gesture: "Enter after focused Base row click",
+      useEnter: true, overlap: true, newlyOpened: true, followRealFocus: true },
     { gesture: "Enter after same-document caret move", useEnter: true, overlap: true, caretMove: true },
     { gesture: "polar button overlap", useEnter: false, overlap: true, polar: true },
     { gesture: "polar Enter after same-document split focus", useEnter: true, overlap: true, polar: true, caretMove: true, split: true },
@@ -2599,7 +2601,7 @@ describe("VS Code production document lifecycle", () => {
     { gesture: "Esc retires Pick and restores Source", useEnter: true, overlap: true, cancel: true },
     { gesture: "source edit retires started Pick", useEnter: true, overlap: true, invalidate: "edit" },
     { gesture: "other text document retires started Pick", useEnter: true, overlap: true, invalidate: "document" }
-  ])("#1914 actual Host and Canvas confirmation: $gesture", async ({ useEnter, overlap, gesture, newlyOpened, caretMove, polar, split, holdStart, cancel, invalidate, derived, rendererLost, holdChecked, closeStart, checkedFirst }) => {
+  ])("#1914 actual Host and Canvas confirmation: $gesture", async ({ useEnter, overlap, gesture, newlyOpened, caretMove, polar, split, holdStart, cancel, invalidate, derived, rendererLost, holdChecked, closeStart, checkedFirst, followRealFocus }) => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1914-overlap-"));
     const path = join(folder, "convert.nui");
     const source = [
@@ -2790,7 +2792,15 @@ describe("VS Code production document lifecycle", () => {
       if (overlap) {
         const rows = Array.from(mounted.container.querySelectorAll(".measurement-candidate-menu [role='menuitem']"));
         expect(rows.map(row => row.textContent)).toEqual(expect.arrayContaining(["Base", expect.stringMatching(/^Use\./)]));
-        await act(async () => { fireEvent.click(rows.find(row => derived ? /^Use\./.test(row.textContent ?? "") : row.textContent === "Base")!); });
+        const row = rows.find(row => derived ? /^Use\./.test(row.textContent ?? "") : row.textContent === "Base") as HTMLButtonElement;
+        await act(async () => {
+          if (followRealFocus) {
+            // jsdom does not run the native mouse-down default focus action.
+            row.focus();
+            expect(window.document.activeElement).toBe(row);
+          }
+          fireEvent.click(row);
+        });
       }
       const draft = useCadUiStore.getState().activePickModeSession?.draft;
       expect(draft).toHaveLength(1);
@@ -2881,9 +2891,16 @@ describe("VS Code production document lifecycle", () => {
           expect(useCadUiStore.getState().activePickModeSession?.draft).toEqual(draft);
         }
         mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
-        await act(async () => { viewport.focus(); });
-        expect(window.document.activeElement).toBe(viewport);
-        await act(async () => { fireEvent.keyDown(viewport, { key: "Enter" }); await Promise.all([...jobs]); });
+        if (!followRealFocus) await act(async () => { viewport.focus(); });
+        const keyboardTarget = window.document.activeElement;
+        expect(keyboardTarget).not.toBeNull();
+        if (followRealFocus) {
+          expect.soft(keyboardTarget, "focus after the clicked row is removed").toBe(viewport);
+        } else expect(keyboardTarget).toBe(viewport);
+        await act(async () => {
+          fireEvent.keyDown(keyboardTarget!, { key: "Enter" });
+          await Promise.all([...jobs]);
+        });
       } else {
         const finish = Array.from(mounted.container.querySelectorAll("button")).find(el =>
           /Finish|選択を完了/.test(el.getAttribute("aria-label") ?? el.textContent ?? ""));

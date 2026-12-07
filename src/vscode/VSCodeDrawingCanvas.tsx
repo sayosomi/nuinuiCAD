@@ -1922,8 +1922,17 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         activePickModeSession: activatePickModeDraftEntry(pickModeSession, draftEntry),
         activePickCursor: null
       });
+      // A mouse-selected candidate row may own focus and is removed by its
+      // caller immediately after applying the draft. Return focus within the
+      // current Canvas before that removal, rather than letting it fall to body.
+      const viewport = canvasFocusRef.current;
+      const owner = viewport?.ownerDocument;
+      if (viewport?.isConnected && owner?.hasFocus() && owner.activeElement !== viewport &&
+          (owner.activeElement === owner.body || viewport.contains(owner.activeElement))) {
+        viewport.focus({ preventScroll: true });
+      }
       return true;
-    }, [coordinatePointConversionSession]);
+    }, [canvasFocusRef, coordinatePointConversionSession]);
 
     const finishCoordinateConversionPick = useCallback(() => {
       const ui = useCadUiStore.getState();
