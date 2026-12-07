@@ -5541,6 +5541,177 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }
   }, 30000);
 
+
+  it.each(["original", "reduced", "ordinary"] as const)("#2061 settles update feedback only after a real current Canvas draw (%s)", async kind => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    canvas.productionFrames = [];
+    const drawCalls: string[] = [];
+    const restore = await installActualCanvasPipeline(key => drawCalls.push(String(key)));
+    const original = "nui 1\nexport module NaturalLabel() {\n  line Baseline = segment(start: (4, 10), end: (18, 10))\n  text Caption = label(text: \"iiii llll 1111 mmmm wwww\\n日本語の型紙 ABC123\\n縫い代 10mm\\nWWWWWWWWWW\\n\\n  A  B & < \\r\\né が\\r  end  \", anchor: (20, 52), size: 5)\n  text Second = label(text: \" l1 \", anchor: (8, 20), size: 5)\n}\nexample {\n  instance Trial = NaturalLabel()\n}\n";
+    const line = "line Baseline = segment(start: (4, 10), end: (18, 10))";
+    const initial = kind === "original" ? original : kind === "reduced"
+      ? ["nui 1", "export module NaturalLabel() {", "  " + line, "}", "example {", "  instance Trial = NaturalLabel()", "}", ""].join("\n")
+      : ["nui 1", "group G {", "  " + line, "}", ""].join("\n");
+    let sourceText = initial;
+    const path = "/tmp/issue-2061-" + kind + "/sample.nui";
+    const uri = vscode.Uri.file(path) as unknown as HostTestUri;
+    const document: HostTestDocument = {
+      uri, fileName: path, version: 1, isDirty: false, getText: () => sourceText,
+      offsetAt: ({ line, character }) => sourceText.split("\n").slice(0, line)
+        .reduce((total, value) => total + value.length + 1, 0) + character,
+      positionAt: offset => {
+        const prefix = sourceText.slice(0, offset).split("\n");
+        return { line: prefix.length - 1, character: prefix.at(-1)!.length };
+      }
+    };
+    vscodeHost.documents = [document];
+    const registry = new VscodeWebviewSessionRegistry();
+    const feedback = new SurfaceFeedbackDiagnostics();
+    const session = feedback.createSession("canvas", uri.toString());
+    const statusItem = vscodeHost.statusBarItems.at(-1)!;
+    const host = createVscodeModuleMultiDocumentHost();
+    const send = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data }));
+    const publications: VscodeMultiDocumentGraphPublication[] = [];
+    const accepted: Array<{ message: VscodeToExtensionMessage; accepted: boolean }> = [];
+    const rustRequests: number[] = [];
+    const heldResponses: Array<() => void> = [];
+    let holdRust = false;
+    const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
+      if (message.type === "webviewReady" && "incarnationId" in message && typeof message.incarnationId === "string") {
+        const challengeId = feedback.beginIncarnationChallenge(session);
+        if (challengeId) queueMicrotask(() => act(() => send({ type: "surfaceFeedbackIncarnationChallenge", challengeId })));
+      } else if (message.type === "surfaceFeedbackIncarnationAcknowledgement") {
+        feedback.confirmIncarnation(session, message);
+      } else if (message.type === "surfaceDiagnosticsPublication") {
+        accepted.push({ message, accepted: feedback.accept(session, message) });
+      } else if (message.type === "canvasFrameDrawn") {
+        accepted.push({ message, accepted: feedback.completeCanvasUpdate(session, message) });
+      } else if (message.type === "rustEvaluationRequest") {
+        rustRequests.push(message.id);
+        void rust.evaluateInput(message.input).then(
+          payload => {
+            const deliver = () => act(() => send({ type: "rustEvaluationResponse", id: message.id, payload }));
+            if (holdRust) heldResponses.push(deliver);
+            else deliver();
+          },
+          error => act(() => send({ type: "rustEvaluationError", id: message.id, error: String(error) }))
+        );
+      }
+    }) };
+    setVscodeWebviewApi(api);
+    const app = render(<VSCodeApp api={api} />);
+    let update: NonNullable<ReturnType<SurfaceFeedbackDiagnostics["beginCanvasUpdate"]>> | undefined;
+    const progressExists = () => {
+      const key = "nuinui-surface-feedback:/canvas/document/" + encodeURIComponent(uri.toString());
+      const items = vscodeHost.surfaceDiagnosticCollections.find(item => item.name === "nuinuiCAD surface feedback")?.entries.get(key) ?? [];
+      return items.some(item => typeof item === "object" && item !== null && "code" in item &&
+        item.code === "canvas-update-progress");
+    };
+    try {
+      registry.set({ documentUri: uri.toString(), surfaceKind: "canvas", receiveMultiDocumentGraphPublication: publication => {
+        publications.push(publication);
+        if (publication.status === "current" && update && publication.documentVersion === update.documentVersion) {
+          feedback.setCanvasUpdateGraphIdentity(session, update, {
+            hostDocumentUri: publication.hostDocumentUri, graphRevision: publication.graph.revision,
+            sourceRevision: publication.graph.rootSource.sourceRevision
+          });
+        }
+        act(() => send(publication));
+      } });
+      await waitFor(() => expect(feedback.confirmedIncarnationId(session)).toBeTruthy());
+      for (const version of [1, 2]) {
+        const startDrawCount = drawCalls.length;
+        const endX = version === 1 ? 18 : 24;
+        sourceText = initial.replace("end: (18, 10)", "end: (" + endX + ", 10)");
+        document.version = version;
+        const next = feedback.beginCanvasUpdate(session, { documentVersion: version, message: "Updating Canvas…" });
+        if (!next) throw new Error("Missing Canvas generation");
+        update = next;
+        holdRust = kind === "ordinary" && version === 2;
+        if (holdRust) {
+          const prior = accepted.find(entry => entry.accepted && entry.message.type === "canvasFrameDrawn")?.message;
+          if (prior?.type !== "canvasFrameDrawn") throw new Error("Missing actual prior draw");
+          expect(feedback.completeCanvasUpdate(session, prior)).toBe(false);
+        }
+        expect(statusItem.visible).toBe(true);
+        expect(progressExists()).toBe(true);
+        await act(async () => {
+          send({ type: "canvasUpdateProgress", documentVersion: version, generation: next.generation });
+          if (version === 1) {
+            send({ type: "replaceTextDocument", sourceText, documentVersion: version, hostDocumentUri: uri.toString() });
+            host.start();
+          } else {
+            for (const listener of vscodeHost.changeListeners) listener({ document, contentChanges: [{ text: sourceText }] });
+            send({ type: "commitText", sourceText, documentVersion: version, reason: "edit", hostDocumentUri: uri.toString() });
+          }
+        });
+        await waitFor(() => expect(publications.at(-1)).toMatchObject({
+          status: "current", documentVersion: version, graph: { valid: true, rootSource: { normalizedSource: sourceText } }
+        }));
+        if (holdRust) {
+          await waitFor(() => expect(heldResponses).toHaveLength(1));
+          expect(canvas.props?.evaluationState).toMatchObject({ status: "evaluating" });
+          expect(feedback.currentCanvasUpdate(session)).toMatchObject(next);
+          expect(statusItem.visible).toBe(true);
+          expect(progressExists()).toBe(true);
+          holdRust = false;
+          heldResponses.shift()!();
+        }
+        await waitFor(() => expect(canvas.productionFrames).toContainEqual(expect.objectContaining({
+          documentVersion: version, drawablePrimitiveCount: expect.any(Number),
+          geometry: expect.arrayContaining([expect.objectContaining({
+            name: "Baseline", kind: "line", start: { x: 4, y: 10 }, end: { x: endX, y: 10 }
+          })])
+        })));
+        expect(drawCalls.slice(startDrawCount)).toContain("stroke");
+        expect(canvas.evaluation?.errors).toEqual([]);
+        const activeState = canvas.props?.evaluationState as Record<string, unknown> | undefined;
+        if (kind === "original") {
+          expect(activeState).toMatchObject({ status: "idle", source: "reference", rustEligible: false, isStale: false });
+          expect(canvas.evaluation?.computedGeometry.size).toBe(3);
+          expect([...canvas.evaluation!.computedGeometry.values()]).toEqual(expect.arrayContaining([
+            expect.objectContaining({ name: "Caption", kind: "text", anchor: expect.objectContaining({ x: 20, y: 52 }), fontSize: 5 }),
+            expect.objectContaining({ name: "Second", kind: "text", anchor: expect.objectContaining({ x: 8, y: 20 }), fontSize: 5 })
+          ]));
+          const overlays = [...app.container.querySelectorAll(".overlay-text, .overlay-selected-text")];
+          expect(overlays.some(node => node.textContent?.includes("ABC123"))).toBe(true);
+          expect(overlays.some(node => node.textContent?.trim() === "l1")).toBe(true);
+        } else if (kind === "ordinary") {
+          expect(activeState).toMatchObject({ status: "ready", source: "rust", rustEligible: true, isStale: false });
+        }
+        const publication = publications.at(-1);
+        const messages = accepted.filter(item => "documentVersion" in item.message && item.message.documentVersion === version);
+        process.stdout.write("[#2061 " + kind + " v" + version + "] " + JSON.stringify({
+          runtime: publication?.status === "current" ? publication.canvasRuntime?.identityOnly ?? "none" : "pending",
+          sourceMatches: useCadDocumentStore.getState().sourceText.trimEnd() === sourceText.trimEnd(),
+          evaluation: activeState && Object.fromEntries(Object.entries(activeState).filter(([key]) => key !== "evaluation" && key !== "graph")),
+          terminal: canvas.props?.canvasUpdateTerminal, association: Boolean(canvas.props?.verifiedLocalFrameGraphAssociation),
+          frame: canvas.productionFrames.filter(frame => frame.documentVersion === version).at(-1),
+          stroke: drawCalls.slice(startDrawCount).includes("stroke"),
+          messages: messages.map(({ message, accepted }) => ({
+            type: message.type, accepted,
+            ...("canvasUpdate" in message ? { update: message.canvasUpdate } : {}),
+            ...("graphIdentity" in message ? { graph: message.graphIdentity } : {})
+          })), rustRequests: rustRequests.length,
+          pending: feedback.currentCanvasUpdate(session), statusVisible: statusItem.visible, diagnostic: progressExists()
+        }) + "\n");
+        expect.soft(messages.some(item => item.message.type === "canvasFrameDrawn" && item.accepted)).toBe(true);
+        expect.soft(feedback.currentCanvasUpdate(session)).toBeNull();
+        expect.soft(statusItem.visible).toBe(false);
+        expect.soft(progressExists()).toBe(false);
+      }
+    } finally {
+      app.unmount();
+      host.dispose();
+      registry.clear();
+      feedback.dispose();
+      restore();
+    }
+  }, 30000);
+
+
   it("preserves example instance dependency facts through the Canvas evaluation hook", async () => {
     const text = `${source}\nmodule Marker(width: number = 12) {\n  point PreviewPoint = coordinate(x: width, y: 0)\n}\nexample {\n  instance Trial = Marker()\n}`;
     const compiled = await compileRoot(text);
