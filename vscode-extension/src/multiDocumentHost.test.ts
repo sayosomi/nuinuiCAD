@@ -3,7 +3,7 @@ import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { proveStaleCanvasReference } from "../../src/model/staleCanvasReferenceProof";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -6773,6 +6773,87 @@ describe("VS Code multi-document host lifecycle", () => {
     } finally {
       host.dispose();
       rust.dispose();
+    }
+  });
+
+  it("#1843 projects root definitions to the exact open alias without changing canonical source authority", async () => {
+    const folder = mkdtempSync(join(realpathSync(tmpdir()), "nui-1843-f12-"));
+    const actual = join(folder, "real");
+    const alias = join(folder, "alias");
+    const libraryPath = join(actual, "library.nui");
+    const canonicalPath = join(actual, "root.nui");
+    const openedPath = join(alias, "root.nui");
+    const canonicalUri = vscode.Uri.file(canonicalPath).toString();
+    const libraryUri = vscode.Uri.file(libraryPath).toString();
+    const librarySource = "nui 1\nexport module Panel() {\n  export line Edge = segment(start: (1, 2), end: (3, 4))\n}";
+    const source = [
+      "nui 1", 'import "./library.nui" as lib', "instance I = lib::Panel()",
+      "line L = segment(start: (0, 10), end: (20, 10))",
+      "transformCopy C(", "  startPoint: (0, 0),", "  endPoint: (100, 50),", "  parts: [local: L],", ")",
+      "point Probe = offset(from: C::local.start, dx: 1, dy: 0)",
+      "point Local = offset(from: L.start, dx: 1, dy: 0)",
+      "point Imported = offset(from: I::Edge.start, dx: 1, dy: 0)"
+    ].join("\n");
+    const root = documentFor(openedPath, source);
+    const openedUri = root.uri.toString();
+    const native = asTextDocument(root);
+    const host = createVscodeModuleMultiDocumentHost();
+    try {
+      mkdirSync(actual);
+      symlinkSync(actual, alias, "dir");
+      writeFileSync(canonicalPath, source);
+      writeFileSync(libraryPath, librarySource);
+      expect(realpathSync(openedPath)).toBe(canonicalPath);
+      expect(readFileSync(openedPath, "utf8")).toBe(source);
+      expect(openedUri).not.toBe(canonicalUri);
+      expect(String(canonicalVscodeDocumentId(native.uri))).toBe(canonicalUri);
+      mocks.files.set(libraryPath, encoder.encode(readFileSync(libraryPath, "utf8")));
+      mocks.files.set(join(alias, "library.nui"), encoder.encode(readFileSync(join(alias, "library.nui"), "utf8")));
+      mocks.textDocuments = [root];
+      host.start();
+      await vi.waitFor(() => {
+        const publication = latestCurrentPublicationFor(openedUri);
+        expect(publication?.graph.valid, JSON.stringify(publication?.graph.diagnostics)).toBe(true);
+      });
+      const cases = [
+        { name: "ordinary local name", offset: source.indexOf("L.start, dx"), text: source, token: "L", declaration: source.indexOf("line L") + 5, uri: openedUri },
+        { name: "qualified root operand", offset: source.indexOf("C::local.start") + 3, text: source, token: "local", declaration: source.indexOf("local: L"), uri: openedUri },
+        { name: "saved imported Module", offset: source.indexOf("Panel()"), text: librarySource, token: "Panel", declaration: librarySource.indexOf("Panel"), uri: libraryUri },
+        { name: "saved imported part", offset: source.indexOf("I::Edge.start") + 3, text: librarySource, token: "Edge", declaration: librarySource.indexOf("Edge"), uri: libraryUri }
+      ];
+      for (const item of cases) {
+        const result = await host.provideDefinition(native, root.positionAt(item.offset));
+        const link = handledValue(result)?.[0];
+        expect.soft(link?.targetUri.toString(), item.name).toBe(item.uri);
+        expect.soft(link?.targetSelectionRange, item.name).toEqual(new vscode.Range(
+          normalizedPositionAt(item.text, item.declaration),
+          normalizedPositionAt(item.text, item.declaration + item.token.length)
+        ));
+      }
+      const state = await host.languageSemanticSnapshotFor(native);
+      const rootId = state?.compiled.document?.elements.find(e => e.name === "Probe")?.id;
+      const importedId = latestCurrentPublicationFor(openedUri)?.canvasRuntime?.preparedRustEvaluation.input.elements
+        .find(e => e.name === "Edge")?.id;
+      if (!rootId || !importedId) throw new Error("Expected current ordinary and imported Canvas subjects");
+      for (const [name, id, start, size] of [
+        ["root Canvas", rootId, source.indexOf("point Probe") + 6, 5],
+        ["imported body redirects to caller", importedId, source.indexOf("Panel()"), 5]
+      ] as const) {
+        const resolution = await host.canvasSourceDefinitionFor(native, id, { requireCurrentSnapshot: true });
+        const target = handledValue(resolution);
+        expect.soft(target?.targetUri.toString(), name).toBe(openedUri);
+        expect.soft(target, name).toMatchObject({
+          normalizedSource: source, range: { from: start, to: start + size },
+          sourceIdentity: { documentId: canonicalUri, kind: "root-current" }
+        });
+        await expect(target?.revalidateSourceAuthority?.()).resolves.toBe(true);
+        const foreign = documentFor(canonicalPath, source);
+        await expect(host.canvasSourceDefinitionFor(asTextDocument(foreign), id, { requireCurrentSnapshot: true }))
+          .resolves.toEqual({ handled: true, value: undefined });
+      }
+    } finally {
+      host.dispose();
+      rmSync(folder, { recursive: true, force: true });
     }
   });
 

@@ -17,7 +17,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { Session as InspectorSession } from "node:inspector/promises";
 import * as vscode from "vscode";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
@@ -202,6 +202,7 @@ const mocks = vi.hoisted(() => ({
   rustProcesses: [] as TestRustProcess[],
   evaluateRust: undefined as ((input: EvaluateDocumentInput) => Promise<EvaluationPayload>) | undefined,
   diagnosticCollections: [] as TestDiagnosticCollection[],
+  useRealCanonicalUris: false,
   statusBarItems: [] as TestStatusBarItem[],
   textDocumentContentProviders: [] as Array<{ scheme: string; provider: { provideTextDocumentContent: (uri: { scheme: string; fsPath: string; toString: () => string }) => string | undefined } }>,
   multiDocumentHost: null as {
@@ -679,7 +680,9 @@ vi.mock("./multiDocumentHost", async (importOriginal) => {
   return {
     ...actual,
     activeVscodeMultiDocumentHost: () => mocks.multiDocumentHost ?? actual.activeVscodeMultiDocumentHost(),
-    canonicalVscodeDocumentId: (uri: { toString: () => string }) => uri.toString()
+    canonicalVscodeDocumentId: (uri: vscode.Uri) => mocks.useRealCanonicalUris
+      ? actual.canonicalVscodeDocumentId(uri)
+      : uri.toString()
   };
 });
 
@@ -1564,6 +1567,7 @@ afterEach(() => {
   mocks.evaluateRust = undefined;
   mocks.createEvaluationResultPicker = undefined;
   mocks.diagnosticCollections.length = 0;
+  mocks.useRealCanonicalUris = false;
   mocks.statusBarItems.length = 0;
   mocks.textDocumentContentProviders.length = 0;
   mocks.multiDocumentHost = null;
@@ -2585,10 +2589,14 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated identity-only (Rust before graph)", imported: false, generated: true, identityOnly: true, rustBeforeGraph: true, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated local Module", imported: false, generated: true, identityOnly: false, localModule: true, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated root-only graph", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
-    { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, expected }) => {
+    { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
-    const rootPath = join(folder, "root.nui");
+    const canonicalRootPath = join(folder, "root.nui");
+    const aliasDirectory = join(folder, "opened-alias");
+    const rootPath = aliasRoot ? join(aliasDirectory, "root.nui") : canonicalRootPath;
     const libraryPath = join(folder, "library.nui");
     const facadePath = join(folder, "facade.nui");
     const library = rootOnly ? "nui 1\nexport record SeamSettings(width: number)\n" : generated ? [
@@ -2699,7 +2707,16 @@ describe("VS Code production document lifecycle", () => {
     const pending = new Set<Promise<void>>();
     let stopUiObservation: (() => void) | undefined;
     try {
+      if (aliasRoot) {
+        await symlink(folder, aliasDirectory, "dir");
+        mocks.useRealCanonicalUris = true;
+      }
       await writeFile(rootPath, source);
+      if (aliasRoot) {
+        expect(realpathSync(rootPath)).toBe(canonicalRootPath);
+        expect(vscode.Uri.file(rootPath).toString()).not.toBe(vscode.Uri.file(canonicalRootPath).toString());
+        expect(String(canonicalVscodeDocumentId(vscode.Uri.file(rootPath)))).toBe(vscode.Uri.file(canonicalRootPath).toString());
+      }
       if (imported || identityOnly || rootOnly) await writeFile(libraryPath, library);
       if (generated && imported) await writeFile(facadePath, 'nui 1\nimport "./library.nui" as target\nexport target::M\n');
       const refreshDependency = "nui 1\nexport record Spare(width: number)\n";
@@ -3055,6 +3072,7 @@ describe("VS Code production document lifecycle", () => {
         expect(offset).toBeGreaterThan(0);
         const point = document.positionAt(offset);
         const before = navigationEffects();
+        const beforeOpen = mocks.openTextDocument.mock.calls.length;
         const notices = mocks.showErrorMessage.mock.calls.length;
         const priorSubject = useCadUiStore.getState().selectionSubject;
         editor.viewColumn = 3;
@@ -3075,6 +3093,8 @@ describe("VS Code production document lifecycle", () => {
         });
         await invokeF12();
         await vi.waitFor(() => expect(editor.revealRange.mock.calls.length).toBe(before.reveals + 1));
+        if (aliasRoot) expect.soft(mocks.openTextDocument.mock.calls.slice(beforeOpen),
+          "No native reopening of the already-owned exact alias").toEqual([]);
         expect(editor.selection.active).toMatchObject(point);
         expect(mocks.showTextDocument).toHaveBeenCalledTimes(before.shows + 1);
         expect(mocks.showTextDocument.mock.lastCall?.[0]).toBe(document);
@@ -3478,6 +3498,14 @@ describe("VS Code production document lifecycle", () => {
         input.remove();
         await assertExactDefinition(imported ? (generated ? "M(y: 40)" : "M(y: 0)") : (generated ? "PrivateMark =" : "Hidden ="));
         await select(subjects.at(-1)!.id);
+        if (aliasRoot) {
+          // The alias cases cover the exact opened target on the same live
+          // renderer/Host path. The original cases retain the full replay and
+          // dirty-dependency matrices below.
+          await assertExactDefinition(generated ? "Mark =" : "M(y: 40)");
+          expect(errors).toEqual([]);
+          return;
+        }
       }
 
       // Replay even a previously successful confirmation through the real Host.
@@ -14357,16 +14385,17 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     });
 
     expect(mocks.multiDocumentHost.canvasSourceDefinitionFor).toHaveBeenCalledWith(document, graphRuntimeId);
-    expect(mocks.showTextDocument).toHaveBeenCalledWith(document, expect.objectContaining({
-      preserveFocus: false,
-      selection: expect.objectContaining({
-        start: document.positionAt(definitionFrom),
-        end: document.positionAt(definitionFrom)
-      })
-    }));
+    expect(mocks.openTextDocument).not.toHaveBeenCalled();
+    expect(mocks.showTextDocument).toHaveBeenCalledWith(document, expect.objectContaining({ preserveFocus: false }));
+    expect(mocks.showTextDocument.mock.lastCall?.[1]).not.toHaveProperty("selection");
+    const caret = document.positionAt(definitionFrom);
+    expect(editor.selection).toMatchObject({ start: caret, end: caret });
+    expect(editor.revealRange).toHaveBeenCalledWith(expect.objectContaining({
+      start: caret, end: document.positionAt(definitionFrom + 1)
+    }), 1);
   });
 
-  it.each(["current", "stale dependency", "newer root version"])("applies a redirected Canvas caller only after source revalidation (%s) (#1669)", async state => {
+  it.each(["current", "stale dependency", "newer root version", "same URI reopened document"])("applies a redirected Canvas caller only after source revalidation (%s) (#1669)", async state => {
     const source = ["nui 1", 'import "./probe.nui" as probe', "instance G = probe::Panel()"].join("\n");
     const document = documentFor("/tmp/canvas-caller.nui", "file:///tmp/canvas-caller.nui", source);
     const editor = editorFor(document);
@@ -14391,6 +14420,13 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     mocks.openTextDocument.mockResolvedValue(document);
     mocks.showTextDocument.mockImplementation(async () => {
       if (state === "newer root version") document.version += 1;
+      if (state === "same URI reopened document") {
+        const reopened = documentFor(document.fileName, document.uri.toString(), source);
+        mocks.textDocuments = [reopened];
+        emitDocumentClose(document);
+        emitDocumentOpen(reopened);
+        return editorFor(reopened);
+      }
       return editor;
     });
     const before = editor.selection;
@@ -14759,18 +14795,19 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     ]));
   });
 
-  it("publishes exact graph-qualified imported diagnostics and clears them during invalidation", () => {
+  it.each(["same URI", "distinct opened URI"])("publishes exact graph-qualified imported diagnostics and clears them during invalidation (%s)", mode => {
     const rootSource = "nui 1\nimport \"./dependency.nui\" as dependency\n";
     const dependencySource = "nui 1\nexport module Broken() {\n}\n";
     const root = documentFor("/tmp/importer.nui", "file:///tmp/importer.nui", rootSource);
     const dependency = documentFor("/tmp/dependency.nui", "file:///tmp/dependency.nui", dependencySource);
-    const rootId = root.uri.toString();
+    const rootId = mode === "distinct opened URI" ? "file:///tmp/real/importer.nui" : root.uri.toString();
     const dependencyId = dependency.uri.toString();
     const snapshot = {
       documentVersion: root.version,
       rootGeneration: 1,
       graphRevision: 1,
       graph: {
+        rootDocumentId: rootId,
         nodes: new Map([
           [rootId, { artifact: { source: { kind: "root-current", documentId: rootId, normalizedSource: rootSource, sourceRevision: 1 } } }],
           [dependencyId, { artifact: { source: { kind: "dependency-saved", documentId: dependencyId, normalizedSource: dependencySource, savedSourceFingerprint: "sha256:dependency" } } }]
@@ -14831,6 +14868,134 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     diagnosticState = { status: "building", documentVersion: root.version, rootGeneration: 2 };
     for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(root.uri.toString());
     expect(collection.set).toHaveBeenLastCalledWith(dependency.uri, []);
+  });
+
+  it.each(["alias", "canonical"] as const)("#1843 projects the B05 native diagnostic and Quick Fix onto the exact %s editor", async mode => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1843-b05-"));
+    const canonicalDirectory = join(folder, "real");
+    const aliasDirectory = join(folder, "alias");
+    const canonicalPath = join(canonicalDirectory, "main.nui");
+    const openedPath = join(mode === "alias" ? aliasDirectory : canonicalDirectory, "main.nui");
+    const canonicalUri = vscode.Uri.file(canonicalPath).toString();
+    const librarySource = "nui 1\nexport module Marker() {\n  line Edge = segment(start: (0, 0), end: (10, 10))\n}\n";
+    const badLine = "const result: number = widht";
+    const source = [
+      "nui 1", 'import "./symbols.nui" as symbols', "instance Use = symbols::Marker()",
+      "const width: number = 10", badLine, "point P = coordinate(x: width, y: 0)", ""
+    ].join("\n");
+    const root = documentFor(openedPath, vscode.Uri.file(openedPath).toString(), source);
+    root.languageId = "nui";
+    const editor = editorFor(root);
+    const host = createVscodeModuleMultiDocumentHost();
+    const native = root as unknown as vscode.TextDocument;
+    let context: ReturnType<typeof contextFor> | undefined;
+    const openedUri = root.uri.toString();
+    const tokenRange = new vscode.Range(new vscode.Position(4, 23), new vscode.Position(4, 28));
+    expect(badLine.slice(23, 28)).toBe("widht");
+    try {
+      await mkdir(canonicalDirectory);
+      await symlink(canonicalDirectory, aliasDirectory, "dir");
+      await writeFile(canonicalPath, source);
+      await writeFile(join(canonicalDirectory, "symbols.nui"), librarySource);
+      expect(realpathSync(openedPath)).toBe(canonicalPath);
+      mocks.useRealCanonicalUris = true;
+      expect([openedUri === canonicalUri, String(canonicalVscodeDocumentId(native.uri))]).toEqual([
+        mode === "canonical", canonicalUri
+      ]);
+      expect(await readFile(openedPath, "utf8")).toBe(source);
+      mocks.multiDocumentHost = {
+        diagnosticsStateFor: vi.fn((document: TestDocument) => host.diagnosticsStateFor(document as unknown as vscode.TextDocument)),
+        onDiagnosticsChanged: vi.fn()
+      };
+      context = setup(false, editor, [root], undefined, () => host.start());
+      const byUri = collectionFor().entries;
+      const diagnosticsFor = (uri: string): readonly vscode.Diagnostic[] => (byUri.get(uri) ?? []) as vscode.Diagnostic[];
+      const publish = () => {
+        for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(openedUri);
+      };
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: 1
+      }));
+      publish();
+      const compiledLocations = host.diagnosticsStateFor(native);
+      if (compiledLocations.status !== "current" || compiledLocations.owner !== "multi-document") {
+        throw new Error("Expected real graph diagnostic authority");
+      }
+      expect(compiledLocations.snapshot.graph.rootSource.documentId).toBe(canonicalUri);
+      const target = diagnosticsFor(openedUri).find(d => d.code === "undefined-binding");
+      expect.soft(target, JSON.stringify({
+        collection: diagnosticsFor(openedUri).map(d => d.code),
+        graph: compiledLocations.snapshot.diagnostics.map(d => d.code)
+      })).toMatchObject({
+        source: "nuinuiCAD", code: "undefined-binding", severity: vscode.DiagnosticSeverity.Error, range: tokenRange
+      });
+      if (mode === "alias") {
+        expect.soft(diagnosticsFor(canonicalUri).find(d => d.code === "undefined-binding"), "no ghost canonical diagnostic").toBeUndefined();
+      }
+      if (!target) return;
+
+      const registration = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes(vscode.CodeActionKind.QuickFix));
+      const provider = registration?.provider as vscode.CodeActionProvider;
+      const actions = await provider.provideCodeActions(native, tokenRange, {
+        diagnostics: [target], only: undefined, triggerKind: 1
+      }, { isCancellationRequested: false } as vscode.CancellationToken);
+      const action = actions?.find((entry): entry is vscode.CodeAction =>
+        typeof entry.command === "object" && entry.command?.command === "nuinuiCAD.applyChoiceQuickFix");
+      expect(action?.title).toBe("Search for typo corrections...");
+      expect(mocks.showQuickPick).not.toHaveBeenCalled();
+      expect(mocks.applyEdit).not.toHaveBeenCalled();
+      mocks.showQuickPick.mockImplementation(async (items: Array<{ label: string }>) => items.find(item => item.label === "width"));
+      mocks.applyEdit.mockResolvedValue(true);
+      const invoke = commandHandlerFor("nuinuiCAD.applyChoiceQuickFix");
+      if (!action?.command?.arguments || !invoke) throw new Error("Expected registered typo search action");
+      await invoke(...action.command.arguments);
+      expect(mocks.showQuickPick).toHaveBeenCalledOnce();
+      expect(mocks.applyEdit).toHaveBeenCalledOnce();
+      expect(mocks.workspaceEdits.at(-1)?.replacements).toEqual([
+        { uri: root.uri, range: tokenRange, replacement: "width" }
+      ]);
+      const expected = source.replace(badLine, badLine.replace("widht", "width"));
+      root.setSourceText(expected);
+      root.version++;
+      root.isDirty = true;
+      emitDocumentChange(root);
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: 2
+      }));
+      publish();
+      expect(diagnosticsFor(openedUri).find(d => d.code === "undefined-binding")).toBeUndefined();
+      expect(diagnosticsFor(canonicalUri).find(d => d.code === "undefined-binding")).toBeUndefined();
+      await writeFile(canonicalPath, expected);
+      root.isDirty = false;
+      for (const listener of mocks.documentSaveListeners) listener(root);
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: 2
+      }));
+      publish();
+      expect(diagnosticsFor(openedUri).find(d => d.code === "undefined-binding")).toBeUndefined();
+      await invoke(...action.command.arguments); // The exact old action must not revive after repair.
+      expect(mocks.applyEdit).toHaveBeenCalledOnce();
+      mocks.textDocuments = [];
+      emitDocumentClose(root);
+      expect(byUri.has(openedUri)).toBe(false);
+      expect(byUri.has(canonicalUri)).toBe(false);
+      const reopened = documentFor(openedPath, openedUri, await readFile(openedPath, "utf8"));
+      reopened.languageId = "nui";
+      mocks.textDocuments = [reopened];
+      emitDocumentOpen(reopened);
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(reopened as unknown as vscode.TextDocument)).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: 1
+      }));
+      publish();
+      expect(diagnosticsFor(openedUri).find(d => d.code === "undefined-binding")).toBeUndefined();
+      expect(diagnosticsFor(canonicalUri).find(d => d.code === "undefined-binding")).toBeUndefined();
+      await invoke(...action.command.arguments);
+      expect(mocks.applyEdit).toHaveBeenCalledOnce();
+    } finally {
+      for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+      host.dispose();
+      await rm(folder, { recursive: true, force: true });
+    }
   });
 
   it("publishes Issue #1777 current graph diagnostics through the native Source collection", async () => {
