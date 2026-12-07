@@ -6,6 +6,33 @@ import { physicalSpanForLogicalRange, physicalToLogicalOffset } from "./logicalS
 
 type Primitive = "number" | "boolean" | "string";
 type EvaluationValue = Extract<ScalarValue, { kind: Primitive }>;
+export type ScalarInspectionRole =
+  | { role: "operand" | "left" | "right" | "expression" }
+  | { role: "argument"; index: number };
+
+type ScalarInspectionAddress = {
+  bindingId: string;
+  sourceOrder: number;
+  rootSpan: DslSpan;
+  targetPath: readonly ScalarInspectionRole[];
+  targetSpan: DslSpan;
+};
+
+export type ScalarInspectionSelector = ScalarInspectionAddress & (
+  | { mode: "ordinary" }
+  | { mode: "ordered"; versionId: string; statementId: string }
+);
+
+export type ScalarInspectionNode = {
+  path: readonly ScalarInspectionRole[];
+  span: DslSpan;
+  value: EvaluationValue;
+};
+
+export type ScalarInspectionResult =
+  | { selector: ScalarInspectionSelector; status: "unavailable"; reason: "not-provable" }
+  | { selector: ScalarInspectionSelector; status: "ok"; ownerRoot: EvaluationValue; nodes: readonly ScalarInspectionNode[] };
+
 type BindingProof = {
   bindingId: string;
   statementId: string;

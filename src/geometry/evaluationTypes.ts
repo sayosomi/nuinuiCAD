@@ -1,3 +1,4 @@
+import type { ScalarInspectionResult } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { BindingVersionId } from "@nuinuicad/nui-language";
 import type { BindingVersionRuntimeHistory } from "../scalars/linearMutationEvaluator";
@@ -434,6 +435,7 @@ export type EvaluationResult = {
    * evaluation path (`evaluateElementsWithRust` does not run `evaluateElements`'s loop at all, so Rust output has no equivalent field
    * until Task 21).
    */
+  inspectionResult?: ScalarInspectionResult;
   computedScalarBindings?: ReadonlyMap<BindingId, ScalarEvaluation>;
   /** TS-only declaration execution history retained for inspector projections. */
   computedScalarBindingVersions?: ReadonlyMap<BindingVersionId, BindingVersionRuntimeHistory>;

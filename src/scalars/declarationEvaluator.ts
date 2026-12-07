@@ -1,3 +1,4 @@
+import type { ScalarInspectionCapture } from "./scalarInspection";
 // Evaluates a ScalarProgram's const declarations to their immutable value
 // using the pure expression evaluator. This
 // module never parses source, never re-resolves a binding name, && never
@@ -636,7 +637,8 @@ export const createLazyScalarProgramEvaluator = (
   resolveGeometryTarget?: (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number) => GeometryBuiltinTargetLookupResult | undefined,
   resolveCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined,
   resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver,
-  serviceGeometryDemand?: GeometryMaterializationService
+  serviceGeometryDemand?: GeometryMaterializationService,
+  inspection?: ScalarInspectionCapture
 ): LazyScalarProgramEvaluator => {
   const statementByBindingId = new Map<BindingId, ScalarProgramStatement>();
   for (const statement of program.statements) {
@@ -653,7 +655,9 @@ export const createLazyScalarProgramEvaluator = (
   // Transient values are reused only during one resolve / geometry-state view.
   const requestResults = new Map<BindingId, ScalarEvaluation>();
   const frameFor = (statement: ScalarProgramStatement) => {
+    const capture = inspection?.frame(statement, statement.declaration.initializer);
     const environment: ScalarEvaluationEnvironment = {
+      ...(capture ? { onExpressionEvaluated: capture.observe } : {}),
       lookupBinding: resolve,
       ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, statement.sourceOrder) } : {}),
       ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, statement.sourceOrder) } : {}),
@@ -667,7 +671,7 @@ export const createLazyScalarProgramEvaluator = (
           collectionResolver?.environmentFor(statement.sourceOrder).lookupCollectionLength?.(collectionValueId)
       } : {})
     };
-    return { statement, expression: createTypedExpressionEvaluation(statement.declaration.initializer, environment) };
+    return { statement, capture, expression: createTypedExpressionEvaluation(statement.declaration.initializer, environment) };
   };
 
   const resolve = (bindingId: BindingId): ScalarEvaluation => {
@@ -699,7 +703,9 @@ export const createLazyScalarProgramEvaluator = (
           continue;
         }
         const evaluation = resultForDeclaredType(step.value, frame.statement.declaration.declaredType);
-        (isTransientUnavailableEvaluation(evaluation) ? requestResults : cache).set(frame.statement.bindingId, evaluation);
+        const transient = isTransientUnavailableEvaluation(evaluation);
+        (transient ? requestResults : cache).set(frame.statement.bindingId, evaluation);
+        if (frame.capture) inspection?.accept(frame.capture, !transient && evaluation.status === "ok");
         inProgressBindingIds.delete(frame.statement.bindingId);
         frames.pop();
         if (!frames.length) return evaluation;

@@ -1,3 +1,4 @@
+import type { ScalarInspectionResult } from "@nuinuicad/nui-language";
 import type {
   DrawingModifierFill,
   ComputedGeometry,
@@ -303,6 +304,7 @@ export type EvaluationPayload = {
   /** Task 25: `forGroup` ids whose generated-result presentation is enabled. */
   forGroupEffectiveShowGeneratedIds?: ElementId[];
   /** Task 21: Rust && TypeScript share this JSON-friendly binding output. */
+  inspectionResult?: ScalarInspectionResult;
   computedScalarBindings?: ScalarBindingEvaluationPayload[];
   computedScalarBindingVersions?: ScalarBindingVersionEvaluationPayload[];
 };
@@ -357,6 +359,7 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
       moduleParameterOccurrences: Array.from(result.moduleParameterOccurrences, ([bindingKey, elementId]) => ({ bindingKey, elementId }))
     } : {}),
     forGroupEffectiveShowGeneratedIds: Array.from(result.forGroupEffectiveShowGeneratedIds ?? []),
+    ...(result.inspectionResult ? { inspectionResult: result.inspectionResult } : {}),
     computedScalarBindings: result.computedScalarBindings
       ? Array.from(result.computedScalarBindings, ([bindingId, evaluation]) => ({ bindingId, evaluation }))
       : undefined,
