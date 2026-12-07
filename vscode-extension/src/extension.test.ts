@@ -2585,6 +2585,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#2053 ordinary local Module", imported: false, generated: false, identityOnly: false, localModule: true, rootOnly: false, expected: ["Root::Out"] },
     { name: "#2053 ordinary overlap", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Straight"] },
     { name: "#2053 generated overlap", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#2086 no-selection shortcut", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, emptyCopyProbe: true, expected: ["Straight"] },
     { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
     { name: "#1797 generated local", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated identity-only (graph before Rust)", imported: false, generated: true, identityOnly: true, rustBeforeGraph: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
@@ -2594,7 +2595,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, expected }) => {
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -2931,6 +2932,82 @@ describe("VS Code production document lifecycle", () => {
         })));
         await act(async () => { await Promise.all([...pending]); });
       };
+      if (emptyCopyProbe) {
+        const id = "nuinuiCAD.copyCanvasReference";
+        const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")).contributes as {
+          keybindings: { command: string; key: string; mac: string; when: string; args?: unknown }[];
+          commands: { command: string; enablement: string }[];
+          menus: { commandPalette: { command: string; when: string }[]; "webview/context": { command: string; when: string }[] };
+        };
+        const binding = manifest.keybindings.find(item => item.command === id)!;
+        const enablement = manifest.commands.find(item => item.command === id)!.enablement;
+        const context = (editable = false, surface = "nuinuiCAD.canvas", input = false) => ({
+          activeWebviewPanelId: surface, inputFocus: input,
+          nuinuiCAD: Object.fromEntries(["canvasCanCopyReference", "canvasCanExplainOverlap", "canvasCanExplainPrivateCopy",
+            "canvasCanExplainEmptyCopy", "webviewEditableFocus"].map(key => [
+            key, key === "webviewEditableFocus" ? editable : latestContextValueFor("nuinuiCAD." + key) === true
+          ]))
+        });
+        const shortcut = () => runInNewContext(binding.when, context(), { timeout: 100 }) === true;
+        const settle = async () => act(async () => { await Promise.all([...pending]); });
+        const invoke = async (args?: unknown) => act(async () => { await command(args); await Promise.all([...pending]); });
+        const effects = () => ({
+          writes: mocks.writeReferenceClipboard.mock.calls.length,
+          popups: toView.filter(m => m.type === "canvasReferenceCopyOpen").length,
+          navigation: toView.filter(m => m.type === "canvasSourceDefinitionRequest").length,
+          source: document.getText(), caret: editor.selection,
+          history: useCadDocumentStore.getState().selectionPast,
+          viewport: useCadUiStore.getState().canvasViewport,
+          selection: useCadUiStore.getState().selectedElementIds,
+          work: counts()
+        });
+        const empty = () => {
+          expect(useCadUiStore.getState().selectedElementId).toBeNull();
+          expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+          expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+        };
+        const showEmptyNotice = async (label: string, expected: string) => {
+          empty();
+          const before = effects();
+          const notices = mocks.showErrorMessage.mock.calls.length;
+          expect.soft(shortcut(), `${label}: manifest admits only a current empty shortcut`).toBe(true);
+          if (shortcut()) await invoke(binding.args);
+          expect.soft(mocks.showErrorMessage.mock.calls.slice(notices), label).toEqual([[expected]]);
+          expect(effects()).toEqual(before);
+        };
+        const en = "nuinuiCAD: Select a geometry element to copy its reference.";
+        const ja = "nuinuiCAD: コピーする図形を選択してください。";
+        expect(binding).toMatchObject({ key: "ctrl+c", mac: "cmd+c" });
+        expect(runInNewContext(enablement, context())).toBe(false);
+        expect(manifest.menus.commandPalette.find(item => item.command === id)?.when).toBe("activeWebviewPanelId == 'nuinuiCAD.canvas'");
+        expect(manifest.menus["webview/context"].filter(item => item.command === id).every(item => !item.when.includes("blank"))).toBe(true);
+        const noDirectNotice = mocks.showErrorMessage.mock.calls.length;
+        await invoke();
+        expect(mocks.showErrorMessage).toHaveBeenCalledTimes(noDirectNotice);
+        await showEmptyNotice("initial empty", en);
+        await showEmptyNotice("repeat", en);
+
+        await select(subjects[0]!.id);
+        expect(useCadUiStore.getState().selectedElementId).toBe(subjects[0]!.id);
+        await openAndChoose("Straight", binding.args as object | undefined);
+        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Straight.start"));
+        await act(async () => { await commandHandlerFor("nuinuiCAD.clearCanvasSelection")!(); await Promise.all([...pending]); });
+        await showEmptyNotice("explicit clear", en);
+
+        await select(subjects[0]!.id);
+        expect(useCadUiStore.getState().selectedElementId).toBe(subjects[0]!.id);
+        const beforeLayer = mocks.showErrorMessage.mock.calls.length;
+        await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility("source-layer:builtin:default"); });
+        await vi.waitFor(empty);
+        await settle();
+        expect(mocks.showErrorMessage).toHaveBeenCalledTimes(beforeLayer);
+        mocks.displayLanguage = "ja";
+        await showEmptyNotice("layer OFF", ja);
+        await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility("source-layer:builtin:default"); });
+        empty();
+        expect(errors).toEqual([]);
+        return;
+      }
       const outgoingProofs = () => toHost.filter(message => message.type === "canvasReferenceCopyProof");
       const outgoingResults = () => toView.filter(message => message.type === "canvasReferenceCopyProofResult");
       const isReplayFixture = (imported && !generated) || rootOnly;
