@@ -748,6 +748,12 @@ export const evaluateElements = (
       : []
   );
   const orderedVisibilityValues = new Map<ElementId, boolean>();
+  const orderedGeneratedVisibility: {
+    id: ElementId;
+    loopId: ElementId;
+    templateId: ElementId;
+  }[] = [];
+
   const gateElements = elements.map((element) => ({
     ...element,
     enabled: gateValueFor(element, "enabled") ?? (element.enabled ?? element.activity !== "disabled"),
@@ -2329,6 +2335,9 @@ export const evaluateElements = (
     showGenerated: boolean,
     forGroupElement: CadElement
   ) => {
+    if (showGenerated && orderedVisibleEntries.size) {
+      orderedGeneratedVisibility.push({ id: generatedElement.id, loopId: forGroupElement.id, templateId: templateElement.id });
+    }
     if (
       showGenerated &&
       effectiveVisibleIds.has(forGroupElement.id) &&
@@ -4311,6 +4320,7 @@ export const evaluateElements = (
     );
     const finalActivities = effectiveElementActivityByRuntime(finalDrawingRuntime);
     const finalResolutions = effectiveDrawingModifierResolutionsByRuntime(finalDrawingRuntime);
+    effectiveVisibleIds.clear();
     for (const element of elements) {
       const resolution = finalResolutions.get(element.id);
       if (resolution) effectiveDrawingModifierResolutions.set(element.id, resolution);
@@ -4318,7 +4328,14 @@ export const evaluateElements = (
         activityAllowsDrawing(effectiveElementActivity(element, finalActivities).activity) &&
         resolution?.visible.value !== false;
       if (visible) effectiveVisibleIds.add(element.id);
-      else effectiveVisibleIds.delete(element.id);
+    }
+    // Replay the earlier admissions, not the loop or any scalar. Traversal
+    // records a nested loop before any of its evaluated children.
+    for (const { id, loopId, templateId } of orderedGeneratedVisibility) {
+      if (effectiveVisibleIds.has(loopId) && effectiveVisibleIds.has(templateId) &&
+          effectiveEnabledIds.has(id) && !conditionInactiveElementIds.has(id)) {
+        effectiveVisibleIds.add(id);
+      }
     }
   }
 

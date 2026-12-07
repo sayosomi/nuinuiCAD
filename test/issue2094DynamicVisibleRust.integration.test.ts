@@ -226,3 +226,60 @@ it("keeps evaluated SVG visibility independent of the transient Canvas Layer sel
     rust.dispose();
   }
 }, 30_000);
+
+it.each([
+  ["dynamic true", "flag", "true", true, true, false],
+  ["dynamic false", "flag", "true", false, false, false],
+  ["showGenerated false", "flag", "false", true, false, false],
+  ["literal hidden", "false", "true", true, false, false],
+  ["nested loops", "flag", "true", true, true, true],
+] as const)("uses the resolved ordered ancestor gate for generated draws: %s", async (_label, gate, show, flag, expectedVisible, nested) => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "module Pattern(flag: boolean) {",
+    "  style Hidden {", "    visible: false,", "  }",
+    `  group Outer (visible: ${gate}) {`,
+    ...(nested ? ["    for outer in range(min: 0, max: 0, step: 1, showGenerated: true) {"] : []),
+    `    for i in range(min: 0, max: 1, step: 1, showGenerated: ${show}) {`,
+    "    line Mark = segment(start: (0, i), end: (20, i))",
+    "    line Styled[Hidden] = segment(start: (0, i + 10), end: (20, i + 10))",
+    "    line Literal = segment(start: (0, i + 20), end: (20, i + 20), visible: false)",
+    "    }",
+    ...(nested ? ["    }"] : []),
+    "  }",
+    "}",
+    `instance Draw = Pattern(flag: ${flag})`,
+  ].join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  expect(isRustEligibleFixture(fixture)).toBe(true);
+  const { elements } = fixture;
+  const options = optionsFor(fixture);
+  expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  const rust = exactRust();
+  try {
+    const rustPayload = await rust.evaluate(elements, options);
+    const referencePayload = evaluateElementsReferencePayload(elements, options);
+    for (const [engine, payload] of [["Rust", rustPayload], ["TypeScript", referencePayload]] as const) {
+      const evaluation = evaluationPayloadToResult(payload);
+      expect(evaluation.errors, engine).toEqual([]);
+      expect(evaluation.forGroupGeneratedRows, engine).toHaveLength(6);
+      const rows = evaluation.forGroupGeneratedRows.map(row => {
+        const geometry = evaluation.computedGeometry.get(row.generatedElementId);
+        if (geometry?.kind !== "line") throw new Error(`${engine} missing geometry for ${row.elementName}`);
+        return { id: row.generatedElementId, y: geometry.start.y };
+      }).sort((a, b) => a.y - b.y);
+      expect(rows.map(row => row.y), engine).toEqual([0, 1, 10, 11, 20, 21]);
+      const expected = expectedVisible ? rows.slice(0, 2).map(row => row.id) : [];
+      const input = { elements, evaluation, showCanvasPoints: true };
+      expect.soft(rows.filter(row => payload.effectiveVisibleElementIds.includes(row.id)).map(row => row.id), engine).toEqual(expected);
+      const canvas = effectiveCanvasVisibleElementIds(input);
+      expect.soft(rows.filter(row => canvas.has(row.id)).map(row => row.id), engine).toEqual(expected);
+      expect(canvasPresentationEligibleElementIds(input), engine).toEqual(new Set());
+      expect.soft(currentCanvasFitDrawingBounds(input), engine).toEqual(expectedVisible
+        ? { minX: 0, minY: 0, maxX: 20, maxY: 1 }
+        : null);
+    }
+  } finally {
+    rust.dispose();
+  }
+}, 30_000);

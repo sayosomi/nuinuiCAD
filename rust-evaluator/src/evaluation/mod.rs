@@ -2778,6 +2778,12 @@ fn discard_module_instance_geometry(
     });
 }
 
+struct GeneratedVisibilityAdmission {
+    id: ElementId,
+    loop_id: ElementId,
+    template_id: ElementId,
+}
+
 fn evaluate_document_input_with_scalar_program(
     input: EvaluationInput,
     decoded: DecodedScalarPayloads,
@@ -3351,6 +3357,8 @@ fn evaluate_document_input_with_scalar_program(
                 }
                 map
             });
+    let mut generated_visibility_admissions =
+        (!ordered_visible_by_element_id.is_empty()).then(Vec::new);
     let numeric_entries_by_element_id: HashMap<ElementId, Vec<ValidatedNumericBinding>> =
         numeric_bindings
             .into_iter()
@@ -4684,6 +4692,7 @@ fn evaluate_document_input_with_scalar_program(
                     &mut conditional_group_states,
                     &mut condition_inactive_ids,
                     &mut for_group_effective_show_generated_ids,
+                    generated_visibility_admissions.as_mut(),
                 );
                 let outcome = runtime
                     .run(
@@ -4736,6 +4745,7 @@ fn evaluate_document_input_with_scalar_program(
                 &mut conditional_group_states,
                 &mut condition_inactive_ids,
                 &mut for_group_effective_show_generated_ids,
+                generated_visibility_admissions.as_mut(),
             );
             generic_runtime.run(
                 &element,
@@ -5304,11 +5314,19 @@ fn evaluate_document_input_with_scalar_program(
             .into_iter()
             .filter(|id| evaluated_ids.contains(id))
             .collect::<Vec<_>>();
-        final_visible.extend(
-            effective_visible_element_ids
-                .into_iter()
-                .filter(|id| !evaluated_ids.contains(id)),
-        );
+        // The loop executors recorded actual reached identities with
+        // showGenerated enabled. A nested loop precedes its generated children.
+        let mut visible_ids = final_visible.iter().cloned().collect::<HashSet<_>>();
+        for admission in generated_visibility_admissions.into_iter().flatten() {
+            if visible_ids.contains(&admission.loop_id)
+                && visible_ids.contains(&admission.template_id)
+                && effective_enabled_ids.contains(&admission.id)
+                && !condition_inactive_ids.contains(&admission.id)
+                && visible_ids.insert(admission.id.clone())
+            {
+                final_visible.push(admission.id);
+            }
+        }
         effective_visible_element_ids = final_visible;
     }
 
