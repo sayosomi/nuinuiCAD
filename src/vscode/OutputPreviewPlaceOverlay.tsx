@@ -48,6 +48,7 @@ type OutputPreviewPlaceDragSession = {
   sourceKey?: string;
   cue?: NonNullable<ReturnType<typeof outputPreviewPlaceDragMotionFor>>["cue"];
   captureTarget: HTMLButtonElement;
+  transferSelectionOnFinish: boolean;
 };
 
 type OutputPreviewPlaceOverlayProps = {
@@ -143,6 +144,7 @@ export const OutputPreviewPlaceOverlay = ({
     if (!current) return;
     dragSessionRef.current = null;
     setDragSession(null);
+    if (!cancel && current.transferSelectionOnFinish) setActivePlaceId(current.placeId);
     shiftKeyRef.current = false;
     try {
       if (current.captureTarget.hasPointerCapture?.(current.pointerId)) {
@@ -427,7 +429,12 @@ export const OutputPreviewPlaceOverlay = ({
     cancelHoverClear();
     setHoveredPlaceId(null);
     setCandidateSession(null);
-    setActivePlaceId(handle.placeId);
+    // The selected place owns the point-button bank. When its point button
+    // captured a different place's origin, keep that bank mounted through
+    // release. dragSession.placeId still highlights/moves the routed place.
+    const transferSelectionOnFinish = captureTarget.dataset.placePoint !== undefined &&
+      captureTarget.dataset.placeId !== handle.placeId;
+    if (!transferSelectionOnFinish) setActivePlaceId(handle.placeId);
     shiftKeyRef.current = event.shiftKey;
     const session: OutputPreviewPlaceDragSession = {
       pointerId: event.pointerId,
@@ -444,7 +451,8 @@ export const OutputPreviewPlaceOverlay = ({
       zoom: viewport.zoom,
       coordinates: { x: proof.x.literal, y: proof.y.literal },
       activated: false,
-      captureTarget
+      captureTarget,
+      transferSelectionOnFinish
     };
     dragSessionRef.current = session;
     setDragSession(session);
@@ -473,6 +481,7 @@ export const OutputPreviewPlaceOverlay = ({
     if (!current || current.pointerId !== event.pointerId) return;
     event.stopPropagation();
     if (!current.activated) {
+      if (current.transferSelectionOnFinish) setActivePlaceId(current.placeId);
       finishDragSession(true);
       return;
     }
@@ -609,7 +618,7 @@ export const OutputPreviewPlaceOverlay = ({
             }, viewportSize, viewport)
           : handle.screen;
         return <button
-          key={handle.key}
+          key={`${sourceOriginHandle.placeId}:${handle.key}`}
           type="button"
           className={`output-preview-place-point${moving || hoveredPointKey === handle.key ? " is-active" : ""}`}
           style={{ left: screen.x, top: screen.y, ...(hidden ? { opacity: 0, pointerEvents: "none" } : {}) }}

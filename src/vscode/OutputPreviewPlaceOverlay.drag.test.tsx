@@ -366,9 +366,11 @@ it("#2066 routes overlapping point surfaces to the actual nearest source without
     drawables: [{ kind: "line" as const, elementId: "line", name: "Line", stroke, start: { x: 11.5, y: 20 }, end: { x: 35, y: 20 } }]
   }];
   const onBeginDrag = vi.fn((p: OutputPlaceProjection, candidate?: { point: { x: number; y: number } }) => ({
-    ...proof, placeId: p.placeId, snap: { source: candidate?.point ?? p.transformedOrigin, candidates: { points: [], edges: [] } }
+    ...proof, placeId: p.placeId,
+    x: { ...proof.x, literal: p.transformedOrigin.x }, y: { ...proof.y, literal: p.transformedOrigin.y },
+    snap: { source: candidate?.point ?? p.transformedOrigin, candidates: { points: [], edges: [] } }
   }));
-  const { container } = renderDragOverlay({
+  const { container, callbacks } = renderDragOverlay({
     projections: [moving, other], snapPlan: { placements } as ComponentProps<typeof OutputPreviewPlaceOverlay>["snapPlan"], onBeginDrag
   });
   fireEvent.click(screen.getByRole("button", { name: "Place Front" }));
@@ -393,6 +395,36 @@ it("#2066 routes overlapping point surfaces to the actual nearest source without
   expect(markers()[1]).toHaveAttribute("aria-hidden", "true");
   fireEvent.pointerCancel(first, { pointerId: 62 });
 
-  down(markers()[1]!, 270, 63); // the selected place's second marker actually covers another origin
+  const overlapped = markers()[1]!;
+  const capture = vi.fn();
+  const release = vi.fn();
+  Object.assign(overlapped, { setPointerCapture: capture, hasPointerCapture: () => true, releasePointerCapture: release });
+  down(overlapped, 270, 63); // the selected place's second marker actually covers another origin
   expect(onBeginDrag).toHaveBeenLastCalledWith(other);
+  expect(overlapped.isConnected).toBe(true);
+  expect(capture).toHaveBeenCalledWith(63);
+  move(overlapped, 290, 63);
+  expect(markers()[1]).toBe(overlapped);
+  expect(callbacks.onPreviewDrag).toHaveBeenLastCalledWith(expect.objectContaining({ placeId: "other" }), { x: 45, y: 20 });
+  fireEvent.pointerCancel(overlapped, { pointerId: 63 });
+  expect(release).toHaveBeenCalledWith(63);
+  expect(callbacks.onCommitDrag).not.toHaveBeenCalled();
+  expect(markers()[1]).toBe(overlapped); // cancelling keeps the original selection
+
+  down(overlapped, 270, 64);
+  expect(overlapped.isConnected).toBe(true);
+  fireEvent.pointerUp(overlapped, { button: 0, buttons: 0, pointerId: 64, clientX: 270, clientY: 110 });
+  expect(release).toHaveBeenCalledWith(64);
+  expect(callbacks.onCommitDrag).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Place details for Other")).toBeInTheDocument();
+  expect(markers()).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "Place Front" }));
+  const movedThrough = markers()[1]!;
+  down(movedThrough, 270, 65);
+  move(movedThrough, 290, 65);
+  expect(markers()[1]).toBe(movedThrough);
+  fireEvent.pointerUp(movedThrough, { button: 0, buttons: 0, pointerId: 65, clientX: 290, clientY: 110 });
+  expect(callbacks.onCommitDrag).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ placeId: "other" }), { x: 45, y: 20 });
+  expect(markers()).toHaveLength(0);
 });
