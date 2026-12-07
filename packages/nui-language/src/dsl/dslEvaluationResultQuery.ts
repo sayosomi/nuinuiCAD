@@ -1,8 +1,10 @@
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
+import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars/expressionTokenizer";
+import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { ScalarEvaluation, ScalarValue } from "../scalars/types";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslSpan } from "./dslTypes";
-import { physicalSpanForLogicalRange, physicalToLogicalOffset } from "./logicalStatementSourceMap";
+import { physicalSpanForLogicalRange, physicalToLogicalOffset, type LogicalStatement } from "./logicalStatementSourceMap";
 
 type Primitive = "number" | "boolean" | "string";
 type EvaluationValue = Extract<ScalarValue, { kind: Primitive }>;
@@ -46,6 +48,8 @@ export type DslEvaluationResultTarget = {
   token: { from: number; to: number };
   expression: string;
   requiresExecutionOrdering: boolean;
+  selector?: ScalarInspectionSelector;
+  authored?: { node: TypedScalarExpression; logical: LogicalStatement };
 };
 
 const primitive = (kind: string | undefined): kind is Primitive =>
@@ -64,6 +68,97 @@ const lowerBound = (length: number, before: (position: number) => boolean): numb
 
 const sameSpan = (left: DslSpan, right: DslSpan): boolean =>
   left.start === right.start && left.end === right.end;
+
+const maxInspectionNodes = 20_000;
+const maxInspectionBytes = 1_048_576;
+
+type ChildNode = { role: ScalarInspectionRole; node: TypedScalarExpression };
+const inspectionChildren = (node: TypedScalarExpression): ChildNode[] | null => {
+  if (!primitive(node.type?.kind)) return null;
+  switch (node.kind) {
+    case "numberLiteral": case "stringLiteral": case "booleanLiteral": return [];
+    case "reference": return node.bindingId && !node.optionalCollectionMatch ? [] : null;
+    case "unary": return [{ role: { role: "operand" }, node: node.operand }];
+    case "binary": return [{ role: { role: "left" }, node: node.left }, { role: { role: "right" }, node: node.right }];
+    case "group": return [{ role: { role: "expression" }, node: node.expression }];
+    case "call": {
+      if (!node.target || node.args.length >= maxInspectionNodes) return null;
+      const children: ChildNode[] = [];
+      for (const [index, arg] of node.args.entries()) {
+        if (arg.kind !== "scalar") return null;
+        children.push({ role: { role: "argument", index }, node: arg.expression });
+      }
+      return children;
+    }
+    default: return null;
+  }
+};
+
+const spanOf = (token: ScalarExpressionToken): DslSpan =>
+  token.kind === "literal" ? token.literal.span : token.span;
+
+const selectionForInitializer = (
+  logical: LogicalStatement, initializer: DslSpan, root: TypedScalarExpression, local: number
+): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
+  if (local < initializer.start || local >= initializer.end ||
+      initializer.end - initializer.start > maxInspectionBytes || initializer.start < 0 ||
+      initializer.end > logical.logicalText.length || root.span.start < initializer.start ||
+      root.span.end > initializer.end) return null;
+  const { tokens, error } = tokenizeScalarExpression(logical.logicalText, initializer);
+  if (error) return null;
+  const token = tokens[lowerBound(tokens.length, index => spanOf(tokens[index]!).end <= local)];
+  if (!token || spanOf(token).start > local) return null;
+
+  type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole };
+  let match: Visit | undefined;
+  let matchedSpan: DslSpan | undefined;
+  const stack: Visit[] = [{ node: root }];
+  const visited = new Set<TypedScalarExpression>();
+  const operatorFits = (operator: string, start: number, end: number) => {
+    if (token.kind !== "operator" || token.value !== operator ||
+        token.span.start < start || token.span.end > end) return false;
+    const first = lowerBound(tokens.length, index => spanOf(tokens[index]!).start < start);
+    return tokens[first] === token && (!tokens[first + 1] || spanOf(tokens[first + 1]!).start >= end);
+  };
+  while (stack.length) {
+    const visit = stack.pop()!;
+    const { node } = visit;
+    if (visited.size >= maxInspectionNodes || visited.has(node) ||
+        node.span.start < root.span.start || node.span.start >= node.span.end || node.span.end > root.span.end) return null;
+    visited.add(node);
+    const children = inspectionChildren(node);
+    if (!children || visited.size + stack.length + children.length > maxInspectionNodes) return null;
+    for (const child of children) {
+      if (child.node.span.start < node.span.start || child.node.span.end > node.span.end) return null;
+      stack.push({ ...child, parent: visit });
+    }
+    let span: DslSpan | undefined;
+    if (node.kind === "numberLiteral" || node.kind === "booleanLiteral" || node.kind === "stringLiteral") {
+      if (token.kind === "literal" && sameSpan(token.literal.span, node.span)) span = node.span;
+    } else if (node.kind === "reference" || node.kind === "call") {
+      const nameToken = token.kind === "reference" && sameSpan(token.nameSpan, node.nameSpan) ||
+        node.kind === "call" && token.kind === "literal" && token.literal.kind === "choice" &&
+        token.literal.raw === node.name && sameSpan(token.literal.span, node.nameSpan);
+      if (nameToken && local >= node.nameSpan.start && local < node.nameSpan.end) span = node.nameSpan;
+    } else if (node.kind === "group") {
+      if ((token.kind === "leftParen" && token.span.start === node.span.start) ||
+          (token.kind === "rightParen" && token.span.end === node.span.end)) span = token.span;
+    } else if (node.kind === "unary") {
+      if (operatorFits(node.operator, node.span.start, node.operand.span.start)) span = spanOf(token);
+    } else if (node.kind === "binary") {
+      if (operatorFits(node.operator, node.left.span.end, node.right.span.start)) span = spanOf(token);
+    }
+    if (span) {
+      if (match) return null;
+      match = visit;
+      matchedSpan = span;
+    }
+  }
+  if (!match || !matchedSpan) return null;
+  const path: ScalarInspectionRole[] = [];
+  for (let current: Visit | undefined = match; current?.role; current = current.parent) path.push(current.role);
+  return { node: match.node, tokenSpan: matchedSpan, path: path.reverse() };
+};
 
 /** Reads only the selected parsed statement and its existing compiler identities. */
 export const queryDslEvaluationResult = (
@@ -136,16 +231,35 @@ export const queryDslEvaluationResult = (
   let tokenSpan = owner.nameSpan;
   let reference: BindingProof | undefined;
   let expression = owner.statement.initializer;
+  let selector: ScalarInspectionSelector | undefined;
+  let authored: DslEvaluationResultTarget["authored"];
+  const requiresExecutionOrdering = bindingVersions.requiresExecutionOrdering === true;
   if (!inside(owner.nameSpan)) {
-    const node = owner.version.initializer;
-    if (node?.kind !== "reference" || !node.bindingId || node.optionalCollectionMatch ||
-        node.type?.kind !== owner.proof.type) return null;
-    const targetBinding = catalog.bindingsById.get(node.bindingId);
-    const target = targetBinding ? plainDeclaration(targetBinding.statementIndex) : null;
-    if (!target || target.proof.bindingId !== node.bindingId || target.proof.type !== owner.proof.type) return null;
-    tokenSpan = { start: node.nameSpan.start, end: node.nameSpan.end };
-    if (!inside(tokenSpan)) return null;
-    reference = target.proof;
+    const root = owner.version.initializer;
+    const initializer = owner.statement.payloadSpans.initializer;
+    if (!root || !initializer) return null;
+    const selected = selectionForInitializer(logical, initializer, root, local);
+    if (!selected) return null;
+    if (root.kind === "reference" && root.bindingId) {
+      const binding = catalog.bindingsById.get(root.bindingId);
+      const legacy = binding && plainDeclaration(binding.statementIndex);
+      if (legacy && legacy.proof.bindingId === root.bindingId && legacy.proof.type === owner.proof.type) {
+        reference = legacy.proof;
+      }
+    }
+    const address = {
+      bindingId: owner.proof.bindingId,
+      sourceOrder: owner.version.sourceOrder,
+      rootSpan: root.span,
+      targetPath: selected.path,
+      targetSpan: selected.node.span
+    };
+    // Closed wire data; local AST and source-map carrier stay on the Host.
+    selector = requiresExecutionOrdering
+      ? { ...address, mode: "ordered", versionId: owner.proof.versionId, statementId: owner.proof.statementId }
+      : { ...address, mode: "ordinary" };
+    tokenSpan = selected.tokenSpan;
+    authored = { node: selected.node, logical };
     expression = logical.logicalText.slice(tokenSpan.start, tokenSpan.end);
   }
   const physical = physicalSpanForLogicalRange(map, logical, tokenSpan);
@@ -153,7 +267,8 @@ export const queryDslEvaluationResult = (
   if (!token || offset < token.from || offset >= token.to) return null;
   return {
     owner: owner.proof, reference, token, expression,
-    requiresExecutionOrdering: bindingVersions.requiresExecutionOrdering === true
+    requiresExecutionOrdering,
+    ...(selector && authored ? { selector, authored } : {})
   };
 };
 
@@ -172,16 +287,98 @@ const matchingValue = (evaluation: ScalarEvaluation | undefined, kind: Primitive
 /** Consumes the canonical evaluation; never evaluates an expression in the UI. */
 export const readDslEvaluationResult = (target: DslEvaluationResultTarget, result: RuntimeScalarResults): EvaluationValue | null => {
   const read = (binding: BindingProof) => {
-    const current = matchingValue(result.computedScalarBindings?.get(binding.bindingId), binding.type);
-    if (!current || !target.requiresExecutionOrdering) return current;
+    const published = result.computedScalarBindings?.get(binding.bindingId);
+    const current = matchingValue(published, binding.type);
+    if (!target.requiresExecutionOrdering) return current;
     const history = result.computedScalarBindingVersions?.get(binding.versionId);
     if (history?.status !== "executed" || history.versionId !== binding.versionId ||
         history.bindingId !== binding.bindingId || history.statementId !== binding.statementId) return null;
     const observed = matchingValue(history.evaluation, binding.type);
-    return observed && Object.is(observed.value, current.value) ? current : null;
+    if (!published && target.selector?.mode === "ordered" && !target.reference) return observed;
+    return observed && current && Object.is(observed.value, current.value) ? current : null;
   };
   const owner = read(target.owner);
   if (!owner || !target.reference) return owner;
   const reference = read(target.reference);
   return reference && Object.is(owner.value, reference.value) ? reference : null;
+};
+
+const sameInspectionRole = (left: ScalarInspectionRole, right: ScalarInspectionRole): boolean =>
+  left.role === right.role && (left.role !== "argument" || right.role === "argument" && left.index === right.index);
+
+export const readDslScalarInspectionRows = (
+  compiled: CompiledDslDocument,
+  target: DslEvaluationResultTarget,
+  result: ScalarInspectionResult | undefined,
+  provedRoot: EvaluationValue
+): readonly { expression: string; value: EvaluationValue }[] | null => {
+  const { selector, authored } = target;
+  if (!selector || !authored || result?.status !== "ok") return null;
+  const echo = result.selector;
+  if (selector.mode !== echo.mode || selector.bindingId !== echo.bindingId || selector.sourceOrder !== echo.sourceOrder ||
+      !sameSpan(selector.rootSpan, echo.rootSpan) || !sameSpan(selector.targetSpan, echo.targetSpan) ||
+      selector.targetPath.length !== echo.targetPath.length ||
+      !selector.targetPath.every((step, index) => sameInspectionRole(step, echo.targetPath[index]!)) ||
+      selector.mode === "ordered" && (echo.mode !== "ordered" ||
+        selector.versionId !== echo.versionId || selector.statementId !== echo.statementId) ||
+      !result.nodes.length || result.nodes.length > maxInspectionNodes) return null;
+
+  if (provedRoot.kind !== result.ownerRoot.kind || !Object.is(provedRoot.value, result.ownerRoot.value)) return null;
+  if (selector.targetPath.length === 0 && (result.nodes[0]!.value.kind !== provedRoot.kind ||
+      !Object.is(result.nodes[0]!.value.value, provedRoot.value))) return null;
+
+  const logical = authored.logical;
+  const map = compiled.spans.sourceMap;
+  if (logical.range.sourceRevision !== map.sourceRevision || logical.segments.length > maxInspectionNodes) return null;
+  // The existing logical carrier concatenates trimmed physical fragments,
+  // with one non-source space between continuations. Index their endpoints
+  // once; do not scan all physical segments for every result row.
+  const contributions: { start: number; end: number }[] = [];
+  let logicalOffset = 0;
+  let lastPhysicalEnd = logical.range.from;
+  for (const segment of logical.segments) {
+    const length = segment.to - segment.from;
+    if (length <= 0 || segment.from < lastPhysicalEnd || segment.to > logical.range.to ||
+        logical.logicalText.slice(logicalOffset, logicalOffset + length) !== map.source.slice(segment.from, segment.to)) return null;
+    contributions.push({ start: logicalOffset, end: logicalOffset + length });
+    lastPhysicalEnd = segment.to;
+    logicalOffset += length + 1;
+  }
+  if (!contributions.length || logicalOffset - 1 !== logical.logicalText.length) return null;
+  const projected = (offset: number) => {
+    const bounds = contributions[lowerBound(contributions.length, index => contributions[index]!.end <= offset)];
+    return !!bounds && bounds.start <= offset && offset < bounds.end;
+  };
+
+  type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole; depth: number };
+  const visits: Visit[] = [{ node: authored.node, depth: 0 }];
+  const rows: { expression: string; value: EvaluationValue }[] = [];
+  let bytes = 0;
+  while (visits.length) {
+    const visit = visits.pop()!;
+    const captured = result.nodes[rows.length];
+    if (!captured || !sameSpan(captured.span, visit.node.span) || captured.value.kind !== visit.node.type?.kind ||
+        captured.path.length !== visit.depth || !projected(captured.span.start) || !projected(captured.span.end - 1)) return null;
+    let pathIndex = captured.path.length - 1;
+    for (let current: Visit | undefined = visit; current?.role; current = current.parent) {
+      if (!sameInspectionRole(current.role, captured.path[pathIndex--]!)) return null;
+    }
+    bytes += 160 + (captured.span.end - captured.span.start) * 6 +
+      (captured.value.kind === "string" ? captured.value.value.length * 6 : 32);
+    if (bytes > maxInspectionBytes) return null;
+    rows.push({
+      expression: logical.logicalText.slice(captured.span.start, captured.span.end),
+      value: captured.value
+    });
+    const children = inspectionChildren(visit.node);
+    if (!children) return null;
+    let reached = children.length;
+    if (visit.node.kind === "binary" && (visit.node.operator === "&&" || visit.node.operator === "||")) {
+      const left = result.nodes[rows.length]?.value;
+      if (left?.kind !== "boolean") return null;
+      if (left.value === (visit.node.operator === "||")) reached = 1;
+    }
+    for (let i = reached - 1; i >= 0; i--) visits.push({ ...children[i]!, parent: visit, depth: visit.depth + 1 });
+  }
+  return rows.length === result.nodes.length ? rows : null;
 };

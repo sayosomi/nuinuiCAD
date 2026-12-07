@@ -21,14 +21,15 @@ describe("Source const result query", () => {
     expect(queryDslEvaluationResult(doc, { line: 2, character: 100 })).toBeNull();
   });
 
-  it("uses the inner binding identity and refuses arithmetic operands", () => {
+  it("uses the inner binding identity and identifies the selected arithmetic operand", () => {
     const doc = compiled("nui 1\nconst width: number = 5\ngroup G {\n  const width: number = 7\n  const copy: number = width\n  const sum: number = width + 1\n}");
     const outer = queryDslEvaluationResult(doc, { line: 1, character: 7 });
     const inner = queryDslEvaluationResult(doc, { line: 3, character: 9 });
     const ref = queryDslEvaluationResult(doc, { line: 4, character: 24 });
     expect(inner?.owner).not.toEqual(outer?.owner);
     expect(ref?.reference).toEqual(inner?.owner);
-    expect(queryDslEvaluationResult(doc, { line: 5, character: 23 })).toBeNull();
+    expect(queryDslEvaluationResult(doc, { line: 5, character: 23 })?.selector?.targetPath).toEqual([{ role: "left" }]);
+    expect(queryDslEvaluationResult(doc, { line: 5, character: 27 })).toBeNull();
   });
 
   it("requires both owner and target runtime proof and refuses stale ordered history", () => {
@@ -94,7 +95,10 @@ it("accepts an exact UTF-16 multiline declaration, but refuses a duplicate decla
   );
   const width = queryDslEvaluationResult(doc, { line: 1, character: 7 });
   expect(width?.expression).toBe("( 10 + 5 )");
-  expect(queryDslEvaluationResult(doc, { line: 2, character: 2 })).toBeNull();
+  expect(queryDslEvaluationResult(doc, { line: 2, character: 2 })?.selector?.targetPath).toEqual([
+    { role: "expression" }, { role: "left" }
+  ]);
+  expect(queryDslEvaluationResult(doc, { line: 2, character: 1 })).toBeNull();
   expect(queryDslEvaluationResult(doc, { line: 4, character: 17 })).toBeNull();
   const ref = queryDslEvaluationResult(doc, { line: 5, character: 22 });
   expect(ref?.reference).toEqual(width?.owner);
@@ -103,4 +107,37 @@ it("accepts an exact UTF-16 multiline declaration, but refuses a duplicate decla
   const collision = [...doc.statements];
   collision.splice(index + 1, 0, { ...collision[index]!, name: "synthetic" });
   expect(queryDslEvaluationResult({ ...doc, statements: collision }, { line: 5, character: 22 })).toBeNull();
+});
+
+it("#1939 projects only authored initializer tokens onto typed node paths", () => {
+  const line = "const result: number = abs(a - b)";
+  const doc = compiled(["nui 1", "const a: number = 100", "const b: number = 125", line].join("\n"));
+  const at = (character: number) => queryDslEvaluationResult(doc, { line: 3, character });
+  expect(at(7)?.selector).toBeUndefined();
+  expect(at(line.indexOf("abs"))?.selector).toMatchObject({
+    targetPath: [], rootSpan: { start: 23, end: 33 }, targetSpan: { start: 23, end: 33 }
+  });
+  expect(at(line.indexOf("-"))?.selector).toMatchObject({
+    targetPath: [{ role: "argument", index: 0 }], targetSpan: { start: 27, end: 32 }
+  });
+  expect(at(line.indexOf("(a") + 1)?.selector).toMatchObject({
+    targetPath: [{ role: "argument", index: 0 }, { role: "left" }], targetSpan: { start: 27, end: 28 }
+  });
+  expect(at(line.indexOf("("))).toBeNull();
+  expect(at(line.indexOf(")"))).toBeNull();
+  expect(at(line.indexOf("-") - 1)).toBeNull();
+});
+
+it("#1939 distinguishes nested group boundaries and canonical word operators", () => {
+  const line = "const result: boolean = not ((false or true))";
+  const doc = compiled("nui 1\n" + line);
+  const at = (character: number) => queryDslEvaluationResult(doc, { line: 1, character })?.selector?.targetPath;
+  const outer = line.indexOf("(");
+  expect(at(line.indexOf("not"))).toEqual([]);
+  expect(at(outer)).toEqual([{ role: "operand" }]);
+  expect(at(line.length - 1)).toEqual([{ role: "operand" }]);
+  expect(at(outer + 1)).toEqual([{ role: "operand" }, { role: "expression" }]);
+  expect(at(line.indexOf(" or ") + 2)).toEqual([
+    { role: "operand" }, { role: "expression" }, { role: "expression" }
+  ]);
 });

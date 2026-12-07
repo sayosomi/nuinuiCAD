@@ -15,10 +15,14 @@ describe("#1939 selected scalar inspection through production Rust stdio", () =>
       ] : []),
       "const result: number = abs(a - b)"
     ];
+    const ownerLine = lines.length - 1;
+    // Geometry demands the scalar before normal scalar finalization. This
+    // reaches the existing persistent ordinary resolver's suspend/resume path.
+    if (!ordered) lines.push("point P = coordinate(x: result, y: 0)");
     const fixture = fixtureFromSource(lines.join("\n"));
     expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     const doc = fixture.compiled!.doc;
-    const target = queryDslEvaluationResult(doc, { line: lines.length - 1, character: 7 })!;
+    const target = queryDslEvaluationResult(doc, { line: ownerLine, character: 7 })!;
     expect(target.requiresExecutionOrdering).toBe(ordered);
     const proof = target.owner;
     const version = doc.bindingVersions!.versionsById.get(proof.versionId)!;
@@ -44,6 +48,9 @@ describe("#1939 selected scalar inspection through production Rust stdio", () =>
     try {
       const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
       expect(baseline).not.toHaveProperty("inspectionResult");
+      if (!ordered) expect(baseline.computedGeometry).toContainEqual(expect.objectContaining({
+        kind: "point", name: "P", x: 25, y: 0
+      }));
       const inspected = await rust.evaluateInput(input);
       const { inspectionResult, ...canonical } = inspected;
       expect(canonical).toEqual(baseline);

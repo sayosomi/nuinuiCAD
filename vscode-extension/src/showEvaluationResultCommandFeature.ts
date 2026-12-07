@@ -2,9 +2,12 @@ import * as vscode from "vscode";
 import {
   queryDslEvaluationResult,
   readDslEvaluationResult,
+  readDslScalarInspectionRows,
+  type ScalarInspectionSelector,
   type NuiEvaluableDocumentSnapshot,
   type NuiLanguageSession
 } from "@nuinuicad/nui-language";
+import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
 import { createNuiRuntimeEvaluationService, type NuiRuntimeEvaluationServiceDependencies,
   type NuiRuntimeEvaluationSnapshot } from "./runtimeEvaluationService";
@@ -40,17 +43,36 @@ const sameCapture = (a: Capture, b: Capture) =>
 
 type Item = vscode.QuickPickItem & { copy?: string };
 
+const displayText = (text: string): string => text
+  .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, character => {
+    const code = character.codePointAt(0)!;
+    return code <= 0xffff ? `\\u${code.toString(16).padStart(4, "0")}` : `\\u{${code.toString(16)}}`;
+  })
+  .replace(/\$(?=\()/g, "\\u0024");
+
+const resultItemFor = (
+  value: { kind: "number"; value: number } | { kind: "boolean"; value: boolean } | { kind: "string"; value: string },
+  expression: string
+): Item => {
+  const copy = value.kind === "number" && Object.is(value.value, -0) ? "-0" : String(value.value);
+  return {
+    label: value.kind === "string" ? displayText(JSON.stringify(value.value)) : copy,
+    description: displayText(expression),
+    copy
+  };
+};
+
 const messages = {
   en: {
     title: "Show Evaluation Result", busy: "Calculating…", close: "Close",
     unavailable: "The current Source document is not ready for evaluation.",
-    unsupported: "Place the cursor on a supported const name or direct const reference.",
+    unsupported: "Place the cursor on a supported const name or an expression token in its initializer.",
     noValue: "No current evaluated value is available."
   },
   ja: {
     title: "計算結果を表示", busy: "計算中…", close: "閉じる",
     unavailable: "現在のソースは計算できる状態ではありません。",
-    unsupported: "対応するconst名か、constの直接参照にカーソルを置いてください。",
+    unsupported: "対応するconstの名前か、初期化式のトークンにカーソルを置いてください。",
     noValue: "現在の計算結果を取得できませんでした。"
   }
 } as const;
@@ -69,7 +91,9 @@ export const registerVscodeShowEvaluationResultFeature = ({
 }: Options): vscode.Disposable => {
   let disposed = false;
   let closeActive: (() => void) | undefined;
-  let flight: { captured: Capture; result: Promise<NuiRuntimeEvaluationSnapshot | undefined> } | undefined;
+  let flight: {
+    captured: Capture; selector?: ScalarInspectionSelector; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>
+  } | undefined;
 
   const capture = (document: vscode.TextDocument): Capture | null => {
     if (!vscode.workspace.textDocuments.includes(document)) return null;
@@ -90,7 +114,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       current.rootGeneration === proof.rootGeneration && sameSemantic(proof.semantic, current.session.runtimeEvaluationSnapshot());
   };
 
-  const start = (captured: Capture): NonNullable<typeof flight> => {
+  const start = (captured: Capture, selector?: ScalarInspectionSelector): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
       isDocumentCurrent: (key, version) => key === captured.documentKey &&
@@ -102,12 +126,13 @@ export const registerVscodeShowEvaluationResultFeature = ({
       documentKey: captured.documentKey,
       documentVersion: captured.documentVersion,
       source: { sourceRevision: captured.semantic.sourceRevision, normalizedSource: captured.semantic.sourceText },
-      session: captured.session
+      session: captured.session,
+      ...(selector ? { inspectionSelector: selector } : {})
     })).catch(() => undefined).finally(() => {
       service.dispose();
       if (flight?.result === result) flight = undefined;
     });
-    flight = { captured, result };
+    flight = { captured, selector, result };
     return flight;
   };
 
@@ -127,7 +152,9 @@ export const registerVscodeShowEvaluationResultFeature = ({
     picker.canSelectMany = false;
     const listeners: vscode.Disposable[] = [];
     let closed = false;
-    const resultItem: { current?: Item } = {};
+    let accepting = false;
+    let ready: ReadonlySet<Item> | undefined;
+    let reason: Item | undefined;
     let proof: Capture | null = null;
 
     const close = () => {
@@ -148,21 +175,32 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const cancelIfStale = () => {
       if (!selectionIsCurrent() || (proof && !proofIsCurrent(proof))) close();
     };
-    const setItem = (item: Item) => {
+    const setItems = (items: readonly Item[], successful = false) => {
+      ready = successful ? new Set(items) : undefined;
+      reason = successful ? undefined : items[0];
       picker.busy = false;
       picker.placeholder = undefined;
-      picker.items = [item];
-      picker.activeItems = [item];
+      picker.items = items;
+      picker.activeItems = items.slice(0, 1);
     };
+    const setReason = (detail: string) => setItems([{ label: text.close, detail }]);
     listeners.push(
       picker.onDidHide(close),
       picker.onDidAccept(() => {
-        const selected = picker.selectedItems[0] ?? picker.activeItems[0];
-        if (!selected) return;
-        const copy = selectionIsCurrent() && proof && proofIsCurrent(proof) && selected === resultItem.current
-          ? selected.copy : undefined;
-        close();
-        if (copy !== undefined) return Promise.resolve(vscode.env.clipboard.writeText(copy)).catch(() => undefined);
+        if (accepting || closed || picker.busy || picker.selectedItems.length !== 1) return;
+        const selected = picker.selectedItems[0]!;
+        if (selected === reason) return close();
+        if (!ready?.has(selected) || selected.copy === undefined) return;
+        accepting = true;
+        try {
+          if (!selectionIsCurrent() || !proof || !proofIsCurrent(proof)) return;
+          if (!selectionIsCurrent() || !proofIsCurrent(proof)) return;
+          return Promise.resolve(vscode.env.clipboard.writeText(selected.copy)).catch(() => undefined);
+        } catch {
+          return;
+        } finally {
+          close();
+        }
       }),
       vscode.workspace.onDidChangeTextDocument(({ document: changed }) => { if (changed === document) close(); }),
       vscode.workspace.onDidCloseTextDocument((closedDocument) => { if (closedDocument === document) close(); }),
@@ -175,24 +213,27 @@ export const registerVscodeShowEvaluationResultFeature = ({
 
     proof = capture(document);
     if (!selectionIsCurrent()) return close();
-    if (!proof) return setItem({ label: text.close, detail: text.unavailable });
+    if (!proof) return setReason(text.unavailable);
     const target = queryDslEvaluationResult(proof.semantic.compiled, { line, character });
-    if (!target) return setItem({ label: text.close, detail: text.unsupported });
+    if (!target) return setReason(text.unsupported);
 
-    while (flight && !sameCapture(flight.captured, proof)) {
+    while (flight && (!sameCapture(flight.captured, proof) ||
+      !sameScalarInspectionSelector(flight.selector, target.selector))) {
       await flight.result;
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     }
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
-    const evaluated = await (flight ?? start(proof)).result;
+    const evaluated = await (flight ?? start(proof, target.selector)).result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
-    const value = evaluated && snapshotMatches(proof, evaluated) ? readDslEvaluationResult(target, evaluated.evaluation) : null;
-    if (!value) return setItem({ label: text.close, detail: text.noValue });
-    const copy = value.kind === "number" && Object.is(value.value, -0) ? "-0" : String(value.value);
-    // JSON quoting makes strings, including empty strings and newlines,
-    // visible without changing what is sent to the clipboard.
-    resultItem.current = { label: value.kind === "string" ? JSON.stringify(value.value) : copy, description: target.expression, copy };
-    setItem(resultItem.current);
+    if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
+    const value = readDslEvaluationResult(target, evaluated.evaluation);
+    if (!value) return setReason(text.noValue);
+    if (target.selector) {
+      const rows = readDslScalarInspectionRows(proof.semantic.compiled, target, evaluated.evaluation.inspectionResult, value);
+      if (!rows?.length) return setReason(text.noValue);
+      return setItems(rows.map(row => resultItemFor(row.value, row.expression)), true);
+    }
+    return setItems([resultItemFor(value, target.expression)], true);
   });
   return { dispose() {
     disposed = true;

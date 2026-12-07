@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { queryDslEvaluationResult, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { evaluationResultToPayload } from "../geometry/evaluationPayload";
+import { isScalarInspectionSelector, parseScalarInspectionResult } from "./scalarInspection";
 import { fixtureFromSource, optionsFor } from "../../test/evaluationParitySupport";
 
 const sourceFor = (ordered: boolean) => [
@@ -96,4 +97,30 @@ describe("#1939 actual selected scalar evaluation", () => {
       ]
     });
   });
+});
+
+it("#1939 fails closed for noncanonical selectors or malformed and over-budget results", () => {
+  const selector: ScalarInspectionSelector = {
+    mode: "ordinary", bindingId: "owner", sourceOrder: 0, rootSpan: { start: 1, end: 4 },
+    targetPath: [], targetSpan: { start: 1, end: 4 }
+  };
+  const node = { path: [], span: selector.targetSpan, value: { kind: "number", value: 0 } };
+  const result = { selector, status: "ok", ownerRoot: node.value, nodes: [node] };
+  expect(isScalarInspectionSelector(selector)).toBe(true);
+  expect(parseScalarInspectionResult(result)).toEqual(result);
+  for (const rejected of [
+    { ...selector, extra: true },
+    { ...selector, rootSpan: { start: -1, end: 4 } },
+    { ...selector, targetPath: [{ role: "argument", index: -1 }] },
+    { ...selector, targetPath: [{ role: "left", index: 0 }] },
+    { ...selector, bindingId: "系".repeat(200_000) }
+  ]) expect(isScalarInspectionSelector(rejected)).toBe(false);
+  for (const rejected of [
+    { ...result, nodes: [] },
+    { ...result, nodes: [node, node] },
+    { ...result, nodes: [{ ...node, span: { start: 2, end: 4 } }] },
+    { ...result, nodes: [{ ...node, value: { kind: "number", value: Infinity } }] },
+    { ...result, nodes: [{ ...node, value: { kind: "string", value: "系".repeat(200_000) } }] },
+    { ...result, status: "unavailable", reason: "not-provable" }
+  ]) expect(parseScalarInspectionResult(rejected)).toBeUndefined();
 });

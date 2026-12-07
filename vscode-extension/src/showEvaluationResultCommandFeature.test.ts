@@ -3,6 +3,7 @@ import type * as vscode from "vscode";
 import { createNuiLanguageSession } from "@nuinuicad/nui-language";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
+import type { EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { registerVscodeShowEvaluationResultFeature, VSCODE_SHOW_EVALUATION_RESULT } from "./showEvaluationResultCommandFeature";
 
@@ -79,14 +80,16 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   let liveSession = session;
   const fixture = { doc, editor: { document: doc, selection: { active: { line: 1, character: 7 } } }, active: true, generation: 1 };
   mocks.documents = [doc as unknown as vscode.TextDocument];
-  const payload = () => {
+  const payload = (input?: EvaluateDocumentInput) => {
     const compiled = liveSession.runtimeEvaluationSnapshot()!.compiled;
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
     return evaluationResultToPayload(evaluateElementsReference(
-      compiled.document.elements,
-      buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex })
+      compiled.document.elements, input?.inspectionSelector
+        ? { ...options, inspectionSelector: input.inspectionSelector } : options
     ));
   };
-  const request = vi.fn<() => Promise<EvaluationPayload>>().mockImplementation(async () => payload());
+  const request = vi.fn<(input: EvaluateDocumentInput) => Promise<EvaluationPayload>>()
+    .mockImplementation(async input => payload(input));
   const sharedProcess = { request, dispose: vi.fn() };
   const rust = { get: vi.fn(() => sharedProcess) };
   const authority = vi.fn((): { host: object; rootGeneration: number; session: typeof session } | null =>
@@ -100,7 +103,10 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
       items: [] as readonly { label: string; description?: string; detail?: string }[],
       selectedItems: [] as readonly vscode.QuickPickItem[], activeItems: [] as readonly vscode.QuickPickItem[],
       onDidHide: hide.subscribe, onDidAccept: accept.subscribe,
-      esc: () => hide.emit(), accept: () => accept.emit()
+      esc: () => hide.emit(), accept: () => accept.emit(),
+      select(this: { selectedItems: readonly vscode.QuickPickItem[]; items: readonly vscode.QuickPickItem[] }, index: number) {
+        this.selectedItems = this.items.slice(index, index + 1);
+      }
     };
   }
   mocks.quickPick.mockImplementation(() => {
@@ -141,6 +147,7 @@ describe("Show Evaluation Result Source command (#1950)", () => {
     expect(pickers[0]?.items[0]?.label).toBe(label);
     expect(pickers[0]?.activeItems).toEqual(pickers[0]?.items);
     expect(mocks.clipboard).not.toHaveBeenCalled();
+    pickers[0]!.select(0);
     pickers[0]!.accept();
     pickers[0]!.accept();
     expect(mocks.clipboard.mock.calls).toEqual([[value]]);
@@ -204,6 +211,7 @@ describe("Show Evaluation Result Source command (#1950)", () => {
       await run();
       const picker = pickers[0]!;
       expect(picker.items[0]?.label).toBe("15");
+      picker.select(0);
       if (cause === "caret") {
         fixture.editor.selection.active.character = 8;
         mocks.selection.emit();
@@ -276,8 +284,134 @@ it.each(["document edit", "editor switch", "close/reopen", "compiled identity"] 
     expect(sharedProcess.dispose).not.toHaveBeenCalled();
     expect(previous.items).toEqual([]);
     expect(pickers[1]?.items[0]?.label).toBe("15");
+    pickers[1]!.select(0);
     pickers[1]!.accept();
     expect(mocks.clipboard.mock.calls).toEqual([["15"]]);
     expect(mocks.changed.listeners.size + mocks.closed.listeners.size + mocks.changedEditor.listeners.size).toBe(0);
   }
 );
+
+describe("#1939 selected expression results in the actual command", () => {
+  const source = "nui 1\nconst a: number = 100\nconst b: number = 125\nconst result: number = abs(a - b)";
+  const at = (character: number) => ({ line: 3, character });
+  it.each([
+    [23, [["25", "abs(a - b)"], ["-25", "a - b"], ["100", "a"], ["125", "b"]]],
+    [29, [["-25", "a - b"], ["100", "a"], ["125", "b"]]],
+    [27, [["100", "a"]]]
+  ] as const)("displays only the reached selected subtree at column %s", async (column, expected) => {
+    const { run, fixture, pickers, request } = setup(source);
+    fixture.editor.selection.active = at(column);
+    await run();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toBeDefined();
+    const picker = pickers[0]!;
+    expect(picker.items.map(item => [item.label, item.description])).toEqual(expected);
+    expect(picker.activeItems).toEqual([picker.items[0]]);
+    picker.accept(); // active is not selected
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    picker.selectedItems = [{ ...picker.items[0]! }]; // forged identity
+    picker.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    picker.select(expected.length - 1);
+    picker.accept();
+    picker.accept();
+    expect(mocks.clipboard.mock.calls).toEqual([[expected.at(-1)![0]]]);
+  });
+
+  it("joins the same selector but serializes distinct selectors on the same document proof", async () => {
+    const { run, fixture, payload, pickers, request, sharedProcess } = setup(source);
+    fixture.editor.selection.active = at(23);
+    let release!: (value: EvaluationPayload) => void;
+    request.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const first = run();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    const equivalent = run();
+    expect(request).toHaveBeenCalledTimes(1);
+    fixture.editor.selection.active = at(29);
+    const different = run();
+    expect(request).toHaveBeenCalledTimes(1);
+    release(payload(request.mock.calls[0]![0]));
+    await Promise.all([first, equivalent, different]);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1]?.[0].inspectionSelector?.targetPath).toEqual([{ role: "argument", index: 0 }]);
+    expect(pickers.map(picker => picker.items.map(item => item.label))).toEqual([[], [], ["-25", "100", "125"]]);
+    expect(sharedProcess.dispose).not.toHaveBeenCalled();
+  });
+
+  it("does not rerun or fall back to the basic value when the response omits its inspection proof", async () => {
+    const { run, fixture, pickers, request, payload } = setup(source);
+    fixture.editor.selection.active = at(23);
+    request.mockImplementationOnce(async () => payload());
+    await run();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(pickers[0]?.items.map(item => item.label)).toEqual(["Close"]);
+    pickers[0]!.select(0);
+    pickers[0]!.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  });
+
+  it("preserves raw string content without displaying codicons or control characters", async () => {
+    const line = 'const result: string = "$(check)\\nraw"';
+    const { run, fixture, pickers } = setup("nui 1\n" + line);
+    fixture.editor.selection.active = { line: 1, character: line.indexOf('"') };
+    await run();
+    const picker = pickers[0]!;
+    expect(picker.items[0]?.label).toBe('"\\u0024(check)\\nraw"');
+    expect(picker.items[0]?.description).toBe('"\\u0024(check)\\nraw"');
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard.mock.calls).toEqual([["$(check)\nraw"]]);
+  });
+});
+
+it("#1939 projects multiline source fragments without comments or indentation", async () => {
+  const source = [
+    "nui 1", "const a: number = 100", "const b: number = 125",
+    "const result: number = abs(",
+    "    a - // keep this comment out of the picker",
+    "    b",
+    ")"
+  ].join("\r\n");
+  const { run, fixture, pickers, request } = setup(source);
+  fixture.editor.selection.active = { line: 3, character: 23 };
+  await run();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(pickers[0]?.items.map(item => [item.label, item.description])).toEqual([
+    ["25", "abs( a - b )"], ["-25", "a - b"], ["100", "a"], ["125", "b"]
+  ]);
+});
+
+it("#1939 joins two equivalent inspection requests on the exact same proof", async () => {
+  const source = "nui 1\nconst result: number = abs(10 - 15)";
+  const { run, fixture, payload, pickers, request } = setup(source);
+  fixture.editor.selection.active = { line: 1, character: 23 };
+  let release!: (value: EvaluationPayload) => void;
+  request.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const first = run();
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+  const second = run();
+  release(payload(request.mock.calls[0]![0]));
+  await Promise.all([first, second]);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(pickers[0]?.items).toEqual([]);
+  expect(pickers[1]?.items.map(item => item.label)).toEqual(["5", "-5", "10", "15"]);
+});
+
+it("#1939 rejects structurally plausible output with a required child omitted", async () => {
+  const source = "nui 1\nconst result: number = abs(10 - 15)";
+  const { run, fixture, payload, pickers, request } = setup(source);
+  fixture.editor.selection.active = { line: 1, character: 23 };
+  request.mockImplementationOnce(async input => {
+    const result = payload(input);
+    if (result.inspectionResult?.status !== "ok") throw new Error("expected real capture");
+    return {
+      ...result, inspectionResult: { ...result.inspectionResult, nodes: result.inspectionResult.nodes.slice(0, -1) }
+    };
+  });
+  await run();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(pickers[0]?.items.map(item => item.label)).toEqual(["Close"]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
