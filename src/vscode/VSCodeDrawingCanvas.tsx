@@ -1903,6 +1903,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           return {
             elements: graph.elements,
             sourceRevision: sourceEditing.sourceRevision,
+            sourceReset: state.sourceUpdate.kind === "reset",
             compiledDocumentRevision: graph.graphRevision,
             sourceText: state.sourceText,
             docText: sourceEditing.sourceText
@@ -1911,6 +1912,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         return {
           elements: state.elements,
           sourceRevision: state.sourceRevision,
+          sourceReset: state.sourceUpdate.kind === "reset",
           compiledDocumentRevision: state.compiledDocumentRevision,
           sourceText: state.sourceText,
           docText: state.docText
@@ -2263,6 +2265,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       clearPendingCanvasPointerIntent: () => drawingCanvasRef.current?.clearPendingCanvasPointerIntent(),
       clearEditorFocusReservation: () => drawingCanvasRef.current?.clearEditorFocusReservation(),
       finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
+      hasProvisionalOverlap: () => drawingCanvasRef.current?.hasProvisionalOverlap?.() ?? false,
+      cancelProvisionalOverlap: () => drawingCanvasRef.current?.cancelProvisionalOverlap?.() ?? false,
       isReferencePickActive: () => referencePickActiveRef.current,
       receiveCanvasReferenceCopy: referenceCopy.receive,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")

@@ -455,6 +455,7 @@ export type ExtensionToVscodeMessage =
   | VscodeCanvasNavigationRequest
   | VscodeInlineModuleSelectionRequest
   | { type: "focusCanvas"; requestId: number }
+  | { type: "canvasOverlapFocusLost"; documentVersion: number }
   | {
       type: "canvasHistoryResult";
       direction: "undo" | "redo";

@@ -3763,7 +3763,17 @@ export const activate = (
     session.disposables.push(panel.onDidChangeViewState(() => {
       if (!isCurrentCanvasSession()) return;
       observeGeneratedDefinitionFocus(panel);
-      if (!panel.active) session.referenceCopy?.cancel();
+      if (!panel.active) {
+        session.referenceCopy?.cancel();
+        // A native editor/other tab can take focus without a DOM relatedTarget.
+        // Losing OS window focus alone must not cancel an overlap session.
+        if (vscode.window.state?.focused || !panel.visible) {
+          void panel.webview.postMessage({
+            type: "canvasOverlapFocusLost",
+            documentVersion: session.document.version
+          } satisfies ExtensionToVscodeMessage);
+        }
+      }
       syncCanvasVisibility(session);
       updateActiveCanvasTabContext();
       if (panel.active) {

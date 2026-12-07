@@ -141,6 +141,8 @@ type DrawingCanvasProps = {
 /** Narrow command-facing boundary for Canvas state that must not survive creation-session re-entry. */
 export type DrawingCanvasHandle = {
   isCanvasReferenceCopyReady?: () => boolean;
+  hasProvisionalOverlap?: () => boolean;
+  cancelProvisionalOverlap?: () => boolean;
   isStaleReferenceCopyElementVisible?: (id: ElementId) => boolean;
   clearPendingCanvasPointerIntent: () => void;
   clearEditorFocusReservation: () => void;
@@ -1629,9 +1631,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       generatedHitEligibility?.get(id)?.visibilityToken === visibilityToken
     ), [generatedHitEligibility]);
 
-  const overlapAuthorityIsCurrent = useCallback((session: CanvasOverlapSessionState) =>
-    session.authority.scope === hostAdapter.selectionSessionScope &&
-    session.authority.sourceRevision === hostAdapter.getCurrentCanonicalDocument().sourceRevision, [hostAdapter]);
+  const overlapAuthorityIsCurrent = useCallback((session: CanvasOverlapSessionState) => {
+    const document = hostAdapter.getCurrentCanonicalDocument();
+    return session.authority.scope === hostAdapter.selectionSessionScope &&
+      (!document.sourceReset || session.authority.sourceRevision === document.sourceRevision);
+  }, [hostAdapter]);
 
   const finishOverlapSession = useCallback((commit: boolean) => {
     const session = overlapCandidateSessionRef.current;
@@ -1983,6 +1987,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }, []);
 
   useImperativeHandle(ref, () => ({
+    hasProvisionalOverlap: () => overlapCandidateSessionRef.current !== null,
+    cancelProvisionalOverlap: cancelOverlapSession,
     isCanvasReferenceCopyReady: () => canvasReferenceCopyReady && !generatedGesture.current && !staleReferenceClick.current &&
       !overlapCandidateSessionRef.current && !panDragRef.current &&
       pendingPointerStateRef.current.kind !== "waiting",
@@ -2063,7 +2069,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       };
       return;
     }
-    const handle = hitTestBezierHandle(screen, selectedBezierHandles, BEZIER_HANDLE_HIT_RADIUS_PX);
+    const handle = hitTestBezierHandle(
+      screen,
+      deferredBlank?.preserveSelectionOnClick
+        ? selectedBezierHandles.filter(candidate => candidate.curveId === hostAdapter.getCanvasSelectionSnapshot().selectedElementId)
+        : selectedBezierHandles,
+      BEZIER_HANDLE_HIT_RADIUS_PX
+    );
 
     if (isLinePickActive) {
       const candidates = linePickCandidatesAt(screen);
@@ -2717,7 +2729,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       return;
     }
     const overlapSession = overlapCandidateSessionRef.current;
-    if (overlapSession && event.currentTarget === document.activeElement) {
+    const focusedOverlapRow = event.target instanceof Element
+      ? event.target.closest<HTMLButtonElement>(".canvas-overlap-candidate-menu--ordinary [role='option']")
+      : null;
+    if (overlapSession && (event.currentTarget === document.activeElement || focusedOverlapRow)) {
+      if (focusedOverlapRow && (event.key === " " || event.code === "Space")) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         event.stopPropagation();
@@ -2727,8 +2747,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (event.key === "Enter" || event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        if (event.key === "Enter") confirmOverlapCandidate(overlapSession.activeIndex, overlapSession.menuIdentity);
-        else cancelOverlapSession();
+        if (event.key === "Enter") {
+          const index = focusedOverlapRow
+            ? overlapSession.candidates.findIndex(candidate =>
+                focusedOverlapRow.id === `canvas-overlap-candidate-${candidate.elementId}`)
+            : overlapSession.activeIndex;
+          confirmOverlapCandidate(index, overlapSession.menuIdentity);
+        } else cancelOverlapSession();
         event.currentTarget.focus();
         return;
       }
@@ -2824,6 +2849,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       }
     }
     if (event.key !== "Escape" || event.currentTarget !== document.activeElement) return;
+    if (event.repeat) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (renderDragProjection && cancelGeometryDrag()) {
       event.preventDefault();
       event.stopPropagation();

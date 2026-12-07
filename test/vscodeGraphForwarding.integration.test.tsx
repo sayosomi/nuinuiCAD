@@ -4708,6 +4708,106 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }
   );
 
+  it.each(["Source edit", "Reveal", "native focus", "F12", "Snapshot"] as const)(
+    "#2057 does not leak a provisional overlap selection into %s", async (operation) => {
+      vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const restore = await installActualCanvasPipeline();
+      const source = [
+        "nui 1",
+        "point A = coordinate(x: 0, y: 0)",
+        "point B = coordinate(x: 0, y: 0)",
+        "point D = coordinate(x: 50, y: 0)",
+        "point E = coordinate(x: 70, y: 0)"
+      ].join("\n");
+      const rootUri = "file:///tmp/issue-2057/root.nui";
+      const api = { postMessage: vi.fn<(message: VscodeToExtensionMessage) => void>() };
+      setVscodeWebviewApi(api);
+      const send = (data: unknown) => act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
+      const messages = () => api.postMessage.mock.calls.map(([call]) => call);
+      const view = render(<VSCodeApp api={api} />);
+      try {
+        await send({ type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri: rootUri });
+        const request = await waitFor(() => {
+          const found = messages().findLast(message => message.type === "rustEvaluationRequest" &&
+            (message.input as EvaluateDocumentInput).elements.some(element => element.name === "D"));
+          if (found?.type !== "rustEvaluationRequest") throw Error("missing overlap fixture Rust request");
+          return found;
+        });
+        await send({ type: "rustEvaluationResponse", id: request.id, payload: await rust.evaluateInput(request.input as EvaluateDocumentInput) });
+        const elements = useCadDocumentStore.getState().elements;
+        const d = elements.find(element => element.name === "D")!.id;
+        const e = elements.find(element => element.name === "E")!.id;
+        await waitFor(() => expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(d)).toBe(true));
+        const viewport = view.container.querySelector<HTMLDivElement>("[data-canvas-viewport='true']")!;
+        Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+        const baseline = { selectedElementId: d, selectedElementIds: [d], selectionAnchorElementId: d };
+        await act(async () => {
+          useCadUiStore.getState().setCanvasViewport({ panX: 0, panY: 0, zoom: 1 });
+          useCadUiStore.getState().applySelection(elements, baseline);
+        });
+        await act(async () => {
+          fireEvent.pointerDown(viewport, { pointerId: 4, button: 0, buttons: 1, clientX: 250, clientY: 200 });
+          fireEvent.pointerUp(viewport, { pointerId: 4, button: 0, buttons: 0, clientX: 250, clientY: 200 });
+        });
+        const menu = () => view.container.querySelector(".canvas-overlap-candidate-menu--ordinary");
+        expect(menu()).toBeInTheDocument();
+        expect(useCadUiStore.getState().selectedElementId).not.toBe(d);
+        expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+        const navigation = {
+          type: "canvasNavigationRequest", requestId: 82, documentVersion: 1,
+          normalizedSourceOffset: source.indexOf("point E") + "point ".length
+        };
+        if (operation === "F12") {
+          await send({ type: "canvasSourceDefinitionRequest", requestId: 81 });
+          expect(messages()).toContainEqual(expect.objectContaining({
+            type: "canvasSourceDefinitionResult", requestId: 81, runtimeElementId: null, range: null
+          }));
+          expect(menu()).toBeInTheDocument();
+          expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+          return;
+        }
+        if (operation === "Reveal") {
+          await send(navigation);
+          expect(messages()).toContainEqual(expect.objectContaining({
+            type: "canvasNavigationResult", requestId: 82, status: "resolved"
+          }));
+          expect(useCadUiStore.getState().selectedElementId).toBe(e);
+          expect(useCadDocumentStore.getState().selectionPast).toEqual([baseline]);
+        } else if (operation === "Source edit") {
+          const edit = source.replace("x: 50", "x: 55");
+          await send({ type: "commitText", sourceText: edit, documentVersion: 2, reason: "edit", hostDocumentUri: rootUri });
+          expect(useCadDocumentStore.getState().sourceText).toBe(edit);
+          expect(useCadDocumentStore.getState().past.at(-1)?.selection).toMatchObject(baseline);
+          expect(useCadUiStore.getState().selectedElementId).toBe(d);
+          expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+        } else if (operation === "native focus") {
+          await send({ type: "canvasOverlapFocusLost", documentVersion: 0 });
+          expect(menu()).toBeInTheDocument();
+          await send({ type: "canvasOverlapFocusLost", documentVersion: 1 });
+          expect(useCadUiStore.getState()).toMatchObject(baseline);
+          expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+        } else {
+          const sourceLines = source.split("\n");
+          await send({
+            type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: rootUri,
+            sourcePosition: { documentVersion: 1, line: sourceLines.length - 1, character: sourceLines.at(-1)!.length }
+          });
+          await waitFor(() => expect(messages().filter(message => message.type === "canvasCommit")).toHaveLength(1));
+          const committed = useCadDocumentStore.getState().sourceText;
+          expect(committed.slice(source.length)).toContain("x: 50");
+          expect(committed.slice(source.length)).not.toContain("x: 0");
+          expect(useCadUiStore.getState()).toMatchObject(baseline);
+        }
+        expect(menu()).toBeNull();
+      } finally {
+        view.unmount();
+        restore();
+      }
+    }
+  );
+
   it("#1797 selects a physical generated line without making it an authored edit target", async () => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());

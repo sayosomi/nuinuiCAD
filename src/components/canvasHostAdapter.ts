@@ -90,6 +90,7 @@ export type CanvasBezierHandleDragAction = {
 export type CanvasCanonicalDocumentSnapshot = {
   elements: CadElement[];
   sourceRevision: number;
+  sourceReset?: boolean;
   compiledDocumentRevision: number;
   sourceText: string;
   docText: string;

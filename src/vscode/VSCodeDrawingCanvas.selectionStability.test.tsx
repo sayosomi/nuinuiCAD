@@ -596,7 +596,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(ordinaryMenu()).toBeInTheDocument();
   });
 
-  it.each(["Escape", "blank pointer", "in-app focus", "viewport change", "outside context", "unmount"] as const)("#2057 cancels overlap on %s without recording history", (dismissal) => {
+  it.each(["Escape", "focused row Escape", "blank pointer", "in-app focus", "viewport change", "outside context", "unmount"] as const)("#2057 cancels overlap on %s without recording history", (dismissal) => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -624,10 +624,16 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const before = useCadDocumentStore.getState();
     expect(before.selectionPast).toEqual([]);
     const dismiss = (pointerId: number) => {
-      if (dismissal === "Escape") fireEvent.keyDown(viewport, { key: "Escape" });
+      if (dismissal === "Escape" || dismissal === "focused row Escape") fireEvent.keyDown(viewport, { key: "Escape" });
       else clickRenderedGeometry(viewport, { clientX: 440, clientY: 340 }, pointerId);
     };
-    if (dismissal === "in-app focus") {
+    if (dismissal === "focused row Escape") {
+      const row = overlap() as HTMLButtonElement;
+      act(() => row.focus());
+      expect(row).toHaveFocus();
+      expect(overlap()).toBeInTheDocument();
+      fireEvent.keyDown(row, { key: "Escape" });
+    } else if (dismissal === "in-app focus") {
       fireEvent.blur(window);
       expect(overlap()).toBeInTheDocument();
       act(() => screen.getByRole("button", { name: "Other surface" }).focus());
@@ -653,10 +659,47 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect.soft(after.selectionPast).toBe(before.selectionPast);
     expect(after.selectionFuture).toBe(before.selectionFuture);
     expect(after.sourceText).toBe(source);
-    if (dismissal === "Escape" || dismissal === "blank pointer") {
+    if (dismissal === "Escape" || dismissal === "focused row Escape") {
+      fireEvent.keyDown(viewport, { key: "Escape", repeat: true });
+      expect(useCadUiStore.getState()).toMatchObject(baseline);
+      expect(useCadDocumentStore.getState().selectionPast).toBe(before.selectionPast);
+    }
+    if (dismissal === "Escape" || dismissal === "focused row Escape" || dismissal === "blank pointer") {
       dismiss(3);
       expect(useCadUiStore.getState().selectedElementId).toBeNull();
     }
+  });
+
+  it("#2057 ignores a Bézier handle exposed only by provisional overlap", () => {
+    const source = [
+      "nui 1",
+      "curve A = bezier(start: (0, 0), end: (60, 0), startAngle: 90, startLength: 25, endAngle: 270, endLength: 25)",
+      "curve B = bezier(start: (0, 0), end: (60, 0), startAngle: 90, startLength: 25, endAngle: 270, endLength: 25)",
+      "point D = coordinate(x: 100, y: 0)"
+    ].join("\n");
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const doc = useCadDocumentStore.getState();
+    const d = doc.elements.find(element => element.name === "D")!.id;
+    const evaluation = evaluateElements(doc.elements);
+    expect(evaluation.errors).toEqual([]);
+    const view = render(renderCurrent(evaluation, evaluationState(evaluation, doc.compiledDocumentRevision, doc.compiledDocumentRevision)));
+    act(() => useCadUiStore.getState().applySelection(doc.elements, {
+      selectedElementId: d, selectedElementIds: [d], selectionAnchorElementId: d
+    }));
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const start = worldToScreen({ x: 0, y: 0 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+    clickRenderedGeometry(viewport, { clientX: start.x, clientY: start.y });
+    expect(view.container.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeInTheDocument();
+    const handle = view.container.querySelector<SVGCircleElement>("circle.overlay-bezier-handle-point");
+    expect(handle).toBeInTheDocument();
+    clickRenderedGeometry(viewport, {
+      clientX: Number(handle?.getAttribute("cx")), clientY: Number(handle?.getAttribute("cy"))
+    }, 2);
+    expect(view.container.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
+    expect(viewport).not.toHaveClass("is-bezier-handle-dragging");
+    expect(useCadUiStore.getState().selectedElementId).toBe(d);
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
   });
 
   it("#2057 does not restore an old baseline across a document epoch", () => {
@@ -967,6 +1010,12 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     });
 
     clickFirstPoint(view.container);
+    // A shares its position with the starting point of AB. This test concerns
+    // retained confirmed selection, not a provisional overlap preview.
+    const priorPointId = baselineState.elements.find(element => element.name === "A")!.id;
+    const pointRow = view.container.querySelector<HTMLButtonElement>(`#canvas-overlap-candidate-${priorPointId}`);
+    if (pointRow) fireEvent.click(pointRow);
+    expect(view.container.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
     expect(useCadUiStore.getState().selectedElementIds).toHaveLength(1);
     const selectedA = useCadUiStore.getState().selectedElementId;
     expect(selectedA).not.toBeNull();
