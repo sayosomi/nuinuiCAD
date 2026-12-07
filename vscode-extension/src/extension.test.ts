@@ -2562,6 +2562,8 @@ describe("VS Code production document lifecycle", () => {
 
   it.each([
     { name: "#1761 imported", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
+    { name: "#2035 imported ordinary Edge dirty dependency", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
+    { name: "#2035 imported generated dirty dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2053 ordinary local Module", imported: false, generated: false, identityOnly: false, localModule: true, rootOnly: false, expected: ["Root::Out"] },
     { name: "#2053 ordinary overlap", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Straight"] },
     { name: "#2053 generated overlap", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
@@ -2572,7 +2574,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated local Module", imported: false, generated: true, identityOnly: false, localModule: true, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated root-only graph", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, expected }) => {
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const rootPath = join(folder, "root.nui");
     const libraryPath = join(folder, "library.nui");
@@ -2584,7 +2586,7 @@ describe("VS Code production document lifecycle", () => {
       "    next xpos = xpos + 10", "  }", "}", ""
     ].join("\n") : [
       "nui 1", "export module M(y: number) {",
-      "  export line Out = segment(start: (0, y), end: (10, y))",
+      `  export line ${dirtyProbe ? "Edge" : "Out"} = segment(start: (0, y), end: (10, y))`,
       "  line Hidden = segment(start: (0, y + 7), end: (10, y + 7))", "}", ""
     ].join("\n");
     const ordinaryProbeLines = overlapProbe ? [
@@ -3066,6 +3068,119 @@ describe("VS Code production document lifecycle", () => {
           await Promise.all([...pending]);
         });
       };
+      if (dirtyProbe) {
+        const libDocument = documentFor(libraryPath, `file://${libraryPath}`, library);
+        libDocument.languageId = "nui";
+        const otherPath = join(folder, "unrelated.nui");
+        const otherDocument = documentFor(otherPath, `file://${otherPath}`, "nui 1\npoint Other = coordinate(x: 0, y: 0)\n");
+        otherDocument.languageId = "nui";
+        otherDocument.isDirty = true;
+        const caller = generated ? "M(y: 40)" : "M(y: 0)";
+        const selectSubject = async () => {
+          await act(async () => { await commandHandlerFor("nuinuiCAD.clearCanvasSelection")!(); await Promise.all([...pending]); });
+          if (generated) {
+            await pressAt(20, 45);
+            expect(useCadUiStore.getState().selectionSubject.kind).toBe("generated");
+            await vi.waitFor(() => expect(contextFor("nuinuiCAD.canvasCanDefineGeneratedSelection")).toBe(true));
+          } else {
+            await pressAt(5, 0);
+            expect(useCadUiStore.getState().selectedElementId).toBe(subjects[0]!.id);
+            expect(contextFor("nuinuiCAD.canvasHasSelection")).toBe(true);
+          }
+        };
+        await selectSubject();
+        await assertExactDefinition(caller);
+        // A dirty unrelated editor cannot block successful navigation.
+        mocks.textDocuments = [document, libDocument, otherDocument];
+        await act(async () => { emitDocumentOpen(libDocument); emitDocumentOpen(otherDocument); });
+        await vi.waitFor(async () => expect(await graphHost.provideDefinition(
+          document as unknown as vscode.TextDocument, document.positionAt(source.indexOf(caller)) as vscode.Position
+        )).toMatchObject({ handled: true, value: [{ targetUri: { fsPath: libraryPath } }] }));
+        await selectSubject();
+        await assertExactDefinition(caller);
+
+        const edited = library.replace("export module M", "// Shift the library declaration and change geometry.\nexport module M")
+          .replace(generated ? "y + 10" : "end: (10, y)", generated ? "y + 12" : "end: (10, y + 2)");
+        libDocument.version++;
+        libDocument.isDirty = true;
+        libDocument.setSourceText(edited);
+        await act(async () => { emitDocumentChange(libDocument); await Promise.all([...pending]); });
+        const nativeSource = await graphHost.provideDefinition(
+          document as unknown as vscode.TextDocument, document.positionAt(source.indexOf(caller)) as vscode.Position
+        );
+        expect(nativeSource).toMatchObject({ handled: true, value: [{
+          targetUri: { fsPath: libraryPath },
+          targetSelectionRange: { start: libDocument.positionAt(edited.indexOf("M(y: number)")) }
+        }] });
+
+        const realHost = graphHost as unknown as {
+          openDocumentFor(id: string): vscode.TextDocument | undefined;
+          sourceStillCurrent(source: { documentId: string; kind: string }): Promise<boolean>;
+        };
+        const phase: string[] = [];
+        const originalStillCurrent = realHost.sourceStillCurrent.bind(realHost);
+        const originalOpen = realHost.openDocumentFor.bind(realHost);
+        const sourceProof = vi.spyOn(realHost, "sourceStillCurrent").mockImplementation(async value => {
+          const current = await originalStillCurrent(value);
+          phase.push(`sourceStillCurrent:${value.kind}:${value.documentId === libDocument.uri.toString() ? "library" : "root"}:${current}`);
+          return current;
+        });
+        const openProof = vi.spyOn(realHost, "openDocumentFor").mockImplementation(id => {
+          const result = originalOpen(id);
+          if (id === libDocument.uri.toString() && result?.isDirty &&
+              new Error().stack?.includes("dependenciesClean")) phase.push("dependenciesClean:library:dirty");
+          return result;
+        });
+        const qualified = vi.spyOn(graphHost, "canvasSourceDefinitionFor");
+        const graph = vi.spyOn(graphHost, "isCanvasGraphCommitAuthorityCurrent");
+        const before = navigationEffects();
+        const selectionBefore = useCadUiStore.getState().selectionSubject;
+        const beforeNotices = mocks.showErrorMessage.mock.calls.length;
+        const messageStart = toView.length;
+        try {
+          await invokeF12();
+          await vi.waitFor(() => expect(toHost.some(m => m.type === "canvasSourceDefinitionResult" &&
+            toView.slice(messageStart).some(v => v.type === "canvasSourceDefinitionRequest" && v.requestId === m.requestId))).toBe(true));
+          await act(async () => { await Promise.all([...pending]); });
+          expect(navigationEffects()).toEqual(before);
+          expect(useCadUiStore.getState().selectionSubject).toBe(selectionBefore);
+          if (generated) {
+            expect(graph).toHaveBeenCalledOnce();
+            await expect(graph.mock.results[0]?.value).resolves.toBe(false);
+            expect(qualified).not.toHaveBeenCalled();
+            expect(phase).toContain("sourceStillCurrent:dependency-saved:library:false");
+          } else {
+            expect(graph).not.toHaveBeenCalled();
+            expect(qualified).toHaveBeenCalledOnce();
+            await expect(qualified.mock.results[0]?.value).resolves.toMatchObject({ handled: true, value: undefined });
+            expect(phase).toContain("sourceStillCurrent:root-current:root:true");
+            expect(phase).toContain("dependenciesClean:library:dirty");
+          }
+        } finally {
+          sourceProof.mockRestore();
+          openProof.mockRestore();
+          qualified.mockRestore();
+          graph.mockRestore();
+        }
+        const refusal = mocks.showErrorMessage.mock.calls.slice(beforeNotices);
+        expect(useCadUiStore.getState().selectionSubject).toBe(selectionBefore);
+        await writeFile(libraryPath, edited);
+        libDocument.isDirty = false;
+        const savedFileChanged = graphHost as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> };
+        await act(async () => { await savedFileChanged.savedFileChanged(vscode.Uri.file(libraryPath), "change"); });
+        await vi.waitFor(() => {
+          const current = toView.findLast(m => m.type === "rustEvaluationResponse");
+          expect(current?.type === "rustEvaluationResponse" && (current.payload as EvaluationPayload).computedGeometry
+            .some(g => g.kind === "line" && (generated ? g.start.x === 20 && g.start.y === 40 && g.end.y === 52
+              : g.start.x === 0 && g.start.y === 0 && g.end.x === 10 && g.end.y === 2))).toBe(true);
+        });
+        await selectSubject();
+        await assertExactDefinition(caller);
+        expect(errors).toEqual([]);
+        // On exact Base this is intentionally the sole red assertion.
+        expect(refusal).toEqual([["nuinuiCAD: Cannot go to Source because a dependency Module has unsaved changes. Save the changes and try again."]]);
+        return;
+      }
       const assertRefusal = async (reason: string, sourceDefinition: boolean) => {
         const writes = mocks.writeReferenceClipboard.mock.calls.length;
         const opened = toView.filter(m => m.type === "canvasReferenceCopyOpen").length;
