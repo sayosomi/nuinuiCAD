@@ -2599,9 +2599,23 @@ describe("VS Code production document lifecycle", () => {
     const evaluate = vi.fn(rust.evaluateInput);
     const graphTrace: VscodeMultiDocumentGraphPhaseEvent[] = [];
     const graphObserver = observeVscodeMultiDocumentGraphPhases(event => { graphTrace.push(event); });
+    const querySites: { id: string; site: string }[] = [];
+    const observeSelected = <T extends { selectedElementId: string }, R>(query: (input: T) => R) =>
+      (input: T): R => {
+        if (querySites.length < 24) {
+          const site = new Error().stack?.split("\n").find(line =>
+            /[\\/](extension\.ts|VSCodeDrawingCanvas\.tsx):/.test(line));
+          querySites.push({ id: input.selectedElementId, site: site?.trim() ?? "unavailable" });
+        }
+        return query(input);
+      };
+    const originalGenerated = referencePickCandidatesModule.referencePickCandidateForSelectedGeneratedOccurrence;
+    const originalOrdinary = referencePickCandidatesModule.referencePickCandidateForSelectedElement;
     const selectedQuery = generated
       ? vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedGeneratedOccurrence")
-      : vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedElement");
+        .mockImplementation(observeSelected(originalGenerated))
+      : vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedElement")
+        .mockImplementation(observeSelected(originalOrdinary));
     const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
     const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
     const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
@@ -2790,20 +2804,88 @@ describe("VS Code production document lifecycle", () => {
         })));
         await act(async () => { await Promise.all([...pending]); });
       };
-      for (const subject of subjects) {
-        await select(subject.id);
-        fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
-        const context = JSON.parse(viewport.dataset.vscodeContext!);
-        expect(context).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasCanCopyReference": true });
-        if (generated) expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
-        await openAndChoose(subject.literal, context);
-        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${subject.literal}.start`));
-        await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
+      const outgoingProofs = () => toHost.filter(message => message.type === "canvasReferenceCopyProof");
+      const outgoingResults = () => toView.filter(message => message.type === "canvasReferenceCopyProofResult");
+      const isReplayFixture = (imported && !generated) || rootOnly;
+      let firstProof: ReturnType<typeof outgoingProofs>[number] | undefined;
+      let visibilityControl: { sameMembership: boolean; sameObject: boolean; before: unknown; after: unknown } | undefined;
+      const snapshots = () => ({
+        query: selectedQuery.mock.calls.length, proof: outgoingProofs().length, result: outgoingResults().length,
+        delivered: deliveredProofGenerations.length, writes: mocks.writeReferenceClipboard.mock.calls.length, work: counts()
+      });
+      try {
+        for (const subject of subjects) {
+          await select(subject.id);
+          fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
+          const context = JSON.parse(viewport.dataset.vscodeContext!);
+          expect(context).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasCanCopyReference": true });
+          if (generated) expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+          await openAndChoose(subject.literal, context);
+          await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${subject.literal}.start`));
+          await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
+          if (subject === subjects[0]) {
+            firstProof = outgoingProofs().findLast(m => m.identity?.runtimeElementId === subject.id);
+            if (!firstProof) throw new Error("Missing live selected proof");
+            if (isReplayFixture) {
+              const before = snapshots();
+              await act(async () => { await handle(structuredClone(firstProof!)); });
+              expect.soft(snapshots(), "same-generation replay must not run selected work").toEqual(before);
+            }
+            const ui = useCadUiStore.getState();
+            const original = ui.hiddenCanvasLayerIds;
+            const replacement = new Set(original);
+            const before = snapshots();
+            await act(async () => {
+              useCadUiStore.setState({ hiddenCanvasLayerIds: replacement });
+              await Promise.all([...pending]);
+            });
+            await act(async () => { await Promise.all([...pending]); });
+            const after = snapshots();
+            visibilityControl = {
+              sameMembership: original.size === replacement.size && [...original].every(id => replacement.has(id)),
+              sameObject: original === useCadUiStore.getState().hiddenCanvasLayerIds,
+              before, after
+            };
+            expect(visibilityControl).toMatchObject({ sameMembership: true, sameObject: false });
+            expect(after, "equivalent visibility must not retire or recompute selected proof").toEqual(before);
+          }
+        }
+        expect(mocks.writeReferenceClipboard.mock.calls).toEqual(expected.map(literal => [`${literal}.start`]));
+        expect(selectedQuery.mock.calls.slice(beforeQueries).map(([input]) => input.selectedElementId))
+          .toEqual(subjects.map(subject => subject.id));
+        if (isReplayFixture && firstProof && subjects.length > 1) {
+          const before = snapshots();
+          await act(async () => { await handle(structuredClone(firstProof!)); });
+          expect(snapshots(), "superseded generation must not run selected work").toEqual(before);
+        }
+      } catch (error) {
+        process.stderr.write(`[Copy Reference selected work] ${JSON.stringify({
+          visibilityControl, querySites,
+          proofs: outgoingProofs().slice(-12).map(({ generation, identity, incarnationId }) => ({
+            generation, retired: !identity, incarnationId, documentVersion: identity?.documentVersion,
+            selected: identity?.runtimeElementId, ordinal: identity?.generated?.ordinal,
+            authority: identity?.graph ? "graph" : identity?.staleGraph ? "stale" : identity?.localGraph ? "localGraph" : identity ? "local" : null,
+            graph: identity?.graph?.graphRevision ?? identity?.localGraph?.graphRevision ?? "unavailable",
+            source: identity?.graph?.sourceRevision ?? identity?.localGraph?.sourceRevision ?? "unavailable",
+            evaluation: identity?.graph?.evaluationRequestId ?? "unavailable"
+          })),
+          frames: toHost.filter(m => m.type === "canvasFrameDrawn").slice(-6).map(m => ({
+            version: m.documentVersion, graph: m.graphIdentity?.graphRevision ?? "unavailable",
+            source: m.sourceRevision, evaluation: m.evaluationRequestRevision, updateGeneration: m.updateGeneration
+          })),
+          results: outgoingResults().slice(-12).map(m => ({ generation: m.generation, leaves: m.leaves.length })),
+          delivered: deliveredProofGenerations.slice(-12),
+          eligibility: subjects.map(({ id }) => ({
+            id, eligible: Boolean((generated ? useCadUiStore.getState().generatedCanvasSelectionEligibility
+              : useCadUiStore.getState().canvasSelectionEligibleElementIds)?.has(id))
+          })),
+          selection: useCadUiStore.getState().selectedElementIds,
+          activeCopyContext: viewport.dataset.vscodeContext?.includes('"nuinuiCAD.canvasCanCopyReference":true') ?? "unavailable",
+          snapshot: snapshots()
+        })}\n`);
+        throw error;
       }
-      expect(mocks.writeReferenceClipboard.mock.calls).toEqual(expected.map(literal => [`${literal}.start`]));
       const stableQueries = selectedQuery.mock.calls.length;
-      expect(selectedQuery.mock.calls.slice(beforeQueries).map(([input]) => input.selectedElementId))
-        .toEqual(subjects.map(subject => subject.id));
       await act(async () => {
         const ui = useCadUiStore.getState();
         ui.setCanvasViewport({ ...ui.canvasViewport, panX: ui.canvasViewport.panX + 8, zoom: ui.canvasViewport.zoom * 1.1 });

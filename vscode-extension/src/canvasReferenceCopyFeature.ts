@@ -65,8 +65,9 @@ export const createCanvasReferenceCopyFeature = ({
     finish();
     availabilityChanged();
   };
+  const canPublish = (next: number): boolean => !retired && Number.isSafeInteger(next) && next > generation;
   const publish = (next: number, identity: CanvasReferenceCopyIdentity | null, leaves: readonly CanvasReferenceCopyLeaf[]): readonly CanvasReferenceCopyLeaf[] | null => {
-    if (retired || !Number.isSafeInteger(next) || next <= generation) return null;
+    if (!canPublish(next)) return null;
     generation = next;
     finish();
     proof = null;
@@ -161,5 +162,5 @@ export const createCanvasReferenceCopyFeature = ({
       }
     }
   };
-  return { publish, invalidate, retire, reset: () => { generation = -1; invalidate(); }, cancel: () => finish(), availableGeneration, open, receive };
+  return { canPublish, publish, invalidate, retire, reset: () => { generation = -1; invalidate(); }, cancel: () => finish(), availableGeneration, open, receive };
 };

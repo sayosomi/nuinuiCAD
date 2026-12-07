@@ -132,3 +132,29 @@ it("#2028 R3 still reports a clipboard rejection when the Canvas is live", async
   expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
   expect(post).toHaveBeenLastCalledWith({ type: "canvasReferenceCopyFinish", requestId: 1, generation: 1 });
 });
+
+it("#2047 keeps pre-query admission aligned with null, invalid, reset and retired publication", async () => {
+  const { feature, current, publish } = await setup();
+  expect(feature.canPublish(Number.NaN)).toBe(false);
+  expect(feature.canPublish(1)).toBe(true);
+  expect(publish(identity)).toHaveLength(1);
+  expect(feature.canPublish(1)).toBe(false);
+
+  expect(feature.publish(2, null, [])).toEqual([]);
+  expect(feature.canPublish(1)).toBe(false);
+  expect(feature.canPublish(2)).toBe(false);
+
+  current.mockReturnValueOnce(false);
+  expect(publish({ ...identity, generation: 3 })).toEqual([]);
+  expect(feature.availableGeneration()).toBeUndefined();
+  expect(feature.canPublish(3)).toBe(false);
+  expect(feature.canPublish(4)).toBe(true);
+
+  feature.reset();
+  expect(feature.canPublish(1)).toBe(true);
+  expect(publish(identity)).toHaveLength(1);
+  feature.retire();
+  expect(feature.canPublish(2)).toBe(false);
+  expect(publish({ ...identity, generation: 2 })).toBeNull();
+  expect(feature.availableGeneration()).toBeUndefined();
+});
