@@ -3550,8 +3550,15 @@ fn evaluate_document_input_with_scalar_program(
                         .versions
                         .iter()
                         .filter_map(|version| {
+                            // A graph-ordered geometry read can cross a branch's
+                            // authored position before selection is known. Queue
+                            // its locals even if they have no other prerequisites.
+                            let is_conditional =
+                                version.control.get("kind").and_then(Value::as_str)
+                                    == Some("conditionalBranch");
                             if !ScalarMutationResolver::is_dependency_scheduled_version(version)
-                                || !scheduled_binding_ids.contains(&version.binding_id)
+                                || (!is_conditional
+                                    && !scheduled_binding_ids.contains(&version.binding_id))
                             {
                                 return None;
                             }

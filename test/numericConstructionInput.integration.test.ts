@@ -142,6 +142,50 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it.each([true, false])("waits for the branch result after a prior forward geometry read (%s)", async selected => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "point First = coordinate(x: Datum.x, y: 0)",
+      `if (${selected}) {`,
+      "  const Bias: number = 3",
+      "  point Read = coordinate(x: Lower.input.x + Bias, y: 10)",
+      "  point Lower = coordinate(x: Datum.x, y: 0, enabled: false)",
+      "} else {",
+      "  const Bias: number = 70",
+      "  point Other = coordinate(x: Alternate.input.x + Bias, y: 20)",
+      "  point Alternate = coordinate(x: Datum.x, y: 0, enabled: false)",
+      "}",
+      "point Datum = coordinate(x: 9, y: 0)"
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    const idFor = (name: string) => {
+      const id = fixture.elements.find(element => element.name === name)?.id;
+      if (!id) throw new Error(`Missing ${name}`);
+      return id;
+    };
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      expect(engine.computedGeometry.get(idFor("First"))).toMatchObject({ kind: "point", x: 9, y: 0 });
+      expect(engine.computedGeometry.get(idFor(selected ? "Read" : "Other"))).toMatchObject({
+        kind: "point", x: selected ? 12 : 79, y: selected ? 10 : 20
+      });
+      expect(engine.computedGeometry.has(idFor(selected ? "Other" : "Read"))).toBe(false);
+      const biasVersions = options.bindingVersions?.versions.filter(version => version.initializer?.kind === "numberLiteral" &&
+        [3, 70].includes(version.initializer.value)) ?? [];
+      expect(biasVersions).toHaveLength(2);
+      for (const version of biasVersions) {
+        const owner = version.control.ownerChain.at(-1);
+        expect(owner?.kind).toBe("conditionalBranch");
+        if (owner?.kind !== "conditionalBranch") throw new Error("Missing Bias branch ownership");
+        const history = engine.computedScalarBindingVersions?.get(version.id);
+        expect(history?.status).toBe(owner.branch === (selected ? "then" : "else") ? "executed" : "inactive-control");
+        expect(engine.computedScalarBindings?.has(version.bindingId)).toBe(false);
+      }
+    }
+  });
+
   it("preserves numeric and geometry input spellings after formatting and a Canvas model edit", async () => {
     const source = [
       "nui 1",

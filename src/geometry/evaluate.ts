@@ -560,7 +560,10 @@ export const evaluateElements = (
         const targetVersion = targetVersionId ? options.bindingVersions?.versionsById.get(targetVersionId) : undefined;
         return targetVersion !== undefined && targetVersion.sourceOrder > version.sourceOrder;
       });
-      if ((hasGeometryPrerequisite || hasForwardBindingPrerequisite || geometryControllerBindingIds.has(version.bindingId)) &&
+      // Geometry can advance the source cursor past a document branch before
+      // its condition runs. Even a literal local must wait for that decision.
+      if ((version.control.kind === "conditionalBranch" || hasGeometryPrerequisite ||
+        hasForwardBindingPrerequisite || geometryControllerBindingIds.has(version.bindingId)) &&
         typedDependencyEndpointRankById.has(`binding:${version.bindingId}`)) {
         dependencyScheduledVersionIds.add(version.id);
       }
