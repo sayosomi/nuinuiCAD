@@ -2594,11 +2594,12 @@ describe("VS Code production document lifecycle", () => {
     { gesture: "panel closes before delayed started acknowledgement", useEnter: true, overlap: true, holdStart: true, closeStart: "panel" },
     { gesture: "same URI reopens before delayed started acknowledgement", useEnter: true, overlap: true, holdStart: true, closeStart: "reopen" },
     { gesture: "local authority loss before old started announcement", useEnter: true, overlap: true, holdStart: true, rendererLost: true },
-    { gesture: "local authority loss after checked ACK was emitted", useEnter: true, overlap: true, holdStart: true, rendererLost: true, holdChecked: true },
+    { gesture: "invalidation observed before checked ACK", useEnter: true, overlap: true, holdStart: true, rendererLost: true, holdChecked: true },
+    { gesture: "checked ACK precedes later invalidation in FIFO order", useEnter: true, overlap: true, holdStart: true, rendererLost: true, holdChecked: true, checkedFirst: true },
     { gesture: "Esc retires Pick and restores Source", useEnter: true, overlap: true, cancel: true },
     { gesture: "source edit retires started Pick", useEnter: true, overlap: true, invalidate: "edit" },
     { gesture: "other text document retires started Pick", useEnter: true, overlap: true, invalidate: "document" }
-  ])("#1914 actual Host and Canvas confirmation: $gesture", async ({ useEnter, overlap, gesture, newlyOpened, caretMove, polar, split, holdStart, cancel, invalidate, derived, rendererLost, holdChecked, closeStart }) => {
+  ])("#1914 actual Host and Canvas confirmation: $gesture", async ({ useEnter, overlap, gesture, newlyOpened, caretMove, polar, split, holdStart, cancel, invalidate, derived, rendererLost, holdChecked, closeStart, checkedFirst }) => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1914-overlap-"));
     const path = join(folder, "convert.nui");
     const source = [
@@ -2737,7 +2738,9 @@ describe("VS Code production document lifecycle", () => {
           await vi.waitFor(() => expect(lostAuthority).toMatchObject({
             type: "coordinatePointConversionInvalidated", requestId: start?.requestId, documentVersion: 1
           }));
-          if (holdChecked) await act(async () => { sendToHost(lostAuthority!); await Promise.all([...jobs]); });
+          if (holdChecked && !checkedFirst) {
+            await act(async () => { sendToHost(lostAuthority!); await Promise.all([...jobs]); });
+          }
         }
         await act(async () => {
           sendToHost(delayedStart!);
@@ -2751,7 +2754,22 @@ describe("VS Code production document lifecycle", () => {
           expect(incoming.some(m => m.type === "coordinatePointConversionStarted" && m.checked)).toBe(false);
           await act(async () => { sendToHost(lostAuthority!); await Promise.all([...jobs]); });
         }
-        expect(focusReveals()).toHaveLength(0);
+        if (checkedFirst) {
+          // The approved boundary permits the one reveal from the last
+          // confirmed observation until the Host receives the retirement.
+          expect(focusReveals()).toHaveLength(1);
+          expect(useCadUiStore.getState().activePickModeSession).toBeNull();
+          await act(async () => {
+            sendToHost(lostAuthority!);
+            await Promise.all([...jobs]);
+            sendToHost(delayedStart!);
+            viewport.focus();
+            fireEvent.keyDown(viewport, { key: "Enter" });
+            await Promise.all([...jobs]);
+          });
+          expect(focusReveals()).toHaveLength(1);
+          expect(incoming.some(m => m.type === "canvasCommit")).toBe(false);
+        } else expect(focusReveals()).toHaveLength(0);
         if (closeStart !== "panel") expect(useCadUiStore.getState().activePickModeSession).toBeNull();
         expect(editor.edit).not.toHaveBeenCalled();
         expect(doc.getText()).toBe(source);

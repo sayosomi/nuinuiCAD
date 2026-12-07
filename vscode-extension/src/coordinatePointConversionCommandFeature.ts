@@ -520,6 +520,10 @@ export const registerVscodeCoordinatePointConversionFeature = ({
           });
           return;
         }
+        // The checked reply is the renderer observation, not an atomic lock
+        // on native focus. The synchronous Host checks above reject all
+        // currently known invalidation; later delivery retires the request
+        // without reviving its renderer Pick or authorizing a Source write.
         current.started = true;
         current.awaitingStartCheck = false;
         current.endpoint.panel.reveal(vscode.ViewColumn.Beside, false);
