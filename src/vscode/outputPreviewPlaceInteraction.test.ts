@@ -7,6 +7,8 @@ import {
   outputPreviewPlaceCandidatesAtScreen,
   outputPreviewPlaceDragReason,
   outputPreviewPlaceHandlesFor,
+  outputPreviewPlacePointAtScreen,
+  outputPreviewPlacePointHandlesFor,
   outputPreviewPlacePropertyRows
 } from "./outputPreviewPlaceInteraction";
 
@@ -116,4 +118,21 @@ describe("Output Preview place interaction model", () => {
       webviewCanvasPresentationFor(webviewPresentationFor("ja"))
     )).toBe("ドラッグできません: at の X は直接の有限数値リテラルである必要があります。");
   });
+});
+
+
+it("#2066 keeps origin priority, coalesces coincident source points and picks the nearest stable marker", () => {
+  const stroke = { widthMm: 1, style: "solid", colorHex: "#000000" } as const;
+  const points = outputPreviewPlacePointHandlesFor({
+    id: "selected", groupId: "shared", at: { x: 0, y: 0 }, origin: { x: 2, y: 3 },
+    scale: 2, angleDeg: 90, mirror: true,
+    drawables: [
+      { elementId: "a", name: "A", kind: "line", stroke, start: { x: 0, y: 0 }, end: { x: 3, y: 0 } },
+      { elementId: "b", name: "B", kind: "line", stroke, start: { x: 3, y: 0 }, end: { x: 7, y: 0 } }
+    ]
+  }, { width: 100, height: 100 }, { zoom: 1, panX: 0, panY: 0 });
+  expect(points.map(p => p.screen)).toEqual([{ x: 53, y: 50 }, { x: 57, y: 50 }]);
+  expect(outputPreviewPlacePointAtScreen(points, { x: 55, y: 50 })?.source.drawableIndex).toBe(0);
+  expect(outputPreviewPlacePointAtScreen(points, { x: 56, y: 50 })?.source.drawableIndex).toBe(1);
+  expect(outputPreviewPlacePointAtScreen(points, { x: 68, y: 50 })).toBeUndefined();
 });

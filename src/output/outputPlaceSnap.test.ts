@@ -28,7 +28,9 @@ it("uses actual path vertices in occurrence order and excludes unsupported geome
     { ...drawable, kind: "joinedPath", segments: [{ ...line, start: { x: NaN, y: 1 } }] },
     { ...drawable, kind: "offsetLine", segments: [{ ...line, kind: "bezier", control1: { x: 3, y: 3 }, control2: { x: 4, y: 4 } }] },
     { ...drawable, kind: "arc", center: { x: 5, y: 5 }, radius: 5, startAngleDeg: 0, sweepAngleDeg: 90 },
-    { ...drawable, kind: "text", anchor: { x: 0, y: 0 } } as OutputDrawable,
+    { elementId: "text", name: "Label", kind: "text", anchor: { x: 0, y: 0 }, text: "Label",
+      fontSizeMm: 4, widthMm: 10, lineWidthsMm: [10], lineAdvancesMm: [[]], lineClusterLengths: [[]],
+      lineHeightMm: 4, rotationDeg: 0, mirrorX: false, colorHex: "#000000" },
     { ...drawable, ...line }
   ]));
   expect(pts.filter(p => p.drawableIndex === 0).map(p => p.point)).toEqual(

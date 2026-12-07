@@ -208,3 +208,31 @@ describe("Output Preview place drag proof", () => {
     })).toBe(false);
   });
 });
+
+it("#2066 uses the immutable source-point offset and raw movement for every sample", () => {
+  const base = beginOutputPreviewPlaceDrag({
+    projection: projection(), normalizedSource: source, currentSourceRevision: 7,
+    documentVersion: 3, plan: { kind: "svg", outputId: "out", layoutId: "layout-1" }
+  })!;
+  const proof = {
+    ...base, snap: {
+      source: { x: 110, y: 70 },
+      candidates: {
+        points: [{ placeId: "target", drawableIndex: 0, segmentIndex: 0, endpoint: 0 as const, point: { x: 120, y: 90 } }],
+        edges: []
+      }
+    },
+    x: { ...base.x, literal: 100 }, y: { ...base.y, literal: 50 }
+  };
+  const calculate = (screenDx: number, screenDy: number, shiftKey = false) =>
+    outputPreviewPlaceDragCoordinatesFor({ proof, screenDx, screenDy, zoom: 2, shiftKey });
+  expect(calculate(18, -38)).toEqual({ x: 110, y: 70 });
+  expect(calculate(40, -40)).toEqual({ x: 120, y: 70 });
+  expect(calculate(18, -38)).toEqual({ x: 110, y: 70 });
+  expect(calculate(18, -38, true)).toEqual({ x: 100, y: 69 });
+  const page = { ...proof, snap: { ...proof.snap, candidates: {
+    points: [], edges: [{ axis: "x" as const, coordinate: 190, from: 0, to: 277 }]
+  } } };
+  expect(outputPreviewPlaceDragCoordinatesFor({ proof: page, screenDx: 156, screenDy: 0, zoom: 2, shiftKey: true }))
+    .toEqual({ x: 180, y: 50 });
+});

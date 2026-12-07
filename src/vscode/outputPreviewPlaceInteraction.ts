@@ -1,3 +1,5 @@
+import { outputPlaceSnapPointsFor, type OutputPlaceSnapPoint } from "../output/outputPlaceSnap";
+import type { OutputPlacementPlan } from "../output/outputCore";
 import type {
   OutputPlaceAuthoredValue,
   OutputPlaceProjection,
@@ -64,6 +66,40 @@ export const outputPreviewPlaceCandidatesAtScreen = (
     const dy = handle.screen.y - point.y;
     return dx * dx + dy * dy <= radiusSquared;
   });
+};
+
+export type OutputPreviewPlacePointHandle = {
+  key: string;
+  source: OutputPlaceSnapPoint;
+  screen: { x: number; y: number };
+};
+
+export const outputPreviewPlacePointHandlesFor = (
+  placement: OutputPlacementPlan, size: OutputPreviewViewportSize, viewport: OutputPreviewViewport
+): OutputPreviewPlacePointHandle[] => {
+  const occupied = new Set([`${placement.at.x}:${placement.at.y}`]);
+  return outputPlaceSnapPointsFor(placement).flatMap(source => {
+    const screen = outputPreviewWorldToScreen(source.point, size, viewport);
+    const coordinates = `${source.point.x}:${source.point.y}`;
+    if (!finiteScreenPoint(screen) || occupied.has(coordinates)) return [];
+    occupied.add(coordinates);
+    return [{ key: `${source.drawableIndex}:${source.segmentIndex}:${source.endpoint}`, source, screen }];
+  });
+};
+
+export const outputPreviewPlacePointAtScreen = (
+  handles: readonly OutputPreviewPlacePointHandle[], point: { x: number; y: number }
+): OutputPreviewPlacePointHandle | undefined => {
+  if (!finiteScreenPoint(point)) return undefined;
+  let nearest: OutputPreviewPlacePointHandle | undefined;
+  let best = Infinity;
+  for (const handle of handles) {
+    const d = Math.hypot(handle.screen.x - point.x, handle.screen.y - point.y);
+    if (d > OUTPUT_PREVIEW_PLACE_HANDLE_HIT_RADIUS_PX || d >= best) continue;
+    nearest = handle;
+    best = d;
+  }
+  return nearest;
 };
 
 export const normalizedRangeForOutputPlaceValue = (
