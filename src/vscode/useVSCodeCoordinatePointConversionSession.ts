@@ -82,6 +82,13 @@ const sourceTargetMatchesAuthority = (
     target.normalizedSource === authority.normalizedSource);
 };
 
+const sourceStartIdentity = (request: CoordinatePointConversionStartRequest) => {
+  const sourceStatementIndex = request.sourceTarget?.sourceStatementIndex;
+  return sourceStatementIndex === undefined ? null : {
+    requestId: request.requestId, documentUri: request.documentUri, documentVersion: request.documentVersion, sourceStatementIndex
+  };
+};
+
 const sourceAdmissionIsCurrent = (
   admission: SourceCanvasAdmission,
   authority: VscodeCoordinatePointConversionAuthority | null,
@@ -119,6 +126,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
   const pendingSourceAdmission = useRef<SourceCanvasAdmission | null>(null);
   const activeSourceAdmission = useRef<SourceCanvasAdmission | null>(null);
   const latestStartId = useRef(0);
+  const latestStartedAckId = useRef(0);
   const latestCancelledSourceId = useRef(0);
   const pendingOperationRef = useRef<PendingOperation | null>(null);
   const nextOperationIdRef = useRef(1);
@@ -132,6 +140,12 @@ export const useVSCodeCoordinatePointConversionSession = ({
       setCanvasBasePick(false);
     }
   }, []);
+
+  const invalidate = useCallback((request: CoordinatePointConversionStartRequest | undefined) => {
+    const identity = request ? sourceStartIdentity(request) : null;
+    replaceSession(null);
+    if (identity) api?.postMessage({ type: "coordinatePointConversionInvalidated", ...identity });
+  }, [api, replaceSession]);
 
   const postRejected = useCallback((request: CoordinatePointConversionStartRequest, reason: CoordinatePointConversionSkip["reason"]) => {
     api?.postMessage({
@@ -234,15 +248,15 @@ export const useVSCodeCoordinatePointConversionSession = ({
       if (!contextMatchesAuthority(active as unknown as CoordinatePointConversionStartRequest, authority, current) ||
           (active.origin === "source" &&
             (!activeSourceAdmission.current || !sourceAdmissionIsCurrent(activeSourceAdmission.current, authority, current)))) {
-        replaceSession(null);
+        invalidate(activeSourceAdmission.current?.request);
       }
     }
     const pending = pendingStartRef.current;
     if (pending) tryStart(pending);
-  }, [currentAuthorityFor, currentContextFor, replaceSession, session, tryStart]);
+  }, [currentAuthorityFor, currentContextFor, invalidate, session, tryStart]);
 
   useEffect(() => {
-    if (session && canvasBasePickRef.current) {
+    if (session && sessionRef.current === session && canvasBasePickRef.current) {
       const activePointPickTarget = coordinatePointConversionPickTarget();
       useCadUiStore.setState({
         activePointPickTarget,
@@ -251,6 +265,16 @@ export const useVSCodeCoordinatePointConversionSession = ({
         activePickModeSession: pickModeSessionForTarget("point", activePointPickTarget),
         activePickCursor: null
       });
+      const admission = activeSourceAdmission.current;
+      const identity = admission ? sourceStartIdentity(admission.request) : null;
+      if (api && session.origin === "source" && identity?.requestId === session.requestId &&
+          latestStartedAckId.current !== session.requestId) {
+        latestStartedAckId.current = session.requestId;
+        api.postMessage({
+          type: "coordinatePointConversionStarted",
+          ...identity
+        });
+      }
     } else {
       const ui = useCadUiStore.getState();
       if (isCoordinatePointConversionPickTarget(ui.activePointPickTarget)) {
@@ -271,11 +295,26 @@ export const useVSCodeCoordinatePointConversionSession = ({
         });
       }
     };
-  }, [session]);
+  }, [api, session]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent<ExtensionToVscodeMessage>) => {
       const message = event.data;
+      if (message.type === "coordinatePointConversionCheckStarted") {
+        const admission = activeSourceAdmission.current;
+        const identity = admission ? sourceStartIdentity(admission.request) : null;
+        if (!identity || !admission || identity.requestId !== message.requestId ||
+            identity.documentUri !== message.documentUri || identity.documentVersion !== message.documentVersion ||
+            identity.sourceStatementIndex !== message.sourceStatementIndex) return;
+        if (sessionRef.current?.requestId !== identity.requestId ||
+            !isCoordinatePointConversionPickTarget(useCadUiStore.getState().activePointPickTarget) ||
+            !sourceAdmissionIsCurrent(admission, currentAuthorityFor(identity.documentVersion), currentContextFor())) {
+          invalidate(admission.request);
+          return;
+        }
+        api?.postMessage({ type: "coordinatePointConversionStarted", ...identity, checked: true });
+        return;
+      }
       if (message.type === "coordinatePointConversionCancel") {
         if (!Number.isSafeInteger(message.requestId) || message.requestId < 1) return;
         latestCancelledSourceId.current = Math.max(latestCancelledSourceId.current, message.requestId);
@@ -321,22 +360,22 @@ export const useVSCodeCoordinatePointConversionSession = ({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [api, replaceSession, tryStart]);
+  }, [api, currentAuthorityFor, currentContextFor, invalidate, replaceSession, tryStart]);
 
   const setQuery = useCallback((query: string) => {
     const current = sessionRef.current;
     if (current) replaceSession(setCoordinatePointConversionQuery({ ...current, selectedBaseKey: null }, query));
   }, [replaceSession]);
 
-  const confirm = useCallback(() => {
+  const confirm = useCallback((draft?: { requestId: number; baseKey: string }): boolean => {
     const currentSession = sessionRef.current;
-    if (!currentSession || !api) return;
+    if (!currentSession || !api || (draft && currentSession.requestId !== draft.requestId)) return false;
     const current = currentContextFor();
     const authority = currentAuthorityFor(currentSession.documentVersion);
     if (currentSession.origin === "source" &&
         (!activeSourceAdmission.current || !sourceAdmissionIsCurrent(activeSourceAdmission.current, authority, current))) {
-      replaceSession(null);
-      return;
+      invalidate(activeSourceAdmission.current?.request);
+      return false;
     }
     if (!current || !authority || !contextMatchesAuthority(
       {
@@ -357,9 +396,11 @@ export const useVSCodeCoordinatePointConversionSession = ({
           "現在の文書または評価結果が古くなっています。"
         ) ?? "現在の文書または評価結果が古くなっています。"
       ) });
-      return;
+      return false;
     }
-    const base = coordinatePointConversionSelectedBase(currentSession) ?? coordinatePointConversionBaseForInput(currentSession, currentSession.query);
+    const base = draft
+      ? currentSession.baseCandidates.find(candidate => candidate.key === draft.baseKey)
+      : coordinatePointConversionSelectedBase(currentSession) ?? coordinatePointConversionBaseForInput(currentSession, currentSession.query);
     if (!base) {
       replaceSession({ ...currentSession, error: {
         code: "base-not-candidate",
@@ -368,7 +409,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
           "基準点を選択するか、参照名を入力してください。"
         ) ?? "基準点を選択するか、参照名を入力してください。"
       } });
-      return;
+      return false;
     }
     const plan = planCoordinatePointConversion({
       snapshot: { document: current.document, evaluation: current.evaluation },
@@ -398,7 +439,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
         skippedTargets: applied.plan.skippedTargets,
         skippedTargetCount: applied.plan.skippedTargetCount
       });
-      return;
+      return false;
     }
     if (applied.status === "noop") {
       api.postMessage({
@@ -417,7 +458,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
         skippedTargetCount: applied.plan.skippedTargetCount
       });
       replaceSession(null);
-      return;
+      return false;
     }
     const committed = useCadDocumentStore.getState().commitLineSplices(applied.plan.splices);
     if (committed.status !== "applied") {
@@ -427,7 +468,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
           "変換結果をSource Editorへ反映できませんでした。"
         ) ?? "変換結果をSource Editorへ反映できませんでした。"
       ) });
-      return;
+      return false;
     }
     if (currentSession.origin === "source") {
       useCadUiStore.getState().clearElementSelection();
@@ -435,7 +476,8 @@ export const useVSCodeCoordinatePointConversionSession = ({
     pendingOperationRef.current = { operationId, session: currentSession, plan: applied.plan };
     replaceSession(null);
     postCanvasCommit(operationId, currentSession.requestId);
-  }, [api, currentAuthorityFor, currentContextFor, postCanvasCommit, presentation, replaceSession]);
+    return true;
+  }, [api, currentAuthorityFor, currentContextFor, invalidate, postCanvasCommit, presentation, replaceSession]);
 
   const selectBase = useCallback((key: string) => {
     const current = sessionRef.current;
@@ -445,10 +487,27 @@ export const useVSCodeCoordinatePointConversionSession = ({
   }, [replaceSession]);
 
   const cancel = useCallback(() => {
+    const current = sessionRef.current;
     pendingStartRef.current = null;
     pendingSourceAdmission.current = null;
     replaceSession(null);
-  }, [replaceSession]);
+    if (!current) return;
+    api?.postMessage({
+      type: "coordinatePointConversionResult",
+      requestId: current.requestId,
+      operationId: 0,
+      documentUri: current.documentUri,
+      documentVersion: current.documentVersion,
+      origin: current.origin,
+      mode: current.mode,
+      status: "canceled",
+      classification: "all-skipped",
+      successfulTargetIds: [],
+      successfulTargetCount: 0,
+      skippedTargets: [],
+      skippedTargetCount: 0
+    });
+  }, [api, replaceSession]);
 
   const startPick = useCallback(() => {
     if (!sessionRef.current) return;

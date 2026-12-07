@@ -453,7 +453,10 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
     const conversionResult = messages.find((message): message is Extract<
       VscodeToExtensionMessage,
       { type: "coordinatePointConversionResult" }
-    > => message.type === "coordinatePointConversionResult");
+    > => message.type === "coordinatePointConversionResult" && message.requestId === 902);
+    expect(messages).toContainEqual(expect.objectContaining({
+      type: "coordinatePointConversionResult", requestId: 901, status: "canceled"
+    }));
     expect(conversionResult?.status).toBe("applied");
     expect(conversionResult?.successfulTargetIds).toEqual([targetA.id, targetB.id]);
     expect(conversionResult?.skippedTargets.map((target) => target.targetId)).toContain(bindingTarget.id);
