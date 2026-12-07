@@ -22,6 +22,10 @@ export const canvasPresentationTranslationCatalog = {
     en: "nuinuiCAD: Confirm the overlapping selection candidate first.",
     ja: "nuinuiCAD: 先に重複選択の候補を確定してください。"
   },
+  "canvas.sourceDefinitionDirtyDependency": {
+    en: "nuinuiCAD: Cannot go to Source because a dependency Module has unsaved changes. Save the changes and try again.",
+    ja: "nuinuiCAD: 依存Moduleに未保存の変更があるため、Sourceへ移動できません。保存してから再試行してください。"
+  },
   "canvas.refusalPrivateModule": {
     en: "nuinuiCAD: Cannot copy a reference to private Module geometry.",
     ja: "nuinuiCAD: 非公開のModule内図形は参照をコピーできません。"

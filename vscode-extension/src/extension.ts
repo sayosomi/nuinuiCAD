@@ -178,6 +178,7 @@ import {
   activeVscodeMultiDocumentHost,
   canonicalVscodeDocumentId,
   observeVscodeMultiDocumentGraphPhases,
+  type CanvasDefinitionDirtyDependencyProof,
   type VscodeMultiDocumentHost,
   type VscodeMultiDocumentDiagnostic,
   type VscodeMultiDocumentDiagnosticSnapshot,
@@ -298,6 +299,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
     requestId: number;
     generated?: CanvasGeneratedSelectionProof;
     focus?: ReturnType<typeof generatedDefinitionFocusFor>;
+    noticeIsCurrent?: (runtimeElementId: string, documentVersion: number) => boolean;
     received?: true;
     confirmGenerated?: () => Promise<void>;
   } | null;
@@ -800,9 +802,11 @@ export const activate = (
   let canvasHistoryHandoffContextUpdate: Promise<void> = Promise.resolve();
   let nextNavigationRequestId = 1;
   let generatedDefinitionSession: DocumentSession | undefined;
+  let definitionNoticeFocus: ReturnType<typeof generatedDefinitionFocusFor>;
   const observeGeneratedDefinitionFocus = (
     changedPanel?: vscode.WebviewPanel, groupsChanged?: vscode.TabGroupChangeEvent
   ): void => {
+    if (!definitionNoticeFocus?.observe(changedPanel, groupsChanged)) definitionNoticeFocus = undefined;
     const session = generatedDefinitionSession;
     const pending = session?.pendingSourceDefinitionRequest;
     if (!pending?.focus?.observe(changedPanel, groupsChanged)) {
@@ -2941,6 +2945,18 @@ export const activate = (
     void session.panel.webview.postMessage(request satisfies ExtensionToVscodeMessage);
   };
 
+  const ordinaryDefinitionObservation = (session: DocumentSession) =>
+    vscodeObservationState.cachedSnapshot().documents.find(doc => doc.documentUri === session.documentUri)?.canvas;
+  const presentDirtyCanvasDefinition = async (
+    proof: CanvasDefinitionDirtyDependencyProof | undefined, noticeIsCurrent: () => boolean
+  ): Promise<void> => {
+    if (proof && noticeIsCurrent() && await proof() && noticeIsCurrent()) {
+      void vscode.window.showErrorMessage(canvasPresentationTextFor(
+        "canvas.sourceDefinitionDirtyDependency", extensionDisplayLanguage()
+      ));
+    }
+  };
+
   const beginGeneratedSourceDefinition = async (
     session: DocumentSession,
     pending: NonNullable<DocumentSession["pendingSourceDefinitionRequest"]>,
@@ -2981,10 +2997,18 @@ export const activate = (
           index === proof.templateStatementIndex && id === message.runtimeElementId)) return;
     } else if (message.runtimeElementId !== proof.templateElementId) return;
     const graph = proof.graph ?? proof.localGraph;
-    const graphIsCurrent = async () => requestIsCurrent() &&
-      (!graph || Boolean(await host?.isCanvasGraphCommitAuthorityCurrent(session.document, graph))) &&
+    const noticeIsCurrent = () => requestIsCurrent() && beforeNativeFocus() &&
+      pending.noticeIsCurrent?.(message.runtimeElementId!, proof.documentVersion) === true;
+    const graphIsCurrent = async (report?: (proof: CanvasDefinitionDirtyDependencyProof) => void) => requestIsCurrent() &&
+      (!graph || Boolean(await host?.isCanvasGraphCommitAuthorityCurrent(session.document, graph, report))) &&
       requestIsCurrent();
-    if (!await graphIsCurrent() || !beforeNativeFocus()) return;
+    let dirtyDependency: CanvasDefinitionDirtyDependencyProof | undefined;
+    if (!await graphIsCurrent(noticeIsCurrent() ? proof => { dirtyDependency = proof; } : undefined)) {
+      await presentDirtyCanvasDefinition(dirtyDependency, noticeIsCurrent);
+      if (session.pendingSourceDefinitionRequest === pending) session.pendingSourceDefinitionRequest = null;
+      return;
+    }
+    if (!beforeNativeFocus()) return;
 
     let targetDocument = session.document;
     let normalizedSource = proof.normalizedSource;
@@ -3084,13 +3108,21 @@ export const activate = (
     const activeHost = activeVscodeMultiDocumentHost();
     if (activeHost) {
       if (!message.runtimeElementId) return;
-      const resolved = await activeHost.canvasSourceDefinitionFor(
-        session.document,
-        message.runtimeElementId
-      );
+      const runtimeElementId = message.runtimeElementId;
+      const documentVersion = message.documentVersion;
+      const noticeIsCurrent = () => pending.noticeIsCurrent?.(runtimeElementId, documentVersion) === true;
+      let dirtyDependency: CanvasDefinitionDirtyDependencyProof | undefined;
+      const resolved = noticeIsCurrent()
+        ? await activeHost.canvasSourceDefinitionFor(session.document, runtimeElementId, {
+          requireCurrentSnapshot: false, reportDirtyDependency: proof => { dirtyDependency = proof; }
+        })
+        : await activeHost.canvasSourceDefinitionFor(session.document, runtimeElementId);
       if (sessions.get(session.documentUri, "canvas") !== session) return;
       if (resolved.handled) {
-        if (!resolved.value) return;
+        if (!resolved.value) {
+          await presentDirtyCanvasDefinition(dirtyDependency, noticeIsCurrent);
+          return;
+        }
         const target = resolved.value;
         const redirected = target.revalidateSourceAuthority;
         const requestIsCurrent = () => session.document.version === message.documentVersion &&
@@ -3867,6 +3899,7 @@ export const activate = (
       }
       if (message.type === "webviewEditableFocus") {
         if (message.focused === true) {
+          if (session.panel.active) definitionNoticeFocus = undefined;
           canvasRefusalEditableSessions.add(session);
           canvasRefusalRequests.delete(session);
         } else if (message.focused === false) canvasRefusalEditableSessions.delete(session);
@@ -4991,7 +5024,24 @@ export const activate = (
     if (generated && !focus) return;
     const requestId = nextNavigationRequestId++;
     generatedDefinitionSession = focus ? session : undefined;
-    session.pendingSourceDefinitionRequest = { requestId, generated, focus };
+    const noticeFocus = canvasRefusalEditableSessions.has(session) ? undefined : generatedDefinitionFocusFor(session.panel);
+    definitionNoticeFocus = noticeFocus;
+    const version = session.document.version;
+    const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+    const observation = generated ? null : ordinaryDefinitionObservation(session);
+    const noticeIsCurrent = (runtimeElementId: string, documentVersion: number) =>
+      Boolean(noticeFocus && definitionNoticeFocus === noticeFocus && noticeFocus.observe() &&
+        nextNavigationRequestId === requestId + 1 && session.panel.visible &&
+        !canvasRefusalEditableSessions.has(session) && canvasRefusalGateFor(session, "overlap") === undefined &&
+        sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document) &&
+        canvasHistoryHandoffSession === null && session.inFlightCanvasHistory === null &&
+        version === documentVersion && version === session.document.version && version === session.authoritativeDocumentVersion &&
+        incarnationId && surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId) &&
+        (generated ? currentNativeGeneratedSelection(session) === generated
+          : !session.generatedSelection && observation && observation.isCurrent && !observation.isStale &&
+            observation.selectionSubject.kind === "elements" && observation.selectedElementIds.includes(runtimeElementId) &&
+            ordinaryDefinitionObservation(session) === observation));
+    session.pendingSourceDefinitionRequest = { requestId, generated, focus, noticeIsCurrent };
     void session.panel.webview.postMessage({
       type: "canvasSourceDefinitionRequest", requestId,
       ...(generated ? { generatedGeneration: generated.generation } : {})

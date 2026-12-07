@@ -2563,6 +2563,7 @@ describe("VS Code production document lifecycle", () => {
   it.each([
     { name: "#1761 imported", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
     { name: "#2035 imported ordinary Edge dirty dependency", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
+    { name: "#2035 imported ordinary notice retired on panel disposal", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, disposeProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
     { name: "#2035 imported generated dirty dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2053 ordinary local Module", imported: false, generated: false, identityOnly: false, localModule: true, rootOnly: false, expected: ["Root::Out"] },
     { name: "#2053 ordinary overlap", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Straight"] },
@@ -2574,7 +2575,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated local Module", imported: false, generated: true, identityOnly: false, localModule: true, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated root-only graph", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, expected }) => {
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const rootPath = join(folder, "root.nui");
     const libraryPath = join(folder, "library.nui");
@@ -3083,8 +3084,12 @@ describe("VS Code production document lifecycle", () => {
             expect(useCadUiStore.getState().selectionSubject.kind).toBe("generated");
             await vi.waitFor(() => expect(contextFor("nuinuiCAD.canvasCanDefineGeneratedSelection")).toBe(true));
           } else {
+            const response = toView.findLast((message): message is Response => message.type === "rustEvaluationResponse");
+            const edge = (response?.payload as EvaluationPayload | undefined)?.computedGeometry.find(g =>
+              g.kind === "line" && g.start.x === 0 && g.start.y === 0 && g.end.x === 10);
+            expect(edge).toBeDefined();
             await pressAt(5, 0);
-            expect(useCadUiStore.getState().selectedElementId).toBe(subjects[0]!.id);
+            expect(useCadUiStore.getState().selectedElementId).toBe(edge!.elementId);
             expect(contextFor("nuinuiCAD.canvasHasSelection")).toBe(true);
           }
         };
@@ -3115,13 +3120,16 @@ describe("VS Code production document lifecycle", () => {
 
         const realHost = graphHost as unknown as {
           openDocumentFor(id: string): vscode.TextDocument | undefined;
-          sourceStillCurrent(source: { documentId: string; kind: string }): Promise<boolean>;
+          canvasDefinitionDirtyDependencyProof(
+            graph: unknown, dependencyId: unknown, dirty: vscode.TextDocument, graphIsCurrent: () => boolean
+          ): () => Promise<boolean>;
+          sourceStillCurrent(source: { documentId: string; kind: string }, reportDirty?: (document: vscode.TextDocument) => void): Promise<boolean>;
         };
         const phase: string[] = [];
         const originalStillCurrent = realHost.sourceStillCurrent.bind(realHost);
         const originalOpen = realHost.openDocumentFor.bind(realHost);
-        const sourceProof = vi.spyOn(realHost, "sourceStillCurrent").mockImplementation(async value => {
-          const current = await originalStillCurrent(value);
+        const sourceProof = vi.spyOn(realHost, "sourceStillCurrent").mockImplementation(async (value, reportDirty) => {
+          const current = await originalStillCurrent(value, reportDirty);
           phase.push(`sourceStillCurrent:${value.kind}:${value.documentId === libDocument.uri.toString() ? "library" : "root"}:${current}`);
           return current;
         });
@@ -3164,7 +3172,76 @@ describe("VS Code production document lifecycle", () => {
         }
         const refusal = mocks.showErrorMessage.mock.calls.slice(beforeNotices);
         expect(useCadUiStore.getState().selectionSubject).toBe(selectionBefore);
+        const actual = toHost.findLast(m => m.type === "canvasSourceDefinitionResult");
+        if (!actual) throw Error("missing actual response to replay");
+        const shown = mocks.showErrorMessage.mock.calls.length;
+        await act(async () => { await handle(structuredClone(actual)); });
+        expect(mocks.showErrorMessage).toHaveBeenCalledTimes(shown);
+
+        mocks.displayLanguage = "ja-JP";
+        await invokeF12();
+        expect(mocks.showErrorMessage.mock.calls.slice(shown)).toEqual([[
+          "nuinuiCAD: 依存Moduleに未保存の変更があるため、Sourceへ移動できません。保存してから再試行してください。"
+        ]]);
+        mocks.displayLanguage = "en";
+        const proofFor = realHost.canvasDefinitionDirtyDependencyProof.bind(realHost);
+        const whileRefusalHeld = async (label: string, change: () => void, newNotices = 0) => {
+          const originalNotices = mocks.showErrorMessage.mock.calls.length;
+          const before = navigationEffects();
+          let release: (() => void) | undefined;
+          const held = vi.spyOn(realHost, "canvasDefinitionDirtyDependencyProof").mockImplementationOnce((...args) => {
+            const revalidate = proofFor(...args);
+            return async () => {
+              await new Promise<void>(resolve => { release = resolve; });
+              return revalidate();
+            };
+          });
+          try {
+            await act(async () => { registeredF12(); });
+            await vi.waitFor(() => expect(release, label).toBeDefined());
+            await act(async () => { change(); });
+            await act(async () => {
+              release?.();
+              await Promise.all([...pending]);
+            });
+            if (newNotices) await vi.waitFor(() =>
+              expect(mocks.showErrorMessage).toHaveBeenCalledTimes(originalNotices + newNotices));
+            else expect(mocks.showErrorMessage).toHaveBeenCalledTimes(originalNotices);
+            expect(navigationEffects()).toEqual(before);
+          } finally {
+            release?.();
+            held.mockRestore();
+          }
+        };
+        if (disposeProbe) {
+          await whileRefusalHeld("panel disposed", () => { panel!.dispose(); });
+          expect(errors).toEqual([]);
+          return;
+        }
+        await whileRefusalHeld("focus lost and restored", () => {
+          panel!.active = false;
+          emitPanelViewState(panel!);
+          panel!.active = true;
+          emitPanelViewState(panel!);
+        });
+        await whileRefusalHeld("superseded by new F12", () => { registeredF12(); }, 1);
+        await whileRefusalHeld("dependency edited", () => {
+          libDocument.version++;
+          libDocument.setSourceText(edited + "// New unsaved edit.\n");
+          emitDocumentChange(libDocument);
+        });
+        await vi.waitFor(async () => expect(await graphHost.provideDefinition(
+          document as unknown as vscode.TextDocument, document.positionAt(source.indexOf(caller)) as vscode.Position
+        )).toMatchObject({ handled: true, value: [{ targetUri: { fsPath: libraryPath } }] }));
+        await selectSubject();
+        await whileRefusalHeld("selection cleared", () => {
+          commandHandlerFor("nuinuiCAD.clearCanvasSelection")!();
+        });
+        await selectSubject();
+        await whileRefusalHeld("dependency clean before notice", () => { libDocument.isDirty = false; });
         await writeFile(libraryPath, edited);
+        libDocument.version++;
+        libDocument.setSourceText(edited);
         libDocument.isDirty = false;
         const savedFileChanged = graphHost as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> };
         await act(async () => { await savedFileChanged.savedFileChanged(vscode.Uri.file(libraryPath), "change"); });
@@ -3177,7 +3254,7 @@ describe("VS Code production document lifecycle", () => {
         await selectSubject();
         await assertExactDefinition(caller);
         expect(errors).toEqual([]);
-        // On exact Base this is intentionally the sole red assertion.
+        // Compare the original exact-Base observation against the same notice oracle.
         expect(refusal).toEqual([["nuinuiCAD: Cannot go to Source because a dependency Module has unsaved changes. Save the changes and try again."]]);
         return;
       }

@@ -252,6 +252,10 @@ export type VscodeCanvasSourceDefinitionTarget = {
   revalidateSourceAuthority?: () => Promise<boolean>;
 };
 
+/** Host-only proof from the current Canvas definition refusal, not a navigation grant. */
+export type CanvasDefinitionDirtyDependencyProof = () => Promise<boolean>;
+type ReportCanvasDefinitionDirtyDependency = (proof: CanvasDefinitionDirtyDependencyProof) => void;
+
 type RootStatementIdentity = {
   source: RootCurrentSourceSnapshot;
   statements: CompiledDslDocument["statements"];
@@ -1057,7 +1061,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   async isCanvasGraphCommitAuthorityCurrent(
     document: vscode.TextDocument,
-    authority: VscodeCanvasGraphCommitAuthority
+    authority: VscodeCanvasGraphCommitAuthority,
+    reportDefinitionDirtyDependency?: ReportCanvasDefinitionDirtyDependency
   ): Promise<boolean> {
     if (!supportedDocument(document)) return false;
     const documentId = this.documentIdForUri(document.uri);
@@ -1119,13 +1124,17 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       normalizedSourceFor(document.getText()) === normalizedSource
     );
 
-    if (!state || !authorityIsCurrent()) return false;
+    if (!state || !graph || !authorityIsCurrent()) return false;
     const search = await this.acquireSemanticIndex(document, state);
     if (!search?.index.valid || !search.isCurrent() || !authorityIsCurrent()) return false;
+    const current = () => search.isCurrent() && authorityIsCurrent();
     for (const [, node] of dependencies) {
-      if (!(await this.sourceStillCurrent(node.artifact.source))) return false;
+      const source = node.artifact.source;
+      if (!(await this.sourceStillCurrent(source, reportDefinitionDirtyDependency ? dirty => {
+        reportDefinitionDirtyDependency(this.canvasDefinitionDirtyDependencyProof(graph, source.documentId, dirty, current));
+      } : undefined))) return false;
     }
-    return search.isCurrent() && authorityIsCurrent();
+    return current();
   }
 
   private async savedGraphLanguageStateFor(document: vscode.TextDocument) {
@@ -1783,7 +1792,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   async canvasSourceDefinitionFor(
     document: vscode.TextDocument,
     runtimeElementId: string,
-    options?: { requireCurrentSnapshot: boolean }
+    options?: {
+      requireCurrentSnapshot: boolean;
+      reportDirtyDependency?: ReportCanvasDefinitionDirtyDependency;
+    }
   ): Promise<VscodeMultiDocumentHandled<VscodeCanvasSourceDefinitionTarget | undefined>> {
     if (!supportedDocument(document)) return { handled: false };
     const documentId = this.documentIdForUri(document.uri);
@@ -1828,14 +1840,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const redirectsImportedBody = target.source.kind === "root-current" &&
       selectionOrigin?.kind === "moduleBody" && selectionOrigin.source?.kind === "dependency-saved";
     const currentRoot = authority.isCurrent;
-    const dependenciesClean = () => [...graph.dependencyFingerprints.keys()].every(id =>
-      !this.openDocumentFor(id)?.isDirty);
-    const revalidateSourceAuthority = redirectsImportedBody || options?.requireCurrentSnapshot ? async () =>
-      currentRoot() && dependenciesClean() && await this.savedGraphSourcesCurrent(graph, currentRoot) &&
-      currentRoot() && dependenciesClean() : undefined;
+    const dependenciesClean = (report?: ReportCanvasDefinitionDirtyDependency) =>
+      [...graph.dependencyFingerprints.keys()].every(id => {
+        const dirty = this.openDocumentFor(id);
+        if (!dirty?.isDirty) return true;
+        if (report) report(this.canvasDefinitionDirtyDependencyProof(graph, id, dirty, currentRoot));
+        return false;
+      });
+    const requiresSavedDependencies = redirectsImportedBody || options?.requireCurrentSnapshot;
+    const revalidate = async (report?: ReportCanvasDefinitionDirtyDependency) =>
+      currentRoot() && dependenciesClean(report) && await this.savedGraphSourcesCurrent(graph, currentRoot) &&
+      currentRoot() && dependenciesClean(report);
+    const revalidateSourceAuthority = requiresSavedDependencies ? () => revalidate() : undefined;
     if (!targetSource || !sourceSnapshotMatchesIdentity(targetSource, target.source) ||
         !(await this.sourceStillCurrent(targetSource)) ||
-        (revalidateSourceAuthority && !(await revalidateSourceAuthority())) || !currentRoot()) {
+        (requiresSavedDependencies && !(await revalidate(options?.reportDirtyDependency))) || !currentRoot()) {
       return { handled: true, value: undefined };
     }
     return {
@@ -3002,14 +3021,31 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return null;
   }
 
-  private async sourceStillCurrent(source: MultiDocumentSourceSnapshot): Promise<boolean> {
+  private canvasDefinitionDirtyDependencyProof(
+    graph: MultiDocumentImportGraph<unknown>, dependencyId: DocumentId, dirty: vscode.TextDocument,
+    graphIsCurrent: () => boolean
+  ): CanvasDefinitionDirtyDependencyProof {
+    const version = dirty.version;
+    const current = () => graphIsCurrent() && graph.dependencyFingerprints.has(dependencyId) &&
+      this.openDocumentFor(dependencyId) === dirty && dirty.isDirty && dirty.version === version;
+    // Require the saved graph to remain exact as well: a dirty editor does
+    // not explain a stale/missing saved dependency or a superseded graph.
+    return async () => current() && await this.savedGraphSourcesCurrent(graph, current) && current();
+  }
+
+  private async sourceStillCurrent(
+    source: MultiDocumentSourceSnapshot, reportDirty?: (document: vscode.TextDocument) => void
+  ): Promise<boolean> {
     const open = this.openDocumentFor(source.documentId);
     if (open && source.kind === "root-current") {
       const session = this.syncSession(open, source.documentId);
       return session.getSourceRevision() === source.sourceRevision &&
         normalizedSourceFor(open.getText()) === source.normalizedSource;
     }
-    if (open?.isDirty && source.kind === "dependency-saved") return false;
+    if (open?.isDirty && source.kind === "dependency-saved") {
+      reportDirty?.(open);
+      return false;
+    }
     return this.savedSourceStillCurrent(source);
   }
 
