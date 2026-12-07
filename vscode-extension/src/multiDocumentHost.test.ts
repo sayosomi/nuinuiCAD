@@ -5628,11 +5628,31 @@ describe("VS Code multi-document host lifecycle", () => {
       "}"
     ].join("\n"), { version: 2, dirty: true });
     mocks.textDocuments = [root, dirtyDependency];
-    const dirtyTarget = await host.canvasSourceDefinitionFor(root, bodyId);
+    const reportDirtyDependency = vi.fn<(proof: () => Promise<boolean>) => void>();
+    const currentGraph = host.diagnosticsStateFor(root);
+    if (currentGraph.status !== "current" || currentGraph.owner !== "multi-document") throw Error("missing current graph");
+    const definitionOptions = { requireCurrentSnapshot: false, expectedDirtyDependencyGraph: currentGraph.snapshot.graph, reportDirtyDependency };
+    const dirtyTarget = await host.canvasSourceDefinitionFor(root, bodyId, definitionOptions);
     expect(dirtyTarget).toEqual({ handled: true, value: undefined });
     await expect(target.value?.revalidateSourceAuthority?.()).resolves.toBe(false);
+    expect(reportDirtyDependency).toHaveBeenCalledOnce();
+    const exactDirty = reportDirtyDependency.mock.calls[0]![0];
+    await expect(exactDirty()).resolves.toBe(true);
+
+    // A revision number alone is not the exact graph authority.
+    reportDirtyDependency.mockClear();
+    await expect(host.canvasSourceDefinitionFor(root, bodyId, {
+      ...definitionOptions, expectedDirtyDependencyGraph: { ...currentGraph.snapshot.graph }
+    })).resolves.toEqual({ handled: true, value: undefined });
+    expect(reportDirtyDependency).not.toHaveBeenCalled();
+
+    // A dirty dependency does not explain an unknown/foreign target.
+    await expect(host.canvasSourceDefinitionFor(root, "foreign-runtime-id", definitionOptions))
+      .resolves.toEqual({ handled: true, value: undefined });
+    expect(reportDirtyDependency).not.toHaveBeenCalled();
 
     mocks.textDocuments = [root];
+    await expect(exactDirty()).resolves.toBe(false);
     const libraryUri = vscode.Uri.file(libraryPath) as unknown as TestUri;
     mocks.files.delete(libraryPath);
     mocks.watcherDeleteListeners[0]?.(libraryUri);
@@ -5643,8 +5663,13 @@ describe("VS Code multi-document host lifecycle", () => {
       expect(current?.canvasRuntime).toBeNull();
     });
     expect(latestCurrentPublicationFor(rootUri)?.documentVersion).toBe(publication?.documentVersion);
-    await expect(host.canvasSourceDefinitionFor(root, bodyId))
+    // A missing saved dependency is not a supported dirty refusal, even
+    // when a dirty editor for the former library URI remains open.
+    mocks.textDocuments = [root, dirtyDependency];
+    await expect(host.canvasSourceDefinitionFor(root, bodyId, definitionOptions))
       .resolves.toEqual({ handled: true, value: undefined });
+    expect(reportDirtyDependency).not.toHaveBeenCalled();
+    mocks.textDocuments = [root];
     const diagnosticsState = host.diagnosticsStateFor(root);
     expect(diagnosticsState).toMatchObject({ status: "current", owner: "multi-document" });
     if (diagnosticsState.status === "current" && diagnosticsState.owner === "multi-document") {
