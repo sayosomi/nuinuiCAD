@@ -1,3 +1,5 @@
+import type { OutputPlan } from "../output/outputCore";
+import type { OutputPlaceSnapPoint } from "../output/outputPlaceSnap";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { placeCanvasPopup } from "../components/canvasPopupPlacement";
 import { candidateWheelDeltaFor } from "../components/canvasCandidateWheel";
@@ -8,14 +10,17 @@ import {
   outputPreviewPlaceCandidatesAtScreen,
   outputPreviewPlaceDragReason,
   outputPreviewPlaceHandlesFor,
+  outputPreviewPlacePointAtScreen,
+  outputPreviewPlacePointHandlesFor,
+  type OutputPreviewPlacePointHandle,
   outputPreviewPlacePropertyRows,
   type OutputPreviewPlaceHandle
 } from "./outputPreviewPlaceInteraction";
 import {
-  outputPreviewPlaceDragCoordinatesFor,
+  outputPreviewPlaceDragMotionFor,
   type OutputPreviewPlaceDragProof
 } from "./outputPreviewPlaceDrag";
-import type { OutputPreviewViewport, OutputPreviewViewportSize } from "./outputPreviewViewport";
+import { outputPreviewWorldToScreen, type OutputPreviewViewport, type OutputPreviewViewportSize } from "./outputPreviewViewport";
 import { useNativePointerBoundaryFallback } from "../components/nativePointerBoundaryFallback";
 import type { CanvasPresentation } from "../components/canvasPresentation";
 import { pointDragAxisForScreenDelta } from "../components/canvasViewport";
@@ -40,11 +45,15 @@ type OutputPreviewPlaceDragSession = {
   zoom: number;
   coordinates: { x: number; y: number };
   activated: boolean;
+  sourceKey?: string;
+  cue?: NonNullable<ReturnType<typeof outputPreviewPlaceDragMotionFor>>["cue"];
   captureTarget: HTMLButtonElement;
+  transferSelectionOnFinish: boolean;
 };
 
 type OutputPreviewPlaceOverlayProps = {
   projections: readonly OutputPlaceProjection[];
+  snapPlan?: OutputPlan | null;
   sourceText: string;
   viewportSize: OutputPreviewViewportSize;
   viewport: OutputPreviewViewport;
@@ -56,7 +65,7 @@ type OutputPreviewPlaceOverlayProps = {
   focusViewport?: () => void;
   placeContextMenuData?: string;
   dragContextKey?: string;
-  onBeginDrag?: (projection: OutputPlaceProjection) => OutputPreviewPlaceDragProof | null;
+  onBeginDrag?: (projection: OutputPlaceProjection, source?: OutputPlaceSnapPoint) => OutputPreviewPlaceDragProof | null;
   onPreviewDrag?: (proof: OutputPreviewPlaceDragProof, coordinates: { x: number; y: number }) => boolean;
   onCommitDrag?: (proof: OutputPreviewPlaceDragProof, coordinates: { x: number; y: number }) => boolean;
   onCancelDrag?: (proof: OutputPreviewPlaceDragProof) => void;
@@ -67,6 +76,7 @@ export const OUTPUT_PREVIEW_PLACE_DRAG_THRESHOLD_PX = 3;
 
 export const OutputPreviewPlaceOverlay = ({
   projections,
+  snapPlan,
   sourceText,
   viewportSize,
   viewport,
@@ -90,15 +100,17 @@ export const OutputPreviewPlaceOverlay = ({
   );
   const [hoveredPlaceId, setHoveredPlaceId] = useState<string | null>(null);
   const [activePlaceId, setActivePlaceId] = useState<string | null>(null);
+  const [hoveredPointKey, setHoveredPointKey] = useState<string | null>(null);
   const [candidateSession, setCandidateSession] = useState<OutputPreviewPlaceCandidateSession | null>(null);
   const [dragSession, setDragSession] = useState<OutputPreviewPlaceDragSession | null>(null);
   const overlayRootRef = useRef<HTMLDivElement>(null);
   const dragSessionRef = useRef<OutputPreviewPlaceDragSession | null>(null);
   const [reactHandledPointerEvents] = useState(() => new WeakSet<Event>());
   const shiftKeyRef = useRef(false);
+  const routedPointClickOrigin = useRef<OutputPreviewPlaceHandle | null>(null);
   const suppressClickPlaceIdRef = useRef<string | null>(null);
   const candidateWheelDeltaRef = useRef(0);
-  const clearInteractionRef = useRef<() => void>(() => {});
+  const clearInteractionRef = useRef<(focusViewportAfterClear?: boolean) => void>(() => {});
   const previousClearInteractionKeyRef = useRef(clearInteractionKey);
   const previousDismissInteractionKeyRef = useRef(dismissInteractionKey);
   const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -132,6 +144,7 @@ export const OutputPreviewPlaceOverlay = ({
     if (!current) return;
     dragSessionRef.current = null;
     setDragSession(null);
+    if (!cancel && current.transferSelectionOnFinish) setActivePlaceId(current.placeId);
     shiftKeyRef.current = false;
     try {
       if (current.captureTarget.hasPointerCapture?.(current.pointerId)) {
@@ -149,6 +162,7 @@ export const OutputPreviewPlaceOverlay = ({
     if (dragSessionRef.current) finishDragSession(true);
     setHoveredPlaceId(null);
     setActivePlaceId(null);
+    setHoveredPointKey(null);
     setCandidateSession(null);
     if (focusViewportAfterClear) focusViewport?.();
   }, [finishDragSession, focusViewport]);
@@ -184,18 +198,18 @@ export const OutputPreviewPlaceOverlay = ({
       setDragSession(moved);
       return true;
     }
-    const coordinates = outputPreviewPlaceDragCoordinatesFor({
+    const motion = outputPreviewPlaceDragMotionFor({
       proof: current.proof,
       screenDx,
       screenDy,
       zoom: current.zoom,
       shiftKey: shiftKeyRef.current
     });
-    if (!coordinates || dragCallbacksRef.current.onPreviewDrag?.(current.proof, coordinates) === false) {
+    if (!motion || dragCallbacksRef.current.onPreviewDrag?.(current.proof, motion.coordinates) === false) {
       finishDragSession(true);
       return false;
     }
-    const next = { ...moved, coordinates };
+    const next = { ...moved, ...motion };
     dragSessionRef.current = next;
     setDragSession(next);
     return true;
@@ -238,8 +252,8 @@ export const OutputPreviewPlaceOverlay = ({
   }, [applyDragPreview, finishDragSession]);
 
   useEffect(() => {
-    if (dragSessionRef.current) finishDragSession(true);
-  }, [dragContextKey, finishDragSession]);
+    clearInteractionRef.current(false);
+  }, [dragContextKey]);
 
   useEffect(() => () => {
     const current = dragSessionRef.current;
@@ -371,7 +385,29 @@ export const OutputPreviewPlaceOverlay = ({
     return handles.find((handle) => handle.placeId === button.dataset.placeId) ?? null;
   };
 
-  const beginHandleDrag = (event: React.PointerEvent<HTMLElement>, handle: OutputPreviewPlaceHandle) => {
+  const sourceOriginHandle = !candidateSessionIsCurrent && activePlaceId
+    ? handles.find(handle => handle.placeId === activePlaceId && handle.projection.dragability.draggable)
+    : undefined;
+  const sourcePlacement = sourceOriginHandle && snapPlan?.placements.find(p => p.id === sourceOriginHandle.placeId);
+  const pointHandles = useMemo(() => sourcePlacement
+    ? outputPreviewPlacePointHandlesFor(sourcePlacement, viewportSize, viewport) : [],
+  [sourcePlacement, viewportSize, viewport]);
+  const pointOrOriginAt = (event: React.PointerEvent<HTMLElement>) => {
+    const rect = overlayRootRef.current?.getBoundingClientRect();
+    if (!rect) return {};
+    const screen = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const point = outputPreviewPlacePointAtScreen(pointHandles, screen);
+    const distance = (position: { x: number; y: number }) => Math.hypot(position.x - screen.x, position.y - screen.y);
+    const pointDistance = point ? distance(point.screen) : Infinity;
+    // The hit surfaces overlap. Preserve any place's origin at its center,
+    // irrespective of which button is visually stacked over that position.
+    const origin = outputPreviewPlaceCandidatesAtScreen(handles, screen).reduce<OutputPreviewPlaceHandle | undefined>(
+      (nearest, candidate) => !nearest || distance(candidate.screen) < distance(nearest.screen) ? candidate : nearest, undefined
+    );
+    return origin && distance(origin.screen) <= pointDistance ? { origin } : { point };
+  };
+
+  const beginHandleDrag = (event: React.PointerEvent<HTMLElement>, handle: OutputPreviewPlaceHandle, point?: OutputPreviewPlacePointHandle) => {
     if (event.button === 0 && spacePrimaryPanActiveRef?.current) {
       suppressClickPlaceIdRef.current = handle.placeId;
       return;
@@ -381,8 +417,8 @@ export const OutputPreviewPlaceOverlay = ({
     reactHandledPointerEvents.add(event.nativeEvent ?? event as unknown as Event);
     event.stopPropagation();
     const candidates = outputPreviewPlaceCandidatesAtScreen(handles, handle.screen);
-    if (candidates.length > 1 && activePlaceId !== handle.placeId) return;
-    const proof = onBeginDrag(handle.projection);
+    if (!point && candidates.length > 1 && activePlaceId !== handle.placeId) return;
+    const proof = point ? onBeginDrag(handle.projection, point.source) : onBeginDrag(handle.projection);
     if (!proof) return;
     const captureTarget = event.currentTarget instanceof HTMLButtonElement
       ? event.currentTarget
@@ -393,7 +429,12 @@ export const OutputPreviewPlaceOverlay = ({
     cancelHoverClear();
     setHoveredPlaceId(null);
     setCandidateSession(null);
-    setActivePlaceId(handle.placeId);
+    // The selected place owns the point-button bank. When its point button
+    // captured a different place's origin, keep that bank mounted through
+    // release. dragSession.placeId still highlights/moves the routed place.
+    const transferSelectionOnFinish = captureTarget.dataset.placePoint !== undefined &&
+      captureTarget.dataset.placeId !== handle.placeId;
+    if (!transferSelectionOnFinish) setActivePlaceId(handle.placeId);
     shiftKeyRef.current = event.shiftKey;
     const session: OutputPreviewPlaceDragSession = {
       pointerId: event.pointerId,
@@ -401,15 +442,17 @@ export const OutputPreviewPlaceOverlay = ({
       proof,
       startClientX: event.clientX,
       startClientY: event.clientY,
-      originScreenX: handle.screen.x,
-      originScreenY: handle.screen.y,
+      originScreenX: (point?.screen ?? handle.screen).x,
+      originScreenY: (point?.screen ?? handle.screen).y,
+      sourceKey: point?.key,
       lastClientX: event.clientX,
       lastClientY: event.clientY,
       shiftKey: event.shiftKey,
       zoom: viewport.zoom,
       coordinates: { x: proof.x.literal, y: proof.y.literal },
       activated: false,
-      captureTarget
+      captureTarget,
+      transferSelectionOnFinish
     };
     dragSessionRef.current = session;
     setDragSession(session);
@@ -438,6 +481,7 @@ export const OutputPreviewPlaceOverlay = ({
     if (!current || current.pointerId !== event.pointerId) return;
     event.stopPropagation();
     if (!current.activated) {
+      if (current.transferSelectionOnFinish) setActivePlaceId(current.placeId);
       finishDragSession(true);
       return;
     }
@@ -453,7 +497,25 @@ export const OutputPreviewPlaceOverlay = ({
     finishDragSession(true);
   };
 
+  const beginRoutedPointDrag = (event: React.PointerEvent<HTMLElement>) => {
+    reactHandledPointerEvents.add(event.nativeEvent ?? event as unknown as Event);
+    routedPointClickOrigin.current = null;
+    if (spacePrimaryPanActiveRef?.current || event.button !== 0) return;
+    const { origin, point } = pointOrOriginAt(event);
+    if (origin) {
+      routedPointClickOrigin.current = origin;
+      beginHandleDrag(event, origin);
+    } else if (point && sourceOriginHandle) {
+      beginHandleDrag(event, sourceOriginHandle, point);
+    }
+  };
+
   const handleNativePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    const element = event.target;
+    if (element instanceof Element && element.closest("[data-place-point]") && sourceOriginHandle) {
+      beginRoutedPointDrag(event);
+      return;
+    }
     const handle = handleForPointerEvent(event);
     if (handle) beginHandleDrag(event, handle);
   };
@@ -542,6 +604,70 @@ export const OutputPreviewPlaceOverlay = ({
           />
         );
       })}
+
+      {sourceOriginHandle && pointHandles.map(handle => {
+        const moving = dragSession?.sourceKey === handle.key;
+        // Keep the original capture button mounted even when another nearby
+        // point (or an origin) won routing. Inactive markers must not lag the
+        // translated preview or become additional hit targets mid-gesture.
+        const hidden = Boolean(activeDragSession && !moving);
+        const screen = moving && dragSession?.proof.snap
+          ? outputPreviewWorldToScreen(dragSession.cue?.point ?? {
+              x: handle.source.point.x + (dragSession.coordinates.x - dragSession.proof.x.literal),
+              y: handle.source.point.y + (dragSession.coordinates.y - dragSession.proof.y.literal)
+            }, viewportSize, viewport)
+          : handle.screen;
+        return <button
+          key={`${sourceOriginHandle.placeId}:${handle.key}`}
+          type="button"
+          className={`output-preview-place-point${moving || hoveredPointKey === handle.key ? " is-active" : ""}`}
+          style={{ left: screen.x, top: screen.y, ...(hidden ? { opacity: 0, pointerEvents: "none" } : {}) }}
+          aria-hidden={hidden || undefined}
+          tabIndex={hidden ? -1 : undefined}
+          aria-label={presentation?.text("output.place.pointHandle", "Move place from point") ?? "Move place from point"}
+          data-place-id={sourceOriginHandle.placeId}
+          data-place-point={handle.key}
+          data-vscode-context={placeContextMenuData}
+          onPointerDown={beginRoutedPointDrag}
+          onPointerMove={event => {
+            if (!dragSessionRef.current) setHoveredPointKey(pointOrOriginAt(event).point?.key ?? null);
+            moveHandleDrag(event);
+          }}
+          onPointerLeave={() => setHoveredPointKey(null)}
+          onPointerUp={commitHandleDrag}
+          onPointerCancel={cancelHandleDrag}
+          onLostPointerCapture={cancelHandleDrag}
+          onClick={event => {
+            event.stopPropagation();
+            const origin = routedPointClickOrigin.current;
+            routedPointClickOrigin.current = null;
+            if (!origin || spacePrimaryPanActiveRef?.current) return;
+            if (suppressClickPlaceIdRef.current === origin.placeId) {
+              suppressClickPlaceIdRef.current = null;
+              event.preventDefault();
+              return;
+            }
+            activateHandle(origin);
+          }}
+        />;
+      })}
+      {activeDragSession?.cue ? (() => {
+        const { correction, point } = activeDragSession.cue;
+        const screen = outputPreviewWorldToScreen(point, viewportSize, viewport);
+        return <svg className="output-preview-place-snap-cue"
+          width={viewportSize.width} height={viewportSize.height}
+          aria-label={presentation?.text("output.place.snapTarget", "Snap target") ?? "Snap target"}
+          role="img" data-output-place-snap={correction.kind}>
+          {correction.kind === "page" && correction.edges.map(edge => {
+            const start = outputPreviewWorldToScreen(edge.axis === "x"
+              ? { x: edge.coordinate, y: edge.from } : { x: edge.from, y: edge.coordinate }, viewportSize, viewport);
+            const end = outputPreviewWorldToScreen(edge.axis === "x"
+              ? { x: edge.coordinate, y: edge.to } : { x: edge.to, y: edge.coordinate }, viewportSize, viewport);
+            return <line key={edge.axis} x1={start.x} y1={start.y} x2={end.x} y2={end.y} />;
+          })}
+          <circle cx={screen.x} cy={screen.y} r={8} />
+        </svg>;
+      })() : null}
 
       {candidateSessionIsCurrent && candidateSession && candidateAnchor ? (
         <CanvasOverlapCandidateMenu

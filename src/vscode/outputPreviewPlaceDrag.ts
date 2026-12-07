@@ -1,6 +1,7 @@
-import { constrainedWorldDelta } from "../components/canvasViewport";
+import { constrainedWorldDelta, pointDragAxisForScreenDelta } from "../components/canvasViewport";
 import type { NormalizedSourceRange } from "@nuinuicad/nui-language";
-import type { OutputPlan } from "../output/outputCore";
+import type { OutputPlan, OutputPoint } from "../output/outputCore";
+import { outputPlaceSnapCorrectionFor, type OutputPlaceSnapCorrection, type OutputPlaceSnapSnapshot } from "../output/outputPlaceSnap";
 import type { OutputPlaceProjection } from "../output/outputPlaceProjection";
 import { numericLiteralForExpression } from "@nuinuicad/nui-language";
 import { normalizedRangeForOutputPlaceValue } from "./outputPreviewPlaceInteraction";
@@ -13,6 +14,7 @@ export type OutputPreviewPlaceDragProof = {
   sourceRevision: number;
   normalizedSourceSnapshot: string;
   planIdentity: string;
+  snap?: { source: OutputPoint; candidates: OutputPlaceSnapSnapshot };
   statementRange: NormalizedSourceRange;
   x: {
     range: NormalizedSourceRange;
@@ -141,30 +143,40 @@ export const outputPreviewPlaceDragProofIsCurrent = ({
   exactRangeText(normalizedSource, proof.y.range, proof.y.sourceText)
 );
 
-export const outputPreviewPlaceDragCoordinatesFor = ({
-  proof,
-  screenDx,
-  screenDy,
-  zoom,
-  shiftKey
-}: {
+type OutputPreviewPlaceDragMotionInput = {
   proof: OutputPreviewPlaceDragProof;
   screenDx: number;
   screenDy: number;
   zoom: number;
   shiftKey: boolean;
-}): { x: number; y: number } | null => {
-  if (
-    !Number.isFinite(screenDx) ||
-    !Number.isFinite(screenDy) ||
-    !Number.isFinite(zoom) ||
-    zoom <= 0
-  ) return null;
-  const delta = constrainedWorldDelta({ screenDx, screenDy, zoom, shiftKey });
-  const x = proof.x.literal + delta.dx;
-  const y = proof.y.literal + delta.dy;
-  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
 };
+
+export const outputPreviewPlaceDragMotionFor = (input: OutputPreviewPlaceDragMotionInput): {
+  coordinates: OutputPoint;
+  cue: { correction: OutputPlaceSnapCorrection; point: OutputPoint } | null;
+} | null => {
+  const { proof, screenDx, screenDy, zoom } = input;
+  if (!Number.isFinite(screenDx) || !Number.isFinite(screenDy) || !Number.isFinite(zoom) || zoom <= 0) return null;
+  const delta = constrainedWorldDelta(input);
+  const coordinates = { x: proof.x.literal + delta.dx, y: proof.y.literal + delta.dy };
+  let cue: { correction: OutputPlaceSnapCorrection; point: OutputPoint } | null = null;
+  if (proof.snap) {
+    const { source, candidates } = proof.snap;
+    const raw = { x: source.x + delta.dx, y: source.y + delta.dy };
+    const axis = pointDragAxisForScreenDelta(input);
+    const lockedAxis = axis === "horizontal" ? "y" : axis === "vertical" ? "x" : undefined;
+    const correction = outputPlaceSnapCorrectionFor(candidates, raw, zoom, lockedAxis);
+    if (correction) {
+      if (lockedAxis !== "x" && correction.x !== undefined) coordinates.x = correction.x - (source.x - proof.x.literal);
+      if (lockedAxis !== "y" && correction.y !== undefined) coordinates.y = correction.y - (source.y - proof.y.literal);
+      cue = { correction, point: { x: correction.x ?? raw.x, y: correction.y ?? raw.y } };
+    }
+  }
+  return Number.isFinite(coordinates.x) && Number.isFinite(coordinates.y) ? { coordinates, cue } : null;
+};
+
+export const outputPreviewPlaceDragCoordinatesFor = (input: OutputPreviewPlaceDragMotionInput): OutputPoint | null =>
+  outputPreviewPlaceDragMotionFor(input)?.coordinates ?? null;
 
 const coordinatePatchFor = (
   coordinate: OutputPreviewPlaceDragProof["x"],

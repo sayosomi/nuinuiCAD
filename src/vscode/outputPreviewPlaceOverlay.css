@@ -166,3 +166,42 @@
 .output-preview-place-candidate-menu {
   pointer-events: auto;
 }
+
+.output-preview-place-point {
+  position: absolute;
+  z-index: 7;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: auto;
+  cursor: grab;
+  clip-path: circle(50%);
+}
+.output-preview-place-point::before {
+  position: absolute;
+  inset: 6px;
+  border: 1.5px solid var(--vscode-focusBorder, var(--canvas-accent, #0f766e));
+  background: var(--vscode-editor-background, var(--canvas-background, #ffffff));
+  transform: rotate(45deg);
+  content: "";
+  pointer-events: none;
+}
+.output-preview-place-point.is-active::before,
+.output-preview-place-point:focus-visible::before {
+  background: var(--vscode-focusBorder, var(--canvas-accent, #0f766e));
+}
+.output-preview-place-snap-cue {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--vscode-focusBorder, var(--canvas-accent, #0f766e));
+  stroke-width: 2px;
+}
+.output-preview-place-snap-cue line {
+  stroke-dasharray: 4 3;
+}
