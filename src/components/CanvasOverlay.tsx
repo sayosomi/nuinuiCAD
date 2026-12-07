@@ -194,6 +194,41 @@ export const CanvasOverlay = ({
       identityCandidatesById.set(candidate.elementId, candidate);
     }
   }
+  const renderIdentityLabel = (candidate: CanvasIdentityCandidate) => (
+    <text
+      key={`identity-${candidate.elementId}`}
+      className={[
+        "overlay-element-identity",
+        candidate.elementId === selectedElementId ? "overlay-element-identity-primary-selected" : "",
+        hoveredElementIds.has(candidate.elementId) ? "overlay-element-identity-hovered" : ""
+      ].filter(Boolean).join(" ")}
+      data-element-identity={candidate.elementId}
+      x={candidate.representativeScreen.x + 8}
+      y={candidate.representativeScreen.y - 8}
+      fill="var(--canvas-foreground)"
+      style={{ fontSize: 12, pointerEvents: "none" }}
+    >
+      {candidate.name}
+    </text>
+  );
+  const primaryIdentity = selectedElementId === null ? undefined : identityCandidatesById.get(selectedElementId);
+  if (primaryIdentity) identityCandidatesById.delete(primaryIdentity.elementId);
+  const previewIdentityLabels = geometryNamesEnabled ? mirrorCopyPreviewLabels.map((label) => (
+    <text
+      key={`mirror-copy-preview-label-${label.ownerId}`}
+      data-mirror-copy-preview-label={label.ownerId}
+      x={label.anchor.x + 8}
+      y={label.anchor.y - 8}
+      fill="var(--canvas-foreground)"
+      style={{ fontSize: 12, pointerEvents: "none" }}
+    >
+      {label.name}
+    </text>
+  )) : [];
+  const identityLabels = [...identityCandidatesById.values()].map(renderIdentityLabel).concat(previewIdentityLabels);
+  // In the same SVG, the last name paints on top. Preserve every other
+  // name's relative order, including the display-only mirror-copy previews.
+  if (primaryIdentity) identityLabels.push(renderIdentityLabel(primaryIdentity));
   const directionArrowsFor = (elementId: ElementId, points: readonly ScreenPoint[]) => {
     const geometry = canvasDirectionArrowGeometryForPath(points);
     return geometry ? [{ elementId, ...geometry }] : [];
@@ -454,35 +489,7 @@ export const CanvasOverlay = ({
         </g>
       );
     })}
-    {[...identityCandidatesById.values()].map((candidate) => (
-      <text
-        key={`identity-${candidate.elementId}`}
-        className={[
-          "overlay-element-identity",
-          candidate.elementId === selectedElementId ? "overlay-element-identity-primary-selected" : "",
-          hoveredElementIds.has(candidate.elementId) ? "overlay-element-identity-hovered" : ""
-        ].filter(Boolean).join(" ")}
-        data-element-identity={candidate.elementId}
-        x={candidate.representativeScreen.x + 8}
-        y={candidate.representativeScreen.y - 8}
-        fill="var(--canvas-foreground)"
-        style={{ fontSize: 12, pointerEvents: "none" }}
-      >
-        {candidate.name}
-      </text>
-    ))}
-    {geometryNamesEnabled ? mirrorCopyPreviewLabels.map((label) => (
-      <text
-        key={`mirror-copy-preview-label-${label.ownerId}`}
-        data-mirror-copy-preview-label={label.ownerId}
-        x={label.anchor.x + 8}
-        y={label.anchor.y - 8}
-        fill="var(--canvas-foreground)"
-        style={{ fontSize: 12, pointerEvents: "none" }}
-      >
-        {label.name}
-      </text>
-    )) : null}
+    {identityLabels}
     {isPointPickActive
       ? overlayPointPickCandidates.map((candidate, index) => (
           <circle

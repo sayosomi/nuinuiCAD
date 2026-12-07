@@ -12,6 +12,8 @@ import {
 } from "../commands/commandLineSessionCommands";
 import { COMMAND_LINE_PICK_TARGET_ID } from "../commands/commandLinePickRouting";
 import type { SourceEditSession } from "../editor/sourceEditSession";
+import { canvasSelectionSnapshot, previewCanvasSelection, cancelCanvasSelectionSession,
+  finalizeCanvasSelectionSession } from "../commands/selectionCommands";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
@@ -1245,6 +1247,79 @@ describe("DrawingCanvas rendering", () => {
     expect(viewport.querySelector('[role="listbox"]')).toBeNull();
   });
 
+  it("#2083 paints the actual overlap primary name last through preview, confirmation, cancellation and clearing", () => {
+    const elements: CadElement[] = [
+      { id: "a", type: "freePoint", name: "Alpha", activity: "visible", x: 50, y: -50 },
+      { id: "b", type: "freePoint", name: "Beta", activity: "visible", x: 50, y: -50 },
+      { id: "c", type: "freePoint", name: "Gamma", activity: "visible", x: 50, y: -50 }
+    ];
+    const evaluation = evaluateElements(elements);
+    const sourceState = useCadDocumentStore.getState().sourceText;
+    const historyCount = () => useCadDocumentStore.getState().selectionPast.length;
+    const initialHistoryCount = historyCount();
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    const defaults = createFakeCanvasHostAdapter({
+      elements, canonicalElements: elements, showCanvasPointNames: true,
+      getCanvasSelectionSnapshot: canvasSelectionSnapshot,
+      previewCanvasSelection: (before, element, mode) => previewCanvasSelection(before, element, mode, elements),
+      cancelCanvasSelectionSession: (before, eligibility) => cancelCanvasSelectionSession(before, elements, eligibility),
+      finalizeCanvasSelectionSession,
+      clearCanvasSelection: () => useCadUiStore.getState().setSelectedElementId(null)
+    });
+    const StatefulCanvas = () => {
+      const selectedElementId = useCadUiStore(state => state.selectedElementId);
+      const selectedElementIds = useCadUiStore(state => state.selectedElementIds);
+      return createElement(DrawingCanvas, {
+        evaluation, canvasFocusRef, hostAdapter: { ...defaults, selectedElementId, selectedElementIds }
+      });
+    };
+    const { container } = render(createElement(StatefulCanvas));
+    const viewport = container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const labels = () => [...viewport.querySelectorAll("[data-element-identity]")].map(node => node.getAttribute("data-element-identity"));
+    const menuRows = () => [...viewport.querySelectorAll<HTMLButtonElement>('.canvas-overlap-candidate-menu [role="option"]')];
+    const assertState = (primary: string | null, order: string[]) => {
+      expect(useCadUiStore.getState().selectedElementId).toBe(primary);
+      expect.soft(labels()).toEqual(order);
+      expect(useCadDocumentStore.getState().sourceText).toBe(sourceState);
+    };
+    let pointerId = 0;
+    const openMenu = () => {
+      pointerId++;
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 300, clientY: 250, pointerId });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 300, clientY: 250, pointerId });
+      expect(menuRows().map(row => row.id)).toEqual([
+        "canvas-overlap-candidate-c", "canvas-overlap-candidate-b", "canvas-overlap-candidate-a"
+      ]);
+    };
+    assertState(null, ["a", "b", "c"]);
+    openMenu();
+    assertState("c", ["a", "b", "c"]);
+    fireEvent.keyDown(viewport, { key: "ArrowDown" });
+    assertState("b", ["a", "c", "b"]);
+    fireEvent.wheel(viewport, { deltaY: 120, deltaMode: 0, clientX: 300, clientY: 250 });
+    assertState("a", ["b", "c", "a"]);
+    expect(historyCount()).toBe(initialHistoryCount);
+    fireEvent.keyDown(viewport, { key: "Enter" });
+    expect(menuRows()).toHaveLength(0);
+    assertState("a", ["b", "c", "a"]);
+    expect(historyCount()).toBe(initialHistoryCount + 1);
+    openMenu();
+    fireEvent.keyDown(viewport, { key: "Escape" });
+    expect(menuRows()).toHaveLength(0);
+    assertState("a", ["b", "c", "a"]);
+    fireEvent.keyDown(viewport, { key: "Escape" });
+    assertState(null, ["a", "b", "c"]);
+    openMenu();
+    fireEvent.keyDown(viewport, { key: "Escape" });
+    assertState(null, ["a", "b", "c"]);
+    expect(historyCount()).toBe(initialHistoryCount + 1);
+    openMenu();
+    fireEvent.click(menuRows()[1]!);
+    expect(menuRows()).toHaveLength(0);
+    assertState("b", ["a", "c", "b"]);
+    expect(historyCount()).toBe(initialHistoryCount + 2);
+  });
+
   it("#1834 distinguishes coincident same-name points without changing overlap selection", () => {
     const elements: CadElement[] = [
       { id: "group-a", type: "group", name: "A", activity: "visible" },
@@ -2065,11 +2140,12 @@ describe("DrawingCanvas rendering", () => {
   it("toggles canvas point names from the canvas controls", () => {
     const { container, getByRole } = renderDrawingCanvas();
 
-    expect(container.querySelector("text")?.textContent).toBe("点A");
+    const names = () => [...container.querySelectorAll("[data-element-identity]")].map(node => node.textContent);
+    expect(names()).toEqual(["点B", "点C", "点A"]);
 
     fireEvent.click(getByRole("button", { name: "点名" }));
 
-    expect(container.querySelectorAll("[data-element-identity]")).toHaveLength(1);
+    expect(names()).toEqual(["点A"]);
     expect(useCadStore.getState().showCanvasPointNames).toBe(false);
   });
 

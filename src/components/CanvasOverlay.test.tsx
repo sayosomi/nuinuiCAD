@@ -47,10 +47,10 @@ const overlayText = (
   fontSizePx
 });
 
-const renderOverlay = (
+const overlayView = (
   overlayTexts: CanvasOverlayText[],
   options: Partial<Parameters<typeof CanvasOverlay>[0]> = {}
-) => render(
+) => (
   <CanvasOverlay
     viewportSize={{ width: 500, height: 400 }}
     overlayLines={[]}
@@ -78,6 +78,9 @@ const renderOverlay = (
     overlayTexts={overlayTexts}
   />
 );
+
+const renderOverlay = (texts: CanvasOverlayText[], options: Partial<Parameters<typeof CanvasOverlay>[0]> = {}) =>
+  render(overlayView(texts, options));
 
 const launchLabelCssChromium = async () => {
   const executablePath = [
@@ -828,6 +831,52 @@ describe("Canvas identity labels", () => {
       "overlay-element-identity-hovered"
     );
     expect(container.querySelector("[data-element-identity='secondary']")).toBeNull();
+  });
+
+  it("#2083 raises only the visible primary name over other identity and preview names", () => {
+    const at = { x: 40, y: 50 };
+    const overlayIdentityCandidates: CanvasIdentityCandidate[] = [
+      { elementId: "a", name: "Alpha", kind: "line", representativeScreen: at },
+      { elementId: "b", name: "Beta", kind: "point", representativeScreen: at },
+      { elementId: "c", name: "Gamma", kind: "line", representativeScreen: at },
+      { elementId: "other-alpha", name: "Alpha", kind: "point", representativeScreen: at },
+      { elementId: "a", name: "Duplicate", kind: "line", representativeScreen: { x: 100, y: 100 } },
+      { elementId: "unnamed", name: " ", kind: "line", representativeScreen: at }
+    ];
+    const show = (selectedElementId: string | null, names = true) => overlayView([], {
+      overlayIdentityCandidates,
+      selectedElementId,
+      selectedElementIdSet: selectedElementId ? new Set([selectedElementId, "c"]) : new Set(),
+      showCanvasGeometryNames: names,
+      showCanvasPointNames: names,
+      hoveredElementIds: new Set(["b"]),
+      hoverRepresentativeElementId: "b",
+      mirrorCopyPreviewLabels: [{ ownerId: "preview", name: "Mirrored", anchor: at }]
+    });
+    const { container, rerender } = render(show(null));
+    const ids = () => [...container.querySelectorAll("[data-element-identity], [data-mirror-copy-preview-label]")].map(
+      node => node.getAttribute("data-element-identity") ?? node.getAttribute("data-mirror-copy-preview-label")
+    );
+    expect(ids()).toEqual(["a", "b", "c", "other-alpha", "preview"]);
+    for (const [selected, expected] of [
+      ["a", ["b", "c", "other-alpha", "preview", "a"]],
+      ["b", ["a", "c", "other-alpha", "preview", "b"]],
+      ["c", ["a", "b", "other-alpha", "preview", "c"]],
+      [null, ["a", "b", "c", "other-alpha", "preview"]]
+    ] as const) {
+      rerender(show(selected));
+      expect.soft(ids()).toEqual(expected);
+    }
+    rerender(show("a", false));
+    expect.soft(ids()).toEqual(["b", "a"]);
+    const primary = container.querySelector<SVGTextElement>('[data-element-identity="a"]');
+    expect(primary).toHaveClass("overlay-element-identity-primary-selected");
+    expect(primary).toHaveTextContent("Alpha");
+    expect(primary).toHaveAttribute("x", "48");
+    expect(primary).toHaveAttribute("y", "42");
+    expect(primary?.style.pointerEvents).toBe("none");
+    rerender(show("unnamed", false));
+    expect(ids()).toEqual(["b"]);
   });
 
   it("renders display-only mirrorCopy labels only with Geometry Names using identity-label presentation", () => {
