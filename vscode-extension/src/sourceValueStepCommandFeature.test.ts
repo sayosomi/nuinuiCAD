@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import {
+  analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost
+} from "@nuinuicad/nui-language/workspace";
 import { createLanguageAnalysisSession, currentCompiledSemanticSnapshotFor } from "./languageAnalysisSession";
 
 const mocks = vi.hoisted(() => ({
@@ -463,4 +468,90 @@ describe("VS Code Source Value Step feature", () => {
     expect(editor.edit).not.toHaveBeenCalled();
     feature.dispose();
   });
+});
+
+describe("#2095 registered own Instance option commands", () => {
+  it.each(["forward", "backward", "selection moved", "document changed", "stale graph", "readonly"] as const)(
+    "uses a real imported alias, edits one CRLF token, and guards the editor: %s", async (scenario) => {
+      const normalizedSource = [
+        "nui 1", 'import "./shape.nui" as Alias', "layer finished",
+        "instance One(", "  enabled: true, // option", "  visible: false,",
+        ") in finished = Alias::Shape(y: 30, enabled: false)",
+      ].join("\n");
+      const source = normalizedSource.replaceAll("\n", "\r\n");
+      const backward = scenario === "backward";
+      const old = backward ? "false" : "true";
+      const next = backward ? "true" : "false";
+      const ownGate = backward ? "visible" : "enabled";
+      const start = source.indexOf(`${ownGate}: ${old}`) + ownGate.length + 2;
+      const { editor, document, source: currentSource } = createEditor(source, start);
+      const session = createLanguageAnalysisSession(source);
+      const plan = vi.spyOn(session, "sourceValueStepIntentForSelection");
+      const rootId = documentIdFromHost("file:///issue-2095/main.nui");
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId: rootId, normalizedSource, sourceRevision: 23 },
+        loader: {
+          async loadSavedDependency(importer, path) {
+            return importer === rootId && path === "./shape.nui"
+              ? { status: "loaded", snapshot: {
+                kind: "dependency-saved",
+                documentId: documentIdFromHost("file:///issue-2095/shape.nui"),
+                savedSourceFingerprint: savedSourceFingerprintFromHost("issue-2095-v1"),
+                normalizedSource: [
+                  "nui 1", "export module Shape(y: number, enabled: boolean = true) {",
+                  "  line Mark = segment(start: (0, y), end: (20, y))", "}"
+                ].join("\n")
+              } }
+              : { status: "failed", reason: "missing" };
+          }
+        },
+        declarationContributors: [moduleDeclarationContributor]
+      });
+      expect(graph.valid).toBe(true);
+      const node = graph.nodes.get(rootId)!;
+      const compiled = compileDslDocument(normalizedSource, {
+        preparsed: node.artifact.parsed, sourceRevision: 23, assignedStatementIds: node.artifact.statementIdByStatementIndex,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      });
+      expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const graphAuthorityFor = vi.fn(async () => {
+        await Promise.resolve();
+        if (scenario === "selection moved") editor.selections = [cursor(0)];
+        if (scenario === "document changed") document.version++;
+        return { semantic: { sourceRevision: 23, sourceText: normalizedSource, compiled }, isCurrent: () => scenario !== "stale graph" };
+      });
+      const sessionFor = vi.fn(() => session);
+      mocks.activeTextEditor = editor;
+      mocks.writable = scenario !== "readonly";
+      const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: sessionFor, graphAuthorityFor });
+      try {
+        mocks.activeEditorListeners.forEach(listener => listener(editor));
+        mocks.selectionListeners.forEach(listener => listener({ textEditor: editor }));
+        mocks.documentChangeListeners.forEach(listener => listener({ document }));
+        await flush();
+        expect(sessionFor).not.toHaveBeenCalled();
+        expect(plan).not.toHaveBeenCalled();
+        expect(graphAuthorityFor).not.toHaveBeenCalled();
+        await mocks.commands.get(backward ? VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID : VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)?.();
+        if (scenario === "readonly") {
+          expect(graphAuthorityFor).not.toHaveBeenCalled();
+          expect(plan).not.toHaveBeenCalled();
+        } else {
+          expect(graphAuthorityFor).toHaveBeenCalledExactlyOnceWith(document);
+          expect(plan).toHaveBeenCalledTimes(1);
+        }
+        if (scenario === "forward" || backward) {
+          expect(currentSource()).toBe(source.slice(0, start) + next + source.slice(start + old.length));
+          expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+          expect(editor.selection).toMatchObject({ start: { offset: start }, end: { offset: start + next.length } });
+        } else {
+          expect(currentSource()).toBe(source);
+          expect(editor.edit).not.toHaveBeenCalled();
+        }
+        expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
+      } finally {
+        feature.dispose();
+      }
+    }
+  );
 });

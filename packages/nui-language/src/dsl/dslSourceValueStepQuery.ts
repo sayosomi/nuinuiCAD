@@ -472,10 +472,41 @@ export const queryDslSourceValueStepIntent = (
   }
 
   if (statement.kind === "moduleInstance") {
+    const options = statement.options.filter(option => inSpan(option.valueSpan));
     const authored = statement.arguments.filter(argument => inSpan(argument.valueSpan));
-    if (authored.length !== 1) return { kind: "none" };
+    if (!options.length && authored.length !== 1) return { kind: "none" };
+    const option = options[0];
+    let optionSpan: DslSpan | undefined;
+    if (option) {
+      if (options.length !== 1 || authored.length || (option.name !== "enabled" && option.name !== "visible")) {
+        return { kind: "noop" };
+      }
+      // Own options are not callee arguments. Only an authored bare literal
+      // can be stepped; never turn a reference or an unquoted parser value
+      // into a literal edit or a native fallback.
+      const span = option.rawValueSpan ?? option.valueSpan;
+      const raw = logical.logicalText.slice(span.start, span.end);
+      const token = raw.trim();
+      if (token !== "true" && token !== "false") return { kind: "noop" };
+      const start = span.start + raw.indexOf(token);
+      optionSpan = { start, end: start + token.length };
+      const range = physicalEditRange(compiled, statement, optionSpan);
+      if (!range || !containsSelection(range, selection)) return { kind: "noop" };
+    }
     const instance = compiled.moduleSemanticAnalysis?.instances.find(instance => instance.statementIndex === index);
     if (!instance?.callee || instance.calleeResolution !== "resolved") return { kind: "none", needsGraph: true };
+    if (optionSpan) {
+      // A missing sibling value has no physical segments. Scope the line
+      // fallback to this invocation, so other commands and statements keep
+      // their existing diagnostic behavior.
+      if (compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
+          diagnostic.physicalSpan?.segments.length === 0 &&
+          diagnostic.line >= statement.documentRange.startLine &&
+          diagnostic.line <= statement.documentRange.endLine)) {
+        return { kind: "noop" };
+      }
+      return finiteAt(optionSpan, ["false", "true"]);
+    }
     const definition = instance.callee.definition ??
       compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity) ??
       (!instance.callee.definitionDocumentId ||
