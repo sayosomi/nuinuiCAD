@@ -716,9 +716,11 @@ export const activate = (
   const surfaceFeedbackDiagnostics = new SurfaceFeedbackDiagnostics((key, parameters) =>
     webviewPresentationTextFor(key, extensionDisplayLanguage(), parameters));
   const operationFailureEventsBySession = new WeakMap<DocumentSession, Set<string>>();
-  type CanvasRefusalReason = "overlap" | "private-module";
+  type CanvasRefusalReason = "overlap" | "private-module" | "missing-dependency";
+  type CanvasMissingDefinitionOffer = Extract<VscodeToExtensionMessage, { type: "canvasMissingDefinitionDisplay" }>;
+  const canvasMissingDefinitionOffers = new WeakMap<DocumentSession, CanvasMissingDefinitionOffer>();
   type CanvasRefusalOperation = "copy" | "source-definition";
-  type CanvasRefusalRequest = { reason: CanvasRefusalReason; operation: CanvasRefusalOperation; gate: number; documentVersion: number; incarnationId: string };
+  type CanvasRefusalRequest = { reason: CanvasRefusalReason; operation: CanvasRefusalOperation; gate: number; documentVersion: number; incarnationId: string; missingProof?: { isCurrent(): boolean; confirmMissing(): Promise<boolean> }; answering?: boolean; focus?: ReturnType<typeof generatedDefinitionFocusFor> };
   const canvasOverlapWatchBySession = new WeakMap<DocumentSession, Extract<VscodeToExtensionMessage, { type: "canvasOverlapFocusWatch" }>>();
   const canvasRefusalEditableSessions = new WeakSet<DocumentSession>();
   const canvasRefusalRequests = new WeakMap<DocumentSession, Map<number, CanvasRefusalRequest>>();
@@ -808,6 +810,12 @@ export const activate = (
   const observeGeneratedDefinitionFocus = (
     changedPanel?: vscode.WebviewPanel, groupsChanged?: vscode.TabGroupChangeEvent
   ): void => {
+    for (const canvas of sessions.valuesForSurface("canvas")) {
+      const requests = canvasRefusalRequests.get(canvas);
+      for (const [id, request] of requests ?? []) {
+        if (request.focus && !request.focus.observe(changedPanel, groupsChanged)) requests?.delete(id);
+      }
+    }
     if (!definitionNoticeFocus?.observe(changedPanel, groupsChanged)) definitionNoticeFocus = undefined;
     const session = generatedDefinitionSession;
     const pending = session?.pendingSourceDefinitionRequest;
@@ -1079,9 +1087,27 @@ export const activate = (
       sessions.get(session.documentUri, "canvas") === session && session.panel.visible
     );
 
+  const canvasMissingDefinitionFor = (session: DocumentSession) => {
+    const offer = canvasMissingDefinitionOffers.get(session);
+    const display = offer?.display;
+    const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+    if (!offer || !display || !session.panel.visible || !session.panel.active ||
+        canvasSessionForCommand() !== session || canvasRefusalEditableSessions.has(session) ||
+        session.inFlightCanvasHistory || canvasHistoryHandoffSession || !isOpenDocument(session.document) ||
+        session.document.version !== offer.documentVersion ||
+        session.authoritativeDocumentVersion !== offer.documentVersion ||
+        !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, offer.incarnationId) ||
+        display.hostDocumentUri !== session.hostDocumentUri || publication?.status !== "current" ||
+        publication.graph.valid || publication.documentVersion !== offer.documentVersion ||
+        publication.hostDocumentUri !== display.hostDocumentUri || publication.graph.revision !== display.graphRevision ||
+        publication.graph.rootSource.sourceRevision !== display.sourceRevision) return null;
+    const host = activeVscodeMultiDocumentHost();
+    if (!host?.hasCanvasMissingDefinition(session.document, display)) return null;
+    return { offer, display, publication, host };
+  };
   const canvasRefusalGateFor = (session: DocumentSession, reason: CanvasRefusalReason): number | undefined => {
     if (reason === "private-module") return session.referenceCopy?.privateRefusalGeneration();
-    if (reason !== "overlap") return undefined;
+    if (reason === "missing-dependency") return canvasMissingDefinitionFor(session)?.offer.gate;
     const watch = canvasOverlapWatchBySession.get(session);
     return watch?.active && watch.documentVersion === session.document.version &&
       surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, watch.incarnationId)
@@ -1102,13 +1128,28 @@ export const activate = (
     }
     if (requests.size >= 32) return true;
     const requestId = nextCanvasRefusalRequest++;
-    const request = { reason, operation, gate, documentVersion, incarnationId };
+    const request: CanvasRefusalRequest = { reason, operation, gate, documentVersion, incarnationId };
     requests.set(requestId, request);
-    void Promise.resolve(session.panel.webview.postMessage({
-      type: "canvasOperationRefusalCheck", requestId, ...request
+    const send = () => void Promise.resolve(session.panel.webview.postMessage({
+      type: "canvasOperationRefusalCheck", requestId, reason, operation, gate, documentVersion, incarnationId
     } satisfies ExtensionToVscodeMessage)).then(delivered => {
       if (!delivered) requests.delete(requestId);
     }, () => requests.delete(requestId));
+    if (reason === "missing-dependency") {
+      const authority = canvasMissingDefinitionFor(session);
+      const focus = generatedDefinitionFocusFor(session.panel);
+      const proof = authority?.host.captureCanvasMissingDefinition(session.document, authority.display);
+      if (!authority || !proof || !focus || authority.offer.gate !== gate) {
+        requests.delete(requestId);
+        return true;
+      }
+      request.focus = focus;
+      const isCurrent = () => focus.observe() && activeVscodeMultiDocumentHost() === authority.host &&
+        latestVscodeMultiDocumentGraphPublicationFor(session.documentUri) === authority.publication &&
+        canvasMissingDefinitionOffers.get(session) === authority.offer && proof.isCurrent();
+      request.missingProof = { isCurrent, confirmMissing: proof.confirmMissing };
+    }
+    send();
     return true;
   };
 
@@ -1128,8 +1169,18 @@ export const activate = (
     );
   };
 
+  let missingDefinitionContext: boolean | undefined;
+  const updateCanvasMissingDefinitionContext = (): void => {
+    const session = canvasSessionForCommand();
+    const available = Boolean(session && canvasMissingDefinitionFor(session));
+    if (missingDefinitionContext === available) return;
+    missingDefinitionContext = available;
+    void vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanExplainMissingDefinition", available);
+  };
+
   const updateActiveCanvasTabContext = (): void => {
     updateCanvasReferenceCopyContext();
+    updateCanvasMissingDefinitionContext();
     updateGeneratedSelectionContext();
     void vscode.commands.executeCommand(
       "setContext",
@@ -2644,6 +2695,7 @@ export const activate = (
     });
     if (session.canvasGraphObservationKey === observationKey) return;
     session.canvasGraphObservationKey = observationKey;
+    updateCanvasMissingDefinitionContext();
     updateGeneratedSelectionContext();
 
     if (publication.status !== "current" || publication !== session.graphDiagnosticRequest?.publication) {
@@ -3845,6 +3897,7 @@ export const activate = (
 
           beginCanvasUpdate(session, event.document.version);
           session.authoritativeDocumentVersion = null;
+          updateCanvasMissingDefinitionContext();
           updateCoordinatePointCreationContext();
           canvasThemeWarningFeature.invalidateCanvasSession({
             sessionToken: session,
@@ -3945,21 +3998,45 @@ export const activate = (
           canvasRefusalEditableSessions.add(session);
           canvasRefusalRequests.delete(session);
         } else if (message.focused === false) canvasRefusalEditableSessions.delete(session);
+        updateCanvasMissingDefinitionContext();
+        return;
+      }
+      if (message.type === "canvasMissingDefinitionDisplay") {
+        const prior = canvasMissingDefinitionOffers.get(session);
+        if (!Number.isSafeInteger(message.gate) || message.gate < 1 ||
+            message.documentVersion !== session.document.version ||
+            !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
+            (prior?.incarnationId === message.incarnationId && message.gate <= prior.gate)) return;
+        canvasMissingDefinitionOffers.set(session, message);
+        updateCanvasMissingDefinitionContext();
         return;
       }
       if (message.type === "canvasOperationRefusalChecked") {
         const requests = canvasRefusalRequests.get(session);
         const request = requests?.get(message.requestId);
-        if (!request || request.incarnationId !== message.incarnationId || request.documentVersion !== message.documentVersion) return;
-        requests!.delete(message.requestId);
-        if (message.current !== true || !session.panel.active || !session.panel.visible ||
-            canvasRefusalEditableSessions.has(session) || !isOpenDocument(session.document) ||
-            canvasSessionForCommand() !== session || session.inFlightCanvasHistory ||
-            session.document.version !== request.documentVersion || session.authoritativeDocumentVersion !== request.documentVersion ||
-            !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, request.incarnationId) ||
-            canvasRefusalGateFor(session, request.reason) !== request.gate ||
-            (request.reason === "private-module" && canvasRefusalGateFor(session, "overlap") !== undefined)) return;
-        const key = request.reason === "overlap" ? "canvas.refusalOverlap" : "canvas.refusalPrivateModule";
+        if (!requests || !request || request.answering || request.incarnationId !== message.incarnationId ||
+            request.documentVersion !== message.documentVersion) return;
+        const isCurrent = () => session.panel.active && session.panel.visible &&
+          !canvasRefusalEditableSessions.has(session) && isOpenDocument(session.document) &&
+          canvasSessionForCommand() === session && !session.inFlightCanvasHistory &&
+          session.document.version === request.documentVersion && session.authoritativeDocumentVersion === request.documentVersion &&
+          surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, request.incarnationId) &&
+          canvasRefusalGateFor(session, request.reason) === request.gate &&
+          (request.reason === "overlap" || canvasRefusalGateFor(session, "overlap") === undefined);
+        if (message.current !== true || !isCurrent()) {
+          requests.delete(message.requestId);
+          return;
+        }
+        request.answering = true;
+        if (request.reason === "missing-dependency") {
+          const proof = request.missingProof;
+          const missing = proof?.isCurrent() && await proof.confirmMissing().catch(() => false);
+          if (canvasRefusalRequests.get(session) !== requests || requests.get(message.requestId) !== request) return;
+          requests.delete(message.requestId);
+          if (!missing || !isCurrent() || !proof?.isCurrent()) return;
+        } else requests.delete(message.requestId);
+        const key = request.reason === "overlap" ? "canvas.refusalOverlap" : request.reason === "missing-dependency"
+          ? "canvas.sourceDefinitionMissingDependency" : "canvas.refusalPrivateModule";
         void vscode.window.showErrorMessage(canvasPresentationTextFor(key, extensionDisplayLanguage()));
         return;
       }
@@ -4022,6 +4099,7 @@ export const activate = (
         }
         coordinatePointCreationModeRuns.delete(session);
         session.authoritativeDocumentVersion = null;
+        updateCanvasMissingDefinitionContext();
         session.pendingCanvasFocus = null;
         session.pendingCoordinatePointCreationStart = null;
         if (session.canvasOpenCapture) {
@@ -5053,6 +5131,14 @@ export const activate = (
       // The provisional menu owns this invocation even if focus or Source
       // authority prevents showing a reason. Never enqueue ordinary F12.
       if (context === undefined) requestCanvasRefusal(session, "source-definition", "overlap");
+      return;
+    }
+    // A settled missing graph never grants a navigation request, including a stale
+    // enablement or a refusal that becomes ineligible while its proof is checked.
+    const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+    if (publication?.status === "current" && !publication.graph.valid &&
+        publication.graph.edges.some(edge => edge.status === "failed" && edge.failureReason === "missing")) {
+      if (context === undefined) requestCanvasRefusal(session, "source-definition", "missing-dependency");
       return;
     }
     const captured = context && typeof context === "object" ? context as Record<string, unknown> : undefined;

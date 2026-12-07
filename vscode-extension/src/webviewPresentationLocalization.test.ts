@@ -6,7 +6,18 @@ import {
 } from "./webviewPresentationLocalization";
 import { webviewPresentationTextFor } from "../../src/vscode/webviewPresentation";
 
+import { canvasPresentationTextFor } from "./canvasPresentationLocalization";
+
 describe("Webview presentation localization", () => {
+  it("localizes the Host's missing-dependency definition refusal independently of dirty dependencies", () => {
+    const key = "canvas.sourceDefinitionMissingDependency";
+    expect(canvasPresentationTextFor(key, "en")).toBe(
+      "nuinuiCAD: Cannot go to Source because a dependency file is missing. Restore the missing file and try again."
+    );
+    expect(canvasPresentationTextFor(key, "ja-JP")).toBe(
+      "nuinuiCAD: 依存ファイルが見つからないため、Sourceへ移動できません。ファイルを復元してから再試行してください。"
+    );
+  });
   it("has complete Japanese and English text for every surface Source fallback category", () => {
     const keys = [
       "surfaceFeedback.fallbackReason.documentNotOpen",

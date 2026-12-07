@@ -4156,6 +4156,10 @@ describe("VS Code production document lifecycle", () => {
     const host = createVscodeModuleMultiDocumentHost();
     const resolveDefinition = vi.spyOn(host, "canvasSourceDefinitionFor");
     const graphPreflight = vi.spyOn(host, "isCanvasGraphCommitAuthorityCurrent");
+    const captureMissing = vi.spyOn(host, "captureCanvasMissingDefinition");
+    const readOwner = host as unknown as { readSavedSnapshot(uri: vscode.Uri): Promise<unknown> };
+    const actualRead = readOwner.readSavedSnapshot.bind(readOwner);
+    const savedReads = vi.spyOn(readOwner, "readSavedSnapshot");
     const previousApi = vscodeWebviewApi();
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -4258,7 +4262,7 @@ describe("VS Code production document lifecycle", () => {
         return current.snapshot.graph;
       });
       const settleAsync = async () => act(async () => { await Promise.all([...pending]); });
-      const chooseTarget = async () => {
+      const chooseTarget = async (point = fixture.point) => {
         await vi.waitFor(() => {
           if (fixture.id !== "generated control") {
             expect(renderedPoint(drawPoint)).toBe(true);
@@ -4271,7 +4275,7 @@ describe("VS Code production document lifecycle", () => {
               eligible?.has(shape.elementId)));
           expect(ready, "generated target is visibly evaluated and eligible").toBe(true);
         });
-        const { x, y } = targetScreen();
+        const { x, y } = worldToScreen(point, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
         await act(async () => {
           fireEvent.pointerDown(viewport, { clientX: x, clientY: y, pointerId: 2044, button: 0, buttons: 1 });
           fireEvent.pointerUp(viewport, { clientX: x, clientY: y, pointerId: 2044, button: 0, buttons: 0 });
@@ -4282,7 +4286,8 @@ describe("VS Code production document lifecycle", () => {
           expect(useCadUiStore.getState().selectionSubject.kind).toBe("generated");
         } else {
           await vi.waitFor(() => expect(gates()).toMatchObject({ ordinary: true, generated: false, key: true, palette: true }));
-          expect(renderedPoint(selectedRing), "positive exact-position ring before deletion").toBe(true);
+          expect(pointNodes(selectedRing).some(node => Math.abs(node.x - x) < 0.1 && Math.abs(node.y - y) < 0.1),
+            "selected point at the actual target position").toBe(true);
         }
       };
       const dispatch = async (admitted: boolean) => {
@@ -4336,6 +4341,9 @@ describe("VS Code production document lifecycle", () => {
       })]);
       await vi.waitFor(() => expect(gates()).toMatchObject({ ordinary: false, generated: false }));
       await settleAsync();
+      expect(captureMissing).not.toHaveBeenCalled();
+      const beforeExplicitReads = savedReads.mock.calls.length;
+      const beforeExplicitRust = outgoing.filter(message => message.type === "rustEvaluationResponse").length;
       expect(gates().overlap).toBe(false);
       const displayedAfterDeletion = {
         point: renderedPoint(drawPoint), ring: renderedPoint(selectedRing),
@@ -4366,14 +4374,88 @@ describe("VS Code production document lifecycle", () => {
           ["nuinuiCAD: Cannot go to Source because a dependency file is missing. Restore the missing file and try again."]
         ]);
       }
+      expect(savedReads.mock.calls.slice(beforeExplicitReads).map(([uri]) => uri.fsPath)).toEqual([libraryPath, libraryPath]);
+      const settledEvidence = { ...before, notices: before.notices + 2 };
+      const lastAnswer = incoming.findLast(message => message.type === "canvasOperationRefusalChecked");
+      expect(lastAnswer).toMatchObject({ current: true });
+      await inbound(lastAnswer!);
+      expect(evidence()).toEqual(settledEvidence);
+      const offered = incoming.findLast(message => message.type === "canvasMissingDefinitionDisplay" && message.display !== null);
+      if (offered?.type !== "canvasMissingDefinitionDisplay") throw new Error("Missing the real renderer offer");
+      // Real pinned drawing: hiding the selected layer withdraws only the refusal
+      // gate, and replaying the previous offer cannot bring it back.
+      await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility('source-layer:builtin:default'); });
+      await vi.waitFor(() => expect(gates()).toMatchObject({ feedback: false, key: false, palette: false }));
+      expect(renderedPoint(selectedRing)).toBe(false);
+      await inbound(offered);
+      expect(gates().feedback).toBe(false);
+      await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility('source-layer:builtin:default'); });
+      await vi.waitFor(() => expect(gates().feedback).toBe(true));
+      expect(renderedPoint(selectedRing)).toBe(true);
+      expect(savedReads).toHaveBeenCalledTimes(beforeExplicitReads + 2);
+      expect(outgoing.filter(message => message.type === "rustEvaluationResponse")).toHaveLength(beforeExplicitRust);
+
+      const duringSavedRead = async (change: () => Promise<void>, read = actualRead) => {
+        let release!: () => void;
+        const blocked = new Promise<void>(resolve => { release = resolve; });
+        const prior = savedReads.mock.calls.length;
+        savedReads.mockImplementationOnce(async uri => { await blocked; return read(uri); });
+        try {
+          expect(gates().feedback).toBe(true);
+          await act(async () => { void commandHandlerFor(command)!(); });
+          await vi.waitFor(() => expect(savedReads).toHaveBeenCalledTimes(prior + 1));
+          const answering = incoming.findLast(message => message.type === "canvasOperationRefusalChecked");
+          expect(answering).toMatchObject({ current: true });
+          await inbound(answering!);
+          expect(savedReads).toHaveBeenCalledTimes(prior + 1);
+          await change();
+        } finally {
+          release();
+          await settleAsync();
+        }
+        expect(evidence()).toEqual(settledEvidence);
+      };
+      // Delayed watcher: restoration during the explicit saved-file read
+      // cannot produce a missing notice or fall into normal navigation.
+      await duringSavedRead(async () => { await rename(renamedPath, libraryPath); });
+      await rename(libraryPath, renamedPath);
+      // Unknown I/O is not FileNotFound, even with an older missing publication.
+      await duringSavedRead(async () => undefined, async () => { throw Object.assign(new Error("unreadable"), { code: "EACCES" }); });
+      // Temporary panel focus loss and return still retire that invocation.
+      await duringSavedRead(async () => {
+        await act(async () => { panel!.active = false; emitPanelViewState(panel!); });
+        expect(gates().feedback).toBe(false);
+        await act(async () => { panel!.active = true; emitPanelViewState(panel!); });
+        expect(gates().feedback).toBe(true);
+      });
+      await duringSavedRead(async () => {
+        await act(async () => {
+          await inbound({ type: "webviewEditableFocus", focused: true });
+        });
+        expect(gates()).toMatchObject({ feedback: false, key: false, palette: false });
+        await act(async () => {
+          await inbound({ type: "webviewEditableFocus", focused: false });
+        });
+        expect(gates().feedback).toBe(true);
+      });
+      await duringSavedRead(async () => {
+        await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility('source-layer:builtin:default'); });
+        await vi.waitFor(() => expect(gates().feedback).toBe(false));
+        await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility('source-layer:builtin:default'); });
+        await vi.waitFor(() => expect(gates().feedback).toBe(true));
+      });
+
       expect(doc.version).toBe(1);
       expect(doc.getText()).toBe(source);
       expect(editor.selection).toBe(caret);
       expect(useCadUiStore.getState().selectedElementId).toBe(initialId);
 
-      await rename(renamedPath, libraryPath);
-      await act(async () => { watcher!.create!(vscode.Uri.file(libraryPath)); });
-      await graphFor(true);
+      await duringSavedRead(async () => {
+        await rename(renamedPath, libraryPath);
+        await act(async () => { watcher!.create!(vscode.Uri.file(libraryPath)); });
+        await graphFor(true);
+        await vi.waitFor(() => expect(gates().feedback).toBe(false));
+      });
       await chooseTarget();
       const recovered = evidence();
       await dispatch(gates().key);
@@ -4382,6 +4464,14 @@ describe("VS Code production document lifecycle", () => {
       if (fixture.id === "D02") {
         const target = await host.provideDefinition(native, doc.positionAt(fixture.targetOffset(source)) as vscode.Position);
         expect(target).toMatchObject({ handled: true, value: [{ targetUri: { fsPath: libraryPath } }] });
+        await chooseTarget({ x: 50, y: 10 });
+        await dispatch(gates().key);
+        const callerB = source.indexOf("Panel(x: 50)");
+        await vi.waitFor(() => expect(editor.selection.active).toEqual(doc.positionAt(callerB)));
+        const targetB = await host.provideDefinition(native, doc.positionAt(callerB) as vscode.Position);
+        expect(targetB).toMatchObject({ handled: true, value: [{ targetUri: { fsPath: libraryPath } }] });
+        expect(evidence().notices).toBe(recovered.notices);
+        await chooseTarget();
       }
       // Isolate the pre-watcher race from the settled-graph feedback gate.
       expect((await graphFor(true)).valid).toBe(true);
@@ -4403,7 +4493,8 @@ describe("VS Code production document lifecycle", () => {
       } else {
         expect(preWatcherResolution).toEqual({ handled: true, value: undefined });
         expect(evidence()).toMatchObject({
-          requests: beforeRace.requests + 1, opens: beforeRace.opens, shows: beforeRace.shows, edits: beforeRace.edits
+          requests: beforeRace.requests + 1, opens: beforeRace.opens, shows: beforeRace.shows,
+          edits: beforeRace.edits, notices: beforeRace.notices
         });
       }
       expect(doc.getText()).toBe(source);

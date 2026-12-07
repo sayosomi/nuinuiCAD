@@ -284,6 +284,13 @@ export type VscodeCanvasTextInsertion = {
   insertedText: string;
 };
 
+export type CanvasMissingDefinitionDisplay = {
+  hostDocumentUri: string;
+  graphRevision: number;
+  sourceRevision: number;
+  documentEpoch: number;
+};
+
 export type VscodeToExtensionMessage =
   | CanvasReferenceCopyFromWebview
   | VscodeWebviewReady
@@ -291,6 +298,8 @@ export type VscodeToExtensionMessage =
   | VscodeSurfaceFeedbackIncarnationAcknowledgement
   | { type: "webviewEditableFocus"; focused: boolean }
   | { type: "canvasOverlapFocusWatch"; documentVersion: number; incarnationId: string; menuToken: number; active: boolean }
+  | { type: "canvasMissingDefinitionDisplay"; documentVersion: number; incarnationId: string; gate: number;
+      display: CanvasMissingDefinitionDisplay | null }
   | { type: "canvasOperationRefusalChecked"; requestId: number; documentVersion: number; incarnationId: string; current: boolean }
   | {
       type: "canvasCoordinatePointCreationState";
@@ -459,7 +468,7 @@ export type ExtensionToVscodeMessage =
   | { type: "focusCanvas"; requestId: number }
   | { type: "canvasOverlapFocusLost"; documentVersion: number; incarnationId: string; menuToken: number }
   | { type: "canvasOperationRefusalCheck"; requestId: number; documentVersion: number; incarnationId: string;
-      reason: "overlap" | "private-module"; operation: "copy" | "source-definition"; gate: number }
+      reason: "overlap" | "private-module" | "missing-dependency"; operation: "copy" | "source-definition"; gate: number }
   | {
       type: "canvasHistoryResult";
       direction: "undo" | "redo";
