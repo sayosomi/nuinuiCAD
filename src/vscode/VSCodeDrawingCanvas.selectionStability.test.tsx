@@ -1494,6 +1494,69 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(lefts).toEqual([92, 125, 265, 281, 308]);
     expect(useCadUiStore.getState().canvasViewport).toEqual(originalViewport);
 
+    const leftTarget = cases[0]!;
+    const rightTarget = cases.at(-1)!;
+    const proofFor = (id: string) => post.mock.calls.map(([message]) => message).reverse().find(
+      (message): message is Extract<CanvasReferenceCopyFromWebview, { type: "canvasReferenceCopyProof"; identity: CanvasReferenceCopyIdentity }> =>
+        message.type === "canvasReferenceCopyProof" && message.identity?.runtimeElementId === id
+    );
+    const popupForSelection = async (requestId: number, expected: [string, string], rightClickOther = false) => {
+      await waitFor(() => expect(proofFor(leftTarget.id)?.localLeaves?.length).toBeGreaterThan(1));
+      const proof = proofFor(leftTarget.id)!;
+      const before = useCadUiStore.getState();
+      const documentBefore = useCadDocumentStore.getState();
+      const writes = post.mock.calls.filter(([message]) => message.type === "canvasReferenceCopyLeaf").length;
+      act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+        type: "canvasReferenceCopyProofResult", generation: proof.generation, leaves: proof.localLeaves!,
+      }));
+      if (rightClickOther) {
+        // The other circle is actually rendered at the right-click location.
+        const other = [...viewport.querySelectorAll<SVGCircleElement>(".drawing-overlay circle")]
+          .find(circle => circle.getAttribute("cx") === "420" && circle.getAttribute("cy") === "120");
+        expect(other).toBeDefined();
+        fireEvent.contextMenu(other!, { button: 2, clientX: 420, clientY: 120 });
+        expect(useCadUiStore.getState().selectedElementId).toBe(leftTarget.id);
+        expect(proofFor(leftTarget.id)?.generation).toBe(proof.generation);
+      }
+      act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+        type: "canvasReferenceCopyOpen", generation: proof.generation, requestId
+      }));
+      const popup = view.container.querySelector<HTMLElement>(".reference-pick-candidate-tree");
+      expect([popup?.style.left, popup?.style.top]).toEqual(expected);
+      fireEvent.keyDown(screen.getByRole("tree"), { key: "Escape" });
+      expect(view.container.querySelector(".reference-pick-candidate-tree")).toBeNull();
+      expect(useCadUiStore.getState().selectedElementIds).toBe(before.selectedElementIds);
+      expect(useCadUiStore.getState().canvasViewport).toBe(before.canvasViewport);
+      expect(useCadDocumentStore.getState().sourceText).toBe(documentBefore.sourceText);
+      expect(useCadDocumentStore.getState().past).toBe(documentBefore.past);
+      expect(useCadDocumentStore.getState().selectionPast).toBe(documentBefore.selectionPast);
+      expect(post.mock.calls.filter(([message]) => message.type === "canvasReferenceCopyLeaf")).toHaveLength(writes);
+    };
+
+    // Authored left center=(80,120), confirmed hit=(83,120). A right-click
+    // on the actual right circle at (420,120) must not steal its anchor.
+    await act(async () => clickRenderedGeometry(viewport, { clientX: 83, clientY: 120 }, 260));
+    expect(useCadUiStore.getState().selectedElementId).toBe(leftTarget.id);
+    await popupForSelection(390, ["95px", "132px"], true);
+
+    // Keep exactly the same selection; now its center=(206,104), distinct
+    // from both old screen pixels and a reprojected off-center click.
+    act(() => useCadUiStore.getState().setCanvasViewport({ panX: 160, panY: 0, zoom: 1.2 }));
+    expect(useCadUiStore.getState().selectedElementId).toBe(leftTarget.id);
+    await popupForSelection(391, ["218px", "116px"]);
+
+    // A new click at (209,104) is accepted, but focus/selection history can
+    // select another figure and return to the same ID without a new click.
+    await act(async () => clickRenderedGeometry(viewport, { clientX: 209, clientY: 104 }, 261));
+    await popupForSelection(392, ["221px", "116px"]);
+    const oldGeneration = proofFor(leftTarget.id)!.generation;
+    await act(async () => {
+      useCadUiStore.getState().setSelectedElementId(rightTarget.id);
+      useCadUiStore.getState().setSelectedElementId(leftTarget.id);
+    });
+    await waitFor(() => expect(proofFor(leftTarget.id)!.generation).toBeGreaterThan(oldGeneration));
+    await popupForSelection(393, ["218px", "116px"]);
+
     const target = cases[0]!;
     await act(async () => useCadUiStore.getState().setSelectedElementId(target.id));
     act(() => useCadUiStore.getState().setCanvasViewport({ panX: -100, panY: 10, zoom: 1.3 }));
