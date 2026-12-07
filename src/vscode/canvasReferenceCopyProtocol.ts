@@ -65,13 +65,17 @@ export type CanvasReferenceCopyFromWebview =
       identity: CanvasReferenceCopyIdentity;
       /** Local proof only. Imported graph leaves must be computed by the Host. */
       localLeaves?: readonly CanvasReferenceCopyLeaf[];
+      /** Refusal evidence is never a copy leaf. Local ownership is proved by
+       * the exact Webview frame; graph ownership is verified by the Host. */
+      localPrivateModule?: true;
+      graphPrivateTemplateId?: string;
     }
   | { type: "canvasReferenceCopyLeaf"; requestId: number; generation: number; leafKey: string }
   | { type: "canvasReferenceCopyConfirmed"; requestId: number; generation: number; leafKey: string }
   | { type: "canvasReferenceCopyCancel"; requestId: number; generation: number };
 
 export type CanvasReferenceCopyToWebview =
-  | { type: "canvasReferenceCopyProofResult"; generation: number; leaves: readonly CanvasReferenceCopyLeaf[]; unverified?: true }
+  | { type: "canvasReferenceCopyProofResult"; generation: number; leaves: readonly CanvasReferenceCopyLeaf[]; unverified?: true; privateModule?: true }
   | { type: "canvasReferenceCopyOpen"; requestId: number; generation: number }
   | { type: "canvasReferenceCopyConfirm"; requestId: number; generation: number; leafKey: string }
   | { type: "canvasReferenceCopyFinish"; requestId: number; generation: number };

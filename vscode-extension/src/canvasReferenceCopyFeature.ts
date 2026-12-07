@@ -38,6 +38,7 @@ export const createCanvasReferenceCopyFeature = ({
   availabilityChanged: () => void;
 }) => {
   let proof: Proof | null = null;
+  let privateRefusal: CanvasReferenceCopyIdentity | null = null;
   let invocation: Invocation | null = null;
   let generation = -1;
   let nextId = 1;
@@ -49,6 +50,7 @@ export const createCanvasReferenceCopyFeature = ({
   const retire = (): void => {
     retired = true;
     proof = null;
+    privateRefusal = null;
     invocation = null;
   };
 
@@ -62,15 +64,17 @@ export const createCanvasReferenceCopyFeature = ({
   const invalidate = (): void => {
     if (retired) return;
     proof = null;
+    privateRefusal = null;
     finish();
     availabilityChanged();
   };
   const canPublish = (next: number): boolean => !retired && Number.isSafeInteger(next) && next > generation;
-  const publish = (next: number, identity: CanvasReferenceCopyIdentity | null, leaves: readonly CanvasReferenceCopyLeaf[]): readonly CanvasReferenceCopyLeaf[] | null => {
+  const publish = (next: number, identity: CanvasReferenceCopyIdentity | null, leaves: readonly CanvasReferenceCopyLeaf[], privateModule = false): readonly CanvasReferenceCopyLeaf[] | null => {
     if (!canPublish(next)) return null;
     generation = next;
     finish();
     proof = null;
+    privateRefusal = null;
     if (identity?.generation === next && validCanvasReferenceCopyGeneratedIdentity(identity) && current(identity)) {
       const byKey = new Map<string, CanvasReferenceCopyLeaf>();
       for (const leaf of leaves) {
@@ -83,12 +87,15 @@ export const createCanvasReferenceCopyFeature = ({
         if (leaf.key === key) byKey.set(key, leaf);
       }
       if (byKey.size) proof = { identity, leaves: byKey };
+      else if (privateModule && !identity.staleGraph) privateRefusal = identity;
     }
     availabilityChanged();
     return proof ? [...proof.leaves.values()] : [];
   };
   const availableGeneration = (): number | undefined =>
     proof && current(proof.identity) ? proof.identity.generation : undefined;
+  const privateRefusalGeneration = (): number | undefined =>
+    privateRefusal && current(privateRefusal) ? privateRefusal.generation : undefined;
   const isCurrent = (request: Invocation): boolean =>
     !retired && invocation === request && proof === request.proof && active() && current(request.proof.identity);
   const awaitGraph = async (request: Invocation): Promise<boolean> => {
@@ -162,5 +169,5 @@ export const createCanvasReferenceCopyFeature = ({
       }
     }
   };
-  return { canPublish, publish, invalidate, retire, reset: () => { generation = -1; invalidate(); }, cancel: () => finish(), availableGeneration, open, receive };
+  return { canPublish, publish, invalidate, retire, reset: () => { generation = -1; invalidate(); }, cancel: () => finish(), availableGeneration, privateRefusalGeneration, open, receive };
 };

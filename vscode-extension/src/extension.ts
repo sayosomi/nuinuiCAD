@@ -1,3 +1,4 @@
+import { isPrivateModuleReferenceOrigin } from "../../src/model/moduleSemanticCandidateBoundary";
 import {
   validCanvasGeneratedSelectionProof, type CanvasGeneratedSelectionProof
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
@@ -711,6 +712,14 @@ export const activate = (
   const surfaceFeedbackDiagnostics = new SurfaceFeedbackDiagnostics((key, parameters) =>
     webviewPresentationTextFor(key, extensionDisplayLanguage(), parameters));
   const operationFailureEventsBySession = new WeakMap<DocumentSession, Set<string>>();
+  type CanvasRefusalReason = "overlap" | "private-module";
+  type CanvasRefusalOperation = "copy" | "source-definition";
+  type CanvasRefusalRequest = { reason: CanvasRefusalReason; operation: CanvasRefusalOperation; gate: number; documentVersion: number; incarnationId: string };
+  const canvasOverlapWatchBySession = new WeakMap<DocumentSession, Extract<VscodeToExtensionMessage, { type: "canvasOverlapFocusWatch" }>>();
+  const canvasRefusalEditableSessions = new WeakSet<DocumentSession>();
+  const canvasRefusalRequests = new WeakMap<DocumentSession, Map<number, CanvasRefusalRequest>>();
+  let nextCanvasRefusalRequest = 1;
+
   const terminatedRustProcesses = new WeakSet<RustEvaluationProcess>();
   const rustProcessOwner = new RustEvaluationProcessOwner(onTerminated => {
     const process = new RustEvaluationProcess(rustBinaryPath(context), { onTerminated: () => {
@@ -1068,11 +1077,52 @@ export const activate = (
       sessions.get(session.documentUri, "canvas") === session && session.panel.visible
     );
 
+  const canvasRefusalGateFor = (session: DocumentSession, reason: CanvasRefusalReason): number | undefined => {
+    if (reason === "private-module") return session.referenceCopy?.privateRefusalGeneration();
+    if (reason !== "overlap") return undefined;
+    const watch = canvasOverlapWatchBySession.get(session);
+    return watch?.active && watch.documentVersion === session.document.version &&
+      surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, watch.incarnationId)
+      ? watch.menuToken : undefined;
+  };
+
+  const requestCanvasRefusal = (session: DocumentSession, operation: CanvasRefusalOperation, reason: CanvasRefusalReason): boolean => {
+    const gate = canvasRefusalGateFor(session, reason);
+    const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+    const documentVersion = session.document.version;
+    if (gate === undefined || !incarnationId || !session.panel.active || !session.panel.visible ||
+        canvasRefusalEditableSessions.has(session) || !isOpenDocument(session.document) || session.inFlightCanvasHistory || session.authoritativeDocumentVersion !== documentVersion) return false;
+    const requests = canvasRefusalRequests.get(session) ?? new Map<number, CanvasRefusalRequest>();
+    canvasRefusalRequests.set(session, requests);
+    for (const [id, request] of requests) {
+      if (request.documentVersion !== documentVersion || request.incarnationId !== incarnationId ||
+          canvasRefusalGateFor(session, request.reason) !== request.gate) requests.delete(id);
+    }
+    if (requests.size >= 32) return true;
+    const requestId = nextCanvasRefusalRequest++;
+    const request = { reason, operation, gate, documentVersion, incarnationId };
+    requests.set(requestId, request);
+    void Promise.resolve(session.panel.webview.postMessage({
+      type: "canvasOperationRefusalCheck", requestId, ...request
+    } satisfies ExtensionToVscodeMessage)).then(delivered => {
+      if (!delivered) requests.delete(requestId);
+    }, () => requests.delete(requestId));
+    return true;
+  };
+
   const updateCanvasReferenceCopyContext = (): void => {
     const session = canvasSessionForCommand();
     void vscode.commands.executeCommand(
       "setContext", "nuinuiCAD.canvasCanCopyReference",
       session?.referenceCopy?.availableGeneration() !== undefined
+    );
+    void vscode.commands.executeCommand(
+      "setContext", "nuinuiCAD.canvasCanExplainOverlap",
+      Boolean(session && canvasRefusalGateFor(session, "overlap") !== undefined)
+    );
+    void vscode.commands.executeCommand(
+      "setContext", "nuinuiCAD.canvasCanExplainPrivateCopy",
+      Boolean(session && canvasRefusalGateFor(session, "private-module") !== undefined)
     );
   };
 
@@ -3768,6 +3818,8 @@ export const activate = (
       const watch = overlapFocusWatch;
       if (!watch || panel.active || (!vscode.window.state?.focused && panel.visible)) return;
       overlapFocusWatch = null;
+      // Keep the command gate until the Webview retires this menu. Sending a
+      // focus-loss message does not mean it has reached the renderer yet.
       if (watch.documentVersion !== session.document.version ||
           !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, watch.incarnationId)) return;
       void panel.webview.postMessage({
@@ -3778,7 +3830,11 @@ export const activate = (
     session.disposables.push(panel.onDidChangeViewState(() => {
       if (!isCurrentCanvasSession()) return;
       observeGeneratedDefinitionFocus(panel);
-      if (!panel.active) session.referenceCopy?.cancel();
+      if (!panel.active) {
+        session.referenceCopy?.cancel();
+        canvasRefusalRequests.delete(session);
+        canvasRefusalEditableSessions.delete(session);
+      }
       notifyOverlapFocusLost();
       syncCanvasVisibility(session);
       updateActiveCanvasTabContext();
@@ -3803,7 +3859,33 @@ export const activate = (
         if (message.menuToken < priorToken || (message.menuToken === priorToken && message.active)) return;
         latestOverlapFocusToken = { incarnationId: message.incarnationId, menuToken: message.menuToken };
         overlapFocusWatch = message.active ? message : null;
+        if (message.active) canvasOverlapWatchBySession.set(session, message);
+        else canvasOverlapWatchBySession.delete(session);
         notifyOverlapFocusLost();
+        updateCanvasReferenceCopyContext();
+        return;
+      }
+      if (message.type === "webviewEditableFocus") {
+        if (message.focused === true) {
+          canvasRefusalEditableSessions.add(session);
+          canvasRefusalRequests.delete(session);
+        } else if (message.focused === false) canvasRefusalEditableSessions.delete(session);
+        return;
+      }
+      if (message.type === "canvasOperationRefusalChecked") {
+        const requests = canvasRefusalRequests.get(session);
+        const request = requests?.get(message.requestId);
+        if (!request || request.incarnationId !== message.incarnationId || request.documentVersion !== message.documentVersion) return;
+        requests!.delete(message.requestId);
+        if (message.current !== true || !session.panel.active || !session.panel.visible ||
+            canvasRefusalEditableSessions.has(session) || !isOpenDocument(session.document) ||
+            canvasSessionForCommand() !== session || session.inFlightCanvasHistory ||
+            session.document.version !== request.documentVersion || session.authoritativeDocumentVersion !== request.documentVersion ||
+            !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, request.incarnationId) ||
+            canvasRefusalGateFor(session, request.reason) !== request.gate ||
+            (request.reason === "private-module" && canvasRefusalGateFor(session, "overlap") !== undefined)) return;
+        const key = request.reason === "overlap" ? "canvas.refusalOverlap" : "canvas.refusalPrivateModule";
+        void vscode.window.showErrorMessage(canvasPresentationTextFor(key, extensionDisplayLanguage()));
         return;
       }
       if (isVscodeSurfaceCompilerFailure(message)) {
@@ -4127,7 +4209,9 @@ export const activate = (
         if (identity.incarnationId !== message.incarnationId || !session.referenceCopy.canPublish(message.generation)) return;
         // Admission and publish stay synchronous; publish still validates freshness
         // after leaf construction. Replay must not reconstruct graph candidates.
-        let leaves = identity.graph || identity.staleGraph ? [] : message.localLeaves ?? [];
+        let privateModule = message.localPrivateModule === true &&
+          !identity.graph && !identity.staleGraph && !identity.generated && !message.localLeaves?.length;
+        let leaves = identity.graph || identity.staleGraph || message.localPrivateModule ? [] : message.localLeaves ?? [];
         if (identity.staleGraph && !message.localLeaves && canvasReferenceCopyIdentityIsCurrent(session, identity)) {
           const stale = currentStaleCanvasReferenceCopy(session, identity);
           const document = stale?.continuity.oldCompiled.document;
@@ -4164,8 +4248,24 @@ export const activate = (
                 evaluation, showCanvasPoints: true
               }, indexGeneratedCanvasSelection({ elements: document.elements, evaluation, frame: {} }));
             }
+            const templateId = message.graphPrivateTemplateId;
+            const native = templateId ? currentNativeGeneratedSelection(session) : null;
+            const originId = templateId ?? identity.runtimeElementId;
+            const owner = compiled.moduleMaterialization?.originByRuntimeElementId.get(originId);
+            if (!generated && owner?.kind === "moduleBody" &&
+                owner.sourceDocumentId === identity.graph.sourceDocumentId &&
+                owner.sourceStatementId === identity.graph.sourceStatementId &&
+                JSON.stringify(owner.instancePath) === JSON.stringify(identity.graph.instancePath) &&
+                evaluation.computedGeometry.has(identity.runtimeElementId) &&
+                (!templateId || (native?.generatedElementId === identity.runtimeElementId &&
+                    native.templateElementId === templateId && native.graph?.evaluationRequestId === identity.graph.evaluationRequestId))) {
+              privateModule = isPrivateModuleReferenceOrigin(originId, {
+                moduleMaterialization: compiled.moduleMaterialization, moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
+                moduleRuntimeContext: compiled.moduleRuntimeContext
+              });
+            }
             const selectionInput = { compiled, evaluation, selectedElementId: identity.runtimeElementId };
-            const candidate = generated
+            const candidate = privateModule || templateId ? null : generated
               ? result.generatedEligibility && referencePickCandidateForSelectedGeneratedOccurrence({
                   ...selectionInput, eligibleOccurrences: result.generatedEligibility
                 })
@@ -4187,11 +4287,12 @@ export const activate = (
             }
           }
         }
-        const acceptedLeaves = session.referenceCopy.publish(message.generation, identity, leaves);
+        const acceptedLeaves = session.referenceCopy.publish(message.generation, identity, leaves, privateModule);
         if (acceptedLeaves !== null) {
           void panel.webview.postMessage({
             type: "canvasReferenceCopyProofResult", generation: message.generation, leaves: acceptedLeaves,
-            ...(identity.staleGraph && acceptedLeaves.length ? { unverified: true as const } : {})
+            ...(identity.staleGraph && acceptedLeaves.length ? { unverified: true as const } : {}),
+            ...(session.referenceCopy.privateRefusalGeneration() === message.generation ? { privateModule: true as const } : {})
           } satisfies ExtensionToVscodeMessage);
         }
         return;
@@ -4873,6 +4974,12 @@ export const activate = (
       session.inFlightCanvasHistory !== null ||
       canvasHistoryHandoffSession !== null
     ) return;
+    if (canvasRefusalGateFor(session, "overlap") !== undefined) {
+      // The provisional menu owns this invocation even if focus or Source
+      // authority prevents showing a reason. Never enqueue ordinary F12.
+      if (context === undefined) requestCanvasRefusal(session, "source-definition", "overlap");
+      return;
+    }
     const captured = context && typeof context === "object" ? context as Record<string, unknown> : undefined;
     const menuGeneration = captured?.["nuinuiCAD.canvasGeneratedSelectionGeneration"];
     const generated = currentNativeGeneratedSelection(session);
@@ -5014,7 +5121,14 @@ export const activate = (
   const copyCanvasReferenceCommand = vscode.commands.registerCommand("nuinuiCAD.copyCanvasReference", (context?: unknown) => {
     const session = canvasSessionForCommand();
     if (!session?.referenceCopy || benchmarkConfig) return;
-    if (context === undefined) return session.referenceCopy.open();
+    if (context === undefined) {
+      if (canvasRefusalGateFor(session, "overlap") !== undefined) {
+        requestCanvasRefusal(session, "copy", "overlap");
+        return;
+      }
+      if (requestCanvasRefusal(session, "copy", "private-module")) return;
+      return session.referenceCopy.open();
+    }
     if (typeof context !== "object" || context === null || !("webviewSection" in context) ||
       (context.webviewSection !== "element" && context.webviewSection !== "staleReferenceCopy") ||
       !("nuinuiCAD.canvasReferenceCopyGeneration" in context) ||

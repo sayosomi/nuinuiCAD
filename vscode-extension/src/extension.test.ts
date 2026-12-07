@@ -2562,6 +2562,9 @@ describe("VS Code production document lifecycle", () => {
 
   it.each([
     { name: "#1761 imported", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
+    { name: "#2053 ordinary local Module", imported: false, generated: false, identityOnly: false, localModule: true, rootOnly: false, expected: ["Root::Out"] },
+    { name: "#2053 ordinary overlap", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Straight"] },
+    { name: "#2053 generated overlap", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
     { name: "#1797 generated local", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated identity-only (graph before Rust)", imported: false, generated: true, identityOnly: true, rustBeforeGraph: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
@@ -2569,7 +2572,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated local Module", imported: false, generated: true, identityOnly: false, localModule: true, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated root-only graph", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, expected }) => {
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const rootPath = join(folder, "root.nui");
     const libraryPath = join(folder, "library.nui");
@@ -2579,7 +2582,18 @@ describe("VS Code production document lifecycle", () => {
       "  for i in range(min: 0, max: 2, step: 1, showGenerated: true) carry xpos: number = 10 {",
       "    line PrivateMark = segment(start: (xpos, y), end: (xpos, y + 10))",
       "    next xpos = xpos + 10", "  }", "}", ""
-    ].join("\n") : "nui 1\nexport module M(y: number) {\n  export line Out = segment(start: (0, y), end: (10, y))\n}\n";
+    ].join("\n") : [
+      "nui 1", "export module M(y: number) {",
+      "  export line Out = segment(start: (0, y), end: (10, y))",
+      "  line Hidden = segment(start: (0, y + 7), end: (10, y + 7))", "}", ""
+    ].join("\n");
+    const ordinaryProbeLines = overlapProbe ? [
+      "line OA = segment(start: (0, -20), end: (10, -20))", "line OB = segment(start: (0, -20), end: (10, -20))"
+    ] : [];
+    const generatedProbeLines = overlapProbe ? [
+      "for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  line Over = segment(start: (55, -20), end: (55, -10))", "}"
+    ] : [];
     const source = generated ? [
       "nui 1", ...(imported || identityOnly || rootOnly ? ['import "./library.nui" as lib'] : []),
       ...(imported ? ['import "./facade.nui" as facade', "instance Private = lib::M(y: 40)", "instance Other = facade::M(y: 70)"] : []),
@@ -2587,12 +2601,15 @@ describe("VS Code production document lifecycle", () => {
       ...(rootOnly ? ["const settings: lib::SeamSettings = lib::SeamSettings(width: 10)"] : []),
       "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
       rootOnly ? "  line Mark = segment(start: (i, 0), end: (i, settings.width))" :
-        "  line Mark = segment(start: (i, 0), end: (i, 10))", "}", ""
+        "  line Mark = segment(start: (i, 0), end: (i, 10))", "}", ...generatedProbeLines, ""
     ].join("\n") : imported ? [
       "nui 1", 'import "./library.nui" as lib', "instance Root = lib::M(y: 0)",
       "group G1 {", "  instance I = lib::M(y: 20)", "}",
       "group G2 {", "  instance I = lib::M(y: 40)", "}", ""
-    ].join("\n") : "nui 1\nline Straight = segment(start: (0, 0), end: (10, 0))\n";
+    ].join("\n") : localModule ? [
+      "nui 1", library.split("\n").slice(1).join("\n").replace("export module", "module"),
+      "instance Root = M(y: 0)", ""
+    ].join("\n") : ["nui 1", "line Straight = segment(start: (0, 0), end: (10, 0))", ...ordinaryProbeLines, ""].join("\n");
     const graphHost = createVscodeModuleMultiDocumentHost();
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
@@ -2691,6 +2708,10 @@ describe("VS Code production document lifecycle", () => {
       type ProofResult = Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyProofResult" }>;
       let heldProofResults: ProofResult[] | undefined;
       const deliveredProofGenerations: number[] = [];
+      let holdDefinitionRequest = false;
+      let heldOverlapFocusLost: ExtensionToVscodeMessage | undefined;
+      let holdOverlapFocusLost = false;
+      const heldDefinitionRequests: ExtensionToVscodeMessage[] = [];
       const postToView = (message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
         queueMicrotask(() => act(() => {
@@ -2711,13 +2732,21 @@ describe("VS Code production document lifecycle", () => {
           heldStartup.push(message);
         } else if (holdConfirm && message.type === "canvasReferenceCopyConfirm") heldConfirm.push(message);
         else if (holdDefinitionConfirm && message.type === "canvasGeneratedDefinitionConfirm") heldDefinitionConfirm = message;
+        else if (holdDefinitionRequest && message.type === "canvasSourceDefinitionRequest") heldDefinitionRequests.push(message);
+        else if (holdOverlapFocusLost && message.type === "canvasOverlapFocusLost") heldOverlapFocusLost = message;
         else postToView(message);
         return Promise.resolve(true);
       });
+      let holdRefusalCheck = false;
+      let delayedRefusal: Extract<VscodeToExtensionMessage, { type: "canvasOperationRefusalChecked" }> | undefined;
       let alterLocalProof: ((message: VscodeToExtensionMessage) => VscodeToExtensionMessage) | undefined;
       const api: VscodeWebviewApi = {
         postMessage: message => {
           toHost.push(message);
+          if (holdRefusalCheck && message.type === "canvasOperationRefusalChecked") {
+            delayedRefusal = message;
+            return;
+          }
           if (message.type === "canvasReferenceCopyProof") {
             observe("proof", {
               generation: message.generation, retired: message.identity === null,
@@ -2764,7 +2793,8 @@ describe("VS Code production document lifecycle", () => {
         const response = toView.findLast((m): m is Response => {
           if (m.type !== "rustEvaluationResponse") return false;
           const lines = (m.payload as EvaluationPayload).computedGeometry.filter(g => g.kind === "line");
-          return lines.length === expected.length + (generated && imported ? 6 : localModule ? 3 : 0) &&
+          return lines.length === expected.length + (overlapProbe ? 2 : 0) +
+            (imported ? (generated ? 6 : 3) : localModule ? (generated ? 3 : 1) : 0) &&
             expected.every((_, index) => lines.some(g => (generated
               ? g.start.x === 10 * (index + 1) && g.end.x === g.start.x && g.start.y === 0 && g.end.y === 10
               : g.start.x === 0 && g.end.x === 10 && g.start.y === 20 * index && g.end.y === g.start.y) &&
@@ -2961,6 +2991,207 @@ describe("VS Code production document lifecycle", () => {
       await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(expected.length + 1));
       await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
       expect(counts()).toEqual(beforeCopy);
+
+      // #2053: separate the native binding/enablement context from the
+      // result of deliberately invoking the actual registered Host command.
+      const pressAt = async (x: number, y: number) => {
+        const pos = worldToScreen({ x, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+        await act(async () => {
+          fireEvent.pointerDown(viewport, { clientX: pos.x, clientY: pos.y, pointerId: 2053, button: 0, buttons: 1 });
+          fireEvent.pointerUp(viewport, { clientX: pos.x, clientY: pos.y, pointerId: 2053, button: 0, buttons: 0 });
+          await Promise.all([...pending]);
+        });
+      };
+      const contextFor = (name: string) =>
+        mocks.executeCommand.mock.calls.findLast(([id, key]) => id === "setContext" && key === name)?.[2];
+      const registeredF12 = commandHandlerFor("nuinuiCAD.goToSourceDefinition")!;
+      const canvasInputForRefusal = mocks.activeTabInput;
+      const sourceInputForRefusal = new mocks.TabInputText(document.uri);
+      const invokeF12 = async () => act(async () => {
+        await registeredF12();
+        await Promise.all([...pending]);
+      });
+      const navigationEffects = () => ({
+        shows: mocks.showTextDocument.mock.calls.length,
+        reveals: editor.revealRange.mock.calls.length,
+        caret: { ...editor.selection.active },
+        history: mocks.executeCommand.mock.calls.filter(([id]) => id === "undo" || id === "redo").length,
+        source: document.getText(),
+        edit: editor.edit.mock.calls.length,
+        workspaceEdits: mocks.applyEdit.mock.calls.length,
+        writes: mocks.writeReferenceClipboard.mock.calls.length,
+        editor: mocks.activeTextEditor
+      });
+      const assertExactDefinition = async (needle: string) => {
+        const offset = source.indexOf(needle);
+        expect(offset).toBeGreaterThan(0);
+        const point = document.positionAt(offset);
+        const before = navigationEffects();
+        const notices = mocks.showErrorMessage.mock.calls.length;
+        const priorSubject = useCadUiStore.getState().selectionSubject;
+        editor.viewColumn = 3;
+        mocks.openTextDocument.mockResolvedValue(document);
+        mocks.showTextDocument.mockImplementationOnce(async (_document, options) => {
+          if (options.selection) {
+            editor.selection = new vscode.Selection(options.selection.start, options.selection.end);
+          }
+          mocks.activeTextEditor = editor;
+          mocks.activeTabInput = sourceInputForRefusal;
+          mocks.activeTabColumn = 3;
+          panel!.active = false;
+          emitTabsChange();
+          emitTabGroupsChange();
+          emitPanelViewState(panel!);
+          emitActiveEditorChange(editor);
+          return editor;
+        });
+        await invokeF12();
+        await vi.waitFor(() => expect(editor.revealRange.mock.calls.length).toBe(before.reveals + 1));
+        expect(editor.selection.active).toMatchObject(point);
+        expect(mocks.showTextDocument).toHaveBeenCalledTimes(before.shows + 1);
+        expect(mocks.showTextDocument.mock.lastCall?.[0]).toBe(document);
+        expect(mocks.showErrorMessage).toHaveBeenCalledTimes(notices);
+        expect(useCadUiStore.getState().selectionSubject).toBe(priorSubject);
+        expect(navigationEffects()).toMatchObject({ source: before.source, history: before.history, edit: before.edit, workspaceEdits: before.workspaceEdits, writes: before.writes });
+        const atSource = navigationEffects();
+        await invokeF12(); // Canvas registration must not intercept F12 in Source.
+        expect(navigationEffects()).toEqual(atSource);
+        await act(async () => {
+          mocks.activeTabInput = canvasInputForRefusal;
+          mocks.activeTabColumn = 1;
+          panel!.active = true;
+          emitTabsChange();
+          emitTabGroupsChange();
+          emitPanelViewState(panel!);
+          await Promise.all([...pending]);
+        });
+      };
+      const assertRefusal = async (reason: string, sourceDefinition: boolean) => {
+        const writes = mocks.writeReferenceClipboard.mock.calls.length;
+        const opened = toView.filter(m => m.type === "canvasReferenceCopyOpen").length;
+        const jumps = toView.filter(m => m.type === "canvasSourceDefinitionRequest").length;
+        const work = counts();
+        const effects = navigationEffects();
+        const currentSelection = useCadUiStore.getState().selectionSubject;
+        const selectionPast = useCadDocumentStore.getState().selectionPast;
+        const viewportBefore = useCadUiStore.getState().canvasViewport;
+        const before = mocks.showErrorMessage.mock.calls.length;
+        await act(async () => { await command(); await Promise.all([...pending]); });
+        if (sourceDefinition) await act(async () => {
+          await commandHandlerFor("nuinuiCAD.goToSourceDefinition")!();
+          await Promise.all([...pending]);
+        });
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(writes);
+        expect(toView.filter(m => m.type === "canvasReferenceCopyOpen")).toHaveLength(opened);
+        expect(navigationEffects()).toEqual(effects);
+        expect(toView.filter(m => m.type === "canvasSourceDefinitionRequest")).toHaveLength(jumps);
+        expect(counts()).toEqual(work);
+        expect(useCadUiStore.getState().selectionSubject).toBe(currentSelection);
+        expect(useCadDocumentStore.getState().selectionPast).toBe(selectionPast);
+        expect(useCadUiStore.getState().canvasViewport).toBe(viewportBefore);
+        expect(mocks.showErrorMessage.mock.calls.slice(before)).toEqual(sourceDefinition ? [[reason], [reason]] : [[reason]]);
+        const consumed = toHost.findLast(message => message.type === "canvasOperationRefusalChecked");
+        if (!consumed) throw new Error("missing live refusal check");
+        await act(async () => { await handle(structuredClone(consumed)); });
+        expect(mocks.showErrorMessage.mock.calls.slice(before)).toEqual(sourceDefinition ? [[reason], [reason]] : [[reason]]);
+      };
+      if (overlapProbe) {
+        await pressAt(generated ? 55 : 5, generated ? -15 : -20);
+        expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).not.toBeNull();
+        expect(contextFor("nuinuiCAD.canvasCanCopyReference")).toBe(false);
+        expect(contextFor("nuinuiCAD.canvasCanExplainOverlap")).toBe(true);
+        await assertRefusal("nuinuiCAD: Confirm the overlapping selection candidate first.", true);
+        expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).not.toBeNull();
+
+        // Deliver an already-confirmed wire reply only after that exact menu
+        // has been cancelled. The Host must not report a superseded refusal.
+        const beforeCancel = mocks.showErrorMessage.mock.calls.length;
+        holdRefusalCheck = true;
+        await act(async () => { await command(); await Promise.all([...pending]); });
+        expect(delayedRefusal).toMatchObject({ current: true });
+        await act(async () => {
+          fireEvent.keyDown(viewport, { key: "Escape" });
+          await Promise.all([...pending]);
+        });
+        expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
+        expect(contextFor("nuinuiCAD.canvasCanExplainOverlap")).toBe(false);
+        if (!delayedRefusal) throw new Error("missing delayed refusal");
+        await act(async () => { await handle(delayedRefusal!); });
+        expect(mocks.showErrorMessage.mock.calls).toHaveLength(beforeCancel);
+
+        await pressAt(generated ? 55 : 5, generated ? -15 : -20);
+        const menu = viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")!;
+        expect(menu).not.toBeNull();
+        delayedRefusal = undefined;
+        await invokeF12();
+        expect(delayedRefusal).toMatchObject({ current: true });
+        const beforeFocus = navigationEffects();
+        // Exercise the real tracked focus message while keeping the menu open,
+        // independently of the browser's normal menu blur handling.
+        await act(async () => { await handle({ type: "webviewEditableFocus", focused: true }); });
+        await act(async () => { await handle(delayedRefusal!); });
+        expect(mocks.showErrorMessage.mock.calls).toHaveLength(beforeCancel);
+        holdDefinitionRequest = true;
+        await invokeF12();
+        await act(async () => { await handle({ type: "webviewEditableFocus", focused: false }); });
+        // Native Palette can remember a visible panel even when not active.
+        holdOverlapFocusLost = true;
+        await act(async () => { panel!.active = false; emitPanelViewState(panel!); });
+        expect(heldOverlapFocusLost).toBeDefined();
+        expect(menu).toBeInTheDocument();
+        await invokeF12();
+        await act(async () => { panel!.active = true; emitPanelViewState(panel!); });
+        holdDefinitionRequest = false;
+        const name = generated ? "Over[1]" : "OB";
+        const secondOccurrence = generated ? geometry.find(g => g.start.x === 55 &&
+          useCadUiStore.getState().generatedCanvasSelectionEligibility?.get(g.elementId)?.ordinal === 1) : undefined;
+        const row = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+          .find(option => generated ? option.id === `canvas-overlap-candidate-${secondOccurrence?.elementId}`
+            : option.querySelector("strong")?.textContent === name);
+        expect(row, `expected overlap candidate ${name}`).toBeDefined();
+        await act(async () => { fireEvent.click(row!); await Promise.all([...pending]); });
+        expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
+        await vi.waitFor(() => expect(contextFor("nuinuiCAD.canvasCanCopyReference")).toBe(true));
+        await act(async () => {
+          postToView(heldOverlapFocusLost!);
+          heldDefinitionRequests.forEach(postToView);
+          await Promise.all([...pending]);
+        });
+        expect(heldDefinitionRequests).toHaveLength(0);
+        expect(navigationEffects()).toEqual(beforeFocus);
+        expect(mocks.showErrorMessage.mock.calls).toHaveLength(beforeCancel);
+        await openAndChoose(name);
+        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${name}.start`));
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(beforeFocus.writes + 1);
+        holdRefusalCheck = false;
+        await assertExactDefinition(generated ? "Over =" : "OB =");
+        return;
+      }
+      if (imported || localModule) {
+        const hidden = geometry.find(g => generated ? g.start.x === 20 && g.start.y === 40 : g.start.x === 0 && g.start.y === 7);
+        if (!hidden) throw new Error("missing real private fixture");
+        await pressAt(generated ? 20 : 5, generated ? 45 : 7);
+        const state = useCadUiStore.getState();
+        if (generated) expect(state.selectionSubject).toMatchObject({ kind: "generated", generatedElementId: hidden.elementId });
+        else expect(state.selectedElementId).toBe(hidden.elementId);
+        expect(contextFor("nuinuiCAD.canvasCanCopyReference")).toBe(false);
+        expect(contextFor("nuinuiCAD.canvasCanExplainPrivateCopy")).toBe(true);
+        await assertRefusal("nuinuiCAD: Cannot copy a reference to private Module geometry.", false);
+        await assertRefusal("nuinuiCAD: Cannot copy a reference to private Module geometry.", false);
+        const beforeInput = mocks.showErrorMessage.mock.calls.length;
+        const input = globalThis.document.createElement("input");
+        mounted.container.append(input);
+        await act(async () => {
+          input.focus();
+          await command();
+          await Promise.all([...pending]);
+        });
+        expect(input).toHaveFocus();
+        expect(mocks.showErrorMessage.mock.calls).toHaveLength(beforeInput);
+        input.remove();
+        await assertExactDefinition(imported ? (generated ? "M(y: 40)" : "M(y: 0)") : (generated ? "PrivateMark =" : "Hidden ="));
+        await select(subjects.at(-1)!.id);
+      }
 
       // Replay even a previously successful confirmation through the real Host.
       const alreadyConsumed = toHost.find(message => message.type === "canvasReferenceCopyConfirmed");

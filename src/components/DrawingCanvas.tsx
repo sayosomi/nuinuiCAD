@@ -141,7 +141,8 @@ type DrawingCanvasProps = {
 /** Narrow command-facing boundary for Canvas state that must not survive creation-session re-entry. */
 export type DrawingCanvasHandle = {
   isCanvasReferenceCopyReady?: () => boolean;
-  hasProvisionalOverlap?: () => boolean;
+  hasCurrentPrivateCopyRefusal?: (generation: number) => boolean;
+  hasProvisionalOverlap?: (menuToken?: number) => boolean;
   cancelProvisionalOverlap?: (menuToken?: number) => boolean;
   isStaleReferenceCopyElementVisible?: (id: ElementId) => boolean;
   clearPendingCanvasPointerIntent: () => void;
@@ -1993,7 +1994,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }, []);
 
   useImperativeHandle(ref, () => ({
-    hasProvisionalOverlap: () => overlapCandidateSessionRef.current !== null,
+    hasProvisionalOverlap: (menuToken) => overlapCandidateSessionRef.current !== null &&
+      (menuToken === undefined || overlapCandidateSessionRef.current.menuIdentity === menuToken),
     cancelProvisionalOverlap: (menuToken) =>
       (menuToken === undefined || overlapCandidateSessionRef.current?.menuIdentity === menuToken) &&
       cancelOverlapSession(),

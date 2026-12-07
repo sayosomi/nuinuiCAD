@@ -2490,6 +2490,23 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     const onMessage = (event: MessageEvent<ExtensionToVscodeMessage>) => {
       const message = event.data;
       if (rustTransport.handleMessage(message)) return;
+      if (message.type === "canvasOperationRefusalCheck") {
+        const current = message.incarnationId === surfaceFeedbackIncarnationId &&
+          message.documentVersion === latestHostDocumentVersionRef.current &&
+          currentHostSourceAuthorityFor(message.documentVersion) !== null &&
+          !isEditableFocusTarget(document.activeElement) &&
+          canvasHistoryInFlightRef.current === null &&
+          (message.reason === "overlap"
+            ? drawingCanvasRef.current?.hasProvisionalOverlap?.(message.gate) === true
+            : message.reason === "private-module" && message.operation === "copy" &&
+              drawingCanvasRef.current?.hasProvisionalOverlap?.() !== true &&
+              drawingCanvasRef.current?.hasCurrentPrivateCopyRefusal?.(message.gate) === true);
+        api.postMessage({
+          type: "canvasOperationRefusalChecked", requestId: message.requestId,
+          documentVersion: message.documentVersion, incarnationId: surfaceFeedbackIncarnationId, current
+        });
+        return;
+      }
       if (message.type === "canvasReferenceCopyProofResult" || message.type === "canvasReferenceCopyOpen" ||
         message.type === "canvasReferenceCopyConfirm" || message.type === "canvasReferenceCopyFinish") {
         drawingCanvasRef.current?.receiveCanvasReferenceCopy?.(message);
