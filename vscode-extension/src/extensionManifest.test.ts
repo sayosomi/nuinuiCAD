@@ -9,6 +9,7 @@ type Keybinding = {
   key: string;
   mac?: string;
   when: string;
+  args?: unknown;
 };
 
 type Command = {
@@ -1225,7 +1226,8 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.copyCanvasReference",
         key: "ctrl+c",
         mac: "cmd+c",
-        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || (nuinuiCAD.canvasCanExplainEmptyCopy && !terminalFocus)) && !inputFocus && !nuinuiCAD.webviewEditableFocus",
+        args: { canvasCopyShortcut: true }
       },
       {
         command: "nuinuiCAD.goToSourceDefinition",

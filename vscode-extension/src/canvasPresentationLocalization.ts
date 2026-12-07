@@ -30,6 +30,10 @@ export const canvasPresentationTranslationCatalog = {
     en: "nuinuiCAD: Cannot go to Source because a dependency file is missing. Restore the missing file and try again.",
     ja: "nuinuiCAD: 依存ファイルが見つからないため、Sourceへ移動できません。ファイルを復元してから再試行してください。"
   },
+  "canvas.referenceCopyNoSelection": {
+    en: "nuinuiCAD: Select a geometry element to copy its reference.",
+    ja: "nuinuiCAD: コピーする図形を選択してください。"
+  },
   "canvas.refusalPrivateModule": {
     en: "nuinuiCAD: Cannot copy a reference to private Module geometry.",
     ja: "nuinuiCAD: 非公開のModule内図形は参照をコピーできません。"

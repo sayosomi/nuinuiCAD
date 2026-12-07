@@ -142,6 +142,7 @@ type DrawingCanvasProps = {
 /** Narrow command-facing boundary for Canvas state that must not survive creation-session re-entry. */
 export type DrawingCanvasHandle = {
   isCanvasReferenceCopyReady?: () => boolean;
+  isCanvasEmptyCopyReady?: () => boolean;
   hasCurrentPrivateCopyRefusal?: (generation: number) => boolean;
   hasProvisionalOverlap?: (menuToken?: number) => boolean;
   cancelProvisionalOverlap?: (menuToken?: number) => boolean;
@@ -2065,6 +2066,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     isCanvasReferenceCopyReady: () => canvasReferenceCopyReady && !generatedGesture.current && !staleReferenceClick.current &&
       !overlapCandidateSessionRef.current && !panDragRef.current &&
       pendingPointerStateRef.current.kind !== "waiting",
+    isCanvasEmptyCopyReady: () => canvasReferenceCopyReady && !hostAdapter.canvasReferenceCopyPopupOpen &&
+      !generatedGesture.current && !staleReferenceClick.current && !overlapCandidateSessionRef.current &&
+      !panDragRef.current && !pointDragRef.current && !bezierHandleDragRef.current && !rectangleSelectionRef.current &&
+      pendingPointerStateRef.current.kind !== "waiting",
     isStaleReferenceCopyElementVisible: id => Boolean(selectStaleReference && selectionEligibleElementIds.has(id) &&
       !previewElementIds.has(id)),
     clearPendingCanvasPointerIntent: () => {
@@ -2082,7 +2087,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       cancelOverlapSession();
       clearHoveredElement();
     }
-  }), [applyPendingPointerTransition, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, canvasReferenceCopyReady, clearHoveredElement, cancelOverlapSession, previewElementIds, renderDragProjection, selectStaleReference, selectionEligibleElementIds]);
+  }), [applyPendingPointerTransition, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, canvasReferenceCopyReady, clearHoveredElement, cancelOverlapSession, hostAdapter.canvasReferenceCopyPopupOpen, previewElementIds, renderDragProjection, selectStaleReference, selectionEligibleElementIds]);
 
   /**
    * Resolves an intent only against the current render.  The original pointer

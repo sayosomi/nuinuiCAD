@@ -716,7 +716,9 @@ export const activate = (
   const surfaceFeedbackDiagnostics = new SurfaceFeedbackDiagnostics((key, parameters) =>
     webviewPresentationTextFor(key, extensionDisplayLanguage(), parameters));
   const operationFailureEventsBySession = new WeakMap<DocumentSession, Set<string>>();
-  type CanvasRefusalReason = "overlap" | "private-module" | "missing-dependency";
+  type CanvasRefusalReason = "overlap" | "private-module" | "missing-dependency" | "no-copy-selection";
+  type CanvasEmptyCopyOffer = Extract<VscodeToExtensionMessage, { type: "canvasEmptyCopyOffer" }>;
+  const canvasEmptyCopyOffers = new WeakMap<DocumentSession, CanvasEmptyCopyOffer>();
   type CanvasMissingDefinitionOffer = Extract<VscodeToExtensionMessage, { type: "canvasMissingDefinitionDisplay" }>;
   const canvasMissingDefinitionOffers = new WeakMap<DocumentSession, CanvasMissingDefinitionOffer>();
   type CanvasRefusalOperation = "copy" | "source-definition";
@@ -1106,9 +1108,26 @@ export const activate = (
     if (!host?.hasCanvasMissingDefinition(session.document, display)) return null;
     return { offer, display, publication, host };
   };
+  const canvasEmptyCopyGateFor = (session: DocumentSession): number | undefined => {
+    const offer = canvasEmptyCopyOffers.get(session);
+    const display = offer?.display;
+    const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+    return offer && display && vscode.window.state.focused && session.panel.active && session.panel.visible &&
+      !session.inFlightCanvasHistory && !canvasHistoryHandoffSession &&
+      !canvasRefusalEditableSessions.has(session) && isOpenDocument(session.document) &&
+      session.authoritativeDocumentVersion === offer.documentVersion && session.document.version === offer.documentVersion &&
+      surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, offer.incarnationId) &&
+      display.hostDocumentUri === session.hostDocumentUri &&
+      publication?.status === "current" && publication.graph.valid &&
+      publication.documentVersion === offer.documentVersion && publication.hostDocumentUri === display.hostDocumentUri &&
+      publication.graph.revision === display.graphRevision && publication.graph.rootSource.sourceRevision === display.sourceRevision
+        ? offer.gate : undefined;
+  };
+
   const canvasRefusalGateFor = (session: DocumentSession, reason: CanvasRefusalReason): number | undefined => {
     if (reason === "private-module") return session.referenceCopy?.privateRefusalGeneration();
     if (reason === "missing-dependency") return canvasMissingDefinitionFor(session)?.offer.gate;
+    if (reason === "no-copy-selection") return canvasEmptyCopyGateFor(session);
     const watch = canvasOverlapWatchBySession.get(session);
     return watch?.active && watch.documentVersion === session.document.version &&
       surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, watch.incarnationId)
@@ -1129,7 +1148,9 @@ export const activate = (
     }
     if (requests.size >= 32) return true;
     const requestId = nextCanvasRefusalRequest++;
-    const request: CanvasRefusalRequest = { reason, operation, gate, documentVersion, incarnationId };
+    const focus = reason === "no-copy-selection" ? generatedDefinitionFocusFor(session.panel) : undefined;
+    if (reason === "no-copy-selection" && (!focus || operation !== "copy")) return false;
+    const request: CanvasRefusalRequest = { reason, operation, gate, documentVersion, incarnationId, ...(focus ? { focus } : {}) };
     requests.set(requestId, request);
     const send = () => void Promise.resolve(session.panel.webview.postMessage({
       type: "canvasOperationRefusalCheck", requestId, reason, operation, gate, documentVersion, incarnationId
@@ -1154,6 +1175,12 @@ export const activate = (
     return true;
   };
 
+  const updateCanvasEmptyCopyContext = (): void => {
+    const session = canvasSessionForCommand();
+    void vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanExplainEmptyCopy",
+      Boolean(session && canvasEmptyCopyGateFor(session) !== undefined));
+  };
+
   const updateCanvasReferenceCopyContext = (): void => {
     const session = canvasSessionForCommand();
     void vscode.commands.executeCommand(
@@ -1168,7 +1195,23 @@ export const activate = (
       "setContext", "nuinuiCAD.canvasCanExplainPrivateCopy",
       Boolean(session && canvasRefusalGateFor(session, "private-module") !== undefined)
     );
+    updateCanvasEmptyCopyContext();
   };
+
+  let emptyCopyWindowFocused = vscode.window.state.focused;
+  const emptyCopyWindowFocusListener = vscode.window.onDidChangeWindowState(({ focused }) => {
+    if (focused === emptyCopyWindowFocused) return;
+    emptyCopyWindowFocused = focused;
+    if (!focused) {
+      for (const session of sessions.valuesForSurface("canvas")) {
+        const requests = canvasRefusalRequests.get(session);
+        for (const [id, request] of requests ?? []) {
+          if (request.reason === "no-copy-selection") requests?.delete(id);
+        }
+      }
+    }
+    updateCanvasEmptyCopyContext();
+  });
 
   let missingDefinitionContext: boolean | undefined;
   let missingDefinitionContextWrite = Promise.resolve();
@@ -2701,6 +2744,7 @@ export const activate = (
     });
     if (session.canvasGraphObservationKey === observationKey) return;
     session.canvasGraphObservationKey = observationKey;
+    updateCanvasReferenceCopyContext();
     updateCanvasMissingDefinitionContext();
     updateGeneratedSelectionContext();
 
@@ -4004,7 +4048,18 @@ export const activate = (
           canvasRefusalEditableSessions.add(session);
           canvasRefusalRequests.delete(session);
         } else if (message.focused === false) canvasRefusalEditableSessions.delete(session);
+        updateCanvasReferenceCopyContext();
         updateCanvasMissingDefinitionContext();
+        return;
+      }
+      if (message.type === "canvasEmptyCopyOffer") {
+        const prior = canvasEmptyCopyOffers.get(session);
+        if (!Number.isSafeInteger(message.gate) || message.gate < 1 ||
+            message.documentVersion !== session.document.version ||
+            !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
+            (prior?.incarnationId === message.incarnationId && message.gate <= prior.gate)) return;
+        canvasEmptyCopyOffers.set(session, message);
+        updateCanvasEmptyCopyContext();
         return;
       }
       if (message.type === "canvasMissingDefinitionDisplay") {
@@ -4028,7 +4083,9 @@ export const activate = (
           session.document.version === request.documentVersion && session.authoritativeDocumentVersion === request.documentVersion &&
           surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, request.incarnationId) &&
           canvasRefusalGateFor(session, request.reason) === request.gate &&
-          (request.reason === "overlap" || canvasRefusalGateFor(session, "overlap") === undefined);
+          (request.reason === "overlap" || canvasRefusalGateFor(session, "overlap") === undefined) &&
+          (request.reason !== "no-copy-selection" || (request.focus?.observe() === true &&
+            canvasRefusalGateFor(session, "private-module") === undefined));
         if (message.current !== true || !isCurrent()) {
           requests.delete(message.requestId);
           return;
@@ -4063,7 +4120,8 @@ export const activate = (
           if (!proof?.isCurrent()) return;
         } else requests.delete(message.requestId);
         const key = request.reason === "overlap" ? "canvas.refusalOverlap" : request.reason === "missing-dependency"
-          ? "canvas.sourceDefinitionMissingDependency" : "canvas.refusalPrivateModule";
+          ? "canvas.sourceDefinitionMissingDependency" : request.reason === "no-copy-selection"
+            ? "canvas.referenceCopyNoSelection" : "canvas.refusalPrivateModule";
         void vscode.window.showErrorMessage(canvasPresentationTextFor(key, extensionDisplayLanguage()));
         return;
       }
@@ -4306,6 +4364,7 @@ export const activate = (
           !openDocumentAnalysis.isOpen(session.document)
         ) return;
         session.authoritativeDocumentVersion = message.documentVersion;
+        updateCanvasReferenceCopyContext();
         postCurrentCanvasUpdate(session);
         if (documentReadyReceivedAt !== null) {
           session.canvasOpenCapture!.authoritativeDocumentAt = documentReadyReceivedAt;
@@ -5349,12 +5408,16 @@ export const activate = (
   const copyCanvasReferenceCommand = vscode.commands.registerCommand("nuinuiCAD.copyCanvasReference", (context?: unknown) => {
     const session = canvasSessionForCommand();
     if (!session?.referenceCopy || benchmarkConfig) return;
-    if (context === undefined) {
+    const shortcut = typeof context === "object" && context !== null &&
+      "canvasCopyShortcut" in context && context.canvasCopyShortcut === true && !("webviewSection" in context);
+    if (context === undefined || shortcut) {
       if (canvasRefusalGateFor(session, "overlap") !== undefined) {
         requestCanvasRefusal(session, "copy", "overlap");
         return;
       }
       if (requestCanvasRefusal(session, "copy", "private-module")) return;
+      if (shortcut && session.referenceCopy.availableGeneration() === undefined &&
+          requestCanvasRefusal(session, "copy", "no-copy-selection")) return;
       return session.referenceCopy.open();
     }
     if (typeof context !== "object" || context === null || !("webviewSection" in context) ||
@@ -5442,6 +5505,7 @@ export const activate = (
     copyCanvasReferenceCommand,
     goToSourceDefinitionCommand,
     generatedDefinitionFocusListener,
+    emptyCopyWindowFocusListener,
     revealInCanvasCommand,
     referencePickFeature,
     geometryReferenceRetargetFeature,
