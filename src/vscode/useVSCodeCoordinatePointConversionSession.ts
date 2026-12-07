@@ -82,6 +82,13 @@ const sourceTargetMatchesAuthority = (
     target.normalizedSource === authority.normalizedSource);
 };
 
+const sourceStartIdentity = (request: CoordinatePointConversionStartRequest) => {
+  const sourceStatementIndex = request.sourceTarget?.sourceStatementIndex;
+  return sourceStatementIndex === undefined ? null : {
+    requestId: request.requestId, documentUri: request.documentUri, documentVersion: request.documentVersion, sourceStatementIndex
+  };
+};
+
 const sourceAdmissionIsCurrent = (
   admission: SourceCanvasAdmission,
   authority: VscodeCoordinatePointConversionAuthority | null,
@@ -133,6 +140,12 @@ export const useVSCodeCoordinatePointConversionSession = ({
       setCanvasBasePick(false);
     }
   }, []);
+
+  const invalidate = useCallback((request: CoordinatePointConversionStartRequest | undefined) => {
+    const identity = request ? sourceStartIdentity(request) : null;
+    replaceSession(null);
+    if (identity) api?.postMessage({ type: "coordinatePointConversionInvalidated", ...identity });
+  }, [api, replaceSession]);
 
   const postRejected = useCallback((request: CoordinatePointConversionStartRequest, reason: CoordinatePointConversionSkip["reason"]) => {
     api?.postMessage({
@@ -235,12 +248,12 @@ export const useVSCodeCoordinatePointConversionSession = ({
       if (!contextMatchesAuthority(active as unknown as CoordinatePointConversionStartRequest, authority, current) ||
           (active.origin === "source" &&
             (!activeSourceAdmission.current || !sourceAdmissionIsCurrent(activeSourceAdmission.current, authority, current)))) {
-        replaceSession(null);
+        invalidate(activeSourceAdmission.current?.request);
       }
     }
     const pending = pendingStartRef.current;
     if (pending) tryStart(pending);
-  }, [currentAuthorityFor, currentContextFor, replaceSession, session, tryStart]);
+  }, [currentAuthorityFor, currentContextFor, invalidate, session, tryStart]);
 
   useEffect(() => {
     if (session && sessionRef.current === session && canvasBasePickRef.current) {
@@ -253,16 +266,13 @@ export const useVSCodeCoordinatePointConversionSession = ({
         activePickCursor: null
       });
       const admission = activeSourceAdmission.current;
-      const index = admission?.request.sourceTarget?.sourceStatementIndex;
-      if (api && session.origin === "source" && admission?.request.requestId === session.requestId &&
-          index !== undefined && latestStartedAckId.current !== session.requestId) {
+      const identity = admission ? sourceStartIdentity(admission.request) : null;
+      if (api && session.origin === "source" && identity?.requestId === session.requestId &&
+          latestStartedAckId.current !== session.requestId) {
         latestStartedAckId.current = session.requestId;
         api.postMessage({
           type: "coordinatePointConversionStarted",
-          requestId: session.requestId,
-          documentUri: session.documentUri,
-          documentVersion: session.documentVersion,
-          sourceStatementIndex: index
+          ...identity
         });
       }
     } else {
@@ -290,6 +300,21 @@ export const useVSCodeCoordinatePointConversionSession = ({
   useEffect(() => {
     const onMessage = (event: MessageEvent<ExtensionToVscodeMessage>) => {
       const message = event.data;
+      if (message.type === "coordinatePointConversionCheckStarted") {
+        const admission = activeSourceAdmission.current;
+        const identity = admission ? sourceStartIdentity(admission.request) : null;
+        if (!identity || !admission || identity.requestId !== message.requestId ||
+            identity.documentUri !== message.documentUri || identity.documentVersion !== message.documentVersion ||
+            identity.sourceStatementIndex !== message.sourceStatementIndex) return;
+        if (sessionRef.current?.requestId !== identity.requestId ||
+            !isCoordinatePointConversionPickTarget(useCadUiStore.getState().activePointPickTarget) ||
+            !sourceAdmissionIsCurrent(admission, currentAuthorityFor(identity.documentVersion), currentContextFor())) {
+          invalidate(admission.request);
+          return;
+        }
+        api?.postMessage({ type: "coordinatePointConversionStarted", ...identity, checked: true });
+        return;
+      }
       if (message.type === "coordinatePointConversionCancel") {
         if (!Number.isSafeInteger(message.requestId) || message.requestId < 1) return;
         latestCancelledSourceId.current = Math.max(latestCancelledSourceId.current, message.requestId);
@@ -335,7 +360,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [api, replaceSession, tryStart]);
+  }, [api, currentAuthorityFor, currentContextFor, invalidate, replaceSession, tryStart]);
 
   const setQuery = useCallback((query: string) => {
     const current = sessionRef.current;
@@ -349,7 +374,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
     const authority = currentAuthorityFor(currentSession.documentVersion);
     if (currentSession.origin === "source" &&
         (!activeSourceAdmission.current || !sourceAdmissionIsCurrent(activeSourceAdmission.current, authority, current))) {
-      replaceSession(null);
+      invalidate(activeSourceAdmission.current?.request);
       return false;
     }
     if (!current || !authority || !contextMatchesAuthority(
@@ -452,7 +477,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
     replaceSession(null);
     postCanvasCommit(operationId, currentSession.requestId);
     return true;
-  }, [api, currentAuthorityFor, currentContextFor, postCanvasCommit, presentation, replaceSession]);
+  }, [api, currentAuthorityFor, currentContextFor, invalidate, postCanvasCommit, presentation, replaceSession]);
 
   const selectBase = useCallback((key: string) => {
     const current = sessionRef.current;

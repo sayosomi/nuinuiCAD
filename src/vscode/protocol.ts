@@ -291,6 +291,13 @@ export type CanvasRefusalDisplayIdentity = {
   documentEpoch: number;
 };
 
+export type VscodeCoordinatePointConversionStartIdentity = {
+  requestId: number;
+  documentUri: string;
+  documentVersion: number;
+  sourceStatementIndex: number;
+};
+
 export type VscodeToExtensionMessage =
   | CanvasReferenceCopyFromWebview
   | VscodeWebviewReady
@@ -371,13 +378,8 @@ export type VscodeToExtensionMessage =
       operationId?: number;
       coordinatePointConversionRequestId?: number;
     }
-  | {
-      type: "coordinatePointConversionStarted";
-      requestId: number;
-      documentUri: string;
-      documentVersion: number;
-      sourceStatementIndex: number;
-    }
+  | ({ type: "coordinatePointConversionStarted"; checked?: true } & VscodeCoordinatePointConversionStartIdentity)
+  | ({ type: "coordinatePointConversionInvalidated" } & VscodeCoordinatePointConversionStartIdentity)
   | {
       type: "coordinatePointConversionResult";
       requestId: number;
@@ -513,6 +515,7 @@ export type ExtensionToVscodeMessage =
       /** The existing conversion session is being used as a Canvas base-pick adapter. */
       canvasBasePick?: boolean;
     }
+  | ({ type: "coordinatePointConversionCheckStarted" } & VscodeCoordinatePointConversionStartIdentity)
   | { type: "coordinatePointConversionCancel"; requestId: number }
   | {
       type: "coordinatePointConversionSelection";

@@ -94,6 +94,7 @@ type ActiveRequest = {
   selection: vscode.Selection;
   dispatched: boolean;
   started: boolean;
+  awaitingStartCheck: boolean;
   ownedCommitOperationId: number | null;
   ownedCommitSourceText: string | null;
   ownedCommitChangeObserved: boolean;
@@ -466,7 +467,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   };
 
   const sendActiveRequest = (current: ActiveRequest): void => {
-    if (activeRequest !== current || disposed || current.started || !isFileBackedEditor(current.editor)) return;
+    if (activeRequest !== current || disposed || current.started || current.awaitingStartCheck || !isFileBackedEditor(current.editor)) return;
     if (
       current.editor.document.version !== current.request.documentVersion ||
       !sameDocument(current.editor.document, current.endpoint.document) ||
@@ -483,21 +484,44 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       if (activeRequest !== current || typeof message !== "object" || message === null || !("type" in message)) return;
       if ((message as { type?: string }).type === "webviewReady") sendActiveRequest(current);
       if ((message as { type?: string }).type === "webviewAuthoritativeDocumentReady") sendActiveRequest(current);
-      if ((message as { type?: string }).type === "coordinatePointConversionStarted") {
+      const signal = (message as { type?: string }).type;
+      if (signal === "coordinatePointConversionStarted" || signal === "coordinatePointConversionInvalidated") {
         const started = message as Extract<
           import("../../src/vscode/protocol").VscodeToExtensionMessage,
-          { type: "coordinatePointConversionStarted" }
+          { type: "coordinatePointConversionStarted" | "coordinatePointConversionInvalidated" }
         >;
         const request = current.request;
-        if (!current.dispatched || current.started || request.origin !== "source" || !request.canvasBasePick ||
+        if (!current.dispatched || request.origin !== "source" || !request.canvasBasePick ||
             request.requestId !== started.requestId || request.documentUri !== started.documentUri ||
             request.documentVersion !== started.documentVersion ||
             request.sourceTarget?.sourceStatementIndex !== started.sourceStatementIndex) return;
+        if (started.type === "coordinatePointConversionInvalidated") {
+          if (current.ownedCommitOperationId === null) retireCanvasRequest(false);
+          return;
+        }
+        if (current.started || Boolean(started.checked) !== current.awaitingStartCheck) return;
         if (!sourceCanvasAdmissionIsCurrent(current)) {
           retireCanvasRequest();
           return;
         }
+        if (!started.checked) {
+          // A queued start announcement alone does not prove the renderer still owns the Pick.
+          current.awaitingStartCheck = true;
+          void Promise.resolve(current.endpoint.panel.webview.postMessage({
+            type: "coordinatePointConversionCheckStarted",
+            requestId: started.requestId,
+            documentUri: started.documentUri,
+            documentVersion: started.documentVersion,
+            sourceStatementIndex: started.sourceStatementIndex
+          } satisfies import("../../src/vscode/protocol").ExtensionToVscodeMessage)).then(delivered => {
+            if (!delivered && activeRequest === current && !current.started) retireCanvasRequest(false);
+          }, () => {
+            if (activeRequest === current && !current.started) retireCanvasRequest(false);
+          });
+          return;
+        }
         current.started = true;
+        current.awaitingStartCheck = false;
         current.endpoint.panel.reveal(vscode.ViewColumn.Beside, false);
         return;
       }
@@ -564,6 +588,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       selection: editor.selection,
       dispatched: false,
       started: false,
+      awaitingStartCheck: false,
       ownedCommitOperationId: null,
       ownedCommitSourceText: null,
       ownedCommitChangeObserved: false,

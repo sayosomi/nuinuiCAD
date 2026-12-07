@@ -2591,10 +2591,14 @@ describe("VS Code production document lifecycle", () => {
     { gesture: "polar button overlap", useEnter: false, overlap: true, polar: true },
     { gesture: "polar Enter after same-document split focus", useEnter: true, overlap: true, polar: true, caretMove: true, split: true },
     { gesture: "cancel before delayed started acknowledgement", useEnter: true, overlap: true, holdStart: true },
+    { gesture: "panel closes before delayed started acknowledgement", useEnter: true, overlap: true, holdStart: true, closeStart: "panel" },
+    { gesture: "same URI reopens before delayed started acknowledgement", useEnter: true, overlap: true, holdStart: true, closeStart: "reopen" },
+    { gesture: "local authority loss before old started announcement", useEnter: true, overlap: true, holdStart: true, rendererLost: true },
+    { gesture: "local authority loss after checked ACK was emitted", useEnter: true, overlap: true, holdStart: true, rendererLost: true, holdChecked: true },
     { gesture: "Esc retires Pick and restores Source", useEnter: true, overlap: true, cancel: true },
     { gesture: "source edit retires started Pick", useEnter: true, overlap: true, invalidate: "edit" },
     { gesture: "other text document retires started Pick", useEnter: true, overlap: true, invalidate: "document" }
-  ])("#1914 actual Host and Canvas confirmation: $gesture", async ({ useEnter, overlap, gesture, newlyOpened, caretMove, polar, split, holdStart, cancel, invalidate, derived }) => {
+  ])("#1914 actual Host and Canvas confirmation: $gesture", async ({ useEnter, overlap, gesture, newlyOpened, caretMove, polar, split, holdStart, cancel, invalidate, derived, rendererLost, holdChecked, closeStart }) => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1914-overlap-"));
     const path = join(folder, "convert.nui");
     const source = [
@@ -2668,6 +2672,7 @@ describe("VS Code production document lifecycle", () => {
         return Promise.resolve(true);
       });
       let delayedStart: VscodeToExtensionMessage | undefined;
+      let lostAuthority: VscodeToExtensionMessage | undefined;
       const sendToHost = (message: VscodeToExtensionMessage) => {
         for (const [handler] of canvasPanel.webview.onDidReceiveMessage.mock.calls) {
           const task = Promise.resolve().then(() => handler(JSON.parse(JSON.stringify(message))))
@@ -2678,7 +2683,9 @@ describe("VS Code production document lifecycle", () => {
       };
       const api: VscodeWebviewApi = { postMessage: message => {
         incoming.push(message);
-        if (holdStart && message.type === "coordinatePointConversionStarted") delayedStart = message;
+        if (holdStart && message.type === "coordinatePointConversionStarted" &&
+            (holdChecked ? message.checked === true : !message.checked)) delayedStart = message;
+        else if (rendererLost && message.type === "coordinatePointConversionInvalidated") lostAuthority = message;
         else sendToHost(message);
       } };
       useCadDocumentStore.setState(initialCadDocumentState());
@@ -2702,19 +2709,50 @@ describe("VS Code production document lifecycle", () => {
       const started = () => incoming.find(m => m.type === "coordinatePointConversionStarted");
       const focusReveals = () => canvasPanel.reveal.mock.calls.filter(([, preserveFocus]) => preserveFocus === false);
       if (holdStart) {
-        expect(delayedStart).toMatchObject({ type: "coordinatePointConversionStarted", requestId: start?.requestId });
+        await vi.waitFor(() => expect(delayedStart).toMatchObject({
+          type: "coordinatePointConversionStarted", requestId: start?.requestId,
+          ...(holdChecked ? { checked: true } : {})
+        }));
         expect(focusReveals()).toHaveLength(0);
         const otherCaret = doc.positionAt(source.indexOf("Other"));
         await act(async () => {
-          editor.selection = { active: otherCaret, anchor: otherCaret, start: otherCaret, end: otherCaret };
-          for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+          if (closeStart === "panel") {
+            for (const [onDispose] of canvasPanel.onDidDispose.mock.calls) onDispose();
+          } else if (closeStart === "reopen") {
+            mocks.textDocuments = [];
+            emitDocumentClose(doc);
+            const reopened = documentFor(path, doc.uri.toString(), source);
+            mocks.textDocuments = [reopened];
+            emitDocumentOpen(reopened);
+          } else if (rendererLost) {
+            // Loss of exact renderer authority without any Source/Host document change.
+            const state = useCadDocumentStore.getState();
+            useCadDocumentStore.setState({ previewElements: [...state.elements] });
+          } else {
+            editor.selection = { active: otherCaret, anchor: otherCaret, start: otherCaret, end: otherCaret };
+            for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+          }
         });
+        if (rendererLost) {
+          await vi.waitFor(() => expect(lostAuthority).toMatchObject({
+            type: "coordinatePointConversionInvalidated", requestId: start?.requestId, documentVersion: 1
+          }));
+          if (holdChecked) await act(async () => { sendToHost(lostAuthority!); await Promise.all([...jobs]); });
+        }
         await act(async () => {
           sendToHost(delayedStart!);
           await Promise.all([...jobs]);
         });
+        if (rendererLost && !holdChecked) {
+          // Challenge delivered after the renderer has retired it cannot yield a positive reply.
+          await vi.waitFor(() => expect(outgoing).toContainEqual(expect.objectContaining({
+            type: "coordinatePointConversionCheckStarted", requestId: start?.requestId
+          })));
+          expect(incoming.some(m => m.type === "coordinatePointConversionStarted" && m.checked)).toBe(false);
+          await act(async () => { sendToHost(lostAuthority!); await Promise.all([...jobs]); });
+        }
         expect(focusReveals()).toHaveLength(0);
-        expect(useCadUiStore.getState().activePickModeSession).toBeNull();
+        if (closeStart !== "panel") expect(useCadUiStore.getState().activePickModeSession).toBeNull();
         expect(editor.edit).not.toHaveBeenCalled();
         expect(doc.getText()).toBe(source);
         return;
@@ -2747,6 +2785,19 @@ describe("VS Code production document lifecycle", () => {
       }
       expect(incoming.filter(m => m.type === "canvasCommit")).toHaveLength(0);
       expect(doc.getText()).toBe(source);
+      if (gesture === "Enter overlap") {
+        const ready = incoming.find(m => m.type === "webviewAuthoritativeDocumentReady" && m.documentVersion === 1);
+        expect(ready).toBeDefined();
+        const count = outgoing.filter(m => m.type === "coordinatePointConversionStart").length;
+        await act(async () => {
+          sendToHost(ready!);
+          window.dispatchEvent(new MessageEvent("message", { data: start }));
+          await Promise.all([...jobs]);
+        });
+        expect(useCadUiStore.getState().activePickModeSession?.draft).toEqual(draft);
+        expect(outgoing.filter(m => m.type === "coordinatePointConversionStart")).toHaveLength(count);
+        expect(focusReveals()).toHaveLength(1);
+      }
       if (invalidate) {
         const oldShows = mocks.showTextDocument.mock.calls.length;
         const edited = source + "// separate user change\n";
@@ -2819,7 +2870,11 @@ describe("VS Code production document lifecycle", () => {
         const finish = Array.from(mounted.container.querySelectorAll("button")).find(el =>
           /Finish|選択を完了/.test(el.getAttribute("aria-label") ?? el.textContent ?? ""));
         expect(finish).toBeDefined();
-        await act(async () => { fireEvent.click(finish!); await Promise.all([...jobs]); });
+        await act(async () => {
+          fireEvent.click(finish!);
+          if (gesture === "button overlap") fireEvent.click(finish!);
+          await Promise.all([...jobs]);
+        });
       }
       const writes = incoming.filter(m => m.type === "canvasCommit");
       const replies = outgoing.filter(m => m.type === "canvasCommitResult" || m.type === "coordinatePointConversionCancel");
@@ -2850,6 +2905,20 @@ describe("VS Code production document lifecycle", () => {
       expect(doc.getText()).toContain(derived ? "point Target = coordinate(x: 13, y: 24)" :
         overlap ? "point Other = coordinate(x: 16, y: 28)" : "point Other = coordinate(x: 80, y: 80)");
       if (overlap) expect(doc.getText()).toContain("line Use = segment(start: Target, end: Base)");
+      if (gesture === "Enter overlap") {
+        const translated = doc.getText();
+        for (const [bytes, reason] of [[source, 1], [translated, 2]] as const) {
+          await act(async () => {
+            doc.setSourceText(bytes);
+            doc.version += 1;
+            emitDocumentChange(doc, reason);
+            await Promise.all([...jobs]);
+          });
+          await vi.waitFor(() => expect(useCadDocumentStore.getState().sourceText).toBe(bytes));
+          expect(useCadUiStore.getState().activePickModeSession).toBeNull();
+        }
+        expect(editor.edit).toHaveBeenCalledTimes(1);
+      }
     } finally {
       mounted?.unmount();
       await Promise.allSettled([...jobs]);
@@ -14122,13 +14191,17 @@ describe("VS Code production document lifecycle", () => {
         targetIds: readonly string[];
       };
     expect(startRequest).toBeDefined();
-    await conversionMessageHandler({
+    const startup = {
       type: "coordinatePointConversionStarted",
       requestId: startRequest.requestId,
       documentUri: startRequest.documentUri,
       documentVersion: document.version,
       sourceStatementIndex: 2
-    });
+    };
+    panel.webview.postMessage.mockResolvedValue(true);
+    await conversionMessageHandler(startup);
+    expect(panel.reveal).not.toHaveBeenCalledWith(vscode.ViewColumn.Beside, false);
+    await conversionMessageHandler({ ...startup, checked: true });
     expect(panel.reveal).toHaveBeenCalledWith(vscode.ViewColumn.Beside, false);
 
     const committedSource = `${source}\n// converted\n`;
