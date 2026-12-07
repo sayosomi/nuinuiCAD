@@ -90,6 +90,7 @@ export type CanvasBezierHandleDragAction = {
 export type CanvasCanonicalDocumentSnapshot = {
   elements: CadElement[];
   sourceRevision: number;
+  sourceReset?: boolean;
   compiledDocumentRevision: number;
   sourceText: string;
   docText: string;
@@ -175,6 +176,13 @@ export type CanvasHostAdapter = {
   ) => void;
   selectElement: (elementId: ElementId, selectionMode: CanvasSelectionMode, recordHistory?: boolean) => unknown;
   getCanvasSelectionSnapshot: () => SelectionSnapshot;
+  /** Identifies the active document/host, independent of a particular evaluation. */
+  selectionSessionScope?: string;
+  publishOverlapFocusWatch?: (menuToken: number, active: boolean) => void;
+  cancelCanvasSelectionSession: (
+    previousSelection: SelectionSnapshot,
+    currentEligibleIds: ReadonlySet<ElementId>
+  ) => unknown;
   previewCanvasSelection: (
     previousSelection: SelectionSnapshot,
     elementId: ElementId,

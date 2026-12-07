@@ -184,6 +184,7 @@ const mocks = vi.hoisted(() => ({
   writeReferenceClipboard: vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined),
   activeTextEditor: null as TestEditor | null,
   displayLanguage: "en",
+  windowFocused: true,
   visibleTextEditors: [] as TestEditor[],
   textDocuments: [] as TestDocument[],
   commandHandlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -476,6 +477,9 @@ vi.mock("vscode", () => {
       registerTreeDataProvider: mocks.registerTreeDataProvider,
       get activeTextEditor() {
         return mocks.activeTextEditor;
+      },
+      get state() {
+        return { focused: mocks.windowFocused };
       },
       get visibleTextEditors() {
         return mocks.visibleTextEditors;
@@ -1649,6 +1653,50 @@ describe("VS Code production document lifecycle", () => {
     expect.soft(canvasProgressInfo()).toEqual([expect.objectContaining({
       source: "Canvas", message: expect.stringContaining("Updating Canvas"), severity: 2
     })]);
+  });
+
+  it("#2057 signals in-app Canvas focus loss, not temporary OS window blur", async () => {
+    const document = documentFor("/tmp/overlap.nui", "file:///tmp/overlap.nui", "nui 1\npoint A = coordinate(x: 0, y: 0)");
+    setup(false, editorFor(document));
+    const panel = openPanelFor();
+    const handle = messageHandlerFor(panel);
+    await handle({ type: "webviewReady" });
+    const incarnationId = panel.incarnationId!;
+    const watchFor = (menuToken: number, active = true) => handle({
+      type: "canvasOverlapFocusWatch", documentVersion: document.version, incarnationId, menuToken, active
+    });
+    const cancellations = () => panel.webview.postMessage.mock.calls.filter(([message]) =>
+      message.type === "canvasOverlapFocusLost"
+    );
+    const originalWindowFocus = mocks.windowFocused;
+    try {
+      await watchFor(1);
+      await watchFor(2);
+      await watchFor(1, false);
+      await watchFor(1);
+      mocks.windowFocused = false;
+      panel.active = false;
+      emitPanelViewState(panel);
+      expect(cancellations()).toHaveLength(0);
+      mocks.windowFocused = true;
+      panel.active = true;
+      emitPanelViewState(panel);
+      expect(cancellations()).toHaveLength(0);
+      panel.active = false;
+      emitPanelViewState(panel);
+      expect(cancellations()).toEqual([[{
+        type: "canvasOverlapFocusLost", documentVersion: document.version, incarnationId, menuToken: 2
+      }]]);
+      await watchFor(2);
+      expect(cancellations()).toHaveLength(1);
+      await watchFor(3);
+      expect(cancellations()).toHaveLength(2);
+      expect(cancellations()[1]).toMatchObject([{
+        documentVersion: document.version, incarnationId, menuToken: 3
+      }]);
+    } finally {
+      mocks.windowFocused = originalWindowFocus;
+    }
   });
 
   it("suppresses only hidden Canvas progress and revalidates a recreated Webview after a visible inactive reveal", async () => {

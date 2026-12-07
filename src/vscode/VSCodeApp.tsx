@@ -2074,6 +2074,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const initialEvaluationRevision = graphBacked
         ? runtimePresentation?.graphRevision
         : initialCompiledDocumentRevision;
+      drawingCanvasRef.current?.cancelProvisionalOverlap?.();
       const initialSelectionState = useCadUiStore.getState();
       const selectedElementIds = graphBacked
         ? initialSelectionState.selectionSubject?.kind === "elements"
@@ -2696,6 +2697,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const generatedProof = generatedGeneration === undefined ? null : currentGeneratedDefinitionProof(generatedGeneration);
         const generatedHandoff = generatedGeneration === undefined ? {} : { generatedGeneration };
         if (expectedDocumentVersion === null || canvasHistoryInFlightRef.current !== null ||
+            drawingCanvasRef.current?.hasProvisionalOverlap?.() ||
             (generatedGeneration !== undefined && !generatedProof)) {
           api.postMessage({
             type: "canvasSourceDefinitionResult",
@@ -2991,6 +2993,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           if (containerTarget.status === "ready") revealBounds = containerTarget.bounds;
         }
 
+        drawingCanvasRef.current?.cancelProvisionalOverlap?.();
         if (!replaceCanvasSelection(
           selectionIds,
           primarySelectionId,
@@ -3041,6 +3044,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           status: "resolved",
           degradations: revealResult.degradations
         });
+      } else if (message.type === "canvasOverlapFocusLost") {
+        if (message.documentVersion === latestHostDocumentVersionRef.current &&
+            message.incarnationId === surfaceFeedbackIncarnationId &&
+            Number.isSafeInteger(message.menuToken) && message.menuToken > 0) {
+          drawingCanvasRef.current?.cancelProvisionalOverlap?.(message.menuToken);
+        }
       } else if (message.type === "focusCanvas") {
         if (latestCanvasNavigationRequestRef.current !== message.requestId) return;
         drawingCanvasRef.current?.finalizeCanvasInteraction();
@@ -3171,6 +3180,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             incarnationId: surfaceFeedbackIncarnationId
           });
           return;
+        }
+        if (!lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri ||
+            lastAuthoritativeHostSourceSnapshotRef.current.hostDocumentUri === hostDocumentUri) {
+          drawingCanvasRef.current?.cancelProvisionalOverlap?.();
         }
         latestHostDocumentVersionRef.current = message.documentVersion;
         setLatestHostDocumentVersion(message.documentVersion);

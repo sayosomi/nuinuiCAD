@@ -46,6 +46,7 @@ const drawingHost = (elements: CadElement[]): CanvasHostAdapter => ({
   selectElement: () => undefined,
   getCanvasSelectionSnapshot: () => ({ selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null }),
   previewCanvasSelection: () => undefined,
+  cancelCanvasSelectionSession: vi.fn(),
   finalizeCanvasSelectionSession: () => undefined,
   commitCanvasRectangleSelection: () => undefined,
   clearCanvasSelection: () => undefined,

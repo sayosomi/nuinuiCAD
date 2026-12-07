@@ -18,6 +18,7 @@ import { commitCanvasRectangleSelection } from "../commands/canvasRectangleSelec
 import {
   canvasSelectionSnapshot,
   canvasSelectionForElement,
+  cancelCanvasSelectionSession,
   finalizeCanvasSelectionSession,
   previewCanvasSelection,
   resolveOwningModuleInstanceId
@@ -1902,6 +1903,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           return {
             elements: graph.elements,
             sourceRevision: sourceEditing.sourceRevision,
+            sourceReset: state.sourceUpdate.kind === "reset",
             compiledDocumentRevision: graph.graphRevision,
             sourceText: state.sourceText,
             docText: sourceEditing.sourceText
@@ -1910,6 +1912,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         return {
           elements: state.elements,
           sourceRevision: state.sourceRevision,
+          sourceReset: state.sourceUpdate.kind === "reset",
           compiledDocumentRevision: state.compiledDocumentRevision,
           sourceText: state.sourceText,
           docText: state.docText
@@ -1942,6 +1945,17 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         });
       },
       getCanvasSelectionSnapshot: () => canvasSelectionSnapshot(),
+      selectionSessionScope: JSON.stringify([hostRootDocumentId, hostDocumentEpoch, surfaceFeedbackIncarnationId]),
+      publishOverlapFocusWatch: (menuToken, active) => {
+        if (documentVersion !== null && surfaceFeedbackIncarnationId) {
+          vscodeWebviewApi()?.postMessage({
+            type: "canvasOverlapFocusWatch", documentVersion, incarnationId: surfaceFeedbackIncarnationId,
+            menuToken, active
+          });
+        }
+      },
+      cancelCanvasSelectionSession: (previousSelection, currentEligibleIds) =>
+        cancelCanvasSelectionSession(previousSelection, canvasPresentation.elements, currentEligibleIds),
       previewCanvasSelection: (previousSelection, elementId, selectionMode) =>
         compilerEditingBlocked || graphFramePinned || !canvasModalCanvasOperationAllowed("normal-selection", canvasModalMode)
           ? false
@@ -2230,6 +2244,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       cancelReferencePick,
       postCanvasPointerPosition,
       postCanvasReferenceCopy,
+      hostRootDocumentId,
+      hostDocumentEpoch,
+      surfaceFeedbackIncarnationId,
+      documentVersion,
       referenceCopy.available,
       referenceCopy.popup,
       referenceCopy.choose,
@@ -2256,6 +2274,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       clearPendingCanvasPointerIntent: () => drawingCanvasRef.current?.clearPendingCanvasPointerIntent(),
       clearEditorFocusReservation: () => drawingCanvasRef.current?.clearEditorFocusReservation(),
       finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
+      hasProvisionalOverlap: () => drawingCanvasRef.current?.hasProvisionalOverlap?.() ?? false,
+      cancelProvisionalOverlap: (menuToken) => drawingCanvasRef.current?.cancelProvisionalOverlap?.(menuToken) ?? false,
       isReferencePickActive: () => referencePickActiveRef.current,
       receiveCanvasReferenceCopy: referenceCopy.receive,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")

@@ -3760,10 +3760,26 @@ export const activate = (
       }));
     }
 
+    // Focus loss is addressed to the specific menu that observed this host
+    // state, so delivery cannot cancel a later menu in the same document.
+    let overlapFocusWatch: Extract<VscodeToExtensionMessage, { type: "canvasOverlapFocusWatch" }> | null = null;
+    let latestOverlapFocusToken: { incarnationId: string; menuToken: number } | null = null;
+    const notifyOverlapFocusLost = () => {
+      const watch = overlapFocusWatch;
+      if (!watch || panel.active || (!vscode.window.state?.focused && panel.visible)) return;
+      overlapFocusWatch = null;
+      if (watch.documentVersion !== session.document.version ||
+          !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, watch.incarnationId)) return;
+      void panel.webview.postMessage({
+        type: "canvasOverlapFocusLost", documentVersion: watch.documentVersion,
+        incarnationId: watch.incarnationId, menuToken: watch.menuToken
+      } satisfies ExtensionToVscodeMessage);
+    };
     session.disposables.push(panel.onDidChangeViewState(() => {
       if (!isCurrentCanvasSession()) return;
       observeGeneratedDefinitionFocus(panel);
       if (!panel.active) session.referenceCopy?.cancel();
+      notifyOverlapFocusLost();
       syncCanvasVisibility(session);
       updateActiveCanvasTabContext();
       if (panel.active) {
@@ -3778,6 +3794,18 @@ export const activate = (
 
     session.disposables.push(panel.webview.onDidReceiveMessage(async (message: VscodeToExtensionMessage) => {
       if (!isCurrentCanvasSession()) return;
+      if (message.type === "canvasOverlapFocusWatch") {
+        if (message.documentVersion !== session.document.version ||
+            !Number.isSafeInteger(message.menuToken) || message.menuToken < 1 ||
+            !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
+        const priorToken = latestOverlapFocusToken?.incarnationId === message.incarnationId
+          ? latestOverlapFocusToken.menuToken : 0;
+        if (message.menuToken < priorToken || (message.menuToken === priorToken && message.active)) return;
+        latestOverlapFocusToken = { incarnationId: message.incarnationId, menuToken: message.menuToken };
+        overlapFocusWatch = message.active ? message : null;
+        notifyOverlapFocusLost();
+        return;
+      }
       if (isVscodeSurfaceCompilerFailure(message)) {
         if (message.surface !== "canvas" ||
             sessions.get(session.documentUri, "canvas") !== session ||
@@ -3824,6 +3852,7 @@ export const activate = (
         session.referencePickGraphReuse?.invalidateDelivery();
         clearCanvasReferenceCopy(session);
         session.referenceCopy?.reset();
+        overlapFocusWatch = null;
         const webviewReadyAt = session.canvasOpenCapture ? performance.now() : null;
         session.webviewReady = true;
         if (webviewReadyAt !== null) {

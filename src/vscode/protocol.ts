@@ -290,6 +290,7 @@ export type VscodeToExtensionMessage =
   | { type: "webviewReady" }
   | VscodeSurfaceFeedbackIncarnationAcknowledgement
   | { type: "webviewEditableFocus"; focused: boolean }
+  | { type: "canvasOverlapFocusWatch"; documentVersion: number; incarnationId: string; menuToken: number; active: boolean }
   | {
       type: "canvasCoordinatePointCreationState";
       active: boolean;
@@ -455,6 +456,7 @@ export type ExtensionToVscodeMessage =
   | VscodeCanvasNavigationRequest
   | VscodeInlineModuleSelectionRequest
   | { type: "focusCanvas"; requestId: number }
+  | { type: "canvasOverlapFocusLost"; documentVersion: number; incarnationId: string; menuToken: number }
   | {
       type: "canvasHistoryResult";
       direction: "undo" | "redo";

@@ -82,6 +82,7 @@ const createHostAdapter = (
     selectionAnchorElementId: null
   }),
   previewCanvasSelection: vi.fn(),
+  cancelCanvasSelectionSession: vi.fn(),
   finalizeCanvasSelectionSession: vi.fn(),
   commitCanvasRectangleSelection: vi.fn(),
   clearCanvasSelection: vi.fn(),
