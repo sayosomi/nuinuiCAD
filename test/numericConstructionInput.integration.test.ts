@@ -301,13 +301,28 @@ describe("numeric construction inputs", () => {
     }
   });
 
-  it.each(["plain", "input", "forward const", "out of range"])("reads the explicitly indexed occurrence inside each Module instance (%s)", async kind => {
-    const value = kind === "plain" ? "width * 2 + (Pick + 1) * 2" : "Lower[Pick].input.x";
+  it.each([
+    "plain", "input", "forward const", "out of range",
+    "input ordinal", "input ordinal in const", "hoisted input ordinal", "indexed input ordinal"
+  ])("reads the explicitly indexed occurrence inside each Module instance (%s)", async kind => {
+    const inputOrdinal = kind.startsWith("input ordinal");
+    const hoistedOrdinal = kind === "hoisted input ordinal";
+    const viaConst = kind === "forward const" || kind === "input ordinal in const";
+    const indexedOrdinal = kind === "indexed input ordinal";
+    const index = indexedOrdinal ? "Ordinal[0].input.x" : inputOrdinal ? "Ordinal.input.x" : hoistedOrdinal ? "Ord" : "Pick";
+    const value = kind === "plain" ? "width * 2 + (Pick + 1) * 2" : `Lower[${index}].input.x`;
     const fixture = fixtureFromSource([
       "nui 1",
       "module Pattern(width: number, Pick: number) {",
-      ...(kind === "forward const" ? [`  const Read: number = ${value}`] : []),
-      `  export point Anchor = coordinate(x: ${kind === "forward const" ? "Read" : value} + 1, y: width)`,
+      ...(inputOrdinal || hoistedOrdinal ? ["  point Ordinal = coordinate(x: Pick, y: 0, enabled: false)"] : []),
+      ...(hoistedOrdinal ? ["  const Ord: number = Ordinal.input.x"] : []),
+      ...(viaConst ? [`  const Read: number = ${value}`] : []),
+      `  export point Anchor = coordinate(x: ${viaConst ? "Read" : value} + 1, y: width)`,
+      ...(indexedOrdinal ? [
+        "  for j in range(min: 0, max: 1, step: 1) {",
+        "    point Ordinal = coordinate(x: Pick + j, y: 31, enabled: false)",
+        "  }"
+      ] : []),
       "  for i in range(min: 2, max: 4, step: 2) {",
       "    point Lower = coordinate(x: width * 2 + i, y: 17, enabled: false)",
       "  }",

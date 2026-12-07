@@ -1055,7 +1055,7 @@ const lowerScalarPropertyAst = (
           }
         }
         const property = scalarPropertyAt(node.span.start);
-        if (!property) return node;
+        if (!property) return node.occurrenceIndex ? { ...node, occurrenceIndex: visit(node.occurrenceIndex) } : node;
         const target = property.target;
         // Whole-record field reads use the existing scalar collection-index
         // transport. This lets a non-optional record produced by `??` expose
@@ -1997,7 +1997,7 @@ export const lowerExpression = (
         return;
       }
       case "geometryProperty":
-        if (node.occurrenceIndex) collectTypecheckResolutions(node.occurrenceIndex);
+        if (node.occurrenceIndex) collectTypecheckResolutions(node.occurrenceIndex, boundNames);
         return;
       case "call": {
         const definition = getBuiltinFunctionDefinition(node.name);

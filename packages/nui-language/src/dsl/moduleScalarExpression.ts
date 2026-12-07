@@ -585,11 +585,11 @@ const resolveAndTypecheck = ({
           // Record-field resolution owns and typechecks its selected record
           // index. The scalar AST below becomes one reference, so feeding its
           // removed index into this pass leaves an unconsumed resolution.
-          if (node.occurrenceIndex) {
-            const firstIndexResolution = resolvedTypes.length;
-            resolve(node.occurrenceIndex, boundNames, collectionMatchBinders);
-            if (resolution.target?.kind === "recordField") resolvedTypes.splice(firstIndexResolution);
-          }
+          const firstIndexResolution = resolvedTypes.length;
+          const occurrenceIndex = node.occurrenceIndex
+            ? resolve(node.occurrenceIndex, boundNames, collectionMatchBinders)
+            : undefined;
+          if (resolution.target?.kind === "recordField") resolvedTypes.splice(firstIndexResolution);
           geometryProperties.push({
             geometryName: node.elementName,
             property: node.property,
@@ -629,7 +629,9 @@ const resolveAndTypecheck = ({
           );
           if (resolution.diagnostic) diagnostics.push(resolution.diagnostic);
           if (!resolution.target) invalidGeometryProperty = true;
-          return node;
+          // Typecheck the resolved ordinal, not the original AST: a numeric
+          // construction-input property in it may now be a scalar reference.
+          return occurrenceIndex ? { ...node, occurrenceIndex } : node;
         }
       case "group": return { ...node, expression: resolve(node.expression, boundNames, collectionMatchBinders) };
       case "unary": return { ...node, operand: resolve(node.operand, boundNames, collectionMatchBinders) };
