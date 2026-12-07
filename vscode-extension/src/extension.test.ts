@@ -4512,17 +4512,24 @@ describe("VS Code production document lifecycle", () => {
         await vi.waitFor(() => expect(gates().feedback).toBe(true));
       }
 
-      // A foreign incarnation cannot consume a genuine final-phase reply.
-      let finalAnswer: Extract<VscodeToExtensionMessage, { type: "canvasOperationRefusalChecked" }> | undefined;
-      holdRendererMessage = message => {
-        if (message.type !== "canvasOperationRefusalChecked" || message.phase !== "final") return false;
-        finalAnswer = message;
-        return true;
+      const captureFinalAnswer = async () => {
+        let finalAnswer: Extract<VscodeToExtensionMessage, { type: "canvasOperationRefusalChecked" }> | undefined;
+        holdRendererMessage = message => {
+          if (message.type !== "canvasOperationRefusalChecked" || message.phase !== "final") return false;
+          finalAnswer = message;
+          return true;
+        };
+        try {
+          await dispatch(gates().key);
+          if (!finalAnswer) throw new Error("Expected a held real final reply");
+          expect(finalAnswer.current).toBe(true);
+          return finalAnswer;
+        } finally {
+          holdRendererMessage = undefined;
+        }
       };
-      await dispatch(gates().key);
-      holdRendererMessage = undefined;
-      if (!finalAnswer) throw new Error("Expected a held real final reply");
-      expect(finalAnswer.current).toBe(true);
+      // A foreign incarnation cannot consume a genuine final-phase reply.
+      const finalAnswer = await captureFinalAnswer();
       await inbound({ ...finalAnswer, incarnationId: "foreign" });
       expect(evidence()).toEqual(settledEvidence);
       // Cancel focus ownership and return; neither the outstanding reply nor
@@ -4533,6 +4540,17 @@ describe("VS Code production document lifecycle", () => {
       });
       await inbound(finalAnswer);
       expect(evidence()).toEqual(settledEvidence);
+
+      // The reply was valid when the renderer emitted it; a real withdrawal
+      // reaching the Host before that reply is consumed must still win.
+      const withdrawnAnswer = await captureFinalAnswer();
+      await act(async () => { useCadUiStore.getState().setSelectedElementId(null); });
+      await vi.waitFor(() => expect(gates().feedback).toBe(false));
+      await inbound(withdrawnAnswer);
+      expect(evidence()).toEqual(settledEvidence);
+      await act(async () => { releaseSelection(); });
+      await vi.waitFor(() => expect(gates().feedback).toBe(true));
+      const restoreAnswer = await captureFinalAnswer();
 
       expect(doc.version).toBe(1);
       expect(doc.getText()).toBe(source);
@@ -4548,6 +4566,12 @@ describe("VS Code production document lifecycle", () => {
       mocks.executeCommand.mockImplementation((...args: unknown[]) =>
         args[0] === "setContext" && args[1] === "nuinuiCAD.canvasCanExplainMissingDefinition" && args[2] === false
           ? nativeContextBarrier : execute?.(...args));
+      const heldObservations: VscodeToExtensionMessage[] = [];
+      holdRendererMessage = message => {
+        if (message.type !== "canvasObservationPublication") return false;
+        heldObservations.push(message);
+        return true;
+      };
       try {
         expect(oldAdmission).toBe(true);
         let dispatchedAtTransition = false;
@@ -4563,12 +4587,17 @@ describe("VS Code production document lifecycle", () => {
           await act(async () => { watcher!.create!(vscode.Uri.file(libraryPath)); });
           await vi.waitFor(() => expect(gates().feedback).toBe(false)); // write requested, not completed
           expect(dispatchedAtTransition).toBe(true);
+          // A prior positive reply cannot be used after the Host learns that
+          // the saved file was restored and the old graph authority retired.
+          await inbound(restoreAnswer);
           expect(evidence()).toEqual(settledEvidence);
         });
         await graphFor(true);
         await dispatch(oldAdmission);
         expect(evidence()).toEqual(settledEvidence);
         expect(editor.selection).toBe(caret);
+        holdRendererMessage = undefined;
+        await act(async () => { for (const message of heldObservations) await inbound(message); });
         if (fixture.id === "D01") {
           // The restored renderer can open a real overlap menu while VS Code
           // still has the old feedback-only context (clear is held above).
@@ -4588,7 +4617,18 @@ describe("VS Code production document lifecycle", () => {
           await act(async () => { fireEvent.keyDown(viewport, { key: "Escape" }); });
           await vi.waitFor(() => expect(gates().overlap).toBe(false));
         }
+        // A real valid element-menu command uses the current selection even
+        // while the now-irrelevant native setContext(false) is still held.
+        await chooseTarget();
+        const beforeMenu = evidence();
+        await act(async () => {
+          await commandHandlerFor(command)!({ webviewId: "nuinuiCAD.canvas", webviewSection: "element" });
+          await Promise.all([...pending]);
+        });
+        expect(evidence()).toEqual({ ...beforeMenu, requests: beforeMenu.requests + 1, shows: beforeMenu.shows + 1 });
+        expect(editor.selection.active).toEqual(doc.positionAt(fixture.targetOffset(source)));
       } finally {
+        holdRendererMessage = undefined;
         onHostMessage = undefined;
         clearNativeContext();
         mocks.executeCommand.mockImplementation((...args: unknown[]) => execute?.(...args));

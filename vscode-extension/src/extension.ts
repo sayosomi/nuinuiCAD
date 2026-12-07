@@ -1171,7 +1171,6 @@ export const activate = (
   };
 
   let missingDefinitionContext: boolean | undefined;
-  let missingDefinitionContextApplied = false;
   let missingDefinitionContextWrite = Promise.resolve();
   const updateCanvasMissingDefinitionContext = (): void => {
     const session = canvasSessionForCommand();
@@ -1179,12 +1178,9 @@ export const activate = (
     if (available && session) canvasMissingDefinitionOfferedVersion.set(session, session.document.version);
     if (missingDefinitionContext === available) return;
     missingDefinitionContext = available;
-    // While the old native feedback context can still admit this command,
-    // don't reinterpret it as navigation on a different/just-restored frame.
-    missingDefinitionContextWrite = missingDefinitionContextWrite.catch(() => undefined).then(async () => {
-      if (available) missingDefinitionContextApplied = true;
+    // Native context writes control availability only, never invocation routing.
+    missingDefinitionContextWrite = missingDefinitionContextWrite.then(async () => {
       await vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanExplainMissingDefinition", available);
-      missingDefinitionContextApplied = available;
     }).catch(() => undefined);
   };
 
@@ -4061,6 +4057,9 @@ export const activate = (
             return;
           }
           requests.delete(message.requestId);
+          // The saved read and final renderer reply are separate observations.
+          // Drop any intervening invalidation known to the Host before calling
+          // the native notice; do not claim atomicity across the two surfaces.
           if (!proof?.isCurrent()) return;
         } else requests.delete(message.requestId);
         const key = request.reason === "overlap" ? "canvas.refusalOverlap" : request.reason === "missing-dependency"
@@ -5178,13 +5177,11 @@ export const activate = (
     if (session.generatedSelection && !generated?.canDefine) return;
     const observation = generated ? null : ordinaryDefinitionObservation(session);
     const ordinaryNoticeGraph = observation ? ordinaryDefinitionGraph(session) : undefined;
-    if (missingDefinitionContextApplied || missingDefinitionContext === true) return;
     const feedbackVersion = canvasMissingDefinitionOfferedVersion.get(session);
     if (feedbackVersion !== undefined) {
-      // The command has no invocation-source tag. Require fresh navigation
-      // authority after clearing native feedback admission. A same-version
-      // restore must bind to the newly valid graph; an authored Source edit
-      // can legitimately remove all imports and publish a fresh local frame.
+      // Classify this invocation at actual handler entry. The native contexts
+      // can lag; only this session's fresh navigation proof can retire its
+      // missing-frame guard. A Source edit may publish a fresh local frame.
       const version = session.document.version;
       const currentSelection = observation?.isCurrent && !observation.isStale &&
         observation.documentVersion === version && observation.selectionSubject.kind === "elements" &&
