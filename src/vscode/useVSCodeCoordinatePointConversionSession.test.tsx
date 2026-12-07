@@ -85,6 +85,81 @@ afterEach(() => {
 });
 
 describe("useVSCodeCoordinatePointConversionSession", () => {
+  const sourceStart = () => {
+    const ids = prepareConversion();
+    const current = currentContextFor();
+    const index = current.document.doc.statementMap.byElementId.get(ids.goodId)!.statementIndex;
+    return {
+      ids, current, wire: {
+        ...request, origin: "source", targetIds: [ids.goodId], canvasBasePick: true,
+        sourceTarget: { sourceStatementIndex: index, normalizedSource: source, hostDocumentUri: request.documentUri }
+      } satisfies typeof request
+    };
+  };
+  const sourceAuthority = (documentVersion: number) => ({ ...authorityFor(documentVersion), hostDocumentUri: request.documentUri });
+
+  it.each(["missing", "not-an-index", "unknown-index", "ineligible", "different-source", "foreign-uri", "wrong-version"] as const)(
+    "refuses source %s without treating even a valid runtime ID as fallback", failure => {
+      const { current, wire } = sourceStart();
+      const api = { postMessage: vi.fn() } satisfies VscodeWebviewApi;
+      const postCanvasCommit = vi.fn();
+      const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
+        api, currentContextFor: () => current, currentAuthorityFor: () => sourceAuthority(1), postCanvasCommit
+      }));
+      const desc = wire.sourceTarget;
+      const bad = current.document.doc.document.elements.find(e=>e.name==="Bad")!;
+      const badIndex = current.document.doc.statementMap.byElementId.get(bad.id)!.statementIndex;
+      dispatch({
+        ...wire,
+        documentVersion: failure === "wrong-version" ? 2 : 1,
+        sourceTarget: failure === "missing" ? undefined :
+          failure === "not-an-index" ? { ...desc, sourceStatementIndex: 0.5 } :
+          failure === "unknown-index" ? { ...desc, sourceStatementIndex: 1000 } :
+          failure === "ineligible" ? { ...desc, sourceStatementIndex: badIndex } :
+          failure === "different-source" ? { ...desc, normalizedSource: source.replace("x: 3", "x: 7") } :
+          failure === "foreign-uri" ? { ...desc, hostDocumentUri: "file:///tmp/other.nui" } : desc
+      });
+      expect(hook.result.current.session).toBeNull();
+      expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ status:"rejected", classification:"all-skipped" }));
+      expect(postCanvasCommit).not.toHaveBeenCalled();
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      hook.unmount();
+    }
+  );
+
+  it.each(["pending", "active"] as const)("retires %s Source Pick on an edit and Undo to the same bytes, including a late replay", phase => {
+    const { ids, current, wire } = sourceStart();
+    const api = { postMessage: vi.fn() } satisfies VscodeWebviewApi;
+    const postCanvasCommit = vi.fn();
+    let context = {...current,evaluationIsCurrent:phase==="active"};
+    const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
+      api,currentContextFor:()=>context,currentAuthorityFor:sourceAuthority,postCanvasCommit
+    }));
+    dispatch({...wire,targetIds:[ids.baseId]}); // A different existing Canvas ID cannot replace the Source statement.
+    expect(hook.result.current.session?.targetIds ?? null).toEqual(phase==="active"?[ids.goodId]:null);
+    const state = useCadDocumentStore.getState();
+    act(() => {
+      state.commitText(source.replace("x: 3", "x: 9"), "test");
+      useCadDocumentStore.getState().undo();
+    });
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    context = currentContextFor();
+    expect(context.document.doc).not.toBe(current.document.doc);
+    hook.rerender();
+    act(() => hook.result.current.confirm());
+    dispatch(wire);
+    expect(hook.result.current.session).toBeNull();
+    expect(postCanvasCommit).not.toHaveBeenCalled();
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    dispatch({...wire,requestId:wire.requestId+1});
+    expect(hook.result.current.session?.targetIds).toEqual([ids.goodId]);
+    act(() => hook.result.current.cancel());
+    dispatch({...wire,requestId:wire.requestId+1});
+    expect(hook.result.current.session).toBeNull();
+    expect(postCanvasCommit).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
   it("posts an owned commit without applying pre-edit Canvas target IDs", () => {
     useCadDocumentStore.getState().replaceTextDocument(source, {
       currentFilePath: "/tmp/conversion.nui",

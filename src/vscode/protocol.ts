@@ -490,6 +490,8 @@ export type ExtensionToVscodeMessage =
       mode: "xy" | "angle-distance";
       targetIds: readonly string[];
       origin: "source" | "canvas";
+      /** Source-only lookup proof; targetIds for Source are not Canvas identities. */
+      sourceTarget?: { sourceStatementIndex: number; normalizedSource: string; hostDocumentUri: string };
       /** The existing conversion session is being used as a Canvas base-pick adapter. */
       canvasBasePick?: boolean;
     }

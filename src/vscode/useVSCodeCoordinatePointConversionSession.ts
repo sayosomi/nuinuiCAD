@@ -4,6 +4,7 @@ import type { CanvasPresentation } from "../components/canvasPresentation";
 import type { SourceSnapshot } from "@nuinuicad/nui-language";
 import {
   applyCoordinatePointConversionPlan,
+  coordinatePointConversionTargetEligibility,
   planCoordinatePointConversion,
   type CoordinatePointConversionPlan,
   type CoordinatePointConversionSkip
@@ -37,12 +38,20 @@ export type VscodeCoordinatePointConversionCurrentContext = {
 export type VscodeCoordinatePointConversionAuthority = {
   documentVersion: number;
   normalizedSource: string;
+  hostDocumentUri?: string;
 };
 
 type CoordinatePointConversionStartRequest = Extract<
   ExtensionToVscodeMessage,
   { type: "coordinatePointConversionStart" }
 >;
+
+type SourceCanvasAdmission = {
+  request: CoordinatePointConversionStartRequest;
+  compiled: CanonicalDocumentValue["doc"];
+  sourceRevision: number;
+  started?: true;
+};
 
 type PendingOperation = {
   operationId: number;
@@ -62,6 +71,25 @@ const contextMatchesAuthority = (
   current.document.sourceText === authority.normalizedSource &&
   current.document.doc.spans.sourceMap.source === authority.normalizedSource
 );
+
+const sourceTargetMatchesAuthority = (
+  request: CoordinatePointConversionStartRequest,
+  authority: VscodeCoordinatePointConversionAuthority | null
+): boolean => {
+  const target = request.sourceTarget;
+  return Boolean(target && Number.isSafeInteger(target.sourceStatementIndex) && target.sourceStatementIndex >= 0 &&
+    authority?.hostDocumentUri && target.hostDocumentUri === authority.hostDocumentUri &&
+    target.normalizedSource === authority.normalizedSource);
+};
+
+const sourceAdmissionIsCurrent = (
+  admission: SourceCanvasAdmission,
+  authority: VscodeCoordinatePointConversionAuthority | null,
+  current: VscodeCoordinatePointConversionCurrentContext | null
+): boolean => Boolean(current && contextMatchesAuthority(admission.request, authority, current) &&
+  sourceTargetMatchesAuthority(admission.request, authority) && admission.compiled === current.document.doc &&
+  admission.sourceRevision === current.source.sourceRevision &&
+  (!admission.started || current.evaluationIsCurrent));
 
 const emptyReason = (message: string): CoordinatePointConversionSkip["reason"] => ({
   code: "revalidation-failed",
@@ -88,6 +116,9 @@ export const useVSCodeCoordinatePointConversionSession = ({
   const sessionRef = useRef<CoordinatePointConversionSession | null>(null);
   const canvasBasePickRef = useRef(false);
   const pendingStartRef = useRef<CoordinatePointConversionStartRequest | null>(null);
+  const pendingSourceAdmission = useRef<SourceCanvasAdmission | null>(null);
+  const activeSourceAdmission = useRef<SourceCanvasAdmission | null>(null);
+  const latestStartId = useRef(0);
   const pendingOperationRef = useRef<PendingOperation | null>(null);
   const nextOperationIdRef = useRef(1);
 
@@ -95,6 +126,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
     sessionRef.current = next;
     setSession(next);
     if (!next) {
+      activeSourceAdmission.current = null;
       canvasBasePickRef.current = false;
       setCanvasBasePick(false);
     }
@@ -123,11 +155,17 @@ export const useVSCodeCoordinatePointConversionSession = ({
     if (!canStart()) {
       postRejected(request, emptyReason("Canvasの現在のモードでは変換を開始できません。"));
       pendingStartRef.current = null;
+      pendingSourceAdmission.current = null;
       return;
     }
     const current = currentContextFor();
-    if (!current || !contextMatchesAuthority(request, currentAuthorityFor(request.documentVersion), current)) {
+    const authority = currentAuthorityFor(request.documentVersion);
+    const previousAdmission = pendingSourceAdmission.current;
+    if (!current || !contextMatchesAuthority(request, authority, current) ||
+        (request.origin === "source" && (!sourceTargetMatchesAuthority(request, authority) ||
+          (previousAdmission && !sourceAdmissionIsCurrent(previousAdmission, authority, current))))) {
       pendingStartRef.current = null;
+      pendingSourceAdmission.current = null;
       postRejected(request, emptyReason(
         presentation?.text(
           "canvas.coordinateConversion.error.sourceMismatch",
@@ -136,9 +174,36 @@ export const useVSCodeCoordinatePointConversionSession = ({
       ));
       return;
     }
+    if (request.origin === "source" && !previousAdmission) {
+      pendingSourceAdmission.current = { request, compiled: current.document.doc, sourceRevision: current.source.sourceRevision };
+    }
     if (!current.evaluationIsCurrent) {
       pendingStartRef.current = request;
       return;
+    }
+    const sourceAdmission = pendingSourceAdmission.current;
+    pendingSourceAdmission.current = null;
+    let targetIds = request.targetIds;
+    if (request.origin === "source") {
+      // Host runtime IDs are diagnostic only. Rebind the ordinary statement
+      // to a unique Canvas ID in this exact compiled Source.
+      const index = request.sourceTarget?.sourceStatementIndex;
+      const id = index === undefined ? undefined : current.document.doc.statementMap.elementIdByStatementIndex.get(index);
+      if (!sourceAdmission || !id || current.document.doc.statementMap.byElementId.get(id)?.statementIndex !== index) {
+        pendingStartRef.current = null;
+        postRejected(request, emptyReason(
+          presentation?.text("canvas.coordinateConversion.error.sourceMismatch", "現在のSourceと変換要求が一致しません。")
+            ?? "現在のSourceと変換要求が一致しません。"
+        ));
+        return;
+      }
+      const eligible = coordinatePointConversionTargetEligibility({ document: current.document, evaluation: current.evaluation }, id);
+      if (!eligible.eligible) {
+        pendingStartRef.current = null;
+        postRejected(request, eligible.reason);
+        return;
+      }
+      targetIds = [id];
     }
     const started = startCoordinatePointConversionSession({
       requestId: request.requestId,
@@ -146,7 +211,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
       documentVersion: request.documentVersion,
       mode: request.mode,
       origin: request.origin as CoordinatePointConversionSessionOrigin,
-      targetIds: request.targetIds,
+      targetIds,
       snapshot: { document: current.document, evaluation: current.evaluation }
     });
     pendingStartRef.current = null;
@@ -154,6 +219,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
       postRejected(request, started.reason);
       return;
     }
+    if (sourceAdmission) activeSourceAdmission.current = { ...sourceAdmission, started: true };
     canvasBasePickRef.current = request.canvasBasePick === true;
     setCanvasBasePick(canvasBasePickRef.current);
     replaceSession(started.session);
@@ -161,12 +227,14 @@ export const useVSCodeCoordinatePointConversionSession = ({
 
   useEffect(() => {
     const active = sessionRef.current;
-    if (active && !contextMatchesAuthority(
-      active as unknown as CoordinatePointConversionStartRequest,
-      currentAuthorityFor(active.documentVersion),
-      currentContextFor()
-    )) {
-      replaceSession(null);
+    if (active) {
+      const authority = currentAuthorityFor(active.documentVersion);
+      const current = currentContextFor();
+      if (!contextMatchesAuthority(active as unknown as CoordinatePointConversionStartRequest, authority, current) ||
+          (active.origin === "source" &&
+            (!activeSourceAdmission.current || !sourceAdmissionIsCurrent(activeSourceAdmission.current, authority, current)))) {
+        replaceSession(null);
+      }
     }
     const pending = pendingStartRef.current;
     if (pending) tryStart(pending);
@@ -208,6 +276,10 @@ export const useVSCodeCoordinatePointConversionSession = ({
     const onMessage = (event: MessageEvent<ExtensionToVscodeMessage>) => {
       const message = event.data;
       if (message.type === "coordinatePointConversionStart") {
+        if (!Number.isSafeInteger(message.requestId) || message.requestId < 1 ||
+            (message.origin === "source" && message.requestId <= latestStartId.current)) return;
+        latestStartId.current = Math.max(latestStartId.current, message.requestId);
+        pendingSourceAdmission.current = null;
         pendingStartRef.current = message;
         replaceSession(null);
         tryStart(message);
@@ -248,6 +320,11 @@ export const useVSCodeCoordinatePointConversionSession = ({
     if (!currentSession || !api) return;
     const current = currentContextFor();
     const authority = currentAuthorityFor(currentSession.documentVersion);
+    if (currentSession.origin === "source" &&
+        (!activeSourceAdmission.current || !sourceAdmissionIsCurrent(activeSourceAdmission.current, authority, current))) {
+      replaceSession(null);
+      return;
+    }
     if (!current || !authority || !contextMatchesAuthority(
       {
         type: "coordinatePointConversionStart",
@@ -354,7 +431,11 @@ export const useVSCodeCoordinatePointConversionSession = ({
     replaceSession(next);
   }, [replaceSession]);
 
-  const cancel = useCallback(() => replaceSession(null), [replaceSession]);
+  const cancel = useCallback(() => {
+    pendingStartRef.current = null;
+    pendingSourceAdmission.current = null;
+    replaceSession(null);
+  }, [replaceSession]);
 
   const startPick = useCallback(() => {
     if (!sessionRef.current) return;

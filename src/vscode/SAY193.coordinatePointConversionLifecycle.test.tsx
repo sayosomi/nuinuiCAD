@@ -5,6 +5,8 @@ import type { ExtensionToVscodeMessage, VscodeToExtensionMessage, VscodeWebviewA
 import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import { sourceOwnerByRuntimeElementId } from "@nuinuicad/nui-language";
+import { compileFreshCanonicalText, applyLineSplices } from "@nuinuicad/nui-language/document";
+import { evaluateElements } from "../geometry/evaluate";
 import { VSCodeApp } from "./VSCodeApp";
 import { setVscodeWebviewApi } from "./vscodeWebviewApiContext";
 import { activePickCandidates } from "../commands/pickCommands";
@@ -110,6 +112,66 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
       unobserve() {}
     }
     vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+  });
+
+  it("#1914 sends one owned Source-origin Canvas edit and accepts one authoritative Undo", async () => {
+    const hostDocumentUri = "file:///tmp/say-193.nui";
+    const independentHost = compileFreshCanonicalText(source);
+    if (independentHost.status === "fatal") throw Error("invalid test fixture");
+    const hostTarget = independentHost.doc.document.elements.find(e=>e.name==="TargetA")!.id;
+    const owner = sourceOwnerByRuntimeElementId(independentHost.doc).get(hostTarget);
+    if (owner?.kind !== "ordinary") throw Error("missing exact Source owner");
+    const messages: VscodeToExtensionMessage[] = [];
+    const api: VscodeWebviewApi = {postMessage:m=>{messages.push(m);}};
+    setVscodeWebviewApi(api);
+    const mounted = render(<VSCodeApp api={api} />);
+    try {
+      post({type:"replaceTextDocument",sourceText:source,documentVersion:1,hostDocumentUri});
+      await flush();
+      const before = useCadDocumentStore.getState();
+      const localTarget = before.elements.find(e=>e.name==="TargetA")!.id;
+      const unrelated = before.elements.find(e=>e.name==="TargetB")!.id;
+      expect(localTarget).not.toBe(hostTarget);
+      useCadUiStore.getState().setCanvasSelectionEligibility(before.elements, new Set(before.elements.map(e=>e.id)));
+      useCadUiStore.getState().setSelectedElementIds([unrelated], unrelated);
+      post({type:"coordinatePointConversionStart",requestId:1914,documentVersion:1,documentUri:hostDocumentUri,
+        mode:"xy",origin:"source",targetIds:[hostTarget],canvasBasePick:true,
+        sourceTarget:{sourceStatementIndex:owner.sourceStatementIndex,normalizedSource:source,hostDocumentUri}});
+      await flush();
+      const viewport = mounted.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+      const base = [...mounted.container.querySelectorAll<SVGCircleElement>(".overlay-draggable-point")]
+        .find(point=>point.getAttribute("cx")==="210"&&point.getAttribute("cy")==="240")!;
+      expect(viewport).toBeTruthy();
+      expect(base).toBeTruthy();
+      const commits = () => messages.filter(m=>m.type==="canvasCommit");
+      expect(commits()).toHaveLength(0);
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      viewport.focus();
+      fireEvent.pointerDown(base,{button:0,buttons:1,clientX:210,clientY:240,pointerId:14});
+      fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:210,clientY:240,pointerId:14});
+      await flush();
+      expect(commits()).toHaveLength(0);
+      fireEvent.keyDown(viewport,{key:"Enter"});
+      await flush();
+      expect(commits()).toHaveLength(1);
+      const write = commits()[0]!;
+      expect(write).toMatchObject({coordinatePointConversionRequestId:1914,mutationKind:"model-patch",expectedDocumentVersion:1});
+      const saved = applyLineSplices(source,write.splices!);
+      expect(saved).toBe(write.sourceText);
+      expect(saved).toMatch(/point TargetA = offset\(\s*from: Base,\s*dx: 80,\s*dy: 40,?\s*\)/);
+      expect(saved).toContain("point TargetB = coordinate(x: 0, y: 40)");
+      post({type:"canvasCommitResult",operationId:write.operationId!,status:"accepted",documentVersion:2});
+      post({type:"commitText",sourceText:saved,documentVersion:2,reason:"edit",hostDocumentUri});
+      await flush();
+      const result = useCadDocumentStore.getState();
+      const converted = result.elements.find(e=>e.name==="TargetA")!;
+      expect(evaluateElements(result.elements).computedGeometry.get(converted.id)).toMatchObject({kind:"point",x:40,y:0});
+      expect(messages).toContainEqual(expect.objectContaining({type:"coordinatePointConversionResult",requestId:1914,status:"applied"}));
+      post({type:"commitText",sourceText:source,documentVersion:3,reason:"undo",hostDocumentUri});
+      await flush();
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      expect(commits()).toHaveLength(1);
+    } finally { mounted.unmount(); setVscodeWebviewApi({postMessage:()=>undefined}); }
   });
 
   it("keeps successful post-edit targets after a late terminal Base-pick delivery", async () => {

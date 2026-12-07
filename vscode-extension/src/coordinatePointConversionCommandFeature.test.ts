@@ -1,4 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import { pathToFileURL } from "node:url";
+import { useVSCodeCoordinatePointConversionSession } from "../../src/vscode/useVSCodeCoordinatePointConversionSession";
+import { initialCadDocumentState, useCadDocumentStore } from "../../src/state/cadDocumentStore";
+import { initialCadUiState, useCadUiStore } from "../../src/state/cadUiStore";
+import type { ExtensionToVscodeMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
 import { commitLineSplicePatch, compileFreshCanonicalText, type LineSplice } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -27,6 +33,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("vscode", () => ({
   env: { language: "en" },
   ViewColumn: { Beside: -2 },
+  Uri: { file: (name: string) => pathToFileURL(name) },
   window: {
     get activeTextEditor() {
       return mocks.activeTextEditor;
@@ -90,7 +97,7 @@ type TestDocument = {
   fileName: string;
   languageId: string;
   version: number;
-  uri: { scheme: string; toString: () => string };
+  uri: { scheme: string; fsPath: string; toString: () => string };
   getText: () => string;
   offsetAt: (position: { line: number; character: number }) => number;
 };
@@ -106,7 +113,7 @@ const documentFor = (source = "nui 1\n"): TestDocument => ({
   fileName: "/tmp/coordinate.nui",
   languageId: "nui",
   version: 1,
-  uri: { scheme: "file", toString: () => "file:///tmp/coordinate.nui" },
+  uri: { scheme: "file", fsPath: "/tmp/coordinate.nui", toString: () => "file:///tmp/coordinate.nui" },
   getText: () => source,
   offsetAt: ({ line, character }) => source.split("\n").slice(0, line).reduce((length, text) => length + text.length + 1, character)
 });
@@ -203,6 +210,115 @@ describe("explicit coordinate Source conversion", () => {
     });
     return { document, editor, compiled, evaluate, snapshotFor };
   };
+
+  it.each([
+    [VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, /dx: 3,\s+dy: 4/, "fresh"],
+    [VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, /angle: 53\.13010235415\d+,\s+distance: 5/, "edit-undo"]
+  ] as const)("#1914 hands real Source Pick into independent Canvas: %s (%s, %s)", async (id, expected, history) => {
+    const { document, editor, compiled, evaluate, snapshotFor } = fixtureFor();
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const canvasStore = useCadDocumentStore.getState();
+    canvasStore.replaceTextDocument(coordinateFixture, { currentFilePath: null, dirtySinceSave: false });
+    if (history === "edit-undo") {
+      canvasStore.commitText(coordinateFixture.replace("x: 13", "x: 30"), "test");
+      useCadDocumentStore.getState().undo();
+    }
+    const local = useCadDocumentStore.getState();
+    expect(local.sourceText).toBe(coordinateFixture);
+    const hostTarget = compiled.doc.document.elements.find(e => e.name === "Target")!.id;
+    const canvasTarget = local.doc.document.elements.find(e => e.name === "Target")!.id;
+    const baseId = local.doc.document.elements.find(e => e.name === "Base")!.id;
+    const otherId = local.doc.document.elements.find(e => e.name === "Other")!.id;
+    const owner = (doc: typeof local.doc, runtimeId: string) => [...doc.statementMap.elementIdByStatementIndex]
+      .find(([, value]) => value === runtimeId)?.[0];
+    const hostIndex = owner(compiled.doc, hostTarget);
+    expect(hostIndex).toBeDefined();
+    expect(owner(local.doc, canvasTarget)).toBe(hostIndex);
+    expect(hostTarget).not.toBe(canvasTarget);
+    useCadUiStore.getState().setCanvasSelectionEligibility(local.elements, new Set(local.elements.map(e => e.id)));
+    useCadUiStore.getState().setSelectedElementIds([otherId], otherId);
+    expect(useCadUiStore.getState().selectedElementId).toBe(otherId);
+    const panel = {
+      reveal: vi.fn(), onDidDispose: vi.fn(() => ({ dispose: vi.fn() })),
+      webview: { onDidReceiveMessage: vi.fn(() => ({ dispose: vi.fn() })), postMessage: vi.fn() }
+    };
+    const postToHost = { postMessage: vi.fn() } satisfies VscodeWebviewApi;
+    const postCanvasCommit = vi.fn();
+    const [version,uri] = [document.version,document.uri.toString()];
+    const currentAuthorityFor = () => ({documentVersion:version,normalizedSource:coordinateFixture,hostDocumentUri:uri});
+    const evaluation = evaluate(local.doc);
+    let evaluationIsCurrent = history === "fresh";
+    let canvasReady = history === "fresh";
+    const currentContextFor = () => ({
+      document: {
+        sourceText: local.sourceText, doc: local.doc, docText: local.docText,
+        diagnostics: local.diagnostics, bindingIssueDiagnostics: local.bindingIssueDiagnostics,
+        typedDependencyGraph: local.typedDependencyGraph
+      },
+      source: { normalizedSource: local.sourceText, sourceRevision: local.doc.statementMap.sourceRevision },
+      evaluation, evaluationIsCurrent
+    });
+    const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
+      api:postToHost,currentAuthorityFor,currentContextFor,postCanvasCommit
+    }));
+    mocks.ensureCanvas.mockResolvedValue({document,panel,isAuthoritativeReady:()=>canvasReady});
+    mocks.evaluateCurrent.mockImplementation(async (request: NuiRuntimeEvaluationRequest) => snapshotFor(request));
+    mocks.showQuickPick.mockImplementation(async (items: Array<{ kind: string }>) => items.find(item => item.kind === "canvas"));
+    mocks.showTextDocument.mockResolvedValue(editor);
+    const feature = featureFor();
+    try {
+      await mocks.commands.get(id)!();
+      expect(mocks.showQuickPick).toHaveBeenCalledOnce();
+      if (!canvasReady) {
+        expect(panel.webview.postMessage).not.toHaveBeenCalled();
+        canvasReady = true;
+        const notifyReady = (panel.webview.onDidReceiveMessage.mock.calls as unknown[][])[0]![0] as (message:unknown)=>void;
+        notifyReady({type:"webviewAuthoritativeDocumentReady",documentVersion:version});
+      }
+      expect(panel.webview.postMessage).toHaveBeenCalledOnce();
+      const message = JSON.parse(JSON.stringify(panel.webview.postMessage.mock.calls[0]![0])) as ExtensionToVscodeMessage;
+      expect(message).toMatchObject({type:"coordinatePointConversionStart",origin:"source",canvasBasePick:true,documentUri:uri,documentVersion:version});
+      act(() => {window.dispatchEvent(new MessageEvent("message",{data:message}));});
+      if (!evaluationIsCurrent) {
+        expect(hook.result.current.session).toBeNull();
+        expect(postCanvasCommit).not.toHaveBeenCalled();
+        evaluationIsCurrent = true;
+        hook.rerender();
+      }
+      if (!hook.result.current.session) {
+        const rejected = postToHost.postMessage.mock.calls[0]?.[0];
+        expect(rejected).toMatchObject({status:"rejected",classification:"all-skipped",skippedTargets:[{targetId:hostTarget,reason:{code:"target-not-found"}}]});
+        expect(postCanvasCommit).not.toHaveBeenCalled();
+        expect(mocks.applySplices).not.toHaveBeenCalled();
+        process.stdout.write("#1914 RED " + JSON.stringify({history,hostTarget,canvasTarget,hostIndex,actual:message,result:rejected})+"\n");
+      }
+      const session = hook.result.current.session;
+      expect(session).not.toBeNull(); // Exact-base failure: the Host's runtime ID is not a Canvas target.
+      expect(message).toMatchObject({ sourceTarget: { sourceStatementIndex: hostIndex, hostDocumentUri: uri, normalizedSource: coordinateFixture } });
+      expect(session!.targetIds).toEqual([canvasTarget]);
+      expect(mocks.applySplices).not.toHaveBeenCalled();
+      expect(postCanvasCommit).not.toHaveBeenCalled();
+      const base = session!.baseCandidates.find(candidate=>candidate.sourceElementId===baseId)!;
+      expect(base).toBeDefined();
+      act(() => hook.result.current.selectBase(base.key));
+      act(() => hook.result.current.confirm());
+      expect(postCanvasCommit).toHaveBeenCalledOnce();
+      const converted = useCadDocumentStore.getState();
+      expect(converted.sourceText).toContain("from: Base");
+      expect(converted.sourceText).toMatch(expected);
+      expect(converted.sourceText).toContain("point Other = coordinate(x: 16, y: 28)");
+      expect(converted.sourceText).toContain("line Use = segment(start: Target, end: Base)");
+      const newId = converted.doc.document.elements.find(e=>e.name==="Target")!.id;
+      expect(evaluate(converted.doc).computedGeometry.get(newId)).toMatchObject({kind:"point",x:expect.closeTo(13,8),y:expect.closeTo(24,8)});
+      act(() => useCadDocumentStore.getState().undo());
+      expect(useCadDocumentStore.getState().sourceText).toBe(coordinateFixture);
+    } finally {
+      feature.dispose(); hook.unmount();
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+    }
+  });
 
   it.each([
     [VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, /dx: 3,\s+dy: 4/],
@@ -311,6 +427,49 @@ describe("explicit coordinate Source conversion", () => {
     expect(mocks.evaluateCurrent).toHaveBeenCalledOnce();
     feature.dispose();
   });
+
+  it.each(["caret", "editor", "close", "edit"] as const)(
+    "#1914 cannot resend a retired Source Pick when Canvas finally signals Ready: %s", async (change) => {
+      const { document, editor, snapshotFor } = fixtureFor();
+      let ready = false;
+      const panel = {
+        reveal: vi.fn(),
+        onDidDispose: vi.fn(() => ({ dispose: vi.fn() })),
+        webview: { onDidReceiveMessage: vi.fn(() => ({ dispose: vi.fn() })), postMessage: vi.fn() }
+      };
+      mocks.ensureCanvas.mockResolvedValue({ document, panel, isAuthoritativeReady: () => ready });
+      mocks.evaluateCurrent.mockImplementation(async (request: NuiRuntimeEvaluationRequest) => snapshotFor(request));
+      mocks.showQuickPick.mockImplementation(async (items: Array<{ kind: string }>) => items.find(item=>item.kind==="canvas"));
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const feature = featureFor();
+      try {
+        await mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID)!();
+        expect(panel.webview.postMessage).not.toHaveBeenCalled();
+        const receive = (panel.webview.onDidReceiveMessage.mock.calls as unknown[][])[0]![0] as (m:unknown)=>void;
+        const originalSelection = editor.selection;
+        if (change === "caret") {
+          const moved = {line:3,character:9};
+          editor.selection = {active:moved,start:moved,end:moved};
+          for (const listener of mocks.selectionListeners) listener({textEditor:editor});
+          editor.selection = originalSelection; // Returning to the same caret does not revive the old request.
+        } else if (change === "editor") {
+          mocks.activeTextEditor = {...editor};
+          for (const listener of mocks.activeEditorListeners) listener(mocks.activeTextEditor);
+          mocks.activeTextEditor = editor;
+        } else if (change === "close") {
+          mocks.textDocuments.splice(0,1,documentFor(coordinateFixture));
+          feature.handleDocumentClose(document as never);
+        } else {
+          document.version++;
+          feature.handleDocumentChange(document as never);
+        }
+        ready = true;
+        receive({type:"webviewAuthoritativeDocumentReady",documentVersion:1});
+        expect(panel.webview.postMessage).not.toHaveBeenCalled();
+        expect(mocks.applySplices).not.toHaveBeenCalled();
+      } finally { feature.dispose(); }
+    }
+  );
 
   it.each(["switch", "supersede", "close", "edit", "intentional focus"] as const)(
     "validates Canvas handoff after showTextDocument: %s", async (event) => {
