@@ -249,6 +249,8 @@ export type VscodeCanvasSourceDefinitionTarget = {
   range: NormalizedSourceRange;
   sourceIdentity: DocumentSourceIdentity;
   /** Host-only handoff proof for a redirect from an imported Module body. */
+  /** Rechecks the exact captured root without rebuilding or reading dependencies. */
+  rootAuthorityIsCurrent?: () => boolean;
   revalidateSourceAuthority?: () => Promise<boolean>;
 };
 
@@ -1859,13 +1861,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         (requiresSavedDependencies && !(await revalidate(report))) || !currentRoot()) {
       return { handled: true, value: undefined };
     }
+    // Keep the graph's canonical identity as proof; navigate to the editor
+    // that owns the current root, which may have been opened through an alias.
+    if (target.source.kind === "root-current" && target.source.documentId !== documentId) {
+      return { handled: true, value: undefined };
+    }
     return {
       handled: true,
       value: {
-        targetUri: vscode.Uri.parse(String(target.source.documentId)),
+        targetUri: target.source.kind === "root-current"
+          ? document.uri
+          : vscode.Uri.parse(String(target.source.documentId)),
         normalizedSource: targetSource.normalizedSource,
         range: target.range,
         sourceIdentity: target.source,
+        ...(target.source.kind === "root-current" ? { rootAuthorityIsCurrent: currentRoot } : {}),
         ...(revalidateSourceAuthority ? { revalidateSourceAuthority } : {})
       }
     };

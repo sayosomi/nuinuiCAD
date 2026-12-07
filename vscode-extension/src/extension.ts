@@ -179,6 +179,7 @@ import {
   canonicalVscodeDocumentId,
   observeVscodeMultiDocumentGraphPhases,
   type CanvasDefinitionDirtyDependencyProof,
+  type VscodeCanvasSourceDefinitionTarget,
   type VscodeMultiDocumentHost,
   type VscodeMultiDocumentDiagnostic,
   type VscodeMultiDocumentDiagnosticSnapshot,
@@ -1768,13 +1769,28 @@ export const activate = (
   surfaceFeedbackDiagnostics.setSourceLocationResolver(surfaceFeedbackSourceProjectionFor);
 
   const toVscodeMultiDocumentDiagnostic = (
+    root: { document: vscode.TextDocument; normalizedSource: string },
     snapshot: VscodeMultiDocumentDiagnosticSnapshot,
     diagnostic: VscodeMultiDocumentDiagnostic
   ): { key: string; diagnostic: vscode.Diagnostic } | null => {
-    const source = sourceSnapshotFor(snapshot, diagnostic.location);
-    if (!source || !currentDiagnosticSourceFor(snapshot, source, targetDocumentFor(String(source.documentId)))) return null;
-    const targetDocument = targetDocumentFor(String(source.documentId));
-    const targetKey = targetDocument?.uri.toString() ?? String(source.documentId);
+    const projectionFor = (location: DocumentQualifiedSourceLocation) => {
+      const source = sourceSnapshotFor(snapshot, location);
+      if (!source) return null;
+      // diagnosticsStateFor(root) proves the open owner. A root-current
+      // location must never fall back to the graph's canonical URI.
+      if (source.kind === "root-current") {
+        return source.documentId === snapshot.graph.rootDocumentId &&
+          source.normalizedSource === root.normalizedSource && root.document.version === snapshot.documentVersion
+          ? { source, document: root.document }
+          : null;
+      }
+      const document = targetDocumentFor(String(source.documentId));
+      if (!currentDiagnosticSourceFor(snapshot, source, document)) return null;
+      return { source, document };
+    };
+    const projection = projectionFor(diagnostic.location);
+    if (!projection) return null;
+    const { source, document } = projection;
     const result = new vscode.Diagnostic(
       normalizedRangeFor(source.normalizedSource, diagnostic.location.range),
       diagnosticMessageFor(diagnostic, extensionDisplayLanguage()),
@@ -1784,19 +1800,17 @@ export const activate = (
     result.source = "nuinuiCAD";
     if (diagnostic.relatedInformation && diagnostic.relatedInformation.length > 0) {
       result.relatedInformation = diagnostic.relatedInformation.flatMap((related) => {
-        const relatedSource = sourceSnapshotFor(snapshot, related.location);
-        const relatedDocument = relatedSource
-          ? targetDocumentFor(String(relatedSource.documentId))
-          : undefined;
-        if (!relatedSource || !currentDiagnosticSourceFor(snapshot, relatedSource, relatedDocument)) return [];
-        const relatedUri = relatedDocument?.uri ?? vscode.Uri.parse(String(relatedSource.documentId));
+        const projection = projectionFor(related.location);
+        if (!projection) return [];
+        const { source, document } = projection;
+        const uri = document?.uri ?? vscode.Uri.parse(String(source.documentId));
         return [new vscode.DiagnosticRelatedInformation(
-          new vscode.Location(relatedUri, normalizedRangeFor(relatedSource.normalizedSource, related.location.range)),
+          new vscode.Location(uri, normalizedRangeFor(source.normalizedSource, related.location.range)),
           diagnosticRelatedTextFor(related, extensionDisplayLanguage())
         )];
       });
     }
-    return { key: targetKey, diagnostic: result };
+    return { key: document?.uri.toString() ?? String(source.documentId), diagnostic: result };
   };
 
   const diagnosticUriForKey = (key: string): vscode.Uri =>
@@ -2033,8 +2047,9 @@ export const activate = (
 
     if (capturedState?.status === "current" && capturedState.owner === "multi-document") {
       const projectedByUri = new Map<string, vscode.Diagnostic[]>();
+      const root = { document, normalizedSource: normalizedSourceFor(sourceText) };
       for (const diagnostic of capturedState.snapshot.diagnostics) {
-        const projected = toVscodeMultiDocumentDiagnostic(capturedState.snapshot, diagnostic);
+        const projected = toVscodeMultiDocumentDiagnostic(root, capturedState.snapshot, diagnostic);
         if (!projected) continue;
         const bucket = projectedByUri.get(projected.key) ?? [];
         bucket.push(projected.diagnostic);
@@ -2960,6 +2975,17 @@ export const activate = (
     }
   };
 
+  const matchesOpenCanvasDefinitionRoot = (
+    session: DocumentSession,
+    target: VscodeCanvasSourceDefinitionTarget
+  ): boolean =>
+    target.sourceIdentity.kind === "root-current" &&
+    String(target.sourceIdentity.documentId) === session.hostDocumentUri &&
+    target.targetUri.toString() === session.documentUri &&
+    documentKey(session.document) === session.documentUri &&
+    openDocumentAnalysis.isOpen(session.document) &&
+    target.rootAuthorityIsCurrent?.() === true;
+
   const beginGeneratedSourceDefinition = async (
     session: DocumentSession,
     pending: NonNullable<DocumentSession["pendingSourceDefinitionRequest"]>,
@@ -3013,9 +3039,12 @@ export const activate = (
     }
     if (!beforeNativeFocus()) return;
 
-    let targetDocument = session.document;
+    const targetDocument = session.document;
+    const rootSource = targetDocument.getText();
+    const rootNormalizedSource = normalizedSourceFor(rootSource);
     let normalizedSource = proof.normalizedSource;
     let range = message.range;
+    let rootAuthorityIsCurrent: (() => boolean) | undefined;
     let revalidateSourceAuthority: (() => Promise<boolean>) | undefined;
     if (proof.graph || identityOnly) {
       if (!host) return;
@@ -3026,25 +3055,22 @@ export const activate = (
       if (resolution.handled) {
         // All generated definitions navigate to the root document. The
         // qualified query redirects imported Module bodies to its callee.
-        if (!resolution.value || resolution.value.targetUri.toString() !== proof.hostDocumentUri ||
-            resolution.value.sourceIdentity.kind !== "root-current") return;
+        if (!resolution.value || !matchesOpenCanvasDefinitionRoot(session, resolution.value)) return;
         const target = resolution.value;
         normalizedSource = target.normalizedSource;
         range = target.range;
+        rootAuthorityIsCurrent = target.rootAuthorityIsCurrent;
         revalidateSourceAuthority = target.revalidateSourceAuthority;
-        try {
-          targetDocument = await vscode.workspace.openTextDocument(target.targetUri);
-        } catch {
-          return;
-        }
       } else return; // A qualified graph cannot fall back to a local range.
     }
     if (!range || !requestIsCurrent() || !beforeNativeFocus()) return;
     const targetNormalizedRange = range;
     const targetVersion = targetDocument.version;
-    const targetIsCurrent = () => targetDocument.version === targetVersion &&
-      normalizedSourceFor(targetDocument.getText()) === normalizedSource &&
-      normalizedRangeIsSafe(targetDocument, targetNormalizedRange);
+    const targetIsCurrent = () => openDocumentAnalysis.isOpen(targetDocument) &&
+      targetDocument.version === targetVersion && targetDocument.getText() === rootSource &&
+      rootNormalizedSource === normalizedSource &&
+      normalizedRangeIsSafe(targetDocument, targetNormalizedRange) &&
+      rootAuthorityIsCurrent?.() !== false;
     const allAuthoritiesCurrent = async () => await graphIsCurrent() &&
       (!revalidateSourceAuthority || await revalidateSourceAuthority()) && requestIsCurrent() && targetIsCurrent();
     if (!await allAuthoritiesCurrent() || !beforeNativeFocus()) return;
@@ -3130,15 +3156,20 @@ export const activate = (
         }
         const target = resolved.value;
         const redirected = target.revalidateSourceAuthority;
+        const rootSource = target.sourceIdentity.kind === "root-current" ? session.document.getText() : undefined;
         const requestIsCurrent = () => session.document.version === message.documentVersion &&
           sessions.get(session.documentUri, "canvas") === session &&
           nextNavigationRequestId === message.requestId + 1 &&
-          session.inFlightCanvasHistory === null && canvasHistoryHandoffSession === null;
-        let targetDocument: vscode.TextDocument;
-        try {
-          targetDocument = await vscode.workspace.openTextDocument(target.targetUri);
-        } catch {
-          return;
+          session.inFlightCanvasHistory === null && canvasHistoryHandoffSession === null &&
+          (rootSource === undefined || (session.document.getText() === rootSource &&
+            matchesOpenCanvasDefinitionRoot(session, target)));
+        let targetDocument = session.document;
+        if (rootSource === undefined) {
+          try {
+            targetDocument = await vscode.workspace.openTextDocument(target.targetUri);
+          } catch {
+            return;
+          }
         }
         if (
           !requestIsCurrent() ||
@@ -3160,20 +3191,22 @@ export const activate = (
             viewColumn: visibleEditor?.viewColumn ?? vscode.ViewColumn.Beside,
             preserveFocus: false,
             preview: false,
-            ...(redirected ? {} : { selection: new vscode.Range(targetRange.start, targetRange.start) })
+            ...(redirected || rootSource !== undefined
+              ? {} : { selection: new vscode.Range(targetRange.start, targetRange.start) })
           });
         } catch {
           return;
         }
         if (
           !editor ||
+          (rootSource !== undefined && (editor.document !== session.document || !requestIsCurrent())) ||
           normalizedSourceFor(targetDocument.getText()) !== target.normalizedSource ||
           (target.sourceIdentity.kind === "dependency-saved" && targetDocument.isDirty)
         ) return;
-        if (redirected) {
+        if (redirected || rootSource !== undefined) {
           // Opening the editor is asynchronous. Do not move its caret until
           // the original graph-backed request and destination are still exact.
-          if (!requestIsCurrent() || !(await redirected()) || !requestIsCurrent()) return;
+          if (!requestIsCurrent() || (redirected && !(await redirected())) || !requestIsCurrent()) return;
           editor.selection = new vscode.Selection(targetRange.start, targetRange.start);
         }
         try {
