@@ -22,19 +22,27 @@ export const DSL_LINT_DIAGNOSTIC_CODES = {
 
 type DslLintDiagnosticCode = typeof DSL_LINT_DIAGNOSTIC_CODES[keyof typeof DSL_LINT_DIAGNOSTIC_CODES];
 
-const isExactCurrentCompiledDocument = (compiled: CompiledDslDocument): boolean => {
+type DslLintUnavailableReason = "source-error" | "unavailable";
+
+const lintUnavailableReason = (compiled: CompiledDslDocument): DslLintUnavailableReason | null => {
   const sourceMap = compiled.spans?.sourceMap;
   const statementMap = compiled.statementMap;
-  if (!compiled.document || !sourceMap || !statementMap || compiled.majorVersion === null) return false;
-  if (statementMap.sourceRevision !== sourceMap.sourceRevision || statementMap.statements.length !== compiled.statements.length) return false;
-  if (compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error")) return false;
-  if ((compiled.bindingIssueDiagnostics ?? []).some((diagnostic) => diagnostic.severity === "error")) return false;
-  if (compiled.moduleSemanticAnalysis?.diagnostics.some((diagnostic) => diagnostic.severity === "error")) return false;
-  return compiled.statements.every((statement) =>
+  if (!compiled.document || !sourceMap || !statementMap || compiled.majorVersion === null ||
+      statementMap.sourceRevision !== sourceMap.sourceRevision || statementMap.statements.length !== compiled.statements.length) {
+    return "unavailable";
+  }
+  // Preserve the early refusal path. Use the first actual blocking diagnostic,
+  // and only describe it as a Source error if its span proves the same revision.
+  const isError = (diagnostic: DslDiagnostic) => diagnostic.severity === "error";
+  const error = compiled.diagnostics.find(isError) ??
+    compiled.bindingIssueDiagnostics?.find(isError) ??
+    compiled.moduleSemanticAnalysis?.diagnostics.find(isError);
+  if (error) return error.physicalSpan?.sourceRevision === sourceMap.sourceRevision ? "source-error" : "unavailable";
+  return compiled.statements.every(statement =>
     statement.sourceRevision === sourceMap.sourceRevision &&
     statement.documentRange.sourceRevision === sourceMap.sourceRevision &&
     statement.physicalSpan.sourceRevision === sourceMap.sourceRevision
-  );
+  ) ? null : "unavailable";
 };
 
 const sourceRevisionFor = (compiled: CompiledDslDocument): number => compiled.spans.sourceMap.sourceRevision;
@@ -243,10 +251,11 @@ const moduleSemanticDiagnostics = (
  */
 export const analyzeDslLintDiagnostics = (
   compiled: CompiledDslDocument,
-  onUnavailable?: () => void
+  onUnavailable?: (reason: DslLintUnavailableReason) => void
 ): readonly DslDiagnostic[] => {
-  if (!isExactCurrentCompiledDocument(compiled)) {
-    onUnavailable?.();
+  const unavailable = lintUnavailableReason(compiled);
+  if (unavailable) {
+    onUnavailable?.(unavailable);
     return [];
   }
   try {
@@ -256,7 +265,7 @@ export const analyzeDslLintDiagnostics = (
       ...moduleSemanticDiagnostics(compiled, occurrenceIndex)
     ];
   } catch {
-    onUnavailable?.();
+    onUnavailable?.("unavailable");
     return [];
   }
 };
