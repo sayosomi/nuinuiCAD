@@ -1226,7 +1226,7 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.copyCanvasReference",
         key: "ctrl+c",
         mac: "cmd+c",
-        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainEmptyCopy) && !inputFocus && !nuinuiCAD.webviewEditableFocus",
+        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || (nuinuiCAD.canvasCanExplainEmptyCopy && !terminalFocus)) && !inputFocus && !nuinuiCAD.webviewEditableFocus",
         args: { canvasCopyShortcut: true }
       },
       {

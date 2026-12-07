@@ -188,6 +188,7 @@ const mocks = vi.hoisted(() => ({
   activeTextEditor: null as TestEditor | null,
   displayLanguage: "en",
   windowFocused: true,
+  windowStateListeners: new Set<(state: vscode.WindowState) => void>(),
   visibleTextEditors: [] as TestEditor[],
   textDocuments: [] as TestDocument[],
   commandHandlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -484,6 +485,10 @@ vi.mock("vscode", () => {
       },
       get state() {
         return { focused: mocks.windowFocused };
+      },
+      onDidChangeWindowState: (listener: (state: vscode.WindowState) => void) => {
+        mocks.windowStateListeners.add(listener);
+        return { dispose: () => mocks.windowStateListeners.delete(listener) };
       },
       get visibleTextEditors() {
         return mocks.visibleTextEditors;
@@ -2779,9 +2784,13 @@ describe("VS Code production document lifecycle", () => {
         else if (holdDefinitionConfirm && message.type === "canvasGeneratedDefinitionConfirm") heldDefinitionConfirm = message;
         else if (holdDefinitionRequest && message.type === "canvasSourceDefinitionRequest") heldDefinitionRequests.push(message);
         else if (holdOverlapFocusLost && message.type === "canvasOverlapFocusLost") heldOverlapFocusLost = message;
+        else if (holdEmptyCheck && message.type === "canvasOperationRefusalCheck" &&
+          message.reason === "no-copy-selection") heldEmptyCheck = message;
         else postToView(message);
         return Promise.resolve(true);
       });
+      let holdEmptyCheck = false;
+      let heldEmptyCheck: Extract<ExtensionToVscodeMessage, { type: "canvasOperationRefusalCheck" }> | undefined;
       let holdRefusalCheck = false;
       let delayedRefusal: Extract<VscodeToExtensionMessage, { type: "canvasOperationRefusalChecked" }> | undefined;
       let alterLocalProof: ((message: VscodeToExtensionMessage) => VscodeToExtensionMessage) | undefined;
@@ -2831,6 +2840,11 @@ describe("VS Code production document lifecycle", () => {
       mounted = render(createElement(VSCodeApp, { api }));
       const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
       expect(viewport).toBeTruthy();
+      if (emptyCopyProbe) {
+        expect(window.document.activeElement).toBe(window.document.body);
+        // Real VS Code can give focus to the webview before a child owns it.
+        vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
+      }
       Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
       type Response = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
       const readReadyResponse = () => vi.waitFor(() => {
@@ -2941,8 +2955,8 @@ describe("VS Code production document lifecycle", () => {
         };
         const binding = manifest.keybindings.find(item => item.command === id)!;
         const enablement = manifest.commands.find(item => item.command === id)!.enablement;
-        const context = (editable = false, surface = "nuinuiCAD.canvas", input = false) => ({
-          activeWebviewPanelId: surface, inputFocus: input,
+        const context = (editable = false, surface = "nuinuiCAD.canvas", input = false, terminal = false) => ({
+          activeWebviewPanelId: surface, inputFocus: input, terminalFocus: terminal,
           nuinuiCAD: Object.fromEntries(["canvasCanCopyReference", "canvasCanExplainOverlap", "canvasCanExplainPrivateCopy",
             "canvasCanExplainEmptyCopy", "webviewEditableFocus"].map(key => [
             key, key === "webviewEditableFocus" ? editable : latestContextValueFor("nuinuiCAD." + key) === true
@@ -2990,6 +3004,7 @@ describe("VS Code production document lifecycle", () => {
         expect(runInNewContext(binding.when, context(true))).toBe(false);
         expect(runInNewContext(binding.when, context(false, "nuinuiCAD.canvas", true))).toBe(false);
         expect(runInNewContext(binding.when, context(false, "nuinuiCAD.outputPreview"))).toBe(false);
+        expect(runInNewContext(binding.when, context(false, "nuinuiCAD.canvas", false, true))).toBe(false);
         const holdReply = async () => {
           delayedRefusal = undefined;
           holdRefusalCheck = true;
@@ -3022,6 +3037,79 @@ describe("VS Code production document lifecycle", () => {
         await handle({ ...heldFocus, incarnationId: "wrong-Canvas" });
         await handle(heldFocus);
         expect(mocks.showErrorMessage).toHaveBeenCalledTimes(noticeCount);
+        // The originating editor tab stays active while focus leaves the embedded webview.
+        const documentFocus = vi.spyOn(window.document, "hasFocus");
+        try {
+          await act(async () => { viewport.focus(); });
+          expect(window.document.activeElement).toBe(viewport);
+          const pendingAcrossBlur = await holdReply();
+          await act(async () => {
+            documentFocus.mockReturnValue(false);
+            window.dispatchEvent(new FocusEvent("blur"));
+            await Promise.all([...pending]);
+          });
+          expect.soft(emptyGate(), "webview blur without tab change retires shortcut admission").toBe(false);
+          await invoke(binding.args);
+          expect.soft(mocks.showErrorMessage, "no notice while webview is blurred").toHaveBeenCalledTimes(noticeCount);
+          await act(async () => {
+            documentFocus.mockReturnValue(true);
+            window.dispatchEvent(new FocusEvent("focus"));
+            await Promise.all([...pending]);
+          });
+          await vi.waitFor(() => expect(emptyGate()).toBe(true));
+          await handle(pendingAcrossBlur);
+          expect.soft(mocks.showErrorMessage, "ACK must not survive a real blur/restore").toHaveBeenCalledTimes(noticeCount);
+
+          holdEmptyCheck = true;
+          try { await invoke(binding.args); } finally { holdEmptyCheck = false; }
+          expect(heldEmptyCheck).toBeDefined();
+          // Even before the blur event is observed, the live check must fail closed.
+          documentFocus.mockReturnValue(false);
+          await act(async () => { postToView(heldEmptyCheck!); await Promise.resolve(); });
+          expect.soft(toHost.findLast(m => m.type === "canvasOperationRefusalChecked"), "delayed check verifies live focus")
+            .toMatchObject({ requestId: heldEmptyCheck!.requestId, current: false });
+          documentFocus.mockReturnValue(true);
+
+          holdEmptyCheck = true;
+          try { await invoke(binding.args); } finally { holdEmptyCheck = false; }
+          expect(heldEmptyCheck).toBeDefined();
+          await act(async () => {
+            documentFocus.mockReturnValue(false);
+            window.dispatchEvent(new FocusEvent("blur"));
+            documentFocus.mockReturnValue(true);
+            window.dispatchEvent(new FocusEvent("focus"));
+            await Promise.all([...pending]);
+          });
+          await vi.waitFor(() => expect(emptyGate()).toBe(true));
+          await act(async () => { postToView(heldEmptyCheck!); await Promise.resolve(); });
+          expect(toHost.findLast(m => m.type === "canvasOperationRefusalChecked"))
+            .toMatchObject({ requestId: heldEmptyCheck!.requestId, current: false });
+
+          const heldViewport = await holdReply();
+          const other = window.document.createElement("button");
+          window.document.body.append(other);
+          try {
+            await act(async () => { other.focus(); viewport.focus(); });
+            await vi.waitFor(() => expect(emptyGate()).toBe(true));
+            await handle(heldViewport);
+            expect.soft(mocks.showErrorMessage, "non-editable focus outside Canvas retires the old ACK").toHaveBeenCalledTimes(noticeCount);
+          } finally { other.remove(); }
+
+          const heldHostFocus = await holdReply();
+          await act(async () => {
+            for (const focused of [false, true]) {
+              mocks.windowFocused = focused;
+              for (const listener of mocks.windowStateListeners) listener({ focused, active: focused });
+              expect.soft(emptyGate(), "Host native focus updates the keyboard-only gate").toBe(focused);
+            }
+          });
+          await handle(heldHostFocus);
+          expect.soft(mocks.showErrorMessage, "Host window focus ABA retires the old ACK before webview blur arrives")
+            .toHaveBeenCalledTimes(noticeCount);
+        } finally {
+          mocks.windowFocused = true;
+          documentFocus.mockRestore();
+        }
         const heldBinding = await holdReply();
         await act(async () => { useCadUiStore.getState().setSelectedBindingId("fixture-binding"); });
         expect(emptyGate()).toBe(false);

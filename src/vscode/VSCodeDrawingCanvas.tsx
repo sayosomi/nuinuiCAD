@@ -1471,15 +1471,66 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       isCurrent: copySelectionIsCurrent,
       popupFits: copyPopupFits
     });
-    const [emptySelectionEpoch, setEmptySelectionEpoch] = useState(0);
+    const [emptyCopyBoundaryEpoch, setEmptyCopyBoundaryEpoch] = useState(0);
     const emptyCopyOffer = useMemo(() => emptyCopyDisplay && copySurfaceCurrent &&
       documentVersion !== null && !suppressUnverifiedGeometry && !staleCopySubject && !referenceCopy.popup &&
       selectionSubject.kind === "elements" && selectedElementId === null && selectedElementIds.length === 0
-      ? { display: emptyCopyDisplay, documentVersion, sourceText, displayed: canvasPresentation.renderEvaluationState, selectionEpoch: emptySelectionEpoch }
+      ? { display: emptyCopyDisplay, documentVersion, sourceText, displayed: canvasPresentation.renderEvaluationState, boundaryEpoch: emptyCopyBoundaryEpoch }
       : null, [emptyCopyDisplay, copySurfaceCurrent, documentVersion, suppressUnverifiedGeometry, staleCopySubject,
-      referenceCopy.popup, selectionSubject, selectedElementId, selectedElementIds, sourceText, canvasPresentation.renderEvaluationState, emptySelectionEpoch]);
+      referenceCopy.popup, selectionSubject, selectedElementId, selectedElementIds, sourceText, canvasPresentation.renderEvaluationState, emptyCopyBoundaryEpoch]);
     const currentEmptyCopyOffer = useRef<typeof emptyCopyOffer>(null);
     const emptyCopyGate = useRef(0);
+    const emptyCopyWindowBlurred = useRef(false);
+    const hasEmptyCopyFocus = useCallback(() => {
+      const viewport = canvasFocusRef.current;
+      const owner = viewport?.ownerDocument;
+      // An open webview can own keyboard focus before any child gets DOM focus.
+      return Boolean(viewport && owner && !emptyCopyWindowBlurred.current && owner.hasFocus() &&
+        (owner.activeElement === owner.body || viewport.contains(owner.activeElement)));
+    }, [canvasFocusRef]);
+    const retireEmptyCopyOffer = useCallback(() => {
+      const prior = currentEmptyCopyOffer.current;
+      if (!prior) return;
+      currentEmptyCopyOffer.current = null;
+      publishEmptyCopyDisplay?.(++emptyCopyGate.current, null, prior.documentVersion);
+    }, [publishEmptyCopyDisplay]);
+    useLayoutEffect(() => {
+      const viewport = canvasFocusRef.current;
+      const owner = viewport?.ownerDocument;
+      const view = owner?.defaultView;
+      if (!viewport || !owner || !view || !publishEmptyCopyDisplay) return;
+      const isCanvasFocusTarget = (target: EventTarget | null) =>
+        target instanceof Node && (target === owner.body || canvasFocusRef.current?.contains(target) === true);
+      const refresh = () => setEmptyCopyBoundaryEpoch(epoch => epoch + 1);
+      const blur = () => {
+        emptyCopyWindowBlurred.current = true;
+        retireEmptyCopyOffer();
+      };
+      const focus = () => {
+        emptyCopyWindowBlurred.current = false;
+        refresh();
+      };
+      const onFocusIn = (event: FocusEvent) => {
+        if (isCanvasFocusTarget(event.target)) {
+          if (!currentEmptyCopyOffer.current) refresh();
+        } else retireEmptyCopyOffer();
+      };
+      const onFocusOut = (event: FocusEvent) => {
+        if (isCanvasFocusTarget(event.relatedTarget)) return;
+        // Retire synchronously, even if focus leaves and returns before React commits.
+        retireEmptyCopyOffer();
+      };
+      owner.addEventListener("focusin", onFocusIn, true);
+      owner.addEventListener("focusout", onFocusOut, true);
+      view.addEventListener("blur", blur);
+      view.addEventListener("focus", focus);
+      return () => {
+        owner.removeEventListener("focusin", onFocusIn, true);
+        owner.removeEventListener("focusout", onFocusOut, true);
+        view.removeEventListener("blur", blur);
+        view.removeEventListener("focus", focus);
+      };
+    }, [canvasFocusRef, publishEmptyCopyDisplay, retireEmptyCopyOffer]);
     useLayoutEffect(() => {
       if (!publishEmptyCopyDisplay) return;
       // Invalidate even an empty → selected → empty cycle batched into one
@@ -1489,29 +1540,27 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             next.selectedElementIds === previous.selectedElementIds && next.selectionSubject === previous.selectionSubject &&
             next.activePickModeSession === previous.activePickModeSession &&
             next.hiddenCanvasLayerIds === previous.hiddenCanvasLayerIds)) return;
-        const prior = currentEmptyCopyOffer.current;
-        currentEmptyCopyOffer.current = null;
-        publishEmptyCopyDisplay(++emptyCopyGate.current, null, prior.documentVersion);
-        setEmptySelectionEpoch(epoch => epoch + 1);
+        retireEmptyCopyOffer();
+        setEmptyCopyBoundaryEpoch(epoch => epoch + 1);
       });
-    }, [publishEmptyCopyDisplay]);
+    }, [publishEmptyCopyDisplay, retireEmptyCopyOffer]);
     useLayoutEffect(() => {
-      const prior = currentEmptyCopyOffer.current;
-      currentEmptyCopyOffer.current = emptyCopyOffer;
-      if (emptyCopyOffer || prior) {
-        const version = emptyCopyOffer?.documentVersion ?? prior!.documentVersion;
-        publishEmptyCopyDisplay?.(++emptyCopyGate.current, emptyCopyOffer?.display ?? null, version);
+      if (!emptyCopyOffer || !hasEmptyCopyFocus()) {
+        retireEmptyCopyOffer();
+        return;
       }
-    }, [emptyCopyOffer, publishEmptyCopyDisplay]);
+      currentEmptyCopyOffer.current = emptyCopyOffer;
+      publishEmptyCopyDisplay?.(++emptyCopyGate.current, emptyCopyOffer.display, emptyCopyOffer.documentVersion);
+    }, [emptyCopyOffer, hasEmptyCopyFocus, publishEmptyCopyDisplay, retireEmptyCopyOffer]);
     const hasCurrentEmptyCopyDisplay = useCallback((gate: number): boolean => {
       const offer = currentEmptyCopyOffer.current;
       const ui = useCadUiStore.getState();
       const doc = useCadDocumentStore.getState();
-      return Boolean(offer && gate === emptyCopyGate.current && doc.sourceText === offer.sourceText &&
+      return Boolean(offer && hasEmptyCopyFocus() && gate === emptyCopyGate.current && doc.sourceText === offer.sourceText &&
         doc.previewElements === null && ui.selectionSubject.kind === "elements" &&
         ui.selectedElementId === null && ui.selectedElementIds.length === 0 && !ui.activePickModeSession &&
         !referencePickActiveRef.current && drawingCanvasRef.current?.isCanvasEmptyCopyReady?.());
-    }, []);
+    }, [hasEmptyCopyFocus]);
     const retireReferenceCopy = referenceCopy.retire;
     const selectStaleReference = useCallback((elementId: string | null) => {
       retireReferenceCopy();

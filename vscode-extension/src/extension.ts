@@ -1112,7 +1112,7 @@ export const activate = (
     const offer = canvasEmptyCopyOffers.get(session);
     const display = offer?.display;
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
-    return offer && display && session.panel.active && session.panel.visible &&
+    return offer && display && vscode.window.state.focused && session.panel.active && session.panel.visible &&
       !session.inFlightCanvasHistory && !canvasHistoryHandoffSession &&
       !canvasRefusalEditableSessions.has(session) && isOpenDocument(session.document) &&
       session.authoritativeDocumentVersion === offer.documentVersion && session.document.version === offer.documentVersion &&
@@ -1175,6 +1175,12 @@ export const activate = (
     return true;
   };
 
+  const updateCanvasEmptyCopyContext = (): void => {
+    const session = canvasSessionForCommand();
+    void vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanExplainEmptyCopy",
+      Boolean(session && canvasEmptyCopyGateFor(session) !== undefined));
+  };
+
   const updateCanvasReferenceCopyContext = (): void => {
     const session = canvasSessionForCommand();
     void vscode.commands.executeCommand(
@@ -1189,9 +1195,23 @@ export const activate = (
       "setContext", "nuinuiCAD.canvasCanExplainPrivateCopy",
       Boolean(session && canvasRefusalGateFor(session, "private-module") !== undefined)
     );
-    void vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanExplainEmptyCopy",
-      Boolean(session && canvasEmptyCopyGateFor(session) !== undefined));
+    updateCanvasEmptyCopyContext();
   };
+
+  let emptyCopyWindowFocused = vscode.window.state.focused;
+  const emptyCopyWindowFocusListener = vscode.window.onDidChangeWindowState(({ focused }) => {
+    if (focused === emptyCopyWindowFocused) return;
+    emptyCopyWindowFocused = focused;
+    if (!focused) {
+      for (const session of sessions.valuesForSurface("canvas")) {
+        const requests = canvasRefusalRequests.get(session);
+        for (const [id, request] of requests ?? []) {
+          if (request.reason === "no-copy-selection") requests?.delete(id);
+        }
+      }
+    }
+    updateCanvasEmptyCopyContext();
+  });
 
   let missingDefinitionContext: boolean | undefined;
   let missingDefinitionContextWrite = Promise.resolve();
@@ -4039,7 +4059,7 @@ export const activate = (
             !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
             (prior?.incarnationId === message.incarnationId && message.gate <= prior.gate)) return;
         canvasEmptyCopyOffers.set(session, message);
-        updateCanvasReferenceCopyContext();
+        updateCanvasEmptyCopyContext();
         return;
       }
       if (message.type === "canvasMissingDefinitionDisplay") {
@@ -5485,6 +5505,7 @@ export const activate = (
     copyCanvasReferenceCommand,
     goToSourceDefinitionCommand,
     generatedDefinitionFocusListener,
+    emptyCopyWindowFocusListener,
     revealInCanvasCommand,
     referencePickFeature,
     geometryReferenceRetargetFeature,
