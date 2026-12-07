@@ -667,8 +667,8 @@ const generatedDefinitionFocusFor = (panel: vscode.WebviewPanel) => {
         : group.viewColumn === transfer.column && (!transfer.group || group === transfer.group);
       if (group === openedBeside && !tab) {
         enteredEmptySplit = true;
-      } else if (tab && correctColumn && tab.input instanceof vscode.TabInputText &&
-          tab.input.uri.toString() === documentKey(transfer.document)) {
+      } else if (tab && correctColumn && (!transfer.group || tab === transfer.tab) &&
+          tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === documentKey(transfer.document)) {
         source = { group, tab };
       } else retired = true;
     } else if (enteredEmptySplit) retired = true;
@@ -721,10 +721,9 @@ const canvasDefinitionPlacementFor = (
 
 type CanvasDefinitionPlacement = ReturnType<typeof canvasDefinitionPlacementFor>;
 
-const canvasDefinitionPlacementIsCurrent = (placement: CanvasDefinitionPlacement, editor?: vscode.TextEditor) =>
-  !placement.group || ((editor === undefined || editor.viewColumn === placement.column) &&
-    placement.group.viewColumn === placement.column && vscode.window.tabGroups.all.includes(placement.group) &&
-    placement.group.tabs.includes(placement.tab));
+const canvasDefinitionPlacementIsCurrent = (placement: CanvasDefinitionPlacement) =>
+  !placement.group || (placement.group.viewColumn === placement.column &&
+    vscode.window.tabGroups.all.includes(placement.group) && placement.group.tabs.includes(placement.tab));
 
 const disposeSessionListeners = (session: WebviewSession): void => {
   for (const disposable of session.disposables.splice(0)) disposable.dispose();
@@ -844,6 +843,7 @@ export const activate = (
   let nextNavigationRequestId = 1;
   let generatedDefinitionSession: DocumentSession | undefined;
   let definitionNoticeFocus: ReturnType<typeof generatedDefinitionFocusFor>;
+  let inactiveDefinitionTransfer: { requestId: number; focus: NonNullable<typeof definitionNoticeFocus> } | undefined;
   const observeGeneratedDefinitionFocus = (
     changedPanel?: vscode.WebviewPanel, groupsChanged?: vscode.TabGroupChangeEvent
   ): void => {
@@ -854,6 +854,7 @@ export const activate = (
       }
     }
     if (!definitionNoticeFocus?.observe(changedPanel, groupsChanged)) definitionNoticeFocus = undefined;
+    inactiveDefinitionTransfer?.focus.observe(changedPanel, groupsChanged);
     const session = generatedDefinitionSession;
     const pending = session?.pendingSourceDefinitionRequest;
     if (!pending?.focus?.observe(changedPanel, groupsChanged)) {
@@ -3284,6 +3285,14 @@ export const activate = (
       session.document.version !== message.documentVersion
     ) return;
 
+    const beginInactiveTransfer = (document: vscode.TextDocument, placement: CanvasDefinitionPlacement) => {
+      if (!placement.group) return undefined;
+      const focus = generatedDefinitionFocusFor(session.panel);
+      if (!focus?.beginTransfer(document, placement)) return undefined;
+      inactiveDefinitionTransfer = { requestId: message.requestId, focus };
+      return focus;
+    };
+
     const activeHost = activeVscodeMultiDocumentHost();
     if (activeHost) {
       if (!message.runtimeElementId) return;
@@ -3336,6 +3345,8 @@ export const activate = (
         );
         const placement = canvasDefinitionPlacementFor(targetDocument, session.document);
         const deferredSelection = redirected || rootSource !== undefined || placement.group;
+        const focus = beginInactiveTransfer(targetDocument, placement);
+        if (placement.group && !focus) return;
         let editor: vscode.TextEditor | undefined;
         try {
           editor = await vscode.window.showTextDocument(targetDocument, {
@@ -3350,8 +3361,7 @@ export const activate = (
         }
         if (
           !editor ||
-          !canvasDefinitionPlacementIsCurrent(placement, editor) ||
-          (placement.group && editor.document !== targetDocument) ||
+          (focus && !focus.bindSource(editor)) ||
           (rootSource !== undefined && (editor.document !== session.document || !requestIsCurrent())) ||
           normalizedSourceFor(targetDocument.getText()) !== target.normalizedSource ||
           (target.sourceIdentity.kind === "dependency-saved" && targetDocument.isDirty)
@@ -3360,7 +3370,7 @@ export const activate = (
           // Opening the editor is asynchronous. Do not move its caret until
           // the original graph-backed request and destination are still exact.
           if (!requestIsCurrent() || (redirected && !(await redirected())) || !requestIsCurrent() ||
-              !canvasDefinitionPlacementIsCurrent(placement, editor)) return;
+              focus?.observe() === false) return;
           editor.selection = new vscode.Selection(targetRange.start, targetRange.start);
         }
         try {
@@ -3369,7 +3379,7 @@ export const activate = (
           return;
         }
         if (!requestIsCurrent() || (redirected && (!(await redirected()) || !requestIsCurrent())) ||
-            !canvasDefinitionPlacementIsCurrent(placement, editor)) return;
+            focus?.observe() === false) return;
         canvasFreePointAtPointerFeature?.setExplicitSourceAuthoringPosition(targetDocument, {
           documentVersion: targetDocument.version,
           line: targetRange.start.line,
@@ -3383,9 +3393,11 @@ export const activate = (
 
     if (!message.range || !normalizedRangeIsSafe(session.document, message.range)) return;
     const placement = canvasDefinitionPlacementFor(session.document);
-    const placementIsCurrent = (editor: vscode.TextEditor) => !placement.group ||
-      (nextNavigationRequestId === message.requestId + 1 && editor.document === session.document &&
-        canvasDefinitionPlacementIsCurrent(placement, editor));
+    const focus = beginInactiveTransfer(session.document, placement);
+    if (placement.group && !focus) return;
+    const requestIsCurrent = () => sessions.get(session.documentUri, "canvas") === session &&
+      session.document.version === message.documentVersion &&
+      (!focus || nextNavigationRequestId === message.requestId + 1);
     const range = vscodeRangeForNormalized(session.document, session.document.getText(), message.range);
     let editor: vscode.TextEditor | undefined;
     try {
@@ -3398,16 +3410,14 @@ export const activate = (
     } catch {
       return;
     }
-    if (!editor || sessions.get(session.documentUri, "canvas") !== session || session.document.version !== message.documentVersion ||
-        !placementIsCurrent(editor)) return;
+    if (!editor || !requestIsCurrent() || (focus && !focus.bindSource(editor))) return;
     if (placement.group) editor.selection = new vscode.Selection(range.start, range.start);
     try {
       await vscode.commands.executeCommand("editor.unfold");
     } catch {
       return;
     }
-    if (sessions.get(session.documentUri, "canvas") !== session || session.document.version !== message.documentVersion ||
-        !placementIsCurrent(editor)) return;
+    if (!requestIsCurrent() || focus?.observe() === false) return;
     canvasFreePointAtPointerFeature?.setExplicitSourceAuthoringPosition(session.document, {
       documentVersion: message.documentVersion,
       line: range.start.line,
@@ -4479,7 +4489,10 @@ export const activate = (
         return;
       }
       if (message.type === "canvasSourceDefinitionResult") {
-        await handleCanvasSourceDefinitionResult(session, message);
+        try { await handleCanvasSourceDefinitionResult(session, message); }
+        finally {
+          if (inactiveDefinitionTransfer?.requestId === message.requestId) inactiveDefinitionTransfer = undefined;
+        }
         return;
       }
       if (message.type === "canvasNavigationResult") {

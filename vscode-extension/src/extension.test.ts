@@ -374,10 +374,11 @@ const mockTabGroup = vi.hoisted(() => {
     const tabs = new WeakMap<object, { input: unknown }>();
     const group = {
       viewColumn,
+      tabs: undefined as Array<{ input: unknown }> | undefined,
       get activeTab() {
         const input = mocks.activeTabInput;
         if (!input || typeof input !== "object") return undefined;
-        const tab = tabs.get(input) ?? { input };
+        const tab = group.tabs?.find(candidate => candidate.input === input) ?? tabs.get(input) ?? { input };
         tabs.set(input, tab);
         return tab;
       }
@@ -2987,6 +2988,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated identity-only (Rust before graph)", imported: false, generated: true, identityOnly: true, rustBeforeGraph: true, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated local Module", imported: false, generated: true, identityOnly: false, localModule: true, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated root-only graph", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#2091 ordinary graph caller in edited root", reuseInactiveDefinitionTab: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
     { name: "#2091 generated re-export F12", reuseInactiveDefinitionTab: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
@@ -3110,7 +3112,8 @@ describe("VS Code production document lifecycle", () => {
         await symlink(folder, aliasDirectory, "dir");
         mocks.useRealCanonicalUris = true;
       }
-      await writeFile(rootPath, source);
+      const dirtyF12Root = reuseInactiveDefinitionTab && !generated;
+      await writeFile(rootPath, dirtyF12Root ? source.replace("lib::M(y: 0)", "lib::M(y: -10)") : source);
       if (aliasRoot) {
         expect(realpathSync(rootPath)).toBe(canonicalRootPath);
         expect(vscode.Uri.file(rootPath).toString()).not.toBe(vscode.Uri.file(canonicalRootPath).toString());
@@ -3121,6 +3124,7 @@ describe("VS Code production document lifecycle", () => {
       const refreshDependency = "nui 1\nexport record Spare(width: number)\n";
       if (graphReplacementProbe) await writeFile(facadePath, refreshDependency);
       const document = documentFor(rootPath, `file://${rootPath}`, source);
+      if (dirtyF12Root) document.isDirty = true;
       document.languageId = "nui";
       const editor = editorFor(document);
       mocks.evaluateRust = evaluate;
@@ -3338,17 +3342,22 @@ describe("VS Code production document lifecycle", () => {
         await act(async () => { await Promise.all([...pending]); });
       };
       if (reuseInactiveDefinitionTab) {
-        const target = geometry.find(g => g.kind === "line" && g.start.x === 20 && g.start.y === 70 && g.end.y === 80);
-        if (!target) throw new Error("Missing generated re-export target");
-        await vi.waitFor(() => expect(useCadUiStore.getState().generatedCanvasSelectionEligibility?.has(target.elementId)).toBe(true));
-        const hit = worldToScreen({ x: 20, y: 75 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+        const target = geometry.find(g => g.kind === "line" && (generated
+          ? g.start.x === 20 && g.start.y === 70 && g.end.y === 80
+          : g.start.x === 0 && g.start.y === 0 && g.end.x === 10 && g.end.y === 0));
+        if (!target) throw new Error("Missing actual evaluator caller geometry");
+        await vi.waitFor(() => expect((generated ? useCadUiStore.getState().generatedCanvasSelectionEligibility
+          : useCadUiStore.getState().canvasSelectionEligibleElementIds)?.has(target.elementId)).toBe(true));
+        const hit = worldToScreen(generated ? { x: 20, y: 75 } : { x: 5, y: 0 },
+          { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
         await act(async () => {
           fireEvent.pointerDown(viewport, { clientX: hit.x, clientY: hit.y, pointerId: 70, button: 0, buttons: 1 });
           fireEvent.pointerUp(viewport, { clientX: hit.x, clientY: hit.y, pointerId: 70, button: 0, buttons: 0 });
         });
-        expect(useCadUiStore.getState().selectionSubject).toMatchObject({
+        if (generated) expect(useCadUiStore.getState().selectionSubject).toMatchObject({
           kind: "generated", generatedElementId: target.elementId
         });
+        else expect(useCadUiStore.getState().selectedElementId).toBe(target.elementId);
         const canvasInput = mocks.activeTabInput;
         const sourceTab = { input: new mocks.TabInputText(document.uri) };
         const other = documentFor(libraryPath, `file://${libraryPath}`, library);
@@ -3387,7 +3396,7 @@ describe("VS Code production document lifecycle", () => {
           focusCanvas();
           fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
           const context = JSON.parse(viewport.dataset.vscodeContext!);
-          expect(context).toMatchObject({ "nuinuiCAD.canvasCanDefineGeneratedSelection": true });
+          if (generated) expect(context).toMatchObject({ "nuinuiCAD.canvasCanDefineGeneratedSelection": true });
           const opens = mocks.showTextDocument.mock.calls.length;
           await act(async () => { await f12(context); });
           await vi.waitFor(() => expect(mocks.showTextDocument).toHaveBeenCalledTimes(opens + 1));
@@ -3395,12 +3404,26 @@ describe("VS Code production document lifecycle", () => {
             viewColumn: 3, preserveFocus: false, preview: false
           });
         };
+        const qualified = vi.spyOn(graphHost, "canvasSourceDefinitionFor");
         await beginNavigation();
-        const pos = document.positionAt(source.indexOf("M(y: 70)"));
+        const pos = generated ? { line: 4, character: 25 } : { line: 2, character: 21 };
+        expect(document.getText().split("\n")[pos.line]?.slice(pos.character, pos.character + 2)).toBe("M(");
         await vi.waitFor(() => expect(editor.selection.active).toMatchObject(pos));
         expect(editor.revealRange).toHaveBeenLastCalledWith(expect.objectContaining({ start: pos }), 1);
         expect(mocks.tabGroupsForDefinition).toEqual([sourceGroup, canvasGroup]);
         expect(sourceGroup.tabs[1]).toBe(sourceTab);
+        if (!generated) {
+          expect(document.isDirty).toBe(true);
+          expect(await readFile(rootPath, "utf8")).toContain("M(y: -10)");
+          const result = await qualified.mock.results.at(-1)?.value;
+          expect(result).toMatchObject({ handled: true, value: {
+            sourceIdentity: { kind: "root-current" },
+            range: { from: source.indexOf("M(y: 0)"), to: source.indexOf("M(y: 0)") + 1 }
+          } });
+          expect(mocks.openTextDocument).not.toHaveBeenCalled();
+          expect(errors).toEqual([]);
+          return;
+        }
 
         const selection = editor.selection;
         const reveals = editor.revealRange!.mock.calls.length;
@@ -3430,6 +3453,38 @@ describe("VS Code production document lifecycle", () => {
         expect(editor.selection).toBe(selection);
         expect(editor.revealRange).toHaveBeenCalledTimes(reveals);
         expect(mocks.executeCommand.mock.calls.filter(([id]) => id === "editor.unfold")).toHaveLength(unfolds);
+        // A visually identical replacement must not adopt a pending transfer.
+        for (const change of ["tab", "group", "authority"]) {
+          let finish!: () => void;
+          mocks.showTextDocument.mockImplementationOnce(() => new Promise(resolve => {
+            finish = () => resolve(focusSource());
+          }));
+          const confirms = toView.filter(m => m.type === "canvasGeneratedDefinitionConfirm").length;
+          await beginNavigation();
+          await vi.waitFor(() => expect(finish).toBeDefined());
+          await act(async () => {
+            if (change === "tab") sourceGroup.tabs[1] = { input: sourceTab.input };
+            if (change === "group") {
+              const replacement = Object.assign(mockTabGroup(3, true), { tabs: [...sourceGroup.tabs] });
+              mocks.tabGroupsForDefinition = [replacement, canvasGroup];
+            }
+            if (change === "authority") {
+              document.version++;
+              document.setSourceText(source + "\n// unsaved change\n");
+              emitDocumentChange(document);
+            }
+            emitTabsChange();
+            emitTabGroupsChange();
+            finish();
+            await Promise.all([...pending]);
+          });
+          expect(toView.filter(m => m.type === "canvasGeneratedDefinitionConfirm")).toHaveLength(confirms);
+          expect(editor.selection).toBe(selection);
+          expect(editor.revealRange).toHaveBeenCalledTimes(reveals);
+          expect(mocks.executeCommand.mock.calls.filter(([id]) => id === "editor.unfold")).toHaveLength(unfolds);
+          sourceGroup.tabs[1] = sourceTab;
+          mocks.tabGroupsForDefinition = [Object.assign(mockTabGroup(3, true), { tabs: sourceGroup.tabs }), canvasGroup];
+        }
         expect(errors).toEqual([]);
         return;
       }
@@ -15653,8 +15708,11 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     { label: "qualified visible priority", qualified: true, column: 6, exact: true, visible: true, expected: 3 },
     { label: "qualified closed with unrelated tabs", qualified: true, column: 6, exact: false, visible: false, expected: 4 },
     { label: "local inactive in Canvas group", qualified: false, column: 1, exact: true, visible: false, expected: 1 },
-    { label: "inactive duplicates prefer an existing non-Canvas group", qualified: false, column: 7, exact: true, visible: false, expected: 7, duplicateInCanvas: true }
-  ])("#2091 reuses only an exact existing Source tab: $label", async ({ qualified, column, exact, visible, expected, duplicateInCanvas }) => {
+    { label: "inactive duplicates prefer an existing non-Canvas group", qualified: false, column: 7, exact: true, visible: false, expected: 7, duplicateInCanvas: true },
+    { label: "qualified focus leaves during delayed open", qualified: true, column: 6, exact: true, visible: false, expected: 6, leavesDuringOpen: true },
+    { label: "local focus leaves during delayed open", qualified: false, column: 1, exact: true, visible: false, expected: 1, leavesDuringOpen: true },
+    { label: "qualified focus leaves and returns during unfold", qualified: true, column: 6, exact: true, visible: false, expected: 6, leavesDuringUnfold: true }
+  ])("#2091 reuses only an exact existing Source tab: $label", async ({ qualified, column, exact, visible, expected, duplicateInCanvas, leavesDuringOpen, leavesDuringUnfold }) => {
     const source = "nui 1\npoint Destination = coordinate(x: 0, y: 0)";
     const range = { from: 12, to: 23 };
     expect(source.slice(range.from, range.to)).toBe("Destination");
@@ -15681,7 +15739,8 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const other = documentFor("/other/f12-destination.nui", "file:///other/f12-destination.nui", source);
     const input = new mocks.TabInputText(exact ? target.uri : other.uri);
     const wrongKind = { uri: target.uri };
-    const group = { viewColumn: column, tabs: [{ input: wrongKind }, { input }] };
+    const group = Object.assign(mockTabGroup(column, true), { tabs: [{ input: wrongKind }, { input }] });
+    const canvasInput = mocks.activeTabInput;
     mocks.tabGroupsForDefinition = duplicateInCanvas ? [{ viewColumn: 1, tabs: [{ input }] }, group] : [group];
     const layouts: Array<number | undefined> = [];
     // Simulate distinct native groups independently of the routing helper.
@@ -15693,21 +15752,66 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const tabCount = () => [...tabsByColumn.values()].filter(tabs => tabs.has(target.uri.toString())).length;
     const beforeGroups = tabsByColumn.size;
     const beforeTargetTabs = tabCount();
+    let completeOpen: (() => void) | undefined;
     mocks.showTextDocument.mockImplementation(async (document, options) => {
       layouts.push(options.viewColumn);
       if (document !== target) throw new Error("wrong Source document");
       const tabs = tabsByColumn.get(options.viewColumn) ?? new Set();
       tabs.add(document.uri.toString());
       tabsByColumn.set(options.viewColumn, tabs);
+      mocks.activeTabInput = input;
+      mocks.activeTabColumn = options.viewColumn;
+      panel.active = false;
+      mocks.activeTextEditor = targetEditor;
+      emitTabsChange();
+      emitActiveEditorChange(targetEditor);
+      if (leavesDuringOpen) await new Promise<void>(resolve => { completeOpen = resolve; });
       return targetEditor;
     });
-    for (let run = 0; run < 2; run++) {
+    const originalSelection = targetEditor.selection;
+    const unfolds = () => mocks.executeCommand.mock.calls.filter(([id]) => id === "editor.unfold").length;
+    const unfoldBefore = unfolds();
+    let finishUnfold: (() => void) | undefined;
+    if (leavesDuringUnfold) {
+      const execute = mocks.executeCommand.getMockImplementation();
+      mocks.executeCommand.mockImplementation((...args) => args[0] === "editor.unfold"
+        ? new Promise<void>(resolve => { finishUnfold = resolve; })
+        : execute?.(...args));
+    }
+    for (let run = 0; run < (leavesDuringOpen || leavesDuringUnfold ? 1 : 2); run++) {
+      mocks.activeTabColumn = 1;
+      mocks.activeTabInput = canvasInput;
+      panel.active = true;
+      emitTabsChange();
       commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
       const request = [...panel.webview.postMessage.mock.calls].reverse().find(([m]) => m?.type === "canvasSourceDefinitionRequest")?.[0] as { requestId: number };
-      await messageHandlerFor(panel)({
+      const navigation = messageHandlerFor(panel)({
         type: "canvasSourceDefinitionResult", requestId: request.requestId, documentVersion: 1,
         runtimeElementId: "destination", range
       });
+      if (leavesDuringOpen || leavesDuringUnfold) {
+        await vi.waitFor(() => expect(leavesDuringOpen ? completeOpen : finishUnfold).toBeDefined());
+        mocks.activeTabInput = new mocks.TabInputText(other.uri);
+        mocks.activeTabColumn = 4;
+        mocks.activeTextEditor = editorFor(other);
+        emitTabsChange();
+        if (leavesDuringUnfold) {
+          mocks.activeTabInput = input;
+          mocks.activeTabColumn = column;
+          mocks.activeTextEditor = targetEditor;
+          emitTabsChange();
+          finishUnfold!();
+        } else completeOpen!();
+      }
+      await navigation;
+    }
+    if (leavesDuringOpen || leavesDuringUnfold) {
+      expect(layouts).toEqual([expected]);
+      if (leavesDuringOpen) expect(targetEditor.selection).toBe(originalSelection);
+      else expect(targetEditor.selection.active).toMatchObject(target.positionAt(range.from));
+      expect(targetEditor.revealRange).not.toHaveBeenCalled();
+      expect(unfolds()).toBe(unfoldBefore + (leavesDuringUnfold ? 1 : 0));
+      return;
     }
     expect(layouts).toEqual([expected, expected]);
     expect(tabsByColumn.size).toBe(beforeGroups);
