@@ -25,12 +25,12 @@ export const createOrdinaryConstructionInputOwnerResolver = (
 ) => {
   const { scopeIndex } = namespace;
   const rootScopeId = scopeIndex.rootScopeId;
-  type InputScope = { frameId: ScopeId | null };
-  const inputScopeById = new Map<ScopeId, InputScope | null>([[rootScopeId, { frameId: null }]]);
+  type InputScope = { frameId: ScopeId | null; conditional: boolean };
+  const inputScopeById = new Map<ScopeId, InputScope | null>([[rootScopeId, { frameId: null, conditional: false }]]);
   const inputScopeFor = (statementIndex: number) => {
     const scopeId = scopeIndex.scopeOfStatement.get(statementIndex);
     if (scopeId === undefined) return null;
-    const pending: { id: ScopeId; startsFrame: boolean }[] = [];
+    const pending: { id: ScopeId; startsFrame: boolean; startsCondition: boolean }[] = [];
     let candidate: ScopeId | null = scopeId;
     let scopeInfo: InputScope | null = null;
     while (candidate !== null) {
@@ -40,21 +40,29 @@ export const createOrdinaryConstructionInputOwnerResolver = (
         break;
       }
       const scope = scopeIndex.scopes.get(candidate);
-      if (scope?.kind !== "group" && scope?.kind !== "forGroup") {
+      if (scope?.kind !== "group" && scope?.kind !== "forGroup" &&
+          scope?.kind !== "then" && scope?.kind !== "else" && scope?.kind !== "example") {
         inputScopeById.set(candidate, null);
         break;
       }
-      pending.push({ id: candidate, startsFrame: scope.kind === "forGroup" });
+      pending.push({
+        id: candidate,
+        startsFrame: scope.kind === "forGroup",
+        startsCondition: scope.kind === "then" || scope.kind === "else"
+      });
       candidate = scope.parentId;
     }
-    // A group or loop under a Module/conditional/other special scope may not
-    // enter this document-owned lane through an ordinary inner scope.
+    // A group or loop in a separate Module, layout, or extract scope may
+    // not enter this document-owned lane through an ordinary inner scope.
     for (let index = pending.length - 1; index >= 0; index--) {
-      const { id, startsFrame } = pending[index]!;
-      if (scopeInfo && startsFrame) scopeInfo = { frameId: id };
+      const { id, startsFrame, startsCondition } = pending[index]!;
+      if (scopeInfo && (startsFrame || startsCondition)) scopeInfo = {
+        frameId: startsFrame ? id : scopeInfo.frameId,
+        conditional: startsCondition || scopeInfo.conditional
+      };
       inputScopeById.set(id, scopeInfo);
     }
-    return scopeInfo ? { scopeId, frameId: scopeInfo.frameId } : null;
+    return scopeInfo ? { scopeId, ...scopeInfo } : null;
   };
   return (elementName: string, indexed: boolean, index: number) => {
     const use = inputScopeFor(index);
@@ -68,7 +76,7 @@ export const createOrdinaryConstructionInputOwnerResolver = (
     if (!declaration || declaration.kind !== "geometry") return null;
     const owner = inputScopeFor(declaration.statementIndex);
     if (!owner || (indexed ? owner.frameId === null : owner.frameId !== use.frameId)) return null;
-    return { declaration, ownerScopeId: owner.scopeId, frameId: owner.frameId };
+    return { declaration, ownerScopeId: owner.scopeId, frameId: owner.frameId, conditional: owner.conditional };
   };
 };
 
@@ -84,7 +92,7 @@ export const rootNumericConstructionInputs = ({
   include: (statement: DslStatement, index: number) => boolean;
 }) => {
   const resolveOwner = createOrdinaryConstructionInputOwnerResolver(statements, namespace);
-  let requiresFrameExecution = false;
+  let requiresControlExecution = false;
   const bindingSeeds = new Map<string, BindingSeed>();
   const elementByStatement = new Map<number, CadElement | undefined>();
   const schemaElementFor = (index: number) => {
@@ -102,14 +110,14 @@ export const rootNumericConstructionInputs = ({
     if (!argument) return null;
     const resolved = resolveOwner(elementName, indexed, index);
     if (!resolved) return null;
-    const { declaration, ownerScopeId, frameId } = resolved;
+    const { declaration, ownerScopeId, frameId, conditional } = resolved;
     const statement = statements[declaration.statementIndex];
     if (!statement || !include(statement, declaration.statementIndex)) return null;
     const element = schemaElementFor(declaration.statementIndex);
     const slotOwnerId = frameId === null ? declaration.statementId : element?.id;
     if (!slotOwnerId) return null;
     const metadata = constructionInputMetadata(statement, argument, element);
-    return { declaration, metadata, ownerScopeId, frameId, argument, element, slotOwnerId };
+    return { declaration, metadata, ownerScopeId, frameId, conditional, argument, element, slotOwnerId };
   };
   // Frame slots use the compiled author's template id, not the generated
   // clone id, so each evaluator can verify the same member-owner tuple.
@@ -131,7 +139,9 @@ export const rootNumericConstructionInputs = ({
       const id = idFor(owner, owner.metadata.parameterKey);
       if (bindingSeeds.has(id)) return;
       const statementIndex = owner.declaration.statementIndex;
-      if (owner.frameId !== null) requiresFrameExecution = true;
+      // A branch-owned initializer must only run when the statement
+      // condition selects it, just like an ordinary branch-local const.
+      if (owner.frameId !== null || owner.conditional) requiresControlExecution = true;
       bindingSeeds.set(id, {
         id, kind: "typed", name: id, nameSpan: null, statementIndex, sourceOrder: owner.metadata.authored.sourceSpan.start,
         effectiveScopeId: owner.ownerScopeId, visibility: { kind: "typed", scopeId: owner.ownerScopeId }, mutability: "const",
@@ -253,5 +263,5 @@ export const rootNumericConstructionInputs = ({
       nextOrder.set(seed.statementIndex, sourceOrder + 1);
       return { ...seed, sourceOrder };
     });
-  return { bindings, resolveUnindexedSlot, initializers: [...initializers.values()], resolver, initializerPropertyResolver, occurrenceProperty, propertyIssue, requiresFrameExecution, sourceSites };
+  return { bindings, resolveUnindexedSlot, initializers: [...initializers.values()], resolver, initializerPropertyResolver, occurrenceProperty, propertyIssue, requiresControlExecution, sourceSites };
 };

@@ -107,6 +107,14 @@ export type ForGroupExecutionExecutionContext = {
   iterationValue: number;
 };
 
+/** Document versions can use the dependency order, but loop versions
+ * must stay inside their per-iteration scheduler. Branch-local versions
+ * still require their existing runtime control result before execution. */
+export const isDocumentDependencyScheduledVersion = (version: BindingVersion): boolean =>
+  version.control.kind === "linear" ||
+  (version.control.kind === "conditionalBranch" &&
+    !version.control.ownerChain.some(owner => owner.kind === "forGroup"));
+
 const unavailable = (bindingId: BindingId): ScalarEvaluation => ({
   status: "error", type: { kind: "number" }, issueCode: "evaluation-binding-unavailable", bindingId
 });
@@ -448,6 +456,11 @@ export const createIncrementalLinearMutationEvaluator = (
     });
   };
 
+  const dependencyScopeIsLive = (version: BindingVersion): boolean => {
+    const owner = version.control.ownerChain.at(-1);
+    return !owner || frames.some(frame => frame.scopeId === owner.scopeId);
+  };
+
   const advanceDependencyReadyVersionsThrough = (
     executionPosition: number,
     dependencyExecutionPositionByVersionId: ReadonlyMap<BindingVersionId, number>,
@@ -460,7 +473,8 @@ export const createIncrementalLinearMutationEvaluator = (
       const prerequisitesExecuted = (dependencyScheduledPrerequisiteVersionIdsByVersionId?.get(version.id) ?? [])
         .every((prerequisiteVersionId) => historyByVersionId.has(prerequisiteVersionId));
       return rank !== undefined && rank <= executionPosition &&
-        (!dependencyReadyVersionIds || dependencyReadyVersionIds.has(version.id)) && prerequisitesExecuted
+        (!dependencyReadyVersionIds || dependencyReadyVersionIds.has(version.id)) && prerequisitesExecuted &&
+        activeControl(version) === "active" && dependencyScopeIsLive(version)
         ? [{ version, rank }]
         : [];
     }).sort((left, right) =>
@@ -470,7 +484,7 @@ export const createIncrementalLinearMutationEvaluator = (
     );
     for (const versionId of getEarlyDependencyVersionIds?.() ?? []) {
       const version = graph.versionsById.get(versionId);
-      if (version?.control.kind === "linear" && !historyByVersionId.has(versionId)) {
+      if (version && isDocumentDependencyScheduledVersion(version) && !historyByVersionId.has(versionId)) {
         pendingDependencyVersions.set(versionId, version);
       }
     }
@@ -490,7 +504,13 @@ export const createIncrementalLinearMutationEvaluator = (
       );
       pendingDependencyVersions.clear();
       for (const version of remaining) {
-        if (!historyByVersionId.has(version.id)) execute(version);
+        if (historyByVersionId.has(version.id)) continue;
+        if (activeControl(version) === "active" && !dependencyScopeIsLive(version)) {
+          historyByVersionId.set(version.id, {
+            versionId: version.id, statementId: statementIdFor(version), bindingId: version.bindingId,
+            status: "skipped-control"
+          });
+        } else execute(version);
       }
     }
   };
@@ -561,7 +581,7 @@ export const createIncrementalLinearMutationEvaluator = (
       retireFramesBefore(version.sourceOrder);
       nextVersionIndex += 1;
       if (dependencyScheduleActive &&
-        version.control.kind === "linear" &&
+        isDocumentDependencyScheduledVersion(version) &&
         dependencyExecutionPositionByVersionId!.has(version.id)) {
         pendingDependencyVersions.set(version.id, version);
         continue;

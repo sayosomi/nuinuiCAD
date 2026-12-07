@@ -91,6 +91,31 @@ describe("numeric construction-input completion", () => {
     const result = completionResult(indexed, "Mark[0].input.dx", "Mark[0].input.".length);
     expect(result?.candidates.map(c => c.label)).toEqual(["dx", "dy"]);
   });
+  it("offers nested branch and example inputs without exporting example declarations", () => {
+    const source = [
+      "nui 1",
+      "if (true) {",
+      "  point Branch = coordinate(x: 5, y: 0)",
+      "  point Child = coordinate(x: Branch.input.x, y: 0)",
+      "}",
+      "example {",
+      "  point Sample = coordinate(x: 6, y: 0)",
+      "  point Trial = coordinate(x: Sample.input.x, y: 0)",
+      "}",
+      "point Formal = coordinate(x: 50, y: 0)"
+    ].join("\n");
+    for (const token of ["Branch.input.x", "Sample.input.x"]) {
+      expect(completionLabels(source, token, token.length - 1)).toEqual(["x", "y"]);
+    }
+    const outside = source + "\nconst Invalid: number = Sample.input.x";
+    const token = "Sample.input.x";
+    expect(completionLabels(outside.replace("x: Sample.input.x", "x: 6"), token, token.length - 1)).toEqual([]);
+    const formal = compileDslDocument(source, { sourcePurpose: "formal-output" });
+    expect(errorCodes(formal)).toEqual([]);
+    expect(formal.document?.elements.map(element => element.name)).not.toContain("Trial");
+    expect(formal.document?.elements.map(element => element.name)).toContain("Formal");
+  });
+
   it("completes authored number inputs inside their declaring Module only", () => {
     const local = [
       "nui 1",

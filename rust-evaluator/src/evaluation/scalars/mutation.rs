@@ -424,14 +424,39 @@ impl<'a> ScalarMutationResolver<'a> {
         self.retire_before(usize::MAX);
     }
     pub(crate) fn is_dependency_scheduled_version(version: &ValidatedBindingVersion) -> bool {
-        let is_linear = version.control.get("kind").and_then(Value::as_str) == Some("linear");
+        let kind = version.control.get("kind").and_then(Value::as_str);
+        // Branch-local document versions still wait for a runtime branch
+        // result; any version in a loop uses the frame scheduler instead.
+        let document_owned = kind == Some("linear")
+            || (kind == Some("conditionalBranch")
+                && version
+                    .control
+                    .get("ownerChain")
+                    .and_then(Value::as_array)
+                    .is_some_and(|chain| {
+                        !chain.iter().any(|owner| {
+                            owner.get("kind").and_then(Value::as_str) == Some("forGroup")
+                        })
+                    }));
         // Catalog order owns materialization; the projected dependency position owns scheduling.
-        is_linear
+        document_owned
             && match version.catalog_order {
                 Some(ValidatedBindingCatalogOrder::Source)
                 | Some(ValidatedBindingCatalogOrder::Append)
                 | None => true,
             }
+    }
+    fn dependency_scope_is_live(&self, version: &ValidatedBindingVersion) -> bool {
+        version
+            .control
+            .get("ownerChain")
+            .and_then(Value::as_array)
+            .and_then(|chain| chain.last())
+            .and_then(|owner| owner.get("scopeId"))
+            .and_then(Value::as_str)
+            .map_or(true, |scope_id| {
+                self.frames.iter().any(|frame| frame.scope_id == scope_id)
+            })
     }
     fn advance_pending_dependency_versions_through(
         &mut self,
@@ -475,8 +500,10 @@ impl<'a> ScalarMutationResolver<'a> {
                     });
                 (rank <= dependency_execution_position
                     && dependency_ready_binding_ids.contains(&version.binding_id)
-                    && prerequisites_executed)
-                    .then_some((*version_index, rank))
+                    && prerequisites_executed
+                    && self.inactive_control_status(version).is_none()
+                    && self.dependency_scope_is_live(version))
+                .then_some((*version_index, rank))
             })
             .collect::<Vec<_>>();
         while !ready.is_empty() {
@@ -526,8 +553,10 @@ impl<'a> ScalarMutationResolver<'a> {
                         });
                     (rank <= dependency_execution_position
                         && dependency_ready_binding_ids.contains(&version.binding_id)
-                        && prerequisites_executed)
-                        .then_some((*version_index, rank))
+                        && prerequisites_executed
+                        && self.inactive_control_status(version).is_none()
+                        && self.dependency_scope_is_live(version))
+                    .then_some((*version_index, rank))
                 })
                 .collect();
         }
@@ -561,6 +590,17 @@ impl<'a> ScalarMutationResolver<'a> {
                         state,
                         false,
                     );
+                }
+                if self.inactive_control_status(version).is_none()
+                    && !self.dependency_scope_is_live(version)
+                {
+                    if !self.history.iter().any(|entry| {
+                        entry.get("versionId").and_then(Value::as_str)
+                            == Some(version.version_id.as_str())
+                    }) {
+                        self.history.push(json!({"versionId": version.version_id, "statementId": version.statement_id, "bindingId": version.binding_id, "status": "skipped-control"}));
+                    }
+                    continue;
                 }
                 self.execute(version, state);
             }

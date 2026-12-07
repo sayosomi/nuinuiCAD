@@ -50,6 +50,57 @@ describe("numeric construction inputs", () => {
     expect(inputAlias.errors).toEqual([[], []]);
   });
 
+  it.each(["if (true)", "example"])("reads an authored number in a document-level %s scope", async owner => {
+    for (const value of ["5 + 28", "Lower.input.distance + 28"]) {
+      const fixture = fixtureFromSource([
+        "nui 1",
+        "line Guide = segment(start: (0, 0), end: (100, 0))",
+        `${owner} {`,
+        "  point Lower = onLine(from: Guide.end, distance: 5)",
+        `  point Upper = onLine(from: Guide.end, distance: ${value})`,
+        "}"
+      ].join("\n"));
+      const options = optionsFor(fixture);
+      const id = fixture.elements.find(element => element.name === "Upper")?.id;
+      if (!id) throw new Error("Missing Upper declaration");
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+      for (const engine of [ts, native]) {
+        expect(engine.errors).toEqual([]);
+        expect(engine.computedGeometry.get(id)).toMatchObject({ kind: "point", x: 67, y: 0 });
+      }
+    }
+  });
+
+  it("only initializes authored inputs in the selected document-level branch", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const TakeThen: boolean = false",
+      "const Zero: number = 0",
+      "if (TakeThen) {",
+      "  point Inactive = coordinate(x: 1 / Zero, y: 0)",
+      "  point Skip = coordinate(x: Inactive.input.x, y: 0)",
+      "} else {",
+      "  group Active {",
+      "    const Read: number = Lower.input.x + 1",
+      "    point Upper = coordinate(x: Read, y: 1)",
+      "    point Lower = coordinate(x: 13, y: 1, enabled: false)",
+      "  }",
+      "}"
+    ].join("\n"));
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    const upperId = fixture.elements.find(element => element.name === "Upper")?.id;
+    const skipId = fixture.elements.find(element => element.name === "Skip")?.id;
+    if (!upperId || !skipId) throw new Error("Missing conditional declarations");
+    for (const engine of [ts, native]) {
+      expect(engine.errors).toEqual([]);
+      expect(engine.computedGeometry.has(skipId)).toBe(false);
+      expect(engine.computedGeometry.get(upperId)).toMatchObject({ kind: "point", x: 14, y: 1 });
+    }
+  });
+
   it("preserves numeric and geometry input spellings after formatting and a Canvas model edit", async () => {
     const source = [
       "nui 1",

@@ -74,7 +74,7 @@ import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import type { TextTemplateAst } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
-import type { ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
+import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
@@ -548,7 +548,7 @@ export const evaluateElements = (
     const activePrerequisitesByVersionId = new Map<string, NonNullable<TypedDependencyGraph>["edges"]>();
     const dependencyScheduledVersionIds = new Set<string>();
     for (const version of versions) {
-      if (version.control.kind !== "linear" || !options.typedDependencyGraph) continue;
+      if (!isDocumentDependencyScheduledVersion(version) || !options.typedDependencyGraph) continue;
       const prerequisites = (options.typedDependencyGraph.directByEndpointId.get(`binding:${version.bindingId}`) ?? [])
         .filter(graphEdgeIsActive);
       activePrerequisitesByVersionId.set(version.id, prerequisites);
@@ -569,7 +569,7 @@ export const evaluateElements = (
         const targetVersionId = options.bindingVersions?.versionIdsByBindingId.get(edge.to.id)?.at(-1);
         const targetVersion = targetVersionId ? options.bindingVersions?.versionsById.get(targetVersionId) : undefined;
         const isForwardBindingPrerequisite = targetVersion !== undefined && targetVersion.sourceOrder > version.sourceOrder;
-        if (isForwardBindingPrerequisite && targetVersion?.control.kind === "linear" &&
+        if (isForwardBindingPrerequisite && targetVersion && isDocumentDependencyScheduledVersion(targetVersion) &&
           typedDependencyEndpointRankById.has(typedDependencyEndpointId(edge.to))) {
           dependencyScheduledVersionIds.add(targetVersion.id);
         }
@@ -600,7 +600,7 @@ export const evaluateElements = (
         const bindingId = pending.pop()!;
         const versionId = options.bindingVersions?.versionIdsByBindingId.get(bindingId)?.at(-1);
         const version = versionId ? options.bindingVersions?.versionsById.get(versionId) : undefined;
-        if (!version || version.control.kind !== "linear" || closure.has(version.id)) continue;
+        if (!version || !isDocumentDependencyScheduledVersion(version) || closure.has(version.id)) continue;
         closure.add(version.id);
         hasForwardPrerequisite ||= version.sourceOrder > input.sourceOrder;
         for (const edge of activePrerequisitesByVersionId.get(version.id) ?? []) {
@@ -622,13 +622,13 @@ export const evaluateElements = (
     while (propagated) {
       propagated = false;
       for (const version of versions) {
-        if (version.control.kind !== "linear" || dependencyScheduledVersionIds.has(version.id) ||
+        if (!isDocumentDependencyScheduledVersion(version) || dependencyScheduledVersionIds.has(version.id) ||
           !typedDependencyEndpointRankById.has(`binding:${version.bindingId}`)) continue;
         const hasScheduledBindingPrerequisite = (activePrerequisitesByVersionId.get(version.id) ?? []).some((edge) => {
           if (edge.to.kind !== "binding") return false;
           const targetVersionId = options.bindingVersions?.versionIdsByBindingId.get(edge.to.id)?.at(-1);
           const targetVersion = targetVersionId ? options.bindingVersions?.versionsById.get(targetVersionId) : undefined;
-          return targetVersion?.control.kind === "linear" && dependencyScheduledVersionIds.has(targetVersion.id);
+          return targetVersion && isDocumentDependencyScheduledVersion(targetVersion) && dependencyScheduledVersionIds.has(targetVersion.id);
         });
         if (hasScheduledBindingPrerequisite) {
           dependencyScheduledVersionIds.add(version.id);
@@ -637,7 +637,7 @@ export const evaluateElements = (
       }
     }
     for (const version of versions) {
-      if (version.control.kind !== "linear" || !dependencyScheduledVersionIds.has(version.id)) continue;
+      if (!isDocumentDependencyScheduledVersion(version) || !dependencyScheduledVersionIds.has(version.id)) continue;
       const rank = typedDependencyEndpointRankById.get(`binding:${version.bindingId}`);
       if (rank === undefined) continue;
       executionPositions.set(version.id, rank);
@@ -650,7 +650,7 @@ export const evaluateElements = (
         const targetVersion = targetVersionId ? options.bindingVersions?.versionsById.get(targetVersionId) : undefined;
         const isForwardBindingPrerequisite = targetVersion !== undefined && targetVersion.sourceOrder > version.sourceOrder;
         return isForwardBindingPrerequisite ||
-          (targetVersion?.control.kind === "linear" && dependencyScheduledVersionIds.has(targetVersion.id))
+          (targetVersion && isDocumentDependencyScheduledVersion(targetVersion) && dependencyScheduledVersionIds.has(targetVersion.id))
           ? [typedDependencyEndpointId(edge.to)]
           : [];
       });
@@ -4140,7 +4140,7 @@ export const evaluateElements = (
 
   const pendingElements = evaluatedElements.filter((element) => !templateDescendantIds.has(element.id));
   const hasGeometryPropertyTimeline = Boolean(options.bindingVersions?.versions.some((version) =>
-    version.control.kind === "linear" &&
+    isDocumentDependencyScheduledVersion(version) &&
     options.typedDependencyGraph && typedDependencyBindingHasActiveGeometryPrerequisite(
       options.typedDependencyGraph,
       version.bindingId,
