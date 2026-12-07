@@ -38,6 +38,7 @@ import {
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
   buildMultiDocumentSemanticOccurrenceIndex,
+  currentCompiledSemanticSnapshotFor,
   documentIdFromHost,
   moduleDeclarationContributor,
   savedSourceFingerprintFromHost,
@@ -17862,7 +17863,6 @@ it.each([
     mocks.activeTabInput = new mocks.TabInputText(doc.uri);
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
     const inspect = commandHandlerFor("nuinuiCAD.findUnusedItems")!;
-    const occurrenceIndex = await import("../../packages/nui-language/src/dsl/dslSemanticOccurrenceIndex");
     const collection = mocks.diagnosticCollections[0]!;
     const entries = () => collection.entries.get(doc.uri.toString());
     await vi.waitFor(() => {
@@ -17872,19 +17872,30 @@ it.each([
       expect(entries()).toEqual([]);
     });
     expect(dslLintCallsForTest(source)).toEqual([0, 0]);
+    const session = (observationInstrumentation.languageSessions as ReturnType<typeof createLanguageAnalysisSession>[])
+      .find(candidate => candidate.getSource() === source);
+    const compiled = session && currentCompiledSemanticSnapshotFor(session)?.compiled;
+    if (!compiled) throw new Error("Expected the real current local compiler product");
     const observeCommand = observeFindUnusedCommandWork(host);
     try {
       const versionsBefore = [doc.version, doc.getText()];
       const publishesBefore = collection.set.mock.calls.length;
-      const thrown = vi.spyOn(occurrenceIndex, "createDslSemanticOccurrenceIndex")
-        .mockImplementationOnce(() => { throw new Error("test: occurrence index unavailable"); });
+      const statementEntries = compiled.statements.entries.bind(compiled.statements);
+      let injectedFailures = 0;
+      // Preserve the exact snapshot and real index. Fault only its traversal
+      // of the proven statements, without importing Language Core internals.
+      const traversal = vi.spyOn(compiled.statements, "entries").mockImplementation(() => {
+        if (injectedFailures === 0 && /createDslSemanticOccurrenceIndex/.test(new Error().stack ?? "")) {
+          injectedFailures++;
+          throw new Error("test: occurrence index traversal unavailable");
+        }
+        return statementEntries();
+      });
       try {
         const work = await observeCommand.run(inspect);
         expect(work).toEqual({ compile: 0, graph: 0, sessions: 0, saved: 0 });
-        // This one call throws before the pass-through index counter runs.
-        expect(thrown).toHaveBeenCalledTimes(1);
-        expect(thrown.mock.calls[0]?.[0].spans.sourceMap.source).toBe(source);
-        expect(dslLintCallsForTest(source)).toEqual([1, 0]);
+        expect(injectedFailures).toBe(1);
+        expect(dslLintCallsForTest(source)).toEqual([1, 1]);
         expect(mocks.showWarningMessage.mock.calls).toEqual([[fallback]]);
         expect(collection.set.mock.calls).toHaveLength(publishesBefore);
         expect(entries()).toEqual([]);
@@ -17892,7 +17903,7 @@ it.each([
         expect(editor.edit).not.toHaveBeenCalled();
         process.stdout.write(`[#2092 Base/candidate] ${locale} local index exception, work=${JSON.stringify(work)}, lint/index-attempt=[1,1]\n`);
       } finally {
-        thrown.mockRestore();
+        traversal.mockRestore();
       }
 
       // Same proof and source: letting the real index run yields a valid
