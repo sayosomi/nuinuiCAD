@@ -504,9 +504,11 @@ describe("VSCodeDrawingCanvas adapter", () => {
     expect(mocks.onCanvasFrameDrawn).toBeNull();
   });
 
-  it("does not treat an error-free idle reference result as terminal update completion", async () => {
+  it.each([false, true])("does not complete an empty idle reference result (verified graph: %s)", async verified => {
     const evaluation = emptyEvaluationResult(useCadDocumentStore.getState().elements);
-    const revision = useCadDocumentStore.getState().compiledDocumentRevision;
+    const state = useCadDocumentStore.getState();
+    const revision = state.compiledDocumentRevision;
+    const graphIdentity = { hostDocumentUri: "file:///pattern.nui", graphRevision: 14, sourceRevision: state.sourceRevision };
     const api = { postMessage: vi.fn() };
     vi.spyOn(await import("./vscodeWebviewApiContext"), "vscodeWebviewApi").mockReturnValue(api);
     render(<VSCodeDrawingCanvas
@@ -518,6 +520,8 @@ describe("VSCodeDrawingCanvas adapter", () => {
       postCanonicalSourceText={vi.fn()}
       currentReferencePickAuthorityFor={() => null}
       documentVersion={12}
+      feedbackGraphIdentity={verified ? graphIdentity : null}
+      verifiedLocalFrameGraphAssociation={verified ? { normalizedSource: state.docText, graphIdentity } : null}
       canvasUpdateProgress={{ documentVersion: 12, generation: 6 }}
     />);
 
@@ -526,6 +530,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
     }).find(message => message.type === "surfaceDiagnosticsPublication");
     expect(publication?.canvasUpdate).toMatchObject({ generation: 6 });
     expect(publication?.canvasUpdate).not.toHaveProperty("outcome", "terminal");
+    expect(publication?.canvasUpdate).not.toHaveProperty("frameIdentity");
     expect(mocks.onCanvasFrameDrawn).toBeNull();
   });
 
@@ -2536,7 +2541,7 @@ describe("Canvas drag frame continuity", () => {
     }
   );
 
-  it("does not associate a local frame when equal source revisions have different normalized Source", async () => {
+  it.each(["ready", "reference"] as const)("does not associate a local %s frame when equal source revisions have different normalized Source", async route => {
     const source = "nui 1\npoint A = coordinate(x: 12, y: 8)";
     const mismatchedSource = "nui 1\npoint A = coordinate(x: 13, y: 8)";
     useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
@@ -2552,7 +2557,7 @@ describe("Canvas drag frame continuity", () => {
     vi.spyOn(await import("./vscodeWebviewApiContext"), "vscodeWebviewApi").mockReturnValue(api);
     render(<VSCodeDrawingCanvas
       evaluation={evaluation}
-      evaluationState={makeEvaluationState(evaluation, state.compiledDocumentRevision, { status: "ready" })}
+      evaluationState={makeEvaluationState(evaluation, state.compiledDocumentRevision, route === "ready" ? { status: "ready" } : { status: "idle", source: "reference", rustEligible: false })}
       canvasFocusRef={createRef<HTMLDivElement>()}
       postCanonicalSourceText={vi.fn()}
       currentReferencePickAuthorityFor={() => null}
@@ -2565,6 +2570,12 @@ describe("Canvas drag frame continuity", () => {
     const messages = api.postMessage.mock.calls.map(([message]) => message as CanvasFrameTestMessage);
     const publication = messages.find(message => message.type === "surfaceDiagnosticsPublication");
     expect(graphIdentity.sourceRevision).toBe(state.sourceRevision);
+    if (route === "reference") {
+      expect(publication?.canvasUpdate).toMatchObject({ generation: 5 });
+      expect(publication?.canvasUpdate).not.toHaveProperty("frameIdentity");
+      expect(mocks.onCanvasFrameDrawn).toBeNull();
+      return;
+    }
     expect(publication).toMatchObject({
       canvasUpdate: {
         generation: 5,
@@ -2580,22 +2591,25 @@ describe("Canvas drag frame continuity", () => {
     expect(publication?.canvasUpdate?.frameIdentity).not.toHaveProperty("graphIdentity");
   });
 
-  it("keeps a ready update pending when the real Canvas has no drawable viewport", async () => {
+  it.each(["ready", "reference"] as const)("keeps a %s update pending when the real Canvas has no drawable viewport", async route => {
     useRealCanvas();
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(0);
     const source = "nui 1\npoint A = coordinate(x: 12, y: 8)";
     useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
     const state = useCadDocumentStore.getState();
     const evaluation = evaluateElements(state.elements);
+    const graphIdentity = { hostDocumentUri: "file:///pattern.nui", graphRevision: 14, sourceRevision: state.sourceRevision };
     const api = { postMessage: vi.fn() };
     vi.spyOn(await import("./vscodeWebviewApiContext"), "vscodeWebviewApi").mockReturnValue(api);
     render(<VSCodeDrawingCanvas
       evaluation={evaluation}
-      evaluationState={makeEvaluationState(evaluation, state.compiledDocumentRevision, { status: "ready" })}
+      evaluationState={makeEvaluationState(evaluation, state.compiledDocumentRevision, route === "ready" ? { status: "ready" } : { status: "idle", source: "reference", rustEligible: false })}
       canvasFocusRef={createRef<HTMLDivElement>()}
       postCanonicalSourceText={vi.fn()}
       currentReferencePickAuthorityFor={() => null}
       documentVersion={9}
+      feedbackGraphIdentity={route === "reference" ? graphIdentity : null}
+      verifiedLocalFrameGraphAssociation={route === "reference" ? { normalizedSource: source, graphIdentity } : null}
       canvasUpdateProgress={{ documentVersion: 9, generation: 4 }}
     />);
 

@@ -621,6 +621,18 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const runtimeGraphRootDocumentId = runtimePresentationForRoot?.rootDocumentId;
     const runtimeGraphRevision = runtimePresentationForRoot?.graphRevision;
     const runtimeGraphSourceRevision = runtimePresentationForRoot?.rootSourceRevision;
+    // The synchronous Rust-ineligible route has no async work: its completed
+    // evaluation is idle. Require a non-placeholder local result and Host
+    // association; the real renderer still owns the completion callback.
+    const completedLocalReferenceFrame = !hasRuntimePresentationForRoot &&
+      verifiedLocalFrameGraphAssociation !== null &&
+      frameEvaluationState?.status === "idle" && frameEvaluationState.source === "reference" &&
+      !frameEvaluationState.rustEligible && frameEvaluationState.error === null &&
+      frameEvaluationState.evaluation === evaluation && canvasPresentation.renderEvaluation === evaluation &&
+      evaluation.computedGeometry.size > 0 && (evaluation.geometryValueErrors?.length ?? 0) === 0 &&
+      !hasPreviewElements && !suppressUnverifiedGeometry && !rejectedGraphPresentation &&
+      !canvasPresentation.isPinned && canvasPresentation.hasCoherentSnapshot &&
+      !staleCanvasPresentation && !awaitingHostGraph;
     const frameGraphIdentity = useMemo(() => {
       if (!hasFeedbackGraphIdentity ||
           (hostRootDocumentId && feedbackGraphHostDocumentUri !== hostRootDocumentId)) return undefined;
@@ -642,12 +654,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           association.graphIdentity.hostDocumentUri !== graphIdentity.hostDocumentUri ||
           association.graphIdentity.graphRevision !== graphIdentity.graphRevision ||
           association.graphIdentity.sourceRevision !== graphIdentity.sourceRevision ||
-          frameEvaluationState?.status !== "ready" || frameEvaluationState.isStale ||
+          !frameEvaluationState || (frameEvaluationState.status !== "ready" && !completedLocalReferenceFrame) ||
+          frameEvaluationState.isStale ||
           frameEvaluationState.evaluationRevision !== presentationCompiledDocumentRevision ||
           !evaluationStateIsCurrentFor(frameEvaluationState, presentationCompiledDocumentRevision) ||
           frameEvaluationState.evaluation.errors.length > 0) return undefined;
       return association.graphIdentity;
     }, [
+      completedLocalReferenceFrame,
       feedbackGraphHostDocumentUri,
       feedbackGraphRevision,
       feedbackGraphSourceRevision,
@@ -685,7 +699,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const currentSourceUnavailable = sourceHasCurrentErrors || settledPinnedBindingError;
     const frameIdentity = useMemo<VscodeCanvasFrameIdentity | null>(() => {
       if (!canvasUpdateProgress || documentVersion !== canvasUpdateProgress.documentVersion ||
-          frameSourceRevision === undefined || frameEvaluationState?.status !== "ready" ||
+          frameSourceRevision === undefined || !frameEvaluationState ||
+          (frameEvaluationState.status !== "ready" && (!completedLocalReferenceFrame || !frameGraphIdentity)) ||
           frameEvaluationState.isStale || frameEvaluationState.evaluationRevision !== presentationCompiledDocumentRevision ||
           !evaluationStateIsCurrentFor(frameEvaluationState, presentationCompiledDocumentRevision) ||
           frameEvaluationState.evaluation.errors.length > 0 || canvasUpdateTerminal !== null || sourceHasCurrentErrors ||
@@ -703,6 +718,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasPresentation.isPinned,
       canvasUpdateProgress,
       canvasUpdateTerminal,
+      completedLocalReferenceFrame,
       documentVersion,
       frameEvaluationState,
       frameGraphIdentity,
@@ -894,12 +910,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     // A verified identity-only graph can arrive after the local Rust frame.
     // Its publication retires existing selection without changing the geometry
     // or the runtime presentation. Publish a new frame under that graph.
-    const generatedGraphRevision = frameGraphIdentity?.graphRevision;
-    const generatedGraphSourceRevision = frameGraphIdentity?.sourceRevision;
+    // Reference acknowledgement does not grant new generated-selection authority.
+    const generatedFrameGraphIdentity = completedLocalReferenceFrame ? undefined : frameGraphIdentity;
+    const generatedGraphRevision = generatedFrameGraphIdentity?.graphRevision;
+    const generatedGraphSourceRevision = generatedFrameGraphIdentity?.sourceRevision;
     const generatedFrameIsCurrent = !hasPreviewElements && !staleCanvasPresentation && !suppressUnverifiedGeometry && !rejectedGraphPresentation &&
       !graphFramePinned && !canvasPresentation.isPinned && canvasPresentation.hasCoherentSnapshot &&
       !compilerEditingBlocked && canvasPresentation.renderEvaluation === evaluation &&
-      (!hasFeedbackGraphIdentity || frameGraphIdentity !== undefined) &&
+      (!hasFeedbackGraphIdentity || generatedFrameGraphIdentity !== undefined) &&
       evaluationStateIsCurrentFor(evaluationState, presentationCompiledDocumentRevision);
     const generatedIndex = useMemo(() => {
       if (!generatedFrameIsCurrent || !evaluation.forGroupGeneratedRows?.length) return null;
