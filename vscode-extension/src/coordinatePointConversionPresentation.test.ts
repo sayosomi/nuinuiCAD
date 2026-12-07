@@ -100,4 +100,48 @@ describe("coordinate point conversion presentation", () => {
     expect(output.show).toHaveBeenCalledWith(true);
     expect(output.appendLine).toHaveBeenCalledWith(expect.stringContaining("対象が変換対象外"));
   });
+  it("keeps latest structured details when an older partial notice is dismissed later", async () => {
+    const { output, notifications } = targets();
+    let dismissPartial!: (value: string | undefined) => void;
+    let respondToError!: (value: string | undefined) => void;
+    vi.mocked(notifications.showWarningMessage).mockReturnValue(new Promise(resolve => { dismissPartial = resolve; }));
+    vi.mocked(notifications.showErrorMessage).mockReturnValue(new Promise(resolve => { respondToError = resolve; }));
+    const partial = presentCoordinatePointConversionResult(resultFor(), output, notifications);
+    const failed = presentCoordinatePointConversionResult(resultFor({
+      status: "rejected", classification: "all-skipped", mode: "angle-distance",
+      successfulTargetIds: [], successfulTargetCount: 0
+    }), output, notifications);
+    try {
+      expect(output.appendLine).toHaveBeenCalledTimes(2);
+      expect(output.appendLine).toHaveBeenLastCalledWith(expect.stringContaining("Mode: angle-distance"));
+      expect(output.show).not.toHaveBeenCalled();
+      respondToError(COORDINATE_POINT_CONVERSION_SHOW_DETAILS_ACTION);
+      await failed;
+      dismissPartial(undefined);
+      await partial;
+      expect(output.show).toHaveBeenCalledExactlyOnceWith(true);
+      expect(output.clear).toHaveBeenCalledTimes(2);
+      expect(output.appendLine).toHaveBeenCalledTimes(2);
+      expect(output.appendLine).toHaveBeenLastCalledWith(expect.stringContaining("Mode: angle-distance"));
+    } finally {
+      dismissPartial(undefined);
+      respondToError(undefined);
+      await Promise.allSettled([partial, failed]);
+    }
+  });
+
+  it("writes canceled details without showing or revealing a notification", async () => {
+    const { output, notifications } = targets();
+    await presentCoordinatePointConversionResult(resultFor({
+      status: "canceled", classification: "all-skipped",
+      successfulTargetIds: [], successfulTargetCount: 0, skippedTargets: [], skippedTargetCount: 0
+    }), output, notifications);
+
+    expect(output.appendLine).toHaveBeenCalledOnce();
+    expect(output.show).not.toHaveBeenCalled();
+    expect(notifications.showInformationMessage).not.toHaveBeenCalled();
+    expect(notifications.showWarningMessage).not.toHaveBeenCalled();
+    expect(notifications.showErrorMessage).not.toHaveBeenCalled();
+  });
+
 });
