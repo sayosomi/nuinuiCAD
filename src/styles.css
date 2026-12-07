@@ -4121,8 +4121,19 @@ textarea {
 
 /* Authored labels supply an evaluated fill on the SVG text element. Keep this
    fallback at the original specificity so identity colors still override it. */
-.drawing-overlay text:not(:where(.overlay-text, .overlay-selected-text)) {
+.drawing-overlay text:not(:where(.overlay-text, .overlay-selected-text, .overlay-text-selection-emphasis)) {
   fill: var(--canvas-muted);
+}
+
+/* Extend beyond the existing 3px foreground halo without changing layout. */
+.drawing-overlay .overlay-text-selection-emphasis {
+  fill: none;
+  stroke: var(--canvas-selection);
+  stroke-width: 7px;
+  stroke-linejoin: round;
+  opacity: 0.3;
+  pointer-events: none;
+  user-select: none;
 }
 
 .drawing-overlay .overlay-element-name,
