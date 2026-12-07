@@ -300,7 +300,7 @@ export type VscodeToExtensionMessage =
   | { type: "canvasOverlapFocusWatch"; documentVersion: number; incarnationId: string; menuToken: number; active: boolean }
   | { type: "canvasMissingDefinitionDisplay"; documentVersion: number; incarnationId: string; gate: number;
       display: CanvasMissingDefinitionDisplay | null }
-  | { type: "canvasOperationRefusalChecked"; requestId: number; documentVersion: number; incarnationId: string; current: boolean }
+  | { type: "canvasOperationRefusalChecked"; requestId: number; documentVersion: number; incarnationId: string; current: boolean; phase?: "final" }
   | {
       type: "canvasCoordinatePointCreationState";
       active: boolean;
@@ -468,7 +468,7 @@ export type ExtensionToVscodeMessage =
   | { type: "focusCanvas"; requestId: number }
   | { type: "canvasOverlapFocusLost"; documentVersion: number; incarnationId: string; menuToken: number }
   | { type: "canvasOperationRefusalCheck"; requestId: number; documentVersion: number; incarnationId: string;
-      reason: "overlap" | "private-module" | "missing-dependency"; operation: "copy" | "source-definition"; gate: number }
+      reason: "overlap" | "private-module" | "missing-dependency"; operation: "copy" | "source-definition"; gate: number; phase?: "final" }
   | {
       type: "canvasHistoryResult";
       direction: "undo" | "redo";

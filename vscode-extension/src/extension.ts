@@ -720,7 +720,8 @@ export const activate = (
   type CanvasMissingDefinitionOffer = Extract<VscodeToExtensionMessage, { type: "canvasMissingDefinitionDisplay" }>;
   const canvasMissingDefinitionOffers = new WeakMap<DocumentSession, CanvasMissingDefinitionOffer>();
   type CanvasRefusalOperation = "copy" | "source-definition";
-  type CanvasRefusalRequest = { reason: CanvasRefusalReason; operation: CanvasRefusalOperation; gate: number; documentVersion: number; incarnationId: string; missingProof?: { isCurrent(): boolean; confirmMissing(): Promise<boolean> }; answering?: boolean; focus?: ReturnType<typeof generatedDefinitionFocusFor> };
+  const canvasMissingDefinitionOfferedVersion = new WeakMap<DocumentSession, number>();
+  type CanvasRefusalRequest = { reason: CanvasRefusalReason; operation: CanvasRefusalOperation; gate: number; documentVersion: number; incarnationId: string; missingProof?: { isCurrent(): boolean; confirmMissing(): Promise<boolean> }; phase?: "reading" | "final"; focus?: ReturnType<typeof generatedDefinitionFocusFor> };
   const canvasOverlapWatchBySession = new WeakMap<DocumentSession, Extract<VscodeToExtensionMessage, { type: "canvasOverlapFocusWatch" }>>();
   const canvasRefusalEditableSessions = new WeakSet<DocumentSession>();
   const canvasRefusalRequests = new WeakMap<DocumentSession, Map<number, CanvasRefusalRequest>>();
@@ -1170,12 +1171,21 @@ export const activate = (
   };
 
   let missingDefinitionContext: boolean | undefined;
+  let missingDefinitionContextApplied = false;
+  let missingDefinitionContextWrite = Promise.resolve();
   const updateCanvasMissingDefinitionContext = (): void => {
     const session = canvasSessionForCommand();
     const available = Boolean(session && canvasMissingDefinitionFor(session));
+    if (available && session) canvasMissingDefinitionOfferedVersion.set(session, session.document.version);
     if (missingDefinitionContext === available) return;
     missingDefinitionContext = available;
-    void vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanExplainMissingDefinition", available);
+    // While the old native feedback context can still admit this command,
+    // don't reinterpret it as navigation on a different/just-restored frame.
+    missingDefinitionContextWrite = missingDefinitionContextWrite.catch(() => undefined).then(async () => {
+      if (available) missingDefinitionContextApplied = true;
+      await vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanExplainMissingDefinition", available);
+      missingDefinitionContextApplied = available;
+    }).catch(() => undefined);
   };
 
   const updateActiveCanvasTabContext = (): void => {
@@ -4014,8 +4024,8 @@ export const activate = (
       if (message.type === "canvasOperationRefusalChecked") {
         const requests = canvasRefusalRequests.get(session);
         const request = requests?.get(message.requestId);
-        if (!requests || !request || request.answering || request.incarnationId !== message.incarnationId ||
-            request.documentVersion !== message.documentVersion) return;
+        if (!requests || !request || request.phase === "reading" || request.phase !== message.phase ||
+            request.incarnationId !== message.incarnationId || request.documentVersion !== message.documentVersion) return;
         const isCurrent = () => session.panel.active && session.panel.visible &&
           !canvasRefusalEditableSessions.has(session) && isOpenDocument(session.document) &&
           canvasSessionForCommand() === session && !session.inFlightCanvasHistory &&
@@ -4027,13 +4037,31 @@ export const activate = (
           requests.delete(message.requestId);
           return;
         }
-        request.answering = true;
         if (request.reason === "missing-dependency") {
           const proof = request.missingProof;
-          const missing = proof?.isCurrent() && await proof.confirmMissing().catch(() => false);
-          if (canvasRefusalRequests.get(session) !== requests || requests.get(message.requestId) !== request) return;
+          if (!request.phase) {
+            request.phase = "reading";
+            const missing = proof?.isCurrent() && await proof.confirmMissing().catch(() => false);
+            if (canvasRefusalRequests.get(session) !== requests || requests.get(message.requestId) !== request) return;
+            if (!missing || !isCurrent() || !proof?.isCurrent()) {
+              requests.delete(message.requestId);
+              return;
+            }
+            // Renderer updates are asynchronous: require the original offer to
+            // still describe the actual display after the disk read, not just
+            // the last availability message that the Host happened to process.
+            request.phase = "final";
+            void Promise.resolve(session.panel.webview.postMessage({
+              type: "canvasOperationRefusalCheck", requestId: message.requestId, reason: request.reason,
+              operation: request.operation, gate: request.gate, documentVersion: request.documentVersion,
+              incarnationId: request.incarnationId, phase: "final"
+            } satisfies ExtensionToVscodeMessage)).then(delivered => {
+              if (!delivered) requests.delete(message.requestId);
+            }, () => requests.delete(message.requestId));
+            return;
+          }
           requests.delete(message.requestId);
-          if (!missing || !isCurrent() || !proof?.isCurrent()) return;
+          if (!proof?.isCurrent()) return;
         } else requests.delete(message.requestId);
         const key = request.reason === "overlap" ? "canvas.refusalOverlap" : request.reason === "missing-dependency"
           ? "canvas.sourceDefinitionMissingDependency" : "canvas.refusalPrivateModule";
@@ -5148,6 +5176,27 @@ export const activate = (
         captured?.["nuinuiCAD.canvasGeneratedSelectionDocument"] !== generated.hostDocumentUri ||
         captured?.["nuinuiCAD.canvasGeneratedSelectionIncarnation"] !== generated.incarnationId)) return;
     if (session.generatedSelection && !generated?.canDefine) return;
+    const observation = generated ? null : ordinaryDefinitionObservation(session);
+    const ordinaryNoticeGraph = observation ? ordinaryDefinitionGraph(session) : undefined;
+    if (missingDefinitionContextApplied || missingDefinitionContext === true) return;
+    const feedbackVersion = canvasMissingDefinitionOfferedVersion.get(session);
+    if (feedbackVersion !== undefined) {
+      // The command has no invocation-source tag. Require fresh navigation
+      // authority after clearing native feedback admission. A same-version
+      // restore must bind to the newly valid graph; an authored Source edit
+      // can legitimately remove all imports and publish a fresh local frame.
+      const version = session.document.version;
+      const currentSelection = observation?.isCurrent && !observation.isStale &&
+        observation.documentVersion === version && observation.selectionSubject.kind === "elements" &&
+        observation.selectedElementIds.length > 0;
+      const verified = session.authoritativeDocumentVersion === version &&
+        (generated?.canDefine || (currentSelection && (version !== feedbackVersion ||
+          (publication?.status === "current" && publication.graph.valid && publication.documentVersion === version &&
+            ordinaryNoticeGraph?.graphRevision === publication.graph.revision &&
+            observation.compiledDocumentRevision === publication.graph.revision))));
+      if (!verified) return;
+      canvasMissingDefinitionOfferedVersion.delete(session);
+    }
     const focus = generated ? generatedDefinitionFocusFor(session.panel) : undefined;
     if (generated && !focus) return;
     const requestId = nextNavigationRequestId++;
@@ -5156,10 +5205,7 @@ export const activate = (
     definitionNoticeFocus = noticeFocus;
     const version = session.document.version;
     const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
-    const observation = generated ? null : ordinaryDefinitionObservation(session);
-    // The same imported runtime ID may survive a same-version dependency
-    // rebuild. A cached selection alone cannot admit a refusal on that graph.
-    const ordinaryNoticeGraph = observation ? ordinaryDefinitionGraph(session) : undefined;
+    // A same-version dependency rebuild may preserve an imported runtime ID.
     const noticeIsCurrent = (runtimeElementId: string, documentVersion: number) =>
       Boolean(noticeFocus && definitionNoticeFocus === noticeFocus && noticeFocus.observe() &&
         nextNavigationRequestId === requestId + 1 && session.panel.visible &&

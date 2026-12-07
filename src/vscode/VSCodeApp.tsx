@@ -2536,7 +2536,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
               drawingCanvasRef.current?.hasCurrentPrivateCopyRefusal?.(message.gate) === true);
         api.postMessage({
           type: "canvasOperationRefusalChecked", requestId: message.requestId,
-          documentVersion: message.documentVersion, incarnationId: surfaceFeedbackIncarnationId, current
+          documentVersion: message.documentVersion, incarnationId: surfaceFeedbackIncarnationId, current,
+          ...(message.phase ? { phase: message.phase } : {})
         });
         return;
       }
