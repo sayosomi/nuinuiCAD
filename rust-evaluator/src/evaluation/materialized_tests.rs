@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 
 fn input(elements: Vec<Value>, geometry_input_targets: Value) -> EvaluationInput {
     EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: Some(geometry_input_targets),
         geometry_collection_nodes: None,

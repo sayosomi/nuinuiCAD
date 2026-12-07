@@ -181,3 +181,59 @@ export const createScalarInspectionCapture = (selector: ScalarInspectionSelector
     result: (published) => (published && accepted?.finish(published)) || unavailable
   };
 };
+
+export const sameScalarInspectionSelector = (
+  left: ScalarInspectionSelector | undefined, right: ScalarInspectionSelector | undefined
+): boolean =>
+  left === right || !!left && !!right &&
+  left.mode === right.mode && left.bindingId === right.bindingId && left.sourceOrder === right.sourceOrder &&
+  sameSpan(left.rootSpan, right.rootSpan) && sameSpan(left.targetSpan, right.targetSpan) &&
+  (left.mode !== "ordered" || right.mode === "ordered" &&
+    left.versionId === right.versionId && left.statementId === right.statementId) &&
+  left.targetPath.length === right.targetPath.length &&
+  left.targetPath.every((role, index) => sameRole(role, right.targetPath[index]!));
+
+const valueValid = (value: unknown): value is Value => {
+  if (!keys(value, ["kind", "value"])) return false;
+  if (value.kind === "boolean") return typeof value.value === "boolean";
+  if (value.kind === "string") return typeof value.value === "string";
+  return value.kind === "number" && typeof value.value === "number" && Number.isFinite(value.value);
+};
+
+export const parseScalarInspectionResult = (value: unknown): ScalarInspectionResult | undefined => {
+  if (keys(value, ["selector", "status", "reason"])) {
+    const { selector, status, reason } = value;
+    return status === "unavailable" && reason === "not-provable" && isScalarInspectionSelector(selector)
+      ? { selector, status, reason } : undefined;
+  }
+  if (!keys(value, ["selector", "status", "ownerRoot", "nodes"])) return undefined;
+  const { selector, status, ownerRoot, nodes } = value;
+  if (status !== "ok" || !isScalarInspectionSelector(selector) || !valueValid(ownerRoot) ||
+      !Array.isArray(nodes) || !nodes.length || nodes.length > MAX_NODES) return undefined;
+  const sizeOf = (value: Value) => value.kind === "string" ? 6 * value.value.length + 2 : 32;
+  let bytes = 192 + new TextEncoder().encode(JSON.stringify(selector)).length + sizeOf(ownerRoot);
+  const seen = new Set<string>();
+  const retained: ScalarInspectionNode[] = [];
+  for (const node of nodes) {
+    if (!keys(node, ["path", "span", "value"]) || !spanValid(node.span) ||
+        node.span.start < selector.targetSpan.start || node.span.end > selector.targetSpan.end ||
+        !valueValid(node.value) || !Array.isArray(node.path) || node.path.length >= MAX_NODES) return undefined;
+    bytes += 160 + node.path.length * 64 + sizeOf(node.value);
+    if (bytes > MAX_BYTES) return undefined;
+    const path: ScalarInspectionRole[] = [];
+    const codes: string[] = [];
+    for (const role of node.path) {
+      if (!roleValid(role)) return undefined;
+      path.push(role);
+      codes.push(role.role === "argument" ? `argument:${role.index}` : role.role);
+    }
+    const identity = codes.join("/");
+    if (seen.has(identity) || (!path.length
+      ? retained.length > 0 || !sameSpan(node.span, selector.targetSpan)
+      : retained.length === 0 || !seen.has(codes.slice(0, -1).join("/")))) return undefined;
+    seen.add(identity);
+    retained.push({ path, span: node.span, value: node.value });
+  }
+  const result = { selector, status, ownerRoot, nodes: retained } as const;
+  return new TextEncoder().encode(JSON.stringify(result)).length <= MAX_BYTES ? result : undefined;
+};

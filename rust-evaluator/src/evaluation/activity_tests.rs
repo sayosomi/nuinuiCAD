@@ -58,6 +58,7 @@ fn module_instance_is_an_activity_container_and_a_geometry_noop() {
     assert_eq!(activities["child"].activity, ElementActivity::Hidden);
 
     let result = evaluate_document_input(super::types::EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
 
         geometry_input_targets: None,
@@ -107,6 +108,7 @@ fn module_instance_is_preserved_as_the_disabled_activity_source() {
 #[test]
 fn normal_evaluation_skips_disabled_geometry() {
     let result = evaluate_document_input(super::types::EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -155,6 +157,7 @@ fn enabled_geometry_reports_a_disabled_dependency_as_unavailable() {
         }),
     ];
     let result = evaluate_document_input(super::types::EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -289,6 +292,7 @@ fn drawing_modifier_strokes_resolve_properties_and_defaults_independently_from_s
 #[test]
 fn generated_rows_receive_the_template_stroke_without_id_parsing() {
     let result = evaluate_document_input(super::types::EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -336,6 +340,7 @@ fn generated_rows_receive_the_template_stroke_without_id_parsing() {
 #[test]
 fn drawing_modifier_activity_uses_compiled_definitions_for_evaluation() {
     let result = evaluate_document_input(super::types::EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -390,6 +395,7 @@ fn drawing_modifier_activity_uses_compiled_definitions_for_evaluation() {
 #[test]
 fn directly_disabled_dependency_reports_evaluation_off() {
     let result = evaluate_document_input(super::types::EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,

@@ -15,6 +15,7 @@ use super::bindings::{
     scalar_evaluation_json, select_collection_match_arm, ScalarRecordMapBinderContext,
 };
 use super::expression_evaluator::{evaluate_typed_expression, ScalarEvaluationEnvironment};
+use super::inspection::{InspectionFrame, InspectionSelector};
 use super::mutation_payload::{
     InitialState, ValidatedBindingCatalogOrder, ValidatedBindingVersion,
     ValidatedBindingVersionKind, ValidatedBindingVersions,
@@ -59,6 +60,8 @@ pub(crate) struct ScalarMutationResolver<'a> {
     geometry_requests: super::geometry_builtin_runtime::GeometryMaterializationRequests,
     geometry_collection_generation_by_owner: HashMap<String, usize>,
     program: &'a ValidatedBindingVersions,
+    inspection_selector: Option<&'a InspectionSelector>,
+    inspection: Option<InspectionFrame>,
     current: HashMap<BindingId, ScalarEvaluation>,
     next_version_index: usize,
     pending_dependency_versions: Vec<usize>,
@@ -95,6 +98,8 @@ impl<'a> ScalarMutationResolver<'a> {
     pub(crate) fn new(program: &'a ValidatedBindingVersions) -> Self {
         Self {
             program,
+            inspection_selector: None,
+            inspection: None,
             geometry_requests: Default::default(),
             geometry_collection_generation_by_owner: HashMap::new(),
             current: HashMap::new(),
@@ -108,6 +113,17 @@ impl<'a> ScalarMutationResolver<'a> {
             collection_carry_snapshots: HashMap::new(),
         }
     }
+    pub(crate) fn with_inspection(mut self, selector: Option<&'a InspectionSelector>) -> Self {
+        self.inspection_selector = selector;
+        self
+    }
+
+    pub(crate) fn inspected_owner(&self, evaluation: &Value) -> Option<Value> {
+        self.inspection
+            .as_ref()?
+            .result(self.inspection_selector?, evaluation)
+    }
+
     pub(crate) fn advance_before_statement(
         &mut self,
         source_order: usize,
@@ -926,6 +942,7 @@ impl<'a> ScalarMutationResolver<'a> {
             self.history.push(json!({"versionId": version.version_id, "statementId": version.statement_id, "bindingId": version.binding_id, "status": status}));
             return;
         }
+        let mut capture = None;
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)
             | (_, ValidatedBindingVersionKind::Declare { initializer: None }) => {
@@ -941,7 +958,27 @@ impl<'a> ScalarMutationResolver<'a> {
                 ValidatedBindingVersionKind::Declare {
                     initializer: Some(expression),
                 },
-            ) => self.evaluate(expression, version, state),
+            ) => {
+                capture = self
+                    .inspection_selector
+                    .filter(|selector| {
+                        selector.binding_id == version.binding_id
+                            && selector.source_order == version.source_order
+                            && selector.version_id.as_deref() == Some(&version.version_id)
+                            && selector.statement_id.as_deref() == Some(&version.statement_id)
+                            && version
+                                .control
+                                .get("ownerChain")
+                                .and_then(Value::as_array)
+                                .is_some_and(Vec::is_empty)
+                    })
+                    .and_then(|selector| InspectionFrame::new(selector, expression));
+                if let Some(capture) = capture.as_mut() {
+                    self.evaluate_with_inspection(expression, version, state, Some(capture))
+                } else {
+                    self.evaluate(expression, version, state)
+                }
+            }
         };
         self.current
             .insert(version.binding_id.clone(), evaluation.clone());
@@ -971,12 +1008,25 @@ impl<'a> ScalarMutationResolver<'a> {
             }
         }
         self.history.push(json!({"versionId": version.version_id, "statementId": version.statement_id, "bindingId": version.binding_id, "status": if matches!(evaluation, ScalarEvaluation::Error { .. }) { "poisoned" } else { "executed" }, "evaluation": scalar_evaluation_json(&evaluation)}));
+        if capture.is_some() && matches!(evaluation, ScalarEvaluation::Ok { .. }) {
+            self.inspection = capture;
+        }
     }
     pub(super) fn evaluate(
         &self,
         expression: &super::types::TypedScalarExpression,
         version: &ValidatedBindingVersion,
         state: &mut EvaluationState,
+    ) -> ScalarEvaluation {
+        self.evaluate_with_inspection(expression, version, state, None)
+    }
+
+    fn evaluate_with_inspection(
+        &self,
+        expression: &super::types::TypedScalarExpression,
+        version: &ValidatedBindingVersion,
+        state: &mut EvaluationState,
+        mut capture: Option<&mut InspectionFrame>,
     ) -> ScalarEvaluation {
         let mut execution = super::expression_evaluator::ExpressionEvaluation::new(expression);
         let evaluation =
@@ -995,7 +1045,13 @@ impl<'a> ScalarMutationResolver<'a> {
                         collection_carry_snapshots: None,
                         collection_traversal_seen: None,
                     };
-                    execution.resume(&environment)
+                    if let Some(capture) = capture.as_deref_mut() {
+                        execution.resume_with_observer(&environment, &mut |node, evaluation| {
+                            capture.observe(node, evaluation);
+                        })
+                    } else {
+                        execution.resume(&environment)
+                    }
                 },
             );
         result_for_declared_type(evaluation, &version.declared_type, &version.binding_id)

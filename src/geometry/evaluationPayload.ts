@@ -1,3 +1,4 @@
+import { parseScalarInspectionResult } from "../scalars/scalarInspection";
 import type { ScalarInspectionResult } from "@nuinuicad/nui-language";
 import type {
   DrawingModifierFill,
@@ -369,9 +370,15 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
   };
 };
 
+const inspectionFieldFor = (input: unknown): { inspectionResult?: ScalarInspectionResult } => {
+  const inspectionResult = parseScalarInspectionResult(input);
+  return inspectionResult ? { inspectionResult } : {};
+};
+
 export const evaluationPayloadToResult = (
   payload: EvaluationPayload
 ): EvaluationResultWithDrawingModifierInspection => ({
+  ...inspectionFieldFor(payload.inspectionResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
   mirrorCopyPreviews: new Map((payload.mirrorCopyPreviews ?? []).map(({ elementId, preview }) => [elementId, preview])),
   transformationStageGeometry: new Map(

@@ -407,6 +407,7 @@ fn computed_geometry_value_payload_preserves_static_order_and_sorts_runtime_occu
 
 fn input(elements: Vec<Value>, program: Vec<Value>) -> EvaluationInput {
     EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,

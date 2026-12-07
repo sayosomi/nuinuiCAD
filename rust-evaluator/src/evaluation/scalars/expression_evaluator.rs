@@ -541,6 +541,17 @@ impl<'a> ExpressionEvaluation<'a> {
         self.run::<fn(&TypedScalarExpression, &ScalarEvaluation)>(environment, None, true)
     }
 
+    pub(crate) fn resume_with_observer<F>(
+        &mut self,
+        environment: &impl ScalarEvaluationEnvironment,
+        observer: &mut F,
+    ) -> Option<ScalarEvaluation>
+    where
+        F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
+    {
+        self.run(environment, Some(observer), true)
+    }
+
     fn run<F>(
         &mut self,
         environment: &dyn ScalarEvaluationEnvironment,

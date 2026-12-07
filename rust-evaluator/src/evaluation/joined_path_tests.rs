@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 #[test]
 fn evaluates_ordered_joined_paths_with_reversal_and_closed_validation() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -87,6 +88,7 @@ fn evaluates_ordered_joined_paths_with_reversal_and_closed_validation() {
 #[test]
 fn reverses_only_the_first_path_after_authored_orientation_fails() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -249,6 +251,7 @@ fn reverses_only_the_first_path_after_authored_orientation_fails() {
 #[test]
 fn first_path_retry_uses_shared_epsilon_without_snapping() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -298,6 +301,7 @@ fn first_path_retry_uses_shared_epsilon_without_snapping() {
 #[test]
 fn retries_first_path_when_only_authored_closure_fails() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -381,6 +385,7 @@ fn retries_first_path_when_only_authored_closure_fails() {
 #[test]
 fn reverses_first_bezier_arc_and_multi_primitive_path_with_independent_results() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -615,6 +620,7 @@ fn joined_path_consumes_its_compiler_selected_drawable_stage_snapshot() {
 #[test]
 fn uses_shared_epsilon_and_preserves_authored_bezier_orientation_on_a_tie() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -701,6 +707,7 @@ fn uses_shared_epsilon_and_preserves_authored_bezier_orientation_on_a_tie() {
 #[test]
 fn reverses_directed_arcs_broad_paths_and_nested_joined_paths_exactly() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -875,6 +882,7 @@ fn reverses_directed_arcs_broad_paths_and_nested_joined_paths_exactly() {
 #[test]
 fn drawable_reversal_of_nested_arc_uses_its_computed_endpoint_fields() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -965,6 +973,7 @@ fn drawable_reversal_of_nested_arc_uses_its_computed_endpoint_fields() {
 #[test]
 fn rejects_empty_and_discontinuous_joined_paths() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,

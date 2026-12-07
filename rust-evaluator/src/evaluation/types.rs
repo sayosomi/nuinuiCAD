@@ -133,6 +133,8 @@ pub struct EvaluationInput {
     /// resolve, and is evaluated through the scalar runtime after geometry
     /// setup.
     pub(crate) scalar_program: Option<Value>,
+    #[serde(default)]
+    pub(crate) inspection_selector: Option<Value>,
     /// Optional compiled binding-version payload for documents containing
     /// linear execution statements. Rust receives stable IDs, resolved references,
     /// and source positions, never source text or names to resolve.
@@ -349,6 +351,8 @@ pub struct EvaluationPayload {
     pub(crate) for_group_effective_show_generated_ids: Vec<ElementId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) computed_scalar_bindings: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) inspection_result: Option<Value>,
     /// Source-ordered runtime history for every executed or poisoned binding
     /// version, when binding-version evaluation is present.
     #[serde(skip_serializing_if = "Option::is_none")]

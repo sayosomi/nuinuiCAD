@@ -1,0 +1,74 @@
+import { describe, expect, inject, it } from "vitest";
+import { queryDslEvaluationResult, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
+import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
+import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
+
+describe("#1939 selected scalar inspection through production Rust stdio", () => {
+  it.each([false, true])("captures reached typed nodes without changing canonical output (ordered=%s)", async ordered => {
+    const lines = [
+      "nui 1", "const a: number = 100", "const b: number = 125",
+      ...(ordered ? [
+        "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+        "  next total = total + 1", "}"
+      ] : []),
+      "const result: number = abs(a - b)"
+    ];
+    const fixture = fixtureFromSource(lines.join("\n"));
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const target = queryDslEvaluationResult(doc, { line: lines.length - 1, character: 7 })!;
+    expect(target.requiresExecutionOrdering).toBe(ordered);
+    const proof = target.owner;
+    const version = doc.bindingVersions!.versionsById.get(proof.versionId)!;
+    const address = {
+      bindingId: proof.bindingId, sourceOrder: version.sourceOrder, rootSpan: { start: 23, end: 33 },
+      targetPath: [], targetSpan: { start: 23, end: 33 }
+    };
+    const selector: ScalarInspectionSelector = ordered
+      ? { ...address, mode: "ordered", versionId: proof.versionId, statementId: proof.statementId }
+      : { ...address, mode: "ordinary" };
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: selector });
+    expect(Boolean(input.bindingVersions)).toBe(ordered);
+    expect(Boolean(input.scalarProgram)).toBe(!ordered);
+    expect(input.inspectionSelector).toEqual(selector);
+
+    // The shared prebuild is available in the broad job. A targeted run may
+    // use the helper's real local build or explicitly provided stdio binary.
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    const rust = typeof provided === "string" && provided.length
+      ? createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided })
+      : createRustStdioParityClient(process.cwd());
+    try {
+      const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      expect(baseline).not.toHaveProperty("inspectionResult");
+      const inspected = await rust.evaluateInput(input);
+      const { inspectionResult, ...canonical } = inspected;
+      expect(canonical).toEqual(baseline);
+      const expected: Extract<ScalarInspectionResult, { status: "ok" }> = {
+        status: "ok", selector, ownerRoot: { kind: "number", value: 25 },
+        nodes: [
+          { path: [], span: { start: 23, end: 33 }, value: { kind: "number", value: 25 } },
+          { path: [{ role: "argument", index: 0 }], span: { start: 27, end: 32 }, value: { kind: "number", value: -25 } },
+          { path: [{ role: "argument", index: 0 }, { role: "left" }], span: { start: 27, end: 28 }, value: { kind: "number", value: 100 } },
+          { path: [{ role: "argument", index: 0 }, { role: "right" }], span: { start: 31, end: 32 }, value: { kind: "number", value: 125 } }
+        ]
+      };
+      expect(inspectionResult).toEqual(expected);
+      expect(evaluationPayloadToResult(inspected).inspectionResult).toEqual(expected);
+      const corrupted = { ...expected, status: "ok" as const, nodes: [...expected.nodes, expected.nodes[0]!] };
+      expect(evaluationPayloadToResult({ ...inspected, inspectionResult: corrupted }).inspectionResult).toBeUndefined();
+      expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: selector }).inspectionResult)
+        .toEqual(expected);
+      const wrongMode: ScalarInspectionSelector = ordered
+        ? { ...address, mode: "ordinary" }
+        : { ...address, mode: "ordered", versionId: proof.versionId, statementId: proof.statementId };
+      const rejected = await rust.evaluateInput({ ...input, inspectionSelector: wrongMode });
+      expect(rejected.inspectionResult).toEqual({ selector: wrongMode, status: "unavailable", reason: "not-provable" });
+    } finally {
+      rust.dispose();
+    }
+  }, 90_000);
+});

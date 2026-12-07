@@ -1,3 +1,5 @@
+import { isScalarInspectionSelector } from "../scalars/scalarInspection";
+import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import type { CadElement, DrawingModifierDefinition, ElementId } from "../types/geometry";
 import { isRustLinearMutationEligible } from "../scalars/linearMutationEvaluator";
 import type { TypedScalarExpression, TypedDependencyGraph } from "@nuinuicad/nui-language";
@@ -31,6 +33,7 @@ const isGeometryInputTargetList = (
 ): target is readonly GeometryInputTarget[] => Array.isArray(target);
 
 export type EvaluateDocumentInput = {
+  inspectionSelector?: ScalarInspectionSelector;
   elements: CadElement[];
   evaluationOrder?: readonly ElementId[];
   transformationRecipes?: readonly import("@nuinuicad/nui-language").TransformationRecipe[] | {
@@ -96,6 +99,7 @@ export const buildRustEvaluationInput = (
     : undefined;
   return {
     elements,
+    ...(isScalarInspectionSelector(options.inspectionSelector) ? { inspectionSelector: options.inspectionSelector } : {}),
     ...(options.evaluationOrder ? { evaluationOrder: options.evaluationOrder } : {}),
     ...(options.transformationRecipes?.length
       ? {

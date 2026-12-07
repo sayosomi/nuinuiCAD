@@ -18,6 +18,7 @@ fn input(
     property_bindings: Option<Value>,
 ) -> EvaluationInput {
     EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,

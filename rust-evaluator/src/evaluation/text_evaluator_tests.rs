@@ -15,6 +15,7 @@ fn evaluate_text(font_size: f64, angle: Option<serde_json::Value>) -> Evaluation
         element["angleDeg"] = angle;
     }
     evaluate_document(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,

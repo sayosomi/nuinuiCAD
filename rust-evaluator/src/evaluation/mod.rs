@@ -190,6 +190,7 @@ use point_evaluators::{
     evaluate_polar_offset_point,
 };
 use property_binding_runtime::{apply_gate_bindings, apply_property_bindings};
+use scalars::inspection::{InspectionMode, InspectionSelector};
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
     validate_control_boolean_bindings_payload, validate_property_bindings_payload,
@@ -2796,6 +2797,10 @@ fn evaluate_document_input_with_scalar_program(
         geometry_collection_nodes,
         conditional_dependency_graph,
     } = decoded;
+    let inspection_selector = input
+        .inspection_selector
+        .as_ref()
+        .and_then(InspectionSelector::parse);
     let evaluation_limit_index = input
         .evaluation_limit_index
         .unwrap_or(input.elements.len())
@@ -3308,8 +3313,20 @@ fn evaluate_document_input_with_scalar_program(
                 && geometry_dependent_binding_ids.contains(&version.binding_id)
         })
     });
-    let scalar_binding_resolver = scalar_program.as_ref().map(ScalarBindingResolver::new);
-    let mut scalar_mutation_resolver = binding_versions.as_ref().map(ScalarMutationResolver::new);
+    let scalar_binding_resolver = scalar_program.as_ref().map(|program| {
+        ScalarBindingResolver::new(program).with_inspection(
+            inspection_selector
+                .as_ref()
+                .filter(|selector| selector.mode == InspectionMode::Ordinary),
+        )
+    });
+    let mut scalar_mutation_resolver = binding_versions.as_ref().map(|versions| {
+        ScalarMutationResolver::new(versions).with_inspection(
+            inspection_selector
+                .as_ref()
+                .filter(|selector| selector.mode == InspectionMode::Ordered),
+        )
+    });
     let entries_by_element_id: HashMap<ElementId, Vec<ValidatedPropertyBinding>> =
         property_bindings
             .into_iter()
@@ -5146,6 +5163,10 @@ fn evaluate_document_input_with_scalar_program(
             );
         }
     }
+    let mut found_binding = 0usize;
+    let mut found_version = 0usize;
+    let mut inspection_result = None;
+    let mut corroborating_value = None;
     if let Some(bindings) = computed_scalar_bindings.as_mut() {
         bindings.retain(|entry| {
             let Some(binding_id) = entry.get("bindingId").and_then(Value::as_str) else {
@@ -5155,8 +5176,43 @@ fn evaluate_document_input_with_scalar_program(
                 || unavailable_local_module_binding_prefixes
                     .iter()
                     .any(|prefix| binding_id.starts_with(prefix));
-            !unavailable
-                || entry.pointer("/evaluation/status").and_then(Value::as_str) != Some("ok")
+            let retain = !unavailable
+                || entry.pointer("/evaluation/status").and_then(Value::as_str) != Some("ok");
+            if let Some(selector) = inspection_selector
+                .as_ref()
+                .filter(|selector| selector.binding_id == binding_id)
+            {
+                found_binding += 1;
+                if retain && !unavailable && found_binding == 1 {
+                    match selector.mode {
+                        InspectionMode::Ordinary => {
+                            inspection_result =
+                                scalar_binding_resolver.as_ref().and_then(|resolver| {
+                                    resolver.inspected_owner(entry.get("evaluation")?)
+                                });
+                        }
+                        InspectionMode::Ordered => {
+                            // Store only the bounded primitive from the already published slot.
+                            if entry.pointer("/evaluation/status").and_then(Value::as_str)
+                                == Some("ok")
+                            {
+                                let value = entry.pointer("/evaluation/value/value");
+                                if value.is_some_and(|value| {
+                                    value.is_boolean()
+                                        || value.is_number()
+                                        || value
+                                            .as_str()
+                                            .is_some_and(|text| text.len() <= 1_048_576)
+                                }) {
+                                    corroborating_value =
+                                        entry.pointer("/evaluation/value").cloned();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            retain
         });
     }
     if let Some(versions) = computed_scalar_binding_versions.as_mut() {
@@ -5168,10 +5224,42 @@ fn evaluate_document_input_with_scalar_program(
                 || unavailable_local_module_binding_prefixes
                     .iter()
                     .any(|prefix| binding_id.starts_with(prefix));
-            !unavailable
-                || entry.pointer("/evaluation/status").and_then(Value::as_str) != Some("ok")
+            let retain = !unavailable
+                || entry.pointer("/evaluation/status").and_then(Value::as_str) != Some("ok");
+            if let Some(selector) = inspection_selector.as_ref().filter(|selector| {
+                selector.mode == InspectionMode::Ordered
+                    && selector.version_id.as_deref()
+                        == entry.get("versionId").and_then(Value::as_str)
+            }) {
+                found_version += 1;
+                if retain
+                    && !unavailable
+                    && found_version == 1
+                    && binding_id == selector.binding_id
+                    && selector.statement_id.as_deref()
+                        == entry.get("statementId").and_then(Value::as_str)
+                    && entry.get("status").and_then(Value::as_str) == Some("executed")
+                    && (found_binding == 0
+                        || corroborating_value
+                            .as_ref()
+                            .is_some_and(|value| Some(value) == entry.pointer("/evaluation/value")))
+                {
+                    inspection_result = scalar_mutation_resolver
+                        .as_ref()
+                        .and_then(|resolver| resolver.inspected_owner(entry.get("evaluation")?));
+                }
+            }
+            retain
         });
     }
+
+    let inspection_result = inspection_selector.as_ref().map(|selector| {
+        if found_binding > 1 || found_version > 1 {
+            selector.unavailable()
+        } else {
+            inspection_result.unwrap_or_else(|| selector.unavailable())
+        }
+    });
 
     let mut effective_drawing_modifier_strokes = original_elements
         .iter()
@@ -5404,6 +5492,7 @@ fn evaluate_document_input_with_scalar_program(
         for_group_effective_show_generated_ids,
         computed_scalar_bindings,
         computed_scalar_binding_versions,
+        inspection_result,
     }
 }
 
