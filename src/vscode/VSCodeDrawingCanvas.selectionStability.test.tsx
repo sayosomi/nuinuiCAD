@@ -741,6 +741,46 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(useCadUiStore.getState().selectedElementId).toBe(e);
   });
 
+  it.each(["ArrowDown", "ArrowUp", "wheel"] as const)("#2057 confirms the active preview after %s from a focused row", (navigation) => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 0, y: 0)",
+      "point C = coordinate(x: 0, y: 0)",
+      "point D = coordinate(x: 60, y: 0)"
+    ].join("\n");
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const doc = useCadDocumentStore.getState();
+    const d = doc.elements.find(element => element.name === "D")!.id;
+    const before = { selectedElementId: d, selectedElementIds: [d], selectionAnchorElementId: d };
+    const evaluation = evaluateElements(doc.elements);
+    const view = render(renderCurrent(evaluation, evaluationState(evaluation, doc.compiledDocumentRevision, doc.compiledDocumentRevision)));
+    act(() => useCadUiStore.getState().applySelection(doc.elements, before));
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const start = worldToScreen({ x: 0, y: 0 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+    const point = { clientX: start.x, clientY: start.y };
+    clickRenderedGeometry(viewport, point);
+    const menu = () => viewport.querySelector(".canvas-overlap-candidate-menu--ordinary");
+    const rows = Array.from(menu()!.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(rows).toHaveLength(3);
+    const [first] = rows;
+    const expected = rows[navigation === "ArrowUp" ? 2 : 1]!;
+    act(() => first!.focus());
+    expect(first).toHaveFocus();
+    if (navigation === "wheel") fireEvent.wheel(first!, { ...point, deltaY: 24, deltaMode: 0 });
+    else fireEvent.keyDown(first!, { key: navigation });
+    expect(expected).toHaveAttribute("aria-selected", "true");
+    if (navigation !== "wheel") expect(expected).toHaveFocus();
+    const previewId = useCadUiStore.getState().selectedElementId;
+    expect(expected.id).toBe(`canvas-overlap-candidate-${previewId}`);
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(menu()).toBeNull();
+    expect(useCadUiStore.getState().selectedElementId).toBe(previewId);
+    expect(useCadDocumentStore.getState().selectionPast).toEqual([before]);
+    expect(viewport).toHaveFocus();
+  });
+
   it("records only a directly confirmed overlap row after provisional navigation", () => {
     const source = [
       "nui 1",

@@ -2750,18 +2750,20 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         event.preventDefault();
         event.stopPropagation();
         cycleOverlapCandidate(event.key === "ArrowDown" ? 1 : -1);
+        if (focusedOverlapRow) {
+          const current = overlapCandidateSessionRef.current;
+          const active = current?.candidates[current.activeIndex];
+          const menu = focusedOverlapRow.closest(".canvas-overlap-candidate-menu--ordinary");
+          const row = active && focusedOverlapRow.ownerDocument.getElementById(`canvas-overlap-candidate-${active.elementId}`);
+          if (row && menu?.contains(row)) row.focus({ preventScroll: true });
+        }
         return;
       }
       if (event.key === "Enter" || event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        if (event.key === "Enter") {
-          const index = focusedOverlapRow
-            ? overlapSession.candidates.findIndex(candidate =>
-                focusedOverlapRow.id === `canvas-overlap-candidate-${candidate.elementId}`)
-            : overlapSession.activeIndex;
-          confirmOverlapCandidate(index, overlapSession.menuIdentity);
-        } else cancelOverlapSession();
+        if (event.key === "Enter") confirmOverlapCandidate(overlapSession.activeIndex, overlapSession.menuIdentity);
+        else cancelOverlapSession();
         event.currentTarget.focus();
         return;
       }
