@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { queryDslEvaluationResult, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { evaluationResultToPayload } from "../geometry/evaluationPayload";
+import { createLazyScalarProgramEvaluator } from "./declarationEvaluator";
+import * as inspection from "./scalarInspection";
 import { isScalarInspectionSelector, parseScalarInspectionResult } from "./scalarInspection";
 import { fixtureFromSource, optionsFor } from "../../test/evaluationParitySupport";
 
@@ -123,4 +125,107 @@ it("#1939 fails closed for noncanonical selectors or malformed and over-budget r
     { ...result, nodes: [{ ...node, value: { kind: "string", value: "系".repeat(200_000) } }] },
     { ...result, status: "unavailable", reason: "not-provable" }
   ]) expect(parseScalarInspectionResult(rejected)).toBeUndefined();
+});
+
+it.each([false, true])("#1939 only executes one selected TypeScript observer, with no ordinary no-selector capture (%s)", ordered => {
+  const fixture = fixtureFromSource(sourceFor(ordered));
+  const options = optionsFor(fixture);
+  const compiled = fixture.compiled!.doc;
+  const proof = queryDslEvaluationResult(compiled, { line: sourceFor(ordered).split("\n").length - 1, character: 7 })!.owner;
+  const version = compiled.bindingVersions!.versionsById.get(proof.versionId)!;
+  const address = {
+    bindingId: proof.bindingId, sourceOrder: version.sourceOrder, rootSpan: { start: 23, end: 33 },
+    targetPath: [], targetSpan: { start: 23, end: 33 }
+  };
+  const selector: ScalarInspectionSelector = ordered
+    ? { ...address, mode: "ordered", versionId: proof.versionId, statementId: proof.statementId }
+    : { ...address, mode: "ordinary" };
+  const create = inspection.createScalarInspectionCapture;
+  const observed: number[] = [];
+  const startedOwners: string[] = [];
+  const promotions: boolean[] = [];
+  const spy = vi.spyOn(inspection, "createScalarInspectionCapture").mockImplementation(input => {
+    const producer = create(input);
+    return {
+      frame: (owner, node) => {
+        const frame = producer.frame(owner, node);
+        if (!frame) return undefined;
+        startedOwners.push(owner.bindingId);
+        return {
+          ...frame, observe: (actual, evaluation) => {
+            observed.push(actual.span.start);
+            frame.observe(actual, evaluation);
+          }
+        };
+      },
+      accept: (frame, stable) => {
+        promotions.push(stable);
+        producer.accept(frame, stable);
+      },
+      result: producer.result
+    };
+  });
+  try {
+    expect(evaluateElementsReference(fixture.elements, options).inspectionResult).toBeUndefined();
+    expect(spy).not.toHaveBeenCalled();
+    const result = evaluateElementsReference(fixture.elements, { ...options, inspectionSelector: selector }).inspectionResult;
+    expect(result?.status).toBe("ok");
+    expect(startedOwners).toEqual([proof.bindingId]);
+    expect(observed).toEqual([27, 31, 27, 23]);
+    expect(promotions).toEqual([true]);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("#1939 TypeScript discards transient frames before retrying the same selected owner", () => {
+  const source = [
+    "nui 1", "point P = coordinate(x: 17, y: 0)",
+    "const input: number = P.x", "const result: number = input"
+  ].join("\n");
+  const fixture = fixtureFromSource(source);
+  expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const compiled = fixture.compiled!.doc;
+  const proof = queryDslEvaluationResult(compiled, { line: 3, character: 7 })!.owner;
+  const version = compiled.bindingVersions!.versionsById.get(proof.versionId)!;
+  const rootSpan = { start: 23, end: 28 };
+  const selector: ScalarInspectionSelector = {
+    mode: "ordinary", bindingId: proof.bindingId, sourceOrder: version.sourceOrder,
+    rootSpan, targetPath: [], targetSpan: rootSpan
+  };
+  const capture = inspection.createScalarInspectionCapture(selector);
+  const promote = vi.spyOn(capture, "accept");
+  const now = vi.fn().mockReturnValueOnce({
+    status: "error", type: { kind: "number" }, issueCode: "evaluation-geometry-property-unavailable"
+  }).mockReturnValue({ status: "ok", type: { kind: "number" }, value: { kind: "number", value: 17 } });
+  const resolver = createLazyScalarProgramEvaluator(compiled.scalarProgram!, now, undefined, undefined, undefined, undefined, capture);
+  const first = resolver.resolve(proof.bindingId);
+  expect(first.status).toBe("error");
+  expect(capture.result(first).status).toBe("unavailable");
+  expect(promote.mock.calls.map(call => call[1])).toEqual([false]);
+  const next = resolver.resolve(proof.bindingId);
+  const result = capture.result(next);
+  expect(result.status).toBe("ok");
+  if (result.status === "ok") expect(result.nodes.map(row => row.value.value)).toEqual([17]);
+  expect(promote.mock.calls.map(call => call[1])).toEqual([false, true]);
+  resolver.resolve(proof.bindingId);
+  expect(now).toHaveBeenCalledTimes(2);
+  expect(promote).toHaveBeenCalledTimes(2);
+});
+
+it("#1939 a deep but valid binary chain is evaluated canonically even when full inspection exceeds its byte budget", () => {
+  const source = "nui 1\nconst result: number = " + Array.from({ length: 300 }, () => "1").join(" + ");
+  const fixture = fixtureFromSource(source);
+  expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const compiled = fixture.compiled!.doc;
+  const proof = queryDslEvaluationResult(compiled, { line: 1, character: 7 })!.owner;
+  const version = compiled.bindingVersions!.versionsById.get(proof.versionId)!;
+  const rootSpan = { start: 23, end: 23 + 4 * 300 - 3 };
+  const selector: ScalarInspectionSelector = {
+    mode: "ordinary", bindingId: proof.bindingId, sourceOrder: version.sourceOrder,
+    rootSpan, targetPath: [], targetSpan: rootSpan
+  };
+  const result = evaluateElementsReference(fixture.elements, { ...optionsFor(fixture), inspectionSelector: selector });
+  expect(result.computedScalarBindings?.get(proof.bindingId)).toMatchObject({ status: "ok", value: { value: 300 } });
+  expect(result.inspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
 });

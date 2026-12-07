@@ -1009,6 +1009,8 @@ impl<'a> ScalarMutationResolver<'a> {
         }
         self.history.push(json!({"versionId": version.version_id, "statementId": version.statement_id, "bindingId": version.binding_id, "status": if matches!(evaluation, ScalarEvaluation::Error { .. }) { "poisoned" } else { "executed" }, "evaluation": scalar_evaluation_json(&evaluation)}));
         if capture.is_some() && matches!(evaluation, ScalarEvaluation::Ok { .. }) {
+            #[cfg(test)]
+            super::inspection::record_test_count(2);
             self.inspection = capture;
         }
     }

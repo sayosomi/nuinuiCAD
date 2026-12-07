@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
 import { queryDslEvaluationResult, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
@@ -39,15 +40,19 @@ describe("#1939 selected scalar inspection through production Rust stdio", () =>
     expect(Boolean(input.scalarProgram)).toBe(!ordered);
     expect(input.inspectionSelector).toEqual(selector);
 
-    // The shared prebuild is available in the broad job. A targeted run may
-    // use the helper's real local build or explicitly provided stdio binary.
     const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
-    const rust = typeof provided === "string" && provided.length
-      ? createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided })
-      : createRustStdioParityClient(process.cwd());
+    if (typeof provided !== "string" || !isAbsolute(provided)) {
+      throw new Error("The selected suite requires its immutable prebuilt evaluation_stdio");
+    }
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
     try {
       const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
       expect(baseline).not.toHaveProperty("inspectionResult");
+      for (const malformed of [null, { ...selector, extra: true }, { ...selector, targetPath: [{ role: "argument", index: -1 }] }]) {
+        const response = await rust.evaluateInput({ ...input, inspectionSelector: malformed as unknown as ScalarInspectionSelector });
+        expect(response).not.toHaveProperty("inspectionResult");
+        expect(response).toEqual(baseline);
+      }
       if (!ordered) expect(baseline.computedGeometry).toContainEqual(expect.objectContaining({
         kind: "point", name: "P", x: 25, y: 0
       }));
@@ -78,4 +83,25 @@ describe("#1939 selected scalar inspection through production Rust stdio", () =>
       rust.dispose();
     }
   }, 90_000);
+});
+
+it.each([false, true])("#1939 Rust short circuit publishes the right side only if executed (%s)", async left => {
+  const fixture = fixtureFromSource(`nui 1\nconst left: boolean = ${left}\nconst result: boolean = left and (2 < 3)`);
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  const queried = queryDslEvaluationResult(doc, { line: 2, character: 29 });
+  expect(queried?.selector?.targetPath).toEqual([]);
+  const input = buildRustEvaluationInput(fixture.elements, { ...optionsFor(fixture), inspectionSelector: queried!.selector });
+  const path = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof path !== "string" || !isAbsolute(path)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: path });
+  try {
+    const result = (await rust.evaluateInput(input)).inspectionResult;
+    expect(result?.status).toBe("ok");
+    if (result?.status !== "ok") throw new Error("No inspected Rust nodes");
+    expect(result.nodes.map(row => row.value.value)).toEqual(left ? [true, true, true, true, 2, 3] : [false, false]);
+    expect(result.nodes.some(row => row.path[0]?.role === "right")).toBe(left);
+  } finally {
+    rust.dispose();
+  }
 });

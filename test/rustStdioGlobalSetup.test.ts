@@ -29,7 +29,8 @@ const migratedTargetFiles = [
   targetFile("test/issue1428TargetedStage7Rust.integration.test.ts"),
   targetFile("test/issue1515PatternEvaluation.integration.test.ts"),
   targetFile("src/output/outputCore.issue1748.integration.test.ts"),
-  targetFile("test/issue1493ModuleEvaluation.integration.test.ts")
+  targetFile("test/issue1493ModuleEvaluation.integration.test.ts"),
+  targetFile("test/scalarInspectionRust.integration.test.ts")
 ];
 const allTargetFiles = [...existingTargetFiles, outputPreviewFile, ...migratedTargetFiles];
 const binaryKey = "rustStdioParityBinaryPath";

@@ -113,6 +113,13 @@ pub(crate) enum GeometryInputTarget {
     },
 }
 
+// For this field only, preserve explicit null for the inspection validator.
+fn present_inspection_selector<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvaluationInput {
@@ -133,7 +140,7 @@ pub struct EvaluationInput {
     /// resolve, and is evaluated through the scalar runtime after geometry
     /// setup.
     pub(crate) scalar_program: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_inspection_selector")]
     pub(crate) inspection_selector: Option<Value>,
     /// Optional compiled binding-version payload for documents containing
     /// linear execution statements. Rust receives stable IDs, resolved references,

@@ -596,6 +596,8 @@ impl<'a> ScalarBindingResolver<'a> {
                     .insert(statement.binding_id.clone(), evaluation.clone());
                 if matches!(evaluation, ScalarEvaluation::Ok { .. }) {
                     if let Some(capture) = capture.take() {
+                        #[cfg(test)]
+                        super::inspection::record_test_count(2);
                         *self.inspection.borrow_mut() = Some(capture);
                     }
                 }

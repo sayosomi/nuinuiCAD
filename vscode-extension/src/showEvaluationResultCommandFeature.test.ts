@@ -415,3 +415,41 @@ it("#1939 rejects structurally plausible output with a required child omitted", 
   pickers[0]!.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
 });
+
+it.each(["missing", "poisoned", "skipped-control", "filtered"] as const)(
+  "#1939 refuses selected rows if the exact ordered publication is %s", async kind => {
+    const source = [
+      "nui 1", "const a: number = 100", "const b: number = 125",
+      "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}", "const result: number = abs(a - b)"
+    ].join("\n");
+    const { run, fixture, payload, pickers, request } = setup(source);
+    fixture.editor.selection.active = { line: 6, character: 23 };
+    let observedRealHistory: string | undefined;
+    request.mockImplementationOnce(async input => {
+      const good = payload(input);
+      if (input.inspectionSelector?.mode !== "ordered" || good.inspectionResult?.status !== "ok") {
+        throw new Error("expected actual ordered capture");
+      }
+      const selector = input.inspectionSelector;
+      const history = good.computedScalarBindingVersions!;
+      const original = history.find(entry => entry.versionId === selector.versionId);
+      observedRealHistory = original?.status;
+      if (kind === "missing") return { ...good, computedScalarBindingVersions: undefined };
+      if (kind === "filtered") {
+        return { ...good, computedScalarBindingVersions: history.filter(entry => entry !== original) };
+      }
+      return { ...good, computedScalarBindingVersions: history.map(entry => entry === original ? {
+        versionId: entry.versionId, statementId: entry.statementId, bindingId: entry.bindingId, status: kind
+      } : entry) };
+    });
+    await run();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[0].inspectionSelector?.mode).toBe("ordered");
+    expect(observedRealHistory).toBe("executed");
+    expect(pickers[0]?.items.map(item => item.label)).toEqual(["Close"]);
+    pickers[0]!.select(0);
+    pickers[0]!.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  }
+);

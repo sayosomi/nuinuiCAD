@@ -208,6 +208,95 @@ fn deferred_transient_geometry_is_retryable_after_state_progress() {
     assert_eq!(resolver.started_bindings.borrow()["sink"], 3);
 }
 
+#[test]
+fn selected_inspection_retries_transient_dependency_and_publishes_only_stable_frame() {
+    use super::inspection::{take_test_counts, InspectionSelector};
+    let geometry = TypedScalarExpression::GeometryProperty {
+        span: SPAN,
+        element_name_span: SPAN,
+        property_span: SPAN,
+        element_name: "A".to_owned(),
+        element_id: "A".to_owned(),
+        collection_value_id: None,
+        collection_length: None,
+        stage_path: None,
+        geometry_value_occurrence: None,
+        geometry_value_binder_id: None,
+        for_group_template_element_id: None,
+        for_group_target_source_order: None,
+        for_group_index: None,
+        geometry_value_point_key: None,
+        geometry_collection_property_argument: None,
+        geometry_collection_declared_member_type: None,
+        geometry_collection_point_key: None,
+        property: "length".to_owned(),
+        target_source_order: 0.0,
+        r#type: ScalarType::Number,
+    };
+    let span = ScalarSpan { start: 8, end: 14 };
+    let sink = TypedScalarExpression::Reference {
+        span,
+        name_span: span,
+        name: "length".into(),
+        binding_id: Some("length".into()),
+        r#type: Some(ScalarType::Number),
+    };
+    let program = program(vec![
+        declare("length", 0, geometry),
+        declare("sink", 1, sink),
+        declare("other", 2, number_literal(41.0)),
+    ]);
+    let selector = InspectionSelector::parse(&serde_json::json!({
+        "mode": "ordinary", "bindingId": "sink", "sourceOrder": 1,
+        "rootSpan": {"start": 8, "end": 14}, "targetPath": [], "targetSpan": {"start": 8, "end": 14}
+    }))
+    .unwrap();
+    let _ = take_test_counts();
+    let mut state = empty_state();
+    let control = ScalarBindingResolver::new(&program);
+    let _ = control.resolve("other", &state);
+    let _ = control.resolve("sink", &state);
+    assert_eq!(take_test_counts(), [0, 0, 0]);
+
+    let resolver = ScalarBindingResolver::new(&program).with_inspection(Some(&selector));
+    let _ = resolver.resolve("other", &state);
+    assert_eq!(take_test_counts(), [0, 0, 0]);
+    for _ in 0..2 {
+        let failed = scalar_evaluation_json(&resolver.resolve("sink", &state));
+        assert_eq!(
+            failed["issueCode"],
+            "evaluation-geometry-property-unavailable"
+        );
+        assert_eq!(
+            resolver.inspected_owner(&failed),
+            None,
+            "transient frame cannot publish"
+        );
+        assert_eq!(take_test_counts(), [1, 1, 0]);
+    }
+    state.computed_geometry.insert(
+        "A".into(),
+        serde_json::json!({
+            "kind": "line", "start":{"x":0,"y":0}, "end":{"x":17,"y":0}, "length":17
+        }),
+    );
+    let stable = scalar_evaluation_json(&resolver.resolve("sink", &state));
+    assert_eq!(
+        resolver.inspected_owner(&stable).unwrap()["nodes"][0]["value"]["value"],
+        17.0
+    );
+    assert_eq!(take_test_counts(), [1, 1, 1]);
+    assert_eq!(resolver.started_bindings.borrow()["length"], 3);
+    assert_eq!(resolver.started_bindings.borrow()["sink"], 3);
+    assert_eq!(resolver.started_bindings.borrow()["other"], 1);
+    let _ = resolver.resolve("sink", &state);
+    assert_eq!(
+        take_test_counts(),
+        [0, 0, 0],
+        "a stable cache hit does not capture again"
+    );
+}
+
 fn reference(name: &str, binding_id: &str) -> TypedScalarExpression {
     TypedScalarExpression::Reference {
         span: SPAN,

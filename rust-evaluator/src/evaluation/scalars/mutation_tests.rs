@@ -1538,3 +1538,126 @@ fn issue1421_carried_collection_closure_shadows_the_consuming_iteration() {
         );
     }
 }
+
+#[test]
+fn ordered_inspection_requires_executed_selected_version_and_captures_early_only_once() {
+    use super::super::inspection::{take_test_counts, InspectionSelector};
+    use serde_json::json;
+    for poisoned in [false, true] {
+        let span = ScalarSpan { start: 8, end: 12 };
+        let mut owner = mutation_version(
+            "picked",
+            20,
+            TypedScalarExpression::Reference {
+                span,
+                name_span: span,
+                name: "seed".into(),
+                binding_id: Some("seed".into()),
+                r#type: Some(ScalarType::Number),
+            },
+        );
+        owner.control = json!({"kind": "linear", "ownerChain": []});
+        if poisoned {
+            owner.initial_state = InitialState::Poisoned;
+        }
+        let program = ValidatedBindingVersions {
+            versions: vec![
+                mutation_version(
+                    "seed",
+                    1,
+                    TypedScalarExpression::NumberLiteral {
+                        span,
+                        value: 17.0,
+                        r#type: ScalarType::Number,
+                    },
+                ),
+                owner,
+            ],
+            binding_ids: HashSet::from(["seed".into(), "picked".into()]),
+            declared_types: HashMap::from([
+                ("seed".into(), ScalarType::Number),
+                ("picked".into(), ScalarType::Number),
+            ]),
+            element_source_orders: HashMap::new(),
+            conditional_owners_by_element_id: HashMap::new(),
+            for_group_owners_by_element_id: HashMap::new(),
+            collection_values: vec![],
+            immutable_for_groups: HashMap::new(),
+        };
+        let selector = InspectionSelector::parse(&json!({
+            "mode":"ordered", "bindingId":"picked", "versionId":"picked", "statementId":"picked",
+            "sourceOrder":20, "rootSpan":{"start":8,"end":12}, "targetSpan":{"start":8,"end":12},
+            "targetPath":[]
+        }))
+        .unwrap();
+        let early = HashSet::from(["picked".into()]);
+        let positions = HashMap::from([("picked".into(), 1.0)]);
+        let schedule = DependencyBindingSchedule {
+            early_binding_ids: &early,
+            execution_positions: &positions,
+            prerequisites: &HashMap::new(),
+        };
+        let mut state = evaluation_state();
+        let mut resolver = ScalarMutationResolver::new(&program).with_inspection(Some(&selector));
+        let _ = take_test_counts();
+        resolver.advance_before_with_execution_position(
+            5,
+            Some(1.0),
+            &schedule,
+            &HashSet::new(),
+            true,
+            &mut state,
+        );
+        assert_eq!(take_test_counts(), [0, 0, 0]);
+        assert!(resolver
+            .history()
+            .iter()
+            .all(|item| item["versionId"] != "picked"));
+        resolver.advance_before_with_execution_position(
+            6,
+            Some(1.0),
+            &schedule,
+            &early,
+            true,
+            &mut state,
+        );
+        let history = resolver.history();
+        let picked = history
+            .iter()
+            .find(|item| item["versionId"] == "picked")
+            .unwrap();
+        if poisoned {
+            assert_eq!(picked["status"], "poisoned");
+            assert_eq!(resolver.inspected_owner(&picked["evaluation"]), None);
+            assert_eq!(take_test_counts(), [0, 0, 0]);
+        } else {
+            assert_eq!(picked["status"], "executed");
+            assert_eq!(
+                resolver.inspected_owner(&picked["evaluation"]).unwrap()["ownerRoot"]["value"],
+                17.0
+            );
+            assert_eq!(take_test_counts(), [1, 1, 1]);
+        }
+        resolver.advance_before_with_execution_position(
+            100,
+            Some(2.0),
+            &schedule,
+            &early,
+            true,
+            &mut state,
+        );
+        assert_eq!(
+            resolver
+                .history()
+                .iter()
+                .filter(|item| item["versionId"] == "picked")
+                .count(),
+            1
+        );
+        assert_eq!(
+            take_test_counts(),
+            [0, 0, 0],
+            "textual cursor cannot capture an early-executed version twice"
+        );
+    }
+}

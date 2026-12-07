@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
-import { queryDslEvaluationResult, readDslEvaluationResult } from "./dslEvaluationResultQuery";
+import { queryDslEvaluationResult, readDslEvaluationResult, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+
+import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
 const compiled = (text: string) => {
   const result = createNuiLanguageSession(text).runtimeEvaluationSnapshot();
@@ -140,4 +142,57 @@ it("#1939 distinguishes nested group boundaries and canonical word operators", (
   expect(at(line.indexOf(" or ") + 2)).toEqual([
     { role: "operand" }, { role: "expression" }, { role: "expression" }
   ]);
+});
+
+it("#1939 authored rows agree with canonical physical-span projection across CRLF continuations", () => {
+  const source = [
+    "nui 1", "const a: number = 100", "const b: number = 125",
+    "const result: number = abs(", "    a - // unrelated comment", "    b", ")"
+  ].join("\r\n");
+  const doc = compiled(source);
+  const target = queryDslEvaluationResult(doc, { line: 3, character: 23 })!;
+  const logical = target.authored!.logical;
+  const token = logical.logicalText.indexOf("a - b");
+  const root = { kind: "number", value: 25 } as const;
+  const number = (value: number) => ({ kind: "number", value } as const);
+  const result: ScalarInspectionResult = {
+    status: "ok", selector: target.selector!, ownerRoot: root, nodes: [
+      { path: [], span: { start: 23, end: logical.logicalText.length }, value: root },
+      { path: [{ role: "argument", index: 0 }], span: { start: token, end: token + 5 }, value: number(-25) },
+      { path: [{ role: "argument", index: 0 }, { role: "left" }], span: { start: token, end: token + 1 }, value: number(100) },
+      { path: [{ role: "argument", index: 0 }, { role: "right" }], span: { start: token + 4, end: token + 5 }, value: number(125) }
+    ]
+  };
+  const map = doc.spans.sourceMap;
+  const independentlyProjected = result.nodes.map(row => ({
+    expression: physicalSpanForLogicalRange(map, logical, row.span)!.segments
+      .map(segment => map.source.slice(segment.from, segment.to)).join(" "),
+    value: row.value
+  }));
+  expect(independentlyProjected.map(row => row.expression)).toEqual(["abs( a - b )", "a - b", "a", "b"]);
+  expect(readDslScalarInspectionRows(doc, target, result, root)).toEqual(independentlyProjected);
+});
+
+it("#1939 retains the exact segment limit and rejects oversized UI projection before materializing rows", () => {
+  const doc = compiled('nui 1\nconst result: string = "x"');
+  const target = queryDslEvaluationResult(doc, { line: 1, character: 23 })!;
+  const segmentCase = (count: number, value: string) => {
+    const original = target.authored!.logical;
+    const node = target.authored!.node;
+    const rootSpan = { start: 0, end: 3 };
+    const source = ['"x"', ...Array<string>(count - 1).fill("x")].join(" ");
+    const logical = { ...original, logicalText: source, range: { ...original.range, from: 0, to: source.length }, segments: [
+      { from: 0, to: 3 }, ...Array.from({ length: count - 1 }, (_, index) => ({ from: 4 + index * 2, to: 5 + index * 2 }))
+    ] };
+    const authored = { logical, node: { ...node, span: rootSpan } };
+    const selector = { ...target.selector!, rootSpan, targetSpan: rootSpan };
+    const altered = { ...doc, spans: { ...doc.spans, sourceMap: { ...doc.spans.sourceMap, source } } };
+    const root = { kind: "string", value } as const;
+    return readDslScalarInspectionRows(altered, { ...target, authored, selector }, {
+      selector, status: "ok", ownerRoot: root, nodes: [{ path: [], span: rootSpan, value: root }]
+    }, root);
+  };
+  expect(segmentCase(20_000, "x")).toEqual([{ expression: '"x"', value: { kind: "string", value: "x" } }]);
+  expect(segmentCase(20_001, "x")).toBeNull();
+  expect(segmentCase(1, "x".repeat(180_000))).toBeNull();
 });

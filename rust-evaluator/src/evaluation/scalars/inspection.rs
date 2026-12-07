@@ -8,6 +8,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+#[cfg(test)]
+thread_local! {
+    static TEST_COUNTS: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_test_counts() -> [usize; 3] {
+    TEST_COUNTS.with(|value| value.replace([0; 3]))
+}
+
+#[cfg(test)]
+pub(crate) fn record_test_count(index: usize) {
+    TEST_COUNTS.with(|value| {
+        let mut counts = value.get();
+        counts[index] += 1;
+        value.set(counts);
+    });
+}
+
 const MAX_NODES: usize = 20_000;
 const MAX_BYTES: usize = 1_048_576;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -308,6 +327,8 @@ impl InspectionFrame {
         if nodes.get(&target)?.span != selector.target_span {
             return None;
         }
+        #[cfg(test)]
+        record_test_count(0);
         Some(Self {
             root: root_key,
             target,
@@ -318,6 +339,8 @@ impl InspectionFrame {
     }
 
     pub(crate) fn observe(&mut self, node: &Node, evaluation: &ScalarEvaluation) {
+        #[cfg(test)]
+        record_test_count(1);
         if self.rejected {
             return;
         }
