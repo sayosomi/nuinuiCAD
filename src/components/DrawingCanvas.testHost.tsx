@@ -4,6 +4,7 @@ import { dispatchCommand } from "../commands/commands";
 import type { CommandContext } from "../commands/commands";
 import {
   canvasSelectionSnapshot,
+  cancelCanvasSelectionSession,
   finalizeCanvasSelectionSession,
   previewCanvasSelection
 } from "../commands/selectionCommands";
@@ -142,6 +143,8 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
       getCanvasSelectionSnapshot: () => canvasSelectionSnapshot(),
       previewCanvasSelection: (previousSelection, elementId, selectionMode) =>
         previewCanvasSelection(previousSelection, elementId, selectionMode),
+      cancelCanvasSelectionSession: (previousSelection, currentEligibleIds) =>
+        cancelCanvasSelectionSession(previousSelection, canvasPresentation.elements, currentEligibleIds),
       finalizeCanvasSelectionSession: (previousSelection) =>
         finalizeCanvasSelectionSession(previousSelection),
       commitCanvasRectangleSelection: () => undefined,

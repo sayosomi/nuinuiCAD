@@ -4803,7 +4803,36 @@ line Joined = join(paths: ${paths}, closed: false)`;
       const overlapping = payload.computedGeometry.filter(row =>
         row.kind === "line" && row.start.x === 0 && row.start.y === 50 && row.end.y === 60);
       expect(overlapping).toHaveLength(3);
-      const historyBeforeOverlap = useCadDocumentStore.getState().selectionPast.length;
+      await click(71, 310, 140);
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({
+        kind: "generated", generatedElementId: point.elementId
+      });
+      await click(72, 250, 35);
+      expect(view.container.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeInTheDocument();
+      const beforeInvalidation = useCadDocumentStore.getState();
+      await act(async () => useCadUiStore.getState().setShowCanvasPoints(false));
+      expect(view.container.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
+      expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+      expect(useCadDocumentStore.getState().selectionPast).toBe(beforeInvalidation.selectionPast);
+      expect(useCadDocumentStore.getState().selectionFuture).toBe(beforeInvalidation.selectionFuture);
+      await act(async () => useCadUiStore.getState().setShowCanvasPoints(true));
+      await click(73, 310, 95);
+      const baseline = useCadUiStore.getState().selectionSubject;
+      expect(baseline).toMatchObject({ kind: "generated", generatedElementId: curve.elementId });
+      const history = useCadDocumentStore.getState();
+      const historyBeforeOverlap = history.selectionPast.length;
+      await click(70, 250, 35);
+      await act(async () => fireEvent.keyDown(viewport, { key: "ArrowDown" }));
+      expect(useCadUiStore.getState().selectionSubject).not.toEqual(baseline);
+      await act(async () => fireEvent.keyDown(viewport, { key: "Escape" }));
+      expect(view.container.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
+      const restored = useCadUiStore.getState().selectionSubject;
+      expect(restored).toEqual(baseline);
+      if (restored.kind !== "generated" || baseline.kind !== "generated") throw Error("Missing generated baseline");
+      expect(restored.frame).toBe(baseline.frame);
+      expect(restored.visibilityToken).toBe(baseline.visibilityToken);
+      expect(useCadDocumentStore.getState().selectionPast).toBe(history.selectionPast);
+      expect(useCadDocumentStore.getState().selectionFuture).toBe(history.selectionFuture);
       await click(7, 250, 35);
       expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeOverlap);
       const overlap = view.container.querySelector(".canvas-overlap-candidate-menu--ordinary");

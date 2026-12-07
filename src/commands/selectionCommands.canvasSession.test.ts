@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { initialCadDocumentState, useCadDocumentStore, type SelectionSnapshot } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import {
+  cancelCanvasSelectionSession,
   canvasSelectionForElement,
   canvasSelectionSnapshot,
   finalizeCanvasSelectionSession,
@@ -154,6 +155,23 @@ describe("ephemeral Canvas overlap selection", () => {
       selectedElementIds: ["a", "b"],
       selectionAnchorElementId: "b"
     });
+  });
+
+  it("cancels through current eligibility while preserving requested order and redo", () => {
+    replaceCanvasSelection(["c", "a", "b"], "c", false, "requested");
+    const baseline = canvasSelectionSnapshot();
+    previewCanvasSelection(baseline, "b");
+    const redo = { selectedElementId: "a", selectedElementIds: ["a"], selectionAnchorElementId: "a" };
+    useCadDocumentStore.setState({ selectionFuture: [redo] });
+    const before = useCadDocumentStore.getState();
+    cancelCanvasSelectionSession(baseline, elements, new Set(["a", "c"]));
+    expect(canvasSelectionSnapshot()).toEqual({
+      selectedElementId: "c", selectedElementIds: ["c", "a"], selectionAnchorElementId: "c"
+    });
+    expect(useCadDocumentStore.getState().selectionPast).toBe(before.selectionPast);
+    expect(useCadDocumentStore.getState().selectionFuture).toBe(before.selectionFuture);
+    expect(useCadDocumentStore.getState().redoCanvasSelection()).toBe(true);
+    expect(canvasSelectionSnapshot()).toEqual(redo);
   });
 
   it("does not record history when the final preview equals the baseline", () => {

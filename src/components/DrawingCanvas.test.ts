@@ -443,6 +443,7 @@ const createFakeCanvasHostAdapter = (
       selectionAnchorElementId: useCadUiStore.getState().selectionAnchorElementId
     }),
     previewCanvasSelection: vi.fn(),
+    cancelCanvasSelectionSession: vi.fn(),
     finalizeCanvasSelectionSession: vi.fn(),
     commitCanvasRectangleSelection: vi.fn(),
     movePointElementByDelta: vi.fn(),
@@ -1170,9 +1171,13 @@ describe("DrawingCanvas rendering", () => {
     }
   );
 
-  it("does not prioritize provisional selection while an overlap candidate session is unresolved", () => {
+  it("cancels overlap before publishing outside context to the host", () => {
     const publishCanvasContextMenu = vi.fn();
-    const { viewport } = renderWithHostAdapter({ publishCanvasContextMenu });
+    const cancelCanvasSelectionSession = vi.fn();
+    const finalizeCanvasSelectionSession = vi.fn();
+    const { viewport } = renderWithHostAdapter({
+      publishCanvasContextMenu, cancelCanvasSelectionSession, finalizeCanvasSelectionSession
+    });
 
     fireEvent.pointerDown(viewport, {
       button: 0,
@@ -1189,15 +1194,15 @@ describe("DrawingCanvas rendering", () => {
     });
     expect(viewport.querySelector('[role="listbox"]')).toBeInTheDocument();
 
-    viewport.dispatchEvent(new MouseEvent("contextmenu", {
-      bubbles: true,
-      clientX: 10,
-      clientY: 10
-    }));
+    fireEvent.contextMenu(viewport, { clientX: 10, clientY: 10 });
+    expect(cancelCanvasSelectionSession).toHaveBeenCalledOnce();
+    expect(finalizeCanvasSelectionSession).not.toHaveBeenCalled();
+    expect(cancelCanvasSelectionSession.mock.invocationCallOrder[0])
+      .toBeLessThan(publishCanvasContextMenu.mock.invocationCallOrder[0]!);
 
     expect(publishCanvasContextMenu).toHaveBeenCalledWith(expect.objectContaining({
       kind: "blank",
-      selectionPriorityEligible: false
+      selectionPriorityEligible: true
     }));
   });
 
@@ -1440,10 +1445,11 @@ describe("DrawingCanvas rendering", () => {
     expect(viewport.querySelector('[role="listbox"]')).toBeNull();
   });
 
-  it("keeps Escape and blank-click close behavior and prevents duplicate finalization", () => {
+  it("cancels Escape and blank-click once without committing or clearing the restored selection", () => {
     const finalizeCanvasSelectionSession = vi.fn();
+    const cancelCanvasSelectionSession = vi.fn();
     const clearCanvasSelection = vi.fn();
-    const { viewport } = renderWithHostAdapter({ finalizeCanvasSelectionSession, clearCanvasSelection });
+    const { viewport } = renderWithHostAdapter({ finalizeCanvasSelectionSession, cancelCanvasSelectionSession, clearCanvasSelection });
     const startOverlapSession = (pointerId: number) => {
       fireEvent.pointerDown(viewport, {
         button: 0, buttons: 1, clientX: 300, clientY: 250, pointerId
@@ -1456,7 +1462,8 @@ describe("DrawingCanvas rendering", () => {
     startOverlapSession(1);
     fireEvent.keyDown(viewport, { key: "Escape" });
     expect(viewport.querySelector('[role="listbox"]')).toBeNull();
-    expect(finalizeCanvasSelectionSession).toHaveBeenCalledTimes(1);
+    expect(finalizeCanvasSelectionSession).not.toHaveBeenCalled();
+    expect(cancelCanvasSelectionSession).toHaveBeenCalledTimes(1);
     expect(clearCanvasSelection).not.toHaveBeenCalled();
     fireEvent.keyDown(viewport, { key: "Escape" });
     expect(clearCanvasSelection).toHaveBeenCalledTimes(1);
@@ -1467,9 +1474,33 @@ describe("DrawingCanvas rendering", () => {
     });
     fireEvent.pointerUp(viewport, { buttons: 0, clientX: 1, clientY: 1, pointerId: 3 });
     expect(viewport.querySelector('[role="listbox"]')).toBeNull();
-    expect(finalizeCanvasSelectionSession).toHaveBeenCalledTimes(2);
+    expect(finalizeCanvasSelectionSession).not.toHaveBeenCalled();
+    expect(cancelCanvasSelectionSession).toHaveBeenCalledTimes(2);
     expect(clearCanvasSelection).toHaveBeenCalledTimes(1);
     expect(viewport).toHaveFocus();
+  });
+
+  it("#2057 cancels before continuing a rectangle gesture starting in blank Canvas", () => {
+    const cancelCanvasSelectionSession = vi.fn();
+    const finalizeCanvasSelectionSession = vi.fn();
+    const commitCanvasRectangleSelection = vi.fn();
+    const { viewport } = renderWithHostAdapter({
+      cancelCanvasSelectionSession, finalizeCanvasSelectionSession, commitCanvasRectangleSelection
+    });
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 300, clientY: 250, pointerId: 1 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 300, clientY: 250, pointerId: 1 });
+    expect(viewport.querySelector('[role="listbox"]')).toBeInTheDocument();
+
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 225, pointerId: 2 });
+    expect(cancelCanvasSelectionSession).toHaveBeenCalledOnce();
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 325, clientY: 270, pointerId: 2 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 325, clientY: 270, pointerId: 2 });
+    expect(viewport.querySelector('[role="listbox"]')).toBeNull();
+    expect(finalizeCanvasSelectionSession).not.toHaveBeenCalled();
+    expect(commitCanvasRectangleSelection).toHaveBeenCalledOnce();
+    expect(commitCanvasRectangleSelection.mock.calls[0]?.[0]).toContain("point-a");
+    expect(cancelCanvasSelectionSession.mock.invocationCallOrder[0])
+      .toBeLessThan(commitCanvasRectangleSelection.mock.invocationCallOrder[0]!);
   });
 
   it("cycles overlap candidates by wheel remainder without reversing direction", () => {

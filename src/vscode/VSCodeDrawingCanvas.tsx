@@ -18,6 +18,7 @@ import { commitCanvasRectangleSelection } from "../commands/canvasRectangleSelec
 import {
   canvasSelectionSnapshot,
   canvasSelectionForElement,
+  cancelCanvasSelectionSession,
   finalizeCanvasSelectionSession,
   previewCanvasSelection,
   resolveOwningModuleInstanceId
@@ -1942,6 +1943,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         });
       },
       getCanvasSelectionSnapshot: () => canvasSelectionSnapshot(),
+      selectionSessionScope: JSON.stringify([hostRootDocumentId, hostDocumentEpoch, surfaceFeedbackIncarnationId]),
+      cancelCanvasSelectionSession: (previousSelection, currentEligibleIds) =>
+        cancelCanvasSelectionSession(previousSelection, canvasPresentation.elements, currentEligibleIds),
       previewCanvasSelection: (previousSelection, elementId, selectionMode) =>
         compilerEditingBlocked || graphFramePinned || !canvasModalCanvasOperationAllowed("normal-selection", canvasModalMode)
           ? false
@@ -2230,6 +2234,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       cancelReferencePick,
       postCanvasPointerPosition,
       postCanvasReferenceCopy,
+      hostRootDocumentId,
+      hostDocumentEpoch,
+      surfaceFeedbackIncarnationId,
       referenceCopy.available,
       referenceCopy.popup,
       referenceCopy.choose,

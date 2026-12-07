@@ -1,5 +1,6 @@
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type {
+  FocusEvent as ReactFocusEvent,
   PointerEvent as ReactPointerEvent,
   RefObject,
   KeyboardEvent as ReactKeyboardEvent,
@@ -186,6 +187,8 @@ type VisualDragAction = CanvasPointDragAction | CanvasBezierHandleDragAction;
 
 type CanvasOverlapSessionState = CanvasOverlapCandidateSession & {
   generatedVisibilityTokens?: ReadonlyMap<ElementId, object>;
+  authority: { scope?: string; sourceRevision: number };
+  menuIdentity: object;
 };
 
 type CanvasRectangleSelectionSessionState = {
@@ -198,6 +201,7 @@ type CanvasRectangleSelectionSessionState = {
 };
 
 type DeferredBlankGesture = {
+  preserveSelectionOnClick?: boolean;
   pointerId: number;
   peakHeldDistance: number;
   release: { clientX: number; clientY: number; unmodifiedPrimary: boolean } | null;
@@ -547,7 +551,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     canvasViewport: null,
     viewportSize: null
   });
-  const finalizeOverlapSessionRef = useRef<() => boolean>(() => false);
+  const cancelOverlapSessionRef = useRef<() => boolean>(() => false);
   const hoverFrameRef = useRef<number | null>(null);
   const hoverPointerRef = useRef<ScreenPoint | null>(null);
   const overlapWheelDeltaRef = useRef(0);
@@ -1625,23 +1629,35 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       generatedHitEligibility?.get(id)?.visibilityToken === visibilityToken
     ), [generatedHitEligibility]);
 
-  const finalizeOverlapSession = useCallback(() => {
+  const overlapAuthorityIsCurrent = useCallback((session: CanvasOverlapSessionState) =>
+    session.authority.scope === hostAdapter.selectionSessionScope &&
+    session.authority.sourceRevision === hostAdapter.getCurrentCanonicalDocument().sourceRevision, [hostAdapter]);
+
+  const finishOverlapSession = useCallback((commit: boolean) => {
     const session = overlapCandidateSessionRef.current;
     if (!session) return false;
-    overlapCandidateSessionRef.current = null;
-    if (overlapGeneratedProofsAreCurrent(session)) finalizeOverlapSelection(session.selectionBefore);
-    setOverlapCandidateSession(null);
+    setOverlapSession(null);
     overlapWheelDeltaRef.current = 0;
     clearHoveredElement();
+    if (overlapAuthorityIsCurrent(session)) {
+      if (commit && overlapGeneratedProofsAreCurrent(session)) {
+        finalizeOverlapSelection(session.selectionBefore);
+      } else {
+        hostAdapter.cancelCanvasSelectionSession(session.selectionBefore, selectionEligibleElementIds);
+      }
+    }
     return true;
-  }, [clearHoveredElement, finalizeOverlapSelection, overlapGeneratedProofsAreCurrent]);
-  useEffect(() => {
-    finalizeOverlapSessionRef.current = finalizeOverlapSession;
-  }, [finalizeOverlapSession]);
+  }, [clearHoveredElement, finalizeOverlapSelection, hostAdapter, overlapAuthorityIsCurrent,
+    overlapGeneratedProofsAreCurrent, selectionEligibleElementIds, setOverlapSession]);
+  const cancelOverlapSession = useCallback(() => finishOverlapSession(false), [finishOverlapSession]);
+  useLayoutEffect(() => {
+    cancelOverlapSessionRef.current = cancelOverlapSession;
+  }, [cancelOverlapSession]);
 
   const activateOverlapCandidate = useCallback((index: number) => {
     const session = overlapCandidateSessionRef.current;
-    if (!session || session.candidates.length === 0 || !overlapGeneratedProofsAreCurrent(session)) return;
+    if (!session || session.candidates.length === 0 ||
+        !overlapAuthorityIsCurrent(session) || !overlapGeneratedProofsAreCurrent(session)) return;
     const wrappedIndex = ((index % session.candidates.length) + session.candidates.length) % session.candidates.length;
     const candidate = session.candidates[wrappedIndex];
     if (!candidate) return;
@@ -1649,14 +1665,21 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const next = { ...session, activeIndex: wrappedIndex };
     overlapCandidateSessionRef.current = next;
     setOverlapCandidateSession(next);
-  }, [overlapGeneratedProofsAreCurrent, previewOverlapSelection]);
+  }, [overlapAuthorityIsCurrent, overlapGeneratedProofsAreCurrent, previewOverlapSelection]);
 
-  const confirmOverlapCandidate = useCallback((index: number) => {
+  const confirmOverlapCandidate = useCallback((index: number, menuIdentity: object) => {
     const session = overlapCandidateSessionRef.current;
-    if (!session || !Number.isInteger(index) || index < 0 || index >= session.candidates.length) return;
-    activateOverlapCandidate(index);
-    finalizeOverlapSession();
-  }, [activateOverlapCandidate, finalizeOverlapSession]);
+    if (!session || session.menuIdentity !== menuIdentity || !Number.isInteger(index) || index < 0 || index >= session.candidates.length) return;
+    const candidate = session.candidates[index];
+    if (!candidate || !overlapAuthorityIsCurrent(session) || !overlapGeneratedProofsAreCurrent(session) ||
+        (!selectionEligibleElementIds.has(candidate.elementId) && !session.generatedVisibilityTokens?.has(candidate.elementId))) {
+      cancelOverlapSession();
+      return;
+    }
+    if (index !== session.activeIndex) activateOverlapCandidate(index);
+    finishOverlapSession(true);
+  }, [activateOverlapCandidate, cancelOverlapSession, finishOverlapSession, overlapAuthorityIsCurrent,
+    overlapGeneratedProofsAreCurrent, selectionEligibleElementIds]);
 
   const cycleOverlapCandidate = useCallback((offset: number) => {
     const session = overlapCandidateSessionRef.current;
@@ -1686,6 +1709,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       activeIndex: 0,
       selectionMode,
       selectionBefore: before,
+      menuIdentity: {},
+      authority: {
+        scope: hostAdapter.selectionSessionScope,
+        sourceRevision: hostAdapter.getCurrentCanonicalDocument().sourceRevision
+      },
       ...(generatedVisibilityTokens.size > 0 ? { generatedVisibilityTokens } : {})
     });
     clearHoveredElement();
@@ -1787,12 +1815,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       viewportSize: { ...viewportSize }
     };
     const session = overlapCandidateSessionRef.current;
-    if (!session || (!hasChanged && overlapGeneratedProofsAreCurrent(session))) return;
-    finalizeOverlapSession();
+    if (!session || (!hasChanged && overlapAuthorityIsCurrent(session) && overlapGeneratedProofsAreCurrent(session))) return;
+    cancelOverlapSession();
   }, [
     canvasViewport,
     evaluation,
-    finalizeOverlapSession,
+    cancelOverlapSession,
+    overlapAuthorityIsCurrent,
     overlapGeneratedProofsAreCurrent,
     selectionEligibleElementIds,
     visibleElementIds,
@@ -1801,12 +1830,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
   useEffect(() => {
     if (overlapCandidateSession && (canvasModalMode || commandLineSession)) {
-      finalizeOverlapSession();
+      cancelOverlapSession();
     }
   }, [
     canvasModalMode,
     commandLineSession,
-    finalizeOverlapSession,
+    cancelOverlapSession,
     overlapCandidateSession
   ]);
 
@@ -1933,17 +1962,17 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const scheduleEditorFocus = useCallback((pointerId: number, pointerReleased: boolean) => {
     if (pointerReleased) {
       pendingEditorFocusRef.current = null;
-      finalizeOverlapSession();
+      cancelOverlapSession();
       hostAdapter.focusSourceEditor();
       return;
     }
     pendingEditorFocusRef.current = { pointerId };
-  }, [finalizeOverlapSession, hostAdapter]);
+  }, [cancelOverlapSession, hostAdapter]);
 
   const resolveEditorFocusReservation = useCallback((pointerId: number) => {
     if (pendingEditorFocusRef.current?.pointerId !== pointerId) return;
     pendingEditorFocusRef.current = null;
-    finalizeOverlapSessionRef.current();
+    cancelOverlapSessionRef.current();
     hostAdapter.focusSourceEditor();
   }, [hostAdapter]);
 
@@ -1971,10 +2000,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (renderDragProjection) cancelGeometryDrag();
       cancelCoordinatePointCreationGesture();
       cancelRectangleSelection();
-      finalizeOverlapSession();
+      cancelOverlapSession();
       clearHoveredElement();
     }
-  }), [applyPendingPointerTransition, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, canvasReferenceCopyReady, clearHoveredElement, finalizeOverlapSession, previewElementIds, renderDragProjection, selectStaleReference, selectionEligibleElementIds]);
+  }), [applyPendingPointerTransition, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, canvasReferenceCopyReady, clearHoveredElement, cancelOverlapSession, previewElementIds, renderDragProjection, selectStaleReference, selectionEligibleElementIds]);
 
   /**
    * Resolves an intent only against the current render.  The original pointer
@@ -2006,7 +2035,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (deferredBlank?.blankOnlyAfterCaptureLoss) {
       // After capture loss never replay an ordinary pending action. Only
       // an unmodified short release that is still truly blank may clear.
-      if (!canvasModalMode && !isCoordinatePointCreationActive && !hasCommandLineGhost &&
+      if (!deferredBlank.preserveSelectionOnClick && !canvasModalMode && !isCoordinatePointCreationActive && !hasCommandLineGhost &&
           !isLinePickActive && !isPointPickActive && !isNumericReferencePickActive &&
           !selectStaleReference && !overlapCandidateSessionRef.current && !panDragRef.current &&
           !hitTestBezierHandle(screen, selectedBezierHandles, BEZIER_HANDLE_HIT_RADIUS_PX) &&
@@ -2147,7 +2176,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       const mode = rectangleSelectionModeFor(intent);
       // Deferred/modifier paths may omit generated hits for selection. A
       // visible generated hit still isn't empty Canvas.
-      const canClearOnClick = mode === "replace" && !selectStaleReference &&
+      const canClearOnClick = mode === "replace" && !selectStaleReference && !deferredBlank?.preserveSelectionOnClick &&
         (includeGenerated || hitCandidatesAt(screen, true).length === 0);
       const peakHeldDistance = deferredBlank?.peakHeldDistance ?? 0;
       if (intent.pointerReleased) {
@@ -2395,7 +2424,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (transition.releasePointerId !== undefined) captureLedger.release(transition.releasePointerId);
     pendingPointerStateRef.current = transition.state;
     cancelRectangleSelection();
-    finalizeOverlapSessionRef.current();
+    cancelOverlapSessionRef.current();
     spaceHeldRef.current = false;
     clearPendingSpacePickApply();
     panDragRef.current = null;
@@ -2422,7 +2451,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     stopPanningSession(event.pointerId, event.currentTarget);
   }, [stopPanningSession]);
 
-  const handleCanvasBlur = useCallback(() => {
+  const handleCanvasBlur = useCallback((event: ReactFocusEvent<HTMLDivElement>) => {
+    const destination = event.relatedTarget;
+    if (destination instanceof Element &&
+        !event.currentTarget.contains(destination) &&
+        !destination.closest(".canvas-overlap-candidate-menu--ordinary")) {
+      cancelOverlapSessionRef.current();
+    }
     spaceHeldRef.current = false;
     clearPendingSpacePickApply();
     if (panDragRef.current?.mode === "space-primary") stopPanningSession();
@@ -2553,6 +2588,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         (event.nativeEvent ?? event) as unknown as PointerEvent
       )) return;
       event.preventDefault();
+      cancelOverlapSession();
       clearPendingSpacePickApply();
       if (pendingPointerStateRef.current.kind === "waiting") {
         applyPendingPointerTransition(cancelPendingCanvasPointer(pendingPointerStateRef.current));
@@ -2574,6 +2610,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (!canvasReferenceCopyReady || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
           !canvasPointerBoundaryFallbackShouldRun(event.nativeEvent)) return;
       event.preventDefault();
+      cancelOverlapSession();
       event.currentTarget.focus();
       staleReferenceClick.current = {
         pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY, select: selectStaleReference
@@ -2591,18 +2628,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       return;
     }
     publishWorldPointerForScreen(screenPointForPointerEvent(event));
-    if (overlapCandidateSessionRef.current) {
-      const screen = screenPointForPointerEvent(event);
-      const plainReplace = !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
-      const isBlank = event.button === 0 && hitCandidatesAt(screen, plainReplace).length === 0;
-      finalizeOverlapSession();
-      if (isBlank) {
-        event.preventDefault();
-        event.currentTarget.focus();
-        return;
-      }
-    }
+    const cancelledOverlap = cancelOverlapSession();
     if (event.button === 0) {
+      // Cancellation consumes a blank click, not a drag starting on blank Canvas.
+      const blankGesture: DeferredBlankGesture = {
+        pointerId: event.pointerId, peakHeldDistance: 0, release: null,
+        blankOnlyAfterCaptureLoss: false, preserveSelectionOnClick: cancelledOverlap
+      };
       deferredPointerReleaseShiftRef.current = null;
       shiftKeyRef.current = event.shiftKey;
       syntheticPointerEventRef.current = event.isTrusted === false;
@@ -2634,13 +2666,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         // before this gesture acquires one; the ledger entry then belongs to
         // the new gesture even when the pointer id is reused.
         applyPendingPointerTransition(beginPendingCanvasPointer(pendingPointerStateRef.current, intent));
-        deferredBlankGestureRef.current = {
-          pointerId: intent.pointerId, peakHeldDistance: 0, release: null, blankOnlyAfterCaptureLoss: false
-        };
+        deferredBlankGestureRef.current = blankGesture;
         capturePointer(event.currentTarget, event.pointerId);
         return;
       }
-      resolvePrimaryPointerIntent({ ...intent, pointerReleased: false }, event.currentTarget, !event.altKey);
+      resolvePrimaryPointerIntent({ ...intent, pointerReleased: false }, event.currentTarget, !event.altKey, blankGesture);
       return;
     }
 
@@ -2697,7 +2727,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (event.key === "Enter" || event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        finalizeOverlapSession();
+        if (event.key === "Enter") confirmOverlapCandidate(overlapSession.activeIndex, overlapSession.menuIdentity);
+        else cancelOverlapSession();
         event.currentTarget.focus();
         return;
       }
@@ -2835,6 +2866,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const kind = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) &&
       hitCandidatesAt(screen, !canvasModalMode && !commandLineSession).length > 0 ? "element" : "blank";
     const eventTarget = event.target instanceof Element ? event.target : null;
+    if (!eventTarget?.closest(".canvas-overlap-candidate-menu--ordinary")) cancelOverlapSession();
     const contextOnBezierHandle = Boolean(
       eventTarget?.closest(".overlay-bezier-handle") ||
       hitTestBezierHandle(screen, selectedBezierHandles, BEZIER_HANDLE_HIT_RADIUS_PX)
@@ -3290,7 +3322,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             onApplyMeasurementCandidate={applyMeasurementCandidate}
             onApplyPointPickCandidate={applyPointPickCandidate}
             onApplyLinePickCandidate={applyLinePickCandidate}
-            onActivateOverlapCandidate={confirmOverlapCandidate}
+            onActivateOverlapCandidate={(index) => {
+              if (overlapCandidateSession) confirmOverlapCandidate(index, overlapCandidateSession.menuIdentity);
+            }}
             onFocusCanvas={() => canvasFocusRef.current?.focus()}
             presentation={hostAdapter.presentation}
           />

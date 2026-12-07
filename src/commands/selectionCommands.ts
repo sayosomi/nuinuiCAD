@@ -200,6 +200,15 @@ export const selectGeneratedCanvasOccurrence = (elementId: ElementId): boolean =
   return true;
 };
 
+/** Restores a provisional selection through the current Canvas authority, without touching history. */
+export const cancelCanvasSelectionSession = (
+  previousSelection: SelectionSnapshot,
+  activeElements: CadElement[],
+  canvasEligibility: CanvasSelectionEligibility
+) => {
+  useCadUiStore.getState().applySelection(activeElements, previousSelection, canvasEligibility);
+};
+
 /** Commits exactly one ephemeral candidate-session transition to the shared history owner. */
 export const finalizeCanvasSelectionSession = (previousSelection: SelectionSnapshot) => {
   useCadDocumentStore.getState().recordCanvasSelection(previousSelection);

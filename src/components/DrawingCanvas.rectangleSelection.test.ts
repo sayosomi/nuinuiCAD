@@ -126,6 +126,7 @@ const createHostAdapter = (
     selectElement: vi.fn(),
     getCanvasSelectionSnapshot: () => ({ ...selectionBefore, selectedElementIds: [...selectionBefore.selectedElementIds] }),
     previewCanvasSelection: vi.fn(),
+    cancelCanvasSelectionSession: vi.fn(),
     finalizeCanvasSelectionSession: vi.fn(),
     commitCanvasRectangleSelection: vi.fn(),
     clearCanvasSelection: vi.fn(),
