@@ -3818,7 +3818,8 @@ export const activate = (
       const watch = overlapFocusWatch;
       if (!watch || panel.active || (!vscode.window.state?.focused && panel.visible)) return;
       overlapFocusWatch = null;
-      canvasOverlapWatchBySession.delete(session);
+      // Keep the command gate until the Webview retires this menu. Sending a
+      // focus-loss message does not mean it has reached the renderer yet.
       if (watch.documentVersion !== session.document.version ||
           !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, watch.incarnationId)) return;
       void panel.webview.postMessage({
@@ -4973,7 +4974,12 @@ export const activate = (
       session.inFlightCanvasHistory !== null ||
       canvasHistoryHandoffSession !== null
     ) return;
-    if (context === undefined && requestCanvasRefusal(session, "source-definition", "overlap")) return;
+    if (canvasRefusalGateFor(session, "overlap") !== undefined) {
+      // The provisional menu owns this invocation even if focus or Source
+      // authority prevents showing a reason. Never enqueue ordinary F12.
+      if (context === undefined) requestCanvasRefusal(session, "source-definition", "overlap");
+      return;
+    }
     const captured = context && typeof context === "object" ? context as Record<string, unknown> : undefined;
     const menuGeneration = captured?.["nuinuiCAD.canvasGeneratedSelectionGeneration"];
     const generated = currentNativeGeneratedSelection(session);
@@ -5116,7 +5122,11 @@ export const activate = (
     const session = canvasSessionForCommand();
     if (!session?.referenceCopy || benchmarkConfig) return;
     if (context === undefined) {
-      if (requestCanvasRefusal(session, "copy", "overlap") || requestCanvasRefusal(session, "copy", "private-module")) return;
+      if (canvasRefusalGateFor(session, "overlap") !== undefined) {
+        requestCanvasRefusal(session, "copy", "overlap");
+        return;
+      }
+      if (requestCanvasRefusal(session, "copy", "private-module")) return;
       return session.referenceCopy.open();
     }
     if (typeof context !== "object" || context === null || !("webviewSection" in context) ||

@@ -2708,6 +2708,10 @@ describe("VS Code production document lifecycle", () => {
       type ProofResult = Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyProofResult" }>;
       let heldProofResults: ProofResult[] | undefined;
       const deliveredProofGenerations: number[] = [];
+      let holdDefinitionRequest = false;
+      let heldOverlapFocusLost: ExtensionToVscodeMessage | undefined;
+      let holdOverlapFocusLost = false;
+      const heldDefinitionRequests: ExtensionToVscodeMessage[] = [];
       const postToView = (message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
         queueMicrotask(() => act(() => {
@@ -2728,6 +2732,8 @@ describe("VS Code production document lifecycle", () => {
           heldStartup.push(message);
         } else if (holdConfirm && message.type === "canvasReferenceCopyConfirm") heldConfirm.push(message);
         else if (holdDefinitionConfirm && message.type === "canvasGeneratedDefinitionConfirm") heldDefinitionConfirm = message;
+        else if (holdDefinitionRequest && message.type === "canvasSourceDefinitionRequest") heldDefinitionRequests.push(message);
+        else if (holdOverlapFocusLost && message.type === "canvasOverlapFocusLost") heldOverlapFocusLost = message;
         else postToView(message);
         return Promise.resolve(true);
       });
@@ -2998,13 +3004,77 @@ describe("VS Code production document lifecycle", () => {
       };
       const contextFor = (name: string) =>
         mocks.executeCommand.mock.calls.findLast(([id, key]) => id === "setContext" && key === name)?.[2];
+      const registeredF12 = commandHandlerFor("nuinuiCAD.goToSourceDefinition")!;
+      const canvasInputForRefusal = mocks.activeTabInput;
+      const sourceInputForRefusal = new mocks.TabInputText(document.uri);
+      const invokeF12 = async () => act(async () => {
+        await registeredF12();
+        await Promise.all([...pending]);
+      });
+      const navigationEffects = () => ({
+        shows: mocks.showTextDocument.mock.calls.length,
+        reveals: editor.revealRange.mock.calls.length,
+        caret: { ...editor.selection.active },
+        history: mocks.executeCommand.mock.calls.filter(([id]) => id === "undo" || id === "redo").length,
+        source: document.getText(),
+        edit: editor.edit.mock.calls.length,
+        workspaceEdits: mocks.applyEdit.mock.calls.length,
+        writes: mocks.writeReferenceClipboard.mock.calls.length,
+        editor: mocks.activeTextEditor
+      });
+      const assertExactDefinition = async (needle: string) => {
+        const offset = source.indexOf(needle);
+        expect(offset).toBeGreaterThan(0);
+        const point = document.positionAt(offset);
+        const before = navigationEffects();
+        const notices = mocks.showErrorMessage.mock.calls.length;
+        const priorSubject = useCadUiStore.getState().selectionSubject;
+        editor.viewColumn = 3;
+        mocks.openTextDocument.mockResolvedValue(document);
+        mocks.showTextDocument.mockImplementationOnce(async (_document, options) => {
+          if (options.selection) {
+            editor.selection = new vscode.Selection(options.selection.start, options.selection.end);
+          }
+          mocks.activeTextEditor = editor;
+          mocks.activeTabInput = sourceInputForRefusal;
+          mocks.activeTabColumn = 3;
+          panel!.active = false;
+          emitTabsChange();
+          emitTabGroupsChange();
+          emitPanelViewState(panel!);
+          emitActiveEditorChange(editor);
+          return editor;
+        });
+        await invokeF12();
+        await vi.waitFor(() => expect(editor.revealRange.mock.calls.length).toBe(before.reveals + 1));
+        expect(editor.selection.active).toMatchObject(point);
+        expect(mocks.showTextDocument).toHaveBeenCalledTimes(before.shows + 1);
+        expect(mocks.showTextDocument.mock.lastCall?.[0]).toBe(document);
+        expect(mocks.showErrorMessage).toHaveBeenCalledTimes(notices);
+        expect(useCadUiStore.getState().selectionSubject).toBe(priorSubject);
+        expect(navigationEffects()).toMatchObject({ source: before.source, history: before.history, edit: before.edit, workspaceEdits: before.workspaceEdits, writes: before.writes });
+        const atSource = navigationEffects();
+        await invokeF12(); // Canvas registration must not intercept F12 in Source.
+        expect(navigationEffects()).toEqual(atSource);
+        await act(async () => {
+          mocks.activeTabInput = canvasInputForRefusal;
+          mocks.activeTabColumn = 1;
+          panel!.active = true;
+          emitTabsChange();
+          emitTabGroupsChange();
+          emitPanelViewState(panel!);
+          await Promise.all([...pending]);
+        });
+      };
       const assertRefusal = async (reason: string, sourceDefinition: boolean) => {
         const writes = mocks.writeReferenceClipboard.mock.calls.length;
         const opened = toView.filter(m => m.type === "canvasReferenceCopyOpen").length;
         const jumps = toView.filter(m => m.type === "canvasSourceDefinitionRequest").length;
         const work = counts();
-        const activeEditor = mocks.activeTextEditor;
+        const effects = navigationEffects();
         const currentSelection = useCadUiStore.getState().selectionSubject;
+        const selectionPast = useCadDocumentStore.getState().selectionPast;
+        const viewportBefore = useCadUiStore.getState().canvasViewport;
         const before = mocks.showErrorMessage.mock.calls.length;
         await act(async () => { await command(); await Promise.all([...pending]); });
         if (sourceDefinition) await act(async () => {
@@ -3013,10 +3083,12 @@ describe("VS Code production document lifecycle", () => {
         });
         expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(writes);
         expect(toView.filter(m => m.type === "canvasReferenceCopyOpen")).toHaveLength(opened);
-        expect(mocks.activeTextEditor).toBe(activeEditor);
+        expect(navigationEffects()).toEqual(effects);
         expect(toView.filter(m => m.type === "canvasSourceDefinitionRequest")).toHaveLength(jumps);
         expect(counts()).toEqual(work);
         expect(useCadUiStore.getState().selectionSubject).toBe(currentSelection);
+        expect(useCadDocumentStore.getState().selectionPast).toBe(selectionPast);
+        expect(useCadUiStore.getState().canvasViewport).toBe(viewportBefore);
         expect(mocks.showErrorMessage.mock.calls.slice(before)).toEqual(sourceDefinition ? [[reason], [reason]] : [[reason]]);
         const consumed = toHost.findLast(message => message.type === "canvasOperationRefusalChecked");
         if (!consumed) throw new Error("missing live refusal check");
@@ -3046,6 +3118,53 @@ describe("VS Code production document lifecycle", () => {
         if (!delayedRefusal) throw new Error("missing delayed refusal");
         await act(async () => { await handle(delayedRefusal!); });
         expect(mocks.showErrorMessage.mock.calls).toHaveLength(beforeCancel);
+
+        await pressAt(generated ? 55 : 5, generated ? -15 : -20);
+        const menu = viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")!;
+        expect(menu).not.toBeNull();
+        delayedRefusal = undefined;
+        await invokeF12();
+        expect(delayedRefusal).toMatchObject({ current: true });
+        const beforeFocus = navigationEffects();
+        // Exercise the real tracked focus message while keeping the menu open,
+        // independently of the browser's normal menu blur handling.
+        await act(async () => { await handle({ type: "webviewEditableFocus", focused: true }); });
+        await act(async () => { await handle(delayedRefusal!); });
+        expect(mocks.showErrorMessage.mock.calls).toHaveLength(beforeCancel);
+        holdDefinitionRequest = true;
+        await invokeF12();
+        await act(async () => { await handle({ type: "webviewEditableFocus", focused: false }); });
+        // Native Palette can remember a visible panel even when not active.
+        holdOverlapFocusLost = true;
+        await act(async () => { panel!.active = false; emitPanelViewState(panel!); });
+        expect(heldOverlapFocusLost).toBeDefined();
+        expect(menu).toBeInTheDocument();
+        await invokeF12();
+        await act(async () => { panel!.active = true; emitPanelViewState(panel!); });
+        holdDefinitionRequest = false;
+        const name = generated ? "Over[1]" : "OB";
+        const secondOccurrence = generated ? geometry.find(g => g.start.x === 55 &&
+          useCadUiStore.getState().generatedCanvasSelectionEligibility?.get(g.elementId)?.ordinal === 1) : undefined;
+        const row = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+          .find(option => generated ? option.id === `canvas-overlap-candidate-${secondOccurrence?.elementId}`
+            : option.querySelector("strong")?.textContent === name);
+        expect(row, `expected overlap candidate ${name}`).toBeDefined();
+        await act(async () => { fireEvent.click(row!); await Promise.all([...pending]); });
+        expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
+        await vi.waitFor(() => expect(contextFor("nuinuiCAD.canvasCanCopyReference")).toBe(true));
+        await act(async () => {
+          postToView(heldOverlapFocusLost!);
+          heldDefinitionRequests.forEach(postToView);
+          await Promise.all([...pending]);
+        });
+        expect(heldDefinitionRequests).toHaveLength(0);
+        expect(navigationEffects()).toEqual(beforeFocus);
+        expect(mocks.showErrorMessage.mock.calls).toHaveLength(beforeCancel);
+        await openAndChoose(name);
+        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${name}.start`));
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(beforeFocus.writes + 1);
+        holdRefusalCheck = false;
+        await assertExactDefinition(generated ? "Over =" : "OB =");
         return;
       }
       if (imported || localModule) {
@@ -3070,6 +3189,7 @@ describe("VS Code production document lifecycle", () => {
         expect(input).toHaveFocus();
         expect(mocks.showErrorMessage.mock.calls).toHaveLength(beforeInput);
         input.remove();
+        await assertExactDefinition(imported ? (generated ? "M(y: 40)" : "M(y: 0)") : (generated ? "PrivateMark =" : "Hidden ="));
         await select(subjects.at(-1)!.id);
       }
 

@@ -219,7 +219,7 @@
         "command": "nuinuiCAD.goToSourceDefinition",
         "key": "f12",
         "mac": "f12",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || ((nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap) && !nuinuiCAD.webviewEditableFocus)) && !inputFocus"
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasCanExplainOverlap) || ((nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap) && !nuinuiCAD.webviewEditableFocus)) && !inputFocus"
       }
     ],
     "menus": {

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 
@@ -221,7 +222,7 @@ const outputPreviewKeybindingWhen = `activeWebviewPanelId == 'nuinuiCAD.outputPr
 const canvasSelectionKeybindingWhen = `${canvasKeybindingWhen} && nuinuiCAD.canvasHasSelection && ${webviewEditableFocusGuard}`;
 const canvasDefinitionWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection)";
 const canvasDefinitionEnablement = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap)";
-const canvasDefinitionKeybindingWhen = `${canvasKeybindingWhen} && (nuinuiCAD.canvasHasSelection || ((nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap) && !nuinuiCAD.webviewEditableFocus)) && !inputFocus`;
+const canvasDefinitionKeybindingWhen = `${canvasKeybindingWhen} && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasCanExplainOverlap) || ((nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap) && !nuinuiCAD.webviewEditableFocus)) && !inputFocus`;
 const canvasClearWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection)";
 const inlineModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.inlineModuleCanvasTarget && ${webviewEditableFocusGuard})`;
 const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.extractModuleCanvasTarget && ${webviewEditableFocusGuard})`;
@@ -1286,6 +1287,29 @@ describe("VS Code extension manifest keybindings", () => {
 });
 
 describe("VS Code Canvas fixed Ribbon contract", () => {
+  it("leaves editable and Source F12 alone during overlap without changing unrelated Canvas F12", async () => {
+    const manifest = JSON.parse(await readFile(resolve(process.cwd(), "vscode-extension/package.json"), "utf8")) as {
+      contributes: { keybindings: Keybinding[] };
+    };
+    const when = manifest.contributes.keybindings.find(({ command }) => command === "nuinuiCAD.goToSourceDefinition")!.when;
+    const enabled = (canvasCanExplainOverlap: boolean, webviewEditableFocus: boolean,
+                    inputFocus = false, activeWebviewPanelId = "nuinuiCAD.canvas",
+                    canvasHasSelection = true, canvasCanDefineGeneratedSelection = false) => runInNewContext(when, {
+      activeWebviewPanelId, inputFocus, nuinuiCAD: {
+        canvasHasSelection, canvasCanExplainOverlap, canvasCanDefineGeneratedSelection, webviewEditableFocus
+      }
+    });
+    expect(enabled(true, true)).toBe(false);
+    expect(enabled(true, false, true)).toBe(false);
+    expect(enabled(true, false)).toBe(true);
+    expect(enabled(true, true, false, "nuinuiCAD.canvas", false, true)).toBe(false);
+    expect(enabled(true, false, false, "nuinuiCAD.canvas", false)).toBe(true);
+    expect(enabled(false, false, false, "nuinuiCAD.canvas", false, true)).toBe(true);
+    expect(enabled(false, false, false, "nuinuiCAD.canvas", false)).toBe(false);
+    expect(enabled(false, true)).toBe(true); // Existing unrelated ordinary branch.
+    expect(enabled(true, false, false, "source")).toBe(false);
+  });
+
   it("removes arbitrary composition settings and Edit Ribbon contributions", async () => {
     const manifest = await readManifest();
     expect(manifest.contributes?.configuration?.properties?.["nuinuiCAD.canvasRibbon.ribbons"]).toBeUndefined();
