@@ -2,7 +2,7 @@ import { isPrivateModuleReferenceOrigin } from "../model/moduleSemanticCandidate
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
 import { selectGeneratedCanvasOccurrence } from "../commands/selectionCommands";
 import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
-import { canvasGeneratedSelectionEligibility } from "../geometry/canvasDrawingBounds";
+import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
 import { canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import { referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence } from "../model/referencePickCandidates";
@@ -10,7 +10,7 @@ import { canvasReferenceCopyPopupFits, useVSCodeCanvasReferenceCopy, type Canvas
 import { VSCodeCanvasReferenceCopyPopup } from "./VSCodeCanvasReferenceCopyPopup";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import { canvasImageSourceUrl } from "./canvasImageResources";
-import type { VscodeCanvasGraphCommitAuthority, VscodeCanvasImageResources } from "./protocol";
+import type { CanvasMissingDefinitionDisplay, VscodeCanvasGraphCommitAuthority, VscodeCanvasImageResources } from "./protocol";
 import type { RefObject } from "react";
 import { shallow } from "zustand/shallow";
 import { useShallow } from "zustand/react/shallow";
@@ -149,6 +149,8 @@ type VSCodeDrawingCanvasProps = {
     lastGoodSourceRevision: number;
   } | null;
   documentVersion?: number | null;
+  missingDefinitionDisplay?: CanvasMissingDefinitionDisplay | null;
+  publishMissingDefinitionDisplay?: (gate: number, display: CanvasMissingDefinitionDisplay | null, documentVersion: number) => void;
   feedbackGraphIdentity?: VscodeCanvasFeedbackGraphIdentity | null;
   verifiedLocalFrameGraphAssociation?: {
     normalizedSource: string;
@@ -192,6 +194,7 @@ const mutationFeedbackMessage = (value: unknown): string | null =>
 export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
   receiveCanvasReferenceCopy?: (message: CanvasReferenceCopyToWebview) => void;
   isReferencePickActive: () => boolean;
+  hasCurrentMissingDefinitionDisplay?: (gate: number) => boolean;
   fitDrawing: () => void;
 };
 
@@ -222,6 +225,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     staleCanvasPresentation = null,
     documentVersion = null,
     feedbackGraphIdentity = null,
+    missingDefinitionDisplay = null,
+    publishMissingDefinitionDisplay,
     verifiedLocalFrameGraphAssociation = null,
     hostRootDocumentId = runtimePresentation?.rootDocumentId,
     hostDocumentEpoch = 0,
@@ -1117,10 +1122,46 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       pickModeActive: effectivePickModeActive,
       coordinatePointCreationActive
     });
-    // Only reference copy keys its preparation on hidden layer membership;
-    // other Canvas consumers retain their existing visibility lifetime.
+    // The refusal and reference copy both depend on the current visible selection.
     const copyHiddenLayerIds = useCadUiStore(useShallow(state => state.hiddenCanvasLayerIds));
     const [referenceCopyReady, setReferenceCopyReady] = useState(false);
+    const selectionSubject = useCadUiStore(state => state.selectionSubject);
+    const missingDefinitionOffer = useMemo(() => {
+      if (!missingDefinitionDisplay || documentVersion === null || !graphFramePinned ||
+          !canvasPresentation.hasCoherentSnapshot || canvasPresentation.graphRootDocumentId !== hostRootDocumentId ||
+          frameSourceText !== normalizedSourceFor(sourceText) || suppressUnverifiedGeometry || canvasModalMode ||
+          commandLineSession || selectionSubject.kind !== "elements" || selectedElementId === null ||
+          selectedElementIds.length !== 1 || selectedElementIds[0] !== selectedElementId ||
+          !canvasPresentationEligibleElementIds({
+            elements: canvasPresentation.elements, evaluation: canvasPresentation.renderEvaluation,
+            // The overlay renders a selected ordinary point even when unselected points are hidden.
+            canvasLayerPresentation, showCanvasPoints: true
+          }).has(selectedElementId)) return null;
+      return { display: missingDefinitionDisplay, documentVersion, selectedElementId, selectionSubject,
+        frame: canvasPresentation.renderEvaluationState, hiddenLayers: copyHiddenLayerIds };
+    }, [missingDefinitionDisplay, documentVersion, graphFramePinned, canvasPresentation.hasCoherentSnapshot,
+      canvasPresentation.graphRootDocumentId, hostRootDocumentId, frameSourceText, sourceText,
+      suppressUnverifiedGeometry, canvasModalMode, commandLineSession, selectionSubject, selectedElementId, selectedElementIds,
+      canvasPresentation.elements, canvasPresentation.renderEvaluation, canvasPresentation.renderEvaluationState,
+      canvasLayerPresentation, copyHiddenLayerIds]);
+    const missingDefinitionGate = useRef(0);
+    const missingDefinitionOfferRef = useRef<typeof missingDefinitionOffer>(null);
+    useLayoutEffect(() => {
+      const hadOffer = missingDefinitionOfferRef.current !== null;
+      missingDefinitionOfferRef.current = missingDefinitionOffer;
+      if ((missingDefinitionOffer || hadOffer) && documentVersion !== null) {
+        publishMissingDefinitionDisplay?.(++missingDefinitionGate.current, missingDefinitionOffer?.display ?? null, documentVersion);
+      }
+    }, [missingDefinitionOffer, documentVersion, publishMissingDefinitionDisplay]);
+    const hasCurrentMissingDefinitionDisplay = useCallback((gate: number): boolean => {
+      const offer = missingDefinitionOfferRef.current;
+      const ui = useCadUiStore.getState();
+      return Boolean(offer && !referencePickActiveRef.current && missingDefinitionGate.current === gate && ui.selectionSubject === offer.selectionSubject &&
+        ui.selectedElementId === offer.selectedElementId && ui.selectedElementIds.length === 1 &&
+        ui.selectedElementIds[0] === offer.selectedElementId &&
+        shallow(ui.hiddenCanvasLayerIds, offer.hiddenLayers) && !ui.activePickModeSession &&
+        useCadDocumentStore.getState().previewElements === null && !drawingCanvasRef.current?.hasProvisionalOverlap?.());
+    }, []);
     const copyEligible = useCadUiStore(state => selectedElementId !== null &&
       state.canvasSelectionEligibleElementIds?.has(selectedElementId) === true);
     const copyFrameCurrent = referenceCopyReady && copyEligible && !canvasModalMode && !commandLineSession &&
@@ -2314,9 +2355,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       cancelProvisionalOverlap: (menuToken) => drawingCanvasRef.current?.cancelProvisionalOverlap?.(menuToken) ?? false,
       isReferencePickActive: () => referencePickActiveRef.current,
       receiveCanvasReferenceCopy: referenceCopy.receive,
+      hasCurrentMissingDefinitionDisplay,
       hasCurrentPrivateCopyRefusal: referenceCopy.hasCurrentPrivateRefusal,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")
-    }), [dispatchSharedCanvasCommand, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive]);
+    }), [dispatchSharedCanvasCommand, hasCurrentMissingDefinitionDisplay, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive]);
 
     // An imported graph's ephemeral edit preview stays in the shared edit
     // boundary. The graph evaluator and canonical frame read the Host snapshot.

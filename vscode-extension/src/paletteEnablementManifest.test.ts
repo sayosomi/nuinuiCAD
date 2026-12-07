@@ -38,7 +38,7 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.inlineModuleInstance", `(${sourceWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.inlineModuleCanvasTarget)`],
   ["nuinuiCAD.extractModule", `(${sourceWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.extractModuleCanvasTarget)`],
   ["nuinuiCAD.copyCanvasReference", `${canvasWhen} && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy)`],
-  ["nuinuiCAD.goToSourceDefinition", `${canvasWhen} && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap)`],
+  ["nuinuiCAD.goToSourceDefinition", `${canvasWhen} && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))`],
   ["nuinuiCAD.revealInCanvas", `${sourceWhen} && nuinuiCAD.revealInCanvasSourceTarget`],
   ["nuinuiCAD.revealInOutputPreview", `${sourceWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`],
   ["nuinuiCAD.pickReferenceFromCanvas", `${sourceWhen} && !editorReadonly`],
@@ -103,6 +103,23 @@ describe("VS Code contextual Command Palette enablement", () => {
     expect(commands.find(({ command }) => command === "nuinuiCAD.pickReferenceFromCanvas")?.enablement).not.toContain("referencePickSourceTarget");
     expect(commands.filter(({ enablement }) => enablement !== undefined).map(({ command }) => command))
       .toEqual([...expectedCommandEnablement.keys()]);
+  });
+
+  it("admits missing Definition feedback only in noneditable Canvas context", async () => {
+    const manifest = await readManifest();
+    const command = manifest.contributes?.commands?.find(({ command }) => command === "nuinuiCAD.goToSourceDefinition");
+    const palette = manifest.contributes?.menus?.commandPalette?.find(({ command }) => command === "nuinuiCAD.goToSourceDefinition");
+    const context = (activeWebviewPanelId: string, inputFocus: boolean, webviewEditableFocus: boolean) => ({
+      activeWebviewPanelId, inputFocus,
+      nuinuiCAD: { canvasCanExplainMissingDefinition: true, canvasHasSelection: false,
+        canvasCanDefineGeneratedSelection: false, canvasCanExplainOverlap: false, webviewEditableFocus }
+    });
+    expect(runInNewContext(command!.enablement!, context("nuinuiCAD.canvas", false, false))).toBe(true);
+    expect(runInNewContext(command!.enablement!, context("nuinuiCAD.canvas", false, true))).toBe(false);
+    // The Command Palette's own text box must not disable the command.
+    expect(runInNewContext(command!.enablement!, context("nuinuiCAD.canvas", true, false))).toBe(true);
+    expect(runInNewContext(command!.enablement!, context("nuinuiCAD.outputPreview", false, false))).toBe(false);
+    expect(runInNewContext(palette!.when, context("nuinuiCAD.canvas", true, true))).toBe(true);
   });
 
   it("keeps Export visible in Output Preview even when the Host disallows it", async () => {

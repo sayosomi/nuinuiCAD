@@ -324,6 +324,63 @@ afterEach(() => {
   vi.mocked(buildMultiDocumentSemanticOccurrenceIndex).mockReset();
 });
 
+describe("#2044 missing Definition refusal authority", () => {
+  it.each(["direct", "transitive", "mixed"] as const)(
+    "attributes %s saved failure to the exact current root without passive reads",
+    async kind => {
+      const folder = "/workspace/issue-2044-proof";
+      const importPath = kind === "transitive" ? "./parent.nui" : "./missing.nui";
+      const root = documentFor(folder + "/root.nui", [
+        "nui 1", `import "${importPath}" as Lib`,
+        ...(kind === "mixed" ? ['import "./broken.nui" as Broken'] : []),
+        "point A = coordinate(x: 0, y: 0)"
+      ].join("\n"));
+      const host = createVscodeModuleMultiDocumentHost();
+      const reads = vi.mocked(vscode.workspace.fs.readFile);
+      mocks.files.set(folder + "/parent.nui", new TextEncoder().encode(
+        'nui 1\nimport "./missing.nui" as Nested\nexport module Parent() {\n  point P = coordinate(x: 0, y: 0)\n}'
+      ));
+      mocks.files.set(folder + "/broken.nui", new TextEncoder().encode("nui 1\npoint broken ="));
+      mocks.textDocuments = [root];
+      host.start();
+      try {
+        const graph = await vi.waitFor(() => {
+          const current = latestCurrentGraphFor(root.uri.toString());
+          expect(current?.valid).toBe(false);
+          return current!;
+        });
+        expect(graph.edges.map(edge => edge.failureReason)).toContain("missing");
+        if (kind === "mixed") expect(graph.edges.some(edge => edge.failureReason === "invalid-source")).toBe(true);
+        if (kind === "transitive") expect(graph.edges.some(edge => edge.failureReason === "invalid-dependency")).toBe(true);
+        const display = {
+          hostDocumentUri: root.uri.toString(), graphRevision: graph.revision,
+          sourceRevision: graph.rootSource.sourceRevision
+        };
+        const before = reads.mock.calls.length;
+        expect(host.hasCanvasMissingDefinition(asTextDocument(root), display)).toBe(kind !== "mixed");
+        expect(host.hasCanvasMissingDefinition(asTextDocument(root), { ...display, graphRevision: -1 })).toBe(false);
+        expect(host.hasCanvasMissingDefinition(asTextDocument(root), { ...display, sourceRevision: -1 })).toBe(false);
+        expect(host.hasCanvasMissingDefinition(asTextDocument(root), { ...display, hostDocumentUri: "file:///foreign.nui" })).toBe(false);
+        expect(host.hasCanvasMissingDefinition(asTextDocument({ ...root }), display)).toBe(false);
+        expect(reads).toHaveBeenCalledTimes(before);
+        const proof = host.captureCanvasMissingDefinition(asTextDocument(root), display);
+        if (kind === "mixed") {
+          expect(proof).toBeNull();
+          return;
+        }
+        const missingPath = folder + "/missing.nui";
+        expect(proof?.isCurrent()).toBe(true);
+        await expect(proof?.confirmMissing()).resolves.toBe(true);
+        expect(reads.mock.calls.slice(before).map(([uri]) => uri.fsPath)).toEqual([missingPath]);
+        mocks.files.set(missingPath, new TextEncoder().encode("nui 1"));
+        await expect(proof?.confirmMissing()).resolves.toBe(false); // no watcher required
+      } finally {
+        host.dispose();
+      }
+    }
+  );
+});
+
 describe("#1891 local References in a document using an external Module", () => {
   const rootPath = "/workspace/issue-1891/main.nui";
   const libraryPath = "/workspace/issue-1891/library.nui";

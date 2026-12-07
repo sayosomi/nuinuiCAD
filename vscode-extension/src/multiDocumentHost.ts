@@ -2023,6 +2023,100 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     };
   }
 
+  private readonly canvasMissingTargetCache = new WeakMap<MultiDocumentImportGraph<unknown>, ReadonlyMap<string, vscode.Uri> | null>();
+
+  private canvasMissingTargets(graph: MultiDocumentImportGraph<unknown>): ReadonlyMap<string, vscode.Uri> | null {
+    const cached = this.canvasMissingTargetCache.get(graph);
+    if (cached !== undefined) return cached;
+    const targets = this.computeCanvasMissingTargets(graph);
+    this.canvasMissingTargetCache.set(graph, targets);
+    return targets;
+  }
+
+  private computeCanvasMissingTargets(graph: MultiDocumentImportGraph<unknown>): ReadonlyMap<string, vscode.Uri> | null {
+    if (graph.valid) return null;
+    const { diagnostics, edges, nodes } = graph;
+    // Walk back through invalid-dependency edges only when their child actually failed
+    // from a missing file; a separate invalid branch must not get this explanation.
+    const importersByInvalidTarget = new Map<DocumentId, DocumentId[]>();
+    const affected = new Set<DocumentId>();
+    const missing = new Map<string, vscode.Uri>();
+    for (const edge of edges) {
+      if (edge.status === "resolved") continue;
+      if (edge.status !== "failed") return null;
+      if (edge.failureReason === "invalid-dependency" && edge.targetDocumentId) {
+        const importers = importersByInvalidTarget.get(edge.targetDocumentId) ?? [];
+        importers.push(edge.importerDocumentId);
+        importersByInvalidTarget.set(edge.targetDocumentId, importers);
+        continue;
+      }
+      if (edge.failureReason !== "missing") return null;
+      const uri = this.savedDependencyUriFor(edge.importerDocumentId, edge.importPath);
+      if (!uri) return null;
+      missing.set(uri.toString(), uri);
+      affected.add(edge.importerDocumentId);
+    }
+    if (!missing.size || diagnostics.some(d => d.code !== "import-missing" && d.code !== "import-invalid-dependency")) return null;
+    for (const child of affected) {
+      for (const importer of importersByInvalidTarget.get(child) ?? []) affected.add(importer);
+    }
+    if (!affected.has(graph.rootDocumentId) || [...importersByInvalidTarget.keys()].some(id => !affected.has(id)) ||
+        [...nodes.values()].some(node => node.sourceDiagnostics.some(d => d.severity === "error") ||
+          node.publicApiDiagnostics.length !== 0 || (!node.valid && !affected.has(node.documentId)))) return null;
+    return missing;
+  }
+
+  /** Passive availability consults the published in-memory root only, with no saved reads. */
+  hasCanvasMissingDefinition(
+    document: vscode.TextDocument,
+    display: { hostDocumentUri: string; graphRevision: number; sourceRevision: number }
+  ): boolean {
+    const state = this.rootByDocumentId.get(documentIdFromHost(display.hostDocumentUri));
+    return Boolean(!this.disposed && state && state.document === document && state.graph &&
+      state.graphRevision === display.graphRevision && state.documentVersion === document.version &&
+      state.diagnosticsStatus === "current" && !state.pending && !state.buildRequest &&
+      state.graph.rootSource.sourceRevision === display.sourceRevision && this.canvasMissingTargets(state.graph));
+  }
+
+  /** Capture the exact root and saved-observation tokens for one explicit refusal. */
+  captureCanvasMissingDefinition(
+    document: vscode.TextDocument,
+    display: { hostDocumentUri: string; graphRevision: number; sourceRevision: number }
+  ): { isCurrent(): boolean; confirmMissing(): Promise<boolean> } | null {
+    const root = this.captureSettledRoot(document, this.rootByDocumentId.get(this.documentIdForUri(document.uri)));
+    if (!root || root.graph.valid || root.documentId !== display.hostDocumentUri ||
+        root.graphRevision !== display.graphRevision || root.sourceRevision !== display.sourceRevision) return null;
+    const missing = this.canvasMissingTargets(root.graph);
+    if (!missing) return null;
+    // Read only the missing targets; reuse the saved-observation guards for the rest of the graph.
+    // A dirty open target is not evidence that the saved file is currently missing.
+    const targets = [...missing].map(([key, uri]) => {
+      const id = this.knownDocumentIdByUri.get(key) ?? this.documentIdForUri(uri);
+      return { key, uri, id, uriToken: this.savedObservationTokenByUri.get(key),
+        documentToken: this.savedObservationTokenByDocumentId.get(id) };
+    });
+    const dependenciesCurrent = this.searchDependenciesCurrent(root.graph);
+    const isCurrent = () => root.isCurrent() && dependenciesCurrent?.() === true && targets.every(target =>
+      this.savedObservationTokenByUri.get(target.key) === target.uriToken &&
+      this.savedObservationTokenByDocumentId.get(target.id) === target.documentToken &&
+      !this.openDocumentFor(target.id)?.isDirty);
+    return {
+      isCurrent,
+      confirmMissing: async () => {
+        if (!isCurrent()) return false;
+        const missingNow = await Promise.all(targets.map(async ({ uri }) => {
+          try {
+            await this.readSavedSnapshot(uri);
+            return false;
+          } catch (error) {
+            return fileNotFound(error);
+          }
+        }));
+        return missingNow.every(Boolean) && isCurrent();
+      }
+    };
+  }
+
   private async activateRootForConsumer(document: vscode.TextDocument): Promise<RootConsumerSnapshot | null> {
     const uri = document.uri.toString();
     const documentId = this.documentIdForUri(document.uri);

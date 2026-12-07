@@ -89,6 +89,7 @@ import type {
 import { createCanvasOpenPhaseRecorder, type CanvasOpenPhaseIdentityPatch } from "../performance/canvasOpenPhaseTracker";
 import type { BenchmarkRenderSurface } from "../performance/benchmarkResultSchema";
 import type {
+  CanvasMissingDefinitionDisplay,
   ExtensionToVscodeMessage,
   VscodeBenchmarkConfig,
   VscodeWebviewApi,
@@ -451,6 +452,25 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     ) return null;
     return publication;
   }, [authoritativeHostSourceSnapshot, latestHostDocumentUri, latestHostDocumentVersion, multiDocumentGraphPublication, sourceText]);
+  const missingDefinitionDisplay = useMemo<CanvasMissingDefinitionDisplay | null>(() => {
+    const publication = multiDocumentGraphPublication;
+    const authority = authoritativeHostSourceSnapshot;
+    if (publication?.status !== "current" || publication.graph.valid ||
+        !authority?.hostDocumentUri || publication.hostDocumentUri !== authority.hostDocumentUri ||
+        publication.graph.rootDocumentId !== authority.hostDocumentUri ||
+        publication.graph.rootSource.documentId !== authority.hostDocumentUri ||
+        publication.documentVersion !== latestHostDocumentVersion || publication.documentVersion !== authority.documentVersion ||
+        publication.graph.rootSource.normalizedSource !== authority.normalizedSource ||
+        authority.normalizedSource !== normalizedSourceFor(sourceText) || authority.documentEpoch !== canvasDocumentEpoch ||
+        !publication.graph.edges.some(edge => edge.status === "failed" && edge.failureReason === "missing")) return null;
+    return { hostDocumentUri: authority.hostDocumentUri, graphRevision: publication.graph.revision,
+      sourceRevision: publication.graph.rootSource.sourceRevision, documentEpoch: authority.documentEpoch };
+  }, [authoritativeHostSourceSnapshot, canvasDocumentEpoch, latestHostDocumentVersion, multiDocumentGraphPublication, sourceText]);
+  const lastMissingDefinitionDisplay = useRef<CanvasMissingDefinitionDisplay | null>(null);
+  const publishMissingDefinitionDisplay = useCallback((gate: number, display: CanvasMissingDefinitionDisplay | null, documentVersion: number) => {
+    lastMissingDefinitionDisplay.current = display;
+    api.postMessage({ type: "canvasMissingDefinitionDisplay", gate, display, documentVersion, incarnationId: surfaceFeedbackIncarnationId });
+  }, [api, surfaceFeedbackIncarnationId]);
   const multiDocumentRuntimeSnapshot = useMemo<VscodeMultiDocumentCanvasRuntimeSnapshot | null>(() => {
     if (!currentHostGraph?.canvasRuntime) return null;
     const { canvasRuntime: runtime, graph } = currentHostGraph;
@@ -2499,12 +2519,25 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           canvasHistoryInFlightRef.current === null &&
           (message.reason === "overlap"
             ? drawingCanvasRef.current?.hasProvisionalOverlap?.(message.gate) === true
-            : message.reason === "private-module" && message.operation === "copy" &&
+            : message.reason === "missing-dependency" && message.operation === "source-definition"
+              ? (() => {
+                  const display = lastMissingDefinitionDisplay.current;
+                  const publication = multiDocumentGraphPublicationRef.current;
+                  return Boolean(display && display.documentEpoch === canvasDocumentEpochRef.current &&
+                    display.hostDocumentUri === lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri &&
+                    publication?.status === "current" && !publication.graph.valid &&
+                    publication.hostDocumentUri === display.hostDocumentUri &&
+                    publication.documentVersion === message.documentVersion && publication.graph.revision === display.graphRevision &&
+                    publication.graph.rootSource.sourceRevision === display.sourceRevision &&
+                    drawingCanvasRef.current?.hasCurrentMissingDefinitionDisplay?.(message.gate));
+                })()
+              : message.reason === "private-module" && message.operation === "copy" &&
               drawingCanvasRef.current?.hasProvisionalOverlap?.() !== true &&
               drawingCanvasRef.current?.hasCurrentPrivateCopyRefusal?.(message.gate) === true);
         api.postMessage({
           type: "canvasOperationRefusalChecked", requestId: message.requestId,
-          documentVersion: message.documentVersion, incarnationId: surfaceFeedbackIncarnationId, current
+          documentVersion: message.documentVersion, incarnationId: surfaceFeedbackIncarnationId, current,
+          ...(message.phase ? { phase: message.phase } : {})
         });
         return;
       }
@@ -3447,6 +3480,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         compilerFailureMessage={currentCompilerFailure?.message ?? null}
         suppressUnverifiedGeometry={!authoritativeHostSourceIsApplied || Boolean(currentCompilerFailure && !staleCanvasPresentation)}
         documentVersion={latestHostDocumentVersion}
+        missingDefinitionDisplay={missingDefinitionDisplay}
+        publishMissingDefinitionDisplay={publishMissingDefinitionDisplay}
         feedbackGraphIdentity={multiDocumentGraphPublication?.status === "current" &&
           multiDocumentGraphPublication.hostDocumentUri
           ? {
