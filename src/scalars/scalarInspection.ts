@@ -1,0 +1,281 @@
+import type {
+  ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
+  ScalarInspectionSelector, ScalarValue, TypedScalarExpression
+} from "@nuinuicad/nui-language";
+
+const MAX_NODES = 20_000;
+const MAX_BYTES = 1_048_576;
+type Value = Extract<ScalarValue, { kind: "number" | "boolean" | "string" }>;
+type Span = ScalarInspectionSelector["rootSpan"];
+type Child = { role: ScalarInspectionRole; node: TypedScalarExpression };
+
+const keys = (value: unknown, expected: readonly string[]): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value) &&
+  Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
+
+const natural = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const spanValid = (value: unknown): value is Span =>
+  keys(value, ["start", "end"]) && natural(value.start) && natural(value.end) && value.start < value.end;
+
+const sameSpan = (a: Span, b: Span) => a.start === b.start && a.end === b.end;
+const sameRole = (a: ScalarInspectionRole, b: ScalarInspectionRole) =>
+  a.role === b.role && (a.role !== "argument" || b.role === "argument" && a.index === b.index);
+
+const roleValid = (value: unknown): value is ScalarInspectionRole => {
+  if (keys(value, ["role", "index"])) return value.role === "argument" && natural(value.index) && value.index < MAX_NODES;
+  return keys(value, ["role"]) &&
+    (value.role === "operand" || value.role === "left" || value.role === "right" || value.role === "expression");
+};
+
+// Conservative JSON sizes include field names, delimiters and the selector
+// echo. Account before retaining a path/row; the final byte check is separate.
+const jsonStringBytes = (text: string) => 2 + 6 * text.length;
+const jsonObjectBytes = (fields: readonly (readonly [key: string, bytes: number])[]) =>
+  2 + Math.max(0, fields.length - 1) + fields.reduce((size, [key, bytes]) => size + jsonStringBytes(key) + 1 + bytes, 0);
+const jsonNumberBytes = 32;
+const spanBytes = jsonObjectBytes([["start", jsonNumberBytes], ["end", jsonNumberBytes]]);
+const roleBytes = (role: ScalarInspectionRole) => role.role === "argument"
+  ? jsonObjectBytes([["role", jsonStringBytes(role.role)], ["index", jsonNumberBytes]])
+  : jsonObjectBytes([["role", jsonStringBytes(role.role)]]);
+const appendedRoleBytes = (pathBytes: number, role: ScalarInspectionRole, depth: number) =>
+  pathBytes + (depth > 0 ? 1 : 0) + roleBytes(role);
+const selectorBytes = (selector: ScalarInspectionSelector) => jsonObjectBytes([
+  ["mode", jsonStringBytes(selector.mode)], ["bindingId", jsonStringBytes(selector.bindingId)],
+  ["sourceOrder", jsonNumberBytes], ["rootSpan", spanBytes], ["targetSpan", spanBytes],
+  ["targetPath", selector.targetPath.reduce((size, role, index) => appendedRoleBytes(size, role, index), 2)],
+  ...(selector.mode === "ordered" ? [
+    ["versionId", jsonStringBytes(selector.versionId)], ["statementId", jsonStringBytes(selector.statementId)]
+  ] as const : [])
+]);
+const valueBytes = (value: Value) => jsonObjectBytes([
+  ["kind", jsonStringBytes(value.kind)],
+  ["value", value.kind === "string" ? jsonStringBytes(value.value) :
+    value.kind === "number" ? jsonNumberBytes : value.value ? 4 : 5]
+]);
+const resultShellBytes = (selector: ScalarInspectionSelector, owner: Value) => jsonObjectBytes([
+  ["selector", selectorBytes(selector)], ["status", jsonStringBytes("ok")], ["ownerRoot", valueBytes(owner)], ["nodes", 2]
+]);
+const unavailableBytes = (selector: ScalarInspectionSelector) => jsonObjectBytes([
+  ["selector", selectorBytes(selector)], ["status", jsonStringBytes("unavailable")], ["reason", jsonStringBytes("not-provable")]
+]);
+const rowBytes = (pathBytes: number, value: Value) =>
+  jsonObjectBytes([["path", pathBytes], ["span", spanBytes], ["value", valueBytes(value)]]);
+
+export const isScalarInspectionSelector = (value: unknown): value is ScalarInspectionSelector => {
+  const address = ["mode", "bindingId", "sourceOrder", "rootSpan", "targetPath", "targetSpan"];
+  if (!keys(value, address) && !keys(value, [...address, "versionId", "statementId"])) return false;
+  if (value.mode !== "ordinary" && value.mode !== "ordered" ||
+      value.mode === "ordinary" && Object.hasOwn(value, "statementId") ||
+      value.mode === "ordered" && (
+        typeof value.versionId !== "string" || !value.versionId ||
+        typeof value.statementId !== "string" || !value.statementId
+      ) || typeof value.bindingId !== "string" || !value.bindingId ||
+      !natural(value.sourceOrder) || !spanValid(value.rootSpan) || !spanValid(value.targetSpan) ||
+      value.targetSpan.start < value.rootSpan.start || value.targetSpan.end > value.rootSpan.end ||
+      !Array.isArray(value.targetPath) || value.targetPath.length >= MAX_NODES) return false;
+  for (const role of value.targetPath) if (!roleValid(role)) return false;
+  if (selectorBytes(value as ScalarInspectionSelector) > MAX_BYTES) return false;
+  return new TextEncoder().encode(JSON.stringify(value)).length <= MAX_BYTES;
+};
+
+const valueFor = (evaluation: ScalarEvaluation, node: TypedScalarExpression): Value | null => {
+  if (evaluation.status !== "ok" || evaluation.type.kind !== node.type?.kind ||
+      evaluation.value.kind !== evaluation.type.kind) return null;
+  const value = evaluation.value;
+  if (value.kind === "boolean" || value.kind === "string" ||
+      value.kind === "number" && Number.isFinite(value.value)) return value;
+  return null;
+};
+
+const sameValue = (a: Value, b: ScalarValue) =>
+  b.kind !== "none" && a.kind === b.kind && Object.is(a.value, b.value);
+
+const childrenFor = (node: TypedScalarExpression): Child[] | null => {
+  if (node.type?.kind !== "number" && node.type?.kind !== "boolean" && node.type?.kind !== "string") return null;
+  switch (node.kind) {
+    case "numberLiteral": case "booleanLiteral": case "stringLiteral": return [];
+    case "reference": return node.bindingId && !node.optionalCollectionMatch ? [] : null;
+    case "unary": return [{ role: { role: "operand" }, node: node.operand }];
+    case "binary": return [{ role: { role: "left" }, node: node.left }, { role: { role: "right" }, node: node.right }];
+    case "group": return [{ role: { role: "expression" }, node: node.expression }];
+    case "call": {
+      if (!node.target || node.args.length >= MAX_NODES) return null;
+      const children: Child[] = [];
+      for (const [index, argument] of node.args.entries()) {
+        if (argument.kind !== "scalar") return null;
+        children.push({ role: { role: "argument", index }, node: argument.expression });
+      }
+      return children;
+    }
+    default: return null;
+  }
+};
+
+export type ScalarInspectionFrame = {
+  observe: (node: TypedScalarExpression, evaluation: ScalarEvaluation) => void;
+  finish: (published: ScalarEvaluation) => ScalarInspectionResult | null;
+};
+
+export type ScalarInspectionCapture = {
+  frame: (owner: { bindingId: string; sourceOrder: number; versionId?: string; statementId?: string },
+    node: TypedScalarExpression) => ScalarInspectionFrame | undefined;
+  accept: (frame: ScalarInspectionFrame, stable: boolean) => void;
+  result: (published?: ScalarEvaluation) => ScalarInspectionResult | undefined;
+};
+
+export const createScalarInspectionCapture = (selector: ScalarInspectionSelector): ScalarInspectionCapture => {
+  let accepted: ScalarInspectionFrame | undefined;
+  const unavailable = { selector, status: "unavailable", reason: "not-provable" } as const;
+  return {
+    frame: (owner, root) => {
+      if (owner.bindingId !== selector.bindingId || owner.sourceOrder !== selector.sourceOrder ||
+          (selector.mode === "ordered" &&
+            (owner.versionId !== selector.versionId || owner.statementId !== selector.statementId))) return undefined;
+      accepted = undefined;
+      if (!sameSpan(root.span, selector.rootSpan)) return undefined;
+
+      // Index only this owner. Parent paths are not copied during discovery.
+      const childrenByNode = new Map<TypedScalarExpression, readonly Child[]>();
+      const pending = [root];
+      while (pending.length) {
+        const node = pending.pop()!;
+        if (childrenByNode.size >= MAX_NODES || childrenByNode.has(node) || !spanValid(node.span) ||
+            node.span.start < root.span.start || node.span.end > root.span.end) return undefined;
+        const children = childrenFor(node);
+        if (!children || children.some(child => child.node.span.start < node.span.start ||
+            child.node.span.end > node.span.end)) return undefined;
+        childrenByNode.set(node, children);
+        if (childrenByNode.size + pending.length + children.length > MAX_NODES) return undefined;
+        for (const child of children) pending.push(child.node);
+      }
+      let target = root;
+      for (const role of selector.targetPath) {
+        const child = childrenByNode.get(target)?.find(candidate => sameRole(candidate.role, role));
+        if (!child) return undefined;
+        target = child.node;
+      }
+      if (!sameSpan(target.span, selector.targetSpan)) return undefined;
+      const values = new Map<TypedScalarExpression, Value>();
+      let retained = 0;
+      let invalid = false;
+      return {
+        observe: (node, evaluation) => {
+          if (invalid) return;
+          const value = valueFor(evaluation, node);
+          if (!value || !childrenByNode.has(node) || values.has(node)) { invalid = true; return; }
+          retained += valueBytes(value) + (values.size ? 1 : 2);
+          if (retained > MAX_BYTES) { invalid = true; return; }
+          values.set(node, value);
+        },
+        finish: (published) => {
+          const ownerRoot = values.get(root);
+          if (invalid || !ownerRoot || published.status !== "ok" ||
+              published.type.kind !== ownerRoot.kind || !sameValue(ownerRoot, published.value)) return null;
+
+          const rows: ScalarInspectionNode[] = [];
+          type Row = { node: TypedScalarExpression; parent: Row | null; role?: ScalarInspectionRole; depth: number; pathBytes: number };
+          const work: Row[] = [{ node: target, parent: null, depth: 0, pathBytes: 2 }];
+          let bytes = resultShellBytes(selector, ownerRoot);
+          while (work.length) {
+            const row = work.pop()!;
+            const value = values.get(row.node);
+            if (!value || rows.length >= MAX_NODES) return null;
+            bytes += (rows.length ? 1 : 0) + rowBytes(row.pathBytes, value);
+            if (bytes > MAX_BYTES) return null;
+            const path: ScalarInspectionRole[] = [];
+            for (let current: Row | null = row; current?.role; current = current.parent) path.push(current.role);
+            path.reverse();
+            rows.push({ path, span: row.node.span, value });
+            const children = childrenByNode.get(row.node)!;
+            let reached = children.length;
+            if (row.node.kind === "binary" && (row.node.operator === "&&" || row.node.operator === "||")) {
+              const left = values.get(row.node.left);
+              if (!left || left.kind !== "boolean") return null;
+              if (left.value === (row.node.operator === "||")) {
+                if (values.has(row.node.right)) return null;
+                reached = 1;
+              }
+            }
+            for (let i = reached - 1; i >= 0; i--) {
+              const child = children[i]!;
+              work.push({
+                node: child.node, parent: row, role: child.role, depth: row.depth + 1,
+                pathBytes: appendedRoleBytes(row.pathBytes, child.role, row.depth)
+              });
+            }
+          }
+          const result = { selector, status: "ok", ownerRoot, nodes: rows } as const;
+          return new TextEncoder().encode(JSON.stringify(result)).length <= MAX_BYTES ? result : null;
+        }
+      };
+    },
+    accept: (frame, stable) => { accepted = stable ? frame : undefined; },
+    result: (published) => (published && accepted?.finish(published)) ||
+      (unavailableBytes(selector) <= MAX_BYTES &&
+        new TextEncoder().encode(JSON.stringify(unavailable)).length <= MAX_BYTES ? unavailable : undefined)
+  };
+};
+
+export const sameScalarInspectionSelector = (
+  left: ScalarInspectionSelector | undefined, right: ScalarInspectionSelector | undefined
+): boolean =>
+  left === right || !!left && !!right &&
+  left.mode === right.mode && left.bindingId === right.bindingId && left.sourceOrder === right.sourceOrder &&
+  sameSpan(left.rootSpan, right.rootSpan) && sameSpan(left.targetSpan, right.targetSpan) &&
+  (left.mode !== "ordered" || right.mode === "ordered" &&
+    left.versionId === right.versionId && left.statementId === right.statementId) &&
+  left.targetPath.length === right.targetPath.length &&
+  left.targetPath.every((role, index) => sameRole(role, right.targetPath[index]!));
+
+const valueValid = (value: unknown): value is Value => {
+  if (!keys(value, ["kind", "value"])) return false;
+  if (value.kind === "boolean") return typeof value.value === "boolean";
+  if (value.kind === "string") return typeof value.value === "string";
+  return value.kind === "number" && typeof value.value === "number" && Number.isFinite(value.value);
+};
+
+export const parseScalarInspectionResult = (value: unknown): ScalarInspectionResult | undefined => {
+  if (keys(value, ["selector", "status", "reason"])) {
+    const { selector, status, reason } = value;
+    if (status !== "unavailable" || reason !== "not-provable" || !isScalarInspectionSelector(selector)) return undefined;
+    return unavailableBytes(selector) <= MAX_BYTES && new TextEncoder().encode(JSON.stringify(value)).length <= MAX_BYTES
+      ? { selector, status, reason } : undefined;
+  }
+  if (!keys(value, ["selector", "status", "ownerRoot", "nodes"])) return undefined;
+  const { selector, status, ownerRoot, nodes } = value;
+  if (status !== "ok" || !isScalarInspectionSelector(selector) || !valueValid(ownerRoot) ||
+      !Array.isArray(nodes) || !nodes.length || nodes.length > MAX_NODES) return undefined;
+  let bytes = resultShellBytes(selector, ownerRoot);
+  const seen = new Set<string>();
+  const retained: ScalarInspectionNode[] = [];
+  for (const node of nodes) {
+    if (!keys(node, ["path", "span", "value"]) || !spanValid(node.span) ||
+        node.span.start < selector.targetSpan.start || node.span.end > selector.targetSpan.end ||
+        !valueValid(node.value) || !Array.isArray(node.path) || node.path.length >= MAX_NODES) return undefined;
+    let pathBytes = 2;
+    for (let index = 0; index < node.path.length; index++) {
+      const role = node.path[index];
+      if (!roleValid(role)) return undefined;
+      pathBytes = appendedRoleBytes(pathBytes, role, index);
+      if (pathBytes > MAX_BYTES) return undefined;
+    }
+    bytes += (retained.length ? 1 : 0) + rowBytes(pathBytes, node.value);
+    if (bytes > MAX_BYTES) return undefined;
+    const path: ScalarInspectionRole[] = [];
+    const codes: string[] = [];
+    for (const role of node.path as ScalarInspectionRole[]) {
+      path.push(role);
+      codes.push(role.role === "argument" ? `argument:${role.index}` : role.role);
+    }
+    const identity = codes.join("/");
+    if (seen.has(identity) || (!path.length
+      ? retained.length > 0 || !sameSpan(node.span, selector.targetSpan)
+      : retained.length === 0 || !seen.has(codes.slice(0, -1).join("/")))) return undefined;
+    seen.add(identity);
+    retained.push({ path, span: node.span, value: node.value });
+  }
+  const result = { selector, status, ownerRoot, nodes: retained } as const;
+  return new TextEncoder().encode(JSON.stringify(result)).length <= MAX_BYTES ? result : undefined;
+};

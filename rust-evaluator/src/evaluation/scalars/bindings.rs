@@ -1,5 +1,6 @@
 //! Runtime evaluation for an already-resolved nui1 scalar program.
 
+use super::inspection::{InspectionFrame, InspectionSelector};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -348,11 +349,14 @@ fn record_type_identity_matches(
 type BindingEvaluationFrame<'a> = (
     &'a ValidatedScalarProgramStatement,
     Option<ExpressionEvaluation<'a>>,
+    Option<InspectionFrame>,
 );
 
 pub(crate) struct ScalarBindingResolver<'a> {
     geometry_requests: super::geometry_builtin_runtime::GeometryMaterializationRequests,
     suspended_frames: RefCell<Option<Vec<BindingEvaluationFrame<'a>>>>,
+    inspection_selector: Option<&'a InspectionSelector>,
+    inspection: RefCell<Option<InspectionFrame>>,
 
     program: &'a ValidatedScalarProgram,
     statement_by_binding_id: HashMap<&'a str, &'a ValidatedScalarProgramStatement>,
@@ -413,6 +417,8 @@ impl<'a> ScalarBindingResolver<'a> {
             program,
             geometry_requests: Default::default(),
             suspended_frames: RefCell::new(None),
+            inspection_selector: None,
+            inspection: RefCell::new(None),
             statement_by_binding_id,
             cache: RefCell::new(HashMap::new()),
             in_progress: RefCell::new(HashSet::new()),
@@ -425,6 +431,18 @@ impl<'a> ScalarBindingResolver<'a> {
             #[cfg(test)]
             started_bindings: RefCell::new(HashMap::new()),
         }
+    }
+
+    pub(crate) fn with_inspection(mut self, selector: Option<&'a InspectionSelector>) -> Self {
+        self.inspection_selector = selector;
+        self
+    }
+
+    pub(crate) fn inspected_owner(&self, evaluation: &Value) -> Option<Value> {
+        self.inspection
+            .borrow()
+            .as_ref()?
+            .result(self.inspection_selector?, evaluation)
     }
 
     /// Resolves `binding_id` against `state`'s current (possibly still
@@ -488,6 +506,16 @@ impl<'a> ScalarBindingResolver<'a> {
                     .entry(statement.binding_id.clone())
                     .or_default() += 1;
             }
+            let capture = self
+                .inspection_selector
+                .filter(|selector| {
+                    selector.binding_id == statement.binding_id
+                        && selector.source_order == statement.source_order
+                })
+                .and_then(|selector| {
+                    self.inspection.borrow_mut().take();
+                    InspectionFrame::new(selector, statement.initializer.as_ref().ok()?)
+                });
             (
                 statement,
                 statement
@@ -495,6 +523,7 @@ impl<'a> ScalarBindingResolver<'a> {
                     .as_ref()
                     .ok()
                     .map(ExpressionEvaluation::new),
+                capture,
             )
         };
         self.in_progress.borrow_mut().insert(binding_id.to_owned());
@@ -504,7 +533,7 @@ impl<'a> ScalarBindingResolver<'a> {
             .take()
             .unwrap_or_else(|| vec![frame(statement)]);
         loop {
-            let (statement, expression) = frames
+            let (statement, expression, capture) = frames
                 .last_mut()
                 .expect("root frame remains until completion");
             let environment = ResolvingEnvironment {
@@ -517,7 +546,13 @@ impl<'a> ScalarBindingResolver<'a> {
                 record_map_context: None,
             };
             let evaluation = if let Some(expression) = expression {
-                expression.resume(&environment)
+                if let Some(capture) = capture.as_mut() {
+                    expression.resume_with_observer(&environment, &mut |node, evaluation| {
+                        capture.observe(node, evaluation);
+                    })
+                } else {
+                    expression.resume(&environment)
+                }
             } else {
                 Some(ScalarEvaluation::Error {
                     r#type: statement.declared_type.clone(),
@@ -559,6 +594,13 @@ impl<'a> ScalarBindingResolver<'a> {
                 self.cache
                     .borrow_mut()
                     .insert(statement.binding_id.clone(), evaluation.clone());
+                if matches!(evaluation, ScalarEvaluation::Ok { .. }) {
+                    if let Some(capture) = capture.take() {
+                        #[cfg(test)]
+                        super::inspection::record_test_count(2);
+                        *self.inspection.borrow_mut() = Some(capture);
+                    }
+                }
             }
             frames.pop();
             if frames.is_empty() {

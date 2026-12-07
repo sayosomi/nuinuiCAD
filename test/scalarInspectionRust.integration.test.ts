@@ -1,0 +1,125 @@
+import { isAbsolute } from "node:path";
+import { describe, expect, inject, it } from "vitest";
+import { queryDslEvaluationResult, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
+import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
+import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
+
+describe("#1939 selected scalar inspection through production Rust stdio", () => {
+  it.each([false, true])("captures reached typed nodes without changing canonical output (ordered=%s)", async ordered => {
+    const lines = [
+      "nui 1", "const a: number = 100", "const b: number = 125",
+      ...(ordered ? [
+        "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+        "  next total = total + 1", "}"
+      ] : []),
+      "const result: number = abs(a - b)"
+    ];
+    const ownerLine = lines.length - 1;
+    // Geometry demands the scalar before normal scalar finalization. This
+    // reaches the existing persistent ordinary resolver's suspend/resume path.
+    if (!ordered) lines.push("point P = coordinate(x: result, y: 0)");
+    const fixture = fixtureFromSource(lines.join("\n"));
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const target = queryDslEvaluationResult(doc, { line: ownerLine, character: 7 })!;
+    expect(target.requiresExecutionOrdering).toBe(ordered);
+    const proof = target.owner;
+    const version = doc.bindingVersions!.versionsById.get(proof.versionId)!;
+    const address = {
+      bindingId: proof.bindingId, sourceOrder: version.sourceOrder, rootSpan: { start: 23, end: 33 },
+      targetPath: [], targetSpan: { start: 23, end: 33 }
+    };
+    const selector: ScalarInspectionSelector = ordered
+      ? { ...address, mode: "ordered", versionId: proof.versionId, statementId: proof.statementId }
+      : { ...address, mode: "ordinary" };
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: selector });
+    expect(Boolean(input.bindingVersions)).toBe(ordered);
+    expect(Boolean(input.scalarProgram)).toBe(!ordered);
+    expect(input.inspectionSelector).toEqual(selector);
+
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) {
+      throw new Error("The selected suite requires its immutable prebuilt evaluation_stdio");
+    }
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try {
+      const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      expect(baseline).not.toHaveProperty("inspectionResult");
+      for (const malformed of [null, { ...selector, extra: true }, { ...selector, targetPath: [{ role: "argument", index: -1 }] }]) {
+        const response = await rust.evaluateInput({ ...input, inspectionSelector: malformed as unknown as ScalarInspectionSelector });
+        expect(response).not.toHaveProperty("inspectionResult");
+        expect(response).toEqual(baseline);
+      }
+      if (!ordered) expect(baseline.computedGeometry).toContainEqual(expect.objectContaining({
+        kind: "point", name: "P", x: 25, y: 0
+      }));
+      const inspected = await rust.evaluateInput(input);
+      const { inspectionResult, ...canonical } = inspected;
+      expect(canonical).toEqual(baseline);
+      const expected: Extract<ScalarInspectionResult, { status: "ok" }> = {
+        status: "ok", selector, ownerRoot: { kind: "number", value: 25 },
+        nodes: [
+          { path: [], span: { start: 23, end: 33 }, value: { kind: "number", value: 25 } },
+          { path: [{ role: "argument", index: 0 }], span: { start: 27, end: 32 }, value: { kind: "number", value: -25 } },
+          { path: [{ role: "argument", index: 0 }, { role: "left" }], span: { start: 27, end: 28 }, value: { kind: "number", value: 100 } },
+          { path: [{ role: "argument", index: 0 }, { role: "right" }], span: { start: 31, end: 32 }, value: { kind: "number", value: 125 } }
+        ]
+      };
+      expect(inspectionResult).toEqual(expected);
+      expect(evaluationPayloadToResult(inspected).inspectionResult).toEqual(expected);
+      const corrupted = { ...expected, status: "ok" as const, nodes: [...expected.nodes, expected.nodes[0]!] };
+      expect(evaluationPayloadToResult({ ...inspected, inspectionResult: corrupted }).inspectionResult).toBeUndefined();
+      expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: selector }).inspectionResult)
+        .toEqual(expected);
+      const operand = {
+        ...selector,
+        targetPath: [{ role: "argument", index: 0 }, { role: "left" }],
+        targetSpan: { start: 27, end: 28 }
+      };
+      const actualOperand = (await rust.evaluateInput({ ...input, inspectionSelector: operand as ScalarInspectionSelector })).inspectionResult;
+      expect(actualOperand?.status).toBe("ok");
+      if (actualOperand?.status === "ok") expect(actualOperand.nodes.map(row => row.value.value)).toEqual([100]);
+      for (const extra of [{ extra: true }, { "\n": '"\\\n'.repeat(67_000) }]) {
+        const malformedRole = {
+          ...operand, targetPath: [{ role: "argument", index: 0 }, { role: "left", ...extra }]
+        };
+        const rejectedRole = await rust.evaluateInput({
+          ...input, inspectionSelector: malformedRole as unknown as ScalarInspectionSelector
+        });
+        expect.soft(rejectedRole).not.toHaveProperty("inspectionResult");
+        expect.soft(rejectedRole).toEqual(baseline);
+      }
+      const wrongMode: ScalarInspectionSelector = ordered
+        ? { ...address, mode: "ordinary" }
+        : { ...address, mode: "ordered", versionId: proof.versionId, statementId: proof.statementId };
+      const rejected = await rust.evaluateInput({ ...input, inspectionSelector: wrongMode });
+      expect(rejected.inspectionResult).toEqual({ selector: wrongMode, status: "unavailable", reason: "not-provable" });
+    } finally {
+      rust.dispose();
+    }
+  }, 90_000);
+});
+
+it.each([false, true])("#1939 Rust short circuit publishes the right side only if executed (%s)", async left => {
+  const fixture = fixtureFromSource(`nui 1\nconst left: boolean = ${left}\nconst result: boolean = left and (2 < 3)`);
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  const queried = queryDslEvaluationResult(doc, { line: 2, character: 29 });
+  expect(queried?.selector?.targetPath).toEqual([]);
+  const input = buildRustEvaluationInput(fixture.elements, { ...optionsFor(fixture), inspectionSelector: queried!.selector });
+  const path = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof path !== "string" || !isAbsolute(path)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: path });
+  try {
+    const result = (await rust.evaluateInput(input)).inspectionResult;
+    expect(result?.status).toBe("ok");
+    if (result?.status !== "ok") throw new Error("No inspected Rust nodes");
+    expect(result.nodes.map(row => row.value.value)).toEqual(left ? [true, true, true, true, 2, 3] : [false, false]);
+    expect(result.nodes.some(row => row.path[0]?.role === "right")).toBe(left);
+  } finally {
+    rust.dispose();
+  }
+});

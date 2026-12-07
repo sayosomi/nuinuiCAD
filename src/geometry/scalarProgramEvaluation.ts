@@ -1,3 +1,4 @@
+import type { ScalarInspectionCapture } from "../scalars/scalarInspection";
 import type { CadElement, ComputedGeometry, ElementId } from "../types/geometry";
 import type { ComputedGeometryValue } from "./evaluationTypes";
 import { geometryValuePoint } from "./geometryValueKernels";
@@ -629,7 +630,8 @@ export const resolveDocumentGeometryTarget = (
  */
 export const createDocumentScalarBindingResolver = (
   program: ScalarProgram,
-  geometry?: DocumentGeometryRuntime
+  geometry?: DocumentGeometryRuntime,
+  inspection?: ScalarInspectionCapture
 ): ScalarBindingResolver => {
   const resolveGeometryCollectionLength = geometry
     ? (collectionValueId: string): number | undefined => {
@@ -664,7 +666,8 @@ export const createDocumentScalarBindingResolver = (
     resolveGeometryTarget,
     resolveGeometryCollectionLength,
     resolveGeometryCollectionEndpoint,
-    geometry?.serviceGeometryDemand
+    geometry?.serviceGeometryDemand,
+    inspection
   );
   const collectionResolver = evaluator.collectionResolver;
   const environmentFor: (sourceOrder: number) => ScalarEvaluationEnvironment = (sourceOrder) => ({
@@ -702,7 +705,8 @@ export const createDocumentLinearScalarBindingResolver = (
   geometry?: DocumentGeometryRuntime,
   collectionValues?: readonly ScalarProgramCollection[],
   getDependencyExecutionPositionByVersionId?: () => ReadonlyMap<string, number>,
-  getEarlyDependencyVersionIds?: () => ReadonlySet<string>
+  getEarlyDependencyVersionIds?: () => ReadonlySet<string>,
+  inspection?: ScalarInspectionCapture
 ): LinearScalarBindingResolver => {
   const resolveGeometryCollectionLength = geometry
     ? (collectionValueId: string): number | undefined => {
@@ -753,7 +757,8 @@ export const createDocumentLinearScalarBindingResolver = (
     resolveGeometryCollectionLength,
     resolveGeometryCollectionEndpoint,
     getEarlyDependencyVersionIds,
-    geometry?.serviceGeometryDemand
+    geometry?.serviceGeometryDemand,
+    inspection
   );
   const collectionResolver = createScalarProgramCollectionResolver(
     { collectionValues },

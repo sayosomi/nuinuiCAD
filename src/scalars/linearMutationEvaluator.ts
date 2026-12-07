@@ -1,3 +1,4 @@
+import type { ScalarInspectionCapture } from "./scalarInspection";
 // Incremental Task 31/33 mutation evaluator. It consumes Task 30's completed
 // graph and runtime Task 25 statement-branch results. Frame prerequisite
 // lookup can evaluate compiler-provided scalar guards in the current frame;
@@ -178,7 +179,8 @@ export const createIncrementalLinearMutationEvaluator = (
   resolveCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined,
   resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver,
   getEarlyDependencyVersionIds?: () => ReadonlySet<BindingVersionId>,
-  serviceGeometryDemand?: GeometryMaterializationService
+  serviceGeometryDemand?: GeometryMaterializationService,
+  inspection?: ScalarInspectionCapture
 ): IncrementalLinearMutationEvaluator => {
   const evaluateTypedExpression: typeof import("./expressionEvaluator").evaluateTypedExpression = (expression, environment) =>
     evaluateTypedExpressionWithGeometryDemands(expression, environment, serviceGeometryDemand);
@@ -438,10 +440,15 @@ export const createIncrementalLinearMutationEvaluator = (
       });
       return;
     }
+    const capture = inspection && version.kind === "declare" && !version.control.ownerChain.length &&
+      version.initialState.kind !== "poisoned" && version.initializer
+      ? inspection.frame({ bindingId: version.bindingId, sourceOrder: version.sourceOrder, versionId: version.id, statementId: statementIdFor(version) }, version.initializer)
+      : undefined;
     const evaluation = version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
       : resultForDeclaredType(evaluateTypedExpression(version.initializer, {
         lookupBinding: resolveCurrent,
+        ...(capture ? { onExpressionEvaluated: capture.observe } : {}),
         ...(collectionResolver ? collectionResolver.environmentFor(version.sourceOrder) : {}),
         ...(resolveCollectionLength ? {
           lookupCollectionLength: (collectionValueId: string) =>
@@ -465,6 +472,7 @@ export const createIncrementalLinearMutationEvaluator = (
       versionId: version.id, statementId: statementIdFor(version), bindingId: version.bindingId,
       status: evaluation.status === "error" ? "poisoned" : "executed", evaluation
     });
+    if (capture) inspection?.accept(capture, evaluation.status === "ok");
   };
 
   const dependencyScopeIsLive = (version: BindingVersion): boolean => {

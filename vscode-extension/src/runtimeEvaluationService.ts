@@ -1,3 +1,5 @@
+import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { isScalarInspectionSelector, sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   evaluateElementsReference
@@ -41,6 +43,7 @@ export type NuiRuntimeEvaluationRequest = {
   documentVersion: number;
   source: SourceSnapshot;
   session: NuiLanguageSession;
+  inspectionSelector?: ScalarInspectionSelector;
   isCancelled?: () => boolean;
 };
 
@@ -53,6 +56,7 @@ type CapturedDocument = {
   proof: NuiRuntimeEvaluationProof;
   compiled: LastGoodDslDocument;
   session: NuiLanguageSession;
+  inspectionSelector?: ScalarInspectionSelector;
 };
 
 type CachedDocument = {
@@ -79,7 +83,8 @@ const sameProof = (left: NuiRuntimeEvaluationProof, right: NuiRuntimeEvaluationP
   left.compiledDocumentRevision === right.compiledDocumentRevision;
 
 const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): boolean =>
-  left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof);
+  left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof) &&
+  sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector);
 
 const mustFailClosedAfterRustError = (
   scalarProgram: ReturnType<typeof buildEvaluationOptions>["scalarProgram"],
@@ -162,6 +167,7 @@ export class NuiRuntimeEvaluationService {
       return undefined;
     }
 
+    if (request.inspectionSelector !== undefined && !isScalarInspectionSelector(request.inspectionSelector)) return undefined;
     const semantic = request.session.runtimeEvaluationSnapshot();
     if (!semantic ||
       semantic.sourceRevision !== request.source.sourceRevision ||
@@ -178,7 +184,8 @@ export class NuiRuntimeEvaluationService {
         compiledDocumentRevision: semantic.compiledDocumentRevision
       },
       compiled: semantic.compiled,
-      session: request.session
+      session: request.session,
+      ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {})
     };
   }
 
@@ -199,26 +206,38 @@ export class NuiRuntimeEvaluationService {
 
   private async evaluateCaptured(captured: CapturedDocument): Promise<EvaluationAttempt | undefined> {
     const elements = captured.compiled.document.elements;
-    const options = buildEvaluationOptions({
+    const baseOptions = buildEvaluationOptions({
       compiledDocument: captured.compiled,
       evaluationLimitIndex: captured.compiled.document.evaluationLimitIndex
     });
+    const selector = captured.inspectionSelector;
+    const options = selector ? { ...baseOptions, inspectionSelector: selector } : baseOptions;
     const prepared = prepareRustEvaluation(elements, options);
+    const accepts = (evaluation: EvaluationResult) => !selector ||
+      sameScalarInspectionSelector(selector, evaluation.inspectionResult?.selector);
 
     if (!prepared.rustEligible) {
+      const mode = options.bindingVersions?.requiresExecutionOrdering === true ? "ordered" : "ordinary";
+      if (selector && selector.mode !== mode) return undefined;
+      const evaluation = evaluateElementsReference(elements, options);
+      if (!accepts(evaluation)) return undefined;
       return {
-        evaluation: evaluateElementsReference(elements, options),
+        evaluation,
         source: "reference",
         rustEligible: false
       };
     }
 
+    const mode = prepared.input.bindingVersions ? "ordered" : prepared.input.scalarProgram ? "ordinary" : undefined;
+    if (selector && (selector.mode !== mode || !sameScalarInspectionSelector(selector, prepared.input.inspectionSelector))) return undefined;
     const transport: RustEvaluationTransport = async (input) =>
       this.dependencies.rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
 
     try {
+      const evaluation = await evaluatePreparedRust(prepared, transport);
+      if (!accepts(evaluation)) return undefined;
       return {
-        evaluation: await evaluatePreparedRust(prepared, transport),
+        evaluation,
         source: "rust",
         rustEligible: true
       };
@@ -227,7 +246,7 @@ export class NuiRuntimeEvaluationService {
       // failures may use the TypeScript reference path, while scalar-program
       // or scalar-output failures must fail closed rather than inventing
       // current runtime values.
-      if (mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
+      if (selector || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
       return {
         evaluation: evaluateElementsReference(elements, options),
         source: "fallback",

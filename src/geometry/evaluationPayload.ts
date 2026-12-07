@@ -1,3 +1,5 @@
+import { parseScalarInspectionResult } from "../scalars/scalarInspection";
+import type { ScalarInspectionResult } from "@nuinuicad/nui-language";
 import type {
   DrawingModifierFill,
   ComputedGeometry,
@@ -303,6 +305,7 @@ export type EvaluationPayload = {
   /** Task 25: `forGroup` ids whose generated-result presentation is enabled. */
   forGroupEffectiveShowGeneratedIds?: ElementId[];
   /** Task 21: Rust && TypeScript share this JSON-friendly binding output. */
+  inspectionResult?: ScalarInspectionResult;
   computedScalarBindings?: ScalarBindingEvaluationPayload[];
   computedScalarBindingVersions?: ScalarBindingVersionEvaluationPayload[];
 };
@@ -357,6 +360,7 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
       moduleParameterOccurrences: Array.from(result.moduleParameterOccurrences, ([bindingKey, elementId]) => ({ bindingKey, elementId }))
     } : {}),
     forGroupEffectiveShowGeneratedIds: Array.from(result.forGroupEffectiveShowGeneratedIds ?? []),
+    ...(result.inspectionResult ? { inspectionResult: result.inspectionResult } : {}),
     computedScalarBindings: result.computedScalarBindings
       ? Array.from(result.computedScalarBindings, ([bindingId, evaluation]) => ({ bindingId, evaluation }))
       : undefined,
@@ -366,9 +370,15 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
   };
 };
 
+const inspectionFieldFor = (input: unknown): { inspectionResult?: ScalarInspectionResult } => {
+  const inspectionResult = parseScalarInspectionResult(input);
+  return inspectionResult ? { inspectionResult } : {};
+};
+
 export const evaluationPayloadToResult = (
   payload: EvaluationPayload
 ): EvaluationResultWithDrawingModifierInspection => ({
+  ...inspectionFieldFor(payload.inspectionResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
   mirrorCopyPreviews: new Map((payload.mirrorCopyPreviews ?? []).map(({ elementId, preview }) => [elementId, preview])),
   transformationStageGeometry: new Map(

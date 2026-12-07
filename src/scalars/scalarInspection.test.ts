@@ -1,0 +1,286 @@
+import { describe, expect, it, vi } from "vitest";
+import { queryDslEvaluationResult, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
+import { evaluationResultToPayload } from "../geometry/evaluationPayload";
+import { createLazyScalarProgramEvaluator } from "./declarationEvaluator";
+import * as inspection from "./scalarInspection";
+import { isScalarInspectionSelector, parseScalarInspectionResult } from "./scalarInspection";
+import { fixtureFromSource, optionsFor } from "../../test/evaluationParitySupport";
+
+const sourceFor = (ordered: boolean) => [
+  "nui 1",
+  "const a: number = 100",
+  "const b: number = 125",
+  ...(ordered ? [
+    "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+    "  next total = total + 1",
+    "}"
+  ] : []),
+  "const result: number = abs(a - b)"
+].join("\n");
+
+describe("#1939 actual selected scalar evaluation", () => {
+  it.each([false, true])("publishes only values produced by the selected subtree (ordered=%s)", ordered => {
+    const source = sourceFor(ordered);
+    const fixture = fixtureFromSource(source);
+    const compiled = fixture.compiled!.doc;
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const options = optionsFor(fixture);
+    expect(Boolean(options.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+    const known = queryDslEvaluationResult(compiled, { line: source.split("\n").length - 1, character: 7 });
+    expect(known).not.toBeNull();
+    const proof = known!.owner;
+    const version = compiled.bindingVersions!.versionsById.get(proof.versionId);
+    expect(version?.kind).toBe("declare");
+    if (!version || version.kind !== "declare" || !version.initializer) throw new Error("No compiled initializer");
+    const canonical = evaluateElementsReference(fixture.elements, options);
+    const expectedRoot = { kind: "number", value: 25 };
+    expect(canonical.computedScalarBindings?.get(proof.bindingId)).toMatchObject({
+      status: "ok", value: expectedRoot
+    });
+    if (ordered) expect(canonical.computedScalarBindingVersions?.get(proof.versionId)).toMatchObject({
+      status: "executed", statementId: proof.statementId, bindingId: proof.bindingId,
+      evaluation: { status: "ok", value: expectedRoot }
+    });
+    expect(evaluationResultToPayload(canonical)).not.toHaveProperty("inspectionResult");
+
+    const rootSpan = { start: 23, end: 33 };
+    const address = {
+      bindingId: proof.bindingId, sourceOrder: version.sourceOrder, rootSpan,
+      targetPath: [], targetSpan: rootSpan
+    };
+    const selector: ScalarInspectionSelector = ordered
+      ? { ...address, mode: "ordered", versionId: proof.versionId, statementId: proof.statementId }
+      : { ...address, mode: "ordinary" };
+    const inspected = evaluateElementsReference(fixture.elements, { ...options, inspectionSelector: selector });
+    const { inspectionResult, ...ordinary } = evaluationResultToPayload(inspected);
+    expect(ordinary).toEqual(evaluationResultToPayload(canonical));
+    expect(inspectionResult).toMatchObject({
+      status: "ok", selector, ownerRoot: expectedRoot, nodes: [
+        { path: [], span: { start: 23, end: 33 }, value: expectedRoot },
+        { path: [{ role: "argument", index: 0 }], span: { start: 27, end: 32 }, value: { kind: "number", value: -25 } },
+        { path: [{ role: "argument", index: 0 }, { role: "left" }], span: { start: 27, end: 28 }, value: { kind: "number", value: 100 } },
+        { path: [{ role: "argument", index: 0 }, { role: "right" }], span: { start: 31, end: 32 }, value: { kind: "number", value: 125 } }
+      ]
+    });
+
+    const argument = { role: "argument", index: 0 } as const;
+    const leftOperand = {
+      ...selector, targetPath: [argument, { role: "left" as const }], targetSpan: { start: 27, end: 28 }
+    };
+    const left = evaluateElementsReference(fixture.elements, { ...options, inspectionSelector: leftOperand });
+    expect(left.inspectionResult).toMatchObject({
+      status: "ok", ownerRoot: expectedRoot, nodes: [
+        { path: [], span: { start: 27, end: 28 }, value: { kind: "number", value: 100 } }
+      ]
+    });
+    const stale = { ...leftOperand, targetSpan: { start: 31, end: 32 } };
+    const refused = evaluateElementsReference(fixture.elements, { ...options, inspectionSelector: stale });
+    expect(refused.inspectionResult).toEqual({ selector: stale, status: "unavailable", reason: "not-provable" });
+  });
+
+  it("does not record the unexecuted side of a short circuit", () => {
+    const source = "nui 1\nconst left: boolean = false\nconst result: boolean = left and (2 < 3)";
+    const fixture = fixtureFromSource(source);
+    const compiled = fixture.compiled!.doc;
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const proof = queryDslEvaluationResult(compiled, { line: 2, character: 7 })!.owner;
+    const version = compiled.bindingVersions!.versionsById.get(proof.versionId)!;
+    const rootSpan = { start: 24, end: 40 };
+    const selector: ScalarInspectionSelector = {
+      mode: "ordinary", bindingId: proof.bindingId, sourceOrder: version.sourceOrder,
+      rootSpan, targetPath: [], targetSpan: rootSpan
+    };
+    const inspected = evaluateElementsReference(fixture.elements, { ...optionsFor(fixture), inspectionSelector: selector });
+    expect(inspected.inspectionResult).toMatchObject({
+      status: "ok", nodes: [
+        { path: [], span: rootSpan, value: { kind: "boolean", value: false } },
+        { path: [{ role: "left" }], span: { start: 24, end: 28 }, value: { kind: "boolean", value: false } }
+      ]
+    });
+  });
+});
+
+it("#1939 fails closed for noncanonical selectors or malformed and over-budget results", () => {
+  const selector: ScalarInspectionSelector = {
+    mode: "ordinary", bindingId: "owner", sourceOrder: 0, rootSpan: { start: 1, end: 4 },
+    targetPath: [], targetSpan: { start: 1, end: 4 }
+  };
+  const node = { path: [], span: selector.targetSpan, value: { kind: "number", value: 0 } };
+  const result = { selector, status: "ok", ownerRoot: node.value, nodes: [node] };
+  expect(isScalarInspectionSelector(selector)).toBe(true);
+  expect(parseScalarInspectionResult(result)).toEqual(result);
+  for (const rejected of [
+    { ...selector, extra: true },
+    { ...selector, rootSpan: { start: -1, end: 4 } },
+    { ...selector, targetPath: [{ role: "argument", index: -1 }] },
+    { ...selector, targetPath: [{ role: "left", index: 0 }] },
+    { ...selector, bindingId: "系".repeat(200_000) }
+  ]) expect(isScalarInspectionSelector(rejected)).toBe(false);
+  for (const rejected of [
+    { ...result, nodes: [] },
+    { ...result, nodes: [node, node] },
+    { ...result, nodes: [{ ...node, span: { start: 2, end: 4 } }] },
+    { ...result, nodes: [{ ...node, value: { kind: "number", value: Infinity } }] },
+    { ...result, nodes: [{ ...node, value: { kind: "string", value: "系".repeat(200_000) } }] },
+    { ...result, status: "unavailable", reason: "not-provable" }
+  ]) expect(parseScalarInspectionResult(rejected)).toBeUndefined();
+});
+
+it.each([false, true])("#1939 only executes one selected TypeScript observer, with no ordinary no-selector capture (%s)", ordered => {
+  const fixture = fixtureFromSource(sourceFor(ordered));
+  const options = optionsFor(fixture);
+  const compiled = fixture.compiled!.doc;
+  const proof = queryDslEvaluationResult(compiled, { line: sourceFor(ordered).split("\n").length - 1, character: 7 })!.owner;
+  const version = compiled.bindingVersions!.versionsById.get(proof.versionId)!;
+  const address = {
+    bindingId: proof.bindingId, sourceOrder: version.sourceOrder, rootSpan: { start: 23, end: 33 },
+    targetPath: [], targetSpan: { start: 23, end: 33 }
+  };
+  const selector: ScalarInspectionSelector = ordered
+    ? { ...address, mode: "ordered", versionId: proof.versionId, statementId: proof.statementId }
+    : { ...address, mode: "ordinary" };
+  const create = inspection.createScalarInspectionCapture;
+  const observed: number[] = [];
+  const startedOwners: string[] = [];
+  const promotions: boolean[] = [];
+  const spy = vi.spyOn(inspection, "createScalarInspectionCapture").mockImplementation(input => {
+    const producer = create(input);
+    return {
+      frame: (owner, node) => {
+        const frame = producer.frame(owner, node);
+        if (!frame) return undefined;
+        startedOwners.push(owner.bindingId);
+        return {
+          ...frame, observe: (actual, evaluation) => {
+            observed.push(actual.span.start);
+            frame.observe(actual, evaluation);
+          }
+        };
+      },
+      accept: (frame, stable) => {
+        promotions.push(stable);
+        producer.accept(frame, stable);
+      },
+      result: producer.result
+    };
+  });
+  try {
+    expect(evaluateElementsReference(fixture.elements, options).inspectionResult).toBeUndefined();
+    expect(spy).not.toHaveBeenCalled();
+    const result = evaluateElementsReference(fixture.elements, { ...options, inspectionSelector: selector }).inspectionResult;
+    expect(result?.status).toBe("ok");
+    expect(startedOwners).toEqual([proof.bindingId]);
+    expect(observed).toEqual([27, 31, 27, 23]);
+    expect(promotions).toEqual([true]);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("#1939 TypeScript discards transient frames before retrying the same selected owner", () => {
+  const source = [
+    "nui 1", "point P = coordinate(x: 17, y: 0)",
+    "const input: number = P.x", "const result: number = input"
+  ].join("\n");
+  const fixture = fixtureFromSource(source);
+  expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const compiled = fixture.compiled!.doc;
+  const proof = queryDslEvaluationResult(compiled, { line: 3, character: 7 })!.owner;
+  const version = compiled.bindingVersions!.versionsById.get(proof.versionId)!;
+  const rootSpan = { start: 23, end: 28 };
+  const selector: ScalarInspectionSelector = {
+    mode: "ordinary", bindingId: proof.bindingId, sourceOrder: version.sourceOrder,
+    rootSpan, targetPath: [], targetSpan: rootSpan
+  };
+  const capture = inspection.createScalarInspectionCapture(selector);
+  const promote = vi.spyOn(capture, "accept");
+  const now = vi.fn().mockReturnValueOnce({
+    status: "error", type: { kind: "number" }, issueCode: "evaluation-geometry-property-unavailable"
+  }).mockReturnValue({ status: "ok", type: { kind: "number" }, value: { kind: "number", value: 17 } });
+  const resolver = createLazyScalarProgramEvaluator(compiled.scalarProgram!, now, undefined, undefined, undefined, undefined, capture);
+  const first = resolver.resolve(proof.bindingId);
+  expect(first.status).toBe("error");
+  expect(capture.result(first)?.status).toBe("unavailable");
+  expect(promote.mock.calls.map(call => call[1])).toEqual([false]);
+  const next = resolver.resolve(proof.bindingId);
+  const result = capture.result(next);
+  expect(result?.status).toBe("ok");
+  if (result?.status === "ok") expect(result.nodes.map(row => row.value.value)).toEqual([17]);
+  expect(promote.mock.calls.map(call => call[1])).toEqual([false, true]);
+  resolver.resolve(proof.bindingId);
+  expect(now).toHaveBeenCalledTimes(2);
+  expect(promote).toHaveBeenCalledTimes(2);
+});
+
+it("#1939 a deep but valid binary chain is evaluated canonically even when full inspection exceeds its byte budget", () => {
+  const source = "nui 1\nconst result: number = " + Array.from({ length: 300 }, () => "1").join(" + ");
+  const fixture = fixtureFromSource(source);
+  expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const compiled = fixture.compiled!.doc;
+  const proof = queryDslEvaluationResult(compiled, { line: 1, character: 7 })!.owner;
+  const version = compiled.bindingVersions!.versionsById.get(proof.versionId)!;
+  const rootSpan = { start: 23, end: 23 + 4 * 300 - 3 };
+  const selector: ScalarInspectionSelector = {
+    mode: "ordinary", bindingId: proof.bindingId, sourceOrder: version.sourceOrder,
+    rootSpan, targetPath: [], targetSpan: rootSpan
+  };
+  const result = evaluateElementsReference(fixture.elements, { ...optionsFor(fixture), inspectionSelector: selector });
+  expect(result.computedScalarBindings?.get(proof.bindingId)).toMatchObject({ status: "ok", value: { value: 300 } });
+  expect(result.inspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
+});
+
+it("#1939 applies the conservative UTF-16 JSON bound to argument paths, selector echo, and escaped values", () => {
+  const budget = (item: unknown): number => {
+    if (typeof item === "string") return 2 + 6 * item.length;
+    if (typeof item === "number") return 32;
+    if (item === true) return 4;
+    if (item === false) return 5;
+    if (item === null) return 4;
+    if (Array.isArray(item)) return 2 + Math.max(0, item.length - 1) + item.reduce((size, child) => size + budget(child), 0);
+    const entries = Object.entries(item as object);
+    return 2 + Math.max(0, entries.length - 1) +
+      entries.reduce((size, [key, child]) => size + budget(key) + 1 + budget(child), 0);
+  };
+  const cap = 1_048_576;
+  const span = { start: 1, end: 4 };
+  const address: ScalarInspectionSelector = {
+    mode: "ordinary", bindingId: "owner", sourceOrder: 1, rootSpan: span, targetPath: [], targetSpan: span
+  };
+  const role = { role: "argument", index: 0 } as const;
+  expect(budget(role)).toBe(145);
+  const depth = Math.floor((cap - budget(address) + 1) / (budget(role) + 1));
+  const roles = (count: number) => ({ ...address, targetPath: Array(count).fill(role) });
+  expect(budget(roles(depth))).toBeLessThanOrEqual(cap);
+  expect(budget(roles(depth + 1))).toBeGreaterThan(cap);
+  expect(isScalarInspectionSelector(roles(depth))).toBe(true);
+  expect(isScalarInspectionSelector(roles(depth + 1))).toBe(false);
+
+  // Include a long, escaped ID to distinguish conservative echo accounting
+  // from counting the actual serialized selector length.
+  const selector = { ...address, bindingId: 'e"\\'.repeat(4_000) };
+  const resultFor = (text: string) => {
+    const value = { kind: "string", value: text } as const;
+    return { selector, status: "ok", ownerRoot: value, nodes: [{ path: [], span, value }] };
+  };
+  const max = Math.floor((cap - budget(resultFor(""))) / 12);
+  for (const count of [max, max + 1]) {
+    const text = "\n".repeat(count);
+    const envelope = resultFor(text);
+    expect(budget(envelope) <= cap).toBe(count === max);
+    expect(new TextEncoder().encode(JSON.stringify(envelope)).length).toBeLessThan(cap);
+    const captured = inspection.createScalarInspectionCapture(selector);
+    const node = { kind: "stringLiteral", span, type: { kind: "string" }, value: text } as const;
+    const evaluated = { status: "ok", type: { kind: "string" }, value: envelope.ownerRoot } as const;
+    const frame = captured.frame(selector, node)!;
+    frame.observe(node, evaluated);
+    captured.accept(frame, true);
+    if (count === max) {
+      expect(captured.result(evaluated)).toEqual(envelope);
+      expect(parseScalarInspectionResult(envelope)).toEqual(envelope);
+    } else {
+      expect(captured.result(evaluated)?.status).toBe("unavailable");
+      expect(parseScalarInspectionResult(envelope)).toBeUndefined();
+    }
+  }
+});

@@ -25,6 +25,7 @@ mod expression_shape_payload;
 #[allow(dead_code)]
 mod for_group_execution_core;
 pub(crate) mod geometry_builtin_runtime;
+pub(crate) mod inspection;
 mod issue;
 mod json_helpers;
 mod mutation;
@@ -57,6 +58,8 @@ mod expression_payload_tests;
 mod for_group_execution_core_tests;
 #[cfg(test)]
 mod geometry_builtin_runtime_tests;
+#[cfg(test)]
+mod inspection_tests;
 #[cfg(test)]
 mod mutation_payload_tests;
 #[cfg(test)]

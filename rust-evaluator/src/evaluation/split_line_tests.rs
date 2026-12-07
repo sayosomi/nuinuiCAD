@@ -64,6 +64,7 @@ fn split_line(id: &str, base_line_id: &str, point_id: &str) -> Value {
 #[test]
 fn splits_line_and_updates_base_geometry() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -196,6 +197,7 @@ fn split_consumes_selected_stage_and_publishes_near_side_to_drawable_owner() {
 #[test]
 fn rejects_split_point_outside_or_at_endpoint() {
     let outside = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -228,6 +230,7 @@ fn rejects_split_point_outside_or_at_endpoint() {
     assert!(outside.errors[0].message.contains("基準線上"));
 
     let endpoint = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
 
         geometry_input_targets: None,
@@ -263,6 +266,7 @@ fn rejects_split_point_outside_or_at_endpoint() {
 #[test]
 fn splits_arc_line() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -315,6 +319,7 @@ fn splits_arc_line() {
 #[test]
 fn splits_bezier_curve() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -414,6 +419,7 @@ fn split_bezier_refreshes_endpoint_tangents_and_handle_measurements() {
 #[test]
 fn split_after_bezier_reverse_keeps_only_current_join_slot_ids() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -494,6 +500,7 @@ fn split_after_bezier_reverse_keeps_only_current_join_slot_ids() {
 #[test]
 fn splits_bezier_curve_at_intersection_with_angle_line() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -586,6 +593,7 @@ fn splits_bezier_curve_at_intersection_with_angle_line() {
 #[test]
 fn splits_offset_line() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -644,6 +652,7 @@ fn splits_offset_line() {
 #[test]
 fn reports_base_and_split_point_dependencies() {
     let base_missing = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,
@@ -667,6 +676,7 @@ fn reports_base_and_split_point_dependencies() {
     assert_eq!(base_missing.errors[0].missing_dependency_id, "line");
 
     let point_missing = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
 
         geometry_input_targets: None,
@@ -699,6 +709,7 @@ fn reports_base_and_split_point_dependencies() {
 #[test]
 fn split_line_can_feed_downstream_line_helpers() {
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,

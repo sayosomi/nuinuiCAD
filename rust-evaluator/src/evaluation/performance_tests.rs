@@ -33,6 +33,7 @@ fn line(id: &str, start_point_id: &str, end_point_id: &str) -> Value {
 fn run_performance_case(name: &str, elements: Vec<Value>) -> EvaluationPayload {
     let started = Instant::now();
     let result = evaluate_document_input(EvaluationInput {
+        inspection_selector: None,
         evaluation_order: None,
         geometry_input_targets: None,
         geometry_collection_nodes: None,

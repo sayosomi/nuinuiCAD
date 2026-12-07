@@ -1,3 +1,5 @@
+import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { createScalarInspectionCapture, isScalarInspectionSelector } from "../scalars/scalarInspection";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
 import type {
   CadElement,
@@ -114,6 +116,7 @@ import { resolveDerivedPoint } from "../model/pointAnchorsRuntime";
 
 export type EvaluateElementsOptions = {
   evaluationLimitIndex?: number;
+  inspectionSelector?: ScalarInspectionSelector;
   /** Compiler-resolved dependency-first element order. */
   evaluationOrder?: readonly ElementId[];
   /** The complete compiler-owned graph, including conditional activation facts. */
@@ -676,13 +679,16 @@ export const evaluateElements = (
       })
     );
   };
+  const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
+  const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector) : undefined;
   const linearMutationResolver = linearMutationEnabled
     ? createDocumentLinearScalarBindingResolver(
         options.bindingVersions!,
         geometryRuntime,
         options.scalarProgram?.collectionValues,
         options.typedDependencyGraph ? () => bindingVersionDependencyExecutionPositionById : undefined,
-        () => earlyNumericDependencyVersionIds
+        () => earlyNumericDependencyVersionIds,
+        inspectionSelector?.mode === "ordered" ? inspection : undefined
     )
     : undefined;
   const knownConditionalMutationOwnerIds = new Set(
@@ -691,7 +697,8 @@ export const evaluateElements = (
       .map((owner) => owner.ownerStatementId)) ?? []
   );
   const declarationResolver = !linearMutationResolver && options.scalarProgram
-    ? createDocumentScalarBindingResolver(options.scalarProgram, geometryRuntime)
+    ? createDocumentScalarBindingResolver(options.scalarProgram, geometryRuntime,
+        inspectionSelector?.mode === "ordinary" ? inspection : undefined)
     : undefined;
   const scalarBindingResolver = linearMutationResolver ?? declarationResolver;
   const propertyBindingEntriesByElementId = options.propertyBindingEntries
@@ -4251,6 +4258,24 @@ export const evaluateElements = (
     ))
     : undefined;
 
+  let inspectionResult;
+  if (inspection && inspectionSelector) {
+    const binding = publishedComputedScalarBindings?.get(inspectionSelector.bindingId);
+    if (inspectionSelector.mode === "ordinary") {
+      inspectionResult = inspection.result(!linearMutationEnabled ? binding : undefined);
+    } else {
+      const version = publishedComputedScalarBindingVersions?.get(inspectionSelector.versionId);
+      const evaluation = version?.evaluation;
+      const corroborated = version?.status === "executed" &&
+        version.bindingId === inspectionSelector.bindingId && version.statementId === inspectionSelector.statementId &&
+        evaluation?.status === "ok" && !unavailableModuleScalarBindingIds.has(inspectionSelector.bindingId) &&
+        (!binding || binding.status === "ok" &&
+          binding.type.kind === evaluation.type.kind && binding.value.kind === evaluation.value.kind &&
+          "value" in binding.value && "value" in evaluation.value && Object.is(binding.value.value, evaluation.value.value));
+      inspectionResult = inspection.result(corroborated ? evaluation : undefined);
+    }
+  }
+
   // Generated ids are runtime identities. Their style semantics belong to
   // the source template, so use the evaluator-owned structured relationship
   // instead of inferring a template from the generated id string.
@@ -4349,6 +4374,7 @@ export const evaluateElements = (
     forGroupGeneratedRows,
     forGroupEffectiveShowGeneratedIds,
     ...(moduleParameterOccurrences.size ? { moduleParameterOccurrences } : {}),
+    ...(inspectionResult ? { inspectionResult } : {}),
     ...(publishedComputedScalarBindings ? { computedScalarBindings: publishedComputedScalarBindings } : {}),
     ...(publishedComputedScalarBindingVersions ? { computedScalarBindingVersions: publishedComputedScalarBindingVersions } : {})
   };
