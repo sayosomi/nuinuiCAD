@@ -300,6 +300,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
     generated?: CanvasGeneratedSelectionProof;
     focus?: ReturnType<typeof generatedDefinitionFocusFor>;
     noticeIsCurrent?: (runtimeElementId: string, documentVersion: number) => boolean;
+    ordinaryNoticeGraph?: VscodeMultiDocumentDiagnosticSnapshot["graph"];
     received?: true;
     confirmGenerated?: () => Promise<void>;
   } | null;
@@ -2947,6 +2948,12 @@ export const activate = (
 
   const ordinaryDefinitionObservation = (session: DocumentSession) =>
     vscodeObservationState.cachedSnapshot().documents.find(doc => doc.documentUri === session.documentUri)?.canvas;
+  const ordinaryDefinitionGraph = (session: DocumentSession) => {
+    const state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(session.document);
+    return state?.status === "current" && state.owner === "multi-document" &&
+      currentCanvasGraphRuntimePublicationFor(session.document, state)?.graph.valid
+      ? state.snapshot : undefined;
+  };
   const presentDirtyCanvasDefinition = async (
     proof: CanvasDefinitionDirtyDependencyProof | undefined, noticeIsCurrent: () => boolean
   ): Promise<void> => {
@@ -3112,9 +3119,11 @@ export const activate = (
       const documentVersion = message.documentVersion;
       const noticeIsCurrent = () => pending.noticeIsCurrent?.(runtimeElementId, documentVersion) === true;
       let dirtyDependency: CanvasDefinitionDirtyDependencyProof | undefined;
-      const resolved = noticeIsCurrent()
+      const resolved = pending.ordinaryNoticeGraph && noticeIsCurrent()
         ? await activeHost.canvasSourceDefinitionFor(session.document, runtimeElementId, {
-          requireCurrentSnapshot: false, reportDirtyDependency: proof => { dirtyDependency = proof; }
+          requireCurrentSnapshot: false,
+          expectedDirtyDependencyGraph: pending.ordinaryNoticeGraph,
+          reportDirtyDependency: proof => { dirtyDependency = proof; }
         })
         : await activeHost.canvasSourceDefinitionFor(session.document, runtimeElementId);
       if (sessions.get(session.documentUri, "canvas") !== session) return;
@@ -5029,6 +5038,9 @@ export const activate = (
     const version = session.document.version;
     const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
     const observation = generated ? null : ordinaryDefinitionObservation(session);
+    // The same imported runtime ID may survive a same-version dependency
+    // rebuild. A cached selection alone cannot admit a refusal on that graph.
+    const ordinaryNoticeGraph = observation ? ordinaryDefinitionGraph(session) : undefined;
     const noticeIsCurrent = (runtimeElementId: string, documentVersion: number) =>
       Boolean(noticeFocus && definitionNoticeFocus === noticeFocus && noticeFocus.observe() &&
         nextNavigationRequestId === requestId + 1 && session.panel.visible &&
@@ -5040,8 +5052,12 @@ export const activate = (
         (generated ? currentNativeGeneratedSelection(session) === generated
           : !session.generatedSelection && observation && observation.isCurrent && !observation.isStale &&
             observation.selectionSubject.kind === "elements" && observation.selectedElementIds.includes(runtimeElementId) &&
-            ordinaryDefinitionObservation(session) === observation));
-    session.pendingSourceDefinitionRequest = { requestId, generated, focus, noticeIsCurrent };
+            ordinaryDefinitionObservation(session) === observation && ordinaryNoticeGraph &&
+            observation.compiledDocumentRevision === ordinaryNoticeGraph.graphRevision &&
+            ordinaryDefinitionGraph(session)?.graph === ordinaryNoticeGraph.graph));
+    session.pendingSourceDefinitionRequest = {
+      requestId, generated, focus, noticeIsCurrent, ordinaryNoticeGraph: ordinaryNoticeGraph?.graph
+    };
     void session.panel.webview.postMessage({
       type: "canvasSourceDefinitionRequest", requestId,
       ...(generated ? { generatedGeneration: generated.generation } : {})

@@ -1794,6 +1794,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     runtimeElementId: string,
     options?: {
       requireCurrentSnapshot: boolean;
+      expectedDirtyDependencyGraph?: MultiDocumentImportGraph<unknown>;
       reportDirtyDependency?: ReportCanvasDefinitionDirtyDependency;
     }
   ): Promise<VscodeMultiDocumentHandled<VscodeCanvasSourceDefinitionTarget | undefined>> {
@@ -1852,9 +1853,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       currentRoot() && dependenciesClean(report) && await this.savedGraphSourcesCurrent(graph, currentRoot) &&
       currentRoot() && dependenciesClean(report);
     const revalidateSourceAuthority = requiresSavedDependencies ? () => revalidate() : undefined;
+    const report = options?.expectedDirtyDependencyGraph === graph ? options.reportDirtyDependency : undefined;
     if (!targetSource || !sourceSnapshotMatchesIdentity(targetSource, target.source) ||
         !(await this.sourceStillCurrent(targetSource)) ||
-        (requiresSavedDependencies && !(await revalidate(options?.reportDirtyDependency))) || !currentRoot()) {
+        (requiresSavedDependencies && !(await revalidate(report))) || !currentRoot()) {
       return { handled: true, value: undefined };
     }
     return {

@@ -5629,7 +5629,9 @@ describe("VS Code multi-document host lifecycle", () => {
     ].join("\n"), { version: 2, dirty: true });
     mocks.textDocuments = [root, dirtyDependency];
     const reportDirtyDependency = vi.fn<(proof: () => Promise<boolean>) => void>();
-    const definitionOptions = { requireCurrentSnapshot: false, reportDirtyDependency };
+    const currentGraph = host.diagnosticsStateFor(root);
+    if (currentGraph.status !== "current" || currentGraph.owner !== "multi-document") throw Error("missing current graph");
+    const definitionOptions = { requireCurrentSnapshot: false, expectedDirtyDependencyGraph: currentGraph.snapshot.graph, reportDirtyDependency };
     const dirtyTarget = await host.canvasSourceDefinitionFor(root, bodyId, definitionOptions);
     expect(dirtyTarget).toEqual({ handled: true, value: undefined });
     await expect(target.value?.revalidateSourceAuthority?.()).resolves.toBe(false);
@@ -5637,8 +5639,14 @@ describe("VS Code multi-document host lifecycle", () => {
     const exactDirty = reportDirtyDependency.mock.calls[0]![0];
     await expect(exactDirty()).resolves.toBe(true);
 
-    // A dirty dependency does not explain an unknown/foreign target.
+    // A revision number alone is not the exact graph authority.
     reportDirtyDependency.mockClear();
+    await expect(host.canvasSourceDefinitionFor(root, bodyId, {
+      ...definitionOptions, expectedDirtyDependencyGraph: { ...currentGraph.snapshot.graph }
+    })).resolves.toEqual({ handled: true, value: undefined });
+    expect(reportDirtyDependency).not.toHaveBeenCalled();
+
+    // A dirty dependency does not explain an unknown/foreign target.
     await expect(host.canvasSourceDefinitionFor(root, "foreign-runtime-id", definitionOptions))
       .resolves.toEqual({ handled: true, value: undefined });
     expect(reportDirtyDependency).not.toHaveBeenCalled();
