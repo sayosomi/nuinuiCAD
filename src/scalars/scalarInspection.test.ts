@@ -201,12 +201,12 @@ it("#1939 TypeScript discards transient frames before retrying the same selected
   const resolver = createLazyScalarProgramEvaluator(compiled.scalarProgram!, now, undefined, undefined, undefined, undefined, capture);
   const first = resolver.resolve(proof.bindingId);
   expect(first.status).toBe("error");
-  expect(capture.result(first).status).toBe("unavailable");
+  expect(capture.result(first)?.status).toBe("unavailable");
   expect(promote.mock.calls.map(call => call[1])).toEqual([false]);
   const next = resolver.resolve(proof.bindingId);
   const result = capture.result(next);
-  expect(result.status).toBe("ok");
-  if (result.status === "ok") expect(result.nodes.map(row => row.value.value)).toEqual([17]);
+  expect(result?.status).toBe("ok");
+  if (result?.status === "ok") expect(result.nodes.map(row => row.value.value)).toEqual([17]);
   expect(promote.mock.calls.map(call => call[1])).toEqual([false, true]);
   resolver.resolve(proof.bindingId);
   expect(now).toHaveBeenCalledTimes(2);
@@ -228,4 +228,59 @@ it("#1939 a deep but valid binary chain is evaluated canonically even when full 
   const result = evaluateElementsReference(fixture.elements, { ...optionsFor(fixture), inspectionSelector: selector });
   expect(result.computedScalarBindings?.get(proof.bindingId)).toMatchObject({ status: "ok", value: { value: 300 } });
   expect(result.inspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
+});
+
+it("#1939 applies the conservative UTF-16 JSON bound to argument paths, selector echo, and escaped values", () => {
+  const budget = (item: unknown): number => {
+    if (typeof item === "string") return 2 + 6 * item.length;
+    if (typeof item === "number") return 32;
+    if (item === true) return 4;
+    if (item === false) return 5;
+    if (item === null) return 4;
+    if (Array.isArray(item)) return 2 + Math.max(0, item.length - 1) + item.reduce((size, child) => size + budget(child), 0);
+    const entries = Object.entries(item as object);
+    return 2 + Math.max(0, entries.length - 1) +
+      entries.reduce((size, [key, child]) => size + budget(key) + 1 + budget(child), 0);
+  };
+  const cap = 1_048_576;
+  const span = { start: 1, end: 4 };
+  const address: ScalarInspectionSelector = {
+    mode: "ordinary", bindingId: "owner", sourceOrder: 1, rootSpan: span, targetPath: [], targetSpan: span
+  };
+  const role = { role: "argument", index: 0 } as const;
+  expect(budget(role)).toBe(145);
+  const depth = Math.floor((cap - budget(address) + 1) / (budget(role) + 1));
+  const roles = (count: number) => ({ ...address, targetPath: Array(count).fill(role) });
+  expect(budget(roles(depth))).toBeLessThanOrEqual(cap);
+  expect(budget(roles(depth + 1))).toBeGreaterThan(cap);
+  expect(isScalarInspectionSelector(roles(depth))).toBe(true);
+  expect(isScalarInspectionSelector(roles(depth + 1))).toBe(false);
+
+  // Include a long, escaped ID to distinguish conservative echo accounting
+  // from counting the actual serialized selector length.
+  const selector = { ...address, bindingId: 'e"\\'.repeat(4_000) };
+  const resultFor = (text: string) => {
+    const value = { kind: "string", value: text } as const;
+    return { selector, status: "ok", ownerRoot: value, nodes: [{ path: [], span, value }] };
+  };
+  const max = Math.floor((cap - budget(resultFor(""))) / 12);
+  for (const count of [max, max + 1]) {
+    const text = "\n".repeat(count);
+    const envelope = resultFor(text);
+    expect(budget(envelope) <= cap).toBe(count === max);
+    expect(new TextEncoder().encode(JSON.stringify(envelope)).length).toBeLessThan(cap);
+    const captured = inspection.createScalarInspectionCapture(selector);
+    const node = { kind: "stringLiteral", span, type: { kind: "string" }, value: text } as const;
+    const evaluated = { status: "ok", type: { kind: "string" }, value: envelope.ownerRoot } as const;
+    const frame = captured.frame(selector, node)!;
+    frame.observe(node, evaluated);
+    captured.accept(frame, true);
+    if (count === max) {
+      expect(captured.result(evaluated)).toEqual(envelope);
+      expect(parseScalarInspectionResult(envelope)).toEqual(envelope);
+    } else {
+      expect(captured.result(evaluated)?.status).toBe("unavailable");
+      expect(parseScalarInspectionResult(envelope)).toBeUndefined();
+    }
+  }
 });

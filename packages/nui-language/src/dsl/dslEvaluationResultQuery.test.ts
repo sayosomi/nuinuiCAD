@@ -173,7 +173,7 @@ it("#1939 authored rows agree with canonical physical-span projection across CRL
   expect(readDslScalarInspectionRows(doc, target, result, root)).toEqual(independentlyProjected);
 });
 
-it("#1939 retains the exact segment limit and rejects oversized UI projection before materializing rows", () => {
+it("#1939 retains the exact segment limit for authored row projection", () => {
   const doc = compiled('nui 1\nconst result: string = "x"');
   const target = queryDslEvaluationResult(doc, { line: 1, character: 23 })!;
   const segmentCase = (count: number, value: string) => {
@@ -194,5 +194,4 @@ it("#1939 retains the exact segment limit and rejects oversized UI projection be
   };
   expect(segmentCase(20_000, "x")).toEqual([{ expression: '"x"', value: { kind: "string", value: "x" } }]);
   expect(segmentCase(20_001, "x")).toBeNull();
-  expect(segmentCase(1, "x".repeat(180_000))).toBeNull();
 });

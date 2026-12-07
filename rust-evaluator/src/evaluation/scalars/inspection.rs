@@ -89,26 +89,101 @@ fn string_bound(value: &str) -> Option<usize> {
     2usize.checked_add(value.encode_utf16().count().checked_mul(6)?)
 }
 
+// Conservative JSON byte accounting for the closed selector/result shapes.
+const NUMBER_BOUND: usize = 32;
+
+fn object_bound(fields: &[(&str, usize)]) -> Option<usize> {
+    fields
+        .iter()
+        .try_fold(2 + fields.len().saturating_sub(1), |bytes, (key, value)| {
+            bytes
+                .checked_add(string_bound(key)?)?
+                .checked_add(1)?
+                .checked_add(*value)
+        })
+}
+
+fn span_bound() -> Option<usize> {
+    object_bound(&[("start", NUMBER_BOUND), ("end", NUMBER_BOUND)])
+}
+
+fn role_bound(role: Role) -> Option<usize> {
+    let name = match role {
+        Role::Operand => "operand",
+        Role::Left => "left",
+        Role::Right => "right",
+        Role::Expression => "expression",
+        Role::Argument { .. } => "argument",
+    };
+    let role_field = ("role", string_bound(name)?);
+    if matches!(role, Role::Argument { .. }) {
+        object_bound(&[role_field, ("index", NUMBER_BOUND)])
+    } else {
+        object_bound(&[role_field])
+    }
+}
+
+fn append_role_bound(bytes: usize, role: Role, has_parent_role: bool) -> Option<usize> {
+    bytes
+        .checked_add(usize::from(has_parent_role))?
+        .checked_add(role_bound(role)?)
+}
+
+fn selector_bound(
+    mode: &str,
+    binding_id: &str,
+    version: Option<(&str, &str)>,
+    path: usize,
+) -> Option<usize> {
+    let span = span_bound()?;
+    let common = [
+        ("mode", string_bound(mode)?),
+        ("bindingId", string_bound(binding_id)?),
+        ("sourceOrder", NUMBER_BOUND),
+        ("rootSpan", span),
+        ("targetSpan", span),
+        ("targetPath", path),
+    ];
+    let base = object_bound(&common)?;
+    if let Some((version_id, statement_id)) = version {
+        // Extra fields add two separators to the same object.
+        base.checked_add(object_bound(&[
+            ("versionId", string_bound(version_id)?),
+            ("statementId", string_bound(statement_id)?),
+        ])?)?
+        .checked_sub(1)
+    } else {
+        Some(base)
+    }
+}
+
 impl InspectionSelector {
     pub(crate) fn parse(input: &Value) -> Option<Self> {
         let fields = input.as_object()?;
         let mode = fields.get("mode")?.as_str()?;
-        let names: &[&str] = match mode {
-            "ordinary" if fields.len() == 6 => &["bindingId"],
-            "ordered" if fields.len() == 8 => &["bindingId", "versionId", "statementId"],
+        let id = |key| {
+            fields
+                .get(key)?
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= MAX_BYTES)
+        };
+        let version = match mode {
+            "ordinary" if fields.len() == 6 => None,
+            "ordered" if fields.len() == 8 => Some((id("versionId")?, id("statementId")?)),
             _ => return None,
         };
-        let mut bytes = 256usize;
-        for name in names {
-            let text = fields.get(*name)?.as_str()?;
-            if text.is_empty() || text.len() > MAX_BYTES {
+        let route = fields.get("targetPath")?.as_array()?;
+        if route.len() >= MAX_NODES {
+            return None;
+        }
+        let mut path = 2;
+        for (index, raw) in route.iter().enumerate() {
+            path = append_role_bound(path, Role::deserialize(raw).ok()?, index > 0)?;
+            if path > MAX_BYTES {
                 return None;
             }
-            bytes = bytes.checked_add(string_bound(text)?)?;
         }
-        let route = fields.get("targetPath")?.as_array()?;
-        bytes = bytes.checked_add(route.len().checked_mul(64)?)?;
-        if route.len() >= MAX_NODES || bytes > MAX_BYTES {
+        if selector_bound(mode, id("bindingId")?, version, path)? > MAX_BYTES {
             return None;
         }
         let selector = Self::deserialize(input).ok()?;
@@ -125,8 +200,33 @@ impl InspectionSelector {
         (serde_json::to_vec(&selector).ok()?.len() <= MAX_BYTES).then_some(selector)
     }
 
-    pub(crate) fn unavailable(&self) -> Value {
-        json!({ "selector": self, "status": "unavailable", "reason": "not-provable" })
+    fn bound(&self) -> Option<usize> {
+        let mode = match self.mode {
+            InspectionMode::Ordinary => "ordinary",
+            InspectionMode::Ordered => "ordered",
+        };
+        let path = self
+            .target_path
+            .iter()
+            .enumerate()
+            .try_fold(2, |bytes, (index, role)| {
+                append_role_bound(bytes, *role, index > 0)
+            })?;
+        let version = self.version_id.as_deref().zip(self.statement_id.as_deref());
+        selector_bound(mode, &self.binding_id, version, path)
+    }
+
+    pub(crate) fn unavailable(&self) -> Option<Value> {
+        if object_bound(&[
+            ("selector", self.bound()?),
+            ("status", string_bound("unavailable")?),
+            ("reason", string_bound("not-provable")?),
+        ])? > MAX_BYTES
+        {
+            return None;
+        }
+        let result = json!({ "selector": self, "status": "unavailable", "reason": "not-provable" });
+        (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
     }
 }
 
@@ -237,11 +337,34 @@ fn identity(node: &Node) -> usize {
 }
 
 fn value_bound(value: &ScalarValue) -> Option<usize> {
-    match value {
-        ScalarValue::String(value) => string_bound(value),
-        ScalarValue::Number(_) | ScalarValue::Boolean(_) => Some(32),
-        _ => None,
+    let (kind, bytes) = match value {
+        ScalarValue::String(value) => ("string", string_bound(value)?),
+        ScalarValue::Number(_) => ("number", NUMBER_BOUND),
+        ScalarValue::Boolean(value) => ("boolean", if *value { 4 } else { 5 }),
+        _ => return None,
+    };
+    object_bound(&[("kind", string_bound(kind)?), ("value", bytes)])
+}
+
+pub(crate) fn bounded_published_value(value: &Value) -> Option<Value> {
+    if value.as_object()?.len() != 2 {
+        return None;
     }
+    let kind = value.get("kind")?.as_str()?;
+    let bytes = match (kind, value.get("value")?) {
+        ("string", Value::String(text)) if text.len() <= MAX_BYTES => string_bound(text)?,
+        ("number", Value::Number(_)) => NUMBER_BOUND,
+        ("boolean", Value::Bool(value)) => {
+            if *value {
+                4
+            } else {
+                5
+            }
+        }
+        _ => return None,
+    };
+    (object_bound(&[("kind", string_bound(kind)?), ("value", bytes)])? <= MAX_BYTES)
+        .then(|| value.clone())
 }
 
 fn value_json(value: &ScalarValue) -> Value {
@@ -350,7 +473,10 @@ impl InspectionFrame {
                 return None;
             }
             let value = proof.ty.value(evaluation)?;
-            self.retained = self.retained.checked_add(64 + value_bound(value)?)?;
+            self.retained = self
+                .retained
+                .checked_add(if self.retained == 0 { 2 } else { 1 })?
+                .checked_add(value_bound(value)?)?;
             if self.retained > MAX_BYTES {
                 return None;
             }
@@ -366,6 +492,15 @@ impl InspectionFrame {
         published_owner: &Value,
     ) -> Option<Value> {
         let owner = self.nodes.get(&self.root)?.value.as_ref()?;
+        let mut bytes = object_bound(&[
+            ("selector", selector.bound()?),
+            ("status", string_bound("ok")?),
+            ("ownerRoot", value_bound(owner)?),
+            ("nodes", 2),
+        ])?;
+        if bytes > MAX_BYTES {
+            return None;
+        }
         let owner_json = value_json(owner);
         if self.rejected
             || published_owner.pointer("/status")?.as_str()? != "ok"
@@ -377,14 +512,20 @@ impl InspectionFrame {
 
         // Materialize only reached target-relative paths, after testing the
         // accumulated UTF-8 bound; sorting or duplicating all paths is unnecessary.
-        let mut bytes = 192 + serde_json::to_vec(selector).ok()?.len() + value_bound(owner)?;
         let mut rows = Vec::new();
-        let mut paths: Vec<(Option<usize>, Option<Role>, usize)> = vec![(None, None, 0)];
+        let mut paths: Vec<(Option<usize>, Option<Role>, usize)> = vec![(None, None, 2)];
         let mut pending = vec![(self.target, 0)];
         while let Some((key, path_key)) = pending.pop() {
             let node = self.nodes.get(&key)?;
             let value = node.value.as_ref()?;
-            bytes = bytes.checked_add(160 + paths[path_key].2 * 64 + value_bound(value)?)?;
+            let row_bound = object_bound(&[
+                ("path", paths[path_key].2),
+                ("span", span_bound()?),
+                ("value", value_bound(value)?),
+            ])?;
+            bytes = bytes
+                .checked_add(usize::from(!rows.is_empty()))?
+                .checked_add(row_bound)?;
             if rows.len() >= MAX_NODES || bytes > MAX_BYTES {
                 return None;
             }
@@ -411,7 +552,9 @@ impl InspectionFrame {
             }
             for &(role, child) in node.children[..reached].iter().rev() {
                 let child_path = paths.len();
-                paths.push((Some(path_key), Some(role), paths[path_key].2 + 1));
+                let bound =
+                    append_role_bound(paths[path_key].2, role, paths[path_key].1.is_some())?;
+                paths.push((Some(path_key), Some(role), bound));
                 pending.push((child, child_path));
             }
         }

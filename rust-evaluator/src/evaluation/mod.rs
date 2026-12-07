@@ -190,7 +190,7 @@ use point_evaluators::{
     evaluate_polar_offset_point,
 };
 use property_binding_runtime::{apply_gate_bindings, apply_property_bindings};
-use scalars::inspection::{InspectionMode, InspectionSelector};
+use scalars::inspection::{bounded_published_value, InspectionMode, InspectionSelector};
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
     validate_control_boolean_bindings_payload, validate_property_bindings_payload,
@@ -5196,17 +5196,9 @@ fn evaluate_document_input_with_scalar_program(
                             if entry.pointer("/evaluation/status").and_then(Value::as_str)
                                 == Some("ok")
                             {
-                                let value = entry.pointer("/evaluation/value/value");
-                                if value.is_some_and(|value| {
-                                    value.is_boolean()
-                                        || value.is_number()
-                                        || value
-                                            .as_str()
-                                            .is_some_and(|text| text.len() <= 1_048_576)
-                                }) {
-                                    corroborating_value =
-                                        entry.pointer("/evaluation/value").cloned();
-                                }
+                                corroborating_value = entry
+                                    .pointer("/evaluation/value")
+                                    .and_then(bounded_published_value);
                             }
                         }
                     }
@@ -5253,11 +5245,11 @@ fn evaluate_document_input_with_scalar_program(
         });
     }
 
-    let inspection_result = inspection_selector.as_ref().map(|selector| {
+    let inspection_result = inspection_selector.as_ref().and_then(|selector| {
         if found_binding > 1 || found_version > 1 {
             selector.unavailable()
         } else {
-            inspection_result.unwrap_or_else(|| selector.unavailable())
+            inspection_result.or_else(|| selector.unavailable())
         }
     });
 

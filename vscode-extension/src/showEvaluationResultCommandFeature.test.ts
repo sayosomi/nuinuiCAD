@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as vscode from "vscode";
 import { createNuiLanguageSession } from "@nuinuicad/nui-language";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
-import { evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
+import { evaluationPayloadToResult, evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import type { EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { registerVscodeShowEvaluationResultFeature, VSCODE_SHOW_EVALUATION_RESULT } from "./showEvaluationResultCommandFeature";
@@ -453,3 +453,33 @@ it.each(["missing", "poisoned", "skipped-control", "filtered"] as const)(
     expect(mocks.clipboard).not.toHaveBeenCalled();
   }
 );
+
+it.each([800, 5_000])("#1939 separately bounds repeated authored picker text (%s spaces)", async spaces => {
+  const open = "(".repeat(70);
+  const line = `const result: number = ${open}${" ".repeat(spaces)}1${")".repeat(70)}`;
+  const { run, fixture, payload, request, pickers } = setup("nui 1\n" + line);
+  fixture.editor.selection.active = { line: 1, character: line.indexOf("(") };
+  let validRows: number | undefined;
+  request.mockImplementationOnce(async input => {
+    const wire = payload(input);
+    const result = evaluationPayloadToResult(wire).inspectionResult;
+    validRows = result?.status === "ok" ? result.nodes.length : undefined;
+    return wire;
+  });
+  await run();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(validRows).toBe(71); // the same shape fits the upstream wire cap at both sizes
+  const picker = pickers[0]!;
+  if (spaces === 800) {
+    expect(picker.items).toHaveLength(71);
+    expect(picker.items.every(item => item.label === "1")).toBe(true);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard.mock.calls).toEqual([["1"]]);
+  } else {
+    expect(picker.items.map(item => item.label)).toEqual(["Close"]);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  }
+});
