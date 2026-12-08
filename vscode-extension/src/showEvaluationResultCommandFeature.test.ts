@@ -597,3 +597,20 @@ it.each([
   pickers[0]!.accept();
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values[0]);
 });
+
+it.each([
+  ["if (2 < 3) {", "<", "true"],
+  ["if (false and (2 < 3)) {", "<", null]
+] as const)("#2141 a terminal condition token preserves reached vs dormant results: %s", async (authored, token, expected) => {
+  const { fixture, run, pickers, request } = setup(`nui 1\n${authored}\n}\n`);
+  fixture.editor.selection.active.character = authored.indexOf(token) + token.length;
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
+  if (expected === null) {
+    expect(pickers[0]?.items).toEqual([{ label: "Close", detail: expect.stringMatching(/value|result/i) }]);
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  } else {
+    expect(pickers[0]?.items.map(item => item.label)).toEqual([expected]);
+  }
+});

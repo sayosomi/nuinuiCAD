@@ -3,6 +3,7 @@ import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars/expressionTokenizer";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { ScalarEvaluation, ScalarValue } from "../scalars/types";
+import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslSpan } from "./dslTypes";
 import { physicalSpanForLogicalRange, physicalToLogicalOffset, type LogicalStatement } from "./logicalStatementSourceMap";
@@ -115,28 +116,36 @@ const inspectionChildren = (node: TypedScalarExpression): ChildNode[] | null => 
 const spanOf = (token: ScalarExpressionToken): DslSpan =>
   token.kind === "literal" ? token.literal.span : token.span;
 
+const caretSpan = ({ start, end }: DslSpan) => ({ from: start, to: end });
+
 const selectionForInitializer = (
   logical: LogicalStatement, initializer: DslSpan, root: TypedScalarExpression, local: number
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
-  if (local < initializer.start || local >= initializer.end ||
-      initializer.end - initializer.start > maxInspectionBytes || initializer.start < 0 ||
-      initializer.end > logical.logicalText.length || root.span.start < initializer.start ||
+  const length = logical.logicalText.length;
+  if (classifyDslCaretHit(caretSpan(initializer), local, length) === "none" ||
+      initializer.end - initializer.start > maxInspectionBytes || root.span.start < initializer.start ||
       root.span.end > initializer.end) return null;
   const { tokens, error } = tokenizeScalarExpression(logical.logicalText, initializer);
   if (error) return null;
-  const token = tokens[lowerBound(tokens.length, index => spanOf(tokens[index]!).end <= local)];
-  if (!token || spanOf(token).start > local) return null;
+  // At most the exact terminal token and the adjacent inside token can own
+  // this caret. Eligibility is proved against the AST before prioritization.
+  const first = lowerBound(tokens.length, index => spanOf(tokens[index]!).end < local);
+  const relevantTokens = tokens.slice(first, first + 2).filter(token =>
+    classifyDslCaretHit(caretSpan(spanOf(token)), local, length) !== "none" &&
+    !(token.kind === "literal" && token.numericMetadata &&
+      classifyDslCaretHit(caretSpan(token.numericMetadata.span), local, length) === "inside"));
+  if (!relevantTokens.length) return null;
 
   type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole };
-  let match: Visit | undefined;
-  let matchedSpan: DslSpan | undefined;
+  const candidates: Array<{ visit: Visit; tokenSpan: DslSpan; span: ReturnType<typeof caretSpan> }> = [];
   const stack: Visit[] = [{ node: root }];
   const visited = new Set<TypedScalarExpression>();
-  const operatorFits = (operator: string, start: number, end: number) => {
+  const operatorFits = (token: ScalarExpressionToken, operator: string, start: number, end: number) => {
     if (token.kind !== "operator" || token.value !== operator ||
         token.span.start < start || token.span.end > end) return false;
-    const first = lowerBound(tokens.length, index => spanOf(tokens[index]!).start < start);
-    return tokens[first] === token && (!tokens[first + 1] || spanOf(tokens[first + 1]!).start >= end);
+    const firstBetween = lowerBound(tokens.length, index => spanOf(tokens[index]!).start < start);
+    return tokens[firstBetween] === token &&
+      (!tokens[firstBetween + 1] || spanOf(tokens[firstBetween + 1]!).start >= end);
   };
   while (stack.length) {
     const visit = stack.pop()!;
@@ -150,35 +159,36 @@ const selectionForInitializer = (
       if (child.node.span.start < node.span.start || child.node.span.end > node.span.end) return null;
       stack.push({ ...child, parent: visit });
     }
-    let span: DslSpan | undefined;
-    if (node.kind === "numberLiteral" || node.kind === "booleanLiteral" || node.kind === "stringLiteral") {
-      if (token.kind === "literal" && sameSpan(token.literal.span, node.span)) span = node.span;
-    } else if (node.kind === "reference" || node.kind === "call") {
-      const nameToken = token.kind === "reference" && sameSpan(token.nameSpan, node.nameSpan) ||
-        node.kind === "call" && token.kind === "literal" && token.literal.kind === "choice" &&
-        token.literal.raw === node.name && sameSpan(token.literal.span, node.nameSpan);
-      if (nameToken && local >= node.nameSpan.start && local < node.nameSpan.end) span = node.nameSpan;
-    } else if ((node.kind === "valueIf" || node.kind === "valueMatch") && token.kind === "literal" && token.literal.kind === "choice" &&
-        token.literal.raw === (node.kind === "valueIf" ? "if" : "match") && token.literal.span.start === node.span.start) {
-      span = token.literal.span;
-    } else if (node.kind === "geometryProperty" && token.kind === "geometryProperty") {
-      if (sameSpan(token.span, node.span) && sameSpan(token.propertySpan, node.propertySpan) &&
-          local >= node.propertySpan.start && local < node.propertySpan.end) span = node.propertySpan;
-    } else if (node.kind === "group") {
-      if ((token.kind === "leftParen" && token.span.start === node.span.start) ||
-          (token.kind === "rightParen" && token.span.end === node.span.end)) span = token.span;
-    } else if (node.kind === "unary") {
-      if (operatorFits(node.operator, node.span.start, node.operand.span.start)) span = spanOf(token);
-    } else if (node.kind === "binary") {
-      if (operatorFits(node.operator, node.left.span.end, node.right.span.start)) span = spanOf(token);
-    }
-    if (span) {
-      if (match) return null;
-      match = visit;
-      matchedSpan = span;
+    for (const token of relevantTokens) {
+      let span: DslSpan | undefined;
+      if (node.kind === "numberLiteral" || node.kind === "booleanLiteral" || node.kind === "stringLiteral") {
+        if (token.kind === "literal" && sameSpan(token.literal.span, node.span)) span = node.span;
+      } else if (node.kind === "reference" || node.kind === "call") {
+        const nameToken = token.kind === "reference" && sameSpan(token.nameSpan, node.nameSpan) ||
+          node.kind === "call" && token.kind === "literal" && token.literal.kind === "choice" &&
+          token.literal.raw === node.name && sameSpan(token.literal.span, node.nameSpan);
+        if (nameToken) span = node.nameSpan;
+      } else if ((node.kind === "valueIf" || node.kind === "valueMatch") && token.kind === "literal" && token.literal.kind === "choice" &&
+          token.literal.raw === (node.kind === "valueIf" ? "if" : "match") && token.literal.span.start === node.span.start) {
+        span = token.literal.span;
+      } else if (node.kind === "geometryProperty" && token.kind === "geometryProperty") {
+        if (sameSpan(token.span, node.span) && sameSpan(token.propertySpan, node.propertySpan)) span = node.propertySpan;
+      } else if (node.kind === "group") {
+        if ((token.kind === "leftParen" && token.span.start === node.span.start) ||
+            (token.kind === "rightParen" && token.span.end === node.span.end)) span = token.span;
+      } else if (node.kind === "unary") {
+        if (operatorFits(token, node.operator, node.span.start, node.operand.span.start)) span = spanOf(token);
+      } else if (node.kind === "binary") {
+        if (operatorFits(token, node.operator, node.left.span.end, node.right.span.start)) span = spanOf(token);
+      }
+      if (span && classifyDslCaretHit(caretSpan(span), local, length) !== "none") {
+        candidates.push({ visit, tokenSpan: span, span: caretSpan(span) });
+      }
     }
   }
-  if (!match || !matchedSpan) return null;
+  const selected = selectDslCaretTarget(candidates, local, length);
+  if (!selected) return null;
+  const { visit: match, tokenSpan: matchedSpan } = selected;
   const path: ScalarInspectionRole[] = [];
   for (let current: Visit | undefined = match; current?.role; current = current.parent) path.push(current.role);
   return { node: match.node, tokenSpan: matchedSpan, path: path.reverse() };
@@ -259,7 +269,7 @@ export const queryDslConditionEvaluationResult = (
   if (!selected || !primitive(selected.node.type?.kind)) return null;
   const physical = physicalSpanForLogicalRange(map, logical, selected.tokenSpan);
   const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
-  if (!token || offset < token.from || offset >= token.to) return null;
+  if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
   return { elementId, root, selection: selected.node, path: selected.path, token,
     expression: logical.logicalText.slice(selected.node.span.start, selected.node.span.end) };
 };
@@ -312,14 +322,13 @@ export const queryDslEvaluationResult = (
   const owner = plainDeclaration(statementIndex);
   if (!owner || spans.logicalStatementByRangeFrom.get(owner.statement.documentRange.from) !== logical) return null;
 
-  const inside = (span: DslSpan) => local >= span.start && local < span.end;
   let tokenSpan = owner.nameSpan;
   let reference: BindingProof | undefined;
   let expression = owner.statement.initializer;
   let selector: ScalarInspectionSelector | undefined;
   let authored: DslEvaluationResultTarget["authored"];
   const requiresExecutionOrdering = bindingVersions.requiresExecutionOrdering === true;
-  if (!inside(owner.nameSpan)) {
+  if (classifyDslCaretHit(caretSpan(owner.nameSpan), local, logical.logicalText.length) === "none") {
     const root = owner.version.initializer;
     const initializer = owner.statement.payloadSpans.initializer;
     if (!root || !initializer) return null;
@@ -349,7 +358,7 @@ export const queryDslEvaluationResult = (
   }
   const physical = physicalSpanForLogicalRange(map, logical, tokenSpan);
   const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
-  if (!token || offset < token.from || offset >= token.to) return null;
+  if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
   return {
     owner: owner.proof, reference, token, expression,
     requiresExecutionOrdering,
