@@ -12211,6 +12211,40 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
+  it("#2096 keeps Canvas panel identity across reveal and isolates fresh panels from other surfaces", () => {
+    const a = documentFor("/tmp/2096-a.nui", "file:///tmp/2096-a.nui", "nui 1");
+    const b = documentFor("/tmp/2096-b.nui", "file:///tmp/2096-b.nui", "nui 1");
+    a.languageId = b.languageId = "nui";
+    const editorA = editorFor(a), editorB = editorFor(b);
+    setup(false, editorA, [a, b]);
+    const canvasA = openPanelFor(editorA);
+    const previewA = openOutputPreviewPanelFor(editorA);
+    const canvasB = openPanelFor(editorB);
+    const showA = () => {
+      mocks.activeTextEditor = editorA;
+      mocks.activeTabInput = new mocks.TabInputText(a.uri);
+      commandHandlerFor("nuinuiCAD.openCanvas")!();
+    };
+    const native = enforceNativePanelLifetime(canvasA);
+    canvasA.active = false;
+    canvasA.visible = false;
+    showA();
+    expect(mocks.panels).toEqual([canvasA, previewA, canvasB]);
+    expect(canvasA.reveal).toHaveBeenCalled();
+
+    canvasA.dispose();
+    showA();
+    const freshA = mocks.panels.at(-1);
+    expect(mocks.panels).toHaveLength(4);
+    expect(freshA !== canvasA).toBe(true);
+    native.lateDispose();
+    showA();
+    expect(mocks.panels).toHaveLength(4);
+    expect(freshA?.reveal).toHaveBeenCalled();
+    expect(previewA.dispose).not.toHaveBeenCalled();
+    expect(canvasB.dispose).not.toHaveBeenCalled();
+  });
+
   it("#2028 R2 keeps the imported graph and live providers healthy through save, Canvas close, and Source reopen", async () => {
     const directory = await mkdtemp(join(tmpdir(), "nui-2028-"));
     const rootPath = join(directory, "main.nui");

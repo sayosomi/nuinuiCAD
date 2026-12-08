@@ -28,6 +28,7 @@ import type { CanvasGridSettings } from "../components/canvasGrid";
 import { effectiveCompiledDocument, initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import { VSCodeApp as VSCodeAppForTest } from "./VSCodeApp";
+import { bindCanvasPanelUiState } from "./canvasPanelUiState";
 import { useCanvasOpenPhaseAwareRustTransport } from "./useCanvasOpenPhaseAwareRustTransport";
 import { coordinatePointCreationOffDocumentVersionFor } from "./coordinatePointCreationModeVersion";
 import type { VscodeMultiDocumentGraphPublication } from "./multiDocumentGraphTransport";
@@ -1067,81 +1068,116 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceBefore);
   });
 
-  it("keeps exact-name layer visibility through source edit, Undo and Redo, and resets on document replacement", async () => {
-    const api = { postMessage: vi.fn() };
-    render(<VSCodeAppForTest api={api} />);
-    const source = "nui 1\nlayer seam\npoint P in seam = coordinate(x: 0, y: 0)";
-    const editedSource = `${source}\n// harmless edit`;
+  it("keeps exact-name layer visibility through same-panel source replacement, edits, Undo and Redo", async () => {
+    let saved: unknown;
+    const api = { postMessage: vi.fn(), getState: () => saved,
+      setState: vi.fn((value: unknown) => { saved = JSON.parse(JSON.stringify(value)); }) };
+    let stop = bindCanvasPanelUiState(api);
+    let mounted = render(<VSCodeAppForTest api={api} />);
+    try {
+      const source = "nui 1\nlayer seam\npoint P in seam = coordinate(x: 0, y: 0)";
+      const editedSource = `${source}\n// harmless edit`;
 
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
-      }));
-    });
-    expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set());
-
-    const projectedDraft = () => {
-      const documentState = useCadDocumentStore.getState();
-      const presentation = projectCanvasLayerPresentation({
-        compiledDocument: documentState.doc,
-        moduleMaterialization: documentState.doc.moduleMaterialization,
-        elements: documentState.elements,
-        evaluation: { computedGeometry: new Map(), errors: [], warnings: [] },
-        hiddenLayerIds: useCadUiStore.getState().hiddenCanvasLayerIds
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "replaceTextDocument", sourceText: source, documentVersion: 1 }
+        }));
       });
-      const layer = presentation.layers.find((candidate) => candidate.name === "seam");
-      const drawable = documentState.elements.find((element) => element.name === "P");
-      if (!layer || !drawable) throw new Error("Expected projected seam layer and P drawable");
-      return {
-        layerId: layer.id,
-        sourceIdentity: documentState.doc.document.sourceLayerDeclarations?.find((declaration) => declaration.name === "seam")?.identity,
-        visibleElementIds: canvasLayerVisibleElementIds(new Set([drawable.id]), presentation)
+      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set());
+
+      const projectedDraft = () => {
+        const documentState = useCadDocumentStore.getState();
+        const presentation = projectCanvasLayerPresentation({
+          compiledDocument: documentState.doc,
+          moduleMaterialization: documentState.doc.moduleMaterialization,
+          elements: documentState.elements,
+          evaluation: { computedGeometry: new Map(), errors: [], warnings: [] },
+          hiddenLayerIds: useCadUiStore.getState().hiddenCanvasLayerIds
+        });
+        const layer = presentation.layers.find((candidate) => candidate.name === "seam");
+        const drawable = documentState.elements.find((element) => element.name === "P");
+        if (!layer || !drawable) throw new Error("Expected projected seam layer and P drawable");
+        return {
+          layerId: layer.id,
+          sourceIdentity: documentState.doc.document.sourceLayerDeclarations?.find((declaration) => declaration.name === "seam")?.identity,
+          visibleElementIds: canvasLayerVisibleElementIds(new Set([drawable.id]), presentation)
+        };
       };
-    };
-    const initialProjection = projectedDraft();
-    expect(initialProjection.visibleElementIds).toEqual(new Set([useCadDocumentStore.getState().elements.find((element) => element.name === "P")!.id]));
-    useCadUiStore.getState().toggleCanvasLayerVisibility(initialProjection.layerId);
-    expect(projectedDraft().visibleElementIds).toEqual(new Set());
+      const initialProjection = projectedDraft();
+      expect(initialProjection.visibleElementIds).toEqual(new Set([useCadDocumentStore.getState().elements.find((element) => element.name === "P")!.id]));
+      useCadUiStore.getState().toggleCanvasLayerVisibility(initialProjection.layerId);
+      expect(projectedDraft().visibleElementIds).toEqual(new Set());
 
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "commitText", sourceText: editedSource, documentVersion: 2, reason: "edit" }
-      }));
-    });
-    expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set([initialProjection.layerId]));
-    expect(projectedDraft().layerId).toBe(initialProjection.layerId);
-    expect(projectedDraft().visibleElementIds).toEqual(new Set());
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "commitText", sourceText: editedSource, documentVersion: 2, reason: "edit" }
+        }));
+      });
+      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set([initialProjection.layerId]));
+      expect(projectedDraft().layerId).toBe(initialProjection.layerId);
+      expect(projectedDraft().visibleElementIds).toEqual(new Set());
 
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "commitText", sourceText: source, documentVersion: 3, reason: "undo" }
-      }));
-    });
-    const undoProjection = projectedDraft();
-    expect(useCadDocumentStore.getState().sourceText).toBe(source);
-    expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set([initialProjection.layerId]));
-    expect(undoProjection.sourceIdentity).toBe(initialProjection.sourceIdentity);
-    expect(undoProjection.layerId).toBe(initialProjection.layerId);
-    expect(undoProjection.visibleElementIds).toEqual(new Set());
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "commitText", sourceText: source, documentVersion: 3, reason: "undo" }
+        }));
+      });
+      const undoProjection = projectedDraft();
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set([initialProjection.layerId]));
+      expect(undoProjection.sourceIdentity).toBe(initialProjection.sourceIdentity);
+      expect(undoProjection.layerId).toBe(initialProjection.layerId);
+      expect(undoProjection.visibleElementIds).toEqual(new Set());
 
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "commitText", sourceText: editedSource, documentVersion: 4, reason: "redo" }
-      }));
-    });
-    const redoProjection = projectedDraft();
-    expect(useCadDocumentStore.getState().sourceText).toBe(editedSource);
-    expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set([initialProjection.layerId]));
-    expect(redoProjection.layerId).toBe(initialProjection.layerId);
-    expect(redoProjection.visibleElementIds).toEqual(new Set());
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "commitText", sourceText: editedSource, documentVersion: 4, reason: "redo" }
+        }));
+      });
+      const redoProjection = projectedDraft();
+      expect(useCadDocumentStore.getState().sourceText).toBe(editedSource);
+      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set([initialProjection.layerId]));
+      expect(redoProjection.layerId).toBe(initialProjection.layerId);
+      expect(redoProjection.visibleElementIds).toEqual(new Set());
 
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "replaceTextDocument", sourceText: source, documentVersion: 5 }
-      }));
-    });
-    expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set());
-    expect(projectedDraft().visibleElementIds).toHaveLength(1);
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "replaceTextDocument", sourceText: source, documentVersion: 5 }
+        }));
+      });
+      expect(useCadUiStore.getState().hiddenCanvasLayerIds).toEqual(new Set([initialProjection.layerId]));
+      expect(projectedDraft().visibleElementIds).toEqual(new Set());
+
+      await act(async () => {
+        useCadUiStore.getState().setCanvasViewport({ panX: 137, panY: -53, zoom: 2 });
+        useCadUiStore.setState({ showCanvasPoints: false, showCanvasPointNames: false,
+          showCanvasGeometryNames: true, showCanvasDirectionArrows: true });
+      });
+      const writesBefore = api.setState.mock.calls.length;
+      mounted.unmount();
+      stop();
+      useCadUiStore.setState(initialCadUiState());
+      useCadDocumentStore.setState(initialCadDocumentState());
+      stop = bindCanvasPanelUiState(api);
+      expect(useCadUiStore.getState()).toMatchObject({
+        hiddenCanvasLayerIds: new Set([initialProjection.layerId]),
+        canvasViewport: { panX: 137, panY: -53, zoom: 2 },
+        showCanvasPoints: false, showCanvasPointNames: false,
+        showCanvasGeometryNames: true, showCanvasDirectionArrows: true,
+      });
+      mounted = render(<VSCodeAppForTest api={api} />);
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent("message", {
+          data: { type: "replaceTextDocument", sourceText: source, documentVersion: 5 }
+        }));
+      });
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      expect(projectedDraft().visibleElementIds).toEqual(new Set());
+      expect(api.setState).toHaveBeenCalledTimes(writesBefore);
+    } finally {
+      stop();
+      mounted.unmount();
+    }
   });
 
   it("routes Canvas Ribbon Grid Snap through the typed Extension Host message", () => {
