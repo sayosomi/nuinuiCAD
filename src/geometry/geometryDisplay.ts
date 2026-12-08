@@ -131,7 +131,7 @@ export const polylineInfoRows = (line: ComputedPolyline): GeometryInfoRow[] => [
   ...(line.closed ? [{ label: "閉じる", value: "はい" }] : [])
 ];
 
-/** Shared host-neutral measurement presentation for Inspector, Canvas, and native hosts. */
+/** Shared host-neutral measurement presentation for Canvas and native hosts. */
 export const geometryInfoRows = (
   geometry: ComputedGeometry | undefined
 ): GeometryInfoRow[] => {

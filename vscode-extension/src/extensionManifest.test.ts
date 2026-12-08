@@ -278,6 +278,12 @@ const resolveNlsToken = (value: string, locale: Record<string, unknown>): string
 );
 
 describe("VS Code extension manifest command contributions", () => {
+  it("does not contribute retired Inspector commands to any native surface", async () => {
+    const manifest = await readManifest();
+    const contributions = JSON.stringify(manifest.contributes);
+    expect(contributions).not.toContain("toggleInspectorPanel");
+    expect(contributions).not.toContain("toggleElementInfoPanel");
+  });
   it("retires legacy Bake commands and settings while retaining Snapshot", async () => {
     const manifest = await readManifest();
     const english = JSON.parse(await readFile(packageNlsPath, "utf8")) as Record<string, unknown>;

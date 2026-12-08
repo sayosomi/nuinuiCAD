@@ -10,7 +10,7 @@ import type {
   EvaluationResult,
 } from "../types/geometry";
 
-/** Shared element-state semantics for the Source Editor rail && read-only Inspector. */
+/** Shared element-state semantics for Source Editor presentation. */
 export type ElementPresentationStatus = {
   elementId: ElementId;
   hasError: boolean;

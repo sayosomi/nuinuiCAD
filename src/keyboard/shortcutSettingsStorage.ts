@@ -5,9 +5,8 @@ import type { KeyChord, ShortcutOverride, ShortcutSettings, UnresolvedShortcutOv
 const STORAGE_KEY = "nuinuiCAD.shortcutSettings.v1";
 
 /** Settings store binding IDs rather than command IDs, so the few durable
- * replacements stay isolated at the persistence boundary. Inspector navigation
- * bindings are deliberately not mapped: the mouse-only Inspector has no
- * replacement keyboard scope || command.
+ * replacements stay isolated at the persistence boundary. Retired Inspector
+ * bindings have no replacement; keep their authored IDs in unresolved settings.
  */
 export const legacyBindingIdMap: Readonly<Record<string, string>> = {
   "global.openCommandPalette": "crossFocus.openCommandPalette",
@@ -17,11 +16,8 @@ export const legacyBindingIdMap: Readonly<Record<string, string>> = {
   "global.enterElementListMode": "normal.focusSourceEditor",
   "normal.focusElementList": "normal.focusSourceEditor",
   "normal.enterElementListMode": "normal.focusSourceEditor",
-  "modeInvariant.toggleInspectorPanel": "normal.toggleInspectorPanel",
   "modeInvariant.toggleShortcutHelp": "crossFocus.toggleShortcutHelp",
   "normal.openShortcutSettings": "crossFocus.openShortcutSettings",
-  "modeInvariant.toggleElementInfoPanel": "modeInvariant.toggleInspectorPanel",
-  "normal.toggleElementInfoPanel": "normal.toggleInspectorPanel",
   "parameter.incrementSelectedParameter": "sourceEditor.stepSourceValueForward",
   "parameter.decrementSelectedParameter": "sourceEditor.stepSourceValueBackward",
   "normal.commandLineAddFreePoint": "normal.addFreePoint",
@@ -49,6 +45,8 @@ export const legacyBindingIdMap: Readonly<Record<string, string>> = {
 };
 
 export const retiredCommandIds = [
+  "toggleInspectorPanel",
+  "toggleElementInfoPanel",
   "openDslPanel",
   "exportDslSelection",
   "validateDslPanel",

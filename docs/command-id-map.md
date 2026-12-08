@@ -14,7 +14,7 @@ retired command ID の対応を1箇所に集約している。
   旧binding IDを新binding IDへ移行する。
 * 新IDの既存overrideを優先し、同じ新bindingへ移る複数の旧bindingは保存順で
   重複しないchordを併合する。
-* 代替不能な廃止ID・**未知ID・不正recordは安全に無視・除去**する。
+* 代替不能な廃止ID・未知IDは現役bindingへ割り当てず、解析できた元のIDとchordを未解決として保存する。不正recordは除外する。
 * 正規化済み設定はlocalStorageへ書き戻す。書戻し失敗は読込済み
   設定の利用を妨げない。
 
@@ -29,11 +29,8 @@ retired command ID の対応を1箇所に集約している。
 | `global.enterElementListMode` | `normal.focusSourceEditor` |
 | `normal.focusElementList` | `normal.focusSourceEditor` |
 | `normal.enterElementListMode` | `normal.focusSourceEditor` |
-| `modeInvariant.toggleInspectorPanel` | `normal.toggleInspectorPanel` |
 | `modeInvariant.toggleShortcutHelp` | `crossFocus.toggleShortcutHelp` |
 | `normal.openShortcutSettings` | `crossFocus.openShortcutSettings` |
-| `modeInvariant.toggleElementInfoPanel` | `modeInvariant.toggleInspectorPanel` |
-| `normal.toggleElementInfoPanel` | `normal.toggleInspectorPanel` |
 | `parameter.incrementSelectedParameter` | `sourceEditor.stepSourceValueForward` |
 | `parameter.decrementSelectedParameter` | `sourceEditor.stepSourceValueBackward` |
 | `normal.commandLineAddFreePoint` | `normal.addFreePoint` |
@@ -63,10 +60,12 @@ Phase 5cでは `focusElementList` と `enterElementListMode` を統合し、正�
 `focusSourceEditor`（normal scope・既定 `g`・palette表示あり）だけを残した。
 旧3 bindingは上表どおり直接この bindingへ移行する。連鎖解決は行わない。
 
-## 2. 廃止(retired。保存済みbindingは代替先なしで安全除去)
+## 2. 廃止(retired。現役bindingにせず、元の設定は未解決として保存)
 
 | retired command ID |
 |---|
+| `toggleInspectorPanel` |
+| `toggleElementInfoPanel` |
 | `openDslPanel` |
 | `exportDslSelection` |
 | `validateDslPanel` |

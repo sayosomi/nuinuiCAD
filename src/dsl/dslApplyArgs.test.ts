@@ -178,7 +178,7 @@ describe("DSL nui 1 compiler argument application", () => {
     expect(onLine.diagnostics).toEqual([]);
   });
 
-  it("ignores a color argument on a mutation-category type with no Inspector color definition", () => {
+  it("ignores a color argument on a mutation-category type with no color parameter definition", () => {
     // Defence in depth: dslCallParser.ts's validateArgs already rejects
     // color: on a mutation statement at parse time (color-unsupported); this
     // only exercises applyArgs's own guard for a caller that skips that gate.

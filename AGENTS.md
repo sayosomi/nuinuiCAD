@@ -184,7 +184,7 @@ Global shortcuts must not interfere with normal text and number entry. When an
 `input`, `textarea`, `select`, or `contenteditable` element is focused,
 ordinary typing and editing shortcuts continue to work normally.
 
-The Inspector is read-only. Do not restore form-style parameter editing there.
+Do not restore the retired Inspector or form-style parameter editing.
 Parameter editing and other editing workflows must remain available through
 keyboard-accessible production surfaces such as the Source Editor and commands.
 
@@ -260,7 +260,7 @@ The application should remain viable for roughly 1,000 editable geometry
 elements, large reference images used as underlays, frequent pan/zoom, and
 real-time editing feedback.
 
-User-facing lists, inspectors, selection tools, visibility controls, and error
+User-facing lists, selection tools, visibility controls, and error
 navigation must remain usable, scannable, and appropriately searchable or
 filterable with three-digit element counts.
 

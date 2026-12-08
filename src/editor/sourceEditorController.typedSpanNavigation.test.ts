@@ -1,4 +1,4 @@
-// Typed declaration click/Tab/Inspector-jump navigation,
+// Typed declaration click/Tab and exact Source-span navigation,
 // property bindings, && text template holes, built on the compile-time span indices in
 // statementRangeIndex.ts. Mirrors the fixture/harness conventions of
 // sourceEditorController.test.ts's own "value-span click selection" /

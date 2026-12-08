@@ -240,15 +240,5 @@ export const viewModeCommandDefinitions = {
       const { showShortcutHelp } = useCadUiStore.getState();
       useCadUiStore.getState().setShowShortcutHelp(!showShortcutHelp);
     }
-  },
-  toggleInspectorPanel: {
-    id: "toggleInspectorPanel",
-    label: "インスペクタを表示/非表示",
-    palette: { order: 44, keywords: ["information", "info", "inspector", "インスペクタ", "折り畳み", "表示"] },
-    shortcuts: [{ keys: "i" }],
-    run: () => {
-      const { isInspectorExpanded } = useCadUiStore.getState();
-      useCadUiStore.getState().setInspectorExpanded(!isInspectorExpanded);
-    }
   }
 } satisfies Partial<Record<CommandId, Command>>;

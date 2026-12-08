@@ -7,7 +7,7 @@ import {
 } from "@nuinuicad/nui-language";
 
 describe("parameterDefinitions", () => {
-  it("does not expose generic inspector parameters for a runtime-only moduleInstance", () => {
+  it("does not expose generic parameters for a runtime-only moduleInstance", () => {
     const moduleInstance: CadElement = {
       id: "module",
       name: "module",

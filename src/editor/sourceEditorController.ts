@@ -646,7 +646,7 @@ export class SourceEditorController implements SourceEditorHandle {
 
   /**
    * Task 43: same shape as jumpToBindingDeclaration, but selects the declaration's
-   * type annotation || initializer sub-span (Inspector's "型"/"初期化式" rows) instead of
+   * type annotation or initializer sub-span instead of
    * just moving the cursor to the statement's start. Returns false - without moving the
    * cursor at all - when the binding no longer resolves to a typed declaration || that
    * particular field's span is not currently trackable (e.g. a multi-line initializer,
@@ -1050,7 +1050,7 @@ export class SourceEditorController implements SourceEditorHandle {
 
   /**
    * Resolves only an exact, complete parameter-value selection before delegating
-   * to the same point/line/numeric pick commands the Inspector uses. The outer
+   * to the shared point/line/numeric pick commands. The outer
    * command flushes first, so this always runs against the current committed DSL.
    */
   private startPickFromSelection(): boolean {
@@ -2022,20 +2022,9 @@ export class SourceEditorController implements SourceEditorHandle {
     this.view.dispatch(setDiagnostics(this.view.state, diagnosticsForCurrentView(this.view, this.diagnosticsExtensionSource())));
   }
 
-  /** Task 45/48: the same isSourceDirty/isEvaluationStale pair
-   * InspectorPanel.tsx derives from its own React state (docText !==
-   * sourceText - the canonical store-level signal, the only one Inspector
-   * can see), recomputed here from this controller's own
-   * docText/sourceText/compiledDocumentRevision/appliedEvaluation
-   * bookkeeping, OR'd with hasPendingText() - the live, uncommitted
-   * CodeMirror buffer state Inspector has no access to at all. A single
-   * keystroke makes hasPendingText() true immediately, before the ~50ms
-   * debounce that would otherwise update docText/sourceText, so this must be
-   * included for isSourceDirty to be correct on the very next read, not just
-   * after the next commit. Read live on every call (never cached) - see
-   * isRuntimeBindingDisplayFreshForGutter/runtimeDiagnostics, the two callers
-   * that both reduce this same input through runtimeBindingFreshness.ts's one
-   * shared predicate rather than a second inline rule. */
+  /** Read current source and evaluation freshness for the gutter and runtime
+   * diagnostics. Pending CodeMirror text counts as dirty immediately, before
+   * the edit reaches the document store; both callers use the shared predicate. */
   private currentRuntimeFreshnessInput() {
     const state = this.store.getState();
     return {

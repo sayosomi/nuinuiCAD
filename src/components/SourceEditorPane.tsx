@@ -63,12 +63,9 @@ export const SourceEditorPane = forwardRef<SourceEditorHandle, SourceEditorPaneP
   const [runtimeDiagnostics, setRuntimeDiagnostics] = useState<readonly DslDiagnostic[]>([]);
   const currentFilePath = useCadDocumentStore((state) => state.currentFilePath);
   const dirtySinceSave = useCadDocumentStore((state) => state.dirtySinceSave);
-  // Task 48: docText/sourceText are the same reactive dirty signal Inspector
-  // already subscribes to (InspectorPanel.tsx) - re-deriving runtimeDiagnostics
-  // whenever either changes is what makes a single-character edit clear a
-  // runtime marker on its very next render, without waiting for a new
-  // evaluation. onEvaluationPresentationChange below covers the other
-  // trigger: an async evaluation result arriving with no new keystroke.
+  // Re-derive runtime diagnostics when the live or compiled source changes:
+  // a single keystroke can invalidate an old marker before reevaluation.
+  // onEvaluationPresentationChange also handles async evaluation results.
   const docText = useCadDocumentStore((state) => state.docText);
   const sourceText = useCadDocumentStore((state) => state.sourceText);
   const commandErrorMessage = useCadUiStore((state) => state.commandErrorMessage);
