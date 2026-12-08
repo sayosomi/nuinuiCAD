@@ -1,5 +1,6 @@
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
+import type { OutputLayerReference } from "../model/cadDocumentTypes";
 import type { TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { compileDslDocument } from "./dslDocument";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
@@ -122,6 +123,37 @@ const mapHeaderRange = (range: { from: number; to: number }, edit: GeometryConst
   if (range.from < edit.to) return null;
   const shift = edit.newText.length - edit.expectedText.length;
   return { from: range.from + shift, to: range.to + shift };
+};
+
+// These compiler-owned offsets are physical locations in normalized Source,
+// not an output setting. Rebase only these exact layer slots on a comparison copy.
+const preservesOutputOwners = (
+  before: LastGoodDslDocument, after: LastGoodDslDocument, edit: GeometryConstConversionHeader
+): boolean => {
+  const source = before.spans.sourceMap.source;
+  const candidateSource = after.spans.sourceMap.source;
+  const remap = <Output extends { layers: OutputLayerReference[] }>(outputs: readonly Output[]): Output[] | null => {
+    const mapped: Output[] = [];
+    for (const output of outputs) {
+      const layers: OutputLayerReference[] = [];
+      for (const layer of output.layers) {
+        const span = layer.sourceSpan;
+        if (!span || !Number.isSafeInteger(span.start) || !Number.isSafeInteger(span.end) ||
+            span.start < 0 || span.start >= span.end || span.end > source.length) return null;
+        const range = mapHeaderRange({ from: span.start, to: span.end }, edit);
+        if (!range || range.from < 0 || range.to > candidateSource.length ||
+            source.slice(span.start, span.end) !== candidateSource.slice(range.from, range.to)) return null;
+        layers.push({ ...layer, sourceSpan: { ...span, start: range.from, end: range.to } });
+      }
+      mapped.push({ ...output, layers });
+    }
+    return mapped;
+  };
+  const prints = remap(before.document.printOutputs);
+  const svgs = remap(before.document.svgOutputs);
+  return prints !== null && svgs !== null &&
+    JSON.stringify([before.document.layouts, prints, svgs]) ===
+    JSON.stringify([after.document.layouts, after.document.printOutputs, after.document.svgOutputs]);
 };
 
 const keepDiagnosticKeys = (
@@ -281,10 +313,7 @@ export const verifyGeometryConstConversionSemantics = (
   }
   const reject = { status: "rejected", reason: "semantic-proof-failed" } as const;
   if (!preservesSavedGraph(compiled, after)) return reject;
-  const outputOwners = (doc: LastGoodDslDocument) => JSON.stringify([
-    doc.document.layouts, doc.document.printOutputs, doc.document.svgOutputs
-  ]);
-  if (outputOwners(compiled) !== outputOwners(after)) return reject;
+  if (!preservesOutputOwners(compiled, after, edit)) return reject;
   const index = edit.statementIndex;
   const drawable = direction === "to-const" ? compiled : after;
   const constant = direction === "to-const" ? after : compiled;

@@ -7,6 +7,8 @@ import {
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { runtimeScalarDiagnostics } from "../src/scalars/runtimeScalarDiagnostics";
 import { proveGeometryConstConversion } from "../src/geometry/geometryConstConversionProof";
+import { evaluateOutputPlan } from "../src/output/outputCore";
+import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { createRustStdioParityClient } from "./evaluationParitySupport";
 
 let rust: ReturnType<typeof createRustStdioParityClient>;
@@ -214,4 +216,75 @@ describe("geometry/const conversion through production Rust", () => {
     expect(await proveGeometryConstConversion(plan, async () => { throw new Error("unavailable"); }, () => true))
       .toEqual({ status: "rejected", reason: "rust-unavailable" });
   });
+});
+
+it("preserves the independently expected print and SVG output across a geometry/const round trip", async () => {
+  const original = [
+    "nui 1", "point A = coordinate(x: 3, y: 4)", "layer Ink", "group Pattern in Ink {",
+    "  line Edge = segment(start: (0, 0), end: (10, 10))", "}",
+    "layout L {", "  place Pattern(at: (10, 20))", "}",
+    "print Paper(layout: L, layers: [Ink], paper: a4, overlap: 0)",
+    "svg Vector(layout: L, layers: [Ink], margin: 0)"
+  ].join("\n");
+  const { source, compiled } = documentFor(original);
+  const forward = verifyGeometryConstConversionSemantics(source, compiled, original.indexOf("A ="), "to-const");
+  expect(forward.status).toBe("candidate");
+  if (forward.status !== "candidate") return;
+  const { change } = forward;
+  expect(change.proposedSource).toBe(original.replace("point A", "const A: point"));
+  const backward = verifyGeometryConstConversionSemantics(
+    { normalizedSource: change.proposedSource, sourceRevision: 2 }, change.candidate,
+    change.proposedSource.indexOf("A:"), "to-drawable"
+  );
+  expect(backward.status).toBe("candidate");
+  if (backward.status !== "candidate") return;
+  expect(backward.change.proposedSource).toBe(original);
+
+  const checkPayload = (payload: EvaluationPayload, drawn: boolean) => {
+    expect(payload.errors).toEqual([]);
+    expect(payload.geometryValueErrors ?? []).toEqual([]);
+    const drawables = payload.computedGeometry.filter(item => item.name === "A");
+    const constants = (payload.computedGeometryValues ?? []).filter(item =>
+      item.occurrence.sourceStatementId === change.header.statementId);
+    expect(drawables).toHaveLength(drawn ? 1 : 0);
+    expect(constants).toHaveLength(drawn ? 0 : 1);
+    expect(drawn ? drawables[0] : constants[0]?.value).toMatchObject(point(3, 4));
+    expect(payload.computedGeometry.find(item => item.name === "Edge")).toMatchObject(line(0, 0, 10, 10));
+  };
+  for (const [candidate, drawn] of [[change, true], [backward.change, false]] as const) {
+    const [before, after] = await evaluateBoth(candidate);
+    checkPayload(before, drawn);
+    checkPayload(after, !drawn);
+  }
+  const plans = async (artifact: typeof change.before) => {
+    expect(artifact.diagnostics).toEqual([]);
+    const { printOutputs, svgOutputs } = artifact.document;
+    expect(printOutputs).toHaveLength(1);
+    expect(svgOutputs).toHaveLength(1);
+    const outputs = [printOutputs[0]!, svgOutputs[0]!];
+    const built = [];
+    for (const output of outputs) {
+      expect(output.layers.map(layer => layer.name)).toEqual(["Ink"]);
+      const plan = await evaluateOutputPlan({ compiledDocument: artifact, output, evaluate: async (elements, options) => {
+        const prepared = prepareRustEvaluation(elements, options);
+        expect(prepared.rustEligible).toBe(true);
+        const result = await evaluatePreparedRust(prepared, frame => rust.evaluateInput(frame));
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors ?? []).toEqual([]);
+        return result;
+      } });
+      expect(plan.empty).toBe(false);
+      expect(plan.placements).toHaveLength(1);
+      expect(plan.placements[0]).toMatchObject({ at: { x: 10, y: 20 }, scale: 1, angleDeg: 0 });
+      expect(plan.drawables).toHaveLength(1);
+      expect(plan.drawables[0]).toMatchObject({ kind: "line", name: "Edge", start: { x: 10, y: 20 }, end: { x: 20, y: 30 } });
+      if (plan.kind === "print") expect(plan.print).toMatchObject({ paper: "a4", overlapMm: 0 });
+      else expect(plan.marginMm).toBe(0);
+      built.push(plan);
+    }
+    return built;
+  };
+  const baseline = await plans(change.before);
+  expect(await plans(change.candidate)).toEqual(baseline);
+  expect(await plans(backward.change.candidate)).toEqual(baseline);
 });

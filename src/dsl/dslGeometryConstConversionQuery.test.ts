@@ -144,3 +144,97 @@ describe("geometry const conversion compiler proof", () => {
     }
   });
 });
+
+describe("geometry conversion preserves output layer references through source offset changes", () => {
+  const prefix = [
+    "nui 1", "layer Ink", "group Pattern in Ink {",
+    "  line Edge = segment(start: (0, 0), end: (10, 10))", "}",
+    "layout L {", "  place Pattern(at: (10, 20))", "}"
+  ];
+  const target = "point A = coordinate(x: 3, y: 4)";
+  const print = "print Paper(layout: L, layers: [Ink], paper: a4, overlap: 0)";
+  const svg = "svg Vector(layout: L, layers: [Ink], margin: 0)";
+  const compile = (text: string) => {
+    const source = { normalizedSource: text, sourceRevision: 1 };
+    const preparsed = parseDslSnapshot(source);
+    const compiled = compileDslDocument(text, {
+      preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `output:${i}`]))
+    });
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.document).not.toBeNull();
+    return { source, compiled };
+  };
+  const both = [prefix[0], target, ...prefix.slice(1), print, svg].join("\n");
+  it.each([
+    ["the exact reproducer", both],
+    ["print only", [...prefix, target, print].join("\n")],
+    ["SVG only", [...prefix, target, svg].join("\n")],
+    ["outputs on both sides, with multiple layers in source order",
+      [...prefix, print.replace("[Ink]", "[\n  default,\n  Ink\n]"), target, svg.replace("[Ink]", "[Ink, default]")].join("\n")],
+    ["the original passing control with the point last", [...prefix, print, svg, target].join("\n")]
+  ])("proves both directions for %s", (_label, original) => {
+    const { source, compiled } = compile(original);
+    const result = verifyGeometryConstConversionSemantics(source, compiled, original.indexOf("A ="), "to-const");
+    expect(result.status).toBe("candidate");
+    if (result.status !== "candidate") return;
+    const { before, candidate, proposedSource, header } = result.change;
+    expect(proposedSource).toBe(original.replace("point A", "const A: point"));
+    const back = verifyGeometryConstConversionSemantics(
+      { normalizedSource: proposedSource, sourceRevision: 2 }, candidate, proposedSource.indexOf("A:"), "to-drawable"
+    );
+    expect(back.status).toBe("candidate");
+    if (back.status !== "candidate") return;
+    expect(back.change.proposedSource).toBe(original);
+    expect(back.change.candidate.document).toEqual(before.document);
+    expect(candidate.document.layouts).toEqual(before.document.layouts);
+    for (const kind of ["printOutputs", "svgOutputs"] as const) {
+      const outputs = before.document[kind];
+      expect(candidate.document[kind]).toHaveLength(outputs.length);
+      for (const [i, output] of outputs.entries()) {
+        const updated = candidate.document[kind][i]!;
+        expect(updated).toEqual({
+          ...output,
+          layers: output.layers.map(layer => {
+            const token = layer.reference;
+            const declaration = kind === "printOutputs" ? "print Paper(" : "svg Vector(";
+            const originalAt = original.indexOf(token, original.indexOf("layers:", original.indexOf(declaration)));
+            const nextAt = proposedSource.indexOf(token, proposedSource.indexOf("layers:", proposedSource.indexOf(declaration)));
+            expect(layer.sourceSpan).toEqual({ start: originalAt, end: originalAt + token.length });
+            expect(nextAt - originalAt).toBe(originalAt < header.from ? 0 : 7);
+            return { ...layer, sourceSpan: { start: nextAt, end: nextAt + token.length } };
+          })
+        });
+      }
+    }
+  });
+
+  it.each([
+    "identity", "name", "scopeId", "reference", "one endpoint", "both endpoints", "different slot",
+    "inverted", "overlap", "missing", "negative", "fractional", "layer order", "layer count", "placement", "print setting", "SVG setting"
+  ])("rejects a compiler artifact with a perturbed %s without changing the source", kind => {
+    const text = both.replace("[Ink]", "[Ink, default]");
+    const { source, compiled } = compile(text);
+    const doc = compiled.document!;
+    const output = doc.printOutputs[0]!;
+    const layer = output.layers[0]!;
+    const { start, end } = layer.sourceSpan;
+    switch (kind) {
+      case "identity": case "name": case "scopeId": case "reference": layer[kind] = "unrelated"; break;
+      case "one endpoint": layer.sourceSpan.end++; break;
+      case "both endpoints": layer.sourceSpan = { start: start + 1, end: end + 1 }; break;
+      case "different slot": layer.sourceSpan = { ...doc.svgOutputs[0]!.layers[0]!.sourceSpan }; break;
+      case "inverted": layer.sourceSpan = { start: end, end: start }; break;
+      case "overlap": layer.sourceSpan = { start: text.indexOf("point A"), end: end }; break;
+      case "missing": Reflect.deleteProperty(layer, "sourceSpan"); break;
+      case "negative": layer.sourceSpan.start = -1; break;
+      case "fractional": layer.sourceSpan.start = start + 0.5; break;
+      case "layer order": output.layers.reverse(); break;
+      case "layer count": output.layers.pop(); break;
+      case "placement": doc.layouts[0]!.placements.pop(); break;
+      case "print setting": output.overlap = 10; break;
+      case "SVG setting": doc.svgOutputs[0]!.margin = 10; break;
+    }
+    expect(verifyGeometryConstConversionSemantics(source, compiled, text.indexOf("A ="), "to-const"))
+      .toEqual({ status: "rejected", reason: "semantic-proof-failed" });
+  });
+});
