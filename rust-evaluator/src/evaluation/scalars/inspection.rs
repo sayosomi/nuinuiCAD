@@ -5,7 +5,7 @@ use super::types::{
     ScalarEvaluation, ScalarExpressionResolvedGeometryTarget, ScalarSpan, ScalarType, ScalarValue,
     TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
 };
-use crate::evaluation::types::GeometryValueOccurrence;
+use crate::evaluation::types::{element_type, EvaluationState, GeometryValueOccurrence};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -388,6 +388,71 @@ fn ordinary_geometry_call(name: BuiltinFunctionName, args: &[TypedBuiltinArgumen
         })
 }
 
+fn drawable_provenance<'state>(
+    state: &'state EvaluationState,
+) -> impl FnMut(&str) -> bool + 'state {
+    let mut checked = HashMap::new();
+    let mut remaining = MAX_NODES;
+    // Follow the actual runtime parent chain, not prefixes or Source spelling.
+    // Materialized Module exports are children of a moduleInstance even when
+    // their scalar operand has already been lowered to a plain drawable ID.
+    move |id| {
+        if let Some(&allowed) = checked.get(id) {
+            return allowed;
+        }
+        let lookup = |key| {
+            state
+                .elements_by_id
+                .get(key)
+                .and_then(|index| state.elements.get(*index))
+        };
+        let mut element = lookup(id);
+        let mut valid = element.is_some_and(|element| matches!(
+            element_type(element),
+            Some(ty) if !matches!(ty, "moduleInstance" | "forGroup" | "conditionalGroup" | "group")
+        ));
+        while valid {
+            let Some(parent) = element.and_then(|element| element.get("parentGroupId")) else {
+                break;
+            };
+            if parent.is_null() {
+                break;
+            }
+            let Some(next) = remaining.checked_sub(1) else {
+                valid = false;
+                break;
+            };
+            remaining = next;
+            element = parent.as_str().and_then(lookup);
+            valid = element.and_then(element_type) == Some("group");
+        }
+        checked.insert(id.to_owned(), valid);
+        valid
+    }
+}
+
+fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> bool) -> bool {
+    match node {
+        Node::GeometryProperty {
+            element_id,
+            geometry_value_occurrence: None,
+            ..
+        } => prove_drawable(element_id),
+        Node::Call { args, .. } => args.iter().all(|argument| match argument {
+            TypedBuiltinArgument::GeometryReference {
+                target: Some(target),
+                ..
+            }
+            | TypedBuiltinArgument::GeometryEndpoint {
+                target: Some(target),
+                ..
+            } if target.geometry_value_occurrence.is_none() => prove_drawable(&target.statement_id),
+            _ => true,
+        }),
+        _ => true,
+    }
+}
+
 fn shape(node: &Node, ordinary_numeric: bool) -> Option<NodeShape<'_>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
@@ -624,7 +689,19 @@ pub(crate) struct InspectionFrame {
 }
 
 impl InspectionFrame {
-    pub(crate) fn new(selector: &InspectionSelector, root: &Node) -> Option<Self> {
+    pub(crate) fn new(
+        selector: &InspectionSelector,
+        root: &Node,
+        state: &EvaluationState,
+    ) -> Option<Self> {
+        Self::with_drawable_proof(selector, root, drawable_provenance(state))
+    }
+
+    pub(super) fn with_drawable_proof(
+        selector: &InspectionSelector,
+        root: &Node,
+        mut prove_drawable: impl FnMut(&str) -> bool,
+    ) -> Option<Self> {
         let ordinary_numeric =
             super::expression_evaluator::static_expression_type(root) == Some(ScalarType::Number);
         let (span, _, _) = shape(root, ordinary_numeric)?;
@@ -639,6 +716,7 @@ impl InspectionFrame {
         while let Some((node, parent)) = pending.pop() {
             let (span, ty, children) = shape(node, ordinary_numeric)?;
             if !parent.contains(span)
+                || ordinary_numeric && !geometry_provenance(node, &mut prove_drawable)
                 || control_witnesses.contains_key(&identity(node))
                 || nodes.len() + control_witnesses.len() + pending.len() + children.len()
                     >= MAX_NODES

@@ -1,5 +1,5 @@
 import type {
-  ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
+  CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
 import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
@@ -94,7 +94,27 @@ const valueFor = (evaluation: ScalarEvaluation, node: TypedScalarExpression): Va
 const sameValue = (a: Value, b: ScalarValue) =>
   b.kind !== "none" && a.kind === b.kind && Object.is(a.value, b.value);
 
-const childrenFor = (node: TypedScalarExpression, ordinaryNumeric: boolean): Child[] | null => {
+type DrawableProof = (id: string) => boolean;
+
+const runtimeDrawableProof = (elements: ReadonlyMap<string, CadElement> | undefined): DrawableProof => {
+  const checked = new Map<string, boolean>();
+  let remaining = MAX_NODES;
+  return id => {
+    const cached = checked.get(id);
+    if (cached !== undefined) return cached;
+    let element = elements?.get(id);
+    let valid = !!element && element.type !== "moduleInstance" && element.type !== "forGroup" &&
+      element.type !== "conditionalGroup" && element.type !== "group";
+    while (valid && element?.parentGroupId != null) {
+      element = elements?.get(element.parentGroupId);
+      valid = --remaining >= 0 && element?.type === "group";
+    }
+    checked.set(id, valid);
+    return valid;
+  };
+};
+
+const childrenFor = (node: TypedScalarExpression, proveDrawable: DrawableProof | undefined): Child[] | null => {
   if (node.type?.kind !== "number" && node.type?.kind !== "boolean" && node.type?.kind !== "string") return null;
   switch (node.kind) {
     case "numberLiteral": case "booleanLiteral": case "stringLiteral": return [];
@@ -113,7 +133,9 @@ const childrenFor = (node: TypedScalarExpression, ordinaryNumeric: boolean): Chi
     case "call": {
       if (!node.target || node.args.length >= MAX_NODES) return null;
       if (node.args.some(argument => argument.kind !== "scalar") &&
-          (!ordinaryNumeric || !canInspectOrdinaryGeometryCall(node))) return null;
+          (!proveDrawable || !canInspectOrdinaryGeometryCall(node) ||
+            node.args.some(argument => argument.kind !== "scalar" && argument.target &&
+              argument.target.kind !== "geometryValue" && !proveDrawable(argument.target.statementId)))) return null;
       const children: Child[] = [];
       for (const [index, argument] of node.args.entries()) {
         if (argument.kind === "scalar") children.push({ role: { role: "argument", index }, node: argument.expression });
@@ -121,7 +143,8 @@ const childrenFor = (node: TypedScalarExpression, ordinaryNumeric: boolean): Chi
       return children;
     }
     case "geometryProperty":
-      if (ordinaryNumeric) return canInspectOrdinaryGeometryProperty(node) ? [] : null;
+      if (proveDrawable) return canInspectOrdinaryGeometryProperty(node) &&
+        (node.elementId === null || proveDrawable(node.elementId)) ? [] : null;
       return node.elementId && !node.collectionValueId && !node.forGroupOccurrenceTemplateElementId &&
         !node.geometryCollectionPropertyArgument && !node.geometryValueOccurrence && !node.geometryValueBinderId &&
         !node.geometryCarryBindingId ? [] : null;
@@ -146,7 +169,10 @@ export type ScalarInspectionCapture = {
   result: (published?: ScalarEvaluation) => ScalarInspectionResult | undefined;
 };
 
-export const createScalarInspectionCapture = (selector: ScalarInspectionSelector): ScalarInspectionCapture => {
+export const createScalarInspectionCapture = (
+  selector: ScalarInspectionSelector,
+  elements?: ReadonlyMap<string, CadElement>
+): ScalarInspectionCapture => {
   let accepted: ScalarInspectionFrame | undefined;
   const unavailable = { selector, status: "unavailable", reason: "not-provable" } as const;
   return {
@@ -160,12 +186,13 @@ export const createScalarInspectionCapture = (selector: ScalarInspectionSelector
       // Index only this owner. Parent paths are not copied during discovery.
       const childrenByNode = new Map<TypedScalarExpression, readonly Child[]>();
       const pending = [root];
+      const proveDrawable = root.type?.kind === "number" ? runtimeDrawableProof(elements) : undefined;
       const controlWitnesses = new Map<TypedScalarExpression, { present: boolean } | { choice: string } | null>();
       while (pending.length) {
         const node = pending.pop()!;
         if (childrenByNode.size + controlWitnesses.size >= MAX_NODES || childrenByNode.has(node) || controlWitnesses.has(node) || !spanValid(node.span) ||
             node.span.start < root.span.start || node.span.end > root.span.end) return undefined;
-        const children = childrenFor(node, root.type?.kind === "number");
+        const children = childrenFor(node, proveDrawable);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witness = node.kind === "valueMatch" ? node.scrutinee :

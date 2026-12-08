@@ -40,8 +40,8 @@ fn counts_all_owner_nodes_before_accepting_a_path() {
     }))
     .unwrap();
     let at_limit = group(binary);
-    assert!(InspectionFrame::new(&selector, &at_limit).is_some());
-    assert!(InspectionFrame::new(&selector, &group(at_limit)).is_none());
+    assert!(InspectionFrame::with_drawable_proof(&selector, &at_limit, |_| false).is_some());
+    assert!(InspectionFrame::with_drawable_proof(&selector, &group(at_limit), |_| false).is_none());
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn applies_conservative_json_boundary_before_retaining_wire_rows() {
             r#type: ScalarType::String,
             value: ScalarValue::String(text),
         };
-        let mut frame = InspectionFrame::new(&selector, &node).unwrap();
+        let mut frame = InspectionFrame::with_drawable_proof(&selector, &node, |_| false).unwrap();
         frame.observe(&node, &evaluated);
         let actual = frame.result(&selector, &scalar_evaluation_json(&evaluated));
         if count == max {
@@ -205,10 +205,20 @@ fn ordinary_geometry_call_rejects_unproved_carriers_and_does_not_expose_operands
             },
         ],
     };
-    assert!(InspectionFrame::new(&selector, &call(Some(static_target.clone()))).is_some());
+    assert!(InspectionFrame::with_drawable_proof(
+        &selector,
+        &call(Some(static_target.clone())),
+        |_| false
+    )
+    .is_some());
     address["targetPath"] = json!([{"role":"argument","index":1}]);
     let opaque = InspectionSelector::parse(&address).unwrap();
-    assert!(InspectionFrame::new(&opaque, &call(Some(static_target.clone()))).is_none());
+    assert!(InspectionFrame::with_drawable_proof(
+        &opaque,
+        &call(Some(static_target.clone())),
+        |_| false
+    )
+    .is_none());
 
     let mut wrong_identity = static_target.clone();
     wrong_identity.statement_id = "different-owner".to_owned();
@@ -234,6 +244,8 @@ fn ordinary_geometry_call_rejects_unproved_carriers_and_does_not_expose_operands
         Some(imported),
         Some(wrong_stage),
     ] {
-        assert!(InspectionFrame::new(&selector, &call(target)).is_none());
+        assert!(
+            InspectionFrame::with_drawable_proof(&selector, &call(target), |_| false).is_none()
+        );
     }
 }

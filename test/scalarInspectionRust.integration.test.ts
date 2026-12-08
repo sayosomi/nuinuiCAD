@@ -416,3 +416,72 @@ it.each([
     await rust.dispose();
   }
 }, 90_000);
+
+it.each([
+  "export point P = coordinate(x: 3, y: 4)",
+  "export const P: point = coordinate(x: 3, y: 4)"
+])("#2149 excludes same-document Module exports without disabling local geometry (%s)", async declaration => {
+  const lines = [
+    "nui 1",
+    "module M() {", `  ${declaration}`, "}",
+    "instance Use = M()",
+    "point A = coordinate(x: 0, y: 0)",
+    "group G {",
+    "  point B = coordinate(x: 3, y: 4)",
+    "  const local: number = distance(A, B)",
+    "}",
+    "const externalCall: number = distance(A, Use::P)",
+    "const externalProperty: number = Use::P.x"
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  expect(doc.moduleRuntimeContext).toBeUndefined();
+  const local = queryDslEvaluationResult(doc, { line: 8, character: lines[8]!.indexOf("distance") });
+  expect(local?.selector).toBeDefined();
+  const options = optionsFor(fixture);
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  expect(input.bindingVersions).toBeDefined();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(input);
+    const tsBase = evaluateElementsReferencePayload(fixture.elements, options);
+    const selectors = [[10, "distance", 5], [11, ".x", 3]] as const;
+    for (const [line, token, value] of selectors) {
+      const at = lines[line]!.indexOf(token) + (token === ".x" ? 1 : 0);
+      expect(queryDslEvaluationResult(doc, { line, character: at })).toBeNull();
+      const proof = queryDslEvaluationResult(doc, { line, character: 7 })!.owner;
+      const version = doc.bindingVersions!.versionsById.get(proof.versionId);
+      if (version?.kind !== "declare" || !version.initializer) throw new Error("Missing exact compiled owner");
+      const selector: ScalarInspectionSelector = {
+        mode: "ordered", bindingId: proof.bindingId, statementId: proof.statementId, versionId: proof.versionId,
+        sourceOrder: version.sourceOrder, rootSpan: version.initializer.span, targetSpan: version.initializer.span, targetPath: []
+      };
+      const noInspection = { selector, status: "unavailable", reason: "not-provable" };
+      const { inspectionResult: rustProof, ...rustCanon } = await rust.evaluateInput({ ...input, inspectionSelector: selector });
+      const { inspectionResult: tsProof, ...tsCanon } = evaluateElementsReferencePayload(fixture.elements, {
+        ...options, inspectionSelector: selector
+      });
+      expect(rustProof).toEqual(noInspection);
+      expect(tsProof).toEqual(noInspection);
+      expect(rustCanon).toEqual(base);
+      expect(tsCanon).toEqual(tsBase);
+      for (const payload of [rustCanon, tsCanon]) {
+        expect(payload.computedScalarBindings).toContainEqual(expect.objectContaining({
+          bindingId: proof.bindingId, evaluation: { status: "ok", type: { kind: "number" }, value: { kind: "number", value } }
+        }));
+      }
+    }
+    const selector = local!.selector!;
+    const checked = (await rust.evaluateInput({ ...input, inspectionSelector: selector })).inspectionResult;
+    expect(checked).toMatchObject({
+      selector, status: "ok", nodes: [{ path: [], value: { kind: "number", value: 5 } }]
+    });
+    expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: selector }).inspectionResult)
+      .toEqual(checked);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);

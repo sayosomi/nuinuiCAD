@@ -302,10 +302,11 @@ it("#2149 admits the exact immutable occurrence only and never indexes it as a s
     throw new Error("Expected compiler-resolved immutable geometry");
   }
   const owner = { ...target.owner, sourceOrder: selector.sourceOrder };
-  const capture = () => inspection.createScalarInspectionCapture(selector);
+  const elements = new Map(fixture.elements.map(element => [element.id, element]));
+  const capture = () => inspection.createScalarInspectionCapture(selector, elements);
   expect(capture().frame(owner, root)).toBeDefined();
   const wrongChild: ScalarInspectionSelector = { ...selector, targetPath: [{ role: "argument", index: 1 }] };
-  expect(inspection.createScalarInspectionCapture(wrongChild).frame(owner, root)).toBeUndefined();
+  expect(inspection.createScalarInspectionCapture(wrongChild, elements).frame(owner, root)).toBeUndefined();
   const actual = second.target;
   for (const occurrence of [
     { ...actual.occurrence, sourceStatementId: "different-owner" },

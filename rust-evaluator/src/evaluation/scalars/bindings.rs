@@ -565,7 +565,7 @@ impl<'a> ScalarBindingResolver<'a> {
                 })
                 .and_then(|selector| {
                     self.inspection.borrow_mut().take();
-                    InspectionFrame::new(selector, statement.initializer.as_ref().ok()?)
+                    InspectionFrame::new(selector, statement.initializer.as_ref().ok()?, state)
                 });
             (
                 statement,

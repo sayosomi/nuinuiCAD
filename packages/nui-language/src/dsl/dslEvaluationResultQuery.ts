@@ -139,8 +139,39 @@ export const canInspectOrdinaryGeometryProperty = (node: TypedScalarGeometryProp
         ordinaryPointKey(node.geometryValuePointKey));
 };
 
+type DrawableProof = (id: string) => boolean;
+
+/** A lowered export can have an ordinary-looking operand but no authored
+ * element at this source site. Use the current compiler's canonical maps. */
+const sourceDrawableProof = (compiled: CompiledDslDocument): DrawableProof => {
+  const statements = compiled.statementMap;
+  const scopes = compiled.sourceLexicalNamespace?.scopeIndex;
+  let remaining = maxInspectionNodes;
+  const checked = new Map<string, boolean>();
+  return id => {
+    const cached = checked.get(id);
+    if (cached !== undefined) return cached;
+    const statement = statements?.byElementId.get(id);
+    let scopeId: string | null | undefined = statement && scopes?.scopeOfStatement.get(statement.statementIndex);
+    let valid = !!statement && !!scopeId && statement.sourceRevision === compiled.spans.sourceMap.sourceRevision &&
+      statements?.elementIdByStatementIndex.get(statement.statementIndex) === id &&
+      compiled.sourceElementsByStatementIndex.get(statement.statementIndex)?.id === id;
+    while (valid && scopeId !== null) {
+      const scope: { kind: string; parentId: string | null } | undefined =
+        scopeId ? scopes?.scopes.get(scopeId) : undefined;
+      if (--remaining < 0 || !scope || (scope.kind !== "root" && scope.kind !== "group")) {
+        valid = false;
+        break;
+      }
+      scopeId = scope.parentId;
+    }
+    checked.set(id, valid);
+    return valid;
+  };
+};
+
 type ChildNode = { role: ScalarInspectionRole; node: TypedScalarExpression };
-const inspectionChildren = (node: TypedScalarExpression, ordinaryNumeric: boolean): ChildNode[] | null => {
+const inspectionChildren = (node: TypedScalarExpression, proveDrawable?: DrawableProof): ChildNode[] | null => {
   if (!primitive(node.type?.kind)) return null;
   switch (node.kind) {
     case "numberLiteral": case "stringLiteral": case "booleanLiteral": return [];
@@ -159,7 +190,9 @@ const inspectionChildren = (node: TypedScalarExpression, ordinaryNumeric: boolea
     case "call": {
       if (!node.target || node.args.length >= maxInspectionNodes) return null;
       if (node.args.some(arg => arg.kind !== "scalar") &&
-          (!ordinaryNumeric || !canInspectOrdinaryGeometryCall(node))) return null;
+          (!proveDrawable || !canInspectOrdinaryGeometryCall(node) ||
+            node.args.some(arg => arg.kind !== "scalar" && arg.target &&
+              arg.target.kind !== "geometryValue" && !proveDrawable(arg.target.statementId)))) return null;
       const children: ChildNode[] = [];
       for (const [index, arg] of node.args.entries()) {
         if (arg.kind === "scalar") children.push({ role: { role: "argument", index }, node: arg.expression });
@@ -167,7 +200,9 @@ const inspectionChildren = (node: TypedScalarExpression, ordinaryNumeric: boolea
       return children;
     }
     case "geometryProperty":
-      return (ordinaryNumeric ? canInspectOrdinaryGeometryProperty(node) : drawableGeometryProperty(node)) ? [] : null;
+      return (proveDrawable
+        ? canInspectOrdinaryGeometryProperty(node) && (node.elementId === null || proveDrawable(node.elementId))
+        : drawableGeometryProperty(node)) ? [] : null;
     case "valueMatch":
       if (!["optional", "choice"].includes(node.scrutinee.type?.kind ?? "") ||
           !["reference", "choiceLiteral", "noneLiteral"].includes(node.scrutinee.kind) ||
@@ -183,7 +218,7 @@ const spanOf = (token: ScalarExpressionToken): DslSpan =>
 const caretSpan = ({ start, end }: DslSpan) => ({ from: start, to: end });
 
 const selectionForInitializer = (
-  logical: LogicalStatement, initializer: DslSpan, root: TypedScalarExpression, local: number, ordinaryNumeric = false
+  logical: LogicalStatement, initializer: DslSpan, root: TypedScalarExpression, local: number, proveDrawable?: DrawableProof
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logical.logicalText.length;
   if (classifyDslCaretHit(caretSpan(initializer), local, length) === "none" ||
@@ -217,7 +252,7 @@ const selectionForInitializer = (
     if (visited.size >= maxInspectionNodes || visited.has(node) ||
         node.span.start < root.span.start || node.span.start >= node.span.end || node.span.end > root.span.end) return null;
     visited.add(node);
-    const children = inspectionChildren(node, ordinaryNumeric);
+    const children = inspectionChildren(node, proveDrawable);
     if (!children || visited.size + stack.length + children.length > maxInspectionNodes) return null;
     for (const child of children) {
       if (child.node.span.start < node.span.start || child.node.span.end > node.span.end) return null;
@@ -398,7 +433,8 @@ export const queryDslEvaluationResult = (
     const root = owner.version.initializer;
     const initializer = owner.statement.payloadSpans.initializer;
     if (!root || !initializer) return null;
-    const selected = selectionForInitializer(logical, initializer, root, local, owner.proof.type === "number");
+    const selected = selectionForInitializer(logical, initializer, root, local,
+      owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined);
     if (!selected) return null;
     if (root.kind === "reference" && root.bindingId) {
       const binding = catalog.bindingsById.get(root.bindingId);
@@ -473,7 +509,7 @@ export const readDslConditionEvaluationResult = (
   let authored = target.root;
   if (!matches(authored)) return null;
   for (const role of target.path) {
-    const child = inspectionChildren(authored, false)?.find(item => sameInspectionRole(item.role, role));
+    const child = inspectionChildren(authored)?.find(item => sameInspectionRole(item.role, role));
     const edges = node.children.filter(edge => edge.role === role.role &&
       edge.argumentIndex === (role.role === "argument" || role.role === "arm" ? role.index : undefined));
     if (!child || edges.length !== 1) return null; // Unreached or ambiguous.
@@ -556,6 +592,7 @@ export const readDslScalarInspectionRows = (
 
   type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole; depth: number };
   const visits: Visit[] = [{ node: authored.node, depth: 0 }];
+  const proveDrawable = target.owner.type === "number" ? sourceDrawableProof(compiled) : undefined;
   const rows: { expression: string; value: EvaluationValue }[] = [];
   let bytes = 0;
   while (visits.length) {
@@ -574,7 +611,7 @@ export const readDslScalarInspectionRows = (
       expression: logical.logicalText.slice(captured.span.start, captured.span.end),
       value: captured.value
     });
-    const children = inspectionChildren(visit.node, target.owner.type === "number");
+    const children = inspectionChildren(visit.node, proveDrawable);
     if (!children) return null;
     if (visit.node.kind === "binary" && visit.node.operator === "??") {
       // A single optional carrier is an internal witness, not a visible row.
