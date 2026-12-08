@@ -2056,3 +2056,148 @@ fn mapped_geometry_demand_retains_the_selected_condition_and_dynamic_index() {
     assert_eq!(*environment.reads.borrow(), ["condition", "index"]);
     assert!(!environment.requests.is_pending());
 }
+
+#[test]
+fn optional_match_observes_only_committed_arm_after_binding_suspend() {
+    use super::expression_evaluator::ExpressionEvaluation;
+    use super::types::TypedScalarValueMatchArm;
+    use std::cell::Cell;
+
+    fn optional() -> ScalarType {
+        ScalarType::Optional {
+            value_type: Box::new(ScalarType::Number),
+        }
+    }
+    fn number(value: f64) -> ScalarEvaluation {
+        ScalarEvaluation::Ok {
+            r#type: ScalarType::Number,
+            value: ScalarValue::Number(value),
+        }
+    }
+    fn add(left: TypedScalarExpression, right: TypedScalarExpression) -> TypedScalarExpression {
+        TypedScalarExpression::Binary {
+            span: span(),
+            operator: ScalarBinaryOperator::Add,
+            left: Box::new(left),
+            right: Box::new(right),
+            r#type: Some(ScalarType::Number),
+        }
+    }
+    fn selected(
+        scrutinee: &str,
+        binder_id: &str,
+        expression: TypedScalarExpression,
+    ) -> TypedScalarExpression {
+        TypedScalarExpression::ValueMatch {
+            span: span(),
+            scrutinee: Box::new(reference(scrutinee, scrutinee, optional())),
+            arms: vec![
+                TypedScalarValueMatchArm {
+                    label: "some".into(),
+                    label_span: span(),
+                    binder: Some("value".into()),
+                    binder_span: Some(span()),
+                    binder_id: Some(binder_id.into()),
+                    binder_type: Some(ScalarType::Number),
+                    expression,
+                },
+                TypedScalarValueMatchArm {
+                    label: "none".into(),
+                    label_span: span(),
+                    binder: None,
+                    binder_span: None,
+                    binder_id: None,
+                    binder_type: None,
+                    expression: reference("dormant", "dormant", ScalarType::Number),
+                },
+            ],
+            r#type: Some(ScalarType::Number),
+        }
+    }
+    #[derive(Default)]
+    struct Environment {
+        pending: Cell<bool>,
+        ready: Cell<bool>,
+        later_reads: Cell<usize>,
+    }
+    impl ScalarEvaluationEnvironment for Environment {
+        fn lookup_binding(&self, id: &str) -> ScalarEvaluation {
+            match id {
+                "outer" | "inner" => ScalarEvaluation::Ok {
+                    r#type: optional(),
+                    value: ScalarValue::Number(if id == "outer" { 7.0 } else { 3.0 }),
+                },
+                "later" => {
+                    self.later_reads.set(self.later_reads.get() + 1);
+                    if self.ready.get() {
+                        number(5.0)
+                    } else {
+                        self.pending.set(true);
+                        ScalarEvaluation::Error {
+                            r#type: ScalarType::Number,
+                            issue_code: "deferred".into(),
+                            binding_id: Some(id.into()),
+                            context: None,
+                        }
+                    }
+                }
+                _ => panic!("dormant reference or leaked local binder: {id}"),
+            }
+        }
+        fn has_deferred_binding(&self) -> bool {
+            self.pending.get()
+        }
+    }
+    let expression = selected(
+        "outer",
+        "outer-value",
+        add(
+            reference("value", "outer-value", ScalarType::Number),
+            selected(
+                "inner",
+                "inner-value",
+                add(
+                    reference("value", "inner-value", ScalarType::Number),
+                    reference("later", "later", ScalarType::Number),
+                ),
+            ),
+        ),
+    );
+    let environment = Environment::default();
+    let mut execution = ExpressionEvaluation::new(&expression);
+    let mut observed = Vec::new();
+    let mut resume = |observed: &mut Vec<(Option<String>, ScalarEvaluation)>| {
+        execution.resume_with_observer(&environment, &mut |node, result| {
+            let id = match node {
+                TypedScalarExpression::Reference { binding_id, .. } => binding_id.clone(),
+                _ => None,
+            };
+            observed.push((id, result.clone()));
+        })
+    };
+    let optional_result = |value| ScalarEvaluation::Ok {
+        r#type: optional(),
+        value: ScalarValue::Number(value),
+    };
+    assert_eq!(resume(&mut observed), None);
+    assert!(environment.pending.replace(false));
+    assert_eq!(environment.later_reads.get(), 1);
+    assert_eq!(observed, [(Some("outer".into()), optional_result(7.0))]);
+    environment.ready.set(true);
+    assert_eq!(resume(&mut observed), Some(number(15.0)));
+    assert_eq!(environment.later_reads.get(), 2);
+    assert_eq!(
+        observed,
+        [
+            (Some("outer".into()), optional_result(7.0)),
+            (Some("outer-value".into()), number(7.0)),
+            (Some("inner".into()), optional_result(3.0)),
+            (Some("inner-value".into()), number(3.0)),
+            (Some("later".into()), number(5.0)),
+            (None, number(8.0)),
+            (None, number(8.0)),
+            (None, number(15.0)),
+            (None, number(15.0)),
+        ]
+    );
+}

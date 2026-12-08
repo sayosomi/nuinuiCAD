@@ -250,3 +250,32 @@ it.each([false, true])("#1940 reached optional some binder resolves later geomet
     await rust.dispose();
   }
 }, 90_000);
+
+it("#1940 publishes nested shadowed match arms only after a forward scalar dependency resolves", async () => {
+  const line = "const result: number = match outer { some value => value + (match inner { some value => value + later none => 80 }) none => 90 }";
+  const fixture = fixtureFromSource([
+    "nui 1", "const outer: number? = 7", "const inner: number? = 3", line,
+    "const later: number = 5", "point Probe = coordinate(x: result, y: 0)"
+  ].join("\n"));
+  const options = optionsFor(fixture);
+  expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const target = queryDslEvaluationResult(fixture.compiled!.doc, { line: 3, character: line.indexOf("match") });
+  expect(target?.requiresExecutionOrdering).toBe(false);
+  expect(target?.selector?.targetPath).toEqual([]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const selected = { ...options, inspectionSelector: target!.selector };
+    const { inspectionResult, ...canonical } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, selected));
+    expect(canonical).toEqual(base);
+    expect(canonical.computedGeometry).toContainEqual(expect.objectContaining({ kind: "point", name: "Probe", x: 15 }));
+    expect(inspectionResult?.status).toBe("ok");
+    if (inspectionResult?.status !== "ok") throw new Error("Missing nested binder inspection proof");
+    expect(inspectionResult.nodes.map(row => row.value.value)).toEqual([15, 15, 7, 8, 8, 8, 3, 5]);
+    expect(evaluateElementsReferencePayload(fixture.elements, selected).inspectionResult).toEqual(inspectionResult);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);
