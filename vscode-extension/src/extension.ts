@@ -5542,8 +5542,6 @@ export const activate = (
         return;
       }
       if (requestCanvasRefusal(session, "copy", "private-module")) return;
-      if (shortcut && session.referenceCopy.availableGeneration() === undefined &&
-          requestCanvasRefusal(session, "copy", "no-copy-selection")) return;
       return session.referenceCopy.open();
     }
     if (typeof context !== "object" || context === null || !("webviewSection" in context) ||
@@ -5556,6 +5554,16 @@ export const activate = (
       context["nuinuiCAD.canvasReferenceCopyIncarnation"] !== surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession)) return;
     return session.referenceCopy.open(context["nuinuiCAD.canvasReferenceCopyGeneration"]);
   });
+  const explainEmptyCanvasCopyShortcutCommand = vscode.commands.registerCommand(
+    "nuinuiCAD.explainEmptyCanvasCopyShortcut", () => {
+      const session = canvasSessionForCommand();
+      if (!session?.referenceCopy || benchmarkConfig ||
+          session.referenceCopy.availableGeneration() !== undefined ||
+          canvasRefusalGateFor(session, "overlap") !== undefined ||
+          canvasRefusalGateFor(session, "private-module") !== undefined) return;
+      requestCanvasRefusal(session, "copy", "no-copy-selection");
+    }
+  );
   const goToSourceDefinitionCommand = vscode.commands.registerCommand(
     "nuinuiCAD.goToSourceDefinition",
     goToSourceDefinition
@@ -5629,6 +5637,7 @@ export const activate = (
     inlineModuleFeature,
     extractModuleFeature,
     copyCanvasReferenceCommand,
+    explainEmptyCanvasCopyShortcutCommand,
     goToSourceDefinitionCommand,
     generatedDefinitionFocusListener,
     emptyCopyWindowFocusListener,

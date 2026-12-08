@@ -1061,7 +1061,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(31);
+    expect(keybindings).toHaveLength(32);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",
@@ -1250,8 +1250,14 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.copyCanvasReference",
         key: "ctrl+c",
         mac: "cmd+c",
-        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || (nuinuiCAD.canvasCanExplainEmptyCopy && !terminalFocus)) && !inputFocus && !nuinuiCAD.webviewEditableFocus",
+        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy) && !inputFocus && !nuinuiCAD.webviewEditableFocus",
         args: { canvasCopyShortcut: true }
+      },
+      {
+        command: "nuinuiCAD.explainEmptyCanvasCopyShortcut",
+        key: "ctrl+c",
+        mac: "cmd+c",
+        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyCopy && !nuinuiCAD.canvasCanCopyReference && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainPrivateCopy && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         command: "nuinuiCAD.goToSourceDefinition",
@@ -1282,7 +1288,8 @@ describe("VS Code extension manifest keybindings", () => {
 
     const denseLetterBindings = expectedNewBindings.filter(({ command }) =>
       command !== "nuinuiCAD.pickReferenceFromCanvas" && command !== "nuinuiCAD.goToSourceDefinition" &&
-      command !== "nuinuiCAD.copyCanvasReference" && command !== "nuinuiCAD.zoomInCanvas" && command !== "nuinuiCAD.zoomOutCanvas"
+      command !== "nuinuiCAD.copyCanvasReference" && command !== "nuinuiCAD.explainEmptyCanvasCopyShortcut" &&
+      command !== "nuinuiCAD.zoomInCanvas" && command !== "nuinuiCAD.zoomOutCanvas"
     );
     expect(denseLetterBindings.every(({ key, mac }) =>
       key.split("+").length === 4 && mac.split("+").length === 3
