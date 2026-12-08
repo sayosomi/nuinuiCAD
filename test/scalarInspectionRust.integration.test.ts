@@ -634,9 +634,41 @@ describe("#2148 Slice 1 — actual construction parameter carriers (no inspectio
       const runtime = numericWire.filter(e => e.elementId === element.id && e.parameterKey === key);
       expect(runtime).toHaveLength(1);
       expect(runtime[0]).toMatchObject({ expression: entry!.expression, typedExpression: entry!.typedExpression });
+      if (unit.startsWith("N3")) {
+        // The AST is parsed from the argument itself; reference metadata has
+        // the statement-relative and physical origins needed by Source.
+        const root = entry!.typedExpression!;
+        expect(root).toMatchObject({
+          kind: "binary", span: { start: 0, end: 5 },
+          left: { kind: "reference", name: "n", span: { start: 0, end: 1 }, nameSpan: { start: 0, end: 1 } },
+          right: { kind: "numberLiteral", span: { start: 4, end: 5 }, value: authored.endsWith("4") ? 4 : 3 }
+        });
+        expect(entry!.references).toHaveLength(1);
+        const ref = entry!.references[0]!;
+        expect(ref).toMatchObject({
+          name: "n", nameSpan: { start: position.start, end: position.start + 1 },
+          expressionStart: 0, expressionEnd: 1, site: { statementIndex: index }
+        });
+        expect(root).toMatchObject({ left: { bindingId: ref.bindingId } });
+        const physical = ref.physicalNameSpan!;
+        expect(physical.sourceRevision).toBe(doc.spans.sourceMap.sourceRevision);
+        expect(physical.segments).toHaveLength(1);
+        const segment = physical.segments[0]!;
+        expect(doc.spans.sourceMap.source.slice(segment.from, segment.to)).toBe("n");
+        expect(doc.spans.sourceMap.source.slice(segment.from, segment.from + authored.length)).toBe(authored);
+      }
       if (unit.startsWith("N4")) {
+        const id = identity("AB").element.id;
+        expect(entry!.expression).toBe(`offset + ${id}.length`);
+        expect(runtime[0]!.expression).not.toBe(authored);
+        const sourceIndex = authored.indexOf("AB");
         expect(entry!.typedExpression).toMatchObject({
-          kind: "binary", right: { kind: "geometryProperty", elementId: identity("AB").element.id, property: "length" }
+          kind: "binary", span: { start: 0, end: authored.length }, right: {
+            kind: "geometryProperty", elementId: id, elementName: "AB", property: "length",
+            span: { start: sourceIndex, end: authored.length },
+            elementNameSpan: { start: sourceIndex, end: sourceIndex + 2 },
+            propertySpan: { start: sourceIndex + 3, end: authored.length }
+          }
         });
       }
     }
@@ -652,9 +684,12 @@ describe("#2148 Slice 1 — actual construction parameter carriers (no inspectio
       }
     }
     if (unit === "N6 offset inline tuple") {
-      const { element, statement, logical } = identity("P");
+      const { element, index, statement, logical } = identity("P");
       const span = statement.payloadSpans.from!;
       expect(logical.logicalText.slice(span.start, span.end)).toBe("(n + 3, n + 5)");
+      expect([...(doc.numericBindings?.keys() ?? [])].filter(key => key.startsWith(`${index}:`))).toEqual([]);
+      expect(options.numericBindingEntries?.filter(entry => entry.elementId === element.id) ?? []).toEqual([]);
+      expect(numericWire.filter(entry => entry.elementId === element.id)).toEqual([]);
       expect(wire.elements?.find(e => e.id === element.id)).toMatchObject({
         fromPoint: {
           mode: "coordinate", x: { kind: "expression", expression: "n + 3" },
@@ -683,8 +718,16 @@ describe("#2148 Slice 1 — actual construction parameter carriers (no inspectio
         ordinal, s.holeKind, logical.logicalText.slice(s.contentSpan.start, s.contentSpan.end)
       ]] : []);
       expect(actual).toEqual(holes);
-      expect(payload?.segments.map(s => s.kind === "hole" ? s.holeKind : s.kind))
-        .toEqual(authored!.segments.map(s => s.kind === "hole" ? s.holeKind : s.kind));
+      expect(payload?.segments).toEqual(authored!.segments.map(s => {
+        if (s.kind === "literal") return { kind: "literal", cooked: s.cooked };
+        if (s.holeKind === "numeric") return { kind: "hole", holeKind: s.holeKind, raw: s.raw };
+        return { kind: "hole", holeKind: s.holeKind, expression: s.expression };
+      }));
+      if (unit.startsWith("C4")) {
+        // The raw hole retains source spelling across compile and transport;
+        // this is not evidence of a typed or source-mapped runtime leaf.
+        expect(payload?.segments[1]).toEqual({ kind: "hole", holeKind: "numeric", raw: "AB.length" });
+      }
     } else {
       expect(wire.textTemplates ?? []).toHaveLength(0);
     }
