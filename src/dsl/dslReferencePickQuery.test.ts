@@ -360,6 +360,9 @@ describe("queryDslReferencePickTarget", () => {
 
     const distanceA = source.indexOf("A", source.indexOf("distance("));
     expect(queryAt(source, compiled, distanceA)).toMatchObject({ expectedGeometryInterface: "point" });
+    expect(queryAt(source, compiled, distanceA + 1)).toMatchObject({
+      expectedGeometryInterface: "point", role: "geometry", range: { from: distanceA, to: distanceA + 1 }
+    });
 
     const lineDistanceBase = source.indexOf("Base", source.indexOf("lineDistance("));
     expect(queryAt(source, compiled, lineDistanceBase + 2)).toMatchObject({ expectedGeometryInterface: "line" });
@@ -609,7 +612,7 @@ describe("queryDslReferencePickTarget", () => {
       source: { normalizedSource: source, sourceRevision: 17 },
       position: comma,
       semantic: { sourceRevision: 17, compiled }
-    }).kind).toBe("ambiguous");
+    })).toMatchObject({ kind: "target", target: { range: dxTarget?.range } });
   });
 
   it("broadly activates a typed empty number and inserts immediately after equals", () => {

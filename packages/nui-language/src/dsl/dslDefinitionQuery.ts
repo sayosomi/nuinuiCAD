@@ -1,3 +1,4 @@
+import { classifyDslCaretHit } from "./dslCaretTarget";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { parsePropertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { geometryPropertiesIn } from "../scalars/typedDependencyGraph";
@@ -267,7 +268,7 @@ const geometryPathReferenceEvidence = (
 
 type GeometryPropertyDefinitionAt =
   | { matched: false }
-  | { matched: true; result: DslDefinitionQueryResult | null };
+  | { matched: true; hit: "inside" | "terminal"; result: DslDefinitionQueryResult | null };
 
 const geometryPropertyDefinitionAt = (
   compiled: CompiledDslDocument,
@@ -278,7 +279,7 @@ const geometryPropertyDefinitionAt = (
   if (!analysis) return { matched: false };
   const source = compiled.spans.sourceMap.source;
   const results = new Map<string, DslDefinitionQueryResult>();
-  let matched = false;
+  const matched = { rank: 0 };
 
   const considerProperty = (
     statementIndex: number,
@@ -296,7 +297,10 @@ const geometryPropertyDefinitionAt = (
       propertyType?.kind !== "number" && propertyType?.kind !== "choice"
     )) return;
     const property = exactPhysicalRange(compiled, statementIndex, propertySpan);
-    if (!property || position < property.from || position > property.to) return;
+    if (!property) return;
+    const hit = classifyDslCaretHit(property, position, source.length);
+    const rank = hit === "inside" ? 2 : hit === "terminal" ? 1 : 0;
+    if (rank === 0 || rank < matched.rank) return;
     const name = exactPhysicalRange(compiled, statementIndex, nameSpan);
     if (!name) return;
     const path = readDslReferencePathSegments(source, name.from, name.to);
@@ -309,7 +313,10 @@ const geometryPropertyDefinitionAt = (
       ? uniqueReferenceIdentityAtRange(index, { from: finalSegment.start, to: finalSegment.end })
       : null;
     if (!finalIdentity || (!isGeometryTargetIdentity(compiled, finalIdentity) && partDeclarationKind(compiled, finalIdentity) === undefined)) return;
-    matched = true;
+    if (rank > matched.rank) {
+      results.clear();
+      matched.rank = rank;
+    }
     if (!resolved || !hasTarget) return;
     const declarationRange = finalGeometryDeclarationRangeForPath(compiled, index, name);
     if (!declarationRange) return;
@@ -406,8 +413,9 @@ const geometryPropertyDefinitionAt = (
     }
   }
 
-  if (!matched) return { matched: false };
-  return { matched: true, result: results.size === 1 ? results.values().next().value ?? null : null };
+  if (!matched.rank) return { matched: false };
+  return { matched: true, hit: matched.rank === 2 ? "inside" : "terminal",
+    result: results.size === 1 ? results.values().next().value ?? null : null };
 };
 
 const qualifiedPathDefinitionRangeAt = (
@@ -499,33 +507,36 @@ export const queryDslDefinition = ({ source, position, semantic }: DslDefinition
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
   if (!semanticIsExact(source, semantic) || !semantic?.compiled) return null;
 
+  const length = source.normalizedSource.length;
   const input = numericConstructionInputReferenceAt(
-    semantic.compiled.numericConstructionInputReferences, source.normalizedSource, position
+    semantic.compiled.numericConstructionInputReferences, source.normalizedSource, position, "caret"
   );
-  if (input) return { referenceRange: input.referenceRange, declarationRange: input.declarationRange };
+  const inputResult = input && { referenceRange: input.referenceRange, declarationRange: input.declarationRange };
+  if (input && classifyDslCaretHit(input.referenceRange, position, length) === "inside") return inputResult;
 
   const occurrenceIndex = createDslSemanticOccurrenceIndex(
     semantic.compiled,
     semantic.bindingAnalysis ?? semantic.compiled.bindingAnalysis
   );
   const propertyDefinition = geometryPropertyDefinitionAt(semantic.compiled, occurrenceIndex, position);
-  if (propertyDefinition.matched) return propertyDefinition.result;
-  const occurrence = dslSemanticReferenceOccurrenceAt(semantic.compiled, occurrenceIndex, position, source.normalizedSource.length);
-  if (!occurrence || occurrence.kind !== "reference") return null;
-  const qualified = qualifiedPathDefinitionRangeAt(semantic.compiled, occurrenceIndex, occurrence);
-  if (qualified.qualified) {
-    if (!qualified.declarationRange) return null;
-    return {
-      referenceRange: { from: occurrence.from, to: occurrence.to },
-      declarationRange: qualified.declarationRange
-    };
-  }
-  const declarationRange = dslSemanticDeclarationRange(occurrenceIndex, occurrence.identity);
-  if (!declarationRange || (declarationRange.from === occurrence.from && declarationRange.to === occurrence.to)) return null;
-  return {
-    referenceRange: { from: occurrence.from, to: occurrence.to },
-    declarationRange
+  if (propertyDefinition.matched && propertyDefinition.hit === "inside") return propertyDefinition.result;
+  const occurrence = dslSemanticReferenceOccurrenceAt(semantic.compiled, occurrenceIndex, position, length);
+  const regularDefinition = (): DslDefinitionQueryResult | null => {
+    if (!occurrence || occurrence.kind !== "reference") return null;
+    const qualified = qualifiedPathDefinitionRangeAt(semantic.compiled!, occurrenceIndex, occurrence);
+    const declarationRange = qualified.qualified
+      ? qualified.declarationRange
+      : dslSemanticDeclarationRange(occurrenceIndex, occurrence.identity);
+    if (!declarationRange || (!qualified.qualified &&
+        declarationRange.from === occurrence.from && declarationRange.to === occurrence.to)) return null;
+    return { referenceRange: { from: occurrence.from, to: occurrence.to }, declarationRange };
   };
+  if (!inputResult && !propertyDefinition.matched) return regularDefinition();
+  if (occurrence && classifyDslCaretHit(occurrence, position, length) === "inside") {
+    const result = regularDefinition();
+    if (result) return result;
+  }
+  return inputResult ?? (propertyDefinition.matched ? propertyDefinition.result : null);
 };
 
 export type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";

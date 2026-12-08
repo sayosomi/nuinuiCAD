@@ -1,3 +1,4 @@
+import { classifyDslCaretHit, preferredDslCaretHits } from "./dslCaretTarget";
 import { bezierKnotAuthoringAt } from "./dslBezierKnots";
 import type { StatementIdentity } from "../document/statementIdentity";
 import { getBuiltinFunctionDefinition, type BuiltinParameterType } from "../scalars/builtinFunctions";
@@ -397,14 +398,6 @@ const targetFromExpectation = (
 const scalarTokenSpan = (token: ScalarExpressionToken): DslSpan =>
   token.kind === "literal" ? token.literal.span : token.span;
 
-const tokenOwnsCaret = (source: string, expressionSpan: DslSpan, token: ScalarExpressionToken, position: number) => {
-  const span = scalarTokenSpan(token);
-  if (token.kind === "operator" || token.kind === "comma" || token.kind === "colon") return false;
-  if (position >= span.start && position < span.end) return true;
-  if (position !== span.end) return false;
-  return source.slice(span.end, expressionSpan.end).trim().length === 0;
-};
-
 const numericOperandTarget = (
   source: string,
   logicalPosition: number,
@@ -422,7 +415,8 @@ const numericOperandTarget = (
   if (indexedReference?.kind === "reference") {
     const parsed = parseDslSourceReferenceAt(source, indexedReference.span.start, expressionSpan.end);
     if (parsed.kind === "valid" && parsed.reference.occurrenceIndex !== null &&
-        logicalPosition >= parsed.reference.fullRange.start && logicalPosition <= parsed.reference.fullRange.end) {
+        classifyDslCaretHit({ from: parsed.reference.fullRange.start, to: parsed.reference.fullRange.end },
+          logicalPosition, source.length) !== "none") {
       if (parsed.reference.property !== null) {
         return isNumericComputedGeometryProperty(parsed.reference.property)
           ? {
@@ -440,35 +434,39 @@ const numericOperandTarget = (
       };
     }
   }
-  const token = tokenized.tokens.find((candidate) => tokenOwnsCaret(source, expressionSpan, candidate, logicalPosition));
+  const canonicalTokens = tokenized.tokens.filter(candidate =>
+    candidate.kind === "reference" ||
+    (candidate.kind === "geometryProperty" && isNumericComputedGeometryProperty(candidate.property)) ||
+    (candidate.kind === "literal" && candidate.literal.kind === "number" &&
+      (!candidate.numericMetadata || logicalPosition !== candidate.literal.span.end)));
+  const eligible = canonicalTokens.map(token => {
+    const span = scalarTokenSpan(token);
+    return { token, span: { from: span.start, to: span.end } };
+  });
+  const hits = preferredDslCaretHits(eligible, candidate => candidate.span, logicalPosition, source.length);
+  if (hits.length > 1) return null;
+  const token = hits[0]?.token;
   if (token?.kind === "geometryProperty") {
-    if (!isNumericComputedGeometryProperty(token.property)) return null;
-    return logicalPosition >= token.span.start && logicalPosition <= token.span.end
-      ? {
-          expectation: token.property === "x" || token.property === "y"
-            ? { ...expectation, expectedGeometryInterface: "point" } : expectation,
-          range: token.span,
-          numericProperty: { kind: "propertySelectionRequired" }
-        }
-      : null;
-  }
-  if (token?.kind === "reference") {
     return {
-      expectation,
+      expectation: token.property === "x" || token.property === "y"
+        ? { ...expectation, expectedGeometryInterface: "point" } : expectation,
       range: token.span,
       numericProperty: { kind: "propertySelectionRequired" }
     };
   }
-  if (token?.kind === "literal") {
-    return token.literal.kind === "number"
-      ? {
-          expectation,
-          range: token.literal.span,
-          numericProperty: { kind: "propertySelectionRequired" }
-        }
-      : null;
+  if (token?.kind === "reference" || token?.kind === "literal") {
+    return {
+      expectation,
+      range: scalarTokenSpan(token),
+      numericProperty: { kind: "propertySelectionRequired" }
+    };
   }
-  if (token) return null;
+  // Unsupported occupied syntax is not an empty operand.
+  if (tokenized.tokens.some(candidate => {
+    if (candidate.kind === "operator" || candidate.kind === "comma" || candidate.kind === "colon") return false;
+    const span = scalarTokenSpan(candidate);
+    return classifyDslCaretHit({ from: span.start, to: span.end }, logicalPosition, source.length) !== "none";
+  })) return null;
 
   // Completion classifiers intentionally inspect only the prefix ending at
   // the caret. For Pick targeting, that prefix may describe a missing
@@ -968,18 +966,34 @@ const targetResolutionForCandidates = (
 ): DslReferencePickTargetResolution => {
   if (candidates.length === 0) return { kind: "none" };
 
-  const exactRangeCandidates = candidates.filter((candidate) => {
+  const containingOrEmpty = candidates.filter((candidate) => {
     const range = candidate.target.range;
-    return range.from === range.to
-      ? position === range.from
-      : range.from <= position && position < range.to;
+    return range.from === range.to ? position === range.from
+      : classifyDslCaretHit(range, position, source.normalizedSource.length) === "inside";
   });
+  const terminal = containingOrEmpty.length ? [] : preferredDslCaretHits(
+    candidates, candidate => candidate.target.range, position, source.normalizedSource.length
+  );
+  const exactHits = containingOrEmpty.length ? containingOrEmpty : terminal;
+  // The enclosing scalar-expression fallback can also see a builtin's
+  // authored geometry argument. Its canonical argument role owns that same
+  // nonempty range; do not convert it into a generic numeric property pick.
+  const exactRangeCandidates = exactHits.filter(({ target }) =>
+    target.role !== "numericPropertyBase" || target.range.from === target.range.to ||
+    !exactHits.some(({ target: other }) => other.role === "geometry" &&
+      other.sourceAnchor.statementIndex === target.sourceAnchor.statementIndex &&
+      sameRange(other.range, target.range))
+  );
   if (exactRangeCandidates.length === 1) {
     const candidate = exactRangeCandidates[0]!;
     return {
       kind: "target",
       target: targetWithActivation(candidate, numericCandidateRegion(candidate, candidates))
     };
+  }
+  if (terminal.length && exactRangeCandidates.length > 1) {
+    return { kind: "ambiguous", targets: exactRangeCandidates.map(candidate =>
+      targetWithActivation(candidate, numericCandidateRegion(candidate, candidates))) };
   }
 
   const regionCandidates = candidates.filter((candidate) => containsRange(candidate.region, position));

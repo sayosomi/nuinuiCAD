@@ -1,3 +1,4 @@
+import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import type { ElementId } from "../types/geometry";
 import { groupStateByElementId, isGroupElement } from "../model/groups";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
@@ -191,25 +192,6 @@ const sourceTargetForSemanticIdentity = (
   if (identity.kind !== "source") return null;
   const statementIndex = compiled.statementMap?.statementIndexByStatementId?.get(identity.statementId);
   return statementIndex === undefined ? null : sourceTargetForStatementIndex(compiled, statementIndex);
-};
-
-const statementAt = (
-  compiled: CompiledDslDocument,
-  position: number
-): number | null => {
-  const candidates = compiled.statements.filter((statement) =>
-    (statement.kind === "layout" || statement.kind === "place" || statement.kind === "print" || statement.kind === "svg") &&
-    statement.sourceRevision === compiled.spans.sourceMap.sourceRevision &&
-    statement.documentRange.from <= position &&
-    position < statement.documentRange.to
-  );
-  candidates.sort((left, right) =>
-    (left.documentRange.to - left.documentRange.from) - (right.documentRange.to - right.documentRange.from) ||
-    left.documentRange.from - right.documentRange.from
-  );
-  return candidates[0]?.documentRange
-    ? compiled.statements.indexOf(candidates[0])
-    : null;
 };
 
 const targetFromCanvasSourceTarget = (
@@ -458,7 +440,7 @@ export const queryDslOutputPreviewRevealSourceTarget = ({
   }
 
   const occurrence = compiled.statementMap
-    ? dslSemanticOccurrenceAt(createDslSemanticOccurrenceIndex(compiled), position)
+    ? dslSemanticOccurrenceAt(createDslSemanticOccurrenceIndex(compiled), position, source.normalizedSource.length)
     : null;
   const semanticTarget = occurrence
     ? sourceTargetForSemanticIdentity(compiled, occurrence.identity)
@@ -470,7 +452,8 @@ export const queryDslOutputPreviewRevealSourceTarget = ({
     if (ownerTarget) return { status: "resolved", target: ownerTarget };
   }
 
-  const statementIndex = statementAt(compiled, position);
+  const statementIndex = queryDslAuthoredStatementAtCaret(source, compiled, position, statement =>
+    statement.kind === "layout" || statement.kind === "place" || statement.kind === "print" || statement.kind === "svg");
   const statementTarget = statementIndex === null
     ? null
     : sourceTargetForStatementIndex(compiled, statementIndex);

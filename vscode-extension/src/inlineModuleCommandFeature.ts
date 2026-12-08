@@ -1,3 +1,4 @@
+import { queryDslAuthoredStatementAtCaret } from "@nuinuicad/nui-language";
 import * as vscode from "vscode";
 import { isWritableNuiSourceEditor } from "./sourceEditorAvailability";
 import {
@@ -180,14 +181,11 @@ export const collectInlineModuleSourceTargets = (
   const selection = selectionFor(editor);
   const start = normalizedOffsetFromRaw(exact.rawSource, editor.document.offsetAt(selection.start));
   const end = normalizedOffsetFromRaw(exact.rawSource, editor.document.offsetAt(selection.end));
+  const caretStatement = selection.isEmpty
+    ? queryDslAuthoredStatementAtCaret(exact.source, exact.compiled, start, statement => statement.kind === "moduleInstance")
+    : null;
   const statementIndexes = selection.isEmpty
-    ? exact.compiled.statements.flatMap((statement, statementIndex) =>
-        statement.kind === "moduleInstance" &&
-        statement.sourceRevision === exact.source.sourceRevision &&
-        statement.physicalSpan.sourceRevision === exact.source.sourceRevision &&
-        statement.physicalSpan.segments.some((segment) => segment.from <= start && start < segment.to)
-          ? [statementIndex]
-          : [])
+    ? caretStatement === null ? [] : [caretStatement]
     : exact.compiled.statements.flatMap((statement, statementIndex) =>
         statement.kind === "moduleInstance" &&
         statement.sourceRevision === exact.source.sourceRevision &&

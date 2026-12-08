@@ -240,6 +240,26 @@ export const queryDslCanvasSourceDefinitionQualified = ({
     : null;
 };
 
+/** Find a unique, operation-eligible authored statement for a collapsed
+ * Source caret, independently of its edit range or runtime materialization. */
+export const queryDslAuthoredStatementAtCaret = (
+  source: SourceSnapshot,
+  compiled: CompiledDslDocument,
+  position: number,
+  eligible: (statement: CompiledDslDocument["statements"][number], index: number) => boolean
+): number | null => {
+  if (!sourceAndCompiledMatch(source, compiled) || !Number.isSafeInteger(position) ||
+      position < 0 || position > source.normalizedSource.length) return null;
+  let match: number | null = null;
+  for (const [index, statement] of compiled.statements.entries()) {
+    if (statement.sourceRevision !== source.sourceRevision || !eligible(statement, index) ||
+        !physicalSpanContains(source, statement.physicalSpan, position)) continue;
+    if (match !== null) return null;
+    match = index;
+  }
+  return match;
+};
+
 /** Resolve an exact authored runtime-bearing statement at a normalized cursor. */
 export const queryDslCanvasSourceTarget = ({
   source,

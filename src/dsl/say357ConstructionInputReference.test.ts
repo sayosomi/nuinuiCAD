@@ -328,6 +328,7 @@ describe("numeric construction-input source navigation", () => {
       referenceRange: { from: referenceFrom, to: referenceFrom + 2 },
       declarationRange: { from: declarationFrom, to: declarationFrom + 2 }
     });
+    expect(queryDslDefinition({ ...query, position: referenceFrom + 2 })).toEqual(queryDslDefinition(query));
     expect(queryDslDefinition({ ...query, source: { ...query.source, sourceRevision: 8 } })).toBeNull();
     expect(queryDslDefinition({ ...query, source: { ...query.source, normalizedSource: source.replace("dx: ", "dy: ") } })).toBeNull();
   });
