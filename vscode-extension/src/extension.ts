@@ -5174,6 +5174,56 @@ export const activate = (
         ? openDocumentAnalysis.peek(document)
         : undefined;
     },
+    readExecutionAuthority: (document, raw) => {
+      const host = activeVscodeMultiDocumentHost();
+      const version = document.version;
+      const state = host?.diagnosticsStateFor(document);
+      if (!host || !vscode.workspace.textDocuments.includes(document) || state?.status !== "current" ||
+        state.documentVersion !== version || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
+
+      const currentState = () => {
+        if (activeVscodeMultiDocumentHost() !== host || !vscode.workspace.textDocuments.includes(document) ||
+            document.isClosed || document.version !== version ||
+            compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
+        const current = host.diagnosticsStateFor(document);
+        return current.status === "current" && current.documentVersion === version &&
+          current.rootGeneration === state.rootGeneration ? current : null;
+      };
+
+      if (state.owner === "local") {
+        const session = openDocumentAnalysis.peek(document);
+        if (!session || session.getSource() !== raw) return null;
+        const sourceRevision = session.getSourceRevision();
+        const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision };
+        const snapshot = currentCompiledSemanticSnapshotFor(session, source);
+        if (!snapshot) return null;
+        return {
+          compiled: snapshot.compiled, sourceRevision,
+          isCurrent: () => currentState()?.owner === "local" && openDocumentAnalysis.peek(document) === session &&
+            session.getSource() === raw && session.getSourceRevision() === sourceRevision &&
+            currentCompiledSemanticSnapshotFor(session, source)?.compiled === snapshot.compiled
+        };
+      }
+
+      const { snapshot } = state;
+      const { compiled, graph } = snapshot;
+      const rootId = canonicalVscodeDocumentId(document.uri);
+      const { normalizedSource, sourceRevision } = graph.rootSource;
+      if (!graph.valid || graph.rootDocumentId !== rootId || graph.rootSource.documentId !== rootId ||
+          normalizedSource !== normalizedSourceFor(raw) || snapshot.documentVersion !== version ||
+          snapshot.rootGeneration !== state.rootGeneration || !compiled?.document ||
+          compiled.moduleRuntimeContext?.graph !== graph || compiled.moduleRuntimeContext.rootDocumentId !== rootId ||
+          compiled.spans.sourceMap.source !== normalizedSource || compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
+          compiled.statementMap?.sourceRevision !== sourceRevision) return null;
+      return {
+        compiled, sourceRevision,
+        isCurrent: () => {
+          const current = currentState();
+          return current?.owner === "multi-document" && current.snapshot === snapshot;
+        },
+        verifySavedGraph: () => host.verifySavedPickGraph(document, snapshot)
+      };
+    },
     displayLanguageFor: extensionDisplayLanguage
   });
   const geometryConstConversionFeature = registerVscodeGeometryConstConversionFeature({

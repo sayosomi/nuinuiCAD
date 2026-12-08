@@ -46,7 +46,7 @@ import {
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
-import type { NuiRuntimeEvaluationService } from "./runtimeEvaluationService";
+import { NuiRuntimeEvaluationService } from "./runtimeEvaluationService";
 import { LEGACY_CANVAS_THEME } from "../../src/components/canvasTheme";
 import {
   CANVAS_GRID_ENABLED_SETTING,
@@ -306,6 +306,7 @@ const copyCompilerTrace = vi.hoisted(() => ({ host: 0, webview: 0 }));
 const observationInstrumentation = vi.hoisted(() => ({
   diagnosticCallSites: [] as string[],
   languageSessions: [] as unknown[],
+  spellingQuery: undefined as undefined | ((source: string, caret: number) => void),
   evaluationInspection: undefined as undefined | ((operation: "target query" | "result read") => void),
   beforeGraphCompile: undefined as undefined | ((source: string) => void)
 }));
@@ -319,6 +320,10 @@ vi.mock("@nuinuicad/nui-language", async (importOriginal) => {
       const hook = observationInstrumentation.beforeGraphCompile;
       if (hook && /exactModuleRootCompile/.test(new Error().stack ?? "")) hook(args[0]);
       return actual.compileDslDocument(...args);
+    },
+    queryDslReferenceSpellingEdits: (...args: Parameters<typeof actual.queryDslReferenceSpellingEdits>) => {
+      observationInstrumentation.spellingQuery?.(args[0].normalizedSource, args[2]);
+      return actual.queryDslReferenceSpellingEdits(...args);
     },
     queryDslEvaluationResult: (...args: Parameters<typeof actual.queryDslEvaluationResult>) => {
       observationInstrumentation.evaluationInspection?.("target query");
@@ -18058,6 +18063,361 @@ it("#1838 production Source composition: ordinary traffic does not query spellin
     }
   }
 });
+
+
+it.each([
+  ["local", "shorten"], ["local", "expand"],
+  ["import-only", "shorten"], ["import-only", "expand"],
+  ["instance", "shorten"], ["instance", "expand"]
+] as const)("#2118: native Palette %s %s preserves the authored point anchor", async (mode, direction) => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2118-"));
+  const path = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const imported = mode !== "local";
+  const owner = imported ? "multi-document" : "local";
+  const from = direction === "shorten" ? "::Front::A" : "A";
+  const to = direction === "shorten" ? "A" : "::Front::A";
+  const dependency = "nui 1\nexport module Public() {\n  point X = coordinate(x: 20, y: 20)\n}\n";
+  const sourceFor = (operand: string) => [
+    "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
+    ...(mode === "instance" ? ["instance Use = lib::Public()"] : []),
+    "group Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
+    `  line L = segment(start: ${operand}, end: B) // unchanged`, "}",
+    "style ProbeInk {", "  color: accent,", "}",
+    "point Probe[ProbeInk] = coordinate(x: 3, y: 4)", ""
+  ].join("\n");
+  const source = sourceFor(from);
+  const nativePath = (raw: string) => raw.indexOf("start: ") + "start: ".length;
+  let context: ReturnType<typeof setup> | undefined;
+  let hover: vscode.HoverProvider | undefined;
+  const previousHoverRegistration = mocks.registerHoverProvider;
+  mocks.registerHoverProvider = (_selector, provider) => { hover = provider; return disposable(); };
+  try {
+    await writeFile(path, source);
+    if (imported) await writeFile(library, dependency);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range
+      ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    const at = doc.positionAt(nativePath(source));
+    const editor = editorFor(doc);
+    editor.selection = { start: at, end: at, anchor: at, active: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const native = doc as unknown as vscode.TextDocument;
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const compiledFor = async () => {
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+        status: "current", owner, documentVersion: doc.version
+      }));
+      const s = host.diagnosticsStateFor(native);
+      const compiled = s.status === "current" && s.owner === "multi-document"
+        ? s.snapshot.compiled : compileDslDocument(doc.getText());
+      if (!compiled?.document || !compiled.statementMap) throw new Error("Missing canonical compile for current fixture");
+      return compiled;
+    };
+    const prove = (compiled: Awaited<ReturnType<typeof compiledFor>>) => {
+      const a = compiled.statements.findIndex(s => s.kind === "element" && s.name === "A");
+      const b = compiled.statements.findIndex(s => s.kind === "element" && s.name === "B");
+      const l = compiled.statements.findIndex(s => s.kind === "element" && s.name === "L");
+      const point = compiled.sourceElementsByStatementIndex.get(a);
+      const end = compiled.sourceElementsByStatementIndex.get(b);
+      const line = compiled.sourceElementsByStatementIndex.get(l);
+      expect(point?.type).toBe("freePoint");
+      expect(compiled.statementMap!.elementIdByStatementIndex.get(a)).toBe(point?.id);
+      expect(compiled.statementMap!.elementIdByStatementIndex.get(b)).toBe(end?.id);
+      expect(compiled.statementMap!.elementIdByStatementIndex.get(l)).toBe(line?.id);
+      expect(line).toMatchObject({ type: "line", startPoint: { mode: "reference", pointId: point?.id },
+        endPoint: { mode: "reference", pointId: end?.id } });
+    };
+    prove(await compiledFor());
+    const command = commandHandlerFor(`nuinuiCAD.${direction}Reference`)!;
+    const observe = observeReferenceSpellingWork(host);
+    try {
+      if (imported) {
+        const registration = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!;
+        const provider = registration.provider as vscode.CodeActionProvider;
+        const actions = (triggerKind: vscode.CodeActionTriggerKind, only?: string) => provider.provideCodeActions(native, undefined as never,
+          { diagnostics: [], triggerKind, only: only as unknown as vscode.CodeActionKind },
+          { isCancellationRequested: false } as vscode.CancellationToken) as vscode.CodeAction[];
+        expect(await observe.run(() => {
+          for (const [trigger, only] of [
+            [vscode.CodeActionTriggerKind.Invoke, "refactor"], [vscode.CodeActionTriggerKind.Automatic, "refactor"],
+            [99, "refactor"], [vscode.CodeActionTriggerKind.Invoke, undefined]
+          ] as const) {
+            expect(actions(trigger, only).filter(action => /nuinuiCAD\.(shorten|expand)Reference/.test(action.command?.command ?? ""))).toEqual([]);
+          }
+        })).toEqual(observe.empty());
+        // The ordinary Host may do its own work. Only new spelling work
+        // (query or saved-graph authority) is prohibited on these events.
+        const ordinary = await observe.run(async () => {
+          emitDocumentOpen(doc);
+          const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
+          const publishedBeforeEdit = diagnostics.set.mock.calls.length;
+          // Force an actual new diagnostic generation, and keep the observer
+          // active until the new graph and its diagnostic publication arrive.
+          doc.version++;
+          doc.setSourceText(source + "// ordinary edit\n");
+          emitDocumentChange(doc);
+          for (const listener of mocks.documentSaveListeners) listener(doc);
+          for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+          await vi.waitFor(() => {
+            expect(host.diagnosticsStateFor(native)).toMatchObject({
+              status: "current", owner: "multi-document", documentVersion: doc.version,
+              snapshot: { graph: { rootSource: { normalizedSource: doc.getText() } } }
+            });
+            expect(diagnostics.set.mock.calls.slice(publishedBeforeEdit).some(([uri]) =>
+              uri.toString() === native.uri.toString())).toBe(true);
+            expect((diagnostics.entries.get(native.uri.toString()) as readonly vscode.Diagnostic[]).map(item => item.code))
+              .toEqual(mode === "import-only" ? ["unused-import"] : []);
+          });
+          if (!hover) throw new Error("Expected the registered Source Hover provider");
+          const result = await hover.provideHover(native, doc.positionAt(source.indexOf("accent") + 1) as vscode.Position,
+            { isCancellationRequested: false } as vscode.CancellationToken);
+          expect(result?.contents).toMatchObject({ value: expect.stringContaining("Theme role: accent") });
+          doc.version++;
+          doc.setSourceText(source);
+          emitDocumentChange(doc);
+          prove(await compiledFor());
+        });
+        expect(ordinary).toMatchObject({ authorityReads: 0, spelling: [], proofOrder: [], saved: 0 });
+      }
+      if (mode === "instance" && direction === "shorten") {
+        observe.afterProof(() => { editor.selection.anchor = doc.positionAt(nativePath(source) - 1); });
+        try {
+          expect(await observe.run(command)).toEqual({ ...observe.empty(), authorityReads: 1, saved: 1, proofOrder: ["start", "done"] });
+          expect(editor.edit).not.toHaveBeenCalled();
+        } finally {
+          editor.selection.anchor = at;
+        }
+      }
+      expect(await observe.run(command)).toEqual({
+        ...observe.empty(), authorityReads: 1, saved: imported ? 1 : 0,
+        proofOrder: imported ? ["start", "done", "query"] : ["query"],
+        spelling: [[source, nativePath(source)]]
+      });
+    } finally {
+      observe.dispose();
+    }
+    expect(editor.edit, `${mode}/${direction}: authority admitted at native entry`).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Function), { undoStopBefore: true, undoStopAfter: true }
+    );
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+      { start: at, end: doc.positionAt(nativePath(source) + from.length) }, to
+    );
+    const [range, replacement] = editor.editBuilder.replace.mock.calls[0]!;
+    const candidate = source.slice(0, doc.offsetAt(range.start)) + replacement + source.slice(doc.offsetAt(range.end));
+    expect(candidate).toBe(sourceFor(to));
+    doc.setSourceText(candidate);
+    doc.version += 1;
+    emitDocumentChange(doc);
+    prove(await compiledFor());
+    if (imported) expect(await readFile(library, "utf8")).toBe(dependency);
+    if (mode === "instance" && direction === "shorten") {
+      // No watcher delivery: old graph is still published, but the actual
+      // saved dependency check must refuse the inverse edit.
+      const state = host.diagnosticsStateFor(native);
+      await writeFile(library, dependency.replace("20, y: 20", "25, y: 20"));
+      expect(host.diagnosticsStateFor(native)).toEqual(state);
+      editor.edit.mockClear();
+      await commandHandlerFor("nuinuiCAD.expandReference")!();
+      expect(editor.edit).not.toHaveBeenCalled();
+    }
+  } finally {
+    mocks.registerHoverProvider = previousHoverRegistration;
+    try {
+      for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+}, 15_000);
+
+const observeReferenceSpellingWork = (host: VscodeMultiDocumentHost) => {
+  const ordinary = observeFindUnusedCommandWork(host);
+  const empty = () => ({
+    compile: 0, graph: 0, sessions: 0, saved: 0, evaluation: 0, rustRequests: 0, index: 0, semanticReads: 0, authorityReads: 0,
+    spelling: [] as Array<[string, number]>, proofOrder: [] as string[]
+  });
+  const context = new AsyncLocalStorage<ReturnType<typeof empty>>();
+  // Only the acquisition peek in the new execution adapter counts here;
+  // the same Host method remains freely usable for ordinary diagnostics,
+  // Hover and the existing synchronous local Refactor listing.
+  const diagnostics = host.diagnosticsStateFor.bind(host);
+  const authority = vi.spyOn(host, "diagnosticsStateFor").mockImplementation(document => {
+    const work = context.getStore();
+    if (work && /(?:Object\.)?readExecutionAuthority \(/.test(new Error().stack ?? "")) work.authorityReads++;
+    return diagnostics(document);
+  });
+  const originalVerify = host.verifySavedPickGraph.bind(host);
+  let afterProof: (() => void) | undefined;
+  const verify = vi.spyOn(host, "verifySavedPickGraph").mockImplementation(async (...args) => {
+    context.getStore()?.proofOrder.push("start");
+    try {
+      const guarded = await originalVerify(...args);
+      const action = afterProof;
+      afterProof = undefined;
+      if (action && guarded?.()) action();
+      return guarded;
+    }
+    finally { context.getStore()?.proofOrder.push("done"); }
+  });
+  const read = host.languageSemanticSnapshotFor.bind(host);
+  const semantic = vi.spyOn(host, "languageSemanticSnapshotFor").mockImplementation((...args) => {
+    const work = context.getStore();
+    if (work) work.semanticReads++;
+    return read(...args);
+  });
+  const evaluate = NuiRuntimeEvaluationService.prototype.evaluateCurrent;
+  const runtime = vi.spyOn(NuiRuntimeEvaluationService.prototype, "evaluateCurrent").mockImplementation(function (
+    this: NuiRuntimeEvaluationService, ...args
+  ) {
+    const work = context.getStore();
+    if (work) work.evaluation++;
+    return evaluate.apply(this, args);
+  });
+  observationInstrumentation.spellingQuery = (source, offset) => {
+    const work = context.getStore();
+    work?.spelling.push([source, offset]);
+    work?.proofOrder.push("query");
+  };
+  return {
+    empty,
+    afterProof: (fn: () => void) => { afterProof = fn; },
+    run: async (invoke: () => unknown) => {
+      const work = empty();
+      const index = vi.mocked(buildMultiDocumentSemanticOccurrenceIndex);
+      const indexStart = index.mock.calls.length;
+      const evaluationCount = () => mocks.rustProcesses.reduce((count, process) => count + process.request.mock.calls.length, 0);
+      const evaluationStart = evaluationCount();
+      const counts = await ordinary.run(() => context.run(work, invoke));
+      return { ...work, ...counts, rustRequests: evaluationCount() - evaluationStart, index: index.mock.calls.length - indexStart };
+    },
+    dispose: () => {
+      observationInstrumentation.spellingQuery = undefined;
+      verify.mockRestore();
+      semantic.mockRestore();
+      runtime.mockRestore();
+      authority.mockRestore();
+      ordinary.dispose();
+    }
+  };
+};
+
+it.each([
+  "shadowed", "unavailable", "stale", "missing dependency", "changed alias",
+  "pending observation", "caret drift", "version drift", "host drift", "post-proof observation"
+])("#2118: explicit imported reference spelling refuses %s", async scenario => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2118-refusal-"));
+  const path = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const shadowed = scenario === "shadowed";
+  const operand = shadowed ? "::A" : "::Front::A";
+  const contents = "nui 1\nexport module Public() {\n  point X = coordinate(x: 20, y: 20)\n}\n";
+  const source = ["nui 1", 'import "./library.nui" as lib', "instance Use = lib::Public()",
+    ...(shadowed ? ["point A = coordinate(x: 45, y: 45)"] : []),
+    "group Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
+    `  line L = segment(start: ${operand}, end: B)`, "}", ""].join("\n");
+  const oldCanonical = mocks.useRealCanonicalUris;
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    if (scenario === "changed alias") {
+      mocks.useRealCanonicalUris = true;
+      await writeFile(join(folder, "first.nui"), contents);
+      await writeFile(join(folder, "second.nui"), contents);
+      await symlink("first.nui", library);
+    } else await writeFile(library, contents);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range
+      ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    const caret = source.indexOf("start: ") + "start: ".length;
+    const at = doc.positionAt(caret);
+    const editor = editorFor(doc);
+    editor.selection = { anchor: at, active: at, start: at, end: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const native = doc as unknown as vscode.TextDocument;
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: "multi-document", documentVersion: 1
+    }));
+    const current = host.diagnosticsStateFor(native);
+    if (current.status !== "current" || current.owner !== "multi-document" || !current.snapshot.compiled?.document) {
+      throw new Error("Expected a valid graph containing the eligible imported target");
+    }
+    const observe = observeReferenceSpellingWork(host);
+    let externalSpy: { mockRestore: () => void } | undefined;
+    try {
+      switch (scenario) {
+        case "unavailable":
+          externalSpy = vi.spyOn(host, "diagnosticsStateFor").mockReturnValueOnce({
+            status: "unavailable", rootGeneration: current.rootGeneration, documentVersion: 1
+          });
+          break;
+        case "stale":
+          externalSpy = vi.spyOn(host, "diagnosticsStateFor").mockReturnValueOnce({ ...current, documentVersion: 0 });
+          break;
+        case "missing dependency":
+          await rm(library);
+          expect(host.diagnosticsStateFor(native)).toEqual(current);
+          break;
+        case "changed alias":
+          await rm(library);
+          await symlink("second.nui", library);
+          expect(host.diagnosticsStateFor(native)).toEqual(current);
+          break;
+        case "pending observation":
+          externalSpy = vi.spyOn(host, "hasPendingSavedPickGraphObservation").mockReturnValue(true);
+          break;
+        case "caret drift":
+          observe.afterProof(() => { editor.selection.active = doc.positionAt(caret + 1); });
+          break;
+        case "version drift":
+          observe.afterProof(() => { doc.version++; });
+          break;
+        case "host drift":
+          observe.afterProof(() => host.dispose());
+          break;
+        case "post-proof observation":
+          // The real guard has already succeeded. An observation becomes
+          // pending before the command can use the retained guard.
+          observe.afterProof(() => {
+            externalSpy = vi.spyOn(host, "hasPendingSavedPickGraphObservation").mockReturnValue(true);
+          });
+          break;
+      }
+      const work = await observe.run(commandHandlerFor("nuinuiCAD.shortenReference")!);
+      const beforeProof = scenario === "unavailable" || scenario === "stale";
+      expect(work.proofOrder).toEqual(beforeProof ? [] : shadowed ? ["start", "done", "query"] : ["start", "done"]);
+      expect(work.spelling).toEqual(shadowed ? [[source, caret]] : []);
+      // A changed/deleted dependency can legitimately start the Host's
+      // existing invalidation refresh. Other refusals must not admit work.
+      if (scenario !== "missing dependency" && scenario !== "changed alias") {
+        expect(work).toMatchObject({ compile: 0, graph: 0, sessions: 0, evaluation: 0, rustRequests: 0, index: 0, semanticReads: 0 });
+      }
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(editor.editBuilder.replace).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(source);
+      expect(mocks.showInformationMessage).toHaveBeenCalledWith(expect.stringMatching(
+        shadowed ? /^No equivalent reference spelling/ : /^Cannot verify the reference/
+      ));
+    } finally {
+      externalSpy?.mockRestore();
+      observe.dispose();
+    }
+  } finally {
+    mocks.useRealCanonicalUris = oldCanonical;
+    try {
+      for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+}, 15_000);
 
 describe("VS Code fixed Canvas Ribbon lifecycle", () => {
   it("registers Zoom commands through the existing Canvas command owner", () => {
