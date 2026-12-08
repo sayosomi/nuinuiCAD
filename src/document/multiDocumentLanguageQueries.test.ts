@@ -227,6 +227,44 @@ describe("multi-document language queries", () => {
     expect(sourceSlice(facadeText, result!.reference.range)).toBe("Pocket");
   });
 
+  it("#2141 prioritizes inside hits before shortest range and refuses equal-priority identity ties", async () => {
+    const { facadeIndex, facadeRoot, librarySaved } = await buildFixture();
+    const from = facadeText.lastIndexOf("Pocket");
+    const position = from + 2;
+    const inside = facadeIndex.occurrences.find(occurrence =>
+      occurrence.kind === "reference" && occurrence.location.source.documentId === facadeRoot.documentId &&
+      occurrence.location.range.from === from
+    )!;
+    expect(inside.location.range).toEqual({ from, to: from + "Pocket".length });
+    const declarations = facadeIndex.occurrences.filter(occurrence => occurrence.kind === "declaration");
+    const declaration = declarations.find(occurrence => occurrence.location.source.documentId === librarySaved.documentId)!;
+    // A second source-backed identity with a separate declaration, in the same
+    // graph, makes selecting the wrong hit observably different from refusal.
+    const competingIdentity = { ...declaration.identity, localIdentity: "caret-competitor" };
+    const competingDeclaration = {
+      ...declaration,
+      identity: competingIdentity,
+      location: { ...declaration.location, range: { from: 0, to: 3 } }
+    };
+    const terminal = {
+      ...inside, identity: competingIdentity,
+      location: { ...inside.location, range: { from, to: position } }
+    };
+    const tied = { ...terminal, location: inside.location };
+    const query = (...references: typeof inside[]) => queryMultiDocumentDefinition({
+      index: { ...facadeIndex, occurrences: [...declarations, competingDeclaration, ...references] },
+      documentId: facadeRoot.documentId,
+      position
+    });
+
+    expect(query(terminal)?.target).toEqual(competingDeclaration.location);
+    expect(query(terminal, inside)?.target).toEqual(declaration.location);
+    expect(query(inside, terminal)?.target).toEqual(declaration.location);
+    expect(query(tied)?.target).toEqual(competingDeclaration.location);
+    expect(query(inside, tied)).toBeNull();
+    expect(query(tied, inside)).toBeNull();
+  });
+
   it("maps Definition into an open dirty target only when that current view re-proves the same identity", async () => {
     const fixture = await buildFixture();
     const publicIdentity = fixture.facadeGraph.nodes

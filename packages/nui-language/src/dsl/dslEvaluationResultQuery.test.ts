@@ -18,7 +18,8 @@ describe("Source const result query", () => {
     expect(declaration).toMatchObject({ expression: "10 + 5", token: { from: 12, to: 17 } });
     expect(ref).toMatchObject({ expression: "width", reference: declaration?.owner });
     expect(ref?.owner).not.toEqual(declaration?.owner);
-    expect(queryDslEvaluationResult(doc, { line: 1, character: 11 })).toBeNull();
+    expect(queryDslEvaluationResult(doc, { line: 1, character: 11 })).toEqual(declaration);
+    expect(queryDslEvaluationResult(doc, { line: 1, character: 12 })).toBeNull();
     expect(queryDslEvaluationResult(doc, { line: 2, character: 30 })).toBeNull();
     expect(queryDslEvaluationResult(doc, { line: 2, character: 100 })).toBeNull();
   });
@@ -31,7 +32,7 @@ describe("Source const result query", () => {
     expect(inner?.owner).not.toEqual(outer?.owner);
     expect(ref?.reference).toEqual(inner?.owner);
     expect(queryDslEvaluationResult(doc, { line: 5, character: 23 })?.selector?.targetPath).toEqual([{ role: "left" }]);
-    expect(queryDslEvaluationResult(doc, { line: 5, character: 27 })).toBeNull();
+    expect(queryDslEvaluationResult(doc, { line: 5, character: 27 })?.selector?.targetPath).toEqual([{ role: "left" }]);
   });
 
   it("requires both owner and target runtime proof and refuses stale ordered history", () => {
@@ -125,9 +126,13 @@ it("#1939 projects only authored initializer tokens onto typed node paths", () =
   expect(at(line.indexOf("(a") + 1)?.selector).toMatchObject({
     targetPath: [{ role: "argument", index: 0 }, { role: "left" }], targetSpan: { start: 27, end: 28 }
   });
-  expect(at(line.indexOf("("))).toBeNull();
-  expect(at(line.indexOf(")"))).toBeNull();
-  expect(at(line.indexOf("-") - 1)).toBeNull();
+  // Call delimiters are not independent targets; the preceding call name
+  // or argument is still exactly at its terminal boundary.
+  expect(at(line.indexOf("("))?.selector?.targetPath).toEqual([]);
+  expect(at(line.indexOf(")"))?.selector?.targetPath).toEqual([{ role: "argument", index: 0 }, { role: "right" }]);
+  expect(at(line.indexOf("-") - 1)?.selector?.targetPath).toEqual([
+    { role: "argument", index: 0 }, { role: "left" }
+  ]);
 });
 
 it("#1939 distinguishes nested group boundaries and canonical word operators", () => {
@@ -194,4 +199,39 @@ it("#1939 retains the exact segment limit for authored row projection", () => {
   };
   expect(segmentCase(20_000, "x")).toEqual([{ expression: '"x"', value: { kind: "string", value: "x" } }]);
   expect(segmentCase(20_001, "x")).toBeNull();
+});
+
+describe("#2141 exact caret boundaries for evaluation targets", () => {
+  it("selects the declaration at its terminal position and the literal at EOF", () => {
+    const line = "const width: number = 12";
+    const doc = compiled("nui 1\n" + line);
+    const at = (character: number) => queryDslEvaluationResult(doc, { line: 1, character });
+    expect(at(line.indexOf(":"))).toEqual(at(line.indexOf("width")));
+    expect(at(line.length)).toEqual(at(line.indexOf("12")));
+    expect(at(line.length + 1)).toBeNull();
+  });
+
+  it("prefers a supported adjacent operator or group boundary, but does not cross a space", () => {
+    const line = "const result: number = (10+2)  // comment";
+    const doc = compiled("nui 1\n" + line);
+    const path = (character: number) => queryDslEvaluationResult(doc, { line: 1, character })?.selector?.targetPath;
+    expect(path(line.indexOf("+"))).toEqual([{ role: "expression" }]);
+    expect(path(line.indexOf(")"))).toEqual([]);
+    expect(path(line.indexOf(")") + 1)).toEqual([]);
+    expect(path(line.indexOf(")") + 2)).toBeUndefined();
+    expect(path(line.indexOf("//"))).toBeUndefined();
+  });
+});
+
+it("#2141 leaves numeric metadata protected rather than selecting an adjacent literal", () => {
+  const line = "const width: number = 12(step: 1)";
+  const doc = compiled("nui 1\n" + line);
+  const at = (character: number) => queryDslEvaluationResult(doc, { line: 1, character });
+  const plain = compiled("nui 1\n" + line.slice(0, line.indexOf("(")));
+  expect(queryDslEvaluationResult(plain, { line: 1, character: line.indexOf("12") })?.expression).toBe("12");
+  // The annotated literal is not a currently proven inspection node.
+  expect(at(line.indexOf("12"))).toBeNull();
+  expect(at(line.indexOf("("))).toBeNull();
+  expect(at(line.indexOf("step"))).toBeNull();
+  expect(at(line.length)).toBeNull();
 });

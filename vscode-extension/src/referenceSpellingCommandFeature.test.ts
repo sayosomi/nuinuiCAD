@@ -106,13 +106,25 @@ describe("#1838 S1 native reference spelling commands", () => {
 
     // Ordinary analysis changes are owned by the host, not the command.
     h.session.replaceSource(h.document.getText());
-    h.select(h.document.getText().lastIndexOf("start: A") + 7);
+    h.select(h.document.getText().lastIndexOf("start: A") + "start: A".length);
     await mocks.commands.get(referenceSpellingCommandId.expand)!();
     expect(h.document.getText()).toBe(h.initial);
     expect(h.replace).toHaveBeenCalledTimes(2);
+    expect(h.edit).toHaveBeenLastCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(mocks.notify).not.toHaveBeenCalled();
     expect(h.replaceSource).toHaveBeenCalledTimes(1);
     h.feature.dispose();
     expect(mocks.commands.size).toBe(0);
+  });
+
+  it("#2141 refuses a caret beyond the exact terminal and reports one unavailable edit", async () => {
+    const h = host();
+    const caret = h.initial.indexOf("::Front::A") + "::Front::A".length + 1;
+    h.select(caret);
+    expect(h.feature.availableFor(h.editor as unknown as vscode.TextEditor)).toEqual([]);
+    await mocks.commands.get(referenceSpellingCommandId.shorten)!();
+    expect(h.edit).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^No equivalent reference spelling/));
   });
 
   it("refuses a stale menu target even if a fresh analysis is available at the same caret", async () => {

@@ -197,6 +197,11 @@ describe("VS Code Inline Module command feature", () => {
     const childEditor = editorFor(source, { start: childOffset, end: childOffset, active: childOffset });
     const child = collectInlineModuleSourceTargets(childEditor as never, sessionFor);
     expect(child?.targets).toHaveLength(1);
+    const childEnd = source.indexOf("\n", childOffset);
+    const terminal = collectInlineModuleSourceTargets(
+      editorFor(source, { start: childEnd, end: childEnd, active: childEnd }) as never, sessionFor
+    );
+    expect(terminal?.targets).toEqual(child?.targets);
 
     const selectedEditor = editorFor(source, { start: 0, end: source.length, active: source.length });
     const selected = collectInlineModuleSourceTargets(selectedEditor as never, sessionFor);

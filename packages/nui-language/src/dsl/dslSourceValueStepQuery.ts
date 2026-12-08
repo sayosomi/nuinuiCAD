@@ -1,3 +1,4 @@
+import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import type { CompiledDslDocument } from "./dslDocument";
 import { createModifierAuthoringIndex } from "./dslModifierAuthoringIndex";
 import { parseModifierFillOpacityValue, parseModifierWidthValue, resolveModifierValueStep } from "./dslModifierAuthoring";
@@ -70,9 +71,9 @@ export const isExactDslSourceSemantic = (
 const singleSegment = (segments: readonly DslPhysicalSegment[]): DslPhysicalSegment | null =>
   segments.length === 1 ? segments[0] ?? null : null;
 
-const containsSelection = (range: DslPhysicalSegment, selection: DslSpan) =>
+const containsSelection = (range: DslPhysicalSegment, selection: DslSpan, sourceLength: number) =>
   selection.start === selection.end
-    ? selection.start >= range.from && selection.start <= range.to
+    ? classifyDslCaretHit(range, selection.start, sourceLength) !== "none"
     : selection.start === range.from && selection.end === range.to;
 
 const statementContainsSelection = (
@@ -198,7 +199,7 @@ export const queryDslSourceValueStep = ({
   const modifierIndex = createModifierAuthoringIndex(compiled);
   for (const property of modifierIndex.properties) {
     for (const token of property.tokens) {
-      if (!containsSelection(token.range, selection)) continue;
+      if (!containsSelection(token.range, selection, source.normalizedSource.length)) continue;
       const value = source.normalizedSource.slice(token.range.from, token.range.to);
       const change = resolveModifierValueStep(property.key, token.kind, value, direction);
       return change ? planFor(source, token.range, change.insert) : null;
@@ -239,7 +240,9 @@ export const queryDslSourceValueStepIntent = (
   const caret = logicalSelectionFor(compiled, statement, selection);
   if (!logical || !caret) return { kind: "none" };
 
-  const inSpan = (span: DslSpan) => caret.start >= span.start && caret.end <= span.end;
+  const inSpan = (span: DslSpan) => caret.start === caret.end
+    ? classifyDslCaretHit({ from: span.start, to: span.end }, caret.start, logical.logicalText.length) !== "none"
+    : caret.start >= span.start && caret.end <= span.end;
   type NumericTarget = { range: DslPhysicalSegment; options: DslNumericLiteralOptions | null };
   const numericAt = (
     span: DslSpan,
@@ -251,7 +254,7 @@ export const queryDslSourceValueStepIntent = (
     const selectionInExpression = { start: caret.start - span.start, end: caret.end - span.start };
     const collapsed = selectionInExpression.start === selectionInExpression.end;
     const selectsValue = (literal: DslSpan) => collapsed
-      ? selectionInExpression.start >= literal.start && selectionInExpression.start < literal.end
+      ? classifyDslCaretHit({ from: literal.start, to: literal.end }, selectionInExpression.start, expression.length) !== "none"
       : selectionInExpression.start === literal.start && selectionInExpression.end === literal.end;
     if (syntax === "output") {
       // The production Output compiler admits this whole-value fast path,
@@ -261,8 +264,7 @@ export const queryDslSourceValueStepIntent = (
       if (parts && Number.isFinite(Number(parts.raw))) {
         const start = expression.indexOf(trimmed);
         const literal = { start, end: start + parts.raw.length };
-        const afterPlain = collapsed && !parts.metadata && selectionInExpression.start === literal.end;
-        if (!selectsValue(literal) && !afterPlain) return null;
+        if (!selectsValue(literal) || (collapsed && parts.metadata && selectionInExpression.start === literal.end)) return null;
         const range = physicalEditRange(compiled, statement, { start: span.start + literal.start, end: span.start + literal.end });
         return range ? { range, options: parts.metadata?.options ?? null } : null;
       }
@@ -285,7 +287,7 @@ export const queryDslSourceValueStepIntent = (
         sign.span.end === token.literal.span.start && (!previous ||
           ["operator", "leftParen", "leftBracket", "leftBrace", "comma", "colon", "arrow"].includes(previous.kind));
       const literal = { start: unarySign ? sign.span.start : token.literal.span.start, end: token.literal.span.end };
-      if (!selectsValue(literal)) return [];
+      if (!selectsValue(literal) || (collapsed && token.numericMetadata && selectionInExpression.start === literal.end)) return [];
       if (!token.numericMetadata) {
         // Collections have their own production grammar (including literal
         // lists and value-for). A scalar parser alone cannot prove them.
@@ -295,15 +297,19 @@ export const queryDslSourceValueStepIntent = (
       }
       return [{ literal, options: token.numericMetadata?.options ?? null }];
     });
-    if (authored.length > 1) return null;
-    const literal = authored[0]?.literal ?? findNumericExpressionLiteralSpanAt(expression, selectionInExpression);
-    if (!literal || (!authored.length && lexical?.tokens.some(token => token.kind === "literal" &&
+    const selectedAuthored = collapsed
+      ? selectDslCaretTarget(authored.map(item => ({ ...item, span: { from: item.literal.start, to: item.literal.end } })),
+        selectionInExpression.start, expression.length)
+      : authored.length === 1 ? authored[0] : undefined;
+    if (authored.length && !selectedAuthored) return null;
+    const literal = selectedAuthored?.literal ?? findNumericExpressionLiteralSpanAt(expression, selectionInExpression);
+    if (!literal || (!selectedAuthored && lexical?.tokens.some(token => token.kind === "literal" &&
         (token.literal.kind === "string" && literal.start < token.literal.span.end && literal.end > token.literal.span.start ||
           token.numericMetadata && literal.end === token.numericMetadata.span.start)))) return null;
     const range = physicalEditRange(compiled, statement, {
       start: span.start + literal.start, end: span.start + literal.end
     });
-    return range ? { range, options: authored[0]?.options ?? null } : null;
+    return range ? { range, options: selectedAuthored?.options ?? null } : null;
   };
   const hasStatementError = () => compiled.diagnostics.some(diagnostic =>
     diagnostic.severity === "error" && (
@@ -329,7 +335,7 @@ export const queryDslSourceValueStepIntent = (
     const token = raw.trim();
     const tokenStart = span.start + raw.indexOf(token);
     const range = physicalEditRange(compiled, statement, { start: tokenStart, end: tokenStart + token.length });
-    if (!range || !containsSelection(range, selection) || hasStatementError() ||
+    if (!range || !containsSelection(range, selection, source.normalizedSource.length) || hasStatementError() ||
         !token.startsWith(prefix) || !options.includes(token.slice(prefix.length))) return { kind: "noop" };
     const next = choiceAfterStep(token.slice(prefix.length), options, direction);
     return custom(next === null || prefix + next === token ? null : planFor(source, range, prefix + next));
@@ -465,7 +471,7 @@ export const queryDslSourceValueStepIntent = (
       const range = physicalEditRange(compiled, statement, token.span);
       const accepts = (value: string) => !("message" in (token.kind === "width"
         ? parseModifierWidthValue(value + "px") : parseModifierFillOpacityValue(value)));
-      return range && containsSelection(range, selection)
+      return range && containsSelection(range, selection, source.normalizedSource.length)
         ? numericIntent({ range, options: metadata?.metadata.options ?? null }, accepts) : { kind: "none" };
     }
     return custom(hasStatementError() ? null : queryDslSourceValueStep(input));
@@ -491,7 +497,7 @@ export const queryDslSourceValueStepIntent = (
       const start = span.start + raw.indexOf(token);
       optionSpan = { start, end: start + token.length };
       const range = physicalEditRange(compiled, statement, optionSpan);
-      if (!range || !containsSelection(range, selection)) return { kind: "noop" };
+      if (!range || !containsSelection(range, selection, source.normalizedSource.length)) return { kind: "noop" };
     }
     const instance = compiled.moduleSemanticAnalysis?.instances.find(instance => instance.statementIndex === index);
     if (!instance?.callee || instance.calleeResolution !== "resolved") return { kind: "none", needsGraph: true };

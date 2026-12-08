@@ -52,7 +52,7 @@ export const queryDslReferences = ({ source, position, semantic }: DslReferences
     semantic.compiled,
     semantic.bindingAnalysis ?? semantic.compiled.bindingAnalysis
   );
-  const selected = dslSemanticReferenceOccurrenceAt(semantic.compiled, occurrenceIndex, position);
+  const selected = dslSemanticReferenceOccurrenceAt(semantic.compiled, occurrenceIndex, position, source.normalizedSource.length);
   if (!selected) return null;
   const declarationRange = dslSemanticDeclarationRange(occurrenceIndex, selected.identity);
   if (!declarationRange) return null;

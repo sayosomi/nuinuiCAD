@@ -146,8 +146,8 @@ const candidatesFor = (compiled: CompiledDslDocument): RenameCandidate[] =>
 
 const candidateAt = (compiled: CompiledDslDocument, position: number): { candidate: RenameCandidate; target: DslRenameTarget } | null => {
   const index = createDslSemanticOccurrenceIndex(compiled);
-  const occurrences = renameOccurrences(compiled, index).filter((occurrence) => occurrence.from <= position && position < occurrence.to);
-  const candidate = dslSemanticReferenceOccurrenceAt(compiled, { ...index, occurrences }, position);
+  const occurrences = renameOccurrences(compiled, index);
+  const candidate = dslSemanticReferenceOccurrenceAt(compiled, { ...index, occurrences }, position, compiled.spans.sourceMap.source.length);
   if (!candidate) return null;
   const oldName = candidate.identity.kind === "modifier"
     ? candidate.identity.name
@@ -858,7 +858,7 @@ const projectTransformationStageRenameEdits = (
 
 export const queryDslRenameTarget = (snapshot: DslRenameSnapshot, sourceOffset: number): DslRenameTarget | null => {
   const exact = exactSnapshot(snapshot);
-  if (!exact || sourceOffset < 0 || sourceOffset >= exact.source.normalizedSource.length) return null;
+  if (!exact || sourceOffset < 0 || sourceOffset > exact.source.normalizedSource.length) return null;
   return candidateAt(exact.compiled, sourceOffset)?.target ?? null;
 };
 
@@ -868,7 +868,7 @@ export const planDslRenameEditsResult = (
   newName: string
 ): DslRenameEditPlanResult => {
   const exact = exactSnapshot(snapshot);
-  if (!exact || sourceOffset < 0 || sourceOffset >= exact.source.normalizedSource.length) {
+  if (!exact || sourceOffset < 0 || sourceOffset > exact.source.normalizedSource.length) {
     return { status: "rejected", rejection: unavailableRenameRejection() };
   }
   const selected = candidateAt(exact.compiled, sourceOffset);

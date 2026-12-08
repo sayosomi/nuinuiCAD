@@ -127,6 +127,18 @@ shortcuts, command palette entries, and Canvas interactions should dispatch the
 same command implementation instead of duplicating business logic in UI
 components.
 
+For Source commands and language queries that resolve a semantic target at the
+caret, use the canonical owner's proven Source span and the shared Language
+Core `dslCaretTarget` relation. Admit the first position, interior and exact
+terminal position; prefer an eligible inside hit over a terminal-only hit and
+reject unresolved identity ties. This does not change half-open edit or
+diagnostic ranges. Do not approximate the target with nearest-token search or
+Host offset shifts. State the target unit, selection behavior, fallback and
+exceptions in the Issue contract. Keep explicit insertion anchors and document
+commands separate. For new or changed targets, independently review and test
+start, inside, terminal, outside and ambiguity where applicable; document any
+existing contract or Human-approved exception.
+
 Every new user-facing VS Code command must declare a Palette scope before
 implementation. Allowed scopes are exactly:
 

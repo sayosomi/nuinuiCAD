@@ -1,3 +1,4 @@
+import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { lowerNumericLiteralMetadata, numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { findNumericExpressionLiteralSpans } from "../geometry/numericExpressionLiteralSpan";
 import type { DslPhysicalSegment, SourceSnapshot } from "./logicalStatementSourceMap";
@@ -82,6 +83,7 @@ export const queryDslRandomNumberSourceEdit = ({
 
   const selection = selections[0]!;
   if (
+    !Number.isSafeInteger(selection.start) || !Number.isSafeInteger(selection.end) ||
     selection.start < 0 || selection.end < selection.start ||
     selection.end > source.normalizedSource.length
   ) return null;
@@ -96,7 +98,7 @@ export const queryDslRandomNumberSourceEdit = ({
     if (hasUncompiledCodeAtCaret) return null;
   }
 
-  const literalMatches: DslRandomNumberSourceEditPlan[] = [];
+  const literalMatches: Array<{ span: { from: number; to: number }; plan: DslRandomNumberSourceEditPlan }> = [];
   let uncertainAtSelection = false;
 
   for (const statement of compiled.statements) {
@@ -131,7 +133,7 @@ export const queryDslRandomNumberSourceEdit = ({
         const literalRange = { start: region.start + literal.start, end: region.start + literal.end };
         const collapsed = selection.start === selection.end;
         const matches = collapsed
-          ? logicalSelection.start >= literalRange.start && logicalSelection.start < literalRange.end
+          ? classifyDslCaretHit({ from: literalRange.start, to: literalRange.end }, logicalSelection.start, logical.logicalText.length) !== "none"
           : logicalSelection.start === literalRange.start && logicalSelection.end === literalRange.end;
         if (!matches) continue;
 
@@ -141,13 +143,15 @@ export const queryDslRandomNumberSourceEdit = ({
           uncertainAtSelection = true;
           continue;
         }
-        literalMatches.push(plan(source, segment.from, segment.to, generatedLiteral));
+        literalMatches.push({ span: segment, plan: plan(source, segment.from, segment.to, generatedLiteral) });
       }
     }
   }
 
-  if (literalMatches.length > 1) return null;
-  if (literalMatches.length === 1) return literalMatches[0]!;
+  if (literalMatches.length) {
+    if (selection.start !== selection.end) return literalMatches.length === 1 ? literalMatches[0]!.plan : null;
+    return selectDslCaretTarget(literalMatches, selection.start, source.normalizedSource.length)?.plan ?? null;
+  }
   if (selection.start !== selection.end || uncertainAtSelection) return null;
   return plan(source, selection.start, selection.end, generatedLiteral);
 };

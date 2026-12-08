@@ -720,3 +720,24 @@ it("#2095 still steps a complete Instance beside an unrelated incomplete stateme
     selections: [{ start, end: start + 4 }], direction: -1
   })).toMatchObject({ kind: "edit", plan: { edit: { from: start, to: start + 4, expectedText: "true", newText: "false" } } });
 });
+
+it("#2141 steps author-proven values at the exact terminal without consuming neighboring syntax", () => {
+  const source = [
+    "nui 1", "const B: boolean = true  // comment",
+    "const Side: choice(left, right) = @left",
+    "const N: number = -12",
+    "const Protected: number = 12(step: 1)"
+  ].join("\n");
+  const compiled = compile(source);
+  const intent = (position: number) => queryDslSourceValueStepIntent({
+    source: { normalizedSource: source, sourceRevision: 1 },
+    semantic: { sourceRevision: 1, compiled },
+    selections: [{ start: position, end: position }], direction: 1
+  });
+  const terminal = (t: string) => source.indexOf(t) + t.length;
+  expect(intent(terminal("true"))).toMatchObject({ kind: "edit", plan: { edit: { expectedText: "true", newText: "false" } } });
+  expect(intent(terminal("@left"))).toMatchObject({ kind: "edit", plan: { edit: { expectedText: "@left", newText: "@right" } } });
+  expect(intent(terminal("-12"))).toMatchObject({ kind: "native", range: { from: source.indexOf("-12"), to: terminal("-12") } });
+  expect(intent(terminal("true") + 1).kind).not.toBe("edit");
+  expect(intent(source.indexOf("(step")).kind).not.toBe("edit");
+});

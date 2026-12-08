@@ -90,6 +90,8 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
     expect(query("place G", 2)).toMatchObject({ status: "resolved", target: { kind: "place", placementIndex: 0 } });
     expect(query("print P")).toMatchObject({ status: "resolved", target: { kind: "output", outputKind: "print" } });
     expect(query("svg S")).toMatchObject({ status: "resolved", target: { kind: "output", outputKind: "svg" } });
+    expect(queryDslOutputPreviewRevealSourceTarget({ source: snapshot, compiled, position: source.length }))
+      .toMatchObject({ status: "resolved", target: { kind: "output", outputKind: "svg" } });
 
     const groupReference = query("G");
     expect(groupReference).toMatchObject({ status: "resolved", target: { kind: "group", sourceStatementIndex: 1 } });

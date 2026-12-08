@@ -1,3 +1,4 @@
+import { preferredDslCaretHits } from "../dsl/dslCaretTarget";
 import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
 import {
   createDslSemanticOccurrenceIndex,
@@ -311,12 +312,10 @@ const occurrenceAt = (
   const source = index.sourceByDocument.get(documentId);
   if (!source || position < 0 || position > source.normalizedSource.length) return null;
   const ownerKey = sourceIdentityKey(sourceIdentityOf(source));
-  const matches = index.occurrences
-    .filter((occurrence) =>
-      occurrence.location.source.documentId === documentId &&
-      sourceIdentityKey(occurrence.location.source) === ownerKey &&
-      occurrence.location.range.from <= position && position <= occurrence.location.range.to
-    )
+  const owned = index.occurrences.filter((occurrence) =>
+    occurrence.location.source.documentId === documentId &&
+    sourceIdentityKey(occurrence.location.source) === ownerKey);
+  const matches = preferredDslCaretHits(owned, occurrence => occurrence.location.range, position, source.normalizedSource.length)
     .sort((left, right) =>
       (left.location.range.to - left.location.range.from) -
       (right.location.range.to - right.location.range.from)

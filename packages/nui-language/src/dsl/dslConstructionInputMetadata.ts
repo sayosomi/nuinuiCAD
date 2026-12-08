@@ -1,3 +1,4 @@
+import { classifyDslCaretHit } from "./dslCaretTarget";
 import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
 import type { CadElement } from "../types/geometry";
 import { commonArgSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
@@ -115,11 +116,16 @@ export const projectNumericConstructionInputReferences = (
 export const numericConstructionInputReferenceAt = (
   references: ReadonlyMap<number, NumericConstructionInputSourceReference> | undefined,
   source: string,
-  position: number
+  position: number,
+  mode: "caret" | "pointer" = "pointer"
 ): NumericConstructionInputSourceReference | null => {
   if (!references?.size || !Number.isInteger(position) || position < 0 || position > source.length) return null;
   let start = position;
   while (start > 0 && /[A-Za-z0-9_]/.test(source[start - 1]!)) start -= 1;
   const reference = references.get(start);
-  return reference && position <= reference.referenceRange.to ? reference : null;
+  if (!reference) return null;
+  const owns = mode === "caret"
+    ? classifyDslCaretHit(reference.referenceRange, position, source.length) !== "none"
+    : position <= reference.referenceRange.to;
+  return owns ? reference : null;
 };

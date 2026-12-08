@@ -105,3 +105,42 @@ describe("#1838 S1 reference spelling: compiler-owned anchor and exact source sp
     expect(statementReads).toBeLessThan(20);
   });
 });
+
+describe("#2141 exact terminal caret", () => {
+  it.each([
+    ["A", "::Front::A", "expand", 3, null],
+    ["::Front::A", "A", "shorten", 3, null],
+    ["AB.end", "::Front::AB.end", "expand", 5, "end"],
+    ["::Front::AB.start", "AB.start", "shorten", 5, "start"]
+  ] as const)("preserves the bound endpoint when %s ends at the caret", (before, after, direction, target, property) => {
+    const s = fixture(before);
+    const source = sourceFor(s);
+    const compiled = compile(source);
+    proof(compiled, target, property);
+    const start = s.indexOf(`start: ${before}, //`) + "start: ".length;
+    const terminal = start + before.length;
+    const expected = { from: start, to: start + before.split(".")[0]!.length, expectedText: before.split(".")[0], newText: after.split(".")[0] };
+    expect(queryDslReferenceSpellingEdits(source, compiled, start)[direction]).toEqual(expected);
+    const edit = queryDslReferenceSpellingEdits(source, compiled, terminal)[direction];
+    expect(edit).toEqual(expected);
+    if (!edit) throw new Error("Missing terminal-caret edit");
+    const candidate = s.slice(0, edit.from) + edit.newText + s.slice(edit.to);
+    expect(candidate).toBe(fixture(after));
+    proof(compile(sourceFor(candidate)), target, property);
+    expect(queryDslReferenceSpellingEdits(source, compiled, terminal + 1)).toEqual({});
+  });
+
+  it("admits the exact end before padding or a close paren, not adjacent trivia", () => {
+    const s = "nui 1\npoint A = coordinate(x: 0, y: 0)\nline L = segment(start: A  , end: A)";
+    const source = sourceFor(s);
+    const compiled = compile(source);
+    const first = s.indexOf("A  ,");
+    const last = s.lastIndexOf("A)");
+    for (const at of [first, last]) {
+      expect(queryDslReferenceSpellingEdits(source, compiled, at + 1).expand).toEqual({
+        from: at, to: at + 1, expectedText: "A", newText: "::A"
+      });
+      expect(queryDslReferenceSpellingEdits(source, compiled, at + 2)).toEqual({});
+    }
+  });
+});

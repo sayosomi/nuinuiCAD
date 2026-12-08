@@ -112,8 +112,8 @@ describe("numeric expression literal spans", () => {
     expect(findNumericExpressionLiteralSpanAt("-0.5 + 2", { start: 7, end: 8 })).toEqual({ start: 7, end: 8 });
   });
 
-  it("uses a terminal caret only when no ordinary token contains that position", () => {
-    expect(findNumericExpressionLiteralSpanAt("12+3", { start: 2, end: 2 })).toBeNull();
+  it("#2141 a binary operator is not a numeric value-step target at an adjacent terminal", () => {
+    expect(findNumericExpressionLiteralSpanAt("12+3", { start: 2, end: 2 })).toEqual({ start: 0, end: 2 });
     expect(findNumericExpressionLiteralSpanAt("12+3", { start: 4, end: 4 })).toEqual({ start: 3, end: 4 });
   });
 

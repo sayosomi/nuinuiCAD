@@ -331,6 +331,11 @@ describe("VS Code Extract Module command feature", () => {
       () => session
     );
     expect(statementNamesFor(caret)).toEqual(["second"]);
+    const terminal = collectExtractModuleSourceTargets(
+      editorFor(() => source, { start: secondEnd, end: secondEnd, active: secondEnd }) as never,
+      () => session
+    );
+    expect(statementNamesFor(terminal)).toEqual(["second"]);
   });
 
   it("recovers Source availability from the current selection or caret without planner legality", () => {

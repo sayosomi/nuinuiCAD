@@ -18006,7 +18006,8 @@ it("#1838 production Source composition: ordinary traffic does not query spellin
     ? raw().slice(document.offsetAt(range.start), document.offsetAt(range.end))
     : raw();
   const editor = editorFor(document);
-  const at = document.positionAt(source.lastIndexOf("::A"));
+  const start = document.positionAt(source.lastIndexOf("::A"));
+  const at = document.positionAt(source.lastIndexOf("::A") + "::A".length);
   editor.selection = { anchor: at, active: at, start: at, end: at };
   editor.selections = [editor.selection];
   const hostModule = await import("./multiDocumentHost");
@@ -18049,7 +18050,7 @@ it("#1838 production Source composition: ordinary traffic does not query spellin
     await commandHandlerFor(command.command)!(...command.arguments!);
     expect(editor.edit).toHaveBeenCalledTimes(1);
     expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
-      { start: at, end: { line: at.line, character: at.character + 3 } },
+      { start, end: at },
       "A"
     );
     expect(spellingPeeks).toBe(3);
@@ -18069,7 +18070,7 @@ it.each([
   ["local", "shorten"], ["local", "expand"],
   ["import-only", "shorten"], ["import-only", "expand"],
   ["instance", "shorten"], ["instance", "expand"]
-] as const)("#2118: native Palette %s %s preserves the authored point anchor", async (mode, direction) => {
+] as const)("#2118/#2141: native Palette %s %s at exact terminal preserves the authored point anchor", async (mode, direction) => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2118-"));
   const path = join(folder, "root.nui");
   const library = join(folder, "library.nui");
@@ -18100,7 +18101,8 @@ it.each([
     const raw = doc.getText;
     doc.getText = (range?: vscode.Range) => range
       ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
-    const at = doc.positionAt(nativePath(source));
+    const caret = nativePath(source) + from.length;
+    const at = doc.positionAt(caret);
     const editor = editorFor(doc);
     editor.selection = { start: at, end: at, anchor: at, active: at };
     editor.selections = [editor.selection];
@@ -18188,6 +18190,8 @@ it.each([
         try {
           expect(await observe.run(command)).toEqual({ ...observe.empty(), authorityReads: 1, saved: 1, proofOrder: ["start", "done"] });
           expect(editor.edit).not.toHaveBeenCalled();
+          expect(mocks.showInformationMessage).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^Cannot verify the reference/));
+          mocks.showInformationMessage.mockClear();
         } finally {
           editor.selection.anchor = at;
         }
@@ -18195,16 +18199,17 @@ it.each([
       expect(await observe.run(command)).toEqual({
         ...observe.empty(), authorityReads: 1, saved: imported ? 1 : 0,
         proofOrder: imported ? ["start", "done", "query"] : ["query"],
-        spelling: [[source, nativePath(source)]]
+        spelling: [[source, caret]]
       });
     } finally {
       observe.dispose();
     }
+    expect(mocks.showInformationMessage).not.toHaveBeenCalled();
     expect(editor.edit, `${mode}/${direction}: authority admitted at native entry`).toHaveBeenCalledExactlyOnceWith(
       expect.any(Function), { undoStopBefore: true, undoStopAfter: true }
     );
     expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
-      { start: at, end: doc.positionAt(nativePath(source) + from.length) }, to
+      { start: doc.positionAt(nativePath(source)), end: at }, to
     );
     const [range, replacement] = editor.editBuilder.replace.mock.calls[0]!;
     const candidate = source.slice(0, doc.offsetAt(range.start)) + replacement + source.slice(doc.offsetAt(range.end));
@@ -18221,6 +18226,8 @@ it.each([
       await writeFile(library, dependency.replace("20, y: 20", "25, y: 20"));
       expect(host.diagnosticsStateFor(native)).toEqual(state);
       editor.edit.mockClear();
+      const terminal = doc.positionAt(nativePath(candidate) + to.length);
+      editor.selection.anchor = editor.selection.active = terminal;
       await commandHandlerFor("nuinuiCAD.expandReference")!();
       expect(editor.edit).not.toHaveBeenCalled();
     }
