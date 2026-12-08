@@ -541,4 +541,6 @@ export type ExtensionToVscodeMessage =
 
 export type VscodeWebviewApi = {
   postMessage: (message: VscodeToExtensionMessage) => void;
+  getState?: () => unknown;
+  setState?: (state: unknown) => void;
 };

@@ -12211,6 +12211,247 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
+  it("#2096 restores real Canvas rendering and keeps graph evaluation and output independent", async () => {
+    const { canvasLayerVisibilityKeyForName } = await import("../../src/model/canvasLayerPresentation");
+    const { buildOutputPlan } = await import("../../src/output/outputCore");
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2096-draw-"));
+    const rootPath = join(folder, "root.nui");
+    const libraryPath = join(folder, "piece.nui");
+    const model = [
+      "layer seam", "layer ink", "group Pattern {",
+      "  point Ref in seam = coordinate(x: 20, y: 20)",
+      "  point VisiblePoint in ink = coordinate(x: 50, y: 35)",
+      "  line HiddenDefault = segment(start: (0, 0), end: (10, 0))",
+      "  line HiddenSeam in seam = segment(start: (0, 10), end: (10, 10))",
+      "  line Kept in ink = segment(start: Ref, end: (60, 20))", "}",
+      "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
+      "svg Result(layout: Sheet, layers: [default, seam, ink], margin: 0)"
+    ];
+    const source = ["nui 1", 'import "./piece.nui" as lib', "instance Side = lib::Stamp()", ...model].join("\n");
+    const changed = source + "\n// unchanged geometry";
+    const library = "nui 1\nexport module Stamp() {\n  point P = coordinate(x: 100, y: 80)\n}\n";
+    const doc = documentFor(rootPath, `file://${rootPath}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const host = createVscodeModuleMultiDocumentHost();
+    const previousApi = vscodeWebviewApi();
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, width: 500, height: 400, top: 0, left: 0, right: 500, bottom: 400, toJSON: () => ({})
+    } as DOMRect);
+    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+      get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+      set: () => true
+    }) as CanvasRenderingContext2D);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const incoming: VscodeToExtensionMessage[] = [];
+    const outgoing: ExtensionToVscodeMessage[] = [];
+    const pending = new Set<Promise<unknown>>();
+    const errors: unknown[] = [];
+    let panel: TestPanel | undefined;
+    let mounted: ReturnType<typeof render> | undefined;
+    let stop: (() => void) | undefined;
+    const hidden = [canvasLayerVisibilityKeyForName("default"), canvasLayerVisibilityKeyForName("seam")];
+    const display = {
+      showCanvasPoints: false, showCanvasPointNames: false,
+      showCanvasGeometryNames: true, showCanvasDirectionArrows: true,
+    };
+    const viewportStart = { panX: 137, panY: -53, zoom: 2 };
+    let nativeState: unknown = { version: 1, hiddenCanvasLayerIds: hidden, canvasViewport: viewportStart, ...display };
+    const setState = vi.fn((saved: unknown) => { nativeState = JSON.parse(JSON.stringify(saved)); });
+    try {
+      await Promise.all([writeFile(rootPath, source), writeFile(libraryPath, library)]);
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [doc], undefined, () => host.start());
+      panel = openPanelFor(editor);
+      const inbound = messageHandlerFor(panel);
+      panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        outgoing.push(message);
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { getState: () => nativeState, setState, postMessage: message => {
+        incoming.push(message);
+        const task = Promise.resolve().then(() => inbound(JSON.parse(JSON.stringify(message))))
+          .catch(error => { errors.push(error); });
+        pending.add(task);
+        void task.then(() => pending.delete(task));
+      } };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?issue2096-panel-display"
+      );
+      const { bindCanvasPanelUiState } = await import("../../src/vscode/canvasPanelUiState");
+      const mount = () => {
+        stop = bindCanvasPanelUiState(api);
+        mounted = render(createElement(VSCodeApp, { api }));
+      };
+      const viewport = () => mounted!.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
+      const contextState = () => JSON.parse(viewport()?.getAttribute("data-vscode-context") ?? "{}");
+      const identities = () => [...viewport().querySelectorAll("[data-element-identity]")];
+      const simpleName = (label: Element) => label.textContent?.split("::").at(-1);
+      const names = () => identities().map(simpleName);
+      const arrowIds = () => [...viewport().querySelectorAll("[data-canvas-direction-arrow]")].map(el =>
+        el.getAttribute("data-canvas-direction-arrow"));
+      const assertContext = (pointNames: boolean, points = false) => expect(contextState()).toMatchObject({
+        "nuinuiCAD.showCanvasPoints": points, "nuinuiCAD.showCanvasPointNames": pointNames,
+        "nuinuiCAD.showCanvasGeometryNames": true, "nuinuiCAD.showCanvasDirectionArrows": true
+      });
+      const awaitFrame = (version: number, since: number) => vi.waitFor(() => {
+        expect(outgoing).toContainEqual(expect.objectContaining({
+          type: "multiDocumentGraphPublication", status: "current", documentVersion: version,
+          graph: expect.objectContaining({ valid: true })
+        }));
+        expect(incoming.slice(since)).toContainEqual(expect.objectContaining({
+          type: "canvasFrameDrawn", documentVersion: version, graphIdentity: expect.any(Object)
+        }));
+        const visibleLineLabel = identities().find(label => simpleName(label) === "Kept");
+        expect(visibleLineLabel).toBeDefined();
+        expect(arrowIds()).toEqual([visibleLineLabel?.getAttribute("data-element-identity")]);
+      }, { timeout: 3500 });
+
+      const compiledOutput = compileDslDocument(["nui 1", ...model].join("\n"));
+      expect(compiledOutput.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+      const outputOracle = () => {
+        const result = evaluateElementsReference(compiledOutput.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiledOutput, evaluationLimitIndex: compiledOutput.document.evaluationLimitIndex }));
+        const kept = compiledOutput.document.elements.find(item => item.name?.split("::").at(-1) === "Kept")!;
+        expect(result.computedGeometry.get(kept.id)).toMatchObject({
+          kind: "line", start: { x: 20, y: 20 }, end: { x: 60, y: 20 }
+        });
+        return buildOutputPlan({ compiledDocument: compiledOutput, output: compiledOutput.document.svgOutputs[0]!, evaluation: result });
+      };
+      expect(useCadUiStore.getState().hiddenCanvasLayerIds.size).toBe(0);
+      const beforeOutput = outputOracle();
+      expect(beforeOutput.drawables.map(item => item.name?.split("::").at(-1)).sort())
+        .toEqual(["HiddenDefault", "HiddenSeam", "Kept"]);
+
+      mount();
+      expect(useCadUiStore.getState()).toMatchObject({ ...display, canvasViewport: viewportStart });
+      await awaitFrame(1, 0);
+      assertContext(false);
+      expect(useCadUiStore.getState().canvasViewport).toEqual(viewportStart);
+      expect(names()).toContain("Kept");
+      for (const absent of ["Ref", "VisiblePoint", "HiddenDefault", "HiddenSeam"]) expect(names()).not.toContain(absent);
+      expect(viewport().querySelectorAll("circle.overlay-draggable-point")).toHaveLength(0);
+      expect(setState).not.toHaveBeenCalled();
+
+      for (const [index, [bytes, reason]] of ([[changed, undefined], [source, 1], [changed, 2]] as const).entries()) {
+        const since = incoming.length;
+        await act(async () => {
+          await writeFile(rootPath, bytes);
+          doc.setSourceText(bytes);
+          doc.version = index + 2;
+          emitDocumentChange(doc, reason);
+          await Promise.all([...pending]);
+        });
+        await awaitFrame(index + 2, since);
+        expect(useCadDocumentStore.getState().sourceText).toBe(bytes);
+        expect(useCadUiStore.getState()).toMatchObject({
+          hiddenCanvasLayerIds: new Set(hidden), canvasViewport: viewportStart, ...display
+        });
+        assertContext(false);
+        expect(setState).not.toHaveBeenCalled();
+      }
+      // The visible line starts at a point in the hidden seam layer. Check
+      // the actual overlay at the midpoint of the resulting world segment.
+      const arrow = viewport().querySelector<SVGPolygonElement>("[data-canvas-direction-arrow]")!;
+      const [tipX, tipY] = arrow.getAttribute("points")!.split(" ")[0]!.split(",").map(Number);
+      const midpoint = worldToScreen({ x: 40, y: 20 }, { width: 500, height: 400 }, viewportStart);
+      expect(tipX).toBeCloseTo(midpoint.x + 10, 6);
+      expect(tipY).toBeCloseTo(midpoint.y, 6);
+      expect(outputOracle()).toEqual(beforeOutput);
+
+      await act(async () => {
+        commandHandlerFor("nuinuiCAD.fitDrawing")!();
+        commandHandlerFor("nuinuiCAD.toggleCanvasPointNames")!();
+        commandHandlerFor("nuinuiCAD.toggleCanvasPoints")!();
+        await Promise.all([...pending]);
+      });
+      assertContext(true, true);
+      expect(names()).toContain("VisiblePoint");
+      expect(names()).not.toContain("Ref");
+      expect(useCadUiStore.getState().canvasViewport).not.toEqual(viewportStart);
+      expect(setState).toHaveBeenCalledTimes(3);
+      const nextViewport = useCadUiStore.getState().canvasViewport;
+      expect(nativeState).toEqual({ version: 1, hiddenCanvasLayerIds: hidden,
+        canvasViewport: nextViewport, ...display, showCanvasPointNames: true, showCanvasPoints: true });
+      const since = incoming.length;
+      mounted!.unmount();
+      stop?.();
+      await act(async () => { await Promise.all([...pending]); });
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      mount();
+      expect(useCadUiStore.getState().canvasViewport).toEqual(nextViewport);
+      await vi.waitFor(() => {
+        expect(incoming.slice(since)).toContainEqual(expect.objectContaining({
+          type: "webviewAuthoritativeDocumentReady", documentVersion: 4
+        }));
+        expect(useCadDocumentStore.getState().sourceText).toBe(changed);
+        assertContext(true, true);
+        expect(names()).toEqual(expect.arrayContaining(["Kept", "VisiblePoint"]));
+        expect(names()).not.toContain("Ref");
+        expect(arrowIds()).toHaveLength(1);
+      });
+      expect(setState).toHaveBeenCalledTimes(3);
+      expect(errors).toEqual([]);
+      expect(editor.edit).not.toHaveBeenCalled();
+    } finally {
+      stop?.();
+      mounted?.unmount();
+      await Promise.allSettled([...pending]);
+      panel?.dispose();
+      host.dispose();
+      await rust.dispose();
+      setVscodeWebviewApi(previousApi ?? { postMessage: () => undefined });
+      width.mockRestore(); height.mockRestore(); rect.mockRestore(); context.mockRestore();
+      vi.unstubAllGlobals();
+      await rm(folder, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("#2096 keeps Canvas panel identity across reveal and isolates fresh panels from other surfaces", () => {
+    const a = documentFor("/tmp/2096-a.nui", "file:///tmp/2096-a.nui", "nui 1");
+    const b = documentFor("/tmp/2096-b.nui", "file:///tmp/2096-b.nui", "nui 1");
+    a.languageId = b.languageId = "nui";
+    const editorA = editorFor(a), editorB = editorFor(b);
+    setup(false, editorA, [a, b]);
+    const canvasA = openPanelFor(editorA);
+    const previewA = openOutputPreviewPanelFor(editorA);
+    const canvasB = openPanelFor(editorB);
+    const showA = () => {
+      mocks.activeTextEditor = editorA;
+      mocks.activeTabInput = new mocks.TabInputText(a.uri);
+      commandHandlerFor("nuinuiCAD.openCanvas")!();
+    };
+    const native = enforceNativePanelLifetime(canvasA);
+    canvasA.active = false;
+    canvasA.visible = false;
+    showA();
+    expect(mocks.panels).toEqual([canvasA, previewA, canvasB]);
+    expect(canvasA.reveal).toHaveBeenCalled();
+
+    canvasA.dispose();
+    showA();
+    const freshA = mocks.panels.at(-1);
+    expect(mocks.panels).toHaveLength(4);
+    expect(freshA !== canvasA).toBe(true);
+    native.lateDispose();
+    showA();
+    expect(mocks.panels).toHaveLength(4);
+    expect(freshA?.reveal).toHaveBeenCalled();
+    expect(previewA.dispose).not.toHaveBeenCalled();
+    expect(canvasB.dispose).not.toHaveBeenCalled();
+  });
+
   it("#2028 R2 keeps the imported graph and live providers healthy through save, Canvas close, and Source reopen", async () => {
     const directory = await mkdtemp(join(tmpdir(), "nui-2028-"));
     const rootPath = join(directory, "main.nui");

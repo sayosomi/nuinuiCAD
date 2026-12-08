@@ -3167,7 +3167,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           });
           return;
         }
-        useCadUiStore.getState().resetCanvasLayerVisibility();
         const appliedDocumentEpoch = advanceCanvasDocumentEpoch();
         lastAuthoritativeHostSourceSnapshotRef.current = null;
         setAuthoritativeHostSourceSnapshot(null);
