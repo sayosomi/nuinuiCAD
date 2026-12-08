@@ -86,9 +86,9 @@ describe("geometry const conversion compiler proof", () => {
     if (back.status === "candidate") expect(back.change.proposedSource).toBe(source);
   });
 
-  it("does not discard explicit layer assignment or drawable-only transformations", () => {
+  it("does not discard drawable-only transformations", () => {
     const fixtures = [
-      ["nui 1", "layer Visible", "point A in Visible = coordinate(x: 3, y: 4)"],
+      ["nui 1", "layer Visible", "point A in Visible = coordinate(x: 3, y: 4)", "move A (from: (0, 0), to: (1, 0))"],
       ["nui 1", "point A = coordinate(x: 3, y: 4)", "move A (from: (0, 0), to: (1, 0))"]
     ];
     for (const lines of fixtures) {
@@ -236,5 +236,89 @@ describe("geometry conversion preserves output layer references through source o
     }
     expect(verifyGeometryConstConversionSemantics(source, compiled, text.indexOf("A ="), "to-const"))
       .toEqual({ status: "rejected", reason: "semantic-proof-failed" });
+  });
+});
+
+describe("explicit drawable layer conversion", () => {
+  const sourceOf = (normalizedSource: string) => ({ normalizedSource, sourceRevision: 1 });
+  const compile = (source: ReturnType<typeof sourceOf>) => {
+    const preparsed = parseDslSnapshot(source);
+    return compileDslDocument(source.normalizedSource, {
+      preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `layer:${index}`]))
+    });
+  };
+  const point = "point A in Ink = coordinate(x: 3, y: 4)";
+  const examples = [
+    ["named with a direct consumer", ["layer Ink", point, "line Edge = segment(start: (0, 0), end: A)"], "point A in Ink", "const A: point"],
+    ["explicit default", ["point A in default = coordinate(x: 3, y: 4)"], "point A in default", "const A: point"],
+    ["horizontal trivia", ["layer Ink", "\tpoint\tA\t in\tInk  = coordinate(x: 3, y: 4) // keep Ink"], "point\tA\t in\tInk", "const\tA: point"],
+    ["nearest lexical layer and sibling reference", ["layer Ink", "group G {", "  layer Ink", "  "+point, "  point Peer in Ink = coordinate(x: 2, y: 1)", "}", "point Outside in Ink = coordinate(x: 1, y: 4)"], "point A in Ink", "const A: point"],
+    ["explicit override of inherited membership", ["layer Ink", "layer Base", "group G in Base {", "  "+point, "  point Peer = coordinate(x: 2, y: 1)", "}"], "point A in Ink", "const A: point"],
+    ["mandatory B1 with unrelated diagnostic", ["layer Ink", "const broken: number = missing", point, "line Edge = segment(start: (0, 0), end: A)"], "point A in Ink", "const A: point"],
+    ["line", ["layer Ink", "line A in Ink = segment(start: (0, 0), end: (3, 4))"], "line A in Ink", "const A: line"],
+    ["path", ["layer Ink", "line A in Ink = polyline(points: [(0, 0), (3, 4), (5, 4)])"], "line A in Ink", "const A: path"],
+    ["arc", ["layer Ink", "arc A in Ink = arc(center: (0, 0), radius: 5, start: 0, end: 90)"], "arc A in Ink", "const A: path"],
+    ["curve", ["layer Ink", "curve A in Ink = bezier(start: (0, 0), end: (3, 4), startAngle: 0, startLength: 1, endAngle: 90, endLength: 1)"], "curve A in Ink", "const A: path"]
+  ] as const;
+  it.each(examples)("removes only the explicit layer clause for %s", (label, lines, header, newHeader) => {
+    const original = ["nui 1", ...lines].join("\n");
+    const source = sourceOf(original);
+    const input = compile(source);
+    expect(input.diagnostics).toEqual([]);
+    const result = verifyGeometryConstConversionSemantics(source, input, original.indexOf(header), "to-const");
+    expect(result.status).toBe("candidate");
+    if (result.status !== "candidate") return;
+    const { candidate, proposedSource, header: edit } = result.change;
+    expect(edit).toMatchObject({ expectedText: header, newText: newHeader });
+    expect(proposedSource).toBe(original.replace(header, newHeader));
+    const ns = candidate.sourceLexicalNamespace!;
+    expect(ns.layerMembershipsByStatementIndex.has(edit.statementIndex)).toBe(false);
+    const stable = (artifact: typeof input) => [...artifact.sourceLexicalNamespace!.layerMembershipsByStatementIndex]
+      .filter(([i]) => i !== edit.statementIndex).map(([i,m]) => [i,m.sourceStatementId,m.layerIdentity,m.layerName,m.explicit]);
+    expect(stable(candidate)).toEqual(stable(input));
+    if (label.includes("lexical")) {
+      const inside = input.sourceLexicalNamespace!.layerMembershipsByStatementIndex;
+      expect(inside.get(edit.statementIndex)?.layerIdentity).toBe(inside.get(edit.statementIndex+1)?.layerIdentity);
+      expect(inside.get(edit.statementIndex)?.layerIdentity).not.toBe(inside.get(edit.statementIndex+3)?.layerIdentity);
+    }
+    if (label.includes("B1")) {
+      expect(input.bindingIssueDiagnostics).toMatchObject([{ code: "undefined-binding" }]);
+      expect(candidate.bindingIssueDiagnostics).toMatchObject([{ code: "undefined-binding" }]);
+    }
+    const reverse = verifyGeometryConstConversionSemantics(
+      { normalizedSource: proposedSource, sourceRevision: 2 }, candidate, proposedSource.indexOf(newHeader), "to-drawable"
+    );
+    expect(reverse.status).toBe("candidate");
+    if (reverse.status === "candidate") {
+      const noLayer = header.replace(/[\t ]+in[\t ]+.*$/, "");
+      expect(reverse.change.proposedSource).toBe(original.replace(header, noLayer));
+      expect(reverse.change.candidate.sourceLexicalNamespace?.layerMembershipsByStatementIndex.get(edit.statementIndex)?.explicit).toBe(false);
+    }
+  });
+
+  it.each([
+    ["unresolved", ["layer Ink", point.replace("in Ink", "in Missing")]],
+    ["quoted declaration/reference outside the current Layer grammar", ['layer "Ink layer"', 'point A in "Ink layer" = coordinate(x: 3, y: 4)']],
+    ["non-layer", ["const Ink: number = 2", point]],
+    ["ambiguous", ["layer Ink", "layer Ink", point]],
+    ["inaccessible", ["group G {", "  layer Ink", "}", point]],
+    ["style", ["layer Ink", "style Mark {", "  width: 1px,", "}", "point A [Mark] in Ink = coordinate(x: 3, y: 4)"]],
+    ["target dependency error", ["layer Ink", "point A in Ink = offset(from: Missing, dx: 0, dy: 1)"]]
+  ] as const)("rejects %s", (_label, lines) => {
+    const source = sourceOf(["nui 1", ...lines].join("\n"));
+    const input = compile(source);
+    expect(verifyGeometryConstConversionSemantics(source, input, source.normalizedSource.indexOf("point A"), "to-const").status)
+      .toBe("rejected");
+  });
+
+  it("rejects conflicting compiler range or revision rather than consuming other text", () => {
+    const source = sourceOf(["nui 1", "layer Ink", point].join("\n"));
+    const input = compile(source);
+    const offset = source.normalizedSource.indexOf("point A");
+    const assignment = input.sourceLexicalNamespace!.layerMembershipsByStatementIndex.get(2)!;
+    expect(assignment.referencePhysicalSpan).not.toBeNull();
+    expect(verifyGeometryConstConversionSemantics({ ...source, sourceRevision: 2 }, input, offset, "to-const").status).toBe("rejected");
+    assignment.referencePhysicalSpan = { ...assignment.referencePhysicalSpan!, segments: [{ from: offset, to: offset + 7 }] };
+    expect(verifyGeometryConstConversionSemantics(source, input, offset, "to-const").status).toBe("rejected");
   });
 });

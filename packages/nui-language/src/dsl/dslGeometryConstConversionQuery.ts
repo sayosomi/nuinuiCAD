@@ -8,6 +8,8 @@ import type { DslDiagnostic } from "./dslTypes";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "./dslSemanticOccurrenceIndex";
 import { parseDslConstructionInvocation } from "./dslCallParser";
+import { parseDslSourceReference } from "./dslReferenceTokens";
+import { DEFAULT_SOURCE_LAYER_ID } from "./sourceLexicalNamespaceIndex";
 import { constructionFor, constructionSpecsFor, type DslConstructionSpec } from "./dslConstructions";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
@@ -22,6 +24,7 @@ export type GeometryConstConversionHeader = {
   to: number;
   expectedText: string;
   newText: string;
+  removedNamedLayerReference?: { from: number; to: number; statementId: string };
 };
 
 const oneRange = (span: DslPhysicalSpan | null | undefined, source: SourceSnapshot) => {
@@ -58,7 +61,7 @@ export const proposeGeometryConstConversionHeader = (
   if (owners.length !== 1) return null;
   const { statement, index } = owners[0]!;
   const statementId = compiled.statementMap.statementIdByStatementIndex?.get(index);
-  if (!statementId || statement.opensBlock || statement.layerReference || statement.modifierNames?.length) return null;
+  if (!statementId || statement.opensBlock || statement.modifierNames?.length) return null;
   const keyword = oneRange(statement.keywordPhysicalSpan, source);
   const name = oneRange(statement.namePhysicalSpan, source);
   if (!keyword || !name || keyword.to >= name.from ||
@@ -67,15 +70,46 @@ export const proposeGeometryConstConversionHeader = (
   let spec: DslConstructionSpec | null;
   let to: number;
   let newText: string;
+  let removedNamedLayerReference: GeometryConstConversionHeader["removedNamedLayerReference"];
   if (direction === "to-const") {
     if (statement.kind !== "element" || statement.extractPart || statement.exported ||
       text.slice(keyword.from, keyword.to) !== statement.category) return null;
     spec = constructionFor(statement.category, statement.construction);
     if (!acceptedSpec(spec) || spec.elementType !== statement.type) return null;
     to = name.to;
+    if (statement.layerReference !== undefined) {
+      const namespace = compiled.sourceLexicalNamespace;
+      const membership = namespace?.layerMembershipsByStatementIndex.get(index);
+      const layer = oneRange(statement.layerReferencePhysicalSpan, source);
+      const resolvedRange = oneRange(membership?.referencePhysicalSpan, source);
+      if (!membership?.explicit || membership.statementIndex !== index ||
+          membership.sourceStatementId !== statementId || membership.layerName !== statement.layerReference ||
+          !statement.layerReferenceSpan || !membership.referenceSpan ||
+          membership.referenceSpan.start !== statement.layerReferenceSpan.start ||
+          membership.referenceSpan.end !== statement.layerReferenceSpan.end ||
+          !layer || !resolvedRange || layer.from !== resolvedRange.from || layer.to !== resolvedRange.to ||
+          layer.from <= name.to || !/^[\t ]+in[\t ]+$/.test(text.slice(name.to, layer.from))) return null;
+      const physical = oneRange(exactPhysicalSpan(compiled.spans, statement, membership.referenceSpan), source);
+      if (!physical || physical.from !== layer.from || physical.to !== layer.to) return null;
+      const token = parseDslSourceReference(text.slice(layer.from, layer.to));
+      if (token.kind !== "valid" || token.reference.path.absolute || token.reference.path.segments.length !== 1 ||
+          token.reference.path.segments[0] !== membership.layerName ||
+          token.reference.occurrenceIndex !== null || token.reference.property !== null) return null;
+      if (membership.layerIdentity === DEFAULT_SOURCE_LAYER_ID) {
+        if (membership.layerName !== "default") return null;
+      } else {
+        if (!namespace?.layerDeclarations.some(declaration =>
+          declaration.statementId === membership.layerIdentity && declaration.name === membership.layerName)) return null;
+        removedNamedLayerReference = {
+          from: layer.from + token.reference.pathRange.start, to: layer.from + token.reference.pathRange.end,
+          statementId: membership.layerIdentity
+        };
+      }
+      to = layer.to;
+    }
     newText = `const${separator}${statement.name}: ${spec.pureValueInterface}`;
   } else {
-    if (statement.kind !== "typedDeclaration" || statement.exported ||
+    if (statement.kind !== "typedDeclaration" || statement.exported || statement.layerReference !== undefined ||
       text.slice(keyword.from, keyword.to) !== "const" || !statement.valueType) return null;
     const annotation = oneRange(statement.payloadPhysicalSpans?.type, source);
     if (!annotation || annotation.from < name.to ||
@@ -97,7 +131,8 @@ export const proposeGeometryConstConversionHeader = (
     from: keyword.from,
     to,
     expectedText: text.slice(keyword.from, to),
-    newText
+    newText,
+    ...(removedNamedLayerReference ? { removedNamedLayerReference } : {})
   };
 };
 
@@ -321,6 +356,17 @@ export const verifyGeometryConstConversionSemantics = (
   const immutable = constant.geometryValueProgram?.filter(entry => entry.sourceStatementId === edit.statementId);
   if (!drawableId || immutable?.length !== 1 || immutable[0]!.occurrence.instancePath.length ||
     constant.statementMap.elementIdByStatementIndex.has(index)) return reject;
+  if (constant.sourceLexicalNamespace!.layerMembershipsByStatementIndex.has(index) ||
+      constant.document.sourceLayerMembershipsBySourceStatementId?.has(edit.statementId) ||
+      constant.document.sourceLayerMembershipsByElementId?.has(drawableId)) return reject;
+  const otherMemberships = <T>(map: ReadonlyMap<string, T> | undefined, except: string) =>
+    [...(map ?? [])].filter(([key]) => key !== except);
+  const layerMetadata = (doc: LastGoodDslDocument) => JSON.stringify([
+    doc.document.sourceLayerDeclarations ?? [],
+    otherMemberships(doc.document.sourceLayerMembershipsBySourceStatementId, edit.statementId),
+    otherMemberships(doc.document.sourceLayerMembershipsByElementId, drawableId)
+  ]);
+  if (layerMetadata(compiled) !== layerMetadata(after)) return reject;
   const valueKey = geometryValueOccurrenceKey(immutable[0]!.occurrence);
   const counterpart = proposeGeometryConstConversionHeader(
     { normalizedSource: proposedSource, sourceRevision: revision }, after,
@@ -371,7 +417,14 @@ export const verifyGeometryConstConversionSemantics = (
   const references = (doc: LastGoodDslDocument, map: boolean) => {
     const occurrences = createDslSemanticOccurrenceIndex(doc, doc.bindingAnalysis).occurrences;
     const refs: string[] = [];
+    let removedLayerCount = 0;
     for (const ref of occurrences) {
+      const layer = map ? edit.removedNamedLayerReference : undefined;
+      if (layer && ref.kind === "reference" && ref.from === layer.from && ref.to === layer.to &&
+          ref.identity.kind === "source" && ref.identity.statementId === layer.statementId) {
+        removedLayerCount++;
+        continue;
+      }
       if (doc === constant && ref.kind === "reference" && polylineOmissions.has(`${ref.from}:${ref.to}`)) continue;
       const isTarget = (ref.identity.kind === "element" && ref.identity.elementId === drawableId) ||
         (ref.identity.kind === "module" && ref.identity.target.kind === "moduleSource" &&
@@ -381,7 +434,7 @@ export const verifyGeometryConstConversionSemantics = (
       if (!range) return null;
       refs.push(JSON.stringify([range.from, range.to, ref.kind, isTarget ? "target" : dslSemanticIdentityKey(ref.identity)]));
     }
-    return refs.sort();
+    return removedLayerCount === (map && edit.removedNamedLayerReference ? 1 : 0) ? refs.sort() : null;
   };
   const beforeRefs = references(compiled, true);
   const afterRefs = references(after, false);

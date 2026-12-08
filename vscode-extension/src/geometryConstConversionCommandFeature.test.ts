@@ -101,6 +101,31 @@ describe("geometry const conversion Source transaction", () => {
     } finally { state.feature.dispose(); }
   });
 
+  it("removes the exact explicit Layer header in one native edit, after proof only", async () => {
+    const original = "nui 1\r\nlayer Ink\r\npoint Subject in Ink  = coordinate(x: 3, y: 4)\r\nline Edge = segment(start: (0, 0), end: Subject)";
+    for (const mode of ["representative legal edit", "cancel", "failed proof", "stale dependencies"] as const) {
+      const state = setup(original);
+      try {
+        if (mode === "cancel") mocks.proof.mockImplementationOnce(async () => {
+          mocks.token.isCancellationRequested = true; return { status: "proven" };
+        });
+        if (mode === "failed proof") mocks.proof.mockResolvedValueOnce({ status: "rejected", reason: "runtime-mismatch" });
+        if (mode === "stale dependencies") state.savedDependenciesAreCurrent.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        await state.execute(conversionTicketFor(state.editor));
+        expect(mocks.proof).toHaveBeenLastCalledWith(expect.objectContaining({
+          header: expect.objectContaining({ expectedText: "point Subject in Ink", newText: "const Subject: point" })
+        }), state.transport, expect.any(Function));
+        if (mode === "representative legal edit") {
+          expect(state.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+          expect(state.document.getText()).toBe(original.replace("point Subject in Ink", "const Subject: point"));
+        } else {
+          expect(state.edit).not.toHaveBeenCalled();
+          expect(state.document.getText()).toBe(original);
+        }
+      } finally { mocks.token.isCancellationRequested = false; state.feature.dispose(); }
+    }
+  });
+
   it("refuses an out-of-date menu ticket before acquiring analysis", async () => {
     const state = setup();
     try {

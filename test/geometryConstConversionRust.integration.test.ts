@@ -7,6 +7,7 @@ import {
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { runtimeScalarDiagnostics } from "../src/scalars/runtimeScalarDiagnostics";
 import { proveGeometryConstConversion } from "../src/geometry/geometryConstConversionProof";
+import { canvasLayerVisibilityKeyForName, projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
 import { evaluateOutputPlan } from "../src/output/outputCore";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { createRustStdioParityClient } from "./evaluationParitySupport";
@@ -287,4 +288,99 @@ it("preserves the independently expected print and SVG output across a geometry/
   const baseline = await plans(change.before);
   expect(await plans(change.candidate)).toEqual(baseline);
   expect(await plans(backward.change.candidate)).toEqual(baseline);
+});
+
+it.each([
+  ["point", "point", "coordinate(x: 3, y: 4)", expectedGeometry[0], "line Edge = segment(start: Origin, end: Subject)"],
+  ["line", "line", "segment(start: Origin, end: Tip)", expectedGeometry[9], ""],
+  ["line", "path", "polyline(points: [Origin, Tip, Third], closed: false)", expectedGeometry[14], ""],
+  ["arc", "path", "arc(center: Origin, radius: 5, start: 0, end: 90)", expectedGeometry[16], ""],
+  ["curve", "path", "bezier(start: Origin, end: Tip, startAngle: 0, startLength: 1, endAngle: 90, endLength: 1)", expectedGeometry[15], ""]
+] as const)("moves a layered %s to %s and back through real Rust", async (category, type, call, expected, consumer) => {
+  const original = fixture(`${category} Subject in Ink = ${call}`, consumer).replace("nui 1", "nui 1\nlayer Ink");
+  const candidate = planFor(original, "to-const");
+  expect(candidate.proposedSource).toBe(original.replace(`${category} Subject in Ink`, `const Subject: ${type}`));
+  const id = candidate.header.statementId;
+  const [drawn, constant] = await evaluateBoth(candidate);
+  checkPayload(drawn, id, true, expected);
+  checkPayload(constant, id, false, expected);
+  const reverse = verifyGeometryConstConversionSemantics(
+    { normalizedSource: candidate.proposedSource, sourceRevision: 2 }, candidate.candidate,
+    candidate.proposedSource.indexOf("Subject:"), "to-drawable"
+  );
+  expect(reverse.status).toBe("candidate");
+  if (reverse.status !== "candidate") return;
+  expect(reverse.change.proposedSource).toBe(original.replace("Subject in Ink", "Subject"));
+  const [, restored] = await evaluateBoth(reverse.change);
+  checkPayload(restored, id, true, expected);
+  if (consumer) for (const state of [drawn, constant, restored]) {
+    expect(state.computedGeometry.find(item => item.name === "Edge")).toMatchObject(line(0, 0, 3, 4));
+  }
+});
+
+it("keeps the other Canvas layers and output geometry while an explicit override is lost", async () => {
+  const original = [
+    "nui 1", "layer Ink", "layer Base", "group G in Base {",
+    "  line Subject in Ink = segment(start: (0, 5), end: (3, 9))",
+    "  line Keep in Ink = segment(start: (0, 0), end: (10, 10))",
+    "  line BaseEdge = segment(start: (2, 1), end: (12, 1))", "}",
+    "layout L {", "  place G(at: (10, 20))", "}",
+    "print Paper(layout: L, layers: [Ink], paper: a4, overlap: 0)",
+    "svg InkSvg(layout: L, layers: [Ink], margin: 0)",
+    "svg BaseSvg(layout: L, layers: [Base], margin: 0)"
+  ].join("\n");
+  const forward = planFor(original, "to-const");
+  const [beforePayload, afterPayload] = await evaluateBoth(forward);
+  const reverse = verifyGeometryConstConversionSemantics(
+    { normalizedSource: forward.proposedSource, sourceRevision: 2 }, forward.candidate,
+    forward.proposedSource.indexOf("Subject:"), "to-drawable"
+  );
+  expect(reverse.status).toBe("candidate");
+  if (reverse.status !== "candidate") return;
+  const [, restoredPayload] = await evaluateBoth(reverse.change);
+  const layerKeys = (artifact: typeof forward.before, payload: EvaluationPayload) => {
+    const presentation = projectCanvasLayerPresentation({
+      compiledDocument: artifact, elements: artifact.document.elements, evaluation: evaluationPayloadToResult(payload)
+    });
+    return Object.fromEntries(artifact.document.elements.filter(element => element.type !== "group")
+      .map(element => [element.name, presentation.layerIdByElementId.get(element.id)]));
+  };
+  const ink = canvasLayerVisibilityKeyForName("Ink"), base = canvasLayerVisibilityKeyForName("Base");
+  expect(layerKeys(forward.before, beforePayload)).toEqual({ Subject: ink, Keep: ink, BaseEdge: base });
+  expect(layerKeys(forward.candidate, afterPayload)).toEqual({ Keep: ink, BaseEdge: base });
+  expect(layerKeys(reverse.change.candidate, restoredPayload)).toEqual({ Subject: base, Keep: ink, BaseEdge: base });
+  expect(forward.before.document.sourceLayerDeclarations).toEqual(forward.candidate.document.sourceLayerDeclarations);
+  expect(afterPayload.computedGeometry).toEqual(beforePayload.computedGeometry.filter(item => item.name !== "Subject"));
+  expect(restoredPayload.computedGeometry).toEqual(beforePayload.computedGeometry);
+
+  const plans = async (artifact: typeof forward.before) => Promise.all(
+    [...artifact.document.printOutputs, ...artifact.document.svgOutputs].map(async output => {
+      const layer = output.name === "BaseSvg" ? "Base" : "Ink";
+      expect(output.layers.map(item => item.name)).toEqual([layer]);
+      return evaluateOutputPlan({ compiledDocument: artifact, output, evaluate: async (elements, options) => {
+        const prepared = prepareRustEvaluation(elements, options);
+        expect(prepared.rustEligible).toBe(true);
+        const result = await evaluatePreparedRust(prepared, frame => rust.evaluateInput(frame));
+        expect(result.errors).toEqual([]);
+        return result;
+      } });
+    })
+  );
+  // Keep and BaseEdge retain their original drafting placement. Only Subject
+  // leaves the Ink outputs, and the separate reverse edit puts it in Base.
+  const baseline = await plans(forward.before);
+  const converted = await plans(forward.candidate);
+  const restored = await plans(reverse.change.candidate);
+  for (const i of [0, 1]) {
+    expect(baseline[i]!.drawables).toMatchObject([
+      { name: "Subject", start: { x: 10, y: 25 }, end: { x: 13, y: 29 } },
+      { name: "Keep", start: { x: 10, y: 20 }, end: { x: 20, y: 30 } }
+    ]);
+    expect(converted[i]!.drawables).toEqual(baseline[i]!.drawables.slice(1));
+    expect(restored[i]).toEqual(converted[i]);
+  }
+  expect(baseline[2]!.drawables).toMatchObject([{ name: "BaseEdge", start: { x: 12, y: 21 }, end: { x: 22, y: 21 } }]);
+  expect(converted[2]).toEqual(baseline[2]);
+  expect(restored[2]!.drawables.map(item => item.name)).toEqual(["Subject", "BaseEdge"]);
+  expect(restored[2]!.drawables[1]).toEqual(baseline[2]!.drawables[0]);
 });
