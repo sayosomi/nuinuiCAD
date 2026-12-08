@@ -28,8 +28,8 @@ vi.mock("../../src/geometry/geometryConstConversionProof", () => ({ proveGeometr
 
 import { conversionTicketFor, geometryConstConversionCommands, registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
 
-const setup = () => {
-  let raw = "nui 1\r\npoint Subject = coordinate(x: 3, y: 4)\r\nline Edge = segment(start: (0, 0), end: Subject)";
+const setup = (initial = "nui 1\r\npoint Subject = coordinate(x: 3, y: 4)\r\nline Edge = segment(start: (0, 0), end: Subject)") => {
+  let raw = initial;
   const source = { normalizedSource: raw.replace(/\r\n/g, "\n"), sourceRevision: 31 };
   const preparsed = parseDslSnapshot(source);
   const compiled = compileDslDocument(source.normalizedSource, {
@@ -75,6 +75,29 @@ describe("geometry const conversion Source transaction", () => {
       expect(state.document.getText()).toBe(original.replace("point Subject", "const Subject: point"));
       expect(state.savedDependenciesAreCurrent).toHaveBeenCalledTimes(2);
       expect(mocks.proof).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ proposedSource: expect.stringContaining("const Subject: point") }), state.transport, expect.any(Function));
+    } finally { state.feature.dispose(); }
+  });
+
+  it("preserves CRLF print and SVG settings when applying the existing single-unit edit", async () => {
+    const original = [
+      "nui 1", "point Subject = coordinate(x: 3, y: 4)", "layer Ink", "group Pattern in Ink {",
+      "  line Edge = segment(start: (0, 0), end: (10, 10))", "}",
+      "layout L {", "  place Pattern(at: (10, 20))", "}",
+      "print Paper(layout: L, layers: [Ink], paper: a4, overlap: 0)",
+      "svg Vector(layout: L, layers: [Ink], margin: 0)"
+    ].join("\r\n");
+    const state = setup(original);
+    try {
+      const ticket = conversionTicketFor(state.editor);
+      await state.execute(ticket);
+      expect(state.document.getText()).toBe(original.replace("point Subject", "const Subject: point"));
+      expect(state.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+      expect(mocks.proof).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        header: expect.objectContaining({ expectedText: "point Subject", newText: "const Subject: point" })
+      }), state.transport, expect.any(Function));
+      await state.execute(ticket);
+      expect(state.edit).toHaveBeenCalledOnce();
+      expect(mocks.proof).toHaveBeenCalledOnce();
     } finally { state.feature.dispose(); }
   });
 
