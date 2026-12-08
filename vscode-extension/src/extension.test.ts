@@ -3559,7 +3559,13 @@ describe("VS Code production document lifecycle", () => {
           commands: { command: string; enablement: string }[];
           menus: { commandPalette: { command: string; when: string }[]; "webview/context": { command: string; when: string }[] };
         };
-        const binding = manifest.keybindings.find(item => item.command === id)!;
+        const publicBinding = manifest.keybindings.find(item => item.command === id)!;
+        const emptyId = "nuinuiCAD.explainEmptyCanvasCopyShortcut";
+        const binding = manifest.keybindings.find(item => item.command === emptyId)!;
+        const emptyCommand = commandHandlerFor(emptyId)!;
+        expect(emptyCommand).toBeTypeOf("function");
+        expect(manifest.commands.some(item => item.command === emptyId)).toBe(false);
+        expect(Object.values(manifest.menus).flat().some(item => item.command === emptyId)).toBe(false);
         const enablement = manifest.commands.find(item => item.command === id)!.enablement;
         const context = (editable = false, surface = "nuinuiCAD.canvas", input = false, terminal = false) => ({
           activeWebviewPanelId: surface, inputFocus: input, terminalFocus: terminal,
@@ -3569,9 +3575,13 @@ describe("VS Code production document lifecycle", () => {
           ]))
         });
         const emptyGate = () => latestContextValueFor("nuinuiCAD.canvasCanExplainEmptyCopy") === true;
-        const shortcut = () => runInNewContext(binding.when, context(), { timeout: 100 }) === true;
+        const shortcut = () => manifest.keybindings.filter(item => item.mac === "cmd+c" &&
+          runInNewContext(item.when, context(), { timeout: 100 }) === true &&
+          (!manifest.commands.find(entry => entry.command === item.command)?.enablement ||
+           runInNewContext(manifest.commands.find(entry => entry.command === item.command)!.enablement,
+             context(), { timeout: 100 }) === true)).some(item => item.command === emptyId);
         const settle = async () => act(async () => { await Promise.all([...pending]); });
-        const invoke = async (args?: unknown) => act(async () => { await command(args); await Promise.all([...pending]); });
+        const invoke = async (args?: unknown) => act(async () => { await emptyCommand(args); await Promise.all([...pending]); });
         const effects = () => ({
           writes: mocks.writeReferenceClipboard.mock.calls.length,
           popups: toView.filter(m => m.type === "canvasReferenceCopyOpen").length,
@@ -3603,7 +3613,7 @@ describe("VS Code production document lifecycle", () => {
         expect(manifest.menus.commandPalette.find(item => item.command === id)?.when).toBe("activeWebviewPanelId == 'nuinuiCAD.canvas'");
         expect(manifest.menus["webview/context"].filter(item => item.command === id).every(item => !item.when.includes("blank"))).toBe(true);
         const noDirectNotice = mocks.showErrorMessage.mock.calls.length;
-        await invoke();
+        await act(async () => { await command(publicBinding.args); await Promise.all([...pending]); });
         expect(mocks.showErrorMessage).toHaveBeenCalledTimes(noDirectNotice);
         await showEmptyNotice("initial empty", en);
         await showEmptyNotice("repeat", en);
@@ -3746,7 +3756,7 @@ describe("VS Code production document lifecycle", () => {
         heldProofResults = undefined;
         await act(async () => { for (const result of results!) postToView(result); });
         await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true));
-        await openAndChoose("Straight", binding.args as object | undefined);
+        await openAndChoose("Straight", publicBinding.args as object | undefined);
         await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Straight.start"));
         await act(async () => { await commandHandlerFor("nuinuiCAD.clearCanvasSelection")!(); await Promise.all([...pending]); });
         await showEmptyNotice("explicit clear", en);

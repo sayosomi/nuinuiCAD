@@ -1061,7 +1061,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(31);
+    expect(keybindings).toHaveLength(32);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",
@@ -1250,8 +1250,14 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.copyCanvasReference",
         key: "ctrl+c",
         mac: "cmd+c",
-        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || (nuinuiCAD.canvasCanExplainEmptyCopy && !terminalFocus)) && !inputFocus && !nuinuiCAD.webviewEditableFocus",
+        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy) && !inputFocus && !nuinuiCAD.webviewEditableFocus",
         args: { canvasCopyShortcut: true }
+      },
+      {
+        command: "nuinuiCAD.explainEmptyCanvasCopyShortcut",
+        key: "ctrl+c",
+        mac: "cmd+c",
+        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyCopy && !nuinuiCAD.canvasCanCopyReference && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainPrivateCopy && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         command: "nuinuiCAD.goToSourceDefinition",
@@ -1282,7 +1288,8 @@ describe("VS Code extension manifest keybindings", () => {
 
     const denseLetterBindings = expectedNewBindings.filter(({ command }) =>
       command !== "nuinuiCAD.pickReferenceFromCanvas" && command !== "nuinuiCAD.goToSourceDefinition" &&
-      command !== "nuinuiCAD.copyCanvasReference" && command !== "nuinuiCAD.zoomInCanvas" && command !== "nuinuiCAD.zoomOutCanvas"
+      command !== "nuinuiCAD.copyCanvasReference" && command !== "nuinuiCAD.explainEmptyCanvasCopyShortcut" &&
+      command !== "nuinuiCAD.zoomInCanvas" && command !== "nuinuiCAD.zoomOutCanvas"
     );
     expect(denseLetterBindings.every(({ key, mac }) =>
       key.split("+").length === 4 && mac.split("+").length === 3
@@ -1483,4 +1490,39 @@ it("#1950 exposes one read-only Source command through its three agreed entry po
     const strings = JSON.parse(await readFile(path!, "utf8")) as Record<string, string>;
     expect(strings["command.showEvaluationResult.title"]).toBe(title);
   }
+});
+
+describe("VS Code native Canvas copy keybinding admission", () => {
+  it("resolves both platform shortcuts using when AND contributed command enablement", async () => {
+    const { contributes } = JSON.parse(await readFile(resolve(process.cwd(), "vscode-extension/package.json"), "utf8")) as {
+      contributes: { keybindings: Keybinding[]; commands: { command: string; enablement?: string }[] };
+    };
+    const publicId = "nuinuiCAD.copyCanvasReference";
+    const resolveShortcut = (platform: "mac" | "other", flags: Record<string, boolean>, inputFocus = false,
+        terminalFocus = false, activeWebviewPanelId = "nuinuiCAD.canvas") => {
+      const shortcut = platform === "mac" ? "cmd+c" : "ctrl+c";
+      const context = { activeWebviewPanelId, inputFocus, terminalFocus, nuinuiCAD: {
+        canvasCanCopyReference: false, canvasCanExplainOverlap: false, canvasCanExplainPrivateCopy: false,
+        canvasCanExplainEmptyCopy: false, webviewEditableFocus: false, ...flags
+      } };
+      const matches = (expression?: string) => !expression || runInNewContext(expression, context, { timeout: 100 }) === true;
+      return contributes.keybindings.filter(binding =>
+        (platform === "mac" ? binding.mac ?? binding.key : binding.key) === shortcut &&
+        matches(binding.when) &&
+        matches(contributes.commands.find(command => command.command === binding.command)?.enablement)
+      ).map(binding => binding.command);
+    };
+    for (const platform of ["mac", "other"] as const) {
+      const empty = { canvasCanExplainEmptyCopy: true };
+      for (const proof of ["canvasCanCopyReference", "canvasCanExplainPrivateCopy", "canvasCanExplainOverlap"]) {
+        expect(resolveShortcut(platform, { ...empty, [proof]: true })).toEqual([publicId]);
+      }
+      expect(resolveShortcut(platform, {})).toEqual([]);
+      expect(resolveShortcut(platform, { ...empty, webviewEditableFocus: true })).toEqual([]);
+      expect(resolveShortcut(platform, empty, true)).toEqual([]);
+      expect(resolveShortcut(platform, empty, false, true)).toEqual([]);
+      expect(resolveShortcut(platform, empty, false, false, "nuinuiCAD.outputPreview")).toEqual([]);
+      expect.soft(resolveShortcut(platform, empty), platform).toEqual(["nuinuiCAD.explainEmptyCanvasCopyShortcut"]);
+    }
+  });
 });
