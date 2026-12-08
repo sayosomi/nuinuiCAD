@@ -1,0 +1,157 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  active: undefined as unknown,
+  writable: true,
+  commands: new Map<string, (...args: unknown[]) => Promise<void>>(),
+  notify: vi.fn()
+}));
+
+vi.mock("vscode", () => ({
+  window: { get activeTextEditor() { return mocks.active; }, showInformationMessage: mocks.notify },
+  workspace: { fs: { isWritableFileSystem: () => mocks.writable } },
+  commands: {
+    registerCommand: (id: string, fn: (...args: unknown[]) => Promise<void>) => {
+      mocks.commands.set(id, fn);
+      return { dispose: () => mocks.commands.delete(id) };
+    }
+  },
+  Range: class Range {
+    constructor(public start: number, public end: number) {}
+  },
+  env: { language: "en" }
+// @ts-expect-error Vitest supports a virtual vscode module at runtime.
+}), { virtual: true });
+
+import type * as vscode from "vscode";
+import { createLanguageAnalysisSession } from "./languageAnalysisSession";
+import { referenceSpellingCommandId, registerVscodeReferenceSpellingFeature } from "./referenceSpellingCommandFeature";
+
+type Pos = { line: number; character: number };
+type Range = { start: Pos; end: Pos };
+const fixture = (reference = "::Front::A") =>
+  ["nui 1", "group Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
+    `  line L = segment(start: ${reference}, end: B) // untouched`, "}", ""].join("\r\n");
+
+const host = () => {
+  const initial = fixture();
+  let source = initial;
+  let version = 1;
+  const positionAt = (offset: number) => {
+    const lines = source.slice(0, offset).split("\n");
+    return { line: lines.length - 1, character: lines.at(-1)!.length };
+  };
+  const offsetAt = (pos: Pos) => {
+    const lines = source.split("\n");
+    return lines.slice(0, pos.line).reduce((n, l) => n + l.length + 1, 0) + pos.character;
+  };
+  const document = {
+    uri: { scheme: "file", toString: () => "file:///tmp/1838.nui" }, fileName: "/tmp/1838.nui",
+    languageId: "nui", isClosed: false, get version() { return version; },
+    getText: (range?: Range) => range ? source.slice(offsetAt(range.start), offsetAt(range.end)) : source,
+    positionAt, offsetAt
+  };
+  const selection = { active: positionAt(source.indexOf("::Front::A")) };
+  const replace = vi.fn((range: Range, text: string) => {
+    source = source.slice(0, offsetAt(range.start)) + text + source.slice(offsetAt(range.end));
+    version += 1;
+  });
+  const edit = vi.fn(async (run: (builder: { replace: typeof replace }) => void) => {
+    run({ replace });
+    return true;
+  });
+  const editor = { document, selection, selections: [selection], edit };
+  mocks.active = editor;
+  const session = createLanguageAnalysisSession(source);
+  const replaceSource = vi.spyOn(session, "replaceSource");
+  const peek = vi.fn(() => session as typeof session | undefined);
+  const feature = registerVscodeReferenceSpellingFeature({
+    activeSourceEditor: () => mocks.active as vscode.TextEditor | undefined,
+    peekAnalysis: peek
+  });
+  return { initial, document, editor, feature, edit, replace, replaceSource, session, peek,
+    select: (offset: number) => { selection.active = positionAt(offset); },
+    alter: (next: string) => { source = next; version += 1; }
+  };
+};
+
+afterEach(() => { mocks.commands.clear(); mocks.notify.mockReset(); mocks.active = undefined; mocks.writable = true; });
+
+describe("#1838 S1 native reference spelling commands", () => {
+  it("uses the existing compiled snapshot, preserves CRLF and groups one exact replacement into a native Undo step", async () => {
+    const h = host();
+    expect(h.peek).not.toHaveBeenCalled(); // registration does not admit analysis
+    const choices = h.feature.availableFor(h.editor as unknown as vscode.TextEditor);
+    expect(choices.map(x => x.direction)).toEqual(["shorten"]);
+    await mocks.commands.get(referenceSpellingCommandId.shorten)!(choices[0]!.ticket);
+    expect(h.document.getText()).toBe(fixture("A"));
+    expect(h.replace).toHaveBeenCalledTimes(1);
+    expect(h.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(h.replaceSource).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
+
+    // Ordinary analysis changes are owned by the host, not the command.
+    h.session.replaceSource(h.document.getText());
+    h.select(h.document.getText().lastIndexOf("start: A") + 7);
+    await mocks.commands.get(referenceSpellingCommandId.expand)!();
+    expect(h.document.getText()).toBe(h.initial);
+    expect(h.replace).toHaveBeenCalledTimes(2);
+    expect(h.replaceSource).toHaveBeenCalledTimes(1);
+    h.feature.dispose();
+    expect(mocks.commands.size).toBe(0);
+  });
+
+  it("refuses a stale menu target even if a fresh analysis is available at the same caret", async () => {
+    const h = host();
+    const [choice] = h.feature.availableFor(h.editor as unknown as vscode.TextEditor);
+    h.alter(h.initial.replace("untouched", "changed"));
+    h.session.replaceSource(h.document.getText());
+    await mocks.commands.get(referenceSpellingCommandId.shorten)!(choice!.ticket);
+    expect(h.edit).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledOnce();
+  });
+
+  it("does not apply an explicit edit if focus leaves Source during the semantic read", async () => {
+    const h = host();
+    h.peek.mockImplementationOnce(() => {
+      mocks.active = undefined;
+      return h.session;
+    });
+    await mocks.commands.get(referenceSpellingCommandId.shorten)!();
+    expect(h.peek).toHaveBeenCalledOnce();
+    expect(h.document.getText()).toBe(h.initial);
+    expect(h.edit).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry or claim a replacement when the native editor refuses its edit", async () => {
+    const h = host();
+    h.edit.mockResolvedValueOnce(false);
+    await mocks.commands.get(referenceSpellingCommandId.shorten)!();
+    expect(h.edit).toHaveBeenCalledOnce();
+    expect(h.replace).not.toHaveBeenCalled();
+    expect(h.document.getText()).toBe(h.initial);
+    expect(mocks.notify).toHaveBeenCalledOnce();
+  });
+
+  it("makes no edit or sync for read-only, missing or mismatched analysis, or unsupported positions", async () => {
+    const h = host();
+    const run = mocks.commands.get(referenceSpellingCommandId.shorten)!;
+    mocks.active = undefined;
+    await run();
+    mocks.active = h.editor;
+    mocks.writable = false;
+    await run();
+    expect(h.peek).not.toHaveBeenCalled();
+    mocks.writable = true;
+    h.peek.mockReturnValueOnce(undefined);
+    await run();
+    h.select(h.initial.indexOf("line L"));
+    await run();
+    h.alter(h.initial.replace("untouched", "changed"));
+    await run();
+    expect(h.replaceSource).not.toHaveBeenCalled();
+    expect(h.edit).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledTimes(3);
+  });
+});

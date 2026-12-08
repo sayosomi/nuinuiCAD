@@ -31,6 +31,7 @@ vi.mock("vscode", () => {
         isWritableFileSystem: () => mocks.writable
       }
     },
+    CodeActionTriggerKind: { Invoke: 1, Automatic: 2 },
     CodeActionKind: {
       Refactor: "refactor",
       RefactorExtract: "refactor.extract",
@@ -243,4 +244,34 @@ describe("VS Code Refactor Code Action provider", () => {
     expect(await actionsFor(provider, supported, "refactor.extract")).toEqual([]);
     expect(await actionsFor(provider, supported, "refactor.inline")).toEqual([]);
   });
+});
+
+
+it("#1838 requests spelling availability only on an explicit Refactor or Rewrite invocation", async () => {
+  const document = documentFor();
+  mocks.activeTextEditor = editorFor(document);
+  const ticket = { uri: document.uri.toString(), version: 2, caret: 20 };
+  const spelling = vi.fn(() => [{ direction: "expand" as const, ticket }]);
+  const provider = createNuiRefactorCodeActionProvider({
+    activeModuleSourceEditor: () => mocks.activeTextEditor as unknown as vscode.TextEditor,
+    referenceSpellingFor: spelling
+  });
+  const lists = [
+    await actionsFor(provider, document, "refactor", vscode.CodeActionTriggerKind.Automatic),
+    await actionsFor(provider, document, "refactor.rewrite", vscode.CodeActionTriggerKind.Automatic),
+    await actionsFor(provider, document),
+    await actionsFor(provider, document, "quickfix"),
+    await actionsFor(provider, document, "source"),
+    await actionsFor(provider, document, "refactor.extract")
+  ];
+  expect(spelling).not.toHaveBeenCalled();
+  for (const actions of lists) {
+    expect(actions.some(action => /nuinuiCAD\.(shorten|expand)Reference/.test(action.command?.command ?? ""))).toBe(false);
+  }
+  const native = await actionsFor(provider, document, "refactor");
+  expect(spelling).toHaveBeenCalledExactlyOnceWith(mocks.activeTextEditor);
+  expect(native.at(-1)?.command).toEqual({ title: "nuinuiCAD: Expand Reference", command: "nuinuiCAD.expandReference", arguments: [ticket] });
+  expect(native.some(action => action.command?.command === "nuinuiCAD.shortenReference")).toBe(false);
+  await actionsFor(provider, document, "refactor.rewrite");
+  expect(spelling).toHaveBeenCalledTimes(2);
 });

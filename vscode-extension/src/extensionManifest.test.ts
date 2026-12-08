@@ -79,6 +79,8 @@ const commandIds = [
   "nuinuiCAD.convertPointToXYOffset",
   "nuinuiCAD.convertPointToAngleDistanceOffset",
   "nuinuiCAD.replaceGeometryReferences",
+  "nuinuiCAD.shortenReference",
+  "nuinuiCAD.expandReference",
   "nuinuiCAD.stepSourceValueForward",
   "nuinuiCAD.stepSourceValueBackward",
   "nuinuiCAD.canvasUndo",
@@ -173,6 +175,8 @@ const sourceContextMenuId = "nuinuiCAD.sourceContext";
 const canonicalCommandsWithCategory = new Set<string>([
   ...staticWebviewCanonicalCommandIds,
   ...sourceContextTitles.map(([id]) => id),
+  "nuinuiCAD.shortenReference",
+  "nuinuiCAD.expandReference",
   "nuinuiCAD.zoomInCanvas",
   "nuinuiCAD.zoomOutCanvas"
 ]);
@@ -392,6 +396,7 @@ describe("VS Code extension manifest command contributions", () => {
         expect(command.category).toBe("nuinuiCAD");
         expect(japanese[titleKey]).not.toMatch(/^nuinuiCAD: /);
       } else if (command.command === "nuinuiCAD.zoomInCanvas" || command.command === "nuinuiCAD.zoomOutCanvas"
+        || command.command === "nuinuiCAD.shortenReference" || command.command === "nuinuiCAD.expandReference"
         || sourceContextTitles.some(([id]) => id === command.command)) {
         expect(command.category).toBe("nuinuiCAD");
         expect(japanese[titleKey]).not.toMatch(/^nuinuiCAD: /);
@@ -444,6 +449,8 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD.convertPointToXYOffset",
       "nuinuiCAD.convertPointToAngleDistanceOffset",
       "nuinuiCAD.replaceGeometryReferences",
+      "nuinuiCAD.shortenReference",
+      "nuinuiCAD.expandReference",
       "nuinuiCAD.stepSourceValueForward",
       "nuinuiCAD.stepSourceValueBackward"
     ];
@@ -492,6 +499,8 @@ describe("VS Code extension manifest command contributions", () => {
       "XY Offset…",
       "Angle-Distance Offset…",
       "nuinuiCAD: Replace Geometry References",
+      "Shorten Reference",
+      "Expand Reference",
       "Step Source Value Forward",
       "Step Source Value Backward",
       "nuinuiCAD: Undo Canvas Transition",
@@ -829,6 +838,8 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.convertPointToXYOffset", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.convertPointToAngleDistanceOffset", when: sourceOrCanvasPaletteWhen },
       { command: "nuinuiCAD.replaceGeometryReferences", when: sourcePaletteWhen },
+      { command: "nuinuiCAD.shortenReference", when: sourcePaletteWhen },
+      { command: "nuinuiCAD.expandReference", when: sourcePaletteWhen },
       { command: "nuinuiCAD.stepSourceValueForward", when: sourcePaletteWhen },
       { command: "nuinuiCAD.stepSourceValueBackward", when: sourcePaletteWhen },
       { command: "nuinuiCAD.clearCanvasSelection", when: canvasPaletteWhen },
@@ -946,6 +957,10 @@ describe("VS Code extension manifest command contributions", () => {
     expect(editorContextCommands).not.toContain("nuinuiCAD.extractModule");
     expect(editorContextCommands).not.toContain("nuinuiCAD.convertPoint");
     expect(editorContextCommands).not.toContain("nuinuiCAD.replaceGeometryReferences");
+    for (const id of ["nuinuiCAD.shortenReference", "nuinuiCAD.expandReference"]) {
+      expect(editorContextCommands).not.toContain(id);
+      expect(manifest.contributes?.keybindings?.some(({ command }) => command === id)).toBe(false);
+    }
     expect(editorContextCommands).not.toContain("nuinuiCAD.fitOutputPreview");
     expect(editorContextCommands).not.toContain("nuinuiCAD.resetOutputPreviewView");
     expect(editorContextCommands).not.toContain("nuinuiCAD.clearOutputPreviewFocus");

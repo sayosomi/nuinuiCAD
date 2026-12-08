@@ -25,6 +25,8 @@
   "command.convertPointToAngleDistanceOffset.title": "Angle-Distance Offset…",
   "command.convertPointToAngleDistanceOffset.shortTitle": "Angle-Distance Offset…",
   "command.replaceGeometryReferences.title": "nuinuiCAD: Replace Geometry References",
+  "command.shortenReference.title": "Shorten Reference",
+  "command.expandReference.title": "Expand Reference",
   "command.stepSourceValueForward.title": "Step Source Value Forward",
   "command.stepSourceValueBackward.title": "Step Source Value Backward",
   "command.toggleCanvasGridSnap.title": "nuinuiCAD: Toggle Grid Snap",

@@ -122,6 +122,7 @@ import {
   revalidateOutputPreviewGraphAuthority,
   type VscodeReferencePickCanvasEndpoint
 } from "./referencePickCommandFeature";
+import { registerVscodeReferenceSpellingFeature } from "./referenceSpellingCommandFeature";
 import { registerVscodeGeometryReferenceRetargetFeature } from "./geometryReferenceRetargetCommandFeature";
 import {
   createNuiRefactorCodeActionProvider,
@@ -5160,10 +5161,25 @@ export const activate = (
   const geometryReferenceRetargetFeature = registerVscodeGeometryReferenceRetargetFeature({
     languageAnalysisSessionFor
   });
+  const referenceSpellingFeature = registerVscodeReferenceSpellingFeature({
+    activeSourceEditor: activeNuiTextEditorForCommand,
+    // Borrow only the current local analysis. Do not create/sync a session
+    // or request a graph for this optional root/Group operation.
+    peekAnalysis: document => {
+      const state = activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document);
+      return state?.status === "current" && state.owner === "local" &&
+        state.documentVersion === document.version &&
+        compilerFailuresByDocument.get(document)?.documentVersion !== document.version
+        ? openDocumentAnalysis.peek(document)
+        : undefined;
+    },
+    displayLanguageFor: extensionDisplayLanguage
+  });
   const refactorCodeActionProvider = vscode.languages.registerCodeActionsProvider(
     nuiRefactorCodeActionSelector,
     createNuiRefactorCodeActionProvider({
       activeModuleSourceEditor: activeNuiTextEditorForCommand,
+      referenceSpellingFor: referenceSpellingFeature.availableFor,
       displayLanguageFor: extensionDisplayLanguage
     }),
     { providedCodeActionKinds: [...nuiRefactorCodeActionKinds] }
@@ -5584,6 +5600,7 @@ export const activate = (
     revealInCanvasCommand,
     referencePickFeature,
     geometryReferenceRetargetFeature,
+    referenceSpellingFeature,
     refactorCodeActionProvider,
     sourceValueStepFeature,
     showEvaluationResultFeature,

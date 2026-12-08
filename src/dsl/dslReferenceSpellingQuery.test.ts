@@ -1,0 +1,107 @@
+import { describe, expect, it } from "vitest";
+import { compileDslDocument } from "@nuinuicad/nui-language";
+import { queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+
+const fixture = (reference: string) => `nui 1
+point A = coordinate(x: 0, y: 0)
+group Front {
+  point A = coordinate(x: 2, y: 0)
+  point B = coordinate(x: 5, y: 0)
+  line AB = segment(start: A, end: B)
+  group Sub {
+    point A = coordinate(x: 3, y: 0)
+  }
+  line Probe = segment(
+    start: ${reference}, // leave this comment unchanged
+    end: B
+  )
+}
+`;
+
+const sourceFor = (normalizedSource: string, sourceRevision = 17) => ({ normalizedSource, sourceRevision });
+const compile = (source: ReturnType<typeof sourceFor>) =>
+  compileDslDocument(source.normalizedSource, { sourceRevision: source.sourceRevision });
+const proof = (compiled: ReturnType<typeof compile>, declarationIndex: number, point: string | null) => {
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const probe = compiled.sourceElementsByStatementIndex.get(9);
+  const target = compiled.sourceElementsByStatementIndex.get(declarationIndex);
+  expect(probe?.type).toBe("line");
+  expect(target?.id).toBeDefined();
+  if (probe?.type !== "line") throw new Error("Missing compiler line product");
+  expect(probe.startPoint).toEqual(point === null
+    ? { mode: "reference", pointId: target!.id }
+    : { mode: "derived", elementId: target!.id, pointKey: point });
+  expect(probe.endPoint).toEqual({ mode: "reference", pointId: compiled.sourceElementsByStatementIndex.get(4)?.id });
+};
+
+describe("#1838 S1 reference spelling: compiler-owned anchor and exact source span", () => {
+  it.each([
+    ["::Front::A", "A", "shorten", 3, null],
+    ["A", "::Front::A", "expand", 3, null],
+    ["::Front::Sub::A", "Sub::A", "shorten", 7, null],
+    ["Sub::A", "::Front::Sub::A", "expand", 7, null],
+    ["::Front::AB.start", "AB.start", "shorten", 5, "start"],
+    ["AB.end", "::Front::AB.end", "expand", 5, "end"]
+  ] as const)("%s → %s preserves the independently fixed declaration and endpoint", (before, after, direction, target, point) => {
+    const source = sourceFor(fixture(before));
+    const original = compile(source);
+    proof(original, target, point);
+    const offset = source.normalizedSource.indexOf(`start: ${before}, //`) + "start: ".length;
+    const edit = queryDslReferenceSpellingEdits(source, original, offset + before.length - 1)[direction];
+    const path = before.split(".")[0]!;
+    expect(edit).toEqual({ from: offset, to: offset + path.length, expectedText: path, newText: after.split(".")[0] });
+    if (!edit) throw new Error("Missing edit");
+    const candidate = source.normalizedSource.slice(0, edit.from) + edit.newText + source.normalizedSource.slice(edit.to);
+    expect(candidate).toBe(fixture(after));
+    proof(compile(sourceFor(candidate)), target, point);
+  });
+
+  it("cannot shorten an absolute root reference to the Group's shadowing point", () => {
+    const source = sourceFor(fixture("::A"));
+    const compiled = compile(source);
+    proof(compiled, 1, null);
+    proof(compile(sourceFor(fixture("A"))), 3, null);
+    expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.lastIndexOf("::A"))).toEqual({});
+  });
+
+  it("changes only the selected operand when the same spelling occurs twice on one line", () => {
+    const s = "nui 1\npoint A = coordinate(x: 0, y: 0)\nline L = segment(start: A, end: A)\n";
+    const source = sourceFor(s);
+    const offset = s.lastIndexOf("A");
+    expect(queryDslReferenceSpellingEdits(source, compile(source), offset)).toEqual({
+      expand: { from: offset, to: offset + 1, expectedText: "A", newText: "::A" }
+    });
+  });
+
+  it("does not edit declarations, comments, coordinate literals, invalid references or stale snapshots", () => {
+    for (const reference of ["A", "(2, 3)", "A[1]", "Unknown", '"A"', "AB.length"]) {
+      const s = fixture(reference);
+      const source = sourceFor(s);
+      const compiled = compile(source);
+      const atReference = s.lastIndexOf(`start: ${reference}, //`) + "start: ".length;
+      const positions = [s.indexOf("point A") + 6, s.indexOf("leave this"), s.indexOf("start: (") + 1];
+      if (reference !== "A") positions.push(atReference);
+      for (const pos of positions.filter(x => x > 0)) expect(queryDslReferenceSpellingEdits(source, compiled, pos)).toEqual({});
+      expect(queryDslReferenceSpellingEdits({ ...source, sourceRevision: 18 }, compiled, atReference)).toEqual({});
+      expect(queryDslReferenceSpellingEdits({ ...source, normalizedSource: s + "\n" }, compiled, atReference)).toEqual({});
+    }
+  });
+
+  it("bounds statement lookup on a large current Source", () => {
+    const s = "nui 1\npoint A = coordinate(x: 0, y: 0)\n" +
+      Array.from({ length: 2048 }, (_, i) => `point P${i} = coordinate(x: 1, y: 0)\n`).join("") +
+      "line L = segment(start: A, end: P0)\n";
+    const source = sourceFor(s);
+    const compiled = compile(source);
+    let statementReads = 0;
+    const statements = new Proxy(compiled.statements, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) statementReads += 1;
+        return Reflect.get(target, key, receiver);
+      }
+    });
+    const caret = s.lastIndexOf("A");
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, statements }, caret).expand?.newText).toBe("::A");
+    expect(statementReads).toBeLessThan(20);
+  });
+});
