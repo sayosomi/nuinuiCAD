@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
 import {
+  queryDslConditionEvaluationResult,
   queryDslEvaluationResult,
+  readDslConditionEvaluationResult,
   readDslEvaluationResult,
   readDslScalarInspectionRows,
   type ScalarInspectionSelector,
@@ -214,7 +216,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     proof = capture(document);
     if (!selectionIsCurrent()) return close();
     if (!proof) return setReason(text.unavailable);
-    const target = queryDslEvaluationResult(proof.semantic.compiled, { line, character });
+    const target = queryDslEvaluationResult(proof.semantic.compiled, { line, character }) ??
+      queryDslConditionEvaluationResult(proof.semantic.compiled, { line, character });
     if (!target) return setReason(text.unsupported);
 
     while (flight && (!sameCapture(flight.captured, proof) ||
@@ -226,6 +229,10 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const evaluated = await (flight ?? start(proof, target.selector)).result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
+    if ("elementId" in target) {
+      const value = readDslConditionEvaluationResult(target, evaluated.evaluation.conditionEvaluationTraces);
+      return value ? setItems([resultItemFor(value, target.expression)], true) : setReason(text.noValue);
+    }
     const value = readDslEvaluationResult(target, evaluated.evaluation);
     if (!value) return setReason(text.noValue);
     if (target.selector) {
