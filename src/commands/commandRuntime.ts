@@ -1,7 +1,15 @@
 import { elementIdsInDocumentOrder } from "../model/documentSelection";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
-import { useCadUiStore } from "../state/cadUiStore";
-import type { CadElement } from "../types/geometry";
+import { canvasSelectionContainsReadOnly, useCadUiStore } from "../state/cadUiStore";
+import type { CadElement, ElementId } from "../types/geometry";
+
+/** Selection-owned Canvas mutations must not fall back to an editable subset. */
+export const refuseCanvasSelectionMutation = (explicitElementId?: ElementId): boolean => {
+  const state = useCadUiStore.getState();
+  if (!canvasSelectionContainsReadOnly(state, explicitElementId)) return false;
+  state.setCommandErrorMessage("編集できない図形を含む選択は、キャンバスから編集できません。");
+  return true;
+};
 
 export const getSelectedElementIds = () => {
   const { elements } = useCadDocumentStore.getState();
@@ -51,6 +59,7 @@ export const isPointLikeElement = (element: CadElement) =>
   element.type === "bezierBulgePoint";
 
 export const updateSelectedElement = (updater: (element: CadElement) => CadElement) => {
+  if (refuseCanvasSelectionMutation()) return;
   const { elements } = useCadDocumentStore.getState();
   const { selectedElementId } = useCadUiStore.getState();
   if (!selectedElementId) return;

@@ -2,12 +2,13 @@ import { createCadElementId } from "@nuinuicad/nui-language";
 import { pointAnchorOptions, referenceAnchor } from "../model/pointAnchors";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
 import type { PointAnchor } from "../types/geometry";
-import { getSelectedElement, updateSelectedElement } from "./commandRuntime";
+import { getSelectedElement, updateSelectedElement, refuseCanvasSelectionMutation } from "./commandRuntime";
 
 const anchorPointId = (anchor: PointAnchor) =>
   anchor.mode === "reference" ? anchor.pointId : null;
 
 export const addBezierIntermediatePoint = () => {
+  if (refuseCanvasSelectionMutation()) return false;
   const selectedElement = getSelectedElement();
   if (selectedElement?.type !== "bezierCurve") return;
   const options = pointAnchorOptions(useCadDocumentStore.getState().elements);
@@ -43,6 +44,7 @@ export const addBezierIntermediatePoint = () => {
 export const deleteBezierIntermediatePoint = (
   intermediatePointId: string | undefined,
 ) => {
+  if (refuseCanvasSelectionMutation()) return false;
   const selectedElement = getSelectedElement();
   if (selectedElement?.type !== "bezierCurve") return;
   const targetId =

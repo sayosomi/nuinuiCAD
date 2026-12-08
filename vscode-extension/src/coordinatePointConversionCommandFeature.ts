@@ -48,6 +48,8 @@ export type CoordinatePointConversionCanvasEndpoint = {
   panel: vscode.WebviewPanel;
   isAuthoritativeReady: () => boolean;
   targetSources: () => readonly CoordinatePointConversionCanvasTarget[];
+  canvasSelectionIsCurrent?: () => boolean;
+  selectionGeneration?: number;
 };
 
 export type CoordinatePointConversionFeatureHost = {
@@ -186,6 +188,7 @@ const ordinaryCanvasObservationSource = (
 export const coordinatePointConversionCanvasTargetsFor = (
   snapshot: VscodeCanvasObservationSnapshot | null | undefined
 ): CoordinatePointConversionCanvasTarget[] => {
+  if (snapshot?.nativeSelection?.containsGenerated || snapshot?.nativeSelection?.containsReadOnlyOrdinary) return [];
   const targetIds = snapshot?.coordinatePointConversionTargetIds ?? [];
   const sources = snapshot?.selectedElementSources ?? [];
   if (targetIds.length === 0 || sources.length === 0) return [];
@@ -672,7 +675,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
 
     if (request.origin === "canvas") {
       const endpoint = activeCanvasEndpoint();
-      if (!endpoint || !sameDocument(endpoint.document, document) || !canvasTargetSourcesEqual(
+      if (current.canvasEndpoint?.canvasSelectionIsCurrent?.() === false ||
+          !endpoint || !sameDocument(endpoint.document, document) || !canvasTargetSourcesEqual(
         endpoint.targetSources(),
         current.canvasTargetSources ?? []
       )) {
@@ -690,6 +694,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     if (
       !snapshot ||
       (request.origin === "source" && !isCurrentSource()) ||
+      (request.origin === "canvas" && current.canvasEndpoint?.canvasSelectionIsCurrent?.() === false) ||
       snapshot.proof.documentVersion !== request.documentVersion ||
       snapshot.proof.normalizedSource !== session.sourceText ||
       snapshot.proof.sourceRevision !== session.sourceRevision
@@ -776,6 +781,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       return;
     }
 
+    if (current.request.origin === "canvas" && current.canvasEndpoint?.canvasSelectionIsCurrent?.() === false) return;
     const edited = await applySourceLineSplices(
       current.editor,
       current.request.documentVersion,
@@ -872,7 +878,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         }
       } : {}),
       ...(current.request.origin === "canvas" && current.canvasTargetSources
-        ? { targetIds: current.canvasTargetSources.map((target) => target.runtimeElementId) }
+        ? { targetIds: current.canvasTargetSources.map((target) => target.runtimeElementId),
+            selectionGeneration: current.canvasEndpoint?.selectionGeneration }
         : {})
     };
     startCanvasRequest(canvasRequest, current.editor, endpoint, current.canvasTargetSources);
@@ -890,6 +897,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   ): Promise<void> => {
     cancelActiveRequest();
     const currentSnapshot = snapshot ?? await runtimeSnapshotFor(editor);
+    if (origin === "canvas" && canvasEndpoint?.canvasSelectionIsCurrent?.() === false) return;
     const canonical = canonicalDocumentFor(currentSnapshot);
     const requestTargetIds = origin === "canvas"
       ? canvasTargetSources?.map((target) => target.runtimeElementId) ?? []

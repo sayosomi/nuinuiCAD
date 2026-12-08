@@ -1599,21 +1599,33 @@ export class SourceEditorController implements SourceEditorHandle {
     view: EditorView,
     commandId: "moveSelectedElementUp" | "moveSelectedElementDown"
   ) {
-    if (this.protocol.composing || view.compositionStarted || view.state.selection.ranges.length !== 1) return false;
-    const ui = this.uiStore.getState();
-    if (pickModeIsActive(ui)) return false;
-    const lineFrom = view.state.doc.lineAt(view.state.selection.main.head).from;
-    const target = collapsedFoldTargetAtLine(
-      this.statementRanges,
-      this.store.getState().elements,
-      ui.groupFoldById,
-      lineFrom
-    );
-    if (!target) return false;
-    return dispatchCommand(commandId, {
-      elementId: target.elementId,
-      moveCursorElementOnly: true
-    }) !== false;
+    const foldedTargetForCurrentRow = () => {
+      if (this.destroyed || this.protocol.composing || view.compositionStarted ||
+          view.state.selection.ranges.length !== 1) return null;
+      const ui = this.uiStore.getState();
+      if (pickModeIsActive(ui)) return null;
+      const lineFrom = view.state.doc.lineAt(view.state.selection.main.head).from;
+      return collapsedFoldTargetAtLine(this.statementRanges, this.store.getState().elements, ui.groupFoldById, lineFrom);
+    };
+    const initialTarget = foldedTargetForCurrentRow();
+    if (!initialTarget) return false;
+    if (this.flush("command") === "blocked-composition") return true;
+    const target = foldedTargetForCurrentRow();
+    const { sourceRevision, sourceText, docText } = this.store.getState();
+    if (target?.elementId !== initialTarget.elementId || docText !== sourceText ||
+        view.state.doc.toString() !== sourceText) return true;
+    const head = view.state.selection.main.head;
+    dispatchCommand(commandId, {
+      foldedSourceMove: {
+        elementId: target.elementId, sourceRevision, sourceText,
+        isCurrent: () => this.store.getState().sourceRevision === sourceRevision &&
+          view.state.selection.main.head === head && view.state.doc.toString() === sourceText &&
+          foldedTargetForCurrentRow()?.elementId === target.elementId
+      }
+    });
+    // Once the folded move owns the gesture, a rejected proof must not fall
+    // through to CodeMirror's line-only move and split the folded block.
+    return true;
   }
 
   private handleViewUpdate(update: ViewUpdate) {

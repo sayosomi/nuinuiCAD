@@ -525,14 +525,18 @@ describe("SourceEditorController structural shortcuts", () => {
     fireEvent.keyDown(content, { key: "ArrowUp", altKey: true });
     fireEvent.keyDown(content, { key: "ArrowDown", altKey: true });
 
-    expect(dispatchCommand).toHaveBeenCalledWith("moveSelectedElementUp", {
-      elementId: group.id,
-      moveCursorElementOnly: true
-    });
-    expect(dispatchCommand).toHaveBeenCalledWith("moveSelectedElementDown", {
-      elementId: group.id,
-      moveCursorElementOnly: true
-    });
+    const source = useCadDocumentStore.getState();
+    for (const id of ["moveSelectedElementUp", "moveSelectedElementDown"] as const) {
+      expect(dispatchCommand).toHaveBeenCalledWith(id, {
+        foldedSourceMove: { elementId: group.id, sourceRevision: source.sourceRevision, sourceText: source.sourceText,
+          isCurrent: expect.any(Function) }
+      });
+      const proof = vi.mocked(dispatchCommand).mock.calls.find(([called]) => called === id)?.[1]?.foldedSourceMove;
+      expect(proof?.isCurrent()).toBe(true);
+    }
+    const proof = vi.mocked(dispatchCommand).mock.calls.find(([called]) => called === "moveSelectedElementUp")?.[1]?.foldedSourceMove;
+    internals.view.dispatch({ selection: { anchor: 0 } });
+    expect(proof?.isCurrent()).toBe(false);
     controller.destroy();
   });
 

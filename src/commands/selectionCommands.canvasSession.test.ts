@@ -1,3 +1,11 @@
+import { movePointElementByDelta } from "./geometryEditCommands";
+import { commands } from "./commands";
+import { startNumericReferencePick } from "./pickCommands";
+import { commitCanvasRectangleSelection } from "./canvasRectangleSelectionCommands";
+import { fixtureFromSource, optionsFor } from "../../test/evaluationParitySupport";
+import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
+import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import { beforeEach, describe, expect, it } from "vitest";
 import { initialCadDocumentState, useCadDocumentStore, type SelectionSnapshot } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
@@ -269,4 +277,103 @@ describe("ephemeral Canvas overlap selection", () => {
     expect(useCadDocumentStore.getState().redoCanvasSelection()).toBe(true);
     expect(useCadUiStore.getState().selectedElementId).toBe("a");
   });
+});
+
+it("#2161 retains ordered mixed selection and never restores a retired visibility token", () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "point A = coordinate(x: 0, y: 0)",
+    "point C = coordinate(x: 20, y: 0)",
+    "for i in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+    "  point Mark = coordinate(x: i * 6, y: 5)", "}"
+  ].join("\n"));
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const evaluation = evaluateElementsReference(fixture.elements, optionsFor(fixture));
+  expect(evaluation.errors).toEqual([]);
+  const index = indexGeneratedCanvasSelection({ elements: fixture.elements, evaluation, frame: {} });
+  expect([...index.values()].map(proof => proof.ordinal)).toEqual([0, 1, 2]);
+  const a = fixture.elements.find(element => element.name === "A")!.id;
+  const c = fixture.elements.find(element => element.name === "C")!.id;
+  const mark = [...index.values()].find(proof => proof.ordinal === 1)!;
+  const mark2 = [...index.values()].find(proof => proof.ordinal === 2)!;
+  expect(mark.occurrencePath.map(step => step.iterationIndex)).toEqual([1]);
+  expect(evaluation.computedGeometry.get(mark.generatedElementId)).toMatchObject({ kind: "point", x: 6, y: 5 });
+  useCadDocumentStore.setState({ ...initialCadDocumentState(), elements: fixture.elements });
+  useCadUiStore.setState(initialCadUiState());
+  publishTestCanvasSelectionEligibility(fixture.elements, canvasPresentationEligibleElementIds({
+    elements: fixture.elements, evaluation, showCanvasPoints: true
+  }));
+  useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(index);
+  const state = () => canvasSelectionSnapshot();
+  const ids = () => state().canvasMembers?.map(member =>
+    member.kind === "generated" ? member.generatedElementId : member.elementId) ?? state().selectedElementIds;
+  previewCanvasSelection(state(), c, "replace", fixture.elements);
+  previewCanvasSelection(state(), mark.generatedElementId, "add", fixture.elements);
+  previewCanvasSelection(state(), a, "add", fixture.elements);
+  expect(ids()).toEqual([c, mark.generatedElementId, a]);
+  expect(state().selectedElementIds).toEqual([c, a]);
+  const docBefore = useCadDocumentStore.getState();
+  movePointElementByDelta({ elementId: a, dx: 5, commitMode: "preview" });
+  movePointElementByDelta({ elementId: a, dx: 5, commitMode: "commit" });
+  const docAfter = useCadDocumentStore.getState();
+  expect(docAfter.previewElements).toBe(docBefore.previewElements);
+  expect(docAfter.sourceText).toBe(docBefore.sourceText);
+  expect(docAfter.sourceRevision).toBe(docBefore.sourceRevision);
+  expect(useCadUiStore.getState().commandErrorMessage).toContain("編集できません");
+  expect(ids()).toEqual([c, mark.generatedElementId, a]);
+  const selectedSnapshot = state();
+  for (const id of [
+    "reverseSelectedPath", "renameSelectedElement", "groupSelectedElements", "ungroupSelectedGroup",
+    "wrapSelectedElementsInConditionalGroup", "addElseBranchToSelectedConditionalGroup",
+    "deleteElseBranchFromSelectedConditionalGroup", "wrapSelectedElementsInForGroup",
+    "toggleSelectedForGroupGenerated", "indentSelectedElements", "outdentSelectedElements",
+    "cycleElementActivity", "setElementActivity", "setSelectedElementsVisible",
+    "setSelectedElementsHidden", "setSelectedElementsDisabled", "moveElementToInsertionIndex",
+    "duplicateSelectedElement", "deleteSelectedElement", "duplicateAsSnapshot",
+    "addBezierIntermediatePoint", "deleteBezierIntermediatePoint"
+  ] as const) {
+    useCadUiStore.getState().setCommandErrorMessage(null);
+    commands[id].run({ elementId: a, activity: "hidden", insertionIndex: 0 });
+    expect(useCadUiStore.getState().commandErrorMessage, id).toContain("編集できません");
+    expect(state(), id).toEqual(selectedSnapshot);
+  }
+  const numericTarget = { elementId: a, parameterKey: "x" as const };
+  expect(startNumericReferencePick(numericTarget)).toBe(false);
+  expect(useCadUiStore.getState().activeNumericReferencePickTarget).toBeNull();
+  // A late response handed the old edit target must also be refused.
+  useCadUiStore.getState().setActiveNumericReferencePickTarget({ ...numericTarget, mode: "replace", property: "length" });
+  commands.applyPickedNumericReference.run({ numericReferenceExpression: "2", pickModeFinish: true });
+  expect(useCadDocumentStore.getState().elements).toBe(docBefore.elements);
+  expect(useCadDocumentStore.getState().sourceRevision).toBe(docBefore.sourceRevision);
+  useCadUiStore.getState().clearPickMode();
+  previewCanvasSelection(state(), mark.generatedElementId, "toggle", fixture.elements);
+  expect(ids()).toEqual([c, a]);
+  previewCanvasSelection(state(), mark.generatedElementId, "add", fixture.elements);
+  expect(ids()).toEqual([c, a, mark.generatedElementId]);
+  const before = state();
+  previewCanvasSelection(before, mark2.generatedElementId, "add", fixture.elements);
+  finalizeCanvasSelectionSession(before);
+  expect(ids()).toEqual([c, a, mark.generatedElementId, mark2.generatedElementId]);
+  useCadDocumentStore.getState().undoCanvasSelection();
+  expect(ids()).toEqual([c, a, mark.generatedElementId]);
+  useCadDocumentStore.getState().redoCanvasSelection();
+  expect(ids()).toEqual([c, a, mark.generatedElementId, mark2.generatedElementId]);
+  const n = useCadDocumentStore.getState().selectionPast.length;
+  useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(
+    new Map([...index].filter(([id]) => id !== mark.generatedElementId))
+  );
+  expect(ids()).toEqual([c, a, mark2.generatedElementId]);
+  expect(useCadDocumentStore.getState().selectionPast).toHaveLength(n);
+  useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(index);
+  useCadDocumentStore.getState().undoCanvasSelection();
+  expect(ids()).toEqual([c, a]);
+  useCadDocumentStore.getState().redoCanvasSelection();
+  expect(ids()).toEqual([c, a, mark2.generatedElementId]);
+  const mark0 = [...index.values()].find(proof => proof.ordinal === 0)!;
+  expect(commitCanvasRectangleSelection([mark2.generatedElementId, c, mark0.generatedElementId], "replace", true)).toBe(true);
+  expect(ids()).toEqual([c, mark0.generatedElementId, mark2.generatedElementId]);
+  expect(commitCanvasRectangleSelection([mark2.generatedElementId, a, mark.generatedElementId], "toggle", true)).toBe(true);
+  expect(ids()).toEqual([c, mark0.generatedElementId, a, mark.generatedElementId]);
+  selectAllElements(true);
+  expect(ids()).toEqual([a, c, mark0.generatedElementId, mark.generatedElementId, mark2.generatedElementId]);
 });

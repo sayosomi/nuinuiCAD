@@ -44,6 +44,7 @@ const compileMaterializedModuleDocument = (source: string) => {
 const snapshot = (input: {
   state?: EvaluationEngineState;
   selectionSubject?: CadSelectionSubject;
+  selectionGeneration?: number;
   selectedElementId?: string | null;
   selectedElementIds?: readonly string[];
   selectedElementSources?: readonly VscodeCanvasObservationElementSource[];
@@ -62,6 +63,7 @@ const snapshot = (input: {
   document: input.document,
   moduleMaterialization: input.moduleMaterialization,
   selectionSubject: input.selectionSubject ?? { kind: "elements" },
+  selectionGeneration: input.selectionGeneration,
   compiledDocumentRevision: input.compiledDocumentRevision ?? 12,
   previewActive: input.previewActive ?? false,
   runtimePresentationActive: input.runtimePresentationActive,
@@ -82,6 +84,25 @@ describe("canvasObservationSnapshot", () => {
       selectionSubject: { kind: "elements" }, selectedElementIds: [], selectedElementSources: [],
       coordinatePointConversionTargetIds: [], canvasCanSelectInstance: false
     });
+  });
+
+  it("#2161 publishes mixed count and freshness without leaking a generated runtime ID", () => {
+    const result = snapshot({
+      selectionSubject: {
+        kind: "canvas",
+        canvasMembers: [
+          { kind: "ordinary", elementId: "point-a" },
+          { kind: "generated", generatedElementId: "runtime-occurrence", templateElementId: "template", elementType: "freePoint",
+            occurrencePath: [{ templateForGroupId: "loop", iterationIndex: 0 }], ordinal: 0, frame: {}, visibilityToken: {} }
+        ],
+        canvasPrimaryId: "runtime-occurrence", canvasAnchorId: "runtime-occurrence"
+      },
+      selectedElementId: "point-a", selectedElementIds: ["point-a"], selectionGeneration: 4
+    });
+    expect(result.nativeSelection).toEqual({ generation: 4, count: 2, containsGenerated: true });
+    expect(result.selectedElementIds).toEqual(["point-a"]);
+    expect(result.coordinatePointConversionTargetIds).toEqual([]);
+    expect(JSON.stringify(result)).not.toContain("runtime-occurrence");
   });
 
   it("publishes only eligible selected coordinate points for conversion availability", () => {

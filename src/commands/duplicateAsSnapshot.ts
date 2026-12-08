@@ -14,7 +14,7 @@ import { useCadDocumentStore } from "../state/cadDocumentStore";
 import type { DocumentMutationResult } from "../state/cadDocumentStore";
 import { useCadUiStore } from "../state/cadUiStore";
 import type { CadElement, ComputedGeometry, ElementId, EvaluationResult } from "../types/geometry";
-import { getSelectedElementIds } from "./commandRuntime";
+import { getSelectedElementIds, refuseCanvasSelectionMutation } from "./commandRuntime";
 import type { Command, CommandContext } from "./commandTypes";
 import type {
   DuplicateSnapshotDocumentSourceIdentity,
@@ -465,6 +465,7 @@ const reportFailure = (failure: DuplicateAsSnapshotFailure) => {
 };
 
 const runDuplicateAsSnapshot = (context?: CommandContext): DocumentMutationResult | false => {
+  if (refuseCanvasSelectionMutation()) return false;
   const document = useCadDocumentStore.getState();
   const ui = useCadUiStore.getState();
   const evaluation = context?.evaluation;
@@ -514,6 +515,7 @@ const runDuplicateAsSnapshot = (context?: CommandContext): DocumentMutationResul
     return reportFailure({ targetId: null, reason: "Source、評価結果、Canvas選択またはVS Code文書の状態が変わったため、スナップショットを中止しました。" });
   }
 
+  if (refuseCanvasSelectionMutation()) return false;
   const mutation = graphBacked
     ? useCadDocumentStore.getState().commitAuthoritativeSourceSplices({
         sourceText: result.plan.exactSourceText,

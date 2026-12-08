@@ -7,7 +7,7 @@ import { evaluationStateIsCurrentFor, type EvaluationEngineState } from "../geom
 import { resolveOwningModuleInstanceId } from "../commands/selectionCommands";
 import { coordinatePointConversionTargetEligibility } from "../commands/coordinatePointConversion";
 import { effectiveCompiledDocument, effectiveElements, useCadDocumentStore } from "../state/cadDocumentStore";
-import type { CadSelectionSubject } from "../state/cadUiStore";
+import { canvasSelectionContainsGenerated, canvasSelectionMemberCount, type CadSelectionSubject } from "../state/cadUiStore";
 import type { CadElement, ElementId } from "../types/geometry";
 import type {
   VscodeCanvasObservationElementSource,
@@ -121,6 +121,8 @@ export const canvasObservationSnapshot = (input: {
   document?: CanonicalDocumentValue;
   moduleMaterialization?: Pick<CanvasModuleMaterialization, "originByRuntimeElementId">;
   selectionSubject: CadSelectionSubject;
+  selectionGeneration?: number;
+  canvasReadOnlyElementIds?: ReadonlySet<ElementId> | null;
   compiledDocumentRevision: number;
   previewActive: boolean;
   evaluationState: EvaluationEngineState;
@@ -142,11 +144,12 @@ export const canvasObservationSnapshot = (input: {
     elements: input.elements ?? [],
     moduleMaterialization: input.moduleMaterialization
   }) !== null;
+  const containsReadOnlyOrdinary = selection.selectedElementIds.some(id => input.canvasReadOnlyElementIds?.has(id));
   const coordinatePointConversionTargetIds = input.document &&
     !input.runtimePresentationActive &&
     !input.previewActive &&
     evaluationStateIsCurrentFor(input.evaluationState, input.compiledDocumentRevision) &&
-    selection.selectionSubject.kind === "elements"
+    input.selectionSubject.kind === "elements" && !containsReadOnlyOrdinary
     ? selection.selectedElementIds.filter((elementId) => coordinatePointConversionTargetEligibility({
         document: input.document!,
         evaluation: input.evaluationState.evaluation
@@ -156,6 +159,14 @@ export const canvasObservationSnapshot = (input: {
   return {
     documentVersion: input.documentVersion,
     selectedElementIds: selection.selectedElementIds,
+    ...(input.selectionGeneration !== undefined ? {
+      nativeSelection: {
+        generation: input.selectionGeneration,
+        count: canvasSelectionMemberCount(input.selectionSubject, selection.selectedElementIds.length),
+        containsGenerated: canvasSelectionContainsGenerated(input.selectionSubject),
+        ...(containsReadOnlyOrdinary ? { containsReadOnlyOrdinary: true as const } : {})
+      }
+    } : {}),
     coordinatePointConversionTargetIds,
     canvasCanSelectInstance,
     selectedElementSources: selection.selectedElementSources,

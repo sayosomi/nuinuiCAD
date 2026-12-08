@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { renameElementWithPropagation } from "../commands/renameElementWithPropagation";
-import { getSelectedElementIds } from "../commands/commandRuntime";
+import { getSelectedElementIds, refuseCanvasSelectionMutation } from "../commands/commandRuntime";
 import { elementQualifiedName } from "@nuinuicad/nui-language";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
 import { useCadUiStore } from "../state/cadUiStore";
@@ -48,6 +48,10 @@ const RenameElementDialogContent = ({ targetId, onConfirmed }: RenameElementDial
     close();
   };
   const confirm = () => {
+    if (refuseCanvasSelectionMutation()) {
+      close();
+      return;
+    }
     const selectedIds = getSelectedElementIds();
     const currentTarget = useCadDocumentStore.getState().elements.find((element) => element.id === targetId);
     if (selectedIds.length !== 1 || selectedIds[0] !== targetId || !currentTarget) {

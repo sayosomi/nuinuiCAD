@@ -21,7 +21,7 @@ import {
 import type { EvaluationResult } from "../types/geometry";
 import type { ExtensionToVscodeMessage, VscodeWebviewApi } from "./protocol";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
-import { useCadUiStore } from "../state/cadUiStore";
+import { canvasSelectionContainsReadOnly, useCadUiStore } from "../state/cadUiStore";
 import {
   coordinatePointConversionPickTarget,
   isCoordinatePointConversionPickTarget
@@ -109,6 +109,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
   currentAuthorityFor,
   postCanvasCommit,
   presentation,
+  currentSelectionGeneration,
   canStart = () => true
 }: {
   api: VscodeWebviewApi | null;
@@ -116,6 +117,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
   currentAuthorityFor: (documentVersion: number) => VscodeCoordinatePointConversionAuthority | null;
   postCanvasCommit: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
   presentation?: CanvasPresentation;
+  currentSelectionGeneration?: () => number;
   canStart?: () => boolean;
 }) => {
   const [session, setSession] = useState<CoordinatePointConversionSession | null>(null);
@@ -125,6 +127,11 @@ export const useVSCodeCoordinatePointConversionSession = ({
   const pendingStartRef = useRef<CoordinatePointConversionStartRequest | null>(null);
   const pendingSourceAdmission = useRef<SourceCanvasAdmission | null>(null);
   const activeSourceAdmission = useRef<SourceCanvasAdmission | null>(null);
+  const activeCanvasGeneration = useRef<number | undefined>(undefined);
+  const canvasSelectionIsCurrent = useCallback((generation?: number) =>
+    !canvasSelectionContainsReadOnly(useCadUiStore.getState()) &&
+    (generation === undefined || currentSelectionGeneration?.() === generation),
+  [currentSelectionGeneration]);
   const latestStartId = useRef(0);
   const latestStartedAckId = useRef(0);
   const latestCancelledSourceId = useRef(0);
@@ -136,6 +143,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
     setSession(next);
     if (!next) {
       activeSourceAdmission.current = null;
+      activeCanvasGeneration.current = undefined;
       canvasBasePickRef.current = false;
       setCanvasBasePick(false);
     }
@@ -167,7 +175,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
 
   const tryStart = useCallback((request: CoordinatePointConversionStartRequest) => {
     if (!api) return;
-    if (!canStart()) {
+    if (!canStart() || (request.origin === "canvas" && !canvasSelectionIsCurrent(request.selectionGeneration))) {
       postRejected(request, emptyReason("Canvasの現在のモードでは変換を開始できません。"));
       pendingStartRef.current = null;
       pendingSourceAdmission.current = null;
@@ -235,10 +243,11 @@ export const useVSCodeCoordinatePointConversionSession = ({
       return;
     }
     if (sourceAdmission) activeSourceAdmission.current = { ...sourceAdmission, started: true };
+    if (request.origin === "canvas") activeCanvasGeneration.current = request.selectionGeneration;
     canvasBasePickRef.current = request.canvasBasePick === true;
     setCanvasBasePick(canvasBasePickRef.current);
     replaceSession(started.session);
-  }, [api, canStart, currentAuthorityFor, currentContextFor, postRejected, presentation, replaceSession]);
+  }, [api, canStart, canvasSelectionIsCurrent, currentAuthorityFor, currentContextFor, postRejected, presentation, replaceSession]);
 
   useEffect(() => {
     const active = sessionRef.current;
@@ -246,6 +255,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
       const authority = currentAuthorityFor(active.documentVersion);
       const current = currentContextFor();
       if (!contextMatchesAuthority(active as unknown as CoordinatePointConversionStartRequest, authority, current) ||
+          (active.origin === "canvas" && !canvasSelectionIsCurrent(activeCanvasGeneration.current)) ||
           (active.origin === "source" &&
             (!activeSourceAdmission.current || !sourceAdmissionIsCurrent(activeSourceAdmission.current, authority, current)))) {
         invalidate(activeSourceAdmission.current?.request);
@@ -253,7 +263,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
     }
     const pending = pendingStartRef.current;
     if (pending) tryStart(pending);
-  }, [currentAuthorityFor, currentContextFor, invalidate, session, tryStart]);
+  }, [canvasSelectionIsCurrent, currentAuthorityFor, currentContextFor, invalidate, session, tryStart]);
 
   useEffect(() => {
     if (session && sessionRef.current === session && canvasBasePickRef.current) {
@@ -370,6 +380,10 @@ export const useVSCodeCoordinatePointConversionSession = ({
   const confirm = useCallback((draft?: { requestId: number; baseKey: string }): boolean => {
     const currentSession = sessionRef.current;
     if (!currentSession || !api || (draft && currentSession.requestId !== draft.requestId)) return false;
+    if (currentSession.origin === "canvas" && !canvasSelectionIsCurrent(activeCanvasGeneration.current)) {
+      invalidate(undefined);
+      return false;
+    }
     const current = currentContextFor();
     const authority = currentAuthorityFor(currentSession.documentVersion);
     if (currentSession.origin === "source" &&
@@ -477,7 +491,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
     replaceSession(null);
     postCanvasCommit(operationId, currentSession.requestId);
     return true;
-  }, [api, currentAuthorityFor, currentContextFor, invalidate, postCanvasCommit, presentation, replaceSession]);
+  }, [api, canvasSelectionIsCurrent, currentAuthorityFor, currentContextFor, invalidate, postCanvasCommit, presentation, replaceSession]);
 
   const selectBase = useCallback((key: string) => {
     const current = sessionRef.current;

@@ -38,6 +38,7 @@ export type InlineModuleCanvasEndpoint = {
   document: vscode.TextDocument;
   panel: vscode.WebviewPanel;
   isAuthoritativeReady: () => boolean;
+  selectionGeneration?: () => number | null;
 };
 
 export type InlineModuleCommandFeatureHost = {
@@ -380,6 +381,8 @@ export const registerVscodeInlineModuleCommandFeature = ({
     const publication = publications.get(documentKey(endpoint.document));
     return publication && publication.documentVersion === endpoint.document.version &&
       publication.normalizedSource === normalizedSourceFor(endpoint.document.getText()) &&
+      (publication.selectionGeneration === undefined ||
+        publication.selectionGeneration === endpoint.selectionGeneration?.()) &&
       endpoint.isAuthoritativeReady()
       ? publication
       : null;
@@ -524,6 +527,7 @@ export const registerVscodeInlineModuleCommandFeature = ({
       : [];
     const canvasProofsStillCurrent = Boolean(
       origin === "canvas" && capturedPublication && currentPublication &&
+      capturedPublication.selectionGeneration === currentPublication.selectionGeneration &&
       canvasProofsEqual(capturedPublication.targets, currentPublication.targets)
     );
     const stillCurrent = currentExact &&

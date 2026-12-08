@@ -288,6 +288,8 @@ const extractModuleCanvasTargetProjectionFor = ({
   if (
     !snapshot ||
     snapshot.selectionSubject.kind !== "elements" ||
+    snapshot.nativeSelection?.containsGenerated === true || snapshot.nativeSelection?.containsReadOnlyOrdinary === true ||
+    (snapshot.nativeSelection !== undefined && snapshot.nativeSelection.count !== snapshot.selectedElementIds.length) ||
     snapshot.selectedElementIds.length === 0 ||
     !snapshot.selectedElementSources ||
     snapshot.documentVersion < 0 ||
@@ -360,6 +362,7 @@ const canvasObservationFor = (
 
 const canvasSelectionFingerprintFor = (snapshot: VscodeCanvasObservationSnapshot): string => JSON.stringify({
   documentVersion: snapshot.documentVersion,
+  nativeSelection: snapshot.nativeSelection,
   selectedElementIds: snapshot.selectedElementIds,
   selectedElementSources: snapshot.selectedElementSources ?? [],
   selectionSubject: snapshot.selectionSubject

@@ -183,7 +183,7 @@ const renderedLineMidpoint = (line: SVGLineElement) => ({
 
 const clickRenderedGeometry = (
   target: Element,
-  coordinates: { clientX: number; clientY: number },
+  coordinates: { clientX: number; clientY: number; shiftKey?: boolean; metaKey?: boolean },
   pointerId = 1
 ) => {
   fireEvent.pointerDown(target, {
@@ -252,6 +252,51 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     }
 
     vi.stubGlobal("ResizeObserver", ResizeObserverMock);
+  });
+
+  it("#2161 adds and toggles a generated hit through normal Canvas pointer gestures", () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: -25, y: 0)",
+      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  point Mark = coordinate(x: i * 24, y: 20)",
+      "}",
+      "point B = coordinate(x: 30, y: 0)"
+    ].join("\n");
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const doc = useCadDocumentStore.getState();
+    expect(doc.currentCompiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    const evaluation = evaluateElementsReference(doc.elements, buildEvaluationOptions({
+      compiledDocument: doc.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const a = doc.elements.find(element => element.name === "A")!.id;
+    const b = doc.elements.find(element => element.name === "B")!.id;
+    const mark = evaluation.forGroupGeneratedRows?.find(row => row.occurrencePath[0]?.iterationIndex === 0);
+    if (!mark) throw new Error("Expected ordinal 0 to have a generated occurrence");
+    expect(evaluation.computedGeometry.get(mark.generatedElementId)).toMatchObject({ kind: "point", x: 0, y: 20 });
+    const ui = useCadUiStore.getState();
+    ui.setShowCanvasPoints(true);
+    ui.setCanvasViewport({ panX: 0, panY: 0, zoom: 5 });
+    const state = evaluationState(evaluation, doc.compiledDocumentRevision, doc.compiledDocumentRevision);
+    const view = render(renderCurrent(evaluation, state));
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const click = (x: number, y: number, pointerId: number, modifier?: "shiftKey" | "metaKey") => {
+      const p = worldToScreen({ x, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+      clickRenderedGeometry(viewport, { clientX: p.x, clientY: p.y, ...(modifier ? { [modifier]: true } : {}) }, pointerId);
+    };
+    click(-25, 0, 1);
+    click(0, 20, 2, "shiftKey");
+    click(30, 0, 3, "shiftKey");
+    expect(useCadUiStore.getState().selectionSubject).toMatchObject({
+      kind: "canvas",
+      canvasMembers: [{ elementId: a }, { generatedElementId: mark.generatedElementId }, { elementId: b }],
+      canvasPrimaryId: b
+    });
+    click(0, 20, 4, "metaKey");
+    expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([a, b]);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
   });
 
   it("#2055 labels each current nested generated Point by identity without changing selection", async () => {

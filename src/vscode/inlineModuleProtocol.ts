@@ -19,6 +19,7 @@ export type VscodeInlineModuleCanvasTargetsPublication = {
   type: "inlineModuleCanvasTargetsPublication";
   documentVersion: number;
   normalizedSource: string;
+  selectionGeneration?: number;
   targets: readonly VscodeInlineModuleCanvasTargetProof[];
 };
 

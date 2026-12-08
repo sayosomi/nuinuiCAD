@@ -34,6 +34,10 @@ export const canvasPresentationTranslationCatalog = {
     en: "nuinuiCAD: Select a geometry element to copy its reference.",
     ja: "nuinuiCAD: コピーする図形を選択してください。"
   },
+  "canvas.refusalMultiCopy": {
+    en: "nuinuiCAD: Copy Reference is not available for multiple selected elements.",
+    ja: "nuinuiCAD: 複数選択の参照コピーには未対応です。"
+  },
   "canvas.refusalPrivateModule": {
     en: "nuinuiCAD: Cannot copy a reference to private Module geometry.",
     ja: "nuinuiCAD: 非公開のModule内図形は参照をコピーできません。"

@@ -20,10 +20,19 @@ export type VscodeCanvasObservationIssueSummary = {
   message: string;
 };
 
+/** Internal Host command authority; no generated runtime IDs cross this boundary. */
+export type VscodeCanvasNativeSelection = {
+  generation: number;
+  count: number;
+  containsGenerated: boolean;
+  containsReadOnlyOrdinary?: true;
+};
+
 /** Compact JSON-safe facts published only from the ordinary canonical Canvas state. */
 export type VscodeCanvasObservationSnapshot = {
   documentVersion: number;
   selectedElementIds: readonly string[];
+  nativeSelection?: VscodeCanvasNativeSelection;
   /** Selected ordinary coordinate points that can be converted in the current evaluation. */
   coordinatePointConversionTargetIds?: readonly string[];
   canvasCanSelectInstance: boolean;

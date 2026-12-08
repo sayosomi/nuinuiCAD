@@ -3051,6 +3051,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#2053 generated overlap", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2086 no-selection shortcut", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, emptyCopyProbe: true, expected: ["Straight"] },
     { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
+    { name: "#2161 multiple Canvas selections", multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated local", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated identity-only (graph before Rust)", imported: false, generated: true, identityOnly: true, rustBeforeGraph: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated identity-only (Rust before graph)", imported: false, generated: true, identityOnly: true, rustBeforeGraph: true, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
@@ -3061,7 +3062,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, reuseInactiveDefinitionTab, expected }) => {
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, reuseInactiveDefinitionTab, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3092,7 +3093,11 @@ describe("VS Code production document lifecycle", () => {
       ...(rootOnly ? ["const settings: lib::SeamSettings = lib::SeamSettings(width: 10)"] : []),
       "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
       rootOnly ? "  line Mark = segment(start: (i, 0), end: (i, settings.width))" :
-        "  line Mark = segment(start: (i, 0), end: (i, 10))", "}", ...generatedProbeLines, ""
+        "  line Mark = segment(start: (i, 0), end: (i, 10))", "}", ...generatedProbeLines,
+      ...(multiCopyProbe ? [
+        "line RailA = segment(start: (0, -20), end: (10, -20))",
+        "line RailB = segment(start: (0, -30), end: (10, -30))"
+      ] : []), ""
     ].join("\n") : imported ? [
       "nui 1", 'import "./library.nui" as lib',
       ...(graphReplacementProbe ? ['import "./facade.nui" as ext'] : []),
@@ -3303,7 +3308,7 @@ describe("VS Code production document lifecycle", () => {
       mounted = render(createElement(VSCodeApp, { api }));
       const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
       expect(viewport).toBeTruthy();
-      if (emptyCopyProbe) {
+      if (emptyCopyProbe || multiCopyProbe) {
         expect(window.document.activeElement).toBe(window.document.body);
         // Real VS Code can give focus to the webview before a child owns it.
         vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
@@ -3319,7 +3324,7 @@ describe("VS Code production document lifecycle", () => {
         const response = toView.findLast((m): m is Response => {
           if (m.type !== "rustEvaluationResponse") return false;
           const lines = (m.payload as EvaluationPayload).computedGeometry.filter(g => g.kind === "line");
-          return lines.length === expected.length + (overlapProbe ? 2 : 0) +
+          return lines.length === expected.length + (overlapProbe || multiCopyProbe ? 2 : 0) +
             (imported ? (generated ? 6 : 3) : localModule ? (generated ? 3 : 1) : 0) &&
             expected.every((_, index) => lines.some(g => (generated
               ? g.start.x === 10 * (index + 1) && g.end.x === g.start.x && g.start.y === 0 && g.end.y === 10
@@ -3409,6 +3414,105 @@ describe("VS Code production document lifecycle", () => {
         })));
         await act(async () => { await Promise.all([...pending]); });
       };
+      if (multiCopyProbe) {
+        const notice = "nuinuiCAD: Copy Reference is not available for multiple selected elements.";
+        const pointer = (x: number, y: number) => worldToScreen({ x, y }, { width: 500, height: 400 },
+          useCadUiStore.getState().canvasViewport);
+        const click = async (x: number, y: number, add = false) => {
+          const p = pointer(x, y);
+          await act(async () => {
+            fireEvent.pointerDown(viewport, { clientX: p.x, clientY: p.y, pointerId: 2161, button: 0, buttons: 1, shiftKey: add });
+            fireEvent.pointerUp(viewport, { clientX: p.x, clientY: p.y, pointerId: 2161, button: 0, buttons: 0, shiftKey: add });
+            await Promise.all([...pending]);
+          });
+        };
+        const invoke = async (args?: unknown) => act(async () => {
+          await command(args);
+          await Promise.all([...pending]);
+        });
+        const notices = () => mocks.showErrorMessage.mock.calls.length;
+        const args = { canvasCopyShortcut: true };
+        for (const [first, last] of [
+          [[5, -20], [5, -30]], [[10, 5], [30, 5]], [[5, -20], [20, 5]]
+        ] as const) {
+          await click(...first);
+          await click(...last, true);
+          await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiCopy")).toBe(true));
+          expect(latestContextValueFor("nuinuiCAD.canvasCanExplainEmptyCopy")).toBe(false);
+          const noticeCount = notices();
+          await invoke(args);
+          await vi.waitFor(() => expect(notices()).toBe(noticeCount + 1));
+          expect(mocks.showErrorMessage.mock.calls.at(-1)).toEqual([notice]);
+          const cursor = pointer(...last);
+          fireEvent.contextMenu(viewport, { clientX: cursor.x, clientY: cursor.y });
+          const menu = JSON.parse(viewport.dataset.vscodeContext!);
+          expect(menu).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasCanExplainMultiCopy": true });
+          await invoke(menu);
+          await vi.waitFor(() => expect(notices()).toBe(noticeCount + 2));
+          await invoke(); // Palette and direct handler share the same refusal check.
+          await vi.waitFor(() => expect(notices()).toBe(noticeCount + 3));
+          const caret = editor.selection;
+          const shows = mocks.showTextDocument.mock.calls.length;
+          const requests = toView.filter(m => m.type === "canvasSourceDefinitionRequest").length;
+          await act(async () => {
+            await commandHandlerFor("nuinuiCAD.goToSourceDefinition")!();
+            await Promise.all([...pending]);
+          });
+          expect(toView.filter(m => m.type === "canvasSourceDefinitionRequest")).toHaveLength(requests);
+          expect(editor.selection).toBe(caret);
+          expect(mocks.showTextDocument.mock.calls).toHaveLength(shows);
+          expect(toView.filter(m => m.type === "canvasReferenceCopyOpen")).toHaveLength(0);
+          expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        }
+
+        // An old menu or a held renderer response must not be accepted as a new attempt.
+        const cursor = pointer(20, 5);
+        fireEvent.contextMenu(viewport, { clientX: cursor.x, clientY: cursor.y });
+        const oldMenu = JSON.parse(viewport.dataset.vscodeContext!);
+        holdRefusalCheck = true;
+        await invoke(args);
+        await vi.waitFor(() => expect(delayedRefusal).toMatchObject({ current: true }));
+        const held = delayedRefusal!;
+        holdRefusalCheck = false;
+        const before = notices();
+        await click(10, 5);
+        await click(30, 5, true);
+        await invoke(oldMenu);
+        await act(async () => { await handle(held); await handle(held); });
+        expect(notices()).toBe(before);
+        expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        expect(document.getText()).toBe(source);
+        await act(async () => {
+          await commandHandlerFor("nuinuiCAD.clearCanvasSelection")!();
+          await Promise.all([...pending]);
+        });
+        await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasHasMultipleSelection")).toBe(false));
+        expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+
+        // A deferred ordinary definition result must not move the caret or focus once
+        // the selection has changed, and its old right-click context cannot be reused.
+        await click(5, -20);
+        const sourceTarget = pointer(5, -20);
+        fireEvent.contextMenu(viewport, { clientX: sourceTarget.x, clientY: sourceTarget.y });
+        const oldDefinitionMenu = JSON.parse(viewport.dataset.vscodeContext!);
+        expect(oldDefinitionMenu["nuinuiCAD.canvasOrdinaryDefinitionGeneration"]).toBeTypeOf("number");
+        holdOrdinaryDefinitionResponse = true;
+        const f12 = commandHandlerFor("nuinuiCAD.goToSourceDefinition")!;
+        await act(async () => { await f12(oldDefinitionMenu); await Promise.all([...pending]); });
+        await vi.waitFor(() => expect(heldOrdinaryDefinitionResponse?.runtimeElementId).toBeTypeOf("string"));
+        const oldResponse = heldOrdinaryDefinitionResponse!;
+        holdOrdinaryDefinitionResponse = false;
+        const previousCaret = editor.selection;
+        const oldShowCount = mocks.showTextDocument.mock.calls.length;
+        await click(5, -30);
+        const requestCount = toView.filter(m => m.type === "canvasSourceDefinitionRequest").length;
+        await act(async () => { await handle(oldResponse); await f12(oldDefinitionMenu); await Promise.all([...pending]); });
+        expect(toView.filter(m => m.type === "canvasSourceDefinitionRequest")).toHaveLength(requestCount);
+        expect(mocks.showTextDocument.mock.calls).toHaveLength(oldShowCount);
+        expect(editor.selection).toBe(previousCaret);
+        expect(errors).toEqual([]);
+        return;
+      }
       if (reuseInactiveDefinitionTab) {
         const target = geometry.find(g => g.kind === "line" && (generated
           ? g.start.x === 20 && g.start.y === 70 && g.end.y === 80
@@ -3575,7 +3679,7 @@ describe("VS Code production document lifecycle", () => {
         const context = (editable = false, surface = "nuinuiCAD.canvas", input = false, terminal = false) => ({
           activeWebviewPanelId: surface, inputFocus: input, terminalFocus: terminal,
           nuinuiCAD: Object.fromEntries(["canvasCanCopyReference", "canvasCanExplainOverlap", "canvasCanExplainPrivateCopy",
-            "canvasCanExplainEmptyCopy", "webviewEditableFocus"].map(key => [
+            "canvasCanExplainEmptyCopy", "canvasCanExplainMultiCopy", "webviewEditableFocus"].map(key => [
             key, key === "webviewEditableFocus" ? editable : latestContextValueFor("nuinuiCAD." + key) === true
           ]))
         });
@@ -5483,8 +5587,12 @@ describe("VS Code production document lifecycle", () => {
         // while the now-irrelevant native setContext(false) is still held.
         await chooseTarget();
         const beforeMenu = evidence();
+        const { x: menuX, y: menuY } = targetScreen();
+        fireEvent.contextMenu(viewport, { button: 2, clientX: menuX, clientY: menuY });
+        const menu = JSON.parse(viewport.dataset.vscodeContext!);
+        expect(menu["nuinuiCAD.canvasOrdinaryDefinitionGeneration"]).toBeTypeOf("number");
         await act(async () => {
-          await commandHandlerFor(command)!({ webviewId: "nuinuiCAD.canvas", webviewSection: "element" });
+          await commandHandlerFor(command)!(menu);
           await Promise.all([...pending]);
         });
         expect(evidence()).toEqual({ ...beforeMenu, requests: beforeMenu.requests + 1, shows: beforeMenu.shows + 1 });

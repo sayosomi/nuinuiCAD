@@ -304,6 +304,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
     focus?: ReturnType<typeof generatedDefinitionFocusFor>;
     noticeIsCurrent?: (runtimeElementId: string, documentVersion: number) => boolean;
     ordinaryNoticeGraph?: VscodeMultiDocumentDiagnosticSnapshot["graph"];
+    ordinarySelectionIsCurrent?: () => boolean;
     received?: true;
     confirmGenerated?: () => Promise<void>;
   } | null;
@@ -751,7 +752,7 @@ export const activate = (
   const surfaceFeedbackDiagnostics = new SurfaceFeedbackDiagnostics((key, parameters) =>
     webviewPresentationTextFor(key, extensionDisplayLanguage(), parameters));
   const operationFailureEventsBySession = new WeakMap<DocumentSession, Set<string>>();
-  type CanvasRefusalReason = "overlap" | "private-module" | "missing-dependency" | "no-copy-selection";
+  type CanvasRefusalReason = "overlap" | "private-module" | "missing-dependency" | "no-copy-selection" | "multi-copy-selection";
   type CanvasEmptyCopyOffer = Extract<VscodeToExtensionMessage, { type: "canvasEmptyCopyOffer" }>;
   const canvasEmptyCopyOffers = new WeakMap<DocumentSession, CanvasEmptyCopyOffer>();
   type CanvasMissingDefinitionOffer = Extract<VscodeToExtensionMessage, { type: "canvasMissingDefinitionDisplay" }>;
@@ -1165,6 +1166,12 @@ export const activate = (
     if (reason === "private-module") return session.referenceCopy?.privateRefusalGeneration();
     if (reason === "missing-dependency") return canvasMissingDefinitionFor(session)?.offer.gate;
     if (reason === "no-copy-selection") return canvasEmptyCopyGateFor(session);
+    if (reason === "multi-copy-selection") {
+      const snapshot = ordinaryDefinitionObservation(session);
+      const selection = snapshot?.nativeSelection;
+      return snapshot?.documentVersion === session.document.version && snapshot.isCurrent && !snapshot.isStale &&
+        selection && selection.count > 1 ? selection.generation : undefined;
+    }
     const watch = canvasOverlapWatchBySession.get(session);
     return watch?.active && watch.documentVersion === session.document.version &&
       surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, watch.incarnationId)
@@ -1185,8 +1192,9 @@ export const activate = (
     }
     if (requests.size >= 32) return true;
     const requestId = nextCanvasRefusalRequest++;
-    const focus = reason === "no-copy-selection" ? generatedDefinitionFocusFor(session.panel) : undefined;
-    if (reason === "no-copy-selection" && (!focus || operation !== "copy")) return false;
+    const mustProveFocus = reason === "no-copy-selection" || reason === "multi-copy-selection";
+    const focus = mustProveFocus ? generatedDefinitionFocusFor(session.panel) : undefined;
+    if (mustProveFocus && (!focus || operation !== "copy")) return false;
     const request: CanvasRefusalRequest = { reason, operation, gate, documentVersion, incarnationId, ...(focus ? { focus } : {}) };
     requests.set(requestId, request);
     const send = () => void Promise.resolve(session.panel.webview.postMessage({
@@ -1232,6 +1240,8 @@ export const activate = (
       "setContext", "nuinuiCAD.canvasCanExplainPrivateCopy",
       Boolean(session && canvasRefusalGateFor(session, "private-module") !== undefined)
     );
+    void vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanExplainMultiCopy",
+      Boolean(session && canvasRefusalGateFor(session, "multi-copy-selection") !== undefined));
     updateCanvasEmptyCopyContext();
   };
 
@@ -1243,7 +1253,7 @@ export const activate = (
       for (const session of sessions.valuesForSurface("canvas")) {
         const requests = canvasRefusalRequests.get(session);
         for (const [id, request] of requests ?? []) {
-          if (request.reason === "no-copy-selection") requests?.delete(id);
+          if (request.reason === "no-copy-selection" || request.reason === "multi-copy-selection") requests?.delete(id);
         }
       }
     }
@@ -2080,6 +2090,7 @@ export const activate = (
       session.document.version !== identity.documentVersion ||
       session.authoritativeDocumentVersion !== identity.documentVersion ||
       normalizedSourceFor(session.document.getText()) !== identity.normalizedSource) return false;
+    if ((ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) return false;
     if (identity.staleGraph) return currentStaleCanvasReferenceCopy(session, identity) !== null;
     if (identity.graph) return currentCanvasReferenceCopyGraph(session, identity) !== null;
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
@@ -3288,10 +3299,11 @@ export const activate = (
     ) return;
 
     const sourceDefinitionRequestIsCurrent = () =>
-      nextNavigationRequestId === message.requestId + 1 &&
+      pending.ordinarySelectionIsCurrent?.() !== false && nextNavigationRequestId === message.requestId + 1 &&
       sessions.get(session.documentUri, "canvas") === session &&
       session.document.version === message.documentVersion &&
       session.inFlightCanvasHistory === null && canvasHistoryHandoffSession === null;
+    if (!sourceDefinitionRequestIsCurrent()) return;
     const beginInactiveTransfer = (document: vscode.TextDocument, placement: CanvasDefinitionPlacement) => {
       // A delayed Host lookup must not open Source or replace a newer focus guard.
       if (!placement.group || !sourceDefinitionRequestIsCurrent()) return undefined;
@@ -3349,7 +3361,7 @@ export const activate = (
           target.range
         );
         const placement = canvasDefinitionPlacementFor(targetDocument, session.document);
-        const deferredSelection = redirected || rootSource !== undefined || placement.group;
+        const deferredSelection = redirected || rootSource !== undefined || placement.group || pending.ordinarySelectionIsCurrent !== undefined;
         const focus = beginInactiveTransfer(targetDocument, placement);
         if (placement.group && !focus) return;
         let editor: vscode.TextEditor | undefined;
@@ -3410,13 +3422,13 @@ export const activate = (
         viewColumn: placement.column,
         preserveFocus: false,
         preview: false,
-        ...(placement.group ? {} : { selection: new vscode.Range(range.start, range.start) })
+        ...(placement.group || pending.ordinarySelectionIsCurrent ? {} : { selection: new vscode.Range(range.start, range.start) })
       });
     } catch {
       return;
     }
     if (!editor || !sourceDefinitionRequestIsCurrent() || (focus && !focus.bindSource(editor))) return;
-    if (placement.group) editor.selection = new vscode.Selection(range.start, range.start);
+    if (placement.group || pending.ordinarySelectionIsCurrent) editor.selection = new vscode.Selection(range.start, range.start);
     try {
       await vscode.commands.executeCommand("editor.unfold");
     } catch {
@@ -4158,6 +4170,7 @@ export const activate = (
           surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, request.incarnationId) &&
           canvasRefusalGateFor(session, request.reason) === request.gate &&
           (request.reason === "overlap" || canvasRefusalGateFor(session, "overlap") === undefined) &&
+          (request.reason !== "multi-copy-selection" || request.focus?.observe() === true) &&
           (request.reason !== "no-copy-selection" || (request.focus?.observe() === true &&
             canvasRefusalGateFor(session, "private-module") === undefined));
         if (message.current !== true || !isCurrent()) {
@@ -4195,7 +4208,8 @@ export const activate = (
         } else requests.delete(message.requestId);
         const key = request.reason === "overlap" ? "canvas.refusalOverlap" : request.reason === "missing-dependency"
           ? "canvas.sourceDefinitionMissingDependency" : request.reason === "no-copy-selection"
-            ? "canvas.referenceCopyNoSelection" : "canvas.refusalPrivateModule";
+            ? "canvas.referenceCopyNoSelection" : request.reason === "multi-copy-selection"
+              ? "canvas.refusalMultiCopy" : "canvas.refusalPrivateModule";
         void vscode.window.showErrorMessage(canvasPresentationTextFor(key, extensionDisplayLanguage()));
         return;
       }
@@ -4378,7 +4392,8 @@ export const activate = (
         return;
       }
       if (message.type === "canvasObservationPublication") {
-        observationFeature.acceptCanvasPublication({
+        const previousSelection = ordinaryDefinitionObservation(session)?.nativeSelection;
+        const accepted = observationFeature.acceptCanvasPublication({
           sessionDocumentUri: session.documentUri,
           sessionSurfaceKind: session.surfaceKind,
           sessionIsCurrent: sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document),
@@ -4387,6 +4402,14 @@ export const activate = (
             ? { snapshot: null, documentVersion: message.documentVersion }
             : { snapshot: message.snapshot })
         });
+        if (accepted && (previousSelection || message.snapshot?.nativeSelection)) {
+          const nextSelection = message.snapshot?.nativeSelection;
+          if (!nextSelection || nextSelection.count > 1 ||
+              (previousSelection && nextSelection.generation !== previousSelection.generation)) {
+            session.referenceCopy?.cancel();
+          }
+          updateCanvasReferenceCopyContext();
+        }
         handleExtractModuleCanvasObservationPublication(session.document);
         return;
       }
@@ -4960,6 +4983,10 @@ export const activate = (
       return {
         document: session.document,
         panel: session.panel,
+        selectionGeneration: () => {
+          const current = ordinaryDefinitionObservation(session)?.nativeSelection;
+          return current && !current.containsGenerated && !current.containsReadOnlyOrdinary ? current.generation : null;
+        },
         isAuthoritativeReady: () =>
           canvasHistoryHandoffSession === null &&
           sessions.get(session.documentUri, "canvas") === session &&
@@ -5067,8 +5094,19 @@ export const activate = (
       const session = canvasSessionForCommand();
       if (!session || !session.webviewReady || !isOpenDocument(session.document) ||
           sessions.get(session.documentUri, "canvas") !== session) return null;
+      const captured = ordinaryDefinitionObservation(session);
+      const selection = captured?.nativeSelection;
       return {
         document: session.document,
+        selectionGeneration: selection?.generation,
+        canvasSelectionIsCurrent: captured && selection ? () => {
+          const current = ordinaryDefinitionObservation(session);
+          return !selection.containsGenerated && !selection.containsReadOnlyOrdinary && current?.nativeSelection?.generation === selection.generation &&
+            !current.nativeSelection.containsGenerated && !current.nativeSelection.containsReadOnlyOrdinary &&
+            current.documentVersion === captured.documentVersion &&
+            current.compiledDocumentRevision === captured.compiledDocumentRevision &&
+            current.evaluationRequestRevision === captured.evaluationRequestRevision;
+        } : undefined,
         panel: session.panel,
         isAuthoritativeReady: () =>
           sessions.get(session.documentUri, "canvas") === session &&
@@ -5411,6 +5449,27 @@ export const activate = (
         captured?.["nuinuiCAD.canvasGeneratedSelectionIncarnation"] !== generated.incarnationId)) return;
     if (session.generatedSelection && !generated?.canDefine) return;
     const observation = generated ? null : ordinaryDefinitionObservation(session);
+    const selectedCapability = observation?.nativeSelection;
+    if (captured?.webviewSection !== undefined) {
+      if (captured.webviewSection !== "element") return;
+      if (generated) {
+        if (menuGeneration === undefined) return;
+      } else if (!selectedCapability ||
+          captured["nuinuiCAD.canvasOrdinaryDefinitionGeneration"] !== selectedCapability.generation ||
+          captured["nuinuiCAD.canvasOrdinaryDefinitionDocument"] !== session.hostDocumentUri ||
+          captured["nuinuiCAD.canvasOrdinaryDefinitionIncarnation"] !==
+            surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession)) return;
+    }
+    if (selectedCapability &&
+        (selectedCapability.count !== 1 || selectedCapability.containsGenerated)) return;
+    if (!generated && observation && observation.selectedElementIds.length !== 1) return;
+    const ordinarySelectionIsCurrent = observation && selectedCapability ? () => {
+      const current = ordinaryDefinitionObservation(session);
+      return current?.nativeSelection?.generation === selectedCapability.generation &&
+        current.nativeSelection.count === 1 && !current.nativeSelection.containsGenerated &&
+        current.compiledDocumentRevision === observation.compiledDocumentRevision &&
+        current.evaluationRequestRevision === observation.evaluationRequestRevision;
+    } : undefined;
     const ordinaryNoticeGraph = observation ? ordinaryDefinitionGraph(session) : undefined;
     const feedbackVersion = canvasMissingDefinitionOfferedVersion.get(session);
     if (feedbackVersion !== undefined) {
@@ -5453,11 +5512,13 @@ export const activate = (
             observation.compiledDocumentRevision === ordinaryNoticeGraph.graphRevision &&
             ordinaryDefinitionGraph(session)?.graph === ordinaryNoticeGraph.graph));
     session.pendingSourceDefinitionRequest = {
-      requestId, generated, focus, noticeIsCurrent, ordinaryNoticeGraph: ordinaryNoticeGraph?.graph
+      requestId, generated, focus, noticeIsCurrent, ordinaryNoticeGraph: ordinaryNoticeGraph?.graph, ordinarySelectionIsCurrent
     };
     void session.panel.webview.postMessage({
       type: "canvasSourceDefinitionRequest", requestId,
-      ...(generated ? { generatedGeneration: generated.generation } : {})
+      ...(generated ? { generatedGeneration: generated.generation }
+        : selectedCapability ? { selectionGeneration: selectedCapability.generation,
+            selectedRuntimeElementId: observation?.selectedElementIds[0] } : {})
     } satisfies ExtensionToVscodeMessage);
   };
 
@@ -5591,8 +5652,24 @@ export const activate = (
         requestCanvasRefusal(session, "copy", "overlap");
         return;
       }
+      if ((ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) {
+        requestCanvasRefusal(session, "copy", "multi-copy-selection");
+        return;
+      }
       if (requestCanvasRefusal(session, "copy", "private-module")) return;
       return session.referenceCopy.open();
+    }
+    if ((ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) {
+      const menu = context && typeof context === "object" ? context as Record<string, unknown> : null;
+      if (menu?.webviewSection === "element" &&
+          canvasRefusalGateFor(session, "overlap") === undefined &&
+          menu["nuinuiCAD.canvasMultiCopyGeneration"] === canvasRefusalGateFor(session, "multi-copy-selection") &&
+          typeof menu["nuinuiCAD.canvasMultiCopyGeneration"] === "number" &&
+          menu["nuinuiCAD.canvasMultiCopyDocument"] === session.hostDocumentUri &&
+          menu["nuinuiCAD.canvasMultiCopyIncarnation"] === surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession)) {
+        requestCanvasRefusal(session, "copy", "multi-copy-selection");
+      }
+      return;
     }
     if (typeof context !== "object" || context === null || !("webviewSection" in context) ||
       (context.webviewSection !== "element" && context.webviewSection !== "staleReferenceCopy") ||
@@ -5609,6 +5686,7 @@ export const activate = (
       const session = canvasSessionForCommand();
       if (!session?.referenceCopy || benchmarkConfig ||
           session.referenceCopy.availableGeneration() !== undefined ||
+          (ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1 ||
           canvasRefusalGateFor(session, "overlap") !== undefined ||
           canvasRefusalGateFor(session, "private-module") !== undefined) return;
       requestCanvasRefusal(session, "copy", "no-copy-selection");

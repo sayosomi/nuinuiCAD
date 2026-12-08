@@ -3,6 +3,7 @@ import {
   moveBezierHandleByDeltaInElements,
   movePointElementByDeltaInElements
 } from "../model/elementDragTransforms";
+import { refuseCanvasSelectionMutation } from "./commandRuntime";
 import type { CommandContext } from "./commandTypes";
 import type { CadElement } from "../types/geometry";
 
@@ -22,7 +23,7 @@ export const movePointElementByDelta = ({
   baseEvaluation,
   commitCanvasSourceElements
 }: GeometryEditCommandContext) => {
-  if (!elementId) return;
+  if (!elementId || refuseCanvasSelectionMutation(elementId)) return;
   if (dx === 0 && dy === 0) {
     if (baseElements) {
       useCadDocumentStore.getState().previewDocumentChange({ elements: baseElements });
@@ -62,7 +63,7 @@ export const moveBezierHandleByDelta = ({
   baseEvaluation,
   commitCanvasSourceElements
 }: GeometryEditCommandContext) => {
-  if (!elementId || !bezierHandleRole) return;
+  if (!elementId || !bezierHandleRole || refuseCanvasSelectionMutation(elementId)) return;
   if (dx === 0 && dy === 0) {
     if (baseElements) {
       useCadDocumentStore.getState().previewDocumentChange({ elements: baseElements });
