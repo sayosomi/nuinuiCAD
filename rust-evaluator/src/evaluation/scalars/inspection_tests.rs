@@ -40,8 +40,8 @@ fn counts_all_owner_nodes_before_accepting_a_path() {
     }))
     .unwrap();
     let at_limit = group(binary);
-    assert!(InspectionFrame::new(&selector, &at_limit).is_some());
-    assert!(InspectionFrame::new(&selector, &group(at_limit)).is_none());
+    assert!(InspectionFrame::with_drawable_proof(&selector, &at_limit, |_| false).is_some());
+    assert!(InspectionFrame::with_drawable_proof(&selector, &group(at_limit), |_| false).is_none());
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn applies_conservative_json_boundary_before_retaining_wire_rows() {
             r#type: ScalarType::String,
             value: ScalarValue::String(text),
         };
-        let mut frame = InspectionFrame::new(&selector, &node).unwrap();
+        let mut frame = InspectionFrame::with_drawable_proof(&selector, &node, |_| false).unwrap();
         frame.observe(&node, &evaluated);
         let actual = frame.result(&selector, &scalar_evaluation_json(&evaluated));
         if count == max {
@@ -153,5 +153,99 @@ fn raw_roles_are_closed_before_selector_deserialization_or_budgeting() {
         json!({"role": "left", "\n": "\"\\\n".repeat(67_000)}),
     ] {
         assert!(InspectionSelector::parse(&selector_for(malformed)).is_none());
+    }
+}
+
+#[test]
+fn ordinary_geometry_call_rejects_unproved_carriers_and_does_not_expose_operands() {
+    use super::inspection::InspectionFrame;
+    use super::types::{
+        BuiltinFunctionName, GeometryInterfaceType, ScalarExpressionResolvedGeometryTarget,
+        ScalarSpan, ScalarType, TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
+    };
+    use crate::evaluation::types::GeometryValueOccurrence;
+
+    let span = ScalarSpan { start: 1, end: 13 };
+    let mut address = json!({
+        "mode":"ordinary", "bindingId":"owner", "sourceOrder":3, "rootSpan":{"start":1,"end":13},
+        "targetSpan":{"start":1,"end":13}, "targetPath":[]
+    });
+    let selector = InspectionSelector::parse(&address).unwrap();
+    let static_target = ScalarExpressionResolvedGeometryTarget {
+        statement_id: "geometry-value".to_owned(),
+        statement_index: 1.5,
+        geometry_type: GeometryInterfaceType::Point,
+        point_key: None,
+        stage_path: None,
+        geometry_value_occurrence: Some(GeometryValueOccurrence {
+            source_statement_id: "geometry-value".to_owned(),
+            instance_path: vec![],
+            mapped_member_index: None,
+            runtime_generation: None,
+        }),
+        geometry_value_binder_id: None,
+        for_group_template_element_id: None,
+        for_group_target_source_order: None,
+        for_group_index: None,
+    };
+    let call = |target| TypedScalarExpression::Call {
+        span,
+        name_span: ScalarSpan { start: 1, end: 9 },
+        name: "distance".to_owned(),
+        target: TypedScalarCallTarget::Builtin(BuiltinFunctionName::Distance),
+        r#type: Some(ScalarType::Number),
+        args: vec![
+            TypedBuiltinArgument::GeometryReference {
+                expected_geometry_type: GeometryInterfaceType::Point,
+                target: Some(static_target.clone()),
+            },
+            TypedBuiltinArgument::GeometryReference {
+                expected_geometry_type: GeometryInterfaceType::Point,
+                target,
+            },
+        ],
+    };
+    assert!(InspectionFrame::with_drawable_proof(
+        &selector,
+        &call(Some(static_target.clone())),
+        |_| false
+    )
+    .is_some());
+    address["targetPath"] = json!([{"role":"argument","index":1}]);
+    let opaque = InspectionSelector::parse(&address).unwrap();
+    assert!(InspectionFrame::with_drawable_proof(
+        &opaque,
+        &call(Some(static_target.clone())),
+        |_| false
+    )
+    .is_none());
+
+    let mut wrong_identity = static_target.clone();
+    wrong_identity.statement_id = "different-owner".to_owned();
+    let mut mapped = static_target.clone();
+    mapped
+        .geometry_value_occurrence
+        .as_mut()
+        .unwrap()
+        .mapped_member_index = Some(0);
+    let mut imported = static_target.clone();
+    imported
+        .geometry_value_occurrence
+        .as_mut()
+        .unwrap()
+        .instance_path
+        .push("module".to_owned());
+    let mut wrong_stage = static_target.clone();
+    wrong_stage.stage_path = Some(vec!["base".to_owned()]);
+    for target in [
+        None,
+        Some(wrong_identity),
+        Some(mapped),
+        Some(imported),
+        Some(wrong_stage),
+    ] {
+        assert!(
+            InspectionFrame::with_drawable_proof(&selector, &call(target), |_| false).is_none()
+        );
     }
 }

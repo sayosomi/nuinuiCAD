@@ -235,3 +235,41 @@ it("#2141 leaves numeric metadata protected rather than selecting an adjacent li
   expect(at(line.indexOf("step"))).toBeNull();
   expect(at(line.length)).toBeNull();
 });
+
+it("#2149 selects a geometry callee and property token, not their geometry receivers", () => {
+  const lines = [
+    "nui 1",
+    "group G {",
+    "  point A = coordinate(x: 0, y: 0)",
+    "  point B = coordinate(x: 3, y: 4)",
+    "  const answer: number = distance(A, B) + B.x",
+    "}"
+  ];
+  const source = lines.join("\r\n");
+  const doc = compiled(source);
+  const line = lines[4]!;
+  const at = (character: number) => queryDslEvaluationResult(doc, { line: 4, character });
+  const callee = at(line.indexOf("distance") + 2);
+  const property = at(line.lastIndexOf("x"));
+  expect(callee?.selector?.targetPath).toEqual([{ role: "left" }]);
+  expect(doc.spans.sourceMap.source.slice(callee?.token.from, callee?.token.to)).toBe("distance");
+  expect(property?.selector?.targetPath).toEqual([{ role: "right" }]);
+  expect(doc.spans.sourceMap.source.slice(property?.token.from, property?.token.to)).toBe("x");
+  expect(at(line.indexOf("(A") + 1)).toBeNull();
+  expect(at(line.lastIndexOf("B."))).toBeNull();
+});
+
+it("#2149 does not admit generated or collection geometry arguments", () => {
+  const lines = [
+    "nui 1",
+    "point Base = coordinate(x: 0, y: 0)",
+    "const Points: point[] = [(1, 0), (2, 0)]",
+    "const result: number = distance(Points[0], Base)"
+  ];
+  const doc = compiled(lines.join("\n"));
+  const owner = queryDslEvaluationResult(doc, { line: 3, character: 7 });
+  expect(owner).not.toBeNull();
+  const version = doc.bindingVersions!.versionsById.get(owner!.owner.versionId);
+  expect(version?.kind === "declare" && version.initializer?.type?.kind).toBe("number");
+  expect(queryDslEvaluationResult(doc, { line: 3, character: lines[3]!.indexOf("distance") })).toBeNull();
+});

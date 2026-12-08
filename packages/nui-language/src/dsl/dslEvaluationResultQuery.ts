@@ -1,7 +1,9 @@
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars/expressionTokenizer";
-import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
+import { getBuiltinFunctionDefinition, isScalarBuiltinParameterType } from "../scalars/builtinFunctions";
+import type { ScalarExpressionResolvedGeometryTarget, TypedScalarCallExpressionNode,
+  TypedScalarExpression, TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
 import type { ScalarEvaluation, ScalarValue } from "../scalars/types";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -74,8 +76,102 @@ const sameSpan = (left: DslSpan, right: DslSpan): boolean =>
 const maxInspectionNodes = 20_000;
 const maxInspectionBytes = 1_048_576;
 
+const ordinaryOrder = (value: number | null) =>
+  value !== null && Number.isFinite(value) && value >= 0;
+
+const ordinaryValueOccurrence = (occurrence: NonNullable<TypedScalarGeometryPropertyReferenceNode["geometryValueOccurrence"]>) =>
+  !!occurrence.sourceStatementId && occurrence.instancePath.length === 0 &&
+  occurrence.mappedMemberIndex === undefined && occurrence.runtimeGeneration === undefined;
+
+// The compiler explicitly carries the default final stage on ordinary drawables.
+const ordinaryStage = (path: readonly string[] | undefined) =>
+  !path?.length || path.length === 1 && path[0] === "final";
+
+const ordinaryPointKey = (key: string | undefined) =>
+  key === undefined || key === "start" || key === "end" || key === "center";
+
+const ordinaryGeometryTarget = (target: ScalarExpressionResolvedGeometryTarget): boolean =>
+  !!target.statementId && ordinaryOrder(target.statementIndex) && ordinaryStage(target.stagePath) &&
+  (target.kind === undefined || target.kind === "drawable" ||
+    target.kind === "geometryValue" && ordinaryValueOccurrence(target.occurrence) &&
+      target.occurrence.sourceStatementId === target.statementId);
+
+/** Geometry arguments stay opaque. Admit only the compiler-resolved ordinary
+ * carrier in the corresponding slot of the canonical geometry signature. */
+export const canInspectOrdinaryGeometryCall = (node: TypedScalarCallExpressionNode): boolean => {
+  if (node.type?.kind !== "number" || !node.target || node.name !== node.target.name) return false;
+  const definition = getBuiltinFunctionDefinition(node.target.name);
+  return definition?.signatures.some(signature =>
+    signature.parameters.length === node.args.length &&
+    signature.parameters.some(({ type }) => !isScalarBuiltinParameterType(type)) &&
+    signature.parameters.every(({ type }, index) => {
+      const argument = node.args[index]!;
+      if (isScalarBuiltinParameterType(type)) return argument.kind === "scalar";
+      if (argument.kind === "scalar" || !argument.target || !ordinaryGeometryTarget(argument.target)) return false;
+      const target = argument.target;
+      if (typeof type === "string") {
+        return argument.kind === "geometryReference" && argument.expectedGeometryType === type &&
+          (target.geometryType === type || type === "path" && target.geometryType === "line") &&
+          (target.pointKey === undefined || type === "point" && ordinaryPointKey(target.pointKey));
+      }
+      return argument.kind === "geometryEndpoint" && (argument.endpointKey === "start" || argument.endpointKey === "end") &&
+        target.geometryType === "path" && target.pointKey === undefined;
+    })) ?? false;
+};
+
+const drawableGeometryProperty = (node: TypedScalarGeometryPropertyReferenceNode) =>
+  !!node.elementId && !node.collectionValueId && !node.forGroupOccurrenceTemplateElementId &&
+  !node.geometryCollectionPropertyArgument && !node.geometryValueOccurrence && !node.geometryValueBinderId &&
+  !node.geometryCarryBindingId;
+
+export const canInspectOrdinaryGeometryProperty = (node: TypedScalarGeometryPropertyReferenceNode): boolean => {
+  if (node.type?.kind !== "number" || !ordinaryOrder(node.targetSourceOrder) || !ordinaryStage(node.stagePath) ||
+      node.collectionValueId !== undefined || node.forGroupOccurrenceTemplateElementId !== undefined ||
+      node.forGroupOccurrenceIndex != null || node.forGroupInputBindingId !== undefined ||
+      node.geometryCollectionPropertyArgument !== undefined ||
+      node.geometryValueBinderId !== undefined || node.geometryCarryBindingId !== undefined) return false;
+  const occurrence = node.geometryValueOccurrence;
+  return occurrence === undefined
+    ? drawableGeometryProperty(node)
+    : node.elementId === null && ordinaryValueOccurrence(occurrence) &&
+      (node.property === "x" || node.property === "y" || node.property === "length") &&
+      (node.geometryValuePointKey === undefined || (node.property === "x" || node.property === "y") &&
+        ordinaryPointKey(node.geometryValuePointKey));
+};
+
+type DrawableProof = (id: string) => boolean;
+
+/** A lowered export can have an ordinary-looking operand but no authored
+ * element at this source site. Use the current compiler's canonical maps. */
+const sourceDrawableProof = (compiled: CompiledDslDocument): DrawableProof => {
+  const statements = compiled.statementMap;
+  const scopes = compiled.sourceLexicalNamespace?.scopeIndex;
+  let remaining = maxInspectionNodes;
+  const checked = new Map<string, boolean>();
+  return id => {
+    const cached = checked.get(id);
+    if (cached !== undefined) return cached;
+    const statement = statements?.byElementId.get(id);
+    let scopeId: string | null | undefined = statement && scopes?.scopeOfStatement.get(statement.statementIndex);
+    let valid = !!statement && !!scopeId && statement.sourceRevision === compiled.spans.sourceMap.sourceRevision &&
+      statements?.elementIdByStatementIndex.get(statement.statementIndex) === id &&
+      compiled.sourceElementsByStatementIndex.get(statement.statementIndex)?.id === id;
+    while (valid && scopeId !== null) {
+      const scope: { kind: string; parentId: string | null } | undefined =
+        scopeId ? scopes?.scopes.get(scopeId) : undefined;
+      if (--remaining < 0 || !scope || (scope.kind !== "root" && scope.kind !== "group")) {
+        valid = false;
+        break;
+      }
+      scopeId = scope.parentId;
+    }
+    checked.set(id, valid);
+    return valid;
+  };
+};
+
 type ChildNode = { role: ScalarInspectionRole; node: TypedScalarExpression };
-const inspectionChildren = (node: TypedScalarExpression): ChildNode[] | null => {
+const inspectionChildren = (node: TypedScalarExpression, proveDrawable?: DrawableProof): ChildNode[] | null => {
   if (!primitive(node.type?.kind)) return null;
   switch (node.kind) {
     case "numberLiteral": case "stringLiteral": case "booleanLiteral": return [];
@@ -93,17 +189,20 @@ const inspectionChildren = (node: TypedScalarExpression): ChildNode[] | null => 
     ];
     case "call": {
       if (!node.target || node.args.length >= maxInspectionNodes) return null;
+      if (node.args.some(arg => arg.kind !== "scalar") &&
+          (!proveDrawable || !canInspectOrdinaryGeometryCall(node) ||
+            node.args.some(arg => arg.kind !== "scalar" && arg.target &&
+              arg.target.kind !== "geometryValue" && !proveDrawable(arg.target.statementId)))) return null;
       const children: ChildNode[] = [];
       for (const [index, arg] of node.args.entries()) {
-        if (arg.kind !== "scalar") return null;
-        children.push({ role: { role: "argument", index }, node: arg.expression });
+        if (arg.kind === "scalar") children.push({ role: { role: "argument", index }, node: arg.expression });
       }
       return children;
     }
     case "geometryProperty":
-      return node.elementId && !node.collectionValueId && !node.forGroupOccurrenceTemplateElementId &&
-        !node.geometryCollectionPropertyArgument && !node.geometryValueOccurrence && !node.geometryValueBinderId &&
-        !node.geometryCarryBindingId ? [] : null;
+      return (proveDrawable
+        ? canInspectOrdinaryGeometryProperty(node) && (node.elementId === null || proveDrawable(node.elementId))
+        : drawableGeometryProperty(node)) ? [] : null;
     case "valueMatch":
       if (!["optional", "choice"].includes(node.scrutinee.type?.kind ?? "") ||
           !["reference", "choiceLiteral", "noneLiteral"].includes(node.scrutinee.kind) ||
@@ -119,7 +218,7 @@ const spanOf = (token: ScalarExpressionToken): DslSpan =>
 const caretSpan = ({ start, end }: DslSpan) => ({ from: start, to: end });
 
 const selectionForInitializer = (
-  logical: LogicalStatement, initializer: DslSpan, root: TypedScalarExpression, local: number
+  logical: LogicalStatement, initializer: DslSpan, root: TypedScalarExpression, local: number, proveDrawable?: DrawableProof
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logical.logicalText.length;
   if (classifyDslCaretHit(caretSpan(initializer), local, length) === "none" ||
@@ -153,7 +252,7 @@ const selectionForInitializer = (
     if (visited.size >= maxInspectionNodes || visited.has(node) ||
         node.span.start < root.span.start || node.span.start >= node.span.end || node.span.end > root.span.end) return null;
     visited.add(node);
-    const children = inspectionChildren(node);
+    const children = inspectionChildren(node, proveDrawable);
     if (!children || visited.size + stack.length + children.length > maxInspectionNodes) return null;
     for (const child of children) {
       if (child.node.span.start < node.span.start || child.node.span.end > node.span.end) return null;
@@ -172,7 +271,9 @@ const selectionForInitializer = (
           token.literal.raw === (node.kind === "valueIf" ? "if" : "match") && token.literal.span.start === node.span.start) {
         span = token.literal.span;
       } else if (node.kind === "geometryProperty" && token.kind === "geometryProperty") {
-        if (sameSpan(token.span, node.span) && sameSpan(token.propertySpan, node.propertySpan)) span = node.propertySpan;
+        if (sameSpan(token.span, node.span) && sameSpan(token.elementNameSpan, node.elementNameSpan) &&
+            sameSpan(token.propertySpan, node.propertySpan) && token.elementName === node.elementName &&
+            token.property === node.property) span = node.propertySpan;
       } else if (node.kind === "group") {
         if ((token.kind === "leftParen" && token.span.start === node.span.start) ||
             (token.kind === "rightParen" && token.span.end === node.span.end)) span = token.span;
@@ -332,7 +433,8 @@ export const queryDslEvaluationResult = (
     const root = owner.version.initializer;
     const initializer = owner.statement.payloadSpans.initializer;
     if (!root || !initializer) return null;
-    const selected = selectionForInitializer(logical, initializer, root, local);
+    const selected = selectionForInitializer(logical, initializer, root, local,
+      owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined);
     if (!selected) return null;
     if (root.kind === "reference" && root.bindingId) {
       const binding = catalog.bindingsById.get(root.bindingId);
@@ -490,6 +592,7 @@ export const readDslScalarInspectionRows = (
 
   type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole; depth: number };
   const visits: Visit[] = [{ node: authored.node, depth: 0 }];
+  const proveDrawable = target.owner.type === "number" ? sourceDrawableProof(compiled) : undefined;
   const rows: { expression: string; value: EvaluationValue }[] = [];
   let bytes = 0;
   while (visits.length) {
@@ -508,7 +611,7 @@ export const readDslScalarInspectionRows = (
       expression: logical.logicalText.slice(captured.span.start, captured.span.end),
       value: captured.value
     });
-    const children = inspectionChildren(visit.node);
+    const children = inspectionChildren(visit.node, proveDrawable);
     if (!children) return null;
     if (visit.node.kind === "binary" && visit.node.operator === "??") {
       // A single optional carrier is an internal witness, not a visible row.

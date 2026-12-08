@@ -972,7 +972,7 @@ impl<'a> ScalarMutationResolver<'a> {
                                 .and_then(Value::as_array)
                                 .is_some_and(Vec::is_empty)
                     })
-                    .and_then(|selector| InspectionFrame::new(selector, expression));
+                    .and_then(|selector| InspectionFrame::new(selector, expression, state));
                 if let Some(capture) = capture.as_mut() {
                     self.evaluate_with_inspection(expression, version, state, Some(capture))
                 } else {

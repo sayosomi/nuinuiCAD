@@ -680,7 +680,7 @@ export const evaluateElements = (
     );
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
-  const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector) : undefined;
+  const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
   const linearMutationResolver = linearMutationEnabled
     ? createDocumentLinearScalarBindingResolver(
         options.bindingVersions!,

@@ -1,9 +1,11 @@
 //! Request-local, opt-in observation of one already compiled scalar owner.
 //! Node addresses are used only as identities within that immutable AST.
 use super::types::{
-    ScalarBinaryOperator, ScalarEvaluation, ScalarSpan, ScalarType, ScalarValue,
-    TypedBuiltinArgument, TypedScalarExpression,
+    BuiltinArgumentType, BuiltinFunctionName, GeometryInterfaceType, ScalarBinaryOperator,
+    ScalarEvaluation, ScalarExpressionResolvedGeometryTarget, ScalarSpan, ScalarType, ScalarValue,
+    TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
 };
+use crate::evaluation::types::{element_type, EvaluationState, GeometryValueOccurrence};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -308,7 +310,150 @@ impl Primitive {
 type Node = TypedScalarExpression;
 type NodeShape<'a> = (Span, Primitive, Vec<(Role, &'a Node)>);
 
-fn shape(node: &Node) -> Option<NodeShape<'_>> {
+fn ordinary_order(order: f64) -> bool {
+    order.is_finite() && order >= 0.0
+}
+
+fn ordinary_value_occurrence(occurrence: &GeometryValueOccurrence) -> bool {
+    !occurrence.source_statement_id.is_empty()
+        && occurrence.instance_path.is_empty()
+        && occurrence.mapped_member_index.is_none()
+        && occurrence.runtime_generation.is_none()
+}
+
+fn ordinary_stage(path: Option<&[String]>) -> bool {
+    matches!(path, None | Some([])) || matches!(path, Some([stage]) if stage == "final")
+}
+
+fn ordinary_geometry_target(target: &ScalarExpressionResolvedGeometryTarget) -> bool {
+    !target.statement_id.is_empty()
+        && ordinary_order(target.statement_index)
+        && ordinary_stage(target.stage_path.as_deref())
+        && target.geometry_value_binder_id.is_none()
+        && target.for_group_template_element_id.is_none()
+        && target.for_group_target_source_order.is_none()
+        && target.for_group_index.is_none()
+        && match &target.geometry_value_occurrence {
+            None => true,
+            Some(occurrence) => {
+                ordinary_value_occurrence(occurrence)
+                    && occurrence.source_statement_id == target.statement_id
+            }
+        }
+}
+
+fn ordinary_point_key(point_key: Option<&str>) -> bool {
+    matches!(point_key, None | Some("start" | "end" | "center"))
+}
+
+// Geometry operands remain opaque; successful evaluation of the call is the
+// only source of the result. The compiler's argument order remains unchanged.
+fn ordinary_geometry_call(name: BuiltinFunctionName, args: &[TypedBuiltinArgument]) -> bool {
+    name.is_geometry()
+        && name.argument_signatures().iter().any(|signature| {
+            signature.len() == args.len()
+                && signature.iter().zip(args).all(|(parameter, argument)| {
+                    match (parameter, argument) {
+                        (BuiltinArgumentType::Scalar, TypedBuiltinArgument::Scalar { .. }) => true,
+                        (
+                            BuiltinArgumentType::Geometry(expected),
+                            TypedBuiltinArgument::GeometryReference {
+                                expected_geometry_type,
+                                target: Some(target),
+                            },
+                        ) => {
+                            expected_geometry_type == expected
+                                && ordinary_geometry_target(target)
+                                && (target.geometry_type == *expected
+                                    || *expected == GeometryInterfaceType::Path
+                                        && target.geometry_type == GeometryInterfaceType::Line)
+                                && (target.point_key.is_none()
+                                    || *expected == GeometryInterfaceType::Point
+                                        && ordinary_point_key(target.point_key.as_deref()))
+                        }
+                        (
+                            BuiltinArgumentType::GeometryEndpoint,
+                            TypedBuiltinArgument::GeometryEndpoint {
+                                target: Some(target),
+                                ..
+                            },
+                        ) => {
+                            ordinary_geometry_target(target)
+                                && target.geometry_type == GeometryInterfaceType::Path
+                                && target.point_key.is_none()
+                        }
+                        _ => false,
+                    }
+                })
+        })
+}
+
+fn drawable_provenance<'state>(
+    state: &'state EvaluationState,
+) -> impl FnMut(&str) -> bool + 'state {
+    let mut checked = HashMap::new();
+    let mut remaining = MAX_NODES;
+    // Follow the actual runtime parent chain, not prefixes or Source spelling.
+    // Materialized Module exports are children of a moduleInstance even when
+    // their scalar operand has already been lowered to a plain drawable ID.
+    move |id| {
+        if let Some(&allowed) = checked.get(id) {
+            return allowed;
+        }
+        let lookup = |key| {
+            state
+                .elements_by_id
+                .get(key)
+                .and_then(|index| state.elements.get(*index))
+        };
+        let mut element = lookup(id);
+        let mut valid = element.is_some_and(|element| matches!(
+            element_type(element),
+            Some(ty) if !matches!(ty, "moduleInstance" | "forGroup" | "conditionalGroup" | "group")
+        ));
+        while valid {
+            let Some(parent) = element.and_then(|element| element.get("parentGroupId")) else {
+                break;
+            };
+            if parent.is_null() {
+                break;
+            }
+            let Some(next) = remaining.checked_sub(1) else {
+                valid = false;
+                break;
+            };
+            remaining = next;
+            element = parent.as_str().and_then(lookup);
+            valid = element.and_then(element_type) == Some("group");
+        }
+        checked.insert(id.to_owned(), valid);
+        valid
+    }
+}
+
+fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> bool) -> bool {
+    match node {
+        Node::GeometryProperty {
+            element_id,
+            geometry_value_occurrence: None,
+            ..
+        } => prove_drawable(element_id),
+        Node::Call { args, .. } => args.iter().all(|argument| match argument {
+            TypedBuiltinArgument::GeometryReference {
+                target: Some(target),
+                ..
+            }
+            | TypedBuiltinArgument::GeometryEndpoint {
+                target: Some(target),
+                ..
+            } if target.geometry_value_occurrence.is_none() => prove_drawable(&target.statement_id),
+            _ => true,
+        }),
+        _ => true,
+    }
+}
+
+fn shape(node: &Node, ordinary_numeric: bool) -> Option<NodeShape<'_>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
         NumberLiteral { span, r#type, .. }
@@ -383,14 +528,39 @@ fn shape(node: &Node) -> Option<NodeShape<'_>> {
             span,
             element_id,
             collection_value_id: None,
-            geometry_value_occurrence: None,
+            geometry_value_occurrence,
             geometry_value_binder_id: None,
+            geometry_value_point_key,
             for_group_template_element_id: None,
+            for_group_target_source_order: None,
             for_group_index: None,
             geometry_collection_property_argument: None,
+            target_source_order,
+            stage_path,
+            property,
             r#type: ty,
             ..
-        } if !element_id.is_empty() => (span, ty, vec![]),
+        } if if ordinary_numeric {
+            *ty == ScalarType::Number
+                && ordinary_order(*target_source_order)
+                && ordinary_stage(stage_path.as_deref())
+                && match geometry_value_occurrence {
+                    None => !element_id.is_empty(),
+                    Some(occurrence) => {
+                        element_id.is_empty()
+                            && ordinary_value_occurrence(occurrence)
+                            && matches!(property.as_str(), "x" | "y" | "length")
+                            && (geometry_value_point_key.is_none()
+                                || matches!(property.as_str(), "x" | "y")
+                                    && ordinary_point_key(geometry_value_point_key.as_deref()))
+                    }
+                }
+        } else {
+            geometry_value_occurrence.is_none() && !element_id.is_empty()
+        } =>
+        {
+            (span, ty, vec![])
+        }
         ValueMatch {
             span,
             scrutinee,
@@ -423,15 +593,24 @@ fn shape(node: &Node) -> Option<NodeShape<'_>> {
         Call {
             span,
             args,
+            target: TypedScalarCallTarget::Builtin(name),
             r#type: Some(ty),
             ..
         } if args.len() < MAX_NODES => {
-            let mut children = Vec::with_capacity(args.len());
+            if args
+                .iter()
+                .any(|arg| !matches!(arg, TypedBuiltinArgument::Scalar { .. }))
+                && (!ordinary_numeric
+                    || *ty != ScalarType::Number
+                    || !ordinary_geometry_call(*name, args))
+            {
+                return None;
+            }
+            let mut children = Vec::new();
             for (index, argument) in args.iter().enumerate() {
-                let TypedBuiltinArgument::Scalar { expression } = argument else {
-                    return None;
-                };
-                children.push((Role::Argument { index }, expression.as_ref()));
+                if let TypedBuiltinArgument::Scalar { expression } = argument {
+                    children.push((Role::Argument { index }, expression.as_ref()));
+                }
             }
             (span, ty, children)
         }
@@ -510,8 +689,22 @@ pub(crate) struct InspectionFrame {
 }
 
 impl InspectionFrame {
-    pub(crate) fn new(selector: &InspectionSelector, root: &Node) -> Option<Self> {
-        let (span, _, _) = shape(root)?;
+    pub(crate) fn new(
+        selector: &InspectionSelector,
+        root: &Node,
+        state: &EvaluationState,
+    ) -> Option<Self> {
+        Self::with_drawable_proof(selector, root, drawable_provenance(state))
+    }
+
+    pub(super) fn with_drawable_proof(
+        selector: &InspectionSelector,
+        root: &Node,
+        mut prove_drawable: impl FnMut(&str) -> bool,
+    ) -> Option<Self> {
+        let ordinary_numeric =
+            super::expression_evaluator::static_expression_type(root) == Some(ScalarType::Number);
+        let (span, _, _) = shape(root, ordinary_numeric)?;
         if span != selector.root_span {
             return None;
         }
@@ -521,8 +714,9 @@ impl InspectionFrame {
         let mut control_witnesses = HashMap::new();
         let mut static_bytes = 0usize;
         while let Some((node, parent)) = pending.pop() {
-            let (span, ty, children) = shape(node)?;
+            let (span, ty, children) = shape(node, ordinary_numeric)?;
             if !parent.contains(span)
+                || ordinary_numeric && !geometry_provenance(node, &mut prove_drawable)
                 || control_witnesses.contains_key(&identity(node))
                 || nodes.len() + control_witnesses.len() + pending.len() + children.len()
                     >= MAX_NODES
