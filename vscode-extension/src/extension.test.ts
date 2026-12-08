@@ -9760,6 +9760,132 @@ describe("VS Code production document lifecycle", () => {
     });
   });
 
+  it("#1845 A3c refuses explicit Output Preview Reveal for a missing saved import, cold and warm", async () => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1845-reveal-"));
+    const path = join(folder, "root.nui");
+    const valid = [
+      "nui 1", 'import "./library.nui" as lib',
+      "group G {",
+      "  instance N = lib::Panel()",
+      "  line L = segment(start: (0, 0), end: (10, 0))",
+      "}",
+      "layout Printed {", "  place G(at: (0, 0))", "}",
+      "print P(layout: Printed, layers: [default], paper: a4, orientation: portrait, overlap: 0)"
+    ].join("\n");
+    const missing = valid.replace("./library.nui", "./missing.nui");
+    const document = documentFor(path, `file://${path}`, valid);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const native = document as unknown as vscode.TextDocument;
+    const focusL = () => {
+      mocks.activeTextEditor = editor;
+      mocks.activeTabInput = new mocks.TabInputText(document.uri);
+      const cursor = document.positionAt(document.getText().indexOf("line L") + "line ".length);
+      editor.selection = { anchor: cursor, active: cursor, start: cursor, end: cursor };
+      editor.selections = [editor.selection];
+      return document.offsetAt(cursor);
+    };
+    let context: ReturnType<typeof setup> | undefined;
+    try {
+      await Promise.all([
+        writeFile(path, valid),
+        writeFile(join(folder, "library.nui"), [
+          "nui 1", "export module Panel() {",
+          "  export line Edge = segment(start: (0, 10), end: (10, 10))", "}"
+        ].join("\n"))
+      ]);
+      focusL();
+      const host = createVscodeModuleMultiDocumentHost();
+      context = setup(false, editor, [document], undefined, () => host.start());
+      context.subscriptions.push(host);
+      const reveal = commandHandlerFor("nuinuiCAD.revealInOutputPreview");
+      if (!reveal) throw new Error("missing registered Reveal command");
+      const currentGraph = (graphValid: boolean) => vi.waitFor(() => {
+        const state = host.diagnosticsStateFor(native);
+        expect(state).toMatchObject({ status: "current", owner: "multi-document", documentVersion: document.version });
+        if (state.status !== "current" || state.owner !== "multi-document") throw new Error("expected installed graph");
+        const { graph } = state.snapshot;
+        expect(graph.valid).toBe(graphValid);
+        expect(graph.rootSource).toMatchObject({
+          kind: "root-current", documentId: document.uri.toString(), normalizedSource: document.getText()
+        });
+        expect(graph.edges).toMatchObject([graphValid
+          ? { status: "resolved" }
+          : { status: "failed", failureReason: "missing" }]);
+        expect(latestContextValueFor("nuinuiCAD.revealInOutputPreviewSourceTarget")).toBe(graphValid);
+        return state.snapshot;
+      });
+      const change = (source: string) => {
+        document.setSourceText(source);
+        document.version++;
+        const caret = focusL();
+        emitDocumentChange(document);
+        return caret;
+      };
+      const expectRefusal = async (retained?: TestPanel) => {
+        await currentGraph(false);
+        const panelCount = mocks.createWebviewPanel.mock.calls.length;
+        const choiceCount = mocks.showTextDocument.mock.calls.length;
+        const revealCount = retained?.reveal.mock.calls.length;
+        const requests = () => retained?.webview.postMessage.mock.calls
+          .filter(([message]) => message.type === "outputPreviewReveal" || message.type === "outputPreviewOpen").length;
+        const requestCount = requests();
+        mocks.showErrorMessage.mockClear();
+        await reveal();
+        expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+          "nuinuiCAD: Output Preview Reveal is unavailable because Source analysis is not ready."
+        );
+        expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(panelCount);
+        expect(mocks.showTextDocument).toHaveBeenCalledTimes(choiceCount);
+        expect(retained?.reveal.mock.calls.length).toBe(revealCount);
+        expect(requests()).toBe(requestCount);
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(mocks.applyEdit).not.toHaveBeenCalled();
+        expect(document.getText()).toBe(missing);
+      };
+      const proveRestoredReveal = async (retained?: TestPanel) => {
+        const caret = change(valid);
+        const snapshot = await currentGraph(true);
+        const element = snapshot.compiled?.document?.elements.find(item => item.name === "L" && item.type === "line");
+        if (!element) throw new Error("missing compiled authored line L");
+        const panel = retained ?? openOutputPreviewPanelFor(editor);
+        if (!retained) await messageHandlerFor(panel)({ type: "webviewReady" });
+        await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+        await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+          type: "multiDocumentGraphPublication", status: "current", documentVersion: document.version
+        })));
+        focusL();
+        mocks.showErrorMessage.mockClear();
+        await reveal();
+        expect(mocks.panels.at(-1)).toBe(panel);
+        await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+          type: "outputPreviewReveal", documentVersion: document.version, normalizedSourceOffset: caret,
+          graphAuthority: {
+            hostDocumentUri: document.uri.toString(), documentVersion: document.version,
+            graphRevision: snapshot.graphRevision, rootSourceRevision: snapshot.graph.rootSource.sourceRevision
+          },
+          runtimeTarget: expect.objectContaining({ kind: "geometry", runtimeElementIds: [element.id] })
+        })));
+        expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+        return panel;
+      };
+      await currentGraph(true);
+      change(missing);
+      await expectRefusal();
+      const retained = await proveRestoredReveal();
+      change(missing);
+      await expectRefusal(retained);
+      await proveRestoredReveal(retained);
+      expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);
+    } finally {
+      try {
+        for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    }
+  });
+
   it("runs imported Output Preview through the registered panel, retained graph and actual Rust evaluator", async () => {
     const dependency = [
       "nui 1",
