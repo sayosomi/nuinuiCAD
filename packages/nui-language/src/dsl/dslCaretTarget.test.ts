@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyDslCaretHit, preferredDslCaretHits, selectDslCaretTarget } from "../../packages/nui-language/src/dsl/dslCaretTarget";
+import { classifyDslCaretHit, preferredDslCaretHits, selectDslCaretTarget } from "./dslCaretTarget";
 
 describe("#2141 shared Source caret boundary", () => {
   it.each([",", " ,", ")", "\n", ""])("admits start, interior and exact end before %j", suffix => {

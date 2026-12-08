@@ -90,13 +90,32 @@ describe("resolveDslValueStep", () => {
     });
   });
 
-  it("rejects expression-wide and partial selections, terminal carets before another token, and non-literals", () => {
+  it("#2141 steps the literal at its exact end before an ineligible operator", () => {
+    const source = "point B = offset(from: A, dx: 12+3, dy: 0)";
+    const element = compileElement(source);
+    const expressionStart = source.indexOf("12+3");
+    const plus = expressionStart + 2;
+    const right = plus + 1;
+    expect(resolveDslValueStep(source, element, { start: plus, end: plus }, 1)).toEqual({
+      parameterKey: "dx", from: expressionStart, to: plus, insert: "13",
+      selection: { start: expressionStart, end: plus }
+    });
+    expect(resolveDslValueStep(source, element, { start: right, end: right }, 1)).toEqual({
+      parameterKey: "dx", from: right, to: right + 1, insert: "4",
+      selection: { start: right, end: right + 1 }
+    });
+
+    const spaced = "point B = offset(from: A, dx: 12 + 3, dy: 0)";
+    const operator = spaced.indexOf("+");
+    expect(resolveDslValueStep(spaced, compileElement(spaced), { start: operator, end: operator }, 1)).toBeNull();
+  });
+
+  it("rejects expression-wide and partial selections and non-literals", () => {
     const source = "point B = offset(from: A, dx: 12+3, dy: 0)";
     const element = compileElement(source);
     const expressionStart = source.indexOf("12+3");
     expect(resolveDslValueStep(source, element, { start: expressionStart, end: expressionStart + 4 }, 1)).toBeNull();
     expect(resolveDslValueStep(source, element, { start: expressionStart, end: expressionStart + 1 }, 1)).toBeNull();
-    expect(resolveDslValueStep(source, element, { start: expressionStart + 2, end: expressionStart + 2 }, 1)).toBeNull();
 
     for (const expression of ["1e3", "10mm", "version 2", "@value1"]) {
       const live = `point B = offset(from: A dx: ${expression} dy: 0)`;
