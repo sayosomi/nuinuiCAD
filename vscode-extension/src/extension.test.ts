@@ -3003,7 +3003,7 @@ describe("VS Code production document lifecycle", () => {
       expect(doc.getText()).toContain(derived ? "point Target = coordinate(x: 13, y: 24)" :
         overlap ? "point Other = coordinate(x: 16, y: 28)" : "point Other = coordinate(x: 80, y: 80)");
       if (overlap) expect(doc.getText()).toContain("line Use = segment(start: Target, end: Base)");
-      if (gesture === "Enter overlap") {
+      if (gesture === "Enter overlap" || nativeReturn) {
         const translated = doc.getText();
         for (const [bytes, reason] of [[source, 1], [translated, 2]] as const) {
           await act(async () => {
