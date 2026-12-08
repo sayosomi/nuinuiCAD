@@ -185,6 +185,14 @@ const root = createRoot(document.getElementById("canvas-root"));
 let chromeHeight = 56;
 let activeScenario = "browse";
 let activeStatusProfile = "fixture";
+let ordinaryRibbonPositions = {};
+const isRealOrdinary = () => activeScenario === "ordinaryProduction";
+let ordinarySelection = { selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null };
+const ordinarySelectionFor = (id) => ({ selectedElementId: id, selectedElementIds: id ? [id] : [], selectionAnchorElementId: id });
+const setOrdinarySelection = (selection) => {
+  ordinarySelection = selection;
+  render();
+};
 let activeStatusContext = null;
 const pointerHoverEvents = [];
 const canonicalFixtureRibbonPositions = {
@@ -240,9 +248,17 @@ const hostAdapter = {
   panCanvasViewport: noop,
   zoomCanvasViewportAt: noop,
   selectElement: (...args) => canvasSelections.push(args),
-  getCanvasSelectionSnapshot: () => ({ selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null }),
-  previewCanvasSelection: (...args) => canvasSelections.push(args),
+  getCanvasSelectionSnapshot: () => isRealOrdinary()
+    ? ordinarySelection
+    : { selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null },
+  previewCanvasSelection: (...args) => {
+    canvasSelections.push(args);
+    if (isRealOrdinary()) setOrdinarySelection(ordinarySelectionFor(args[1]));
+  },
   finalizeCanvasSelectionSession: (...args) => canvasHistoryEvents.push(args),
+  cancelCanvasSelectionSession: (before) => {
+    if (isRealOrdinary()) setOrdinarySelection(before);
+  },
   commitCanvasRectangleSelection: (...args) => canvasHistoryEvents.push(args),
   clearCanvasSelection: noop,
   movePointElementByDelta: noop,
@@ -256,7 +272,7 @@ const hostAdapter = {
   toggleCanvasPoints: noop,
   resolveImageSourceUrl: (path) => path,
   renderCanvasModeChrome: () => {
-    if (chromeHeight <= 0 || activeScenario === "cancelled" || activeScenario === "ordinaryOverlap") return null;
+    if (chromeHeight <= 0 || activeScenario === "cancelled" || activeScenario === "ordinaryOverlap" || isRealOrdinary()) return null;
     const canonicalScenario = activeScenario === "legalBrowse" || activeScenario === "legalTargetBound";
     const contentHeight = Math.max(0, chromeHeight - 12);
     const cancelPick = () => {
@@ -333,7 +349,7 @@ const hostAdapter = {
         onChoose: (key) => { selected.push(key); dismiss(); }
       });
     }
-    if (activeScenario === "cancelled") return null;
+    if (activeScenario === "cancelled" || isRealOrdinary()) return null;
     if (activeScenario === "ordinaryOverlap") return h(CanvasCandidateMenus, {
       measurementCandidateMenu: null,
       pointPickCandidateMenu: null,
@@ -401,7 +417,7 @@ const hostAdapter = {
     h(VSCodeCanvasRibbonOverlay, {
       canvasFocusRef,
       canvasViewport: viewport,
-      canvasRibbonPositions: activeScenario === "legalBrowse" || activeScenario === "legalTargetBound"
+      canvasRibbonPositions: isRealOrdinary() ? ordinaryRibbonPositions : activeScenario === "legalBrowse" || activeScenario === "legalTargetBound"
         ? activeStatusProfile === "production"
           ? productionStatusRibbonPositions
           : viewportSize.height >= 400 ? tallCanonicalFixtureRibbonPositions : canonicalFixtureRibbonPositions
@@ -418,8 +434,8 @@ const hostAdapter = {
         canvasGridMajorEvery: 5,
         canvasGridSnapEnabled: false,
         canvasGridSnapAvailable: true,
-        pickModeActive: true,
-        canvasModalMode: "pick"
+        pickModeActive: !isRealOrdinary(),
+        canvasModalMode: isRealOrdinary() ? undefined : "pick"
       },
       onCommand: (item) => {
         ribbonCommandActivations.push(item.commandId);
@@ -434,13 +450,15 @@ const hostAdapter = {
 };
 const render = () => root.render(h(DrawingCanvas, {
   evaluation: activeEvaluation, canvasFocusRef,
-  hostAdapter: { ...hostAdapter, canvasReferenceCopyPopupOpen: activeScenario === "referenceCopy" }
+  hostAdapter: { ...hostAdapter, ...(isRealOrdinary() ? ordinarySelection : {}), canvasReferenceCopyPopupOpen: activeScenario === "referenceCopy" }
 }));
 render();
 window.issue1899Fixture = {
   render,
   setScenario: (scenario) => { activeScenario = scenario; render(); },
   setStatusProfile: (profile) => { activeStatusProfile = profile; render(); },
+  setOrdinaryRibbonPositions: (positions) => { ordinaryRibbonPositions = positions; render(); },
+  ordinarySelectionId: () => ordinarySelection.selectedElementId,
   setChromeHeight: (height) => { chromeHeight = height; render(); },
   installLegalFixture: (payload) => {
     activeElements = payload.elements;
@@ -597,6 +615,37 @@ const browserPayloadFor = (fixture: ReturnType<typeof compileCombinedFixture>) =
   targetBoundSession: fixture.targetBoundSession
 });
 
+const ordinarySource = `nui 1
+layer seam
+point OrdinaryA = coordinate(x: -40, y: 25)
+group BackWithAVeryLongNameForHierarchyDisplay {
+  group NestedWithAnotherLongNameForNaturalWrapping {
+    point NestedB in seam = coordinate(x: -40, y: 25)
+  }
+}
+`;
+
+const ordinaryBrowserFixture = (extraCount = 0) => {
+  const sourceText = ordinarySource + Array.from({ length: extraCount }, (_, index) =>
+    "point Extra" + String(index).padStart(2, "0") + " = coordinate(x: -40, y: 25)"
+  ).join("\n");
+  const compiled = compileFreshCanonicalText(sourceText).currentCompiled;
+  if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error(JSON.stringify(compiled.diagnostics));
+  const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled as LastGoodDslDocument,
+    evaluationLimitIndex: compiled.document.evaluationLimitIndex
+  }));
+  expect(evaluation.errors).toEqual([]);
+  const layerPresentation = projectCanvasLayerPresentation({ compiledDocument: compiled, elements: compiled.document.elements, evaluation });
+  const nested = compiled.document.elements.find(e => e.name === "NestedB");
+  expect(nested).toBeDefined();
+  const source = { normalizedSource: sourceText, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+  return {
+    payload: browserPayloadFor({ ...compileCombinedFixture(), compiled, source, evaluation, layerPresentation }),
+    nestedId: nested!.id
+  };
+};
+
 const buildBrowserFixture = async () => {
   const result = await build({
     stdin: {
@@ -626,8 +675,10 @@ const independentVisibleBounds = (width: number, height: number, topInset: numbe
 
 type Issue1899FixtureApi = {
   render: () => void;
-  setScenario: (scenario: "browse" | "targetBound" | "targetBoundDisclosure" | "numericProperty" | "legalBrowse" | "legalTargetBound" | "ordinaryOverlap" | "referenceCopy") => void;
+  setScenario: (scenario: "browse" | "targetBound" | "targetBoundDisclosure" | "numericProperty" | "legalBrowse" | "legalTargetBound" | "ordinaryOverlap" | "ordinaryProduction" | "referenceCopy") => void;
   setStatusProfile: (profile: "fixture" | "production") => void;
+  setOrdinaryRibbonPositions: (positions: Record<string, {x: number; y: number}>) => void;
+  ordinarySelectionId: () => string | null;
   setChromeHeight: (height: number) => void;
   installLegalFixture: (payload: {
     elements: unknown[];
@@ -1966,6 +2017,214 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(await page.evaluate(() => window.issue1899Fixture.selectedProperties)).toEqual(["startAngleDeg"]);
       expect(await page.evaluate(() => window.issue1899Fixture.sessionRequestId())).toBe(1901);
       expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it.each(["Layers", "ribbon"] as const)("#1834 ordinary pointer list wins where a row intersects %s", async (occluder) => {
+    const fixture = ordinaryBrowserFixture();
+    // Keep the narrow width, but leave a separate bottom band for the exposed
+    // control. The separate resized-split case exercises the short viewport.
+    const { page, pageErrors } = await mountCanvas(320, 400);
+    const displayRibbonHomeY = 362;
+    try {
+      await page.evaluate(({ payload, displayRibbonHomeY }) => {
+        window.issue1899Fixture.installLegalFixture(payload);
+        window.issue1899Fixture.setOrdinaryRibbonPositions({ viewport: { x: 8, y: 16 }, display: { x: 8, y: displayRibbonHomeY }, grid: { x: 8, y: 54 } });
+        window.issue1899Fixture.setScenario("ordinaryProduction");
+      }, { payload: fixture.payload, displayRibbonHomeY });
+      await page.locator(".canvas-mode-chrome").waitFor({ state: "detached" });
+      await waitForHostControlsSettled(page);
+
+      const viewport = page.locator(".canvas-viewport");
+      const popup = viewport.locator(":scope > .canvas-overlap-candidate-menu--ordinary");
+      const target = popup.getByRole("option").filter({ hasText: "NestedB" });
+      const layer = page.getByRole("checkbox", { name: "Show layer seam" });
+      const pointsButton = page.locator(".command-ribbon-layer button[data-command-id='toggleCanvasPoints']");
+      const control = occluder === "Layers" ? layer : pointsButton;
+      const controlSelector = occluder === "Layers"
+        ? 'input[aria-label="Show layer seam"]'
+        : ".command-ribbon-layer button[data-command-id='toggleCanvasPoints']";
+      const handle = page.getByRole("button", { name: "Move Layers panel" });
+      const canvas = (await viewport.boundingBox())!;
+      const anchor = { x: canvas.x + canvas.width / 2 - 40, y: canvas.y + canvas.height / 2 - 25 };
+      const dragLayers = async (moveX: number, moveY: number) => {
+        const grip = (await handle.boundingBox())!;
+        const drag = { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 };
+        await page.mouse.move(drag.x, drag.y);
+        await page.mouse.down();
+        await page.mouse.move(drag.x + moveX, drag.y + moveY, { steps: 6 });
+        await page.mouse.up();
+      };
+      // Establish an uncovered opening point without relying on the auto-placed
+      // Layers position, which changes with browser font and ribbon measurements.
+      const initialPanel = (await viewport.locator(".canvas-layer-panel").boundingBox())!;
+      await dragLayers(canvas.x + canvas.width - initialPanel.width - 8 - initialPanel.x,
+        canvas.y + canvas.height - initialPanel.height - 8 - initialPanel.y);
+      await waitForHostControlsSettled(page);
+      const open = async () => {
+        // Prove that the opening click itself hits the drawing surface, separately
+        // from the measured Layers/ribbon overlap with the resulting candidate row.
+        const hit = await page.evaluate(({ x, y }) => {
+          const front = document.elementFromPoint(x, y);
+          return { drawing: Boolean(front?.closest(".canvas-drawing-layer")), target: front?.outerHTML.slice(0, 200) };
+        }, anchor);
+        expect(hit.drawing, JSON.stringify(hit)).toBe(true);
+        await page.mouse.click(anchor.x, anchor.y);
+        await target.waitFor();
+        await expect.poll(async () => (await target.boundingBox())?.height ?? 0).toBeGreaterThan(0);
+      };
+
+      expect(await popup.count()).toBe(0);
+      await open();
+      expect(await popup.getByRole("option").count()).toBe(2);
+      expect(await target.locator(".canvas-overlap-candidate-menu__group-path").textContent()).toContain("NestedWithAnotherLongNameForNaturalWrapping");
+      expect(await popup.getByRole("option").filter({ hasText: "OrdinaryA" })
+        .locator(".canvas-overlap-candidate-menu__group-path").textContent()).toBe("::");
+      expect(await target.locator(".canvas-overlap-candidate-menu__group-path").evaluate(path => {
+        const range = document.createRange();
+        range.selectNodeContents(path);
+        return range.getClientRects().length;
+      })).toBeGreaterThan(1);
+      const row = (await target.boundingBox())!;
+      await page.keyboard.press("Escape");
+      await popup.waitFor({ state: "detached" });
+      expect(await page.evaluate(() => window.issue1899Fixture.canvasHistoryEvents)).toEqual([]);
+
+      const before = (await control.boundingBox())!;
+      const dx = row.x + row.width * 0.6 - before.x - before.width / 2;
+      const dy = row.y + row.height / 2 - before.y - before.height / 2;
+      if (occluder === "Layers") {
+        await dragLayers(dx, dy);
+      } else {
+        // Layers remains parked in the bottom band as the exposed control.
+        // Pass the real ribbon its normal saved position, not test styling.
+        await page.evaluate(({ dx, dy, displayRibbonHomeY }) => window.issue1899Fixture.setOrdinaryRibbonPositions({
+          viewport: { x: 8, y: 16 }, display: { x: 8 + dx, y: displayRibbonHomeY + dy }, grid: { x: 8, y: 54 }
+        }), { dx, dy, displayRibbonHomeY });
+      }
+      await waitForHostControlsSettled(page);
+      const positioned = await control.boundingBox();
+      expect(positioned).not.toEqual(before);
+      await expect.poll(() => control.evaluate(el => {
+        const b = el.getBoundingClientRect();
+        const top = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+        return top === el || el.contains(top);
+      })).toBe(true);
+      await open();
+
+      const hit = await target.evaluate((option, controlSelector) => {
+        const occluder = document.querySelector(controlSelector)!;
+        const a = option.getBoundingClientRect(), b = occluder.getBoundingClientRect();
+        const left = Math.max(a.left, b.left), right = Math.min(a.right, b.right);
+        const top = Math.max(a.top, b.top), bottom = Math.min(a.bottom, b.bottom);
+        const x = (left + right) / 2, y = (top + bottom) / 2;
+        const stack = document.elementsFromPoint(x, y);
+        const front = stack[0];
+        return { x, y, width: right - left, height: bottom - top,
+          hasOption: stack.some(el => el.closest('[role="option"]') === option),
+          hasControl: stack.includes(occluder),
+          targetWins: front?.closest('[role="option"]') === option,
+          front: front?.getAttribute("aria-label") ?? front?.tagName };
+      }, controlSelector);
+      expect(hit.width, JSON.stringify(hit)).toBeGreaterThan(1);
+      expect(hit.height, JSON.stringify(hit)).toBeGreaterThan(1);
+      expect(hit.hasOption, JSON.stringify(hit)).toBe(true);
+      expect(hit.hasControl, JSON.stringify(hit)).toBe(true);
+      expect(hit.targetWins, JSON.stringify(hit)).toBe(true);
+      await page.mouse.click(hit.x, hit.y);
+      await popup.waitFor({ state: "detached" });
+      expect(await page.evaluate(() => window.issue1899Fixture.ordinarySelectionId())).toBe(fixture.nestedId);
+      expect(await page.evaluate(() => window.issue1899Fixture.canvasHistoryEvents)).toHaveLength(1);
+      expect(await page.evaluate(() => window.issue1899Fixture.layerToggleActivations)).toEqual([]);
+      expect(await page.evaluate(() => window.issue1899Fixture.ribbonCommandActivations)).toEqual([]);
+      expect(await control.boundingBox()).toEqual(positioned);
+      expect(await layer.isChecked()).toBe(true);
+
+      await open();
+      // Verify geometric separation and the normal hit before exercising the
+      // exposed control, without forcing or bypassing its pointer action.
+      const exposedControl = occluder === "Layers" ? pointsButton : layer;
+      const exposed = await exposedControl.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        const menu = el.closest(".canvas-viewport")
+          ?.querySelector(".canvas-overlap-candidate-menu--ordinary")?.getBoundingClientRect();
+        const x = box.left + box.width / 2, y = box.top + box.height / 2;
+        return {
+          menuPresent: Boolean(menu),
+          intersects: Boolean(menu && box.left < menu.right && box.right > menu.left &&
+            box.top < menu.bottom && box.bottom > menu.top),
+          hit: el.contains(document.elementFromPoint(x, y)),
+          controlBounds: box.toJSON(),
+          menuBounds: menu?.toJSON()
+        };
+      });
+      expect(exposed, JSON.stringify(exposed)).toMatchObject({ menuPresent: true, intersects: false, hit: true });
+      if (occluder === "Layers") {
+        await pointsButton.click();
+        expect(await page.evaluate(() => window.issue1899Fixture.ribbonCommandActivations)).toEqual(["toggleCanvasPoints"]);
+      } else {
+        await layer.click();
+        expect(await layer.isChecked()).toBe(false);
+        expect(await page.evaluate(() => window.issue1899Fixture.layerToggleActivations)).toHaveLength(1);
+      }
+      if (await popup.count()) await viewport.press("Escape");
+      await popup.waitFor({ state: "detached" });
+      expect(await page.evaluate(() => window.issue1899Fixture.canvasHistoryEvents)).toHaveLength(1);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  it("#1834 ordinary candidate rows stay in a resized split and scroll to the last row", async () => {
+    const { payload } = ordinaryBrowserFixture(18);
+    const { page, pageErrors } = await mountCanvas();
+    try {
+      await page.evaluate(payload => {
+        window.issue1899Fixture.installLegalFixture(payload);
+        window.issue1899Fixture.setScenario("ordinaryProduction");
+        const root = document.getElementById("canvas-root")!;
+        root.style.width = "240px";
+        const neighbor = document.createElement("div");
+        neighbor.id = "neighbor-pane";
+        neighbor.style.cssText = "position:absolute;left:240px;top:0;width:400px;height:100vh";
+        root.after(neighbor);
+      }, payload);
+      await expect.poll(() => page.locator(".canvas-viewport").evaluate(el => [el.clientWidth, el.clientHeight]))
+        .toEqual([240, 240]);
+      await waitForHostControlsSettled(page);
+      const canvas = (await page.locator(".canvas-viewport").boundingBox())!;
+      await page.mouse.click(canvas.x + canvas.width / 2 - 40, canvas.y + canvas.height / 2 - 25);
+      const popup = page.locator(".canvas-viewport > .canvas-overlap-candidate-menu--ordinary");
+      await expect.poll(() => popup.getByRole("option").count()).toBe(20);
+      const bounds = await popup.evaluate(el => {
+        const a = el.getBoundingClientRect(), b = el.parentElement!.getBoundingClientRect();
+        return { left: a.left - b.left, top: a.top - b.top, right: b.right - a.right, bottom: b.bottom - a.bottom,
+          scroll: el.scrollHeight - el.clientHeight, neighbor: document.elementFromPoint(b.right + 2, a.top + 8)?.id };
+      });
+      for (const gap of [bounds.left, bounds.top, bounds.right, bounds.bottom]) expect(gap).toBeGreaterThanOrEqual(0);
+      expect(bounds.neighbor).toBe("neighbor-pane");
+      expect(bounds.scroll).toBeGreaterThan(0);
+      await popup.hover();
+      // Ordinary overlap cycles one option per wheel gesture; backwards from the first wraps to the last.
+      await page.mouse.wheel(0, -120);
+      const last = popup.getByRole("option").last();
+      await expect.poll(() => last.getAttribute("aria-selected")).toBe("true");
+      await expect.poll(() => last.evaluate(el => {
+        const r = el.getBoundingClientRect(), vp = el.closest(".canvas-overlap-candidate-menu")!.getBoundingClientRect();
+        const front = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return {
+          fullyInList: r.top >= vp.top && r.bottom <= vp.bottom + 1,
+          hit: front?.closest('[role="option"]') === el,
+          frontInLayers: Boolean(front?.closest(".canvas-layer-panel"))
+        };
+      })).toMatchObject({ fullyInList: true, hit: true });
+      await page.keyboard.press("Escape");
+      await popup.waitFor({ state: "detached" });
+      expect(await page.evaluate(() => window.issue1899Fixture.canvasHistoryEvents)).toEqual([]);
+      expect(pageErrors).toEqual([]);
     } finally {
       await page.close();
     }

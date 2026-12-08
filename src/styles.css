@@ -4880,10 +4880,15 @@ textarea {
   color: var(--canvas-foreground);
 }
 
-/* The ordinary list lives directly in its viewport, above the floating ribbon
-   (6) but below the Canvas mode chrome (10) and layer panel (24). */
+/* In this viewport only, an open ordinary list sits above both host
+   controls but below mode chrome (10). Keep Layers above the ribbon (6)
+   and leave its normal stacking untouched when no ordinary list is open. */
+.canvas-viewport:has(> .canvas-overlap-candidate-menu--ordinary) > .canvas-layer-panel {
+  z-index: 8;
+}
+
 .canvas-viewport > .canvas-overlap-candidate-menu--ordinary {
-  z-index: 7;
+  z-index: 9;
 }
 
 .canvas-overlap-candidate-menu--ordinary {
