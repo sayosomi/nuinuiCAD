@@ -554,3 +554,29 @@ it("#1940 rejects a current-looking trace whose selected comparison operator is 
   expect(pickers[0]?.items).toEqual([{ label: "Close", detail: expect.stringMatching(/value|result/i) }]);
   expect(mocks.clipboard).not.toHaveBeenCalled();
 });
+
+describe("#1940 S2h value-if reached branch", () => {
+  it.each([
+    ["true", "2 +", ["5", "2", "3"]],
+    ["false", "2 +", []],
+    ["false", "8 +", ["17", "8", "9"]],
+    ["true", "8 +", []]
+  ] as const)("selects the actual arm (%s) at %s", async (condition, token, values) => {
+    const line = `const result: number = if (${condition}) { 2 + 3 } else { 8 + 9 }`;
+    const { fixture, run, pickers, request } = setup(`nui 1\n${line}`);
+    fixture.editor.selection.active.character = line.indexOf(token) + token.length - 1;
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toBeDefined();
+    const picker = pickers[0]!;
+    if (!values.length) {
+      expect(picker.items).toEqual([{ label: "Close", detail: expect.stringMatching(/value|result/i) }]);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    } else {
+      expect(picker.items.map(item => item.label)).toEqual(values);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values[0]);
+    }
+  });
+});

@@ -123,3 +123,39 @@ it.each([false, true])("#1939 Rust short circuit publishes the right side only i
     rust.dispose();
   }
 });
+
+it.each([true, false])("#1940 value-if preserves the Rust and TS result and only publishes the reached arm (%s)", async condition => {
+  const line = `const result: number = if (${condition}) { 2 + 3 } else { 8 + 9 }`;
+  const fixture = fixtureFromSource(["nui 1", line].join("\n"));
+  const compiled = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  const root = queryDslEvaluationResult(compiled, { line: 1, character: line.indexOf("if") });
+  expect(root?.selector?.targetPath).toEqual([]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const selected = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: root!.selector }));
+    const { inspectionResult, ...canonical } = selected;
+    expect(canonical).toEqual(base);
+    expect(inspectionResult?.status).toBe("ok");
+    if (inspectionResult?.status !== "ok") throw new Error("Missing value-if inspection proof");
+    const role = condition ? "then" : "else";
+    expect(inspectionResult.nodes.map(x => [x.path[0]?.role, x.value.value])).toEqual(condition
+      ? [[undefined, 5], ["condition", true], [role, 5], [role, 2], [role, 3]]
+      : [[undefined, 17], ["condition", false], [role, 17], [role, 8], [role, 9]]);
+    expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: root!.selector }).inspectionResult)
+      .toEqual(inspectionResult);
+    const unreachable = queryDslEvaluationResult(compiled, {
+      line: 1, character: condition ? line.lastIndexOf("+") : line.indexOf("+")
+    });
+    expect(unreachable?.selector?.targetPath).toEqual([{ role: condition ? "else" : "then" }]);
+    const noArm = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, {
+      ...options, inspectionSelector: unreachable!.selector
+    }));
+    expect(noArm.inspectionResult).toMatchObject({ status: "unavailable", reason: "not-provable" });
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);

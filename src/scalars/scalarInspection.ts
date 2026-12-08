@@ -26,7 +26,8 @@ const sameRole = (a: ScalarInspectionRole, b: ScalarInspectionRole) =>
 const roleValid = (value: unknown): value is ScalarInspectionRole => {
   if (keys(value, ["role", "index"])) return value.role === "argument" && natural(value.index) && value.index < MAX_NODES;
   return keys(value, ["role"]) &&
-    (value.role === "operand" || value.role === "left" || value.role === "right" || value.role === "expression");
+    (value.role === "operand" || value.role === "left" || value.role === "right" || value.role === "expression" ||
+      value.role === "condition" || value.role === "then" || value.role === "else");
 };
 
 // Conservative JSON sizes include field names, delimiters and the selector
@@ -100,6 +101,11 @@ const childrenFor = (node: TypedScalarExpression): Child[] | null => {
     case "unary": return [{ role: { role: "operand" }, node: node.operand }];
     case "binary": return [{ role: { role: "left" }, node: node.left }, { role: { role: "right" }, node: node.right }];
     case "group": return [{ role: { role: "expression" }, node: node.expression }];
+    case "valueIf": return [
+      { role: { role: "condition" }, node: node.condition },
+      { role: { role: "then" }, node: node.thenBranch },
+      { role: { role: "else" }, node: node.elseBranch }
+    ];
     case "call": {
       if (!node.target || node.args.length >= MAX_NODES) return null;
       const children: Child[] = [];
@@ -198,7 +204,15 @@ export const createScalarInspectionCapture = (selector: ScalarInspectionSelector
                 reached = 1;
               }
             }
+            let unreached = -1;
+            if (row.node.kind === "valueIf") {
+              const reachedCondition = values.get(row.node.condition);
+              if (reachedCondition?.kind !== "boolean") return null;
+              unreached = reachedCondition.value ? 2 : 1;
+              if (values.has(children[unreached]!.node)) return null;
+            }
             for (let i = reached - 1; i >= 0; i--) {
+              if (i === unreached) continue;
               const child = children[i]!;
               work.push({
                 node: child.node, parent: row, role: child.role, depth: row.depth + 1,

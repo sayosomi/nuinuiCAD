@@ -45,6 +45,9 @@ enum Role {
     Left,
     Right,
     Expression,
+    Condition,
+    Then,
+    Else,
     Argument { index: usize },
 }
 
@@ -58,6 +61,9 @@ impl Role {
             ("left", 1) => Some(Self::Left),
             ("right", 1) => Some(Self::Right),
             ("expression", 1) => Some(Self::Expression),
+            ("condition", 1) => Some(Self::Condition),
+            ("then", 1) => Some(Self::Then),
+            ("else", 1) => Some(Self::Else),
             ("argument", 2) => {
                 let index = usize::try_from(fields.get("index")?.as_u64()?).ok()?;
                 (index < MAX_NODES).then_some(Self::Argument { index })
@@ -132,6 +138,9 @@ fn role_bound(role: Role) -> Option<usize> {
         Role::Left => "left",
         Role::Right => "right",
         Role::Expression => "expression",
+        Role::Condition => "condition",
+        Role::Then => "then",
+        Role::Else => "else",
         Role::Argument { .. } => "argument",
     };
     let role_field = ("role", string_bound(name)?);
@@ -327,6 +336,21 @@ fn shape(node: &Node) -> Option<NodeShape<'_>> {
             expression,
             r#type: Some(ty),
         } => (span, ty, vec![(Role::Expression, expression.as_ref())]),
+        ValueIf {
+            span,
+            condition,
+            then_branch,
+            else_branch,
+            r#type: Some(ty),
+        } => (
+            span,
+            ty,
+            vec![
+                (Role::Condition, condition.as_ref()),
+                (Role::Then, then_branch.as_ref()),
+                (Role::Else, else_branch.as_ref()),
+            ],
+        ),
         Call {
             span,
             args,
@@ -396,6 +420,7 @@ struct NodeProof {
     span: Span,
     children: Vec<(Role, usize)>,
     skip_right_on: Option<bool>,
+    value_if: bool,
     value: Option<ScalarValue>,
 }
 
@@ -445,6 +470,7 @@ impl InspectionFrame {
                         span,
                         children: refs,
                         skip_right_on,
+                        value_if: matches!(node, Node::ValueIf { .. }),
                         value: None,
                     },
                 )
@@ -565,7 +591,23 @@ impl InspectionFrame {
                     reached = 1;
                 }
             }
-            for &(role, child) in node.children[..reached].iter().rev() {
+            let unreached = if node.value_if {
+                let condition = self.nodes.get(&node.children[0].1)?.value.as_ref()?;
+                let ScalarValue::Boolean(condition) = condition else {
+                    return None;
+                };
+                let index = if *condition { 2 } else { 1 };
+                if self.nodes.get(&node.children[index].1)?.value.is_some() {
+                    return None;
+                }
+                Some(index)
+            } else {
+                None
+            };
+            for (index, &(role, child)) in node.children[..reached].iter().enumerate().rev() {
+                if Some(index) == unreached {
+                    continue;
+                }
                 let child_path = paths.len();
                 let bound =
                     append_role_bound(paths[path_key].2, role, paths[path_key].1.is_some())?;

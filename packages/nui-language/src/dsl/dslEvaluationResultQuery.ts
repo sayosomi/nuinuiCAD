@@ -10,7 +10,7 @@ import { physicalSpanForLogicalRange, physicalToLogicalOffset, type LogicalState
 type Primitive = "number" | "boolean" | "string";
 type EvaluationValue = Extract<ScalarValue, { kind: Primitive }>;
 export type ScalarInspectionRole =
-  | { role: "operand" | "left" | "right" | "expression" }
+  | { role: "operand" | "left" | "right" | "expression" | "condition" | "then" | "else" }
   | { role: "argument"; index: number };
 
 type ScalarInspectionAddress = {
@@ -82,6 +82,11 @@ const inspectionChildren = (node: TypedScalarExpression): ChildNode[] | null => 
     case "unary": return [{ role: { role: "operand" }, node: node.operand }];
     case "binary": return [{ role: { role: "left" }, node: node.left }, { role: { role: "right" }, node: node.right }];
     case "group": return [{ role: { role: "expression" }, node: node.expression }];
+    case "valueIf": return [
+      { role: { role: "condition" }, node: node.condition },
+      { role: { role: "then" }, node: node.thenBranch },
+      { role: { role: "else" }, node: node.elseBranch }
+    ];
     case "call": {
       if (!node.target || node.args.length >= maxInspectionNodes) return null;
       const children: ChildNode[] = [];
@@ -143,6 +148,9 @@ const selectionForInitializer = (
         node.kind === "call" && token.kind === "literal" && token.literal.kind === "choice" &&
         token.literal.raw === node.name && sameSpan(token.literal.span, node.nameSpan);
       if (nameToken && local >= node.nameSpan.start && local < node.nameSpan.end) span = node.nameSpan;
+    } else if (node.kind === "valueIf" && token.kind === "literal" && token.literal.kind === "choice" &&
+        token.literal.raw === "if" && token.literal.span.start === node.span.start) {
+      span = token.literal.span;
     } else if (condition && node.kind === "geometryProperty" && token.kind === "geometryProperty") {
       if (sameSpan(token.span, node.span) && sameSpan(token.propertySpan, node.propertySpan) &&
           local >= node.propertySpan.start && local < node.propertySpan.end) span = node.propertySpan;
@@ -483,6 +491,14 @@ export const readDslScalarInspectionRows = (
     });
     const children = inspectionChildren(visit.node);
     if (!children) return null;
+    if (visit.node.kind === "valueIf") {
+      const condition = result.nodes[rows.length];
+      if (condition?.value.kind !== "boolean") return null;
+      const taken = children[condition.value.value ? 1 : 2]!;
+      visits.push({ ...taken, parent: visit, depth: visit.depth + 1 },
+        { ...children[0]!, parent: visit, depth: visit.depth + 1 });
+      continue;
+    }
     let reached = children.length;
     if (visit.node.kind === "binary" && (visit.node.operator === "&&" || visit.node.operator === "||")) {
       const left = result.nodes[rows.length]?.value;
