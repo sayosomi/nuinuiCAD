@@ -111,6 +111,29 @@ describe("#1838 S1 native reference spelling commands", () => {
     expect(mocks.notify).toHaveBeenCalledOnce();
   });
 
+  it("does not apply an explicit edit if focus leaves Source during the semantic read", async () => {
+    const h = host();
+    h.peek.mockImplementationOnce(() => {
+      mocks.active = undefined;
+      return h.session;
+    });
+    await mocks.commands.get(referenceSpellingCommandId.shorten)!();
+    expect(h.peek).toHaveBeenCalledOnce();
+    expect(h.document.getText()).toBe(h.initial);
+    expect(h.edit).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry or claim a replacement when the native editor refuses its edit", async () => {
+    const h = host();
+    h.edit.mockResolvedValueOnce(false);
+    await mocks.commands.get(referenceSpellingCommandId.shorten)!();
+    expect(h.edit).toHaveBeenCalledOnce();
+    expect(h.replace).not.toHaveBeenCalled();
+    expect(h.document.getText()).toBe(h.initial);
+    expect(mocks.notify).toHaveBeenCalledOnce();
+  });
+
   it("makes no edit or sync for read-only, missing or mismatched analysis, or unsupported positions", async () => {
     const h = host();
     const run = mocks.commands.get(referenceSpellingCommandId.shorten)!;
