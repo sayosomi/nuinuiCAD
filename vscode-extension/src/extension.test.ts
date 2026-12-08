@@ -507,6 +507,8 @@ vi.mock("vscode", () => {
       showErrorMessage: mocks.showErrorMessage,
       showWarningMessage: mocks.showWarningMessage,
       showInformationMessage: mocks.showInformationMessage,
+      withProgress: async (_options: unknown, run: (progress: unknown, token: { isCancellationRequested: boolean }) => Promise<unknown>) =>
+        run(undefined, { isCancellationRequested: false }),
       showQuickPick: mocks.showQuickPick,
       showInputBox: mocks.showInputBox,
       showSaveDialog: mocks.showSaveDialog,
@@ -627,6 +629,7 @@ vi.mock("vscode", () => {
     CodeAction: class {
       constructor(readonly title: string, readonly kind: string) {}
     },
+    ProgressLocation: { Notification: 15 },
     CodeActionTriggerKind: { Invoke: 1, Automatic: 2 },
     CodeActionKind: {
       QuickFix: "quickfix",
@@ -19837,4 +19840,130 @@ it("#1950 consumes real ordered Rust execution histories and preserves nested sh
       expect(readDslEvaluationResult(chosen, { ...result, computedScalarBindingVersions: history })).toBeNull();
     }
   } finally { await client.dispose(); }
+});
+
+it("#1624 measures native Source/Canvas work separately from explicit conversion", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1624-work-"));
+  const path = join(folder, "pattern.nui");
+  const source = "nui 1\npoint Corner = coordinate(x: 3, y: 4)\nline Edge = segment(start: (0, 0), end: Corner)\n";
+  const document = documentFor(path, `file://${path}`, source);
+  document.languageId = "nui";
+  const raw = document.getText;
+  document.getText = (range?: vscode.Range) => range
+    ? raw().slice(document.offsetAt(range.start), document.offsetAt(range.end))
+    : raw();
+  const editor = editorFor(document);
+  const at = document.positionAt(source.indexOf("Corner"));
+  editor.selection = { anchor: at, active: at, start: at, end: at };
+  editor.selections = [editor.selection];
+  const native = document as unknown as vscode.TextDocument;
+  const compiles: Array<{ candidate: boolean }> = [];
+  const work = () => ({
+    compiles: compiles.length,
+    candidateCompiles: compiles.filter(entry => entry.candidate).length,
+    sessions: observationInstrumentation.languageSessions.length,
+    rustRequests: mocks.rustProcesses.reduce((count, process) => count + process.request.mock.calls.length, 0)
+  });
+  const rows: Record<string, ReturnType<typeof work>> = {};
+  const since = (name: string, before: ReturnType<typeof work>) => {
+    const now = work();
+    rows[name] = {
+      compiles: now.compiles - before.compiles, candidateCompiles: now.candidateCompiles - before.candidateCompiles,
+      sessions: now.sessions - before.sessions, rustRequests: now.rustRequests - before.rustRequests
+    };
+  };
+  setDslCompilerEntryObserverForTest(text => compiles.push({ candidate: text.includes("const Corner: point") }));
+  let context: ReturnType<typeof setup> | undefined;
+  let rust: ReturnType<typeof createRustStdioParityClient> | undefined;
+  try {
+    await writeFile(path, source);
+    const beforeOpen = work();
+    context = setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+    const settled = () => vi.waitFor(() => expect(host?.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: "local", documentVersion: document.version
+    }));
+    await settled();
+    since("open", beforeOpen);
+    const beforeEdit = work();
+    document.setSourceText(source + "// normal edit\n");
+    document.version++;
+    emitDocumentChange(document);
+    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+    await settled();
+    since("editAndSelection", beforeEdit);
+    const compilerDiagnostics = mocks.diagnosticCollections.find(d => d.name === "nuinuiCAD");
+    expect(compilerDiagnostics?.entries.get(document.uri.toString())).toEqual([]);
+
+    const registration = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"));
+    const provider = registration!.provider as vscode.CodeActionProvider;
+    const listing = (triggerKind: vscode.CodeActionTriggerKind) => provider.provideCodeActions(
+      native, undefined as never,
+      { diagnostics: [], triggerKind, only: "refactor" as unknown as vscode.CodeActionKind },
+      { isCancellationRequested: false } as vscode.CancellationToken
+    ) as vscode.CodeAction[];
+    const isConversion = (action: vscode.CodeAction) =>
+      ["nuinuiCAD.convertGeometryToConst", "nuinuiCAD.convertConstToDrawableGeometry"].includes(action.command?.command ?? "");
+    const beforeListing = work();
+    const automatic = listing(vscode.CodeActionTriggerKind.Automatic);
+    const explicit = listing(vscode.CodeActionTriggerKind.Invoke);
+    for (const action of explicit) await provider.resolveCodeAction?.(action, { isCancellationRequested: false } as vscode.CancellationToken);
+    since("listingAndResolve", beforeListing);
+    const legacy = [
+      "nuinuiCAD.extractModule", "nuinuiCAD.inlineModuleInstance", "nuinuiCAD.replaceGeometryReferences",
+      "nuinuiCAD.convertPointToXYOffset", "nuinuiCAD.convertPointToAngleDistanceOffset"
+    ];
+    expect(automatic.map(action => action.command?.command)).toEqual(legacy);
+    expect(explicit.filter(action => !isConversion(action)).map(action => action.command?.command)).toEqual(legacy);
+
+    const beforeCanvas = work();
+    const panel = openPanelFor();
+    await messageHandlerFor(panel)({ type: "webviewReady" });
+    since("canvasOpen", beforeCanvas);
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "multiDocumentGraphPublication", status: "current",
+      graph: expect.objectContaining({ rootSource: expect.objectContaining({ normalizedSource: document.getText() }) })
+    }));
+    expect(editor.edit).not.toHaveBeenCalled();
+    for (const row of Object.values(rows)) expect(row.candidateCompiles).toBe(0);
+    expect(rows.listingAndResolve).toEqual({ compiles: 0, candidateCompiles: 0, sessions: 0, rustRequests: 0 });
+
+    if (process.env.NUI_1624_BASELINE !== "1") {
+      expect(explicit.filter(isConversion).map(action => action.command?.command))
+        .toEqual(["nuinuiCAD.convertGeometryToConst", "nuinuiCAD.convertConstToDrawableGeometry"]);
+      mocks.activeTextEditor = editor;
+      mocks.activeTabInput = new mocks.TabInputText(document.uri);
+      const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+      if (typeof binary !== "string" || !binary) throw new Error("missing Rust stdio binary");
+      rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+      mocks.evaluateRust = rust.evaluateInput;
+      const beforeCommand = work();
+      const command = explicit.find(isConversion)!.command!;
+      await commandHandlerFor(command.command)!(...command.arguments!);
+      since("explicitConversion", beforeCommand);
+      // Positive control: the instruments detect the deferred compiler and
+      // production Rust request once the conversion command runs.
+      expect(rows.explicitConversion?.candidateCompiles).toBe(1);
+      expect(rows.explicitConversion?.rustRequests).toBe(2);
+      expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+        undoStopBefore: true, undoStopAfter: true
+      });
+      expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+        { start: { line: 1, character: 0 }, end: { line: 1, character: "point Corner".length } },
+        "const Corner: point"
+      );
+    }
+    const evidencePath = process.env.NUI_1624_EVIDENCE_PATH;
+    if (evidencePath) await writeFile(evidencePath, JSON.stringify({
+      sourceHash: createHash("sha256").update(source).digest("hex"), rows
+    }));
+  } finally {
+    rust?.dispose();
+    setDslCompilerEntryObserverForTest();
+    try {
+      for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
 });

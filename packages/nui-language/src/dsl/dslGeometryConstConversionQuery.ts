@@ -1,0 +1,363 @@
+import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
+import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
+import type { TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
+import { compileDslDocument } from "./dslDocument";
+import type { LastGoodDslDocument } from "../document/canonicalDocument";
+import type { DslDiagnostic } from "./dslTypes";
+import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "./dslSemanticOccurrenceIndex";
+import { parseDslConstructionInvocation } from "./dslCallParser";
+import { constructionFor, constructionSpecsFor, type DslConstructionSpec } from "./dslConstructions";
+import type { CompiledDslDocument } from "./dslDocument";
+import type { DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
+
+export type GeometryConstConversionDirection = "to-const" | "to-drawable";
+
+export type GeometryConstConversionHeader = {
+  statementIndex: number;
+  statementId: string;
+  construction: string;
+  from: number;
+  to: number;
+  expectedText: string;
+  newText: string;
+};
+
+const oneRange = (span: DslPhysicalSpan | null | undefined, source: SourceSnapshot) => {
+  const range = span?.segments.length === 1 && span.sourceRevision === source.sourceRevision
+    ? span.segments[0] : undefined;
+  return range && range.from >= 0 && range.from < range.to && range.to <= source.normalizedSource.length
+    ? range : null;
+};
+
+const acceptedSpec = (spec: DslConstructionSpec | null): spec is DslConstructionSpec & {
+  category: "point" | "line" | "arc" | "curve";
+  pureValueInterface: "point" | "line" | "path";
+} => !!spec?.pureValueInterface && (
+  spec.category === "point" || spec.category === "line" || spec.category === "arc" || spec.category === "curve"
+);
+
+// This is an edit proposal, not admission to write. The exact candidate still
+// needs semantic, diagnostic and Rust runtime proofs.
+export const proposeGeometryConstConversionHeader = (
+  source: SourceSnapshot,
+  compiled: CompiledDslDocument,
+  caretOffset: number,
+  direction: GeometryConstConversionDirection
+): GeometryConstConversionHeader | null => {
+  const text = source.normalizedSource;
+  if (!Number.isSafeInteger(caretOffset) || caretOffset < 0 || caretOffset > text.length || text.includes("\r") ||
+    !compiled.document || !compiled.statementMap || compiled.majorVersion !== 1 ||
+    compiled.spans.sourceMap.source !== text || compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return null;
+  const owners = compiled.statements.flatMap((statement, index) =>
+    statement.sourceRevision === source.sourceRevision &&
+      statement.physicalSpan.segments.some(segment => segment.from <= caretOffset && caretOffset < segment.to)
+      ? [{ statement, index }] : []
+  );
+  if (owners.length !== 1) return null;
+  const { statement, index } = owners[0]!;
+  const statementId = compiled.statementMap.statementIdByStatementIndex?.get(index);
+  if (!statementId || statement.opensBlock || statement.layerReference || statement.modifierNames?.length) return null;
+  const keyword = oneRange(statement.keywordPhysicalSpan, source);
+  const name = oneRange(statement.namePhysicalSpan, source);
+  if (!keyword || !name || keyword.to >= name.from ||
+    !/^[\t ]+$/.test(text.slice(keyword.to, name.from)) || text.slice(name.from, name.to) !== statement.name) return null;
+  const separator = text.slice(keyword.to, name.from);
+  let spec: DslConstructionSpec | null;
+  let to: number;
+  let newText: string;
+  if (direction === "to-const") {
+    if (statement.kind !== "element" || statement.extractPart || statement.exported ||
+      text.slice(keyword.from, keyword.to) !== statement.category) return null;
+    spec = constructionFor(statement.category, statement.construction);
+    if (!acceptedSpec(spec) || spec.elementType !== statement.type) return null;
+    to = name.to;
+    newText = `const${separator}${statement.name}: ${spec.pureValueInterface}`;
+  } else {
+    if (statement.kind !== "typedDeclaration" || statement.exported ||
+      text.slice(keyword.from, keyword.to) !== "const" || !statement.valueType) return null;
+    const annotation = oneRange(statement.payloadPhysicalSpans?.type, source);
+    if (!annotation || annotation.from < name.to ||
+      !/^[\t ]*:[\t ]*$/.test(text.slice(name.to, annotation.from))) return null;
+    const parsed = parseDslConstructionInvocation(statement.initializer);
+    if (!parsed.invocation || parsed.invocation.callSpan.end !== statement.initializer.trimEnd().length - 1) return null;
+    const specs = constructionSpecsFor(parsed.invocation.construction)
+      .filter(acceptedSpec).filter(candidate => candidate.pureValueInterface === statement.valueType?.kind);
+    if (specs.length !== 1) return null;
+    spec = specs[0]!;
+    if (parseDslConstructionInvocation(statement.initializer, { spec }).diagnostics.length) return null;
+    to = annotation.to;
+    newText = `${spec.category}${separator}${statement.name}`;
+  }
+  return {
+    statementIndex: index,
+    statementId,
+    construction: spec.construction,
+    from: keyword.from,
+    to,
+    expectedText: text.slice(keyword.from, to),
+    newText
+  };
+};
+
+export type GeometryConstConversionSemanticCandidate = {
+  header: GeometryConstConversionHeader;
+  proposedSource: string;
+  before: LastGoodDslDocument;
+  candidate: LastGoodDslDocument;
+  drawableId: string;
+  valueKey: string;
+  affectedStatementIndices: ReadonlySet<number>;
+};
+
+export type GeometryConstConversionSemanticResult =
+  | { status: "candidate"; change: GeometryConstConversionSemanticCandidate }
+  | { status: "rejected"; reason: "unsupported-or-stale" | "candidate-unavailable" | "semantic-proof-failed" };
+
+const exactDocument = (compiled: CompiledDslDocument | null): compiled is LastGoodDslDocument =>
+  !!(compiled?.document && compiled.majorVersion === 1 && compiled.statementMap && compiled.typedDependencyGraph && compiled.sourceLexicalNamespace);
+
+const mapHeaderRange = (range: { from: number; to: number }, edit: GeometryConstConversionHeader) => {
+  if (range.to <= edit.from) return range;
+  if (range.from < edit.to) return null;
+  const shift = edit.newText.length - edit.expectedText.length;
+  return { from: range.from + shift, to: range.to + shift };
+};
+
+const keepDiagnosticKeys = (
+  compiled: LastGoodDslDocument, affected: ReadonlySet<number>, edit: GeometryConstConversionHeader | null
+): string[] | null => {
+  const result: string[] = [];
+  const revision = compiled.spans.sourceMap.sourceRevision;
+  const spanKey = (span: DslPhysicalSpan | undefined) => {
+    if (!span || span.sourceRevision !== revision || !span.segments.length) return null;
+    const ranges = span.segments.map(range => edit ? mapHeaderRange(range, edit) : range);
+    return ranges.every(Boolean) ? ranges : null;
+  };
+  for (const diagnostic of [...compiled.diagnostics, ...(compiled.bindingIssueDiagnostics ?? [])]) {
+    const { physicalSpan, bindingId, elementId, navigationTarget } = diagnostic;
+    const span = spanKey(physicalSpan);
+    if (!span || !physicalSpan) return null;
+    const owners = compiled.statements.flatMap((statement, index) =>
+      physicalSpan.segments.every(seg => statement.physicalSpan.segments.some(owner =>
+        owner.from <= seg.from && owner.to >= seg.to)) ? [index] : []);
+    if (owners.length !== 1) return null;
+    const owner = owners[0]!;
+    const statement = compiled.statements[owner]!;
+    const id = compiled.statementMap.statementIdByStatementIndex?.get(owner);
+    if (!id || (diagnostic.severity === "error" && affected.has(owner)) ||
+      (diagnostic.statementIndex !== undefined && diagnostic.statementIndex !== owner) ||
+      (elementId && compiled.statementMap.elementIdByStatementIndex.get(owner) !== elementId)) return null;
+    let occurrence: number | undefined;
+    if (bindingId) {
+      const analysis = compiled.bindingAnalysis;
+      if (!analysis || analysis.catalog.bindingsById.get(bindingId)?.statementIndex !== owner) return null;
+      const issues = analysis.issues.filter(issue =>
+        issue.bindingId === bindingId && issue.code === diagnostic.code);
+      if (issues.length) {
+        const matched = issues.filter(issue => {
+          if (!issue.span) return false;
+          const exact = exactPhysicalSpan(compiled.spans, statement, issue.span);
+          return exact && JSON.stringify(exact.segments) === JSON.stringify(physicalSpan.segments);
+        });
+        if (matched.length !== 1) return null;
+        const origin = matched[0]!.origin;
+        if (origin.kind === "reference") {
+          if (origin.reference.fromBindingId !== bindingId) return null;
+          occurrence = origin.reference.occurrenceIndex;
+        }
+      }
+    }
+    const related = diagnostic.relatedInformation?.map(info => ({
+      message: info.message, presentation: info.presentation, span: spanKey(info.physicalSpan)
+    }));
+    if (related?.some(info => !info.span)) return null;
+    const navigation = navigationTarget?.kind === "sourceSpan"
+      ? { kind: navigationTarget.kind, span: spanKey(navigationTarget.physicalSpan) }
+      : navigationTarget;
+    if (navigation?.kind === "sourceSpan" && !navigation.span) return null;
+    const stable: Partial<DslDiagnostic> = {
+      code: diagnostic.code, severity: diagnostic.severity, presentation: diagnostic.presentation,
+      message: diagnostic.message, bindingId, elementId, propertyKey: diagnostic.propertyKey,
+      expectedType: diagnostic.expectedType, actualType: diagnostic.actualType, exactSpanOnly: diagnostic.exactSpanOnly
+    };
+    result.push(JSON.stringify([id, span, stable, occurrence, related, navigation]));
+  }
+  return result.sort();
+};
+
+const closure = (compiled: LastGoodDslDocument, start: number) => {
+  const graph = compiled.typedDependencyGraph!;
+  // Only consumers of the converted declaration are affected. Include their
+  // prerequisites, without then treating unrelated sibling users as consumers.
+  const expand = (roots: ReadonlySet<number>, outward: boolean) => {
+    const adjacency = new Map<number, Set<number>>();
+    for (const edge of graph.edges) {
+      const a = outward ? edge.to.statementIndex : edge.from.statementIndex;
+      const b = outward ? edge.from.statementIndex : edge.to.statementIndex;
+      if (a === b) continue;
+      const neighbors = adjacency.get(a) ?? new Set<number>();
+      neighbors.add(b);
+      adjacency.set(a, neighbors);
+    }
+    const visited = new Set(roots);
+    for (const owner of visited) for (const next of adjacency.get(owner) ?? []) visited.add(next);
+    return visited;
+  };
+  return expand(expand(new Set([start]), true), false);
+};
+
+const graphKeys = (compiled: LastGoodDslDocument, target: number, drawableId: string, valueKey: string, affected: ReadonlySet<number>): string[] | null => {
+  const graph = compiled.typedDependencyGraph!;
+  if (graph.transformationPlans.some(plan => plan.ownerIds.includes(drawableId)) ||
+    graph.cycles.some(cycle => cycle.statementIndices.some(i => affected.has(i)))) return null;
+  const ownsTarget = (ep: TypedDependencyEndpoint) => ep.statementIndex === target && (
+    (ep.kind === "element" && ep.id === drawableId) ||
+    (ep.kind === "geometry-value" && ep.id === valueKey) ||
+    (ep.kind === "geometry-stage" && ep.ownerId === drawableId &&
+      ep.occurrenceIndex === undefined && ep.stagePath.length === 1 &&
+      (ep.stagePath[0] === "base" || ep.stagePath[0] === "final"))
+  );
+  const result: string[] = [];
+  for (const e of graph.edges) {
+    if (e.reason && affected.has(e.from.statementIndex)) return null;
+    const ownFrom = ownsTarget(e.from);
+    const ownTo = ownsTarget(e.to);
+    if (ownFrom && ownTo && !e.activation && e.kind === "geometry" && !e.reason) continue;
+    if ((e.from.statementIndex === target && !ownFrom) || (e.to.statementIndex === target && !ownTo)) return null;
+    if (ownTo && e.to.kind === "geometry-stage" && e.to.stagePath[0] !== "final") return null;
+    result.push(JSON.stringify([e.kind, ownFrom ? "target" : e.from, ownTo ? "target" : e.to,
+      e.reason, e.requiredness, e.activation]));
+  }
+  return result.sort();
+};
+
+const preservesSavedGraph = (before: LastGoodDslDocument, after: LastGoodDslDocument) => {
+  const oldGraph = before.moduleRuntimeContext?.graph;
+  const graph = after.moduleRuntimeContext?.graph;
+  if (!oldGraph || !graph) return oldGraph === graph;
+  if (!oldGraph.valid || !graph.valid || oldGraph.rootDocumentId !== graph.rootDocumentId ||
+      oldGraph.nodes.size !== graph.nodes.size || oldGraph.edges.length !== graph.edges.length) return false;
+  for (const [id, node] of oldGraph.nodes) {
+    if (id !== oldGraph.rootDocumentId && graph.nodes.get(id) !== node) return false;
+  }
+  const catalogKeys = (current: typeof graph) => {
+    const root = current.nodes.get(current.rootDocumentId);
+    if (!root?.publicApi.valid) return null;
+    return [...root.publicApi.publicEntriesByName].map(([name, entry]) => JSON.stringify([
+      name, entry.family, entry.identity, entry.reExportPath.map(location => location.source.documentId)
+    ])).sort();
+  };
+  const oldKeys = catalogKeys(oldGraph), keys = catalogKeys(graph);
+  return oldKeys !== null && keys !== null && JSON.stringify(oldKeys) === JSON.stringify(keys);
+};
+
+/** Proves the compiler boundary only. The caller must still obtain the
+ * independent Rust geometry/error proof against both artifacts before editing. */
+export const verifyGeometryConstConversionSemantics = (
+  source: SourceSnapshot,
+  compiled: CompiledDslDocument,
+  caretOffset: number,
+  direction: GeometryConstConversionDirection
+): GeometryConstConversionSemanticResult => {
+  const edit = proposeGeometryConstConversionHeader(source, compiled, caretOffset, direction);
+  if (!edit || !exactDocument(compiled)) return { status: "rejected", reason: "unsupported-or-stale" };
+  const proposedSource = source.normalizedSource.slice(0, edit.from) + edit.newText +
+    source.normalizedSource.slice(edit.to);
+  const revision = source.sourceRevision + 1;
+  const ids = compiled.statementMap.statementIdByStatementIndex;
+  if (!Number.isSafeInteger(revision) || !ids ||
+    (!compiled.moduleRuntimeContext && compiled.statements.some(s => s.kind === "import" || s.kind === "fileReExport"))) {
+    return { status: "rejected", reason: "candidate-unavailable" };
+  }
+  const after = compiled.moduleRuntimeContext
+    ? compileSourceSemanticRenameCandidate(proposedSource, compiled)
+    : compileDslDocument(proposedSource, { assignedStatementIds: ids, sourceRevision: revision });
+  if (!exactDocument(after) || after.spans.sourceMap.sourceRevision !== revision ||
+      after.spans.sourceMap.source !== proposedSource ||
+      after.statements.length !== compiled.statements.length ||
+      [...ids].some(([i, id]) => after.statementMap.statementIdByStatementIndex?.get(i) !== id)) {
+    return { status: "rejected", reason: "candidate-unavailable" };
+  }
+  const reject = { status: "rejected", reason: "semantic-proof-failed" } as const;
+  if (!preservesSavedGraph(compiled, after)) return reject;
+  const outputOwners = (doc: LastGoodDslDocument) => JSON.stringify([
+    doc.document.layouts, doc.document.printOutputs, doc.document.svgOutputs
+  ]);
+  if (outputOwners(compiled) !== outputOwners(after)) return reject;
+  const index = edit.statementIndex;
+  const drawable = direction === "to-const" ? compiled : after;
+  const constant = direction === "to-const" ? after : compiled;
+  const drawableId = drawable.statementMap.elementIdByStatementIndex.get(index);
+  const immutable = constant.geometryValueProgram?.filter(entry => entry.sourceStatementId === edit.statementId);
+  if (!drawableId || immutable?.length !== 1 || immutable[0]!.occurrence.instancePath.length ||
+    constant.statementMap.elementIdByStatementIndex.has(index)) return reject;
+  const valueKey = geometryValueOccurrenceKey(immutable[0]!.occurrence);
+  const counterpart = proposeGeometryConstConversionHeader(
+    { normalizedSource: proposedSource, sourceRevision: revision }, after,
+    edit.from, direction === "to-const" ? "to-drawable" : "to-const"
+  );
+  if (!counterpart || counterpart.statementId !== edit.statementId || counterpart.construction !== edit.construction) return reject;
+  const affected = new Set([...closure(compiled, index), ...closure(after, index)]);
+  const beforeGraph = graphKeys(compiled, index, drawableId, valueKey, affected);
+  const afterGraph = graphKeys(after, index, drawableId, valueKey, affected);
+  if (!beforeGraph || !afterGraph || JSON.stringify(beforeGraph) !== JSON.stringify(afterGraph)) return reject;
+  const beforeDiagnostics = keepDiagnosticKeys(compiled, affected, edit);
+  const afterDiagnostics = keepDiagnosticKeys(after, affected, null);
+  if (!beforeDiagnostics || !afterDiagnostics || JSON.stringify(beforeDiagnostics) !== JSON.stringify(afterDiagnostics)) return reject;
+
+  // The existing drawable occurrence index does not emit polyline point
+  // array slots. Prove the same ordered point owners using the compiler's
+  // drawable points and immutable program, then reconcile only those omitted
+  // const references inside this exact initializer. Never ignore consumers.
+  const polylineOmissions = new Set<string>();
+  const drawableElement = drawable.document.elements.find(element => element.id === drawableId);
+  const program = immutable[0]!.construction;
+  if (drawableElement?.type === "polyline" && program.kind === "polyline") {
+    const owner = constant.statements[index];
+    const initial = owner?.payloadPhysicalSpans?.initializer?.segments;
+    const constantReferences = createDslSemanticOccurrenceIndex(constant, constant.bindingAnalysis).occurrences
+      .filter(ref => ref.kind === "reference" && initial?.some(segment => ref.from >= segment.from && ref.to <= segment.to));
+    const drawableOwner = drawable.statements[index];
+    const points = drawableOwner?.payloadPhysicalSpans?.points?.segments;
+    const drawableReferences = createDslSemanticOccurrenceIndex(drawable, drawable.bindingAnalysis).occurrences
+      .filter(ref => ref.kind === "reference" && points?.some(segment => ref.from >= segment.from && ref.to <= segment.to));
+    if (points?.length && !drawableReferences.length && program.points.length === drawableElement.points.length) {
+      const references: string[] = [];
+      for (const [slot, point] of drawableElement.points.entries()) {
+        const counterpart = program.points[slot];
+        if (point.mode === "reference" && counterpart?.kind === "target" &&
+          "statementId" in counterpart.target && counterpart.target.statementId === point.pointId &&
+          counterpart.target.stagePath?.length === 1 && counterpart.target.stagePath[0] === "final") references.push(point.pointId);
+        else if (point.mode !== "coordinate" || counterpart?.kind !== "coordinate") return reject;
+      }
+      if (references.length === constantReferences.length && references.every((id, slot) => {
+        const reference = constantReferences[slot];
+        return reference?.identity.kind === "element" && reference.identity.elementId === id;
+      })) {
+        for (const ref of constantReferences) polylineOmissions.add(`${ref.from}:${ref.to}`);
+      }
+    }
+  }
+  const references = (doc: LastGoodDslDocument, map: boolean) => {
+    const occurrences = createDslSemanticOccurrenceIndex(doc, doc.bindingAnalysis).occurrences;
+    const refs: string[] = [];
+    for (const ref of occurrences) {
+      if (doc === constant && ref.kind === "reference" && polylineOmissions.has(`${ref.from}:${ref.to}`)) continue;
+      const isTarget = (ref.identity.kind === "element" && ref.identity.elementId === drawableId) ||
+        (ref.identity.kind === "module" && ref.identity.target.kind === "moduleSource" &&
+          ref.identity.target.statementId === edit.statementId);
+      if (isTarget && ref.kind === "declaration") continue;
+      const range = map ? mapHeaderRange(ref, edit) : ref;
+      if (!range) return null;
+      refs.push(JSON.stringify([range.from, range.to, ref.kind, isTarget ? "target" : dslSemanticIdentityKey(ref.identity)]));
+    }
+    return refs.sort();
+  };
+  const beforeRefs = references(compiled, true);
+  const afterRefs = references(after, false);
+  if (!beforeRefs || !afterRefs || JSON.stringify(beforeRefs) !== JSON.stringify(afterRefs)) return reject;
+  return { status: "candidate", change: {
+    header: edit, proposedSource, before: compiled, candidate: after, drawableId, valueKey, affectedStatementIndices: affected
+  } };
+};

@@ -191,3 +191,10 @@ export * as dslDocument from "./dsl/dslDocument";
 export * as builtinFunctions from "./scalars/builtinFunctions";
 
 export * from "./dsl/dslEvaluationResultQuery";
+
+export {
+  verifyGeometryConstConversionSemantics,
+  type GeometryConstConversionDirection,
+  type GeometryConstConversionSemanticCandidate,
+  type GeometryConstConversionSemanticResult
+} from "./dsl/dslGeometryConstConversionQuery";

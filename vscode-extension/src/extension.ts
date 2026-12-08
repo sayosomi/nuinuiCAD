@@ -122,6 +122,7 @@ import {
   revalidateOutputPreviewGraphAuthority,
   type VscodeReferencePickCanvasEndpoint
 } from "./referencePickCommandFeature";
+import { registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
 import { registerVscodeReferenceSpellingFeature } from "./referenceSpellingCommandFeature";
 import { registerVscodeGeometryReferenceRetargetFeature } from "./geometryReferenceRetargetCommandFeature";
 import {
@@ -5175,6 +5176,40 @@ export const activate = (
     },
     displayLanguageFor: extensionDisplayLanguage
   });
+  const geometryConstConversionFeature = registerVscodeGeometryConstConversionFeature({
+    activeSourceEditor: activeNuiTextEditorForCommand,
+    displayLanguageFor: extensionDisplayLanguage,
+    transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
+    readAuthority: document => {
+      const host = activeVscodeMultiDocumentHost();
+      const session = openDocumentAnalysis.peek(document);
+      const version = document.version;
+      const raw = document.getText();
+      const state = host?.diagnosticsStateFor(document);
+      if (!host || !session || session.getSource() !== raw || state?.status !== "current" ||
+        state.documentVersion !== version || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
+      const sourceRevision = session.getSourceRevision();
+      const graph = state.owner === "multi-document" ? state.snapshot : undefined;
+      const compiled = graph ? graph.compiled : currentCompiledSemanticSnapshotFor(session)?.compiled;
+      if (!compiled || compiled.spans.sourceMap.source !== normalizedSourceFor(raw) ||
+        compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
+        (graph && !compiled.moduleRuntimeContext)) return null;
+      const isCurrent = () => {
+        if (activeVscodeMultiDocumentHost() !== host || openDocumentAnalysis.peek(document) !== session ||
+          document.version !== version || session.getSource() !== raw || session.getSourceRevision() !== sourceRevision ||
+          compilerFailuresByDocument.get(document)?.documentVersion === version) return false;
+        const current = host.diagnosticsStateFor(document);
+        if (current.status !== "current" || current.documentVersion !== version ||
+          current.rootGeneration !== state.rootGeneration || current.owner !== state.owner) return false;
+        return graph ? current.owner === "multi-document" && current.snapshot === graph
+          : currentCompiledSemanticSnapshotFor(session)?.compiled === compiled;
+      };
+      return {
+        compiled, sourceRevision, isCurrent,
+        savedDependenciesAreCurrent: async () => graph ? host.isSavedGraphSnapshotCurrent(document, graph) : true
+      };
+    }
+  });
   const refactorCodeActionProvider = vscode.languages.registerCodeActionsProvider(
     nuiRefactorCodeActionSelector,
     createNuiRefactorCodeActionProvider({
@@ -5601,6 +5636,7 @@ export const activate = (
     referencePickFeature,
     geometryReferenceRetargetFeature,
     referenceSpellingFeature,
+    geometryConstConversionFeature,
     refactorCodeActionProvider,
     sourceValueStepFeature,
     showEvaluationResultFeature,

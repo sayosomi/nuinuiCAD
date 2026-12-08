@@ -1,4 +1,6 @@
 {
+  "command.convertGeometryToConst.title": "constに変換",
+  "command.convertConstToDrawableGeometry.title": "描画ジオメトリに変換",
   "extension.description": "VS Code で洋裁パターンを製図するための 2D パラメトリック CAD です。",
   "submenu.sourceContext": "nuinuiCAD",
   "submenu.convert": "変換",

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   activeEditor: undefined as vscode.TextEditor | undefined,
   registerCommand: vi.fn(),
   showErrorMessage: vi.fn(),
+  showInformationMessage: vi.fn(),
   showQuickPick: vi.fn(),
   applyEdit: vi.fn(),
   writeFile: vi.fn(),
@@ -93,6 +94,9 @@ vi.mock("vscode", () => {
     window: {
       get activeTextEditor() { return mocks.activeEditor; },
       showErrorMessage: mocks.showErrorMessage,
+      showInformationMessage: mocks.showInformationMessage,
+      withProgress: async (_options: unknown, run: (progress: unknown, token: { isCancellationRequested: boolean }) => Promise<unknown>) =>
+        run(undefined, { isCancellationRequested: false }),
       showQuickPick: mocks.showQuickPick,
       onDidChangeActiveTextEditor: () => disposable(),
       onDidChangeTextEditorSelection: () => disposable()
@@ -160,6 +164,7 @@ vi.mock("vscode", () => {
     Hover: class { constructor(readonly contents: { value: string }, readonly range: Range) {} },
     CompletionItemKind: { Property: 1, Function: 2, Value: 3 },
     env: { language: "en" },
+    ProgressLocation: { Notification: 15 },
     Location,
     WorkspaceEdit,
     FileSystemError
@@ -202,9 +207,12 @@ import {
   type VscodeMultiDocumentHostOptions,
   type VscodeMultiDocumentSemanticRootCompiler
 } from "./multiDocumentHost";
+import { geometryConstConversionCommands, registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
+import { proveGeometryConstConversion } from "../../src/geometry/geometryConstConversionProof";
+import { verifyGeometryConstConversionSemantics } from "@nuinuicad/nui-language";
 import { createNuiDefinitionProvider } from "./definitionProvider";
 import { registerVscodeGeometryReferenceRetargetFeature } from "./geometryReferenceRetargetCommandFeature";
 import { createNuiReferenceProvider } from "./referenceProvider";
@@ -306,7 +314,7 @@ const latestCurrentPublicationFor = (documentUri: string) => {
 
 afterEach(() => {
   mocks.activeEditor = undefined;
-  for (const mock of [mocks.registerCommand, mocks.showErrorMessage, mocks.showQuickPick, mocks.applyEdit, mocks.writeFile]) {
+  for (const mock of [mocks.registerCommand, mocks.showErrorMessage, mocks.showInformationMessage, mocks.showQuickPick, mocks.applyEdit, mocks.writeFile]) {
     mock.mockReset();
   }
   mocks.textDocuments = [];
@@ -8090,3 +8098,139 @@ it.each([1,2,3,4])("#1490 R%i complete saved-workspace reverse discovery preserv
   expect(actual).toEqual(expected);expect(mocks.findFiles).toHaveBeenCalledWith("**/*.nui");
  }finally{host.dispose();}
 },30000);
+
+it("#1624 proves both conversions on the same saved Marker graph and rejects changed dependency bytes", async () => {
+  const dependencyPath = "/workspace/conversion-library.nui";
+  const initial = [
+    "nui 1", "export module Marker(base: point) {",
+    "  export point Tip = offset(from: base, dx: 10, dy: 0)", "}"
+  ].join("\n");
+  const source = [
+    "nui 1", 'import "./conversion-library.nui" as lib',
+    "point A = coordinate(x: 3, y: 4)", "instance B = lib::Marker(base: A)",
+    "point C = offset(from: B::Tip, dx: 0, dy: 10)"
+  ].join("\n");
+  const root = documentFor("/workspace/conversion-root.nui", source);
+  mocks.files.set(dependencyPath, encoder.encode(initial));
+  mocks.textDocuments = [root];
+  const host = createVscodeModuleMultiDocumentHost();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("missing Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  host.start();
+  try {
+    const doc = root as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(doc)).toMatchObject({ status: "current", owner: "multi-document" }));
+    const state = host.diagnosticsStateFor(doc);
+    if (state.status !== "current" || state.owner !== "multi-document" || !state.snapshot.compiled) throw new Error("missing graph");
+    const { snapshot } = state;
+    const compiled = snapshot.compiled;
+    if (!compiled) throw new Error("missing graph compiler result");
+    const fresh = () => host.isSavedGraphSnapshotCurrent(doc, snapshot);
+    expect(await fresh()).toBe(true);
+    const revision = compiled.spans.sourceMap.sourceRevision;
+    const before = { normalizedSource: source, sourceRevision: revision };
+    const result = verifyGeometryConstConversionSemantics(before, compiled, source.indexOf("A ="), "to-const");
+    expect(result.status, JSON.stringify(result.status === "rejected" ? result : {})).toBe("candidate");
+    if (result.status !== "candidate") return;
+    const candidate = result.change;
+    expect(candidate.candidate.moduleRuntimeContext?.graph.rootSource.sourceRevision).toBe(revision + 1);
+    expect(candidate.proposedSource).toBe(source.replace("point A =", "const A: point ="));
+    const reverse = verifyGeometryConstConversionSemantics(
+      { normalizedSource: candidate.proposedSource, sourceRevision: revision + 1 },
+      candidate.candidate, candidate.proposedSource.indexOf("A:"), "to-drawable"
+    );
+    expect(reverse.status).toBe("candidate");
+    if (reverse.status !== "candidate") return;
+    expect(reverse.change.proposedSource).toBe(source);
+    const libraryId = canonicalVscodeDocumentId(vscode.Uri.file(dependencyPath));
+    const library = candidate.before.moduleRuntimeContext?.documentFor(libraryId);
+    const tipStatement = library?.statements.findIndex(statement =>
+      initial.slice(statement.documentRange.from, statement.documentRange.to).trim().startsWith("export point Tip =")
+    );
+    const tipIdentity = tipStatement !== undefined && library?.statementIdByStatementIndex.get(tipStatement);
+    expect(tipIdentity).toBeTruthy();
+    for (const [proof, toConst] of [[candidate, true], [reverse.change, false]] as const) {
+      const outputs: Awaited<ReturnType<typeof rust.evaluateInput>>[] = [];
+      expect(await proveGeometryConstConversion(proof, async input => {
+        const payload = await rust.evaluateInput(input);
+        outputs.push(payload);
+        return payload;
+      }, () => true)).toEqual({ status: "proven" });
+      expect(outputs).toHaveLength(2);
+      for (const [payload, artifact, drawn] of [[outputs[0]!, proof.before, toConst], [outputs[1]!, proof.candidate, !toConst]] as const) {
+        expect(payload.errors).toEqual([]);
+        expect(payload.computedGeometry.find(item => item.name === "C")).toMatchObject({ kind: "point", x: 13, y: 14 });
+        const pointA = payload.computedGeometry.filter(item => item.name === "A");
+        const valueA = (payload.computedGeometryValues ?? []).filter(item =>
+          item.occurrence.sourceStatementId === proof.header.statementId && item.occurrence.instancePath.length === 0);
+        expect(pointA).toHaveLength(drawn ? 1 : 0);
+        expect(valueA).toHaveLength(drawn ? 0 : 1);
+        expect(drawn ? pointA[0] : valueA[0]?.value).toMatchObject({ kind: "point", x: 3, y: 4 });
+        const tip = payload.computedGeometry.find(item => {
+          const owner = sourceOwnerForRuntimeElementId(artifact, item.elementId);
+          return owner?.sourceDocumentId === libraryId && owner.sourceStatementId === tipIdentity;
+        });
+        expect(tip).toMatchObject({ kind: "point", x: 13, y: 4 });
+      }
+    }
+
+    const position = doc.positionAt(source.indexOf("A ="));
+    const selection = { active: position, anchor: position };
+    const edit = vi.fn(async () => true);
+    const editor = { document: doc, selection, selections: [selection], edit } as unknown as vscode.TextEditor;
+    const staleBytes = encoder.encode(initial.replace("dx: 10", "dx: 12"));
+    let rustRequests = 0;
+    const installedGraphIsCurrent = () => {
+      const current = host.diagnosticsStateFor(doc);
+      return current.status === "current" && current.owner === "multi-document" && current.snapshot === snapshot;
+    };
+    const freshnessChecks: Array<{ installedBefore: boolean; bytesCurrent: boolean }> = [];
+    const savedDependenciesAreCurrent = async () => {
+      const installedBefore = installedGraphIsCurrent();
+      const bytesCurrent = await fresh();
+      freshnessChecks.push({ installedBefore, bytesCurrent });
+      return bytesCurrent;
+    };
+    mocks.registerCommand.mockReturnValue({ dispose: vi.fn() });
+    const feature = registerVscodeGeometryConstConversionFeature({
+      activeSourceEditor: () => editor,
+      readAuthority: document => document === doc && installedGraphIsCurrent() ? {
+        compiled, sourceRevision: revision, isCurrent: installedGraphIsCurrent, savedDependenciesAreCurrent
+      } : null,
+      transport: async input => {
+        const payload = await rust.evaluateInput(input);
+        if (++rustRequests === 2) mocks.files.set(dependencyPath, staleBytes);
+        return payload;
+      }
+    });
+    try {
+      const invoke = mocks.registerCommand.mock.calls.find(([id]) => id === geometryConstConversionCommands["to-const"])?.[1];
+      expect(invoke).toBeTypeOf("function");
+      expect(await fresh()).toBe(true);
+      await invoke();
+      expect(rustRequests).toBe(2);
+      // The old graph stayed installed until the final byte check found
+      // and retired it. No file-watcher event was needed to prevent editing.
+      expect(freshnessChecks).toEqual([
+        { installedBefore: true, bytesCurrent: true },
+        { installedBefore: true, bytesCurrent: false }
+      ]);
+      expect(await fresh()).toBe(false);
+      expect(edit).not.toHaveBeenCalled();
+      expect(mocks.showInformationMessage).toHaveBeenLastCalledWith(
+        "Cannot verify current Source or dependencies. Check the document and try again."
+      );
+      await invoke();
+      expect(rustRequests).toBe(2); // Already stale at admission: no new evaluation.
+      expect(edit).not.toHaveBeenCalled();
+      expect(mocks.showInformationMessage).toHaveBeenCalledTimes(2);
+      expect(root.getText()).toBe(source);
+    } finally {
+      feature.dispose();
+    }
+  } finally {
+    rust.dispose();
+    host.dispose();
+  }
+});
