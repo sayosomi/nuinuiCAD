@@ -2597,6 +2597,8 @@ describe("VS Code production document lifecycle", () => {
     { gesture: "Enter after same-document caret move", useEnter: true, overlap: true, caretMove: true },
     { gesture: "polar button overlap", useEnter: false, overlap: true, polar: true },
     { gesture: "polar Enter after same-document split focus", useEnter: true, overlap: true, polar: true, caretMove: true, split: true },
+    { gesture: "polar Enter after native Canvas return", useEnter: true, overlap: true, polar: true, caretMove: true, nativeReturn: true },
+    { gesture: "native Canvas return after document invalidation", useEnter: true, overlap: true, nativeReturn: true, invalidate: "document" },
     { gesture: "cancel before delayed started acknowledgement", useEnter: true, overlap: true, holdStart: true },
     { gesture: "panel closes before delayed started acknowledgement", useEnter: true, overlap: true, holdStart: true, closeStart: "panel" },
     { gesture: "same URI reopens before delayed started acknowledgement", useEnter: true, overlap: true, holdStart: true, closeStart: "reopen" },
@@ -2606,7 +2608,7 @@ describe("VS Code production document lifecycle", () => {
     { gesture: "Esc retires Pick and restores Source", useEnter: true, overlap: true, cancel: true },
     { gesture: "source edit retires started Pick", useEnter: true, overlap: true, invalidate: "edit" },
     { gesture: "other text document retires started Pick", useEnter: true, overlap: true, invalidate: "document" }
-  ])("#1914 actual Host and Canvas confirmation: $gesture", async ({ useEnter, overlap, gesture, newlyOpened, caretMove, polar, split, holdStart, cancel, invalidate, derived, rendererLost, holdChecked, closeStart, checkedFirst, followRealFocus }) => {
+  ])("#1914 actual Host and Canvas confirmation: $gesture", async ({ useEnter, overlap, gesture, newlyOpened, caretMove, polar, split, holdStart, cancel, invalidate, derived, rendererLost, holdChecked, closeStart, checkedFirst, followRealFocus, nativeReturn }) => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1914-overlap-"));
     const path = join(folder, "convert.nui");
     const source = [
@@ -2658,6 +2660,7 @@ describe("VS Code production document lifecycle", () => {
     const errors: unknown[] = [];
     let panel: TestPanel | undefined;
     let mounted: ReturnType<typeof render> | undefined;
+    const documentFocus = nativeReturn ? vi.spyOn(window.document, "hasFocus").mockReturnValue(false) : undefined;
     try {
       await writeFile(path, source);
       mocks.evaluateRust = rust.evaluateInput;
@@ -2711,6 +2714,14 @@ describe("VS Code production document lifecycle", () => {
       mocks.activeTabInput = new mocks.TabInputText(doc.uri);
       await act(async () => { await (opening ?? command()); });
       await vi.waitFor(() => expect(useCadUiStore.getState().activePickModeSession).not.toBeNull());
+      if (documentFocus) {
+        await act(async () => {
+          documentFocus.mockReturnValue(true);
+          window.dispatchEvent(new FocusEvent("focus"));
+          await Promise.all([...jobs]);
+        });
+        expect(window.document.activeElement).toBe(viewport);
+      }
       expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
       const start = outgoing.find(m => m.type === "coordinatePointConversionStart");
       expect(start).toMatchObject({ origin: "source", canvasBasePick: true, documentVersion: 1 });
@@ -2818,7 +2829,7 @@ describe("VS Code production document lifecycle", () => {
       }
       expect(incoming.filter(m => m.type === "canvasCommit")).toHaveLength(0);
       expect(doc.getText()).toBe(source);
-      if (gesture === "Enter overlap") {
+      if (gesture === "Enter overlap" || nativeReturn) {
         const ready = incoming.find(m => m.type === "webviewAuthoritativeDocumentReady" && m.documentVersion === 1);
         expect(ready).toBeDefined();
         const count = outgoing.filter(m => m.type === "coordinatePointConversionStart").length;
@@ -2855,6 +2866,19 @@ describe("VS Code production document lifecycle", () => {
           await Promise.all([...jobs]);
         });
         expect(useCadUiStore.getState().activePickModeSession).toBeNull();
+        if (documentFocus) {
+          await act(async () => {
+            documentFocus.mockReturnValue(false);
+            viewport.blur();
+            window.dispatchEvent(new FocusEvent("blur"));
+            documentFocus.mockReturnValue(true);
+            window.dispatchEvent(new FocusEvent("focus"));
+            await Promise.all([...jobs]);
+          });
+          expect(window.document.activeElement).toBe(window.document.body);
+          fireEvent.keyDown(window.document.body, { key: "Enter" });
+          expect(incoming.filter(message => message.type === "canvasCommit")).toHaveLength(0);
+        }
         expect(focusReveals()).toHaveLength(1);
         expect(mocks.showTextDocument).toHaveBeenCalledTimes(oldShows);
         expect(editor.edit).not.toHaveBeenCalled();
@@ -2881,6 +2905,11 @@ describe("VS Code production document lifecycle", () => {
         if (caretMove) {
           const other = doc.positionAt(source.indexOf("Other"));
           await act(async () => {
+            if (documentFocus) {
+              documentFocus.mockReturnValue(false);
+              viewport.blur();
+              window.dispatchEvent(new FocusEvent("blur"));
+            }
             const sameDocumentEditor = split ? editorFor(doc) : editor;
             if (split) {
               mocks.activeTextEditor = sameDocumentEditor;
@@ -2896,12 +2925,41 @@ describe("VS Code production document lifecycle", () => {
           expect(useCadUiStore.getState().activePickModeSession?.draft).toEqual(draft);
         }
         mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
-        if (!followRealFocus) await act(async () => { viewport.focus(); });
+        if (documentFocus) {
+          expect(window.document.activeElement).toBe(window.document.body);
+          const explicitInput = window.document.createElement("input");
+          mounted.container.append(explicitInput);
+          try {
+            await act(async () => {
+              explicitInput.focus();
+              documentFocus.mockReturnValue(true);
+              window.dispatchEvent(new FocusEvent("focus"));
+              await Promise.all([...jobs]);
+            });
+            expect(window.document.activeElement).toBe(explicitInput);
+            expect(incoming.filter(message => message.type === "canvasCommit")).toHaveLength(0);
+            await act(async () => {
+              documentFocus.mockReturnValue(false);
+              explicitInput.blur();
+              window.dispatchEvent(new FocusEvent("blur"));
+              await Promise.all([...jobs]);
+            });
+          } finally {
+            explicitInput.remove();
+          }
+          expect(window.document.activeElement).toBe(window.document.body);
+          await act(async () => {
+            documentFocus.mockReturnValue(true);
+            window.dispatchEvent(new FocusEvent("focus"));
+            await Promise.all([...jobs]);
+          });
+          expect.soft(window.document.activeElement, "native Canvas return should restore viewport focus").toBe(viewport);
+        } else if (!followRealFocus) await act(async () => { viewport.focus(); });
         const keyboardTarget = window.document.activeElement;
         expect(keyboardTarget).not.toBeNull();
         if (followRealFocus) {
           expect.soft(keyboardTarget, "focus after the clicked row is removed").toBe(viewport);
-        } else expect(keyboardTarget).toBe(viewport);
+        } else if (!documentFocus) expect(keyboardTarget).toBe(viewport);
         await act(async () => {
           fireEvent.keyDown(keyboardTarget!, { key: "Enter" });
           await Promise.all([...jobs]);
@@ -2945,7 +3003,7 @@ describe("VS Code production document lifecycle", () => {
       expect(doc.getText()).toContain(derived ? "point Target = coordinate(x: 13, y: 24)" :
         overlap ? "point Other = coordinate(x: 16, y: 28)" : "point Other = coordinate(x: 80, y: 80)");
       if (overlap) expect(doc.getText()).toContain("line Use = segment(start: Target, end: Base)");
-      if (gesture === "Enter overlap") {
+      if (gesture === "Enter overlap" || nativeReturn) {
         const translated = doc.getText();
         for (const [bytes, reason] of [[source, 1], [translated, 2]] as const) {
           await act(async () => {
@@ -2966,6 +3024,7 @@ describe("VS Code production document lifecycle", () => {
       host.dispose();
       await rust.dispose();
       if (previousApi) setVscodeWebviewApi(previousApi);
+      documentFocus?.mockRestore();
       width.mockRestore(); height.mockRestore(); rect.mockRestore(); ctx.mockRestore();
       vi.unstubAllGlobals();
       await rm(folder, { recursive: true, force: true });

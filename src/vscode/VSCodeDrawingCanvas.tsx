@@ -1954,17 +1954,42 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ? coordinatePointConversionSession.requestId : null;
     const focusedConversionPickId = useRef<number | null>(null);
     useEffect(() => {
-      if (sourceConversionPickId === null) return;
-      const focus = () => {
-        const viewport = canvasFocusRef.current;
-        if (!viewport?.ownerDocument.hasFocus() || focusedConversionPickId.current === sourceConversionPickId ||
-            !isCoordinatePointConversionPickTarget(useCadUiStore.getState().activePointPickTarget)) return;
+      if (sourceConversionPickId === null || !isCoordinatePointConversionPickTarget(activePointPickTarget)) return;
+      const viewport = canvasFocusRef.current;
+      const owner = viewport?.ownerDocument;
+      const view = owner?.defaultView;
+      if (!viewport || !owner || !view) return;
+      const isCurrentPick = () => canvasFocusRef.current === viewport && viewport.isConnected &&
+        useCadUiStore.getState().activePointPickTarget === activePointPickTarget;
+      let blurred = false;
+      const focusInitially = () => {
+        if (!owner.hasFocus() || focusedConversionPickId.current === sourceConversionPickId || !isCurrentPick()) return;
         viewport.focus({ preventScroll: true });
-        if (viewport.ownerDocument.activeElement === viewport) focusedConversionPickId.current = sourceConversionPickId;
+        if (owner.activeElement === viewport) focusedConversionPickId.current = sourceConversionPickId;
       };
-      focus();
-      window.addEventListener("focus", focus);
-      return () => window.removeEventListener("focus", focus);
+      const onBlur = () => {
+        blurred = focusedConversionPickId.current === sourceConversionPickId && isCurrentPick();
+      };
+      const onFocus = () => {
+        const returning = blurred;
+        blurred = false;
+        if (focusedConversionPickId.current !== sourceConversionPickId) {
+          focusInitially();
+          return;
+        }
+        // On a real webview return, restore dropped focus only. An explicit
+        // input, ribbon button or other focused element keeps keyboard ownership.
+        if (returning && owner.hasFocus() && owner.activeElement === owner.body && isCurrentPick()) {
+          viewport.focus({ preventScroll: true });
+        }
+      };
+      focusInitially();
+      view.addEventListener("blur", onBlur);
+      view.addEventListener("focus", onFocus);
+      return () => {
+        view.removeEventListener("blur", onBlur);
+        view.removeEventListener("focus", onFocus);
+      };
     }, [canvasFocusRef, sourceConversionPickId, activePointPickTarget]);
 
     const conversionDraft = isCoordinatePointConversionPickTarget(activePointPickTarget) && activePickModeSession?.kind === "point"
