@@ -409,3 +409,55 @@ describe("Canvas layer presentation projection", () => {
     })).toEqual(new Set());
   });
 });
+
+it("#1601 keeps extract membership, Source dependencies and formal outputs independent from Canvas toggles", async () => {
+  const { isLastGoodDslDocument } = await import("@nuinuicad/nui-language/document");
+  const { evaluateElementsReference } = await import("../geometry/evaluationEngine");
+  const { buildEvaluationOptions } = await import("../geometry/productionEvaluationContext");
+  const { buildOutputPlan } = await import("../output/outputCore");
+  const source = [
+    "nui 1", "layer draft", "layer finish",
+    "group Placed {",
+    "  line Base in draft = segment(start: (0, 0), end: (10, 0))",
+    "  extract E in finish(source: Base, parts: [DraftPart in draft: start..end, FinishPart: start..end])",
+    "  path Use in finish = from(source: E::DraftPart)",
+    "}",
+    "layout Sheet {", "  place Placed(at: (0, 0))", "}",
+    "svg S(layout: Sheet, layers: [draft], margin: 0)",
+    "print P(layout: Sheet, layers: [finish], paper: a4, overlap: 0)"
+  ].join("\n");
+  const compiled = compile(source, "extract-layer");
+  expect(compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("expected exact compiled fixture");
+  const elements = compiled.document.elements;
+  const evaluation = evaluateElementsReference(elements, buildEvaluationOptions({
+    compiledDocument: compiled,
+    evaluationLimitIndex: undefined
+  }));
+  expect(evaluation.errors).toEqual([]);
+  const id = (name: string) => {
+    const element = elements.find(item => item.name === name);
+    if (!element) throw new Error(`missing ${name}`);
+    return element.id;
+  };
+  const base = id("Base"), draftPart = id("DraftPart"), finishPart = id("FinishPart"), dependent = id("Use");
+  expect(evaluation.computedGeometry.get(dependent)).toMatchObject({ length: 10 });
+  const planIds = () => [compiled.document!.svgOutputs[0]!, compiled.document!.printOutputs[0]!].map(output =>
+    buildOutputPlan({ compiledDocument: compiled, output, evaluation })
+      .drawables.map(drawable => drawable.name).sort()
+  );
+  const expected = [["Base", "DraftPart"], ["FinishPart", "Use"]];
+  expect(planIds()).toEqual(expected);
+  const visible = projectCanvasLayerPresentation({ compiledDocument: compiled, elements, evaluation });
+  const draft = visible.layers.find(layer => layer.name === "draft");
+  if (!draft) throw new Error("missing draft layer");
+  const hidden = projectCanvasLayerPresentation({
+    compiledDocument: compiled, elements, evaluation, hiddenLayerIds: new Set([draft.id])
+  });
+  expect(canvasLayerVisibleElementIds(new Set([base, draftPart, finishPart, dependent]), hidden))
+    .toEqual(new Set([finishPart, dependent]));
+  expect(evaluation.computedGeometry.get(draftPart)).toMatchObject({ length: 10 });
+  expect(evaluation.computedGeometry.get(dependent)).toMatchObject({ length: 10 });
+  expect(compiled.spans.sourceMap.source).toBe(source);
+  expect(planIds()).toEqual(expected);
+});

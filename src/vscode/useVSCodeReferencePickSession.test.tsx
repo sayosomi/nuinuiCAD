@@ -1040,3 +1040,132 @@ group Nearby {
     }
   }
 );
+
+it("#1601 filters newly added geometry in an incomplete-Source temporary Pick snapshot by its authored layer", async () => {
+  const { projectCanvasLayerPresentation } = await import("../model/canvasLayerPresentation");
+  const prior = [
+    "nui 1", "layer draft", "layer finish",
+    "point Finish in finish = coordinate(x: 40, y: 0)",
+    "line Base = segment(start: (0, 0), end: (100, 0))"
+  ].join("\n");
+  const normalizedSource = prior + [
+    "", "point Draft in draft = coordinate(x: 40, y: 0)",
+    "extract E(source: Base, parts: [part: start..])"
+  ].join("\n");
+  const baseline = compileFreshCanonicalText(prior);
+  const compiled = compileCanonicalText(baseline, normalizedSource).currentCompiled;
+  const source = { normalizedSource, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+  const normalizedSourceOffset = normalizedSource.indexOf("start..]") + "start..".length;
+  const target = queryDslReferencePickTarget({ source, position: normalizedSourceOffset,
+    semantic: { sourceRevision: source.sourceRevision, sourceText: normalizedSource, compiled } });
+  if (!target) throw new Error("missing current extract Pick target");
+  const request: VscodeReferencePickStartRequest = {
+    type: "referencePickStartRequest", requestId: 1601, documentUri: DOCUMENT_URI, documentVersion: DOCUMENT_VERSION,
+    normalizedSourceOffset, targetProof: referencePickTargetProofFor(normalizedSource, target)
+  };
+  const evaluation = evaluationFor(baseline.doc);
+  const context: VscodeReferencePickCurrentContext = { source, compiled, evaluation, evaluationIsCurrent: false };
+  const projected = projectIncompleteReferencePickCandidate({ ...context, request });
+  if (!projected?.document) throw new Error("missing temporary Pick compile");
+  const draftId = projected.document.elements.find(element => element.name === "Draft")?.id;
+  const finishId = projected.document.elements.find(element => element.name === "Finish")?.id;
+  if (!draftId || !finishId) throw new Error("missing independently named controls");
+  const snapshot = {
+    compiled: projected, evaluation: evaluationFor(projected),
+    source: { normalizedSource: projected.spans.sourceMap.source, sourceRevision: projected.spans.sourceMap.sourceRevision },
+    temporaryExtract: true as const
+  };
+  const presentationFor = (hide: readonly string[]) => projectCanvasLayerPresentation({
+    compiledDocument: baseline.doc, elements: baseline.doc.document!.elements, evaluation,
+    hiddenLayerIds: new Set(hide)
+  });
+  const draftLayer = presentationFor([]).layers.find(layer => layer.name === "draft")?.id;
+  if (!draftLayer) throw new Error("missing draft toggle on last coherent Canvas");
+  expect(presentationFor([draftLayer]).layerIdByElementId.has(draftId)).toBe(false);
+  let presentation = presentationFor([]);
+  const api = createApi();
+  const prepareCandidateSnapshot = vi.fn(async () => snapshot);
+  const hook = renderHook(() => useVSCodeReferencePickSession({
+    api, currentContextFor: () => context,
+    currentReferencePickAuthorityFor: () => ({ documentVersion: DOCUMENT_VERSION, normalizedSource }),
+    prepareCandidateSnapshot, canvasLayerPresentation: presentation
+  }));
+  try {
+    await act(async () => dispatch(request));
+    expect(hook.result.current.session?.snapshot?.origin).toBe("temporary-extract");
+    expect(prepareCandidateSnapshot).toHaveBeenCalledTimes(1);
+    const candidateIds = () => hook.result.current.session?.candidates.map(candidate => candidate.elementId) ?? [];
+    expect(candidateIds()).toEqual(expect.arrayContaining([draftId, finishId]));
+    const hidden = hook.result.current.session?.candidates.find(candidate => candidate.elementId === draftId);
+    const option = hidden?.options.find(o => o.kind === "point");
+    if (!option) throw new Error("visible Draft lacked a point candidate");
+    const selection = { candidateElementId: draftId, reference: option.reference };
+    act(() => hook.result.current.select(selection));
+    expect(hook.result.current.session?.draft.draftReferences).toContainEqual(option.reference);
+
+    presentation = presentationFor([draftLayer]);
+    hook.rerender();
+    expect(candidateIds()).not.toContain(draftId);
+    expect(candidateIds()).toContain(finishId);
+    expect(hook.result.current.session?.draft.draftReferences).not.toContainEqual(option.reference);
+    api.postMessage.mockClear();
+    act(() => hook.result.current.select(selection));
+    act(() => hook.result.current.setHover(selection));
+    act(() => hook.result.current.copy());
+    act(() => hook.result.current.confirm());
+    expect(resultMessages(api)).toEqual([]);
+    expect(hook.result.current.session?.draft.hover).toBeNull();
+
+    presentation = presentationFor([]);
+    hook.rerender();
+    expect(candidateIds()).toEqual(expect.arrayContaining([draftId, finishId]));
+    expect(hook.result.current.session?.draft.draftReferences).not.toContainEqual(option.reference);
+    expect(prepareCandidateSnapshot).toHaveBeenCalledTimes(1);
+    expect(context.source.normalizedSource).toBe(normalizedSource);
+  } finally {
+    hook.unmount();
+  }
+});
+
+it("#1601 starts Pick with every layer off and restores an ordinary visible candidate without restoring a draft", async () => {
+  const fixture = await layerVisibilityGraphFixture({ importedMembership: "explicit" });
+  const api = createApi();
+  const hiddenKeys = new Set(fixture.presentationFor(new Set()).layers.map(layer => layer.id));
+  expect(hiddenKeys.has(fixture.defaultLayerId)).toBe(true);
+  expect(hiddenKeys.has(fixture.seamLayerId)).toBe(true);
+  let presentation = fixture.presentationFor(hiddenKeys);
+  const hook = renderHook(() => useVSCodeReferencePickSession({
+    api,
+    currentContextFor: () => fixture.context,
+    currentReferencePickAuthorityFor: version => version === DOCUMENT_VERSION
+      ? { documentVersion: DOCUMENT_VERSION, normalizedSource: fixture.context.source.normalizedSource }
+      : null,
+    canvasLayerPresentation: presentation
+  }));
+  try {
+    dispatch(structuredClone({ ...fixture.request, graphSnapshot: fixture.graphSnapshot }));
+    const active = hook.result.current.session;
+    expect(resultMessages(api)).toMatchObject([{ status: "started" }]);
+    expect(active?.candidates).toEqual([]);
+    expect(active?.browseCandidates ?? []).toEqual([]);
+    expect(active?.draft.draftReferences).toEqual([]);
+    act(() => hook.result.current.copy());
+    act(() => hook.result.current.confirm());
+    expect(resultMessages(api)).toMatchObject([{ status: "started" }]);
+
+    hiddenKeys.delete(fixture.seamLayerId);
+    presentation = fixture.presentationFor(hiddenKeys);
+    hook.rerender();
+    expect(hook.result.current.session?.request).toBe(active?.request);
+    const candidates = hook.result.current.session?.candidates ?? [];
+    expect(candidates.map(candidate => candidate.elementId)).toEqual([fixture.elementIdFor("root_marker")]);
+    expect(hook.result.current.session?.draft.draftReferences).toEqual([]);
+    const option = candidates[0]?.options.find(o => o.kind === "point");
+    if (!option || !candidates[0]) throw new Error("shown layer lost its point candidate");
+    act(() => hook.result.current.select({ candidateElementId: candidates[0]!.elementId, reference: option.reference }));
+    act(() => hook.result.current.copy());
+    expect(resultMessages(api).at(-1)).toMatchObject({ status: "copy", reference: { base: "root_marker" } });
+  } finally {
+    hook.unmount();
+  }
+});

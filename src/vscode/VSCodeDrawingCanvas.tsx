@@ -2,7 +2,7 @@ import { isPrivateModuleReferenceOrigin } from "../model/moduleSemanticCandidate
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
 import { selectGeneratedCanvasOccurrence } from "../commands/selectionCommands";
 import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
-import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
+import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds, evaluationWithCanvasPresentationVisibility } from "../geometry/canvasDrawingBounds";
 import { canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import { referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence } from "../model/referencePickCandidates";
@@ -1083,6 +1083,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const {
       session: referencePickSession,
       candidateSnapshot: referencePickCandidateSnapshot,
+      pickLayerPresentation: referencePickLayerPresentation,
       rankPointHits: rankReferencePickPointHits,
       setHover: setReferencePickHover,
       select: selectReferencePick,
@@ -1702,15 +1703,22 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const dispatchSharedCanvasCommand = useCallback((commandId: CommandId) => {
       drawingCanvasRef.current?.finalizeCanvasInteraction();
       const pick = referencePickSession?.draft.status === "active" ? referencePickSession : null;
-      const pickDocument = referencePickCandidateSnapshot?.compiled.document;
+      const pickElements = referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements;
       const pickEvaluation = pick ? referencePickCanvasEvaluationFor(
         pick, referencePickCandidateSnapshot?.evaluation ?? canvasPresentation.renderEvaluation
       ) : undefined;
+      // Filter live layer membership without switching to normal Canvas Fit,
+      // which excludes points when the ordinary point display toggle is off.
+      const pickFitEvaluation = pickEvaluation && commandId === "fitDrawing"
+        ? evaluationWithCanvasPresentationVisibility({
+          elements: pickElements, evaluation: pickEvaluation, canvasLayerPresentation: referencePickLayerPresentation
+        })
+        : pickEvaluation;
       dispatchCommand(commandId, {
-        evaluation: pick ? pickEvaluation : commandId === "fitDrawing" ? canvasPresentation.renderEvaluation : evaluation,
+        evaluation: pick ? pickFitEvaluation : commandId === "fitDrawing" ? canvasPresentation.renderEvaluation : evaluation,
         ...(commandId === "fitDrawing" ? {
           getCanvasFitDrawingPresentation: () => pick ? ({
-            elements: pickDocument?.elements ?? canvasPresentation.elements,
+            elements: pickElements
           }) : ({
             elements: canvasPresentation.elements,
             canvasLayerPresentation
@@ -1722,7 +1730,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         focusCanvas: () => canvasFocusRef.current?.focus()
       });
       canvasFocusRef.current?.focus();
-    }, [canvasFocusRef, canvasLayerPresentation, canvasPresentation, evaluation, referencePickCandidateSnapshot, referencePickSession]);
+    }, [canvasFocusRef, canvasLayerPresentation, canvasPresentation, evaluation, referencePickCandidateSnapshot, referencePickLayerPresentation, referencePickSession]);
 
     const executeRibbonCommand = useCallback((item: CommandRibbonPresentationActionItem) => {
       const currentUiState = useCadUiStore.getState();
@@ -2365,7 +2373,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           canvasTheme={canvasTheme}
           elements={referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements}
           evaluation={referencePickCandidateSnapshot?.evaluation ?? canvasPresentation.renderEvaluation}
-          canvasLayerPresentation={canvasLayerPresentation}
+          canvasLayerPresentation={referencePickLayerPresentation}
           session={referencePickSession}
           rankPointHits={rankReferencePickPointHits}
           showCanvasGeometryNames={showCanvasGeometryNames}
@@ -2476,6 +2484,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       rankReferencePickPointHits,
       setReferencePickHover,
       referencePickCandidateSnapshot,
+      referencePickLayerPresentation,
       selectReferencePick,
       selectReferencePickNumericProperty,
       moveReferencePickDraftEntry,

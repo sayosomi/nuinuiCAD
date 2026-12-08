@@ -1,7 +1,7 @@
 import { rankReferencePickPointHits, type ReferencePickPointRankingContext } from "./referencePickPointRanking";
 import type { ReferencePickPointHit } from "../model/referencePickHitTest";
 import { referencePickGraphFreshness, type VscodeReferencePickGraphContext } from "./referencePickGraphSnapshot";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { SourceSnapshot } from "@nuinuicad/nui-language";
 import { referencePickDraftKey, startReferencePickSession } from "../model/referencePickSession";
@@ -9,7 +9,7 @@ import type { ReferencePickHover, ReferencePickSession } from "../model/referenc
 import { referencePickNumericSubgeometryKey, type ReferencePickCandidate } from "../model/referencePickCandidates";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import type { EvaluationResult } from "../types/geometry";
-import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
+import { canvasLayerVisibleElementIds, projectCanvasLayerPresentation, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import {
   cancelVscodeReferencePickCanvasSession,
   referencePickSelectedText,
@@ -189,11 +189,25 @@ export const useVSCodeReferencePickSession = ({
     context: ReferencePickPointRankingContext;
   } | null>(null);
   const [candidateSnapshot, setCandidateSnapshot] = useState<VscodeReferencePickCanvasSnapshot | null>(null);
-  const canvasLayerPresentationRef = useRef(canvasLayerPresentation);
+  // A temporary Pick compile can contain drawable IDs the last coherent
+  // Canvas has never seen. Use its membership, not the prior frame's IDs,
+  // while applying the same live visibility keys.
+  const pickLayerPresentation = useMemo(() => {
+    const document = candidateSnapshot?.compiled.document;
+    if (!candidateSnapshot || !document || !canvasLayerPresentation) return canvasLayerPresentation;
+    return projectCanvasLayerPresentation({
+      compiledDocument: candidateSnapshot.compiled,
+      moduleMaterialization: candidateSnapshot.compiled.moduleMaterialization,
+      elements: document.elements,
+      evaluation: candidateSnapshot.evaluation,
+      hiddenLayerIds: canvasLayerPresentation.hiddenLayerIds
+    });
+  }, [candidateSnapshot, canvasLayerPresentation]);
+  const pickLayerPresentationRef = useRef(pickLayerPresentation);
   const pointRankingIsCurrentRef = useRef(pointRankingIsCurrent);
   useLayoutEffect(() => {
-    canvasLayerPresentationRef.current = canvasLayerPresentation;
-  }, [canvasLayerPresentation]);
+    pickLayerPresentationRef.current = pickLayerPresentation;
+  }, [pickLayerPresentation]);
   useLayoutEffect(() => {
     pointRankingIsCurrentRef.current = pointRankingIsCurrent;
   }, [pointRankingIsCurrent]);
@@ -392,13 +406,13 @@ export const useVSCodeReferencePickSession = ({
       postStale(active.request);
       replaceSession(null);
     } else if (active) {
-      const visible = sessionWithLiveDraftVisibility(active, canvasLayerPresentationRef.current);
+      const visible = sessionWithLiveDraftVisibility(active, pickLayerPresentationRef.current);
       if (visible !== active) replaceSession(visible);
     }
 
     const currentPending = pendingStartRequestRef.current;
     if (currentPending) tryStart(currentPending);
-  }, [canvasLayerPresentation, currentContextFor, currentReferencePickAuthorityFor, postStale, replaceSession, tryStart]);
+  }, [pickLayerPresentation, currentContextFor, currentReferencePickAuthorityFor, postStale, replaceSession, tryStart]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent<ExtensionToVscodeMessage>) => {
@@ -451,7 +465,7 @@ export const useVSCodeReferencePickSession = ({
   const setHover = useCallback((hover: ReferencePickHover | null) => {
     const current = sessionRef.current;
     if (!current) return;
-    const presentation = canvasLayerPresentationRef.current;
+    const presentation = pickLayerPresentationRef.current;
     if (hover && !visibleSessionForCanvasLayers(current, presentation).candidates.some(candidate =>
       candidate.elementId === hover.candidateElementId
     )) return;
@@ -462,7 +476,7 @@ export const useVSCodeReferencePickSession = ({
   const select = useCallback((selection: ReferencePickHover | null) => {
     const current = sessionRef.current;
     if (!current) return;
-    const presentation = canvasLayerPresentationRef.current;
+    const presentation = pickLayerPresentationRef.current;
     if (selection && !visibleSessionForCanvasLayers(current, presentation).candidates.some(candidate =>
       candidate.elementId === selection.candidateElementId
     )) return;
@@ -473,28 +487,28 @@ export const useVSCodeReferencePickSession = ({
   const selectNumericProperty = useCallback((property: NumericComputedGeometryProperty) => {
     const current = sessionRef.current;
     if (!current) return;
-    const safe = sessionWithLiveDraftVisibility(current, canvasLayerPresentationRef.current);
+    const safe = sessionWithLiveDraftVisibility(current, pickLayerPresentationRef.current);
     replaceSession(selectVscodeReferencePickCanvasNumericProperty(safe, property));
   }, [replaceSession]);
 
   const moveDraftEntry = useCallback((referenceKey: string, toIndex: number) => {
     const current = sessionRef.current;
     if (!current) return;
-    const safe = sessionWithLiveDraftVisibility(current, canvasLayerPresentationRef.current);
+    const safe = sessionWithLiveDraftVisibility(current, pickLayerPresentationRef.current);
     replaceSession(moveVscodeReferencePickCanvasDraft(safe, referenceKey, toIndex));
   }, [replaceSession]);
 
   const removeDraftEntry = useCallback((referenceKey: string) => {
     const current = sessionRef.current;
     if (!current) return;
-    const safe = sessionWithLiveDraftVisibility(current, canvasLayerPresentationRef.current);
+    const safe = sessionWithLiveDraftVisibility(current, pickLayerPresentationRef.current);
     replaceSession(removeVscodeReferencePickCanvasDraft(safe, referenceKey));
   }, [replaceSession]);
 
   const browse = useCallback(() => {
     const current = sessionRef.current;
     if (!current) return;
-    const safe = sessionWithLiveDraftVisibility(current, canvasLayerPresentationRef.current);
+    const safe = sessionWithLiveDraftVisibility(current, pickLayerPresentationRef.current);
     replaceSession({ ...safe, target: null, mode: "browse",
       candidates: (safe.browseCandidates ?? safe.candidates).map(c => ({ ...c, options: c.options.map(o => ({ ...o,
         authority: { status: "unverified", reason: "Browse has no proven destination operand; explicit insertion requires confirmation" }
@@ -505,7 +519,7 @@ export const useVSCodeReferencePickSession = ({
   const explicit = useCallback((status: "copy" | "explicit-edit") => {
     const current = sessionRef.current;
     if (!current || !api) return;
-    const visible = visibleSessionForCanvasLayers(current, canvasLayerPresentationRef.current);
+    const visible = visibleSessionForCanvasLayers(current, pickLayerPresentationRef.current);
     if (!referencePickSelectedText(visible)) return;
     const numeric = visible.draft.numericProperty?.draft;
     const reference = numeric?.reference ?? visible.draft.draftReferences[0];
@@ -525,7 +539,7 @@ export const useVSCodeReferencePickSession = ({
       replaceSession(null);
       return;
     }
-    const visible = visibleSessionForCanvasLayers(current, canvasLayerPresentationRef.current);
+    const visible = visibleSessionForCanvasLayers(current, pickLayerPresentationRef.current);
     if (!current.target || !referencePickDraftIsConfirmed(visible)) { explicit("explicit-edit"); return; }
     const confirmed = confirmVscodeReferencePickCanvasSession(visible);
     if (!confirmed.result) {
@@ -558,12 +572,13 @@ export const useVSCodeReferencePickSession = ({
   }, [renderedRequest]);
 
   const visibleSession = session
-    ? visibleSessionForCanvasLayers(session, canvasLayerPresentation)
+    ? visibleSessionForCanvasLayers(session, pickLayerPresentation)
     : null;
 
   return {
     session: visibleSession,
     candidateSnapshot,
+    pickLayerPresentation,
     rankPointHits,
     setHover,
     select,
