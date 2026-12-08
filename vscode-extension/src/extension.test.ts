@@ -627,6 +627,7 @@ vi.mock("vscode", () => {
     CodeAction: class {
       constructor(readonly title: string, readonly kind: string) {}
     },
+    CodeActionTriggerKind: { Invoke: 1, Automatic: 2 },
     CodeActionKind: {
       QuickFix: "quickfix",
       RefactorExtract: "refactor.extract",
@@ -17843,6 +17844,74 @@ describe("VS Code native Refactor Code Action lifecycle", () => {
     }));
     expect(context.subscriptions).toContain(refactorRegistrations[0]?.disposable);
   });
+});
+
+
+it("#1838 production Source composition: ordinary traffic does not query spelling, explicit Refactor edits one operand", async () => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1838-")));
+  const path = join(folder, "pattern.nui");
+  const source = [
+    "nui 1", "point A = coordinate(x: 0, y: 0)",
+    ...Array.from({ length: 1024 }, (_, index) => `point P${index} = coordinate(x: 1, y: 0)`),
+    "line L = segment(start: ::A, end: P0)"
+  ].join("\n") + "\n";
+  const document = documentFor(path, `file://${path}`, source);
+  document.languageId = "nui";
+  const raw = document.getText;
+  document.getText = (range?: vscode.Range) => range
+    ? raw().slice(document.offsetAt(range.start), document.offsetAt(range.end))
+    : raw();
+  const editor = editorFor(document);
+  const at = document.positionAt(source.lastIndexOf("::A"));
+  editor.selection = { anchor: at, active: at, start: at, end: at };
+  editor.selections = [editor.selection];
+  const hostModule = await import("./multiDocumentHost");
+  const original = VscodeMultiDocumentHost.prototype.diagnosticsStateFor;
+  let spellingPeeks = 0;
+  const hostPeek = vi.spyOn(VscodeMultiDocumentHost.prototype, "diagnosticsStateFor")
+    .mockImplementation(function (this: VscodeMultiDocumentHost, candidate) {
+      if (new Error().stack?.includes("referenceSpellingCommandFeature")) spellingPeeks += 1;
+      return original.call(this, candidate);
+    });
+  try {
+    await writeFile(path, source);
+    setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    const documentHandle = document as unknown as vscode.TextDocument;
+    const host = hostModule.activeVscodeMultiDocumentHost();
+    await vi.waitFor(() => expect(host?.diagnosticsStateFor(documentHandle)).toMatchObject({ status: "current", owner: "local", documentVersion: 1 }));
+    const registration = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"));
+    const provider = registration!.provider as vscode.CodeActionProvider;
+    const actions = (triggerKind: vscode.CodeActionTriggerKind, only?: string) => provider.provideCodeActions(
+      documentHandle, undefined as never,
+      { diagnostics: [], triggerKind, only: only as unknown as vscode.CodeActionKind },
+      { isCancellationRequested: false } as vscode.CancellationToken
+    ) as vscode.CodeAction[];
+    document.setSourceText(source + "// ordinary edit\n");
+    document.version += 1;
+    emitDocumentChange(document);
+    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+    actions(vscode.CodeActionTriggerKind.Automatic, "refactor");
+    actions(vscode.CodeActionTriggerKind.Invoke);
+    expect(spellingPeeks).toBe(0);
+    expect(editor.edit).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(host?.diagnosticsStateFor(documentHandle)).toMatchObject({ status: "current", owner: "local", documentVersion: 2 }));
+
+    const newActions = actions(vscode.CodeActionTriggerKind.Invoke, "refactor")
+      .filter(action => /nuinuiCAD\.(shorten|expand)Reference/.test(action.command?.command ?? ""));
+    expect(newActions.map(action => action.command?.command)).toEqual(["nuinuiCAD.shortenReference"]);
+    expect(spellingPeeks).toBe(1);
+    const command = newActions[0]!.command!;
+    await commandHandlerFor(command.command)!(...command.arguments!);
+    expect(editor.edit).toHaveBeenCalledTimes(1);
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+      { start: at, end: { line: at.line, character: at.character + 3 } },
+      "A"
+    );
+    expect(spellingPeeks).toBe(3);
+  } finally {
+    hostPeek.mockRestore();
+    await rm(folder, { recursive: true, force: true });
+  }
 });
 
 describe("VS Code fixed Canvas Ribbon lifecycle", () => {

@@ -1,4 +1,9 @@
 import * as vscode from "vscode";
+import {
+  referenceSpellingCommandId,
+  referenceSpellingTitle,
+  type registerVscodeReferenceSpellingFeature
+} from "./referenceSpellingCommandFeature";
 import { VSCODE_EXTRACT_MODULE_COMMAND_ID } from "./extractModuleCommandFeature";
 import { VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID } from "./inlineModuleCommandFeature";
 import { VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID } from "./geometryReferenceRetargetCommandFeature";
@@ -21,6 +26,7 @@ export const nuiRefactorCodeActionKinds: readonly vscode.CodeActionKind[] = [
 type RefactorCodeActionProviderHost = {
   activeModuleSourceEditor: () => vscode.TextEditor | undefined;
   displayLanguageFor?: () => string;
+  referenceSpellingFor?: ReturnType<typeof registerVscodeReferenceSpellingFeature>["availableFor"];
 };
 
 const isWritableNuiDocument = (document: vscode.TextDocument): boolean =>
@@ -85,6 +91,7 @@ const actionFor = (
 
 export const createNuiRefactorCodeActionProvider = ({
   activeModuleSourceEditor,
+  referenceSpellingFor,
   displayLanguageFor = () => vscode.env?.language ?? "en"
 }: RefactorCodeActionProviderHost): vscode.CodeActionProvider => ({
   provideCodeActions: (
@@ -139,6 +146,16 @@ export const createNuiRefactorCodeActionProvider = ({
       );
     }
 
+    if (referenceSpellingFor && context.only &&
+        kindRequestedBy(vscode.CodeActionKind.RefactorRewrite, context.only) &&
+        context.triggerKind === vscode.CodeActionTriggerKind.Invoke) {
+      for (const { direction, ticket } of referenceSpellingFor(editor)) {
+        const title = referenceSpellingTitle(direction, displayLanguageFor());
+        const action = new vscode.CodeAction(title, vscode.CodeActionKind.RefactorRewrite);
+        action.command = { title, command: referenceSpellingCommandId[direction], arguments: [ticket] };
+        actions.push(action);
+      }
+    }
     return actions;
   }
 });

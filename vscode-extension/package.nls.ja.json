@@ -25,6 +25,8 @@
   "command.convertPointToAngleDistanceOffset.title": "角度と距離のオフセット…",
   "command.convertPointToAngleDistanceOffset.shortTitle": "角度と距離のオフセット…",
   "command.replaceGeometryReferences.title": "nuinuiCAD: ジオメトリ参照を置換",
+  "command.shortenReference.title": "参照を短縮形に変換",
+  "command.expandReference.title": "参照を正規参照に変換",
   "command.stepSourceValueForward.title": "ソース値を次へ進める",
   "command.stepSourceValueBackward.title": "ソース値を前へ戻す",
   "command.toggleCanvasGridSnap.title": "nuinuiCAD: グリッドスナップを切り替え",
