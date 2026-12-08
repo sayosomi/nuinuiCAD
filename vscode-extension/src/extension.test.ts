@@ -17873,9 +17873,10 @@ it("#1838 production Source composition: ordinary traffic does not query spellin
       if (new Error().stack?.includes("referenceSpellingCommandFeature")) spellingPeeks += 1;
       return original.call(this, candidate);
     });
+  let context: ReturnType<typeof setup> | undefined;
   try {
     await writeFile(path, source);
-    setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    context = setup(false, editor, [document], undefined, undefined, activateProductionEntry);
     const documentHandle = document as unknown as vscode.TextDocument;
     const host = hostModule.activeVscodeMultiDocumentHost();
     await vi.waitFor(() => expect(host?.diagnosticsStateFor(documentHandle)).toMatchObject({ status: "current", owner: "local", documentVersion: 1 }));
@@ -17910,7 +17911,12 @@ it("#1838 production Source composition: ordinary traffic does not query spellin
     expect(spellingPeeks).toBe(3);
   } finally {
     hostPeek.mockRestore();
-    await rm(folder, { recursive: true, force: true });
+    // Unregister this production Host before mock workspace state is reset.
+    try {
+      for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
   }
 });
 
