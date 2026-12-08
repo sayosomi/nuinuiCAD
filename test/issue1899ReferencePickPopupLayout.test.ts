@@ -2046,8 +2046,28 @@ describe("Issue #1899 actual-browser popup layout", () => {
       const handle = page.getByRole("button", { name: "Move Layers panel" });
       const canvas = (await viewport.boundingBox())!;
       const anchor = { x: canvas.x + canvas.width / 2 - 40, y: canvas.y + canvas.height / 2 - 25 };
+      const dragLayers = async (moveX: number, moveY: number) => {
+        const grip = (await handle.boundingBox())!;
+        const drag = { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 };
+        await page.mouse.move(drag.x, drag.y);
+        await page.mouse.down();
+        await page.mouse.move(drag.x + moveX, drag.y + moveY, { steps: 6 });
+        await page.mouse.up();
+      };
+      // Establish an uncovered opening point without relying on the auto-placed
+      // Layers position, which changes with browser font and ribbon measurements.
+      const initialPanel = (await viewport.locator(".canvas-layer-panel").boundingBox())!;
+      await dragLayers(canvas.x + canvas.width - initialPanel.width - 8 - initialPanel.x,
+        canvas.y + canvas.height - initialPanel.height - 8 - initialPanel.y);
+      await waitForHostControlsSettled(page);
       const open = async () => {
-        // Only a genuine pointer action on the canvas creates this popup.
+        // Prove that the opening click itself hits the drawing surface, separately
+        // from the measured Layers/ribbon overlap with the resulting candidate row.
+        const hit = await page.evaluate(({ x, y }) => {
+          const front = document.elementFromPoint(x, y);
+          return { drawing: Boolean(front?.closest(".canvas-drawing-layer")), target: front?.outerHTML.slice(0, 200) };
+        }, anchor);
+        expect(hit.drawing, JSON.stringify(hit)).toBe(true);
         await page.mouse.click(anchor.x, anchor.y);
         await target.waitFor();
         await expect.poll(async () => (await target.boundingBox())?.height ?? 0).toBeGreaterThan(0);
@@ -2072,14 +2092,6 @@ describe("Issue #1899 actual-browser popup layout", () => {
       const before = (await control.boundingBox())!;
       const dx = row.x + row.width * 0.6 - before.x - before.width / 2;
       const dy = row.y + row.height / 2 - before.y - before.height / 2;
-      const dragLayers = async (moveX: number, moveY: number) => {
-        const grip = (await handle.boundingBox())!;
-        const drag = { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 };
-        await page.mouse.move(drag.x, drag.y);
-        await page.mouse.down();
-        await page.mouse.move(drag.x + moveX, drag.y + moveY, { steps: 6 });
-        await page.mouse.up();
-      };
       if (occluder === "Layers") {
         await dragLayers(dx, dy);
       } else {
