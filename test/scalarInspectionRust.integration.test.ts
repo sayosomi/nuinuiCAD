@@ -1,10 +1,10 @@
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslEvaluationResult, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslEvaluationResult, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult, propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
-import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
-import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
+import { createRustStdioParityClient, fixtureFromSource, isRustEligibleFixture, optionsFor } from "./evaluationParitySupport";
 
 describe("#1939 selected scalar inspection through production Rust stdio", () => {
   it.each([false, true])("captures reached typed nodes without changing canonical output (ordered=%s)", async ordered => {
@@ -485,3 +485,256 @@ it.each([
     await rust.dispose();
   }
 }, 90_000);
+
+describe("#2148 Slice 1 — actual construction parameter carriers (no inspection selector)", () => {
+  const carry = [
+    "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+    "  next total = total + 1", "}"
+  ];
+  const axes = [
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)",
+    "line AB = segment(start: A, end: B)"
+  ];
+  const gates = ["const on: boolean = true", "const off: boolean = false"];
+  const label = (arg: string) => `text T = label(text: ${arg}, anchor: none, size: 3)`;
+  const point = (name: string, x: number, y: number) => ({ name, point: [x, y] as const });
+  const text = (value: string) => ({ name: "T", text: value });
+  const property = (name: string, key: string) => [name, key] as const;
+
+  type Target =
+    | ReturnType<typeof point>
+    | ReturnType<typeof text>
+    | { name: string; line: readonly [readonly [number, number], readonly [number, number]] }
+    | { name: string; absent: true };
+  type Case = {
+    unit: string; lines: readonly string[]; targets: readonly Target[];
+    route?: "ordinary" | "ordered";
+    numeric?: ReadonlyArray<readonly [string, string, string, string]>;
+    props?: ReadonlyArray<readonly [string, string]>;
+    activity?: { enabled: boolean; visible: boolean };
+    holes?: ReadonlyArray<readonly [number, string, string]>;
+  };
+  const rows: Case[] = [
+    { unit: "N1 literal", lines: ["point P = coordinate(x: 5, y: 7)"], targets: [point("P", 5, 7)] },
+    { unit: "N2 ref-free arithmetic", lines: ["point P = coordinate(x: 2 + 3, y: (2 + 3) * 4)"], targets: [point("P", 5, 20)] },
+    ...(["n * 4", "n + 3"] as const).map(y => ({
+      unit: `N3 typed axes: ${y}`, route: "ordinary" as const, lines: [
+        "const n: number = 2", "group G {", `  point P = coordinate(x: n + 3, y: ${y})`, "}"
+      ], targets: [point("P", 5, y === "n * 4" ? 8 : 5)],
+      numeric: [["P", "x", "x", "n + 3"], ["P", "y", "y", y]] as const
+    })),
+    {
+      unit: "N4 scalar and geometry property", route: "ordinary",
+      lines: [...axes, "const offset: number = 2", "point C = coordinate(x: offset + AB.length, y: 0)"],
+      targets: [point("C", 7, 0)], numeric: [["C", "x", "x", "offset + AB.length"]]
+    },
+    {
+      unit: "N5 active polar and between slots", route: "ordinary", lines: [
+        "const n: number = 2", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+        "point P = polar(from: A, angle: n * 45, distance: n + 3)",
+        "point Q = between(start: A, end: B, ratio: n / 4)",
+        "point R = between(start: A, end: B, distance: n + 3)"
+      ], targets: [point("P", 0, 5), point("Q", 5, 0), point("R", 5, 0)],
+      numeric: [["P", "angleDeg", "angle", "n * 45"], ["P", "distance", "distance", "n + 3"],
+        ["Q", "ratio", "ratio", "n / 4"], ["R", "distance", "distance", "n + 3"]]
+    },
+    {
+      unit: "N6 compound line positive control", route: "ordinary",
+      lines: ["const n: number = 2", "line L = segment(start: (n + 3, n + 5), end: (10, 10))"],
+      targets: [{ name: "L", line: [[5, 7], [10, 10]] }],
+      numeric: [["L", "startPoint:x", "start", "(n + 3, n + 5)"], ["L", "startPoint:y", "start", "(n + 3, n + 5)"]]
+    },
+    {
+      unit: "N6 offset inline tuple", route: "ordinary",
+      lines: ["const n: number = 2", "point P = offset(from: (n + 3, n + 5), dx: 1, dy: 2)"],
+      targets: [point("P", 6, 9)]
+    },
+    {
+      unit: "N6 offset literal control", lines: ["point P = offset(from: (5, 7), dx: 1, dy: 2)"],
+      targets: [point("P", 6, 9)]
+    },
+    {
+      unit: "N6 offset authored point control", route: "ordinary",
+      lines: ["const n: number = 2", "point Seed = coordinate(x: n + 3, y: n + 5)", "point P = offset(from: Seed, dx: 1, dy: 2)"],
+      targets: [point("P", 6, 9)], numeric: [["Seed", "x", "x", "n + 3"], ["Seed", "y", "y", "n + 5"]]
+    },
+    ...(["ordinary", "ordered"] as const).flatMap(route => {
+      const prefix = route === "ordered" ? carry : [];
+      const unit = route === "ordered" ? "B2" : "B1";
+      return [
+        { unit: `${unit} bound hidden`, route, lines: [
+          ...prefix, ...gates, "point P = coordinate(x: 5, y: 7, enabled: on, visible: off)"
+        ], targets: [point("P", 5, 7)], props: [property("P", "enabled"), property("P", "visible")],
+        activity: { enabled: true, visible: false } },
+        { unit: `${unit} bound disabled`, route, lines: [
+          ...prefix, ...gates, "point P = coordinate(x: 5, y: 7, enabled: off, visible: on)"
+        ], targets: [{ name: "P", absent: true as const }], props: [property("P", "enabled"), property("P", "visible")],
+        activity: { enabled: false, visible: false } },
+        { unit: `${unit} comparison`, route, lines: [
+          ...prefix, "point P = coordinate(x: 5, y: 7, visible: (1 == 1))"
+        ], targets: [point("P", 5, 7)], props: [property("P", "visible")],
+        activity: { enabled: true, visible: true } }
+      ] as const;
+    }),
+    {
+      unit: "B2 literal hidden control", route: "ordered",
+      lines: [...carry, ...gates, "point P = coordinate(x: 5, y: 7, enabled: true, visible: false)"],
+      targets: [point("P", 5, 7)], activity: { enabled: true, visible: false }
+    },
+    { unit: "C1 literal", lines: [label('"AB"')], targets: [text("AB")], holes: [] },
+    { unit: "C1 arithmetic", lines: [label('"sum ${2+3}"')], targets: [text("sum 5")], holes: [[1, "numeric", "2+3"]] },
+    { unit: "C1 rounding", lines: [label('"raw ${12.3456}"')], targets: [text("raw 12.346")], holes: [[1, "numeric", "12.3456"]] },
+    { unit: "C2 bare binding", route: "ordinary", lines: ['const caption: string = "AB"', label("caption")],
+      targets: [text("AB")], props: [property("T", "text")] },
+    { unit: "C2 compact typed template", route: "ordinary",
+      lines: ["const n: number = 2", "const flag: boolean = false", label('"prefix ${n+3} / ${flag}"')],
+      targets: [text("prefix 5 / false")], holes: [[1, "number", "n+3"], [3, "boolean", "flag"]] },
+    { unit: "C2 spaced typed control", route: "ordinary",
+      lines: ["const n: number = 2", "const flag: boolean = false", label('"prefix ${n + 3} / ${flag}"')],
+      targets: [text("prefix 5 / false")], holes: [[1, "number", "n + 3"], [3, "boolean", "flag"]] },
+    { unit: "C3 concatenation", route: "ordinary",
+      lines: ['const title: string = "縫い代"', "const seam: number = 7", label('title + ": ${seam} mm\\n" + "前身頃"')],
+      targets: [text("縫い代: 7 mm\n前身頃")], holes: [[0, "string", "title"], [2, "number", "seam"]] },
+    { unit: "C3 empty", lines: [label('""')], targets: [text("")], holes: [] },
+    { unit: "C4 geometry inside raw text hole", lines: [...axes, label('"length ${AB.length}"')],
+      targets: [text("length 5")], holes: [[1, "numeric", "AB.length"]] }
+  ];
+
+  it.each(rows)("$unit", async ({ unit, lines, targets, route, numeric = [], props = [], activity, holes }) => {
+    const source = ["nui 1", ...lines].join("\n");
+    const fixture = fixtureFromSource(source);
+    expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const doc = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    expect(Boolean(wire.scalarProgram)).toBe(route === "ordinary");
+    expect(Boolean(wire.bindingVersions)).toBe(route === "ordered");
+    const identity = (name: string) => {
+      const elements = fixture.elements.filter(e => e.name === name);
+      expect(elements).toHaveLength(1);
+      const element = elements[0]!;
+      const info = doc.statementMap!.byElementId.get(element.id)!;
+      expect(doc.sourceElementsByStatementIndex.get(info.statementIndex)?.id).toBe(element.id);
+      expect(doc.statementMap!.elementIdByStatementIndex.get(info.statementIndex)).toBe(element.id);
+      const statement = doc.statements[info.statementIndex]!;
+      const logical = doc.spans.logicalStatementByRangeFrom.get(statement.documentRange.from)!;
+      return { element, index: info.statementIndex, statement, logical };
+    };
+    const numericWire = wire.scalarExpressionPayload?.numericBindings ?? [];
+    expect(numericWire).toEqual(options.numericBindingEntries ?? []);
+    expect(numericWire).toHaveLength(numeric.length);
+    for (const [name, key, sourceKey, authored] of numeric) {
+      const { element, index, statement, logical } = identity(name);
+      const position = statement.payloadSpans[sourceKey]!;
+      expect(logical.logicalText.slice(position.start, position.end)).toBe(authored);
+      const entry = doc.numericBindings!.get(propertyBindingOccurrenceKey(index, key));
+      expect(entry?.typedExpression?.type?.kind).toBe("number");
+      const runtime = numericWire.filter(e => e.elementId === element.id && e.parameterKey === key);
+      expect(runtime).toHaveLength(1);
+      expect(runtime[0]).toMatchObject({ expression: entry!.expression, typedExpression: entry!.typedExpression });
+      if (unit.startsWith("N4")) {
+        expect(entry!.typedExpression).toMatchObject({
+          kind: "binary", right: { kind: "geometryProperty", elementId: identity("AB").element.id, property: "length" }
+        });
+      }
+    }
+    if (unit.startsWith("N1") || unit.startsWith("N2")) {
+      const { element, statement, logical } = identity("P");
+      const x = unit.startsWith("N1") ? "5" : "2 + 3";
+      const y = unit.startsWith("N1") ? "7" : "(2 + 3) * 4";
+      for (const [axis, authored] of [["x", x], ["y", y]] as const) {
+        const span = statement.payloadSpans[axis]!;
+        expect(logical.logicalText.slice(span.start, span.end)).toBe(authored);
+        const carrier = unit.startsWith("N1") ? Number(authored) : { kind: "expression", expression: authored };
+        expect(wire.elements?.find(e => e.id === element.id)).toMatchObject({ [axis]: carrier });
+      }
+    }
+    if (unit === "N6 offset inline tuple") {
+      const { element, statement, logical } = identity("P");
+      const span = statement.payloadSpans.from!;
+      expect(logical.logicalText.slice(span.start, span.end)).toBe("(n + 3, n + 5)");
+      expect(wire.elements?.find(e => e.id === element.id)).toMatchObject({
+        fromPoint: {
+          mode: "coordinate", x: { kind: "expression", expression: "n + 3" },
+          y: { kind: "expression", expression: "n + 5" }
+        }
+      });
+    }
+    expect(wire.propertyBindings ?? []).toEqual(options.propertyBindingEntries ?? []);
+    expect(wire.propertyBindings ?? []).toHaveLength(props.length);
+    for (const [name, key] of props) {
+      const { element, index, statement } = identity(name);
+      const entry = doc.propertyBindings!.get(propertyBindingOccurrenceKey(index, key))!;
+      if (entry.kind === "literal") throw new Error("The designated property has no binding sidecar");
+      expect(entry.span).toEqual(statement.payloadSpans[key]);
+      const binding = wire.propertyBindings?.find(e => e.elementId === element.id && e.parameterKey === key);
+      if (entry.kind === "binding") expect(binding).toMatchObject({ bindingId: entry.bindingId, expectedType: entry.type });
+      else expect(binding).toMatchObject({ expression: entry.expression, expectedType: entry.type });
+    }
+    if (holes) {
+      const { element, index, logical } = identity("T");
+      const authored = doc.textTemplates!.get(propertyBindingOccurrenceKey(index, "text"));
+      expect(options.textTemplateEntriesByElementId?.get(element.id)).toEqual(authored);
+      const payload = wire.textTemplates?.find(row => row.elementId === element.id);
+      expect(payload?.segments).toHaveLength(authored!.segments.length);
+      const actual = authored!.segments.flatMap((s, ordinal) => s.kind === "hole" ? [[
+        ordinal, s.holeKind, logical.logicalText.slice(s.contentSpan.start, s.contentSpan.end)
+      ]] : []);
+      expect(actual).toEqual(holes);
+      expect(payload?.segments.map(s => s.kind === "hole" ? s.holeKind : s.kind))
+        .toEqual(authored!.segments.map(s => s.kind === "hole" ? s.holeKind : s.kind));
+    } else {
+      expect(wire.textTemplates ?? []).toHaveLength(0);
+    }
+
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const actuals: ReadonlyArray<readonly [string, EvaluationPayload]> = [
+        ["TS reference", evaluateElementsReferencePayload(fixture.elements, options)],
+        ["Rust stdio", await rust.evaluateInput(wire)]
+      ];
+      for (const [engine, actual] of actuals) {
+        expect.soft(actual, engine).not.toHaveProperty("inspectionResult");
+        expect.soft(actual.errors, engine).toEqual([]);
+        for (const target of targets) {
+          const id = identity(target.name).element.id;
+          const geometry = actual.computedGeometry.filter(e => e.elementId === id);
+          if ("absent" in target) expect.soft(geometry, engine).toHaveLength(0);
+          else {
+            expect.soft(geometry, engine).toHaveLength(1);
+            const g = geometry[0];
+            if ("point" in target) {
+              expect.soft(g?.kind, engine).toBe("point");
+              if (g?.kind === "point") {
+                expect.soft(Math.abs(g.x - target.point[0]), engine).toBeLessThanOrEqual(1e-9);
+                expect.soft(Math.abs(g.y - target.point[1]), engine).toBeLessThanOrEqual(1e-9);
+              }
+            } else if ("line" in target) {
+              expect.soft(g, engine).toMatchObject({
+                kind: "line", start: { x: target.line[0][0], y: target.line[0][1] },
+                end: { x: target.line[1][0], y: target.line[1][1] }
+              });
+            } else expect.soft(g, engine).toMatchObject({ kind: "text", text: target.text });
+          }
+        }
+        if (activity) {
+          const id = identity("P").element.id;
+          expect.soft(actual.effectiveEnabledElementIds.includes(id), engine).toBe(activity.enabled);
+          expect.soft(actual.effectiveVisibleElementIds.includes(id), engine).toBe(activity.visible);
+        }
+        if (route === "ordered") {
+          const total = doc.bindingAnalysis!.catalog.bindings.find(b => b.name === "total");
+          expect.soft(actual.computedScalarBindings, engine).toContainEqual(expect.objectContaining({
+            bindingId: total!.id, evaluation: { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 1 } }
+          }));
+        }
+      }
+    } finally {
+      await rust.dispose();
+    }
+  }, 90_000);
+});
