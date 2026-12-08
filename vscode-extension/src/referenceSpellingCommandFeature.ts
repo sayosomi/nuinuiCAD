@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { queryDslReferenceSpellingEdits, type DslReferenceSpellingDirection } from "@nuinuicad/nui-language";
+import { queryDslReferenceSpellingEdits, type CompiledDslDocument, type DslReferenceSpellingDirection } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import { normalizedOffsetFromRaw, normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
 
@@ -14,6 +14,12 @@ export const referenceSpellingTitle = (direction: DslReferenceSpellingDirection,
     : direction === "shorten" ? "Shorten Reference" : "Expand Reference");
 
 type ReferenceSpellingTicket = { uri: string; version: number; caret: number };
+export type ReferenceSpellingExecutionAuthority = {
+  compiled: CompiledDslDocument;
+  sourceRevision: number;
+  isCurrent: () => boolean;
+  verifySavedGraph?: () => Promise<(() => boolean) | null>;
+};
 const isWritableSource = (editor: vscode.TextEditor | undefined): editor is vscode.TextEditor =>
   !!editor && !editor.document.isClosed && editor.document.languageId === "nui" &&
   editor.document.uri.scheme === "file" && editor.document.fileName.endsWith(".nui") &&
@@ -22,10 +28,12 @@ const isWritableSource = (editor: vscode.TextEditor | undefined): editor is vsco
 export const registerVscodeReferenceSpellingFeature = ({
   activeSourceEditor,
   peekAnalysis,
+  readExecutionAuthority,
   displayLanguageFor = () => vscode.env?.language ?? "en"
 }: {
   activeSourceEditor: () => vscode.TextEditor | undefined;
   peekAnalysis: (document: vscode.TextDocument) => NuiLanguageAnalysisSession | undefined;
+  readExecutionAuthority: (document: vscode.TextDocument, raw: string) => ReferenceSpellingExecutionAuthority | null;
   displayLanguageFor?: () => string;
 }) => {
   const directions = ["shorten", "expand"] as const;
@@ -60,24 +68,57 @@ export const registerVscodeReferenceSpellingFeature = ({
   const execute = async (direction: DslReferenceSpellingDirection, ticket?: ReferenceSpellingTicket) => {
     const editor = activeSourceEditor();
     if (!isWritableSource(editor)) return;
-    const state = query(editor);
-    const document = editor.document;
-    if (!state || (ticket && (ticket.uri !== state.ticket.uri ||
-        ticket.version !== state.ticket.version || ticket.caret !== state.ticket.caret))) {
+    if (editor.selections.length !== 1) {
       notify("stale");
       return;
     }
-    const edit = state.edits[direction];
+    const document = editor.document;
+    const version = document.version;
+    const uri = document.uri.toString();
+    const caret = document.offsetAt(editor.selection.active);
+    const anchor = document.offsetAt(editor.selection.anchor);
+    const raw = document.getText();
+    const editorIsCurrent = () =>
+      activeSourceEditor() === editor && editor.document === document && isWritableSource(editor) &&
+      editor.selections.length === 1 && document.version === version && document.uri.toString() === uri &&
+      document.offsetAt(editor.selection.active) === caret &&
+      document.offsetAt(editor.selection.anchor) === anchor && document.getText() === raw;
+    if (ticket && (ticket.uri !== uri || ticket.version !== version || ticket.caret !== caret)) {
+      notify("stale");
+      return;
+    }
+
+    const authority = readExecutionAuthority(document, raw);
+    if (!authority || (ticket && authority.verifySavedGraph)) {
+      notify("stale");
+      return;
+    }
+    let savedGraphIsCurrent: (() => boolean) | null | undefined;
+    if (authority.verifySavedGraph) {
+      if (!editorIsCurrent() || !authority.isCurrent()) {
+        notify("stale");
+        return;
+      }
+      try {
+        savedGraphIsCurrent = await authority.verifySavedGraph();
+      } catch {
+        notify("stale");
+        return;
+      }
+      if (!savedGraphIsCurrent || !editorIsCurrent() || !authority.isCurrent() || !savedGraphIsCurrent()) {
+        notify("stale");
+        return;
+      }
+    }
+    const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: authority.sourceRevision };
+    const edit = queryDslReferenceSpellingEdits(source, authority.compiled, normalizedOffsetFromRaw(raw, caret))[direction];
     if (!edit) {
       notify("no-alternative");
       return;
     }
-    const range = vscodeRangeForNormalized(document, state.raw, edit);
-    if (activeSourceEditor() !== editor || !isWritableSource(editor) ||
-        editor.selections.length !== 1 || document.version !== state.ticket.version ||
-        document.uri.toString() !== state.ticket.uri || document.offsetAt(editor.selection.active) !== state.ticket.caret ||
-        peekAnalysis(document) !== state.session || state.session.getSourceRevision() !== state.source.sourceRevision ||
-        document.getText() !== state.raw || document.getText(range) !== edit.expectedText) {
+    const range = vscodeRangeForNormalized(document, raw, edit);
+    if (!editorIsCurrent() || !authority.isCurrent() || savedGraphIsCurrent?.() === false ||
+        document.getText(range) !== edit.expectedText) {
       notify("stale");
       return;
     }

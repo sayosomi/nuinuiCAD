@@ -18059,6 +18059,137 @@ it("#1838 production Source composition: ordinary traffic does not query spellin
   }
 });
 
+
+it.each([
+  ["local", "shorten"], ["local", "expand"],
+  ["import-only", "shorten"], ["import-only", "expand"],
+  ["instance", "shorten"], ["instance", "expand"]
+] as const)("#2118: native Palette %s %s preserves the authored point anchor", async (mode, direction) => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2118-"));
+  const path = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const imported = mode !== "local";
+  const owner = imported ? "multi-document" : "local";
+  const from = direction === "shorten" ? "::Front::A" : "A";
+  const to = direction === "shorten" ? "A" : "::Front::A";
+  const dependency = "nui 1\nexport module Public() {\n  point X = coordinate(x: 20, y: 20)\n}\n";
+  const sourceFor = (operand: string) => [
+    "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
+    ...(mode === "instance" ? ["instance Use = lib::Public()"] : []),
+    "group Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
+    `  line L = segment(start: ${operand}, end: B) // unchanged`, "}", ""
+  ].join("\n");
+  const source = sourceFor(from);
+  const nativePath = (raw: string) => raw.indexOf("start: ") + "start: ".length;
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    if (imported) await writeFile(library, dependency);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range
+      ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    const at = doc.positionAt(nativePath(source));
+    const editor = editorFor(doc);
+    editor.selection = { start: at, end: at, anchor: at, active: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const native = doc as unknown as vscode.TextDocument;
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const compiledFor = async () => {
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+        status: "current", owner, documentVersion: doc.version
+      }));
+      const s = host.diagnosticsStateFor(native);
+      const compiled = s.status === "current" && s.owner === "multi-document"
+        ? s.snapshot.compiled : compileDslDocument(doc.getText());
+      if (!compiled?.document || !compiled.statementMap) throw new Error("Missing canonical compile for current fixture");
+      return compiled;
+    };
+    const prove = (compiled: Awaited<ReturnType<typeof compiledFor>>) => {
+      const a = compiled.statements.findIndex(s => s.kind === "element" && s.name === "A");
+      const b = compiled.statements.findIndex(s => s.kind === "element" && s.name === "B");
+      const l = compiled.statements.findIndex(s => s.kind === "element" && s.name === "L");
+      const point = compiled.sourceElementsByStatementIndex.get(a);
+      const end = compiled.sourceElementsByStatementIndex.get(b);
+      const line = compiled.sourceElementsByStatementIndex.get(l);
+      expect(point?.type).toBe("freePoint");
+      expect(compiled.statementMap!.elementIdByStatementIndex.get(a)).toBe(point?.id);
+      expect(compiled.statementMap!.elementIdByStatementIndex.get(b)).toBe(end?.id);
+      expect(compiled.statementMap!.elementIdByStatementIndex.get(l)).toBe(line?.id);
+      expect(line).toMatchObject({ type: "line", startPoint: { mode: "reference", pointId: point?.id },
+        endPoint: { mode: "reference", pointId: end?.id } });
+    };
+    prove(await compiledFor());
+    const command = commandHandlerFor(`nuinuiCAD.${direction}Reference`)!;
+    const observe = observeFindUnusedCommandWork(host);
+    try {
+      if (imported) {
+        const registration = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!;
+        const provider = registration.provider as vscode.CodeActionProvider;
+        const actions = () => provider.provideCodeActions(native, undefined as never,
+          { diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: "refactor" as unknown as vscode.CodeActionKind },
+          { isCancellationRequested: false } as vscode.CancellationToken) as vscode.CodeAction[];
+        expect(await observe.run(() => {
+          expect(actions().filter(action => /nuinuiCAD\.(shorten|expand)Reference/.test(action.command?.command ?? ""))).toEqual([]);
+        })).toEqual({ compile: 0, graph: 0, sessions: 0, saved: 0 });
+      }
+      if (mode === "instance" && direction === "shorten") {
+        const verify = host.verifySavedPickGraph.bind(host);
+        let verifiedCurrentGraph = false;
+        const guard = vi.spyOn(host, "verifySavedPickGraph").mockImplementationOnce(async (...args) => {
+          const verified = await verify(...args);
+          verifiedCurrentGraph = verified?.() === true;
+          editor.selection.anchor = doc.positionAt(nativePath(source) - 1);
+          return verified;
+        });
+        try {
+          expect(await observe.run(command)).toEqual({ compile: 0, graph: 0, sessions: 0, saved: 1 });
+          expect(verifiedCurrentGraph).toBe(true);
+          expect(editor.edit).not.toHaveBeenCalled();
+        } finally {
+          editor.selection.anchor = at;
+          guard.mockRestore();
+        }
+      }
+      expect(await observe.run(command)).toEqual({ compile: 0, graph: 0, sessions: 0, saved: imported ? 1 : 0 });
+    } finally {
+      observe.dispose();
+    }
+    expect(editor.edit, `${mode}/${direction}: authority admitted at native entry`).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Function), { undoStopBefore: true, undoStopAfter: true }
+    );
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+      { start: at, end: doc.positionAt(nativePath(source) + from.length) }, to
+    );
+    const [range, replacement] = editor.editBuilder.replace.mock.calls[0]!;
+    const candidate = source.slice(0, doc.offsetAt(range.start)) + replacement + source.slice(doc.offsetAt(range.end));
+    expect(candidate).toBe(sourceFor(to));
+    doc.setSourceText(candidate);
+    doc.version += 1;
+    emitDocumentChange(doc);
+    prove(await compiledFor());
+    if (imported) expect(await readFile(library, "utf8")).toBe(dependency);
+    if (mode === "instance" && direction === "shorten") {
+      // No watcher delivery: old graph is still published, but the actual
+      // saved dependency check must refuse the inverse edit.
+      const state = host.diagnosticsStateFor(native);
+      await writeFile(library, dependency.replace("20, y: 20", "25, y: 20"));
+      expect(host.diagnosticsStateFor(native)).toEqual(state);
+      editor.edit.mockClear();
+      await commandHandlerFor("nuinuiCAD.expandReference")!();
+      expect(editor.edit).not.toHaveBeenCalled();
+    }
+  } finally {
+    try {
+      for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+}, 15_000);
+
 describe("VS Code fixed Canvas Ribbon lifecycle", () => {
   it("registers Zoom commands through the existing Canvas command owner", () => {
     const document = documentFor("/tmp/canvas-zoom.nui", "file:///tmp/canvas-zoom.nui");

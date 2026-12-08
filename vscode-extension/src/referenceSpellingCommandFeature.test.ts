@@ -24,7 +24,8 @@ vi.mock("vscode", () => ({
 }), { virtual: true });
 
 import type * as vscode from "vscode";
-import { createLanguageAnalysisSession } from "./languageAnalysisSession";
+import { normalizedSourceFor } from "./sourceOffsetAdapter";
+import { createLanguageAnalysisSession, currentCompiledSemanticSnapshotFor } from "./languageAnalysisSession";
 import { referenceSpellingCommandId, registerVscodeReferenceSpellingFeature } from "./referenceSpellingCommandFeature";
 
 type Pos = { line: number; character: number };
@@ -51,7 +52,8 @@ const host = () => {
     getText: (range?: Range) => range ? source.slice(offsetAt(range.start), offsetAt(range.end)) : source,
     positionAt, offsetAt
   };
-  const selection = { active: positionAt(source.indexOf("::Front::A")) };
+  const start = positionAt(source.indexOf("::Front::A"));
+  const selection = { active: start, anchor: start };
   const replace = vi.fn((range: Range, text: string) => {
     source = source.slice(0, offsetAt(range.start)) + text + source.slice(offsetAt(range.end));
     version += 1;
@@ -67,10 +69,22 @@ const host = () => {
   const peek = vi.fn(() => session as typeof session | undefined);
   const feature = registerVscodeReferenceSpellingFeature({
     activeSourceEditor: () => mocks.active as vscode.TextEditor | undefined,
-    peekAnalysis: peek
+    peekAnalysis: peek,
+    readExecutionAuthority: (_doc, raw) => {
+      const local = peek();
+      if (!local || local.getSource() !== raw) return null;
+      const sourceRevision = local.getSourceRevision();
+      const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision };
+      const compiled = currentCompiledSemanticSnapshotFor(local, source)?.compiled;
+      if (!compiled) return null;
+      return {
+        compiled, sourceRevision,
+        isCurrent: () => peek() === local && currentCompiledSemanticSnapshotFor(local, source)?.compiled === compiled
+      };
+    }
   });
   return { initial, document, editor, feature, edit, replace, replaceSource, session, peek,
-    select: (offset: number) => { selection.active = positionAt(offset); },
+    select: (offset: number) => { selection.active = selection.anchor = positionAt(offset); },
     alter: (next: string) => { source = next; version += 1; }
   };
 };
