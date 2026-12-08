@@ -2284,13 +2284,14 @@ it("#1621 keeps graph Pick visuals aligned with live Layer toggles", async () =>
 
 it("#1601 renders temporary Pick candidates using their own membership and the live Canvas toggles", async () => {
   const { queryDslReferencePickTarget } = await import("@nuinuicad/nui-language");
+  const { worldToScreen } = await import("../geometry/viewport");
   const { referencePickTargetProofFor } = await import("./referencePickProtocol");
   const prior = [
     "nui 1", "layer draft", "layer finish",
-    "point Finish in finish = coordinate(x: 40, y: 0)",
+    "point Finish in finish = coordinate(x: 600, y: 0)",
     "line Base = segment(start: (0, 0), end: (100, 0))"
   ].join("\n");
-  const incomplete = prior + "\npoint Draft in draft = coordinate(x: 40, y: 0)\nextract E(source: Base, parts: [part: start..])";
+  const incomplete = prior + "\npoint Draft in draft = coordinate(x: 2400, y: 0)\nextract E(source: Base, parts: [part: start..])";
   const uri = "file:///temporary-layer-pick.nui";
   const api = { postMessage: vi.fn() };
   vi.spyOn(await import("./vscodeWebviewApiContext"), "vscodeWebviewApi").mockReturnValue(api);
@@ -2303,17 +2304,39 @@ it("#1601 renders temporary Pick candidates using their own membership and the l
     compiled.document.elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })
   ));
   const postCanonicalSourceText = vi.fn();
+  const handle = createRef<VSCodeDrawingCanvasHandle>();
+  const size = { width: 640, height: 480 };
+  mocks.dispatchCommand.mockImplementation((command, context) => {
+    if (command === "fitDrawing") viewModeCommandDefinitions.fitDrawing.run(context);
+  });
+  const initialViewport = { zoom: 1, panX: 0, panY: 0 };
+  act(() => useCadUiStore.setState({ showCanvasPoints: false }));
+  const fit = () => {
+    act(() => {
+      useCadUiStore.getState().setCanvasViewport(initialViewport);
+      handle.current?.fitDrawing();
+    });
+    const viewport = useCadUiStore.getState().canvasViewport;
+    expect(viewport).not.toEqual(initialViewport);
+    expect(useCadUiStore.getState().showCanvasPoints).toBe(false);
+    return (x: number) => worldToScreen({ x, y: 0 }, size, viewport).x;
+  };
   const props = {
     evaluation, canvasFocusRef: createRef<HTMLDivElement>(), postCanonicalSourceText, evaluateReferencePickCandidate,
     currentReferencePickAuthorityFor: (version: number) => version === 2 ? { documentVersion: 2, normalizedSource: incomplete } : null
   };
-  const view = render(<VSCodeDrawingCanvas {...props} documentVersion={1}
+  const view = render(<VSCodeDrawingCanvas ref={handle} {...props} documentVersion={1}
     evaluationState={makeEvaluationState(evaluation, good.compiledDocumentRevision, { status: "ready" })} />);
+  if (!props.canvasFocusRef.current) throw new Error("missing Canvas focus viewport");
+  vi.spyOn(props.canvasFocusRef.current, "getBoundingClientRect").mockReturnValue(domRect(0, 0, size.width, size.height));
+  const normalFitX = fit();
+  expect(normalFitX(100)).toBeLessThan(size.width);
+  expect(normalFitX(600)).toBeGreaterThan(size.width); // normal Fit still excludes points
   const draftLayer = (await import("../model/canvasLayerPresentation")).canvasLayerVisibilityKeyForName("draft");
   act(() => useCadDocumentStore.getState().commitText(incomplete, "editor", { cursorLineAtBurstStart: null }));
   const current = useCadDocumentStore.getState();
   expect(current.diagnostics).toContainEqual(expect.objectContaining({ severity: "error" }));
-  view.rerender(<VSCodeDrawingCanvas {...props} documentVersion={2}
+  view.rerender(<VSCodeDrawingCanvas ref={handle} {...props} documentVersion={2}
     evaluationState={makeEvaluationState(evaluation, current.compiledDocumentRevision)} />);
   const compiled = current.currentCompiled;
   const source = { normalizedSource: incomplete, sourceRevision: compiled.spans.sourceMap.sourceRevision };
@@ -2346,12 +2369,21 @@ it("#1601 renders temporary Pick candidates using their own membership and the l
   expect(pointCount).toBeGreaterThanOrEqual(2);
 
   act(() => useCadUiStore.getState().toggleCanvasLayerVisibility(draftLayer));
+  const hiddenFitX = fit();
+  expect(hiddenFitX(600)).toBeLessThan(size.width);
+  expect(hiddenFitX(600)).toBeGreaterThan(0);
+  expect(hiddenFitX(2400)).toBeGreaterThan(size.width); // hidden draft cannot stretch Fit
   expect(names()).not.toContain("Draft");
   expect(names()).toContain("Finish");
   surface.rerender(<div>{overlay()}</div>);
   expect(surface.container.querySelectorAll("[data-reference-pick-visuals] circle")).toHaveLength(pointCount - 1);
 
   act(() => useCadUiStore.getState().toggleCanvasLayerVisibility(draftLayer));
+  const shownFitX = fit();
+  expect(shownFitX(2400)).toBeLessThan(size.width);
+  expect(shownFitX(2400)).toBeGreaterThan(0);
+  expect(shownFitX(600)).toBeGreaterThan(0);
+  expect(shownFitX(600)).toBeLessThan(size.width);
   expect(names()).toContain("Draft");
   surface.rerender(<div>{overlay()}</div>);
   expect(surface.container.querySelectorAll("[data-reference-pick-visuals] circle")).toHaveLength(pointCount);
