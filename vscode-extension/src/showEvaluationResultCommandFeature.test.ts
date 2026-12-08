@@ -483,3 +483,117 @@ it.each([800, 5_000])("#1939 separately bounds repeated authored picker text (%s
     expect(mocks.clipboard).not.toHaveBeenCalled();
   }
 });
+
+describe("#1940 S2a authored statement-if result", () => {
+  it.each([
+    ["2 < 3", "<", "true"], ["3 < 2", "<", "false"],
+    ["false and (2 < 3)", "and", "false"],
+    ["false and (2 < 3)", "<", null], ["1 / 0 < 3", "<", null]
+  ] as const)("shows only the reached value of %s at %s", async (source, token, expected) => {
+    const authored = `if (${source}) {`;
+    const { fixture, run, pickers, request } = setup(`nui 1\n${authored}\n}\n`);
+    fixture.editor.selection.active.character = authored.indexOf(token);
+    await run();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
+    const picker = pickers[0]!;
+    if (expected === null) {
+      expect(picker.items).toEqual([{ label: "Close", detail: expect.stringMatching(/value|result/i) }]);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    } else {
+      expect(picker.items.map(item => item.label)).toEqual([expected]);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(expected);
+    }
+  });
+});
+
+it("#1940 uses the existing condition trace for an ordinary Group and a resolved geometry operand", async () => {
+  const line = "  if (yes and (AB.length == 5)) {";
+  const source = ["nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)",
+    "line AB = segment(start: A, end: B)", "const yes: boolean = true", "group Pattern {",
+    line, "  }", "}"].join("\n");
+  const { fixture, run, pickers, request } = setup(source);
+  fixture.editor.selection.active = { line: 6, character: line.indexOf("==") };
+  await run();
+  expect(pickers[0]?.items.map(item => item.label)).toEqual(["true"]);
+  fixture.editor.selection.active = { line: 6, character: line.indexOf("length") };
+  await run();
+  expect(request.mock.calls.length).toBeLessThanOrEqual(2);
+  expect(request.mock.calls.every(([input]) => input.inspectionSelector === undefined)).toBe(true);
+  expect(pickers[1]?.items.map(item => item.label)).toEqual(["5"]);
+});
+
+it("#1940 leaves generated condition occurrences unsupported without a unique occurrence proof", async () => {
+  const line = "  if (i < 1) {";
+  const { fixture, run, pickers, request } = setup([
+    "nui 1", "for i in range(min: 0, max: 1, step: 1) {", line, "  }", "}"
+  ].join("\n"));
+  fixture.editor.selection.active = { line: 2, character: line.indexOf("<") };
+  await run();
+  expect(pickers[0]?.items).toEqual([{ label: "Close", detail: expect.stringContaining("cursor") }]);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("#1940 rejects a current-looking trace whose selected comparison operator is not the source operator", async () => {
+  const line = "if (2 < 3) {";
+  const { fixture, run, pickers, request, payload } = setup(["nui 1", line, "}"].join("\n"));
+  fixture.editor.selection.active.character = line.indexOf("<");
+  request.mockImplementationOnce(async input => {
+    const p = payload(input);
+    const condition = p.conditionEvaluationTraces?.[0]?.trace;
+    if (!condition) throw new Error("Missing compiler-backed trace");
+    condition.nodes[condition.rootNodeIndex]!.operator = ">";
+    return p;
+  });
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers[0]?.items).toEqual([{ label: "Close", detail: expect.stringMatching(/value|result/i) }]);
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+describe("#1940 S2h value-if reached branch", () => {
+  it.each([
+    ["true", "2 +", ["5", "2", "3"]],
+    ["false", "2 +", []],
+    ["false", "8 +", ["17", "8", "9"]],
+    ["true", "8 +", []]
+  ] as const)("selects the actual arm (%s) at %s", async (condition, token, values) => {
+    const line = `const result: number = if (${condition}) { 2 + 3 } else { 8 + 9 }`;
+    const { fixture, run, pickers, request } = setup(`nui 1\n${line}`);
+    fixture.editor.selection.active.character = line.indexOf(token) + token.length - 1;
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toBeDefined();
+    const picker = pickers[0]!;
+    if (!values.length) {
+      expect(picker.items).toEqual([{ label: "Close", detail: expect.stringMatching(/value|result/i) }]);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    } else {
+      expect(picker.items.map(item => item.label)).toEqual(values);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values[0]);
+    }
+  });
+});
+
+it.each([
+  ["const picked: number? = 7", "match picked { some value => value + 3 none => 0 }", "match", ["10", "10", "7", "3"]],
+  ["const picked: number? = none", "match picked { some value => value + 3 none => 0 }", "match", ["0", "0"]],
+  ["const picked: number? = 7", "picked ?? (30 + 3)", "??", ["7"]],
+  ["const picked: number? = none", "picked ?? (30 + 3)", "??", ["33", "33", "33", "30", "3"]]
+] as const)("#1940 Source picker shows canonical rows without optional payloads (%s / %s)", async (input, expression, token, values) => {
+  const line = `const result: number = ${expression}`;
+  const { fixture, run, pickers, request } = setup(["nui 1", input, line].join("\n"));
+  fixture.editor.selection.active = { line: 2, character: line.indexOf(token) };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers[0]?.items.map(item => item.label)).toEqual(values);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values[0]);
+});

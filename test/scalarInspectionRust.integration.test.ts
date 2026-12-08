@@ -123,3 +123,159 @@ it.each([false, true])("#1939 Rust short circuit publishes the right side only i
     rust.dispose();
   }
 });
+
+it.each([true, false])("#1940 value-if preserves the Rust and TS result and only publishes the reached arm (%s)", async condition => {
+  const line = `const result: number = if (${condition}) { 2 + 3 } else { 8 + 9 }`;
+  const fixture = fixtureFromSource(["nui 1", line].join("\n"));
+  const compiled = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  const root = queryDslEvaluationResult(compiled, { line: 1, character: line.indexOf("if") });
+  expect(root?.selector?.targetPath).toEqual([]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const selected = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: root!.selector }));
+    const { inspectionResult, ...canonical } = selected;
+    expect(canonical).toEqual(base);
+    expect(inspectionResult?.status).toBe("ok");
+    if (inspectionResult?.status !== "ok") throw new Error("Missing value-if inspection proof");
+    const role = condition ? "then" : "else";
+    expect(inspectionResult.nodes.map(x => [x.path[0]?.role, x.value.value])).toEqual(condition
+      ? [[undefined, 5], ["condition", true], [role, 5], [role, 2], [role, 3]]
+      : [[undefined, 17], ["condition", false], [role, 17], [role, 8], [role, 9]]);
+    expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: root!.selector }).inspectionResult)
+      .toEqual(inspectionResult);
+    const unreachable = queryDslEvaluationResult(compiled, {
+      line: 1, character: condition ? line.lastIndexOf("+") : line.indexOf("+")
+    });
+    expect(unreachable?.selector?.targetPath).toEqual([{ role: condition ? "else" : "then" }]);
+    const noArm = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, {
+      ...options, inspectionSelector: unreachable!.selector
+    }));
+    expect(noArm.inspectionResult).toMatchObject({ status: "unavailable", reason: "not-provable" });
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);
+
+it.each(["7", "none"])("#1940 coalesce emits no optional row and only observes the fallback when reached (%s)", async optional => {
+  const line = "const result: number = inp ?? (30 + 3)";
+  const fixture = fixtureFromSource(`nui 1\nconst inp: number? = ${optional}\n${line}`);
+  const options = optionsFor(fixture);
+  const doc = fixture.compiled!.doc;
+  expect(queryDslEvaluationResult(doc, { line: 2, character: line.indexOf("inp") })).toBeNull();
+  const target = queryDslEvaluationResult(doc, { line: 2, character: line.indexOf("??") });
+  expect(target?.selector?.targetPath).toEqual([]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const inspected = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: target!.selector }));
+    const { inspectionResult, ...canonical } = inspected;
+    expect(canonical).toEqual(base);
+    expect(inspectionResult?.status).toBe("ok");
+    if (inspectionResult?.status !== "ok") throw new Error("Missing coalesce inspection proof");
+    expect(inspectionResult.nodes.map(row => row.value.value)).toEqual(optional === "none" ? [33, 33, 33, 30, 3] : [7]);
+    expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: target!.selector }).inspectionResult)
+      .toEqual(inspectionResult);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);
+
+it.each([
+  ["const picked: choice(left, right) = @left", "match picked { @left => 5 @right => 42 }", [5, 5], 0],
+  ["const picked: choice(left, right) = @right", "match picked { @left => 5 @right => 42 }", [42, 42], 1],
+  ["const picked: number? = 7", "match picked { some value => value + 3 none => 0 }", [10, 10, 7, 3], 0],
+  ["const picked: number? = none", "match picked { some value => value + 3 none => 0 }", [0, 0], 1]
+] as const)("#1940 match keeps only the evaluated arm, including optional binder (%s)", async (declaration, expression, values, arm) => {
+  const line = `const result: number = ${expression}`;
+  const fixture = fixtureFromSource(["nui 1", declaration, line].join("\n"));
+  const doc = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  const target = queryDslEvaluationResult(doc, { line: 2, character: line.indexOf("match") });
+  expect(target?.selector?.targetPath).toEqual([]);
+  expect(queryDslEvaluationResult(doc, { line: 2, character: line.indexOf("picked") })).toBeNull();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const inspected = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: target!.selector }));
+    const { inspectionResult, ...canonical } = inspected;
+    expect(canonical).toEqual(base);
+    expect(inspectionResult?.status).toBe("ok");
+    if (inspectionResult?.status !== "ok") throw new Error("Missing match inspection proof");
+    expect(inspectionResult.nodes.map(row => row.value.value)).toEqual(values);
+    expect(inspectionResult.nodes.slice(1).every(row => row.path[0]?.role === "arm" && row.path[0].index === arm)).toBe(true);
+    expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: target!.selector }).inspectionResult)
+      .toEqual(inspectionResult);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);
+
+it.each([false, true])("#1940 reached optional some binder resolves later geometry without changing canonical output (ordered=%s)", async ordered => {
+  const line = "const result: number = match picked { some value => value + AB.length none => 0 }";
+  const lines = ["nui 1", "const picked: number? = 7", ...(ordered ? [
+    "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+    "  next total = total + 1", "}"
+  ] : []), line,
+  "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)", "line AB = segment(start: A, end: B)",
+  "point Probe = coordinate(x: result, y: 0)"];
+  const fixture = fixtureFromSource(lines.join("\n"));
+  const doc = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  const target = queryDslEvaluationResult(doc, { line: lines.indexOf(line), character: line.indexOf("+") });
+  expect(target?.requiresExecutionOrdering).toBe(ordered);
+  expect(target?.selector?.targetPath).toEqual([{ role: "arm", index: 0 }]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const inspected = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: target!.selector }));
+    const { inspectionResult, ...canonical } = inspected;
+    expect(canonical).toEqual(base);
+    expect(canonical.computedGeometry).toContainEqual(expect.objectContaining({ kind: "point", name: "Probe", x: 12 }));
+    expect(inspectionResult?.status).toBe("ok");
+    if (inspectionResult?.status !== "ok") throw new Error("Missing binder inspection proof");
+    expect(inspectionResult.nodes.map(row => row.value.value)).toEqual([12, 7, 5]);
+    expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: target!.selector }).inspectionResult)
+      .toEqual(inspectionResult);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);
+
+it("#1940 publishes nested shadowed match arms only after a forward scalar dependency resolves", async () => {
+  const line = "const result: number = match outer { some value => value + (match inner { some value => value + later none => 80 }) none => 90 }";
+  const fixture = fixtureFromSource([
+    "nui 1", "const outer: number? = 7", "const inner: number? = 3", line,
+    "const later: number = 5", "point Probe = coordinate(x: result, y: 0)"
+  ].join("\n"));
+  const options = optionsFor(fixture);
+  expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const target = queryDslEvaluationResult(fixture.compiled!.doc, { line: 3, character: line.indexOf("match") });
+  expect(target?.requiresExecutionOrdering).toBe(false);
+  expect(target?.selector?.targetPath).toEqual([]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const selected = { ...options, inspectionSelector: target!.selector };
+    const { inspectionResult, ...canonical } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, selected));
+    expect(canonical).toEqual(base);
+    expect(canonical.computedGeometry).toContainEqual(expect.objectContaining({ kind: "point", name: "Probe", x: 15 }));
+    expect(inspectionResult?.status).toBe("ok");
+    if (inspectionResult?.status !== "ok") throw new Error("Missing nested binder inspection proof");
+    expect(inspectionResult.nodes.map(row => row.value.value)).toEqual([15, 15, 7, 8, 8, 8, 3, 5]);
+    expect(evaluateElementsReferencePayload(fixture.elements, selected).inspectionResult).toEqual(inspectionResult);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);

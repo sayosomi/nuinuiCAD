@@ -15,7 +15,8 @@ use super::builtin_function_semantics::{
     evaluate_builtin_function, BuiltinFunctionError, BuiltinFunctionValue,
 };
 use super::expression_evaluator::{
-    evaluate_typed_expression_with_local_binding, EvalWork, ScalarEvaluationEnvironment,
+    evaluate_typed_expression_with_local_binding, EvalWork, ExpressionObserver,
+    ScalarEvaluationEnvironment,
 };
 use super::geometry_builtin_runtime::{
     validate_geometry_builtin_arguments_with_dynamic_targets, GeometryBuiltinRuntimeError,
@@ -642,13 +643,14 @@ pub(crate) fn finish_value_if(r#type: ScalarType, output: &mut Vec<ScalarEvaluat
 /// by its runtime choice member. The static scrutinee type is checked against
 /// the evaluated result before any arm is reached, matching the TypeScript
 /// reference evaluator's runtime trust boundary.
-pub(crate) fn continue_value_match<'a>(
+pub(super) fn continue_value_match<'a>(
     r#type: ScalarType,
     scrutinee_type: ScalarType,
     arms: &'a [super::types::TypedScalarValueMatchArm],
     environment: &(impl ScalarEvaluationEnvironment + ?Sized),
     work: &mut Vec<EvalWork<'a>>,
     output: &mut Vec<ScalarEvaluation>,
+    observer: Option<&mut ExpressionObserver<'a, '_>>,
 ) {
     let scrutinee = output
         .pop()
@@ -687,6 +689,7 @@ pub(crate) fn continue_value_match<'a>(
             binder_id,
             binder_type.clone(),
             present_value,
+            observer,
         );
         output.push(selected);
         finish_value_match(r#type, output);

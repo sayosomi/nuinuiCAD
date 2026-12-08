@@ -2,6 +2,7 @@ import type {
   ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
+import { scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 const MAX_NODES = 20_000;
 const MAX_BYTES = 1_048_576;
@@ -21,12 +22,13 @@ const spanValid = (value: unknown): value is Span =>
 
 const sameSpan = (a: Span, b: Span) => a.start === b.start && a.end === b.end;
 const sameRole = (a: ScalarInspectionRole, b: ScalarInspectionRole) =>
-  a.role === b.role && (a.role !== "argument" || b.role === "argument" && a.index === b.index);
+  a.role === b.role && (!("index" in a) || "index" in b && a.index === b.index);
 
 const roleValid = (value: unknown): value is ScalarInspectionRole => {
-  if (keys(value, ["role", "index"])) return value.role === "argument" && natural(value.index) && value.index < MAX_NODES;
+  if (keys(value, ["role", "index"])) return (value.role === "argument" || value.role === "arm") && natural(value.index) && value.index < MAX_NODES;
   return keys(value, ["role"]) &&
-    (value.role === "operand" || value.role === "left" || value.role === "right" || value.role === "expression");
+    (value.role === "operand" || value.role === "left" || value.role === "right" || value.role === "expression" ||
+      value.role === "condition" || value.role === "then" || value.role === "else");
 };
 
 // Conservative JSON sizes include field names, delimiters and the selector
@@ -36,7 +38,7 @@ const jsonObjectBytes = (fields: readonly (readonly [key: string, bytes: number]
   2 + Math.max(0, fields.length - 1) + fields.reduce((size, [key, bytes]) => size + jsonStringBytes(key) + 1 + bytes, 0);
 const jsonNumberBytes = 32;
 const spanBytes = jsonObjectBytes([["start", jsonNumberBytes], ["end", jsonNumberBytes]]);
-const roleBytes = (role: ScalarInspectionRole) => role.role === "argument"
+const roleBytes = (role: ScalarInspectionRole) => "index" in role
   ? jsonObjectBytes([["role", jsonStringBytes(role.role)], ["index", jsonNumberBytes]])
   : jsonObjectBytes([["role", jsonStringBytes(role.role)]]);
 const appendedRoleBytes = (pathBytes: number, role: ScalarInspectionRole, depth: number) =>
@@ -98,8 +100,16 @@ const childrenFor = (node: TypedScalarExpression): Child[] | null => {
     case "numberLiteral": case "booleanLiteral": case "stringLiteral": return [];
     case "reference": return node.bindingId && !node.optionalCollectionMatch ? [] : null;
     case "unary": return [{ role: { role: "operand" }, node: node.operand }];
-    case "binary": return [{ role: { role: "left" }, node: node.left }, { role: { role: "right" }, node: node.right }];
+    case "binary": return node.operator === "??"
+      ? node.left.type?.kind === "optional" && (node.left.kind === "reference" || node.left.kind === "noneLiteral")
+        ? [{ role: { role: "right" }, node: node.right }] : null
+      : [{ role: { role: "left" }, node: node.left }, { role: { role: "right" }, node: node.right }];
     case "group": return [{ role: { role: "expression" }, node: node.expression }];
+    case "valueIf": return [
+      { role: { role: "condition" }, node: node.condition },
+      { role: { role: "then" }, node: node.thenBranch },
+      { role: { role: "else" }, node: node.elseBranch }
+    ];
     case "call": {
       if (!node.target || node.args.length >= MAX_NODES) return null;
       const children: Child[] = [];
@@ -109,6 +119,15 @@ const childrenFor = (node: TypedScalarExpression): Child[] | null => {
       }
       return children;
     }
+    case "geometryProperty":
+      return node.elementId && !node.collectionValueId && !node.forGroupOccurrenceTemplateElementId &&
+        !node.geometryCollectionPropertyArgument && !node.geometryValueOccurrence && !node.geometryValueBinderId &&
+        !node.geometryCarryBindingId ? [] : null;
+    case "valueMatch":
+      if (!["optional", "choice"].includes(node.scrutinee.type?.kind ?? "") ||
+          !["reference", "choiceLiteral", "noneLiteral"].includes(node.scrutinee.kind) ||
+          !node.arms.length || node.arms.length >= MAX_NODES) return null;
+      return node.arms.map((arm, index) => ({ role: { role: "arm", index }, node: arm.expression }));
     default: return null;
   }
 };
@@ -139,15 +158,23 @@ export const createScalarInspectionCapture = (selector: ScalarInspectionSelector
       // Index only this owner. Parent paths are not copied during discovery.
       const childrenByNode = new Map<TypedScalarExpression, readonly Child[]>();
       const pending = [root];
+      const controlWitnesses = new Map<TypedScalarExpression, { present: boolean } | { choice: string } | null>();
       while (pending.length) {
         const node = pending.pop()!;
-        if (childrenByNode.size >= MAX_NODES || childrenByNode.has(node) || !spanValid(node.span) ||
+        if (childrenByNode.size + controlWitnesses.size >= MAX_NODES || childrenByNode.has(node) || controlWitnesses.has(node) || !spanValid(node.span) ||
             node.span.start < root.span.start || node.span.end > root.span.end) return undefined;
         const children = childrenFor(node);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
+        const witness = node.kind === "valueMatch" ? node.scrutinee :
+          node.kind === "binary" && node.operator === "??" ? node.left : null;
+        if (witness) {
+          if (!spanValid(witness.span) || witness.span.start < node.span.start || witness.span.end > node.span.end ||
+              childrenByNode.has(witness) || controlWitnesses.has(witness)) return undefined;
+          controlWitnesses.set(witness, null);
+        }
         childrenByNode.set(node, children);
-        if (childrenByNode.size + pending.length + children.length > MAX_NODES) return undefined;
+        if (childrenByNode.size + controlWitnesses.size + pending.length + children.length > MAX_NODES) return undefined;
         for (const child of children) pending.push(child.node);
       }
       let target = root;
@@ -163,6 +190,19 @@ export const createScalarInspectionCapture = (selector: ScalarInspectionSelector
       return {
         observe: (node, evaluation) => {
           if (invalid) return;
+          if (controlWitnesses.has(node)) {
+            if (controlWitnesses.get(node) !== null || evaluation.status !== "ok" || !node.type ||
+                !scalarExpressionTypesEqual(evaluation.type, node.type) ||
+                !scalarValueMatchesType(evaluation.type, evaluation.value)) { invalid = true; return; }
+            if (evaluation.type.kind === "optional") {
+              controlWitnesses.set(node, { present: evaluation.value.kind !== "none" });
+            } else if (evaluation.type.kind === "choice" && evaluation.value.kind === "choice") {
+              retained += jsonStringBytes(evaluation.value.value);
+              if (retained > MAX_BYTES) { invalid = true; return; }
+              controlWitnesses.set(node, { choice: evaluation.value.value });
+            } else invalid = true;
+            return;
+          }
           const value = valueFor(evaluation, node);
           if (!value || !childrenByNode.has(node) || values.has(node)) { invalid = true; return; }
           retained += valueBytes(value) + (values.size ? 1 : 2);
@@ -198,7 +238,31 @@ export const createScalarInspectionCapture = (selector: ScalarInspectionSelector
                 reached = 1;
               }
             }
-            for (let i = reached - 1; i >= 0; i--) {
+            if (row.node.kind === "binary" && row.node.operator === "??") {
+              const witness = controlWitnesses.get(row.node.left);
+              if (!witness || !("present" in witness) || values.has(row.node.right) === witness.present) return null;
+              reached = witness.present ? 0 : 1;
+            }
+            let first = 0;
+            if (row.node.kind === "valueMatch") {
+              const witness = controlWitnesses.get(row.node.scrutinee);
+              if (!witness) return null;
+              const label = "choice" in witness ? witness.choice : witness.present ? "some" : "none";
+              const matches = row.node.arms.flatMap((arm, i) => arm.label === label ? [i] : []);
+              if (matches.length !== 1) return null;
+              first = matches[0]!;
+              if (children.some((child, i) => i !== first && values.has(child.node))) return null;
+              reached = first + 1;
+            }
+            let unreached = -1;
+            if (row.node.kind === "valueIf") {
+              const reachedCondition = values.get(row.node.condition);
+              if (reachedCondition?.kind !== "boolean") return null;
+              unreached = reachedCondition.value ? 2 : 1;
+              if (values.has(children[unreached]!.node)) return null;
+            }
+            for (let i = reached - 1; i >= first; i--) {
+              if (i === unreached) continue;
               const child = children[i]!;
               work.push({
                 node: child.node, parent: row, role: child.role, depth: row.depth + 1,
@@ -267,7 +331,7 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
     const codes: string[] = [];
     for (const role of node.path as ScalarInspectionRole[]) {
       path.push(role);
-      codes.push(role.role === "argument" ? `argument:${role.index}` : role.role);
+      codes.push("index" in role ? `${role.role}:${role.index}` : role.role);
     }
     const identity = codes.join("/");
     if (seen.has(identity) || (!path.length

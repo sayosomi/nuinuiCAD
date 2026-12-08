@@ -466,11 +466,7 @@ pub(crate) fn evaluate_typed_expression(
     node: &TypedScalarExpression,
     environment: &impl ScalarEvaluationEnvironment,
 ) -> ScalarEvaluation {
-    evaluate_typed_expression_internal::<fn(&TypedScalarExpression, &ScalarEvaluation)>(
-        node,
-        environment,
-        None,
-    )
+    evaluate_typed_expression_internal(node, environment, None)
 }
 
 pub(crate) fn evaluate_typed_expression_with_observer<F>(
@@ -484,12 +480,16 @@ where
     evaluate_typed_expression_internal(node, environment, Some(observer))
 }
 
-pub(super) fn evaluate_typed_expression_with_local_binding(
-    node: &TypedScalarExpression,
+pub(super) type ExpressionObserver<'node, 'callback> =
+    dyn FnMut(&'node TypedScalarExpression, &ScalarEvaluation) + 'callback;
+
+pub(super) fn evaluate_typed_expression_with_local_binding<'node>(
+    node: &'node TypedScalarExpression,
     environment: &(impl ScalarEvaluationEnvironment + ?Sized),
     binding_id: &str,
     binding_type: ScalarType,
     value: ScalarValue,
+    observer: Option<&mut ExpressionObserver<'node, '_>>,
 ) -> ScalarEvaluation {
     let local = LocalBindingEnvironment {
         base: environment,
@@ -499,19 +499,14 @@ pub(super) fn evaluate_typed_expression_with_local_binding(
             value,
         },
     };
-    evaluate_typed_expression_internal::<fn(&TypedScalarExpression, &ScalarEvaluation)>(
-        node, &local, None,
-    )
+    evaluate_typed_expression_internal(node, &local, observer)
 }
 
-fn evaluate_typed_expression_internal<F>(
-    node: &TypedScalarExpression,
+fn evaluate_typed_expression_internal<'node>(
+    node: &'node TypedScalarExpression,
     environment: &dyn ScalarEvaluationEnvironment,
-    observer: Option<&mut F>,
-) -> ScalarEvaluation
-where
-    F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
-{
+    observer: Option<&mut ExpressionObserver<'node, '_>>,
+) -> ScalarEvaluation {
     ExpressionEvaluation::new(node)
         .run(environment, observer, false)
         .expect("ordinary expression evaluation does not suspend")
@@ -538,7 +533,7 @@ impl<'a> ExpressionEvaluation<'a> {
         &mut self,
         environment: &impl ScalarEvaluationEnvironment,
     ) -> Option<ScalarEvaluation> {
-        self.run::<fn(&TypedScalarExpression, &ScalarEvaluation)>(environment, None, true)
+        self.run(environment, None, true)
     }
 
     pub(crate) fn resume_with_observer<F>(
@@ -552,15 +547,12 @@ impl<'a> ExpressionEvaluation<'a> {
         self.run(environment, Some(observer), true)
     }
 
-    fn run<F>(
+    fn run(
         &mut self,
         environment: &dyn ScalarEvaluationEnvironment,
-        mut observer: Option<&mut F>,
+        mut observer: Option<&mut ExpressionObserver<'a, '_>>,
         suspend: bool,
-    ) -> Option<ScalarEvaluation>
-    where
-        F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
-    {
+    ) -> Option<ScalarEvaluation> {
         let mut work = std::mem::take(&mut self.work);
         let mut output = std::mem::take(&mut self.output);
         let mut collection_index_lookup_context = self.collection_index_lookup_context;
@@ -588,6 +580,11 @@ impl<'a> ExpressionEvaluation<'a> {
                     collection_index_lookup_context,
                 )
             });
+            // A binder arm evaluates synchronously inside this work item. Its
+            // records (including nested binder arms) belong to this checkpoint,
+            // not the outer capture, until the work item is known to commit.
+            // One entry per visited node in the existing bounded expression.
+            let mut arm_observations = Vec::new();
             match item {
                 EvalWork::Eval(node) => {
                     if observer.is_some() {
@@ -796,14 +793,27 @@ impl<'a> ExpressionEvaluation<'a> {
                     r#type,
                     scrutinee_type,
                     arms,
-                } => continue_value_match(
-                    r#type,
-                    scrutinee_type,
-                    arms,
-                    environment,
-                    &mut work,
-                    &mut output,
-                ),
+                } => {
+                    let mut record_arm =
+                        |node: &'a TypedScalarExpression, result: &ScalarEvaluation| {
+                            arm_observations.push((node, result.clone()));
+                        };
+                    let arm_observer: Option<&mut ExpressionObserver<'a, '_>> = match &mut observer
+                    {
+                        Some(_) if checkpoint.is_some() => Some(&mut record_arm),
+                        Some(callback) => Some(&mut **callback),
+                        None => None,
+                    };
+                    continue_value_match(
+                        r#type,
+                        scrutinee_type,
+                        arms,
+                        environment,
+                        &mut work,
+                        &mut output,
+                        arm_observer,
+                    );
+                }
                 EvalWork::FinishValueMatch { r#type } => finish_value_match(r#type, &mut output),
                 EvalWork::FinishLogicalRight { r#type } => {
                     finish_logical_right(r#type, &mut output)
@@ -861,6 +871,11 @@ impl<'a> ExpressionEvaluation<'a> {
                     self.output = output;
                     self.collection_index_lookup_context = context;
                     return None;
+                }
+            }
+            if let Some(observer) = observer.as_deref_mut() {
+                for (node, result) in arm_observations {
+                    observer(node, &result);
                 }
             }
         }
