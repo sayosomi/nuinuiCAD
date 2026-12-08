@@ -69,13 +69,13 @@ describe("queryDslRandomNumberSourceEdit", () => {
     expect(query(source, { start: inner, end: inner + 3 })).toBeNull();
   });
 
-  it("inserts at a caret immediately after a literal", () => {
+  it("#2141 replaces, rather than appends, at a literal terminal at EOF", () => {
     const source = "nui 1\nconst width: number = 12.34";
     const at = source.length;
     expect(query(source, { start: at, end: at })?.edit).toEqual({
-      from: at,
+      from: source.indexOf("12.34"),
       to: at,
-      expectedText: "",
+      expectedText: "12.34",
       newText: "0.625"
     });
   });

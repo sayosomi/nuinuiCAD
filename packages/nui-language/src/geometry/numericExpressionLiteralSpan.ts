@@ -1,3 +1,4 @@
+import { classifyDslCaretHit, selectDslCaretTarget } from "../dsl/dslCaretTarget";
 import type { DslNumericLiteralMetadata } from "../dsl/dslNumericLiteralMetadata";
 import { tokenize, type Token } from "./numericExpressionParser";
 
@@ -94,17 +95,20 @@ export const findAuthoredNumericExpressionLiteralSpanAt = (
   const parsed = numericExpressionLiteralSpans(expression);
   if (!parsed) return null;
   const { tokens, spans: candidates } = parsed;
-  const collapsed = selection.start === selection.end;
-  const tokenAtCaret = collapsed
-    ? tokens.some((token) => token.start <= selection.start && selection.start < (token.type === "number" ? token.metadata?.span.end ?? token.end : token.end))
-    : false;
-  const matches = candidates.filter(({ valueSpan: candidate }) =>
-    collapsed
-      ? (candidate.start <= selection.start && selection.start < candidate.end) ||
-        (!tokenAtCaret && candidate.end === selection.start)
-      : candidate.start === selection.start && candidate.end === selection.end
-  );
-  return matches.length === 1 ? matches[0] : null;
+  if (selection.start !== selection.end) {
+    const matches = candidates.filter(({ valueSpan }) =>
+      valueSpan.start === selection.start && valueSpan.end === selection.end);
+    return matches.length === 1 ? matches[0]! : null;
+  }
+  const caret = selection.start;
+  const inMetadata = tokens.some(token => token.type === "number" && token.metadata &&
+    classifyDslCaretHit({ from: token.metadata.span.start, to: token.metadata.span.end }, caret, expression.length) !== "none");
+  if (inMetadata) return null;
+  const hits = candidates.map(candidate => ({
+    candidate,
+    span: { from: candidate.valueSpan.start, to: candidate.valueSpan.end }
+  }));
+  return selectDslCaretTarget(hits, caret, expression.length)?.candidate ?? null;
 };
 
 export const findNumericExpressionLiteralSpanAt = (

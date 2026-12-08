@@ -1,3 +1,4 @@
+import { preferredDslCaretHits } from "./dslCaretTarget";
 import { knotSpans, knotFields } from "./dslBezierKnots";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import type { CadElement } from "../types/geometry";
@@ -166,13 +167,9 @@ export const resolveParameterTargetAt = (
   });
   const exact = targets.filter((target) => target.start === selection.start && target.end === selection.end);
   const collapsed = selection.start === selection.end;
-  const containing = collapsed
-    ? targets.filter((target) => target.start <= selection.start && selection.start < target.end)
-    : targets.filter((target) => target.start <= selection.start && selection.end <= target.end);
-  const terminal = collapsed && containing.length === 0
-    ? targets.filter((target) => target.end === selection.start)
-    : [];
-  const candidates = exact.length > 0 ? exact : containing.length > 0 ? containing : terminal;
+  const candidates = collapsed
+    ? preferredDslCaretHits(targets, target => ({ from: target.start, to: target.end }), selection.start, logicalText.length)
+    : exact.length > 0 ? exact : targets.filter(target => target.start <= selection.start && selection.end <= target.end);
   if (candidates.length === 0) return null;
   const shortestLength = Math.min(...candidates.map((target) => target.end - target.start));
   const mostSpecific = candidates.filter((target) => target.end - target.start === shortestLength);
