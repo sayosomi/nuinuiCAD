@@ -510,7 +510,7 @@ export const queryDslDefinition = ({ source, position, semantic }: DslDefinition
   );
   const propertyDefinition = geometryPropertyDefinitionAt(semantic.compiled, occurrenceIndex, position);
   if (propertyDefinition.matched) return propertyDefinition.result;
-  const occurrence = dslSemanticReferenceOccurrenceAt(semantic.compiled, occurrenceIndex, position);
+  const occurrence = dslSemanticReferenceOccurrenceAt(semantic.compiled, occurrenceIndex, position, source.normalizedSource.length);
   if (!occurrence || occurrence.kind !== "reference") return null;
   const qualified = qualifiedPathDefinitionRangeAt(semantic.compiled, occurrenceIndex, occurrence);
   if (qualified.qualified) {

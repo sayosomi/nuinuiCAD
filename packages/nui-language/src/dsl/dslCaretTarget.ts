@@ -11,24 +11,31 @@ export const classifyDslCaretHit = ({ from, to }: TargetSpan, caret: number, sou
   return caret === to ? "terminal" : "inside";
 };
 
-/** The caller supplies eligible, identity-distinct candidates at its chosen specificity.
- * Never search outside the exact caret, or settle an identity tie by iteration order. */
+/** Return only the strongest hits. Owners with nested ranges can still
+ * apply their existing specificity and identity rules to this group. */
+export const preferredDslCaretHits = <Target>(
+  candidates: readonly Target[],
+  spanFor: (target: Target) => TargetSpan,
+  caret: number,
+  sourceLength: number
+): Target[] => {
+  const inside: Target[] = [];
+  const terminal: Target[] = [];
+  for (const candidate of candidates) {
+    const hit = classifyDslCaretHit(spanFor(candidate), caret, sourceLength);
+    if (hit === "inside") inside.push(candidate);
+    else if (hit === "terminal" && inside.length === 0) terminal.push(candidate);
+  }
+  return inside.length ? inside : terminal;
+};
+
+/** This narrower form is for eligible, identity-distinct candidates at equal
+ * specificity. Never settle an identity tie by iteration order. */
 export const selectDslCaretTarget = <Target extends { span: TargetSpan }>(
   candidates: readonly Target[],
   caret: number,
   sourceLength: number
 ): Target | undefined => {
-  let best: Target | undefined;
-  let rank = 0;
-  for (const candidate of candidates) {
-    const hit = classifyDslCaretHit(candidate.span, caret, sourceLength);
-    const nextRank = hit === "inside" ? 2 : hit === "terminal" ? 1 : 0;
-    if (nextRank > rank) {
-      best = candidate;
-      rank = nextRank;
-    } else if (nextRank === rank && nextRank > 0) {
-      best = undefined;
-    }
-  }
-  return best;
+  const hits = preferredDslCaretHits(candidates, target => target.span, caret, sourceLength);
+  return hits.length === 1 ? hits[0] : undefined;
 };

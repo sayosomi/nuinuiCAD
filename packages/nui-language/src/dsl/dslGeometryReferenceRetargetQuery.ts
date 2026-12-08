@@ -634,9 +634,9 @@ const targetFor = (
   exact: ExactSnapshot,
   sourceOffset: number
 ): DslGeometryReferenceRetargetTarget | null => {
-  if (sourceOffset < 0 || sourceOffset >= exact.source.normalizedSource.length) return null;
+  if (sourceOffset < 0 || sourceOffset > exact.source.normalizedSource.length) return null;
   const index = createDslSemanticOccurrenceIndex(exact.compiled, exact.compiled.bindingAnalysis);
-  const selected = dslSemanticOccurrenceAt(index, sourceOffset);
+  const selected = dslSemanticOccurrenceAt(index, sourceOffset, exact.source.normalizedSource.length);
   if (!selected || selected.kind !== "reference") return null;
 
   const references = queryDslReferences({

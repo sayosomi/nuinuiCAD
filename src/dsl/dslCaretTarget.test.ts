@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyDslCaretHit, selectDslCaretTarget } from "../../packages/nui-language/src/dsl/dslCaretTarget";
+import { classifyDslCaretHit, preferredDslCaretHits, selectDslCaretTarget } from "../../packages/nui-language/src/dsl/dslCaretTarget";
 
 describe("#2141 shared Source caret boundary", () => {
   it.each([",", " ,", ")", "\n", ""])("admits start, interior and exact end before %j", suffix => {
@@ -44,6 +44,10 @@ describe("#2141 shared Source caret boundary", () => {
       expect(selectDslCaretTarget(items, 2, 5)).toBe(right);
     }
     expect(selectDslCaretTarget([right, anotherRight, left], 2, 5)).toBeUndefined();
+    // The semantic owner may now choose its shortest hit, but a shorter
+    // terminal range cannot compete with either containing range.
+    expect(preferredDslCaretHits([anotherLeft, right, left, anotherRight], candidate => candidate.span, 2, 5))
+      .toEqual([right, anotherRight]);
     expect(selectDslCaretTarget([left, right], 6, 6)).toBeUndefined();
   });
 });

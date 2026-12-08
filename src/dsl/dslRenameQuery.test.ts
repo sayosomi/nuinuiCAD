@@ -1769,3 +1769,17 @@ describe("host-neutral DSL rename query", () => {
     expect(planDslRenameEdits(baseSnapshot, source.indexOf("Layout") + 1, "Existing")).toBeNull();
   });
 });
+
+it("#2141 renames a proven reference at the exact terminal including EOF, without changing the edit range", () => {
+  const source = "nui 1\nconst Width: number = 12\nconst Copy: number = Width";
+  const before = snapshot(source);
+  const start = source.lastIndexOf("Width");
+  const end = source.length;
+  const target = queryDslRenameTarget(before, start);
+  expect(target?.range).toEqual({ from: start, to: end });
+  expect(queryDslRenameTarget(before, end)).toEqual(target);
+  expect(queryDslRenameTarget(before, end + 1)).toBeNull();
+  const plan = planDslRenameEdits(before, end, "Breadth");
+  expect(plan).not.toBeNull();
+  expect(applyEdits(source, plan!.edits)).toBe("nui 1\nconst Breadth: number = 12\nconst Copy: number = Breadth");
+});

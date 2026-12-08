@@ -1,3 +1,4 @@
+import { preferredDslCaretHits } from "./dslCaretTarget";
 import { recordDefaultKeyFor } from "../scalars/recordScalarLowering";
 import { readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
@@ -2166,11 +2167,14 @@ export const createDslSemanticOccurrenceIndex = (
 
 const shortestOccurrencesAt = (
   index: DslSemanticOccurrenceIndex,
-  position: number
+  position: number,
+  caretSourceLength?: number
 ): readonly DslSemanticOccurrence[] => {
-  const matches = index.occurrences
-    .filter((occurrence) => occurrence.from <= position && position <= occurrence.to)
-    .sort((left, right) => (left.to - left.from) - (right.to - right.from) || left.from - right.from || left.to - right.to);
+  // Mouse Hover and internal replay retain their established occurrence lookup.
+  const hits = caretSourceLength === undefined
+    ? index.occurrences.filter((occurrence) => occurrence.from <= position && position <= occurrence.to)
+    : preferredDslCaretHits(index.occurrences, occurrence => occurrence, position, caretSourceLength);
+  const matches = hits.sort((left, right) => (left.to - left.from) - (right.to - right.from) || left.from - right.from || left.to - right.to);
   if (matches.length === 0) return [];
   const shortest = matches[0]!.to - matches[0]!.from;
   return matches.filter((occurrence) => occurrence.to - occurrence.from === shortest);
@@ -2183,17 +2187,19 @@ const uniqueOccurrence = (matches: readonly DslSemanticOccurrence[]): DslSemanti
 
 export const dslSemanticOccurrenceAt = (
   index: DslSemanticOccurrenceIndex,
-  position: number
-): DslSemanticOccurrence | null => uniqueOccurrence(shortestOccurrencesAt(index, position));
+  position: number,
+  caretSourceLength?: number
+): DslSemanticOccurrence | null => uniqueOccurrence(shortestOccurrencesAt(index, position, caretSourceLength));
 
 /** Navigate from a shared shorthand token using the independently resolved
  * caller occurrence. Keep the label occurrence indexed for parameter queries. */
 export const dslSemanticReferenceOccurrenceAt = (
   compiled: CompiledDslDocument,
   index: DslSemanticOccurrenceIndex,
-  position: number
+  position: number,
+  caretSourceLength?: number
 ): DslSemanticOccurrence | null => {
-  const matches = shortestOccurrencesAt(index, position);
+  const matches = shortestOccurrencesAt(index, position, caretSourceLength);
   for (const occurrence of matches) {
     if (occurrence.kind !== "reference" || occurrence.identity.kind !== "module" ||
       occurrence.identity.target.kind !== "moduleParameter") continue;

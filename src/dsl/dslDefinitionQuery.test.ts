@@ -654,8 +654,9 @@ describe("queryDslDefinition", () => {
     const groupStart = source.indexOf("group Outer") + "group ".length;
     const cursors = [
       { token: "Outer", position: referenceStart + 1, declaration: { from: groupStart, to: groupStart + "Outer".length } },
-      { token: "A", position: referenceStart + "Outer::".length + "A".length / 2, declaration: declarationRange },
-      { token: "direction", position: referenceStart + "Outer::A.".length + "direction".length / 2, declaration: declarationRange }
+      { token: "A", position: referenceStart + "Outer::".length, declaration: declarationRange },
+      { token: "A", position: referenceStart + "Outer::A".length, declaration: declarationRange },
+      { token: "direction", position: referenceStart + "Outer::A.".length + 4, declaration: declarationRange }
     ];
 
     for (const cursor of cursors) {
