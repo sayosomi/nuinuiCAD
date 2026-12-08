@@ -83,6 +83,7 @@ export const queryDslRandomNumberSourceEdit = ({
 
   const selection = selections[0]!;
   if (
+    !Number.isSafeInteger(selection.start) || !Number.isSafeInteger(selection.end) ||
     selection.start < 0 || selection.end < selection.start ||
     selection.end > source.normalizedSource.length
   ) return null;

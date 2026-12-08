@@ -86,6 +86,24 @@ describe("queryDslRandomNumberSourceEdit", () => {
     expect(query(source, { start: at, end: at })?.selection).toEqual({ start: at, end: at + 5 });
   });
 
+  it("#2141 rejects invalid selection coordinates before the insertion fallback", () => {
+    const source = "nui 1\nconst width: number = 12.34\n\n";
+    const anchor = source.length - 1;
+    for (const selection of [
+      { start: anchor - 0.5, end: anchor - 0.5 },
+      { start: NaN, end: NaN },
+      { start: anchor, end: NaN },
+      { start: Infinity, end: Infinity },
+      { start: -1, end: -1 },
+      { start: source.length + 1, end: source.length + 1 }
+    ]) {
+      expect(query(source, selection)).toBeNull();
+    }
+    expect(query(source, { start: anchor, end: anchor })?.edit).toEqual({
+      from: anchor, to: anchor, expectedText: "", newText: "0.625"
+    });
+  });
+
   it("rejects arbitrary non-empty selections and multiple selections", () => {
     const source = "nui 1\nconst width: number = 12.34";
     const start = source.indexOf("width");
