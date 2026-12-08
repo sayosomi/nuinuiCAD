@@ -1,16 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { commands } from "./commands";
 import { shortcutBindings } from "../keyboard/shortcutDefaultBindings";
 import { commandIdForKeyboardEvent, sourceEditorShortcutBindings } from "../keyboard/shortcuts";
 
-describe("Phase 3d Inspector command registry", () => {
-  it("keeps the Inspector visibility command registered", () => {
-    expect(commands).toHaveProperty("toggleInspectorPanel");
-  });
-
-  it("retires Inspector bindings without assigning normal e, j, P, Enter, or Escape", () => {
+describe("Source and Pick keyboard contracts", () => {
+  it("retires Inspector bindings without assigning normal i, e, j, P, Enter, or Escape", () => {
     expect(shortcutBindings.map((binding) => binding.scope)).not.toContain("inspector");
-    for (const key of ["e", "j", "p", "Enter", "Escape"]) {
+    for (const key of ["i", "e", "j", "p", "Enter", "Escape"]) {
       expect(commandIdForKeyboardEvent(new KeyboardEvent("keydown", { key }))).toBeNull();
     }
     expect(commandIdForKeyboardEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }))).toBe("selectPreviousElement");

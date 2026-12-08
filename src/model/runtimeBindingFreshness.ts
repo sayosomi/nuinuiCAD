@@ -1,15 +1,5 @@
-// Task 45: shared canonical freshness gate for any UI surface that wants to
-// display a resolved typed-binding runtime value (Inspector's runtime
-// section, the Source Editor's print-state gutter class, etc.).
-//
-// The Inspector (React hook state, via useEvaluationEngine) && the Source
-// Editor's imperative controller (its own docText/sourceText/compiledDocumentRevision
-// bookkeeping) each compute isSourceDirty/isEvaluationStale from their own,
-// structurally different state - there is no single shared store field both
-// can read. But once each surface has its own two booleans, both must reduce
-// them through this one shared predicate rather than each inventing its own
-// "!a && !b" inline, so the definition of "fresh enough to show a resolved
-// binding value" never silently drifts between the two surfaces.
+// Canonical freshness rule for presenting resolved runtime binding values.
+// Callers supply source-dirty and evaluation-stale state from their own view.
 export type RuntimeBindingFreshnessInput = {
   /** True when the live source text has advanced past the last successful
    * compile (a fatal parse/compile error is currently blocking a fresh

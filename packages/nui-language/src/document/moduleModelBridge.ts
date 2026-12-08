@@ -477,7 +477,7 @@ export const serializeOwnedElement = (
   }
 
   const rawChangedKeys = parameterKeysChanged(before, after);
-  // A coordinate anchor exposes synthetic `:x`/`:y` inspector parameters.
+  // A coordinate anchor exposes synthetic `:x`/`:y` coordinate parameters.
   // When a pick adopts a canonical Module reference, the anchor root changes
   // from coordinate to reference && only that root source span is authored;
   // attempting to patch the now-nonexistent coordinate children would reject

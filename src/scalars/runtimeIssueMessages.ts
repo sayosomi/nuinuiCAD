@@ -1,12 +1,5 @@
-// Task 48: the single runtime issueCode -> message table, shared verbatim by
-// the Inspector's runtime section (typedBindingRuntimeInspectorPresentation.ts)
-// && the gutter/Problems runtime diagnostic converter
-// (runtimeScalarDiagnostics.ts) - moved out of the Inspector presentation
-// module so neither surface can drift from the other's wording. Every
-// runtime issueCode a ScalarEvaluation error can carry, in both the TypeScript
-// and Rust evaluator implementations - kept in sync by hand since Rust never
-// sends a code TS doesn't also define. Unknown codes
-// still get a message (fail-closed, never blank) rather than being dropped.
+// Shared evaluator issue messages for runtime diagnostics. TypeScript and
+// Rust use the same known codes; unknown codes still produce a message.
 import type { CadElement } from "../types/geometry";
 import type { ScalarEvaluationErrorContext } from "@nuinuicad/nui-language";
 

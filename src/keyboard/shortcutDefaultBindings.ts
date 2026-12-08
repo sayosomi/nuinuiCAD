@@ -42,7 +42,6 @@ const defaultBindings: ShortcutBinding[] = [
   binding("normal", "redo", [ch("y", { mod: true })]),
   binding("normal", "renameSelectedElement", [ch("F2")]),
   binding("normal", "focusSourceEditor", [ch("g")]),
-  binding("normal", "toggleInspectorPanel", [ch("i")]),
   binding("normal", "groupSelectedElements", [ch("g", { mod: true })]),
   binding("normal", "addConditionalGroup", [ch("i", { alt: true })]),
   binding("normal", "wrapSelectedElementsInConditionalGroup", [ch("i", { alt: true, shift: true })]),

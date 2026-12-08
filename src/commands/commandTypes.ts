@@ -164,7 +164,6 @@ export type CommandId =
   | "focusSourceEditor"
   | "focusElementSearch"
   | "toggleShortcutHelp"
-  | "toggleInspectorPanel"
   | "stepSourceValueForward"
   | "stepSourceValueBackward"
   | "startCanvasPickFromSourceSelection"

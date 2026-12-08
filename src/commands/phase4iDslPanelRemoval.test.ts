@@ -3,10 +3,13 @@ import { commands, dispatchCommand, paletteCommandIds, type CommandId } from "./
 import { configurableShortcutBindings, shortcutBindings } from "../keyboard/shortcutDefaultBindings";
 import { retiredCommandIds } from "../keyboard/shortcutSettingsStorage";
 import { useCadUiStore } from "../state/cadUiStore";
+import { useCadDocumentStore } from "../state/cadDocumentStore";
 
 // Keep this input independent of settings migration: removing an old ID from
 // the migration catalog must not also remove its registry regression check.
 const retiredInspectorCommandIds = [
+  "toggleInspectorPanel",
+  "toggleElementInfoPanel",
   "enterParameterEditMode",
   "enterDependencyJumpMode",
   "selectParameterByKey",
@@ -40,7 +43,11 @@ describe("retired command enforcement", () => {
       expect(paletteCommandIds).not.toContain(commandId);
       expect(shortcutBindings.map((binding) => binding.commandId)).not.toContain(commandId);
       expect(configurableShortcutBindings.map((binding) => binding.commandId)).not.toContain(commandId);
+      const selectionBefore = useCadUiStore.getState();
+      const documentBefore = useCadDocumentStore.getState();
       expect(dispatchCommand(commandId as never)).toBe(false);
+      expect(useCadUiStore.getState()).toBe(selectionBefore);
+      expect(useCadDocumentStore.getState()).toBe(documentBefore);
     }
   });
 

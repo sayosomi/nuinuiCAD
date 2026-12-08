@@ -437,6 +437,6 @@ export type EvaluationResult = {
    */
   inspectionResult?: ScalarInspectionResult;
   computedScalarBindings?: ReadonlyMap<BindingId, ScalarEvaluation>;
-  /** TS-only declaration execution history retained for inspector projections. */
+  /** TS-only declaration execution history retained for runtime value projections. */
   computedScalarBindingVersions?: ReadonlyMap<BindingVersionId, BindingVersionRuntimeHistory>;
 };

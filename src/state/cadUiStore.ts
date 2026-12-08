@@ -174,7 +174,7 @@ export type CadElementSelection = {
  * Element selection (selectedElementId/selectedElementIds/selectionAnchorElementId)
  * && typed binding selection are mutually exclusive: every setter that
  * changes one side clears the other's fields in the same `set()`, so no
- * consumer (Canvas, Inspector, command layer) can observe both as active at
+ * consumer (Canvas and the command layer) can observe both as active at
  * once. See setSelectedBindingId / setSelectedElementId et al. below.
  */
 export type CadSelectionSubject =
@@ -260,7 +260,6 @@ export type CadUiState = CadElementSelection & {
   /** Primary DSL editor cursor; intentionally independent from Canvas selection. */
   sourceCursorLine: number | null;
   groupFoldById: ReadonlyMap<ElementId, GroupFoldState>;
-  isInspectorExpanded: boolean;
   activePointPickTarget: ActivePointPickTarget | null;
   activeNumericReferencePickTarget: ActiveNumericReferencePickTarget | null;
   activeLinePickTarget: ActiveLinePickTarget | null;
@@ -300,7 +299,6 @@ export type CadUiState = CadElementSelection & {
   showCommandPalette: boolean;
   canvasViewport: CanvasViewport;
   referenceHelperPosition: ReferenceHelperPosition | null;
-  setInspectorExpanded: (isInspectorExpanded: boolean) => void;
   setActivePointPickTarget: (activePointPickTarget: ActivePointPickTarget | null) => void;
   setActiveNumericReferencePickTarget: (
     activeNumericReferencePickTarget: ActiveNumericReferencePickTarget | null
@@ -394,7 +392,6 @@ export type CadUiState = CadElementSelection & {
 
 export const initialCadUiState = (): Omit<
   CadUiState,
-  | "setInspectorExpanded"
   | "setActivePointPickTarget"
   | "setActiveNumericReferencePickTarget"
   | "setActiveLinePickTarget"
@@ -459,7 +456,6 @@ export const initialCadUiState = (): Omit<
   selectionSubject: { kind: "elements" },
   sourceCursorLine: null,
   groupFoldById: new Map(),
-  isInspectorExpanded: true,
   activePointPickTarget: null,
   activeNumericReferencePickTarget: null,
   activeLinePickTarget: null,
@@ -505,7 +501,6 @@ const normalizeCanvasZoom = (zoom: number): number | null =>
 
 export const useCadUiStore = create<CadUiState>((set, get) => ({
   ...initialCadUiState(),
-  setInspectorExpanded: (isInspectorExpanded) => set({ isInspectorExpanded }),
   setActivePointPickTarget: (activePointPickTarget) =>
     set((state) => ({
       activePointPickTarget,

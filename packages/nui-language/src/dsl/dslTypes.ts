@@ -23,8 +23,8 @@ import type { DslRecordTypeReference, DslValueType } from "./dslValueTypes";
 export type { DslRecordTypeReference } from "./dslValueTypes";
 
 /** Where a diagnostic's own consumer/declaration span lives, shared verbatim
- * by the Source Editor gutter, the Problems popover, && Inspector jump
- * calls so navigation identity never diverges between surfaces. Deliberately
+ * by the Source Editor gutter, the Problems popover, and Source navigation
+ * so navigation identity never diverges between surfaces. Deliberately
  * plain data - no CodeMirror type may appear here (see AGENTS.md's
  * src/editor/ boundary). */
 export type DslDiagnosticNavigationTarget =

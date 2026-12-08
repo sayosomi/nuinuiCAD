@@ -99,12 +99,10 @@ export type SourceEditorHandle = {
   jumpToModuleSemanticTarget?: (target: ModuleSemanticTarget) => boolean;
   goToSourceDefinitionAtCursor?: () => boolean;
   /** Selects a resolved property/control-flow binding's own `@name` value span
-   * (Task 45 Inspector consumer rows). `occurrenceKey` is Task 22's
-   * `propertyBindingOccurrenceKey(statementIndex, parameterKey)`. False, without
+   * identified by `propertyBindingOccurrenceKey(statementIndex, parameterKey)`. False, without
    * moving anything, if that occurrence's span does not currently resolve. */
   jumpToPropertyBindingValue: (occurrenceKey: string) => boolean;
-  /** Selects one text-template hole's brace-interior span (Task 45 Inspector
-   * consumer rows). `holeIndex` is the hole's position among the compiled
+  /** Selects one text-template hole's brace-interior span. `holeIndex` is the hole's position among the compiled
    * TextTemplateAst's hole segments, in source order. False, without moving
    * anything, if that occurrence/hole does not currently resolve. */
   jumpToTemplateHole: (occurrenceKey: string, holeIndex: number) => boolean;

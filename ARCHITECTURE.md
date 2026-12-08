@@ -791,8 +791,8 @@ Keyboard bindings are a presentation/input mapping over commands and Source
 Editor transactions.
 
 Parameter metadata is Language Core/application metadata and is consumed by
-authoring, presentation, and source-editing features without making the
-Inspector a mutation owner.
+authoring, presentation, and Source Editor features. Mutations stay with their
+commands and Source transactions.
 
 ## State boundaries
 

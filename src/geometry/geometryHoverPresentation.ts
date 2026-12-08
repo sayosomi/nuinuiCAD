@@ -273,8 +273,7 @@ const geometryHoverAvailability = (
  * Host-neutral runtime-state and current-geometry presentation shared by native
  * Editor Hover and future Explorer Hover renderers.
  *
- * Geometry formatting helpers remain shared with Inspector, while this module
- * owns the compact Hover information selection and structured references/table.
+ * Reuse the shared geometry formatting helpers; this module owns the compact Hover information selection and structured references/table.
  */
 export const geometryHoverPresentation = (
   element: CadElement,
