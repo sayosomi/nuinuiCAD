@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
 import {
-  proposeGeometryConstConversionHeader,
+  compileDslDocument, parseDslSnapshot,
   verifyGeometryConstConversionSemantics,
   type GeometryConstConversionDirection
-} from "../../packages/nui-language/src/dsl/dslGeometryConstConversionQuery";
+} from "@nuinuicad/nui-language";
 
 const proposal = (text: string, direction: GeometryConstConversionDirection, revision = 1) => {
   const source = { normalizedSource: text, sourceRevision: 1 };
@@ -13,9 +12,10 @@ const proposal = (text: string, direction: GeometryConstConversionDirection, rev
     preparsed,
     assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `conversion:${index}`]))
   });
-  return proposeGeometryConstConversionHeader(
+  const result = verifyGeometryConstConversionSemantics(
     { ...source, sourceRevision: revision }, compiled, text.indexOf("A =") >= 0 ? text.indexOf("A =") : text.indexOf("A:"), direction
   );
+  return result.status === "candidate" ? result.change.header : null;
 };
 
 describe("geometry const conversion header proposal", () => {
