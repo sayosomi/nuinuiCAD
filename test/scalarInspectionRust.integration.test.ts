@@ -159,3 +159,94 @@ it.each([true, false])("#1940 value-if preserves the Rust and TS result and only
     await rust.dispose();
   }
 }, 90_000);
+
+it.each(["7", "none"])("#1940 coalesce emits no optional row and only observes the fallback when reached (%s)", async optional => {
+  const line = "const result: number = inp ?? (30 + 3)";
+  const fixture = fixtureFromSource(`nui 1\nconst inp: number? = ${optional}\n${line}`);
+  const options = optionsFor(fixture);
+  const doc = fixture.compiled!.doc;
+  expect(queryDslEvaluationResult(doc, { line: 2, character: line.indexOf("inp") })).toBeNull();
+  const target = queryDslEvaluationResult(doc, { line: 2, character: line.indexOf("??") });
+  expect(target?.selector?.targetPath).toEqual([]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const inspected = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: target!.selector }));
+    const { inspectionResult, ...canonical } = inspected;
+    expect(canonical).toEqual(base);
+    expect(inspectionResult?.status).toBe("ok");
+    if (inspectionResult?.status !== "ok") throw new Error("Missing coalesce inspection proof");
+    expect(inspectionResult.nodes.map(row => row.value.value)).toEqual(optional === "none" ? [33, 33, 33, 30, 3] : [7]);
+    expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: target!.selector }).inspectionResult)
+      .toEqual(inspectionResult);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);
+
+it.each([
+  ["const picked: choice(left, right) = @left", "match picked { @left => 5 @right => 42 }", [5, 5], 0],
+  ["const picked: choice(left, right) = @right", "match picked { @left => 5 @right => 42 }", [42, 42], 1],
+  ["const picked: number? = 7", "match picked { some value => value + 3 none => 0 }", [10, 10, 7, 3], 0],
+  ["const picked: number? = none", "match picked { some value => value + 3 none => 0 }", [0, 0], 1]
+] as const)("#1940 match keeps only the evaluated arm, including optional binder (%s)", async (declaration, expression, values, arm) => {
+  const line = `const result: number = ${expression}`;
+  const fixture = fixtureFromSource(["nui 1", declaration, line].join("\n"));
+  const doc = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  const target = queryDslEvaluationResult(doc, { line: 2, character: line.indexOf("match") });
+  expect(target?.selector?.targetPath).toEqual([]);
+  expect(queryDslEvaluationResult(doc, { line: 2, character: line.indexOf("picked") })).toBeNull();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const inspected = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: target!.selector }));
+    const { inspectionResult, ...canonical } = inspected;
+    expect(canonical).toEqual(base);
+    expect(inspectionResult?.status).toBe("ok");
+    if (inspectionResult?.status !== "ok") throw new Error("Missing match inspection proof");
+    expect(inspectionResult.nodes.map(row => row.value.value)).toEqual(values);
+    expect(inspectionResult.nodes.slice(1).every(row => row.path[0]?.role === "arm" && row.path[0].index === arm)).toBe(true);
+    expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: target!.selector }).inspectionResult)
+      .toEqual(inspectionResult);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);
+
+it.each([false, true])("#1940 reached optional some binder resolves later geometry without changing canonical output (ordered=%s)", async ordered => {
+  const line = "const result: number = match picked { some value => value + AB.length none => 0 }";
+  const lines = ["nui 1", "const picked: number? = 7", ...(ordered ? [
+    "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+    "  next total = total + 1", "}"
+  ] : []), line,
+  "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)", "line AB = segment(start: A, end: B)",
+  "point Probe = coordinate(x: result, y: 0)"];
+  const fixture = fixtureFromSource(lines.join("\n"));
+  const doc = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  const target = queryDslEvaluationResult(doc, { line: lines.indexOf(line), character: line.indexOf("+") });
+  expect(target?.requiresExecutionOrdering).toBe(ordered);
+  expect(target?.selector?.targetPath).toEqual([{ role: "arm", index: 0 }]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    const inspected = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: target!.selector }));
+    const { inspectionResult, ...canonical } = inspected;
+    expect(canonical).toEqual(base);
+    expect(canonical.computedGeometry).toContainEqual(expect.objectContaining({ kind: "point", name: "Probe", x: 12 }));
+    expect(inspectionResult?.status).toBe("ok");
+    if (inspectionResult?.status !== "ok") throw new Error("Missing binder inspection proof");
+    expect(inspectionResult.nodes.map(row => row.value.value)).toEqual([12, 7, 5]);
+    expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: target!.selector }).inspectionResult)
+      .toEqual(inspectionResult);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);

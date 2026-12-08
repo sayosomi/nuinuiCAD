@@ -49,6 +49,7 @@ enum Role {
     Then,
     Else,
     Argument { index: usize },
+    Arm { index: usize },
 }
 
 impl Role {
@@ -64,9 +65,13 @@ impl Role {
             ("condition", 1) => Some(Self::Condition),
             ("then", 1) => Some(Self::Then),
             ("else", 1) => Some(Self::Else),
-            ("argument", 2) => {
+            (kind @ ("argument" | "arm"), 2) => {
                 let index = usize::try_from(fields.get("index")?.as_u64()?).ok()?;
-                (index < MAX_NODES).then_some(Self::Argument { index })
+                (index < MAX_NODES).then_some(if kind == "arm" {
+                    Self::Arm { index }
+                } else {
+                    Self::Argument { index }
+                })
             }
             _ => None,
         }
@@ -142,9 +147,10 @@ fn role_bound(role: Role) -> Option<usize> {
         Role::Then => "then",
         Role::Else => "else",
         Role::Argument { .. } => "argument",
+        Role::Arm { .. } => "arm",
     };
     let role_field = ("role", string_bound(name)?);
-    if matches!(role, Role::Argument { .. }) {
+    if matches!(role, Role::Argument { .. } | Role::Arm { .. }) {
         object_bound(&[role_field, ("index", NUMBER_BOUND)])
     } else {
         object_bound(&[role_field])
@@ -322,6 +328,28 @@ fn shape(node: &Node) -> Option<NodeShape<'_>> {
         } => (span, ty, vec![(Role::Operand, operand.as_ref())]),
         Binary {
             span,
+            operator: ScalarBinaryOperator::Coalesce,
+            left,
+            right,
+            r#type: Some(ty),
+        } => {
+            if !matches!(
+                left.as_ref(),
+                Reference {
+                    r#type: Some(ScalarType::Optional { .. }),
+                    binding_id: Some(_),
+                    ..
+                } | NoneLiteral {
+                    r#type: ScalarType::Optional { .. },
+                    ..
+                }
+            ) {
+                return None;
+            }
+            (span, ty, vec![(Role::Right, right.as_ref())])
+        }
+        Binary {
+            span,
             left,
             right,
             r#type: Some(ty),
@@ -351,6 +379,47 @@ fn shape(node: &Node) -> Option<NodeShape<'_>> {
                 (Role::Else, else_branch.as_ref()),
             ],
         ),
+        GeometryProperty {
+            span,
+            element_id,
+            collection_value_id: None,
+            geometry_value_occurrence: None,
+            geometry_value_binder_id: None,
+            for_group_template_element_id: None,
+            for_group_index: None,
+            geometry_collection_property_argument: None,
+            r#type: ty,
+            ..
+        } if !element_id.is_empty() => (span, ty, vec![]),
+        ValueMatch {
+            span,
+            scrutinee,
+            arms,
+            r#type: Some(ty),
+        } if !arms.is_empty() && arms.len() < MAX_NODES => {
+            if !matches!(
+                scrutinee.as_ref(),
+                Reference {
+                    r#type: Some(ScalarType::Optional { .. } | ScalarType::Choice { .. }),
+                    binding_id: Some(_),
+                    ..
+                } | NoneLiteral {
+                    r#type: ScalarType::Optional { .. },
+                    ..
+                } | ChoiceLiteral {
+                    r#type: Some(ScalarType::Choice { .. }),
+                    ..
+                }
+            ) {
+                return None;
+            }
+            let children = arms
+                .iter()
+                .enumerate()
+                .map(|(index, arm)| (Role::Arm { index }, &arm.expression))
+                .collect();
+            (span, ty, children)
+        }
         Call {
             span,
             args,
@@ -415,12 +484,19 @@ fn value_json(value: &ScalarValue) -> Value {
     }
 }
 
+enum ControlWitness {
+    Optional(bool),
+    Choice(String),
+}
+
 struct NodeProof {
     ty: Primitive,
     span: Span,
     children: Vec<(Role, usize)>,
     skip_right_on: Option<bool>,
     value_if: bool,
+    control_witness: Option<usize>,
+    match_labels: Option<Vec<String>>,
     value: Option<ScalarValue>,
 }
 
@@ -428,6 +504,7 @@ pub(crate) struct InspectionFrame {
     root: usize,
     target: usize,
     nodes: HashMap<usize, NodeProof>,
+    control_witnesses: HashMap<usize, Option<ControlWitness>>,
     retained: usize,
     rejected: bool,
 }
@@ -441,9 +518,15 @@ impl InspectionFrame {
         let root_key = identity(root);
         let mut pending = vec![(root, span)];
         let mut nodes = HashMap::new();
+        let mut control_witnesses = HashMap::new();
+        let mut static_bytes = 0usize;
         while let Some((node, parent)) = pending.pop() {
             let (span, ty, children) = shape(node)?;
-            if !parent.contains(span) || nodes.len() + pending.len() + children.len() >= MAX_NODES {
+            if !parent.contains(span)
+                || control_witnesses.contains_key(&identity(node))
+                || nodes.len() + control_witnesses.len() + pending.len() + children.len()
+                    >= MAX_NODES
+            {
                 return None;
             }
             let refs = children
@@ -451,6 +534,46 @@ impl InspectionFrame {
                 .map(|(role, child)| (*role, identity(child)))
                 .collect();
             pending.extend(children.into_iter().map(|(_, child)| (child, span)));
+            let (carrier, match_labels) = match node {
+                Node::Binary {
+                    operator: ScalarBinaryOperator::Coalesce,
+                    left,
+                    ..
+                } => (Some(left.as_ref()), None),
+                Node::ValueMatch {
+                    scrutinee, arms, ..
+                } => {
+                    for arm in arms {
+                        static_bytes = static_bytes.checked_add(string_bound(&arm.label)?)?;
+                        if static_bytes > MAX_BYTES {
+                            return None;
+                        }
+                    }
+                    (
+                        Some(scrutinee.as_ref()),
+                        Some(arms.iter().map(|arm| arm.label.clone()).collect()),
+                    )
+                }
+                _ => (None, None),
+            };
+            let control_witness = if let Some(carrier) = carrier {
+                let witness = identity(carrier);
+                let witness_span = match carrier {
+                    Node::Reference { span, .. }
+                    | Node::NoneLiteral { span, .. }
+                    | Node::ChoiceLiteral { span, .. } => Span::from(*span),
+                    _ => return None,
+                };
+                if !span.contains(witness_span)
+                    || nodes.contains_key(&witness)
+                    || control_witnesses.insert(witness, None).is_some()
+                {
+                    return None;
+                }
+                Some(witness)
+            } else {
+                None
+            };
             let skip_right_on = match node {
                 Node::Binary {
                     operator: ScalarBinaryOperator::And,
@@ -471,6 +594,8 @@ impl InspectionFrame {
                         children: refs,
                         skip_right_on,
                         value_if: matches!(node, Node::ValueIf { .. }),
+                        control_witness,
+                        match_labels,
                         value: None,
                     },
                 )
@@ -497,7 +622,8 @@ impl InspectionFrame {
             root: root_key,
             target,
             nodes,
-            retained: 0,
+            control_witnesses,
+            retained: static_bytes,
             rejected: false,
         })
     }
@@ -506,6 +632,36 @@ impl InspectionFrame {
         #[cfg(test)]
         record_test_count(1);
         if self.rejected {
+            return;
+        }
+        if let Some(witness) = self.control_witnesses.get_mut(&identity(node)) {
+            if let ScalarEvaluation::Ok { r#type: ty, value } = evaluation {
+                if witness.is_none() && super::scalar_payload::scalar_value_matches_type(ty, value)
+                {
+                    match (ty, value) {
+                        (ScalarType::Optional { .. }, value) => {
+                            *witness = Some(ControlWitness::Optional(!matches!(
+                                value,
+                                ScalarValue::None
+                            )));
+                            return;
+                        }
+                        (ScalarType::Choice { .. }, ScalarValue::Choice { value, .. }) => {
+                            if let Some(bytes) = string_bound(value)
+                                .and_then(|bound| self.retained.checked_add(bound))
+                            {
+                                if bytes <= MAX_BYTES {
+                                    self.retained = bytes;
+                                    *witness = Some(ControlWitness::Choice(value.clone()));
+                                    return;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            self.rejected = true;
             return;
         }
         let mut store = || -> Option<()> {
@@ -591,6 +747,39 @@ impl InspectionFrame {
                     reached = 1;
                 }
             }
+            let mut first = 0;
+            if let Some(key) = node.control_witness {
+                let witness = self.control_witnesses.get(&key)?.as_ref()?;
+                if let Some(labels) = &node.match_labels {
+                    let label = match witness {
+                        ControlWitness::Choice(label) => label.as_str(),
+                        ControlWitness::Optional(true) => "some",
+                        ControlWitness::Optional(false) => "none",
+                    };
+                    let mut matches = labels
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, candidate)| candidate.as_str() == label);
+                    first = matches.next()?.0;
+                    if matches.next().is_some() {
+                        return None;
+                    }
+                    for (index, (_, child)) in node.children.iter().enumerate() {
+                        if index != first && self.nodes.get(child)?.value.is_some() {
+                            return None;
+                        }
+                    }
+                    reached = first + 1;
+                } else {
+                    let ControlWitness::Optional(present) = witness else {
+                        return None;
+                    };
+                    if self.nodes.get(&node.children[0].1)?.value.is_some() == *present {
+                        return None;
+                    }
+                    reached = if *present { 0 } else { 1 };
+                }
+            }
             let unreached = if node.value_if {
                 let condition = self.nodes.get(&node.children[0].1)?.value.as_ref()?;
                 let ScalarValue::Boolean(condition) = condition else {
@@ -604,7 +793,12 @@ impl InspectionFrame {
             } else {
                 None
             };
-            for (index, &(role, child)) in node.children[..reached].iter().enumerate().rev() {
+            for (index, &(role, child)) in node.children[..reached]
+                .iter()
+                .enumerate()
+                .skip(first)
+                .rev()
+            {
                 if Some(index) == unreached {
                     continue;
                 }

@@ -484,13 +484,17 @@ where
     evaluate_typed_expression_internal(node, environment, Some(observer))
 }
 
-pub(super) fn evaluate_typed_expression_with_local_binding(
+pub(super) fn evaluate_typed_expression_with_local_binding<F>(
     node: &TypedScalarExpression,
     environment: &(impl ScalarEvaluationEnvironment + ?Sized),
     binding_id: &str,
     binding_type: ScalarType,
     value: ScalarValue,
-) -> ScalarEvaluation {
+    observer: Option<&mut F>,
+) -> ScalarEvaluation
+where
+    F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
+{
     let local = LocalBindingEnvironment {
         base: environment,
         binding_id,
@@ -499,9 +503,7 @@ pub(super) fn evaluate_typed_expression_with_local_binding(
             value,
         },
     };
-    evaluate_typed_expression_internal::<fn(&TypedScalarExpression, &ScalarEvaluation)>(
-        node, &local, None,
-    )
+    evaluate_typed_expression_internal(node, &local, observer)
 }
 
 fn evaluate_typed_expression_internal<F>(
@@ -803,6 +805,7 @@ impl<'a> ExpressionEvaluation<'a> {
                     environment,
                     &mut work,
                     &mut output,
+                    observer.as_deref_mut(),
                 ),
                 EvalWork::FinishValueMatch { r#type } => finish_value_match(r#type, &mut output),
                 EvalWork::FinishLogicalRight { r#type } => {

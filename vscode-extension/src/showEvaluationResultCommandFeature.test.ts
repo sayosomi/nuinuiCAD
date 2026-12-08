@@ -580,3 +580,20 @@ describe("#1940 S2h value-if reached branch", () => {
     }
   });
 });
+
+it.each([
+  ["const picked: number? = 7", "match picked { some value => value + 3 none => 0 }", "match", ["10", "10", "7", "3"]],
+  ["const picked: number? = none", "match picked { some value => value + 3 none => 0 }", "match", ["0", "0"]],
+  ["const picked: number? = 7", "picked ?? (30 + 3)", "??", ["7"]],
+  ["const picked: number? = none", "picked ?? (30 + 3)", "??", ["33", "33", "33", "30", "3"]]
+] as const)("#1940 Source picker shows canonical rows without optional payloads (%s / %s)", async (input, expression, token, values) => {
+  const line = `const result: number = ${expression}`;
+  const { fixture, run, pickers, request } = setup(["nui 1", input, line].join("\n"));
+  fixture.editor.selection.active = { line: 2, character: line.indexOf(token) };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers[0]?.items.map(item => item.label)).toEqual(values);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(values[0]);
+});

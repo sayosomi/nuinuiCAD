@@ -642,14 +642,17 @@ pub(crate) fn finish_value_if(r#type: ScalarType, output: &mut Vec<ScalarEvaluat
 /// by its runtime choice member. The static scrutinee type is checked against
 /// the evaluated result before any arm is reached, matching the TypeScript
 /// reference evaluator's runtime trust boundary.
-pub(crate) fn continue_value_match<'a>(
+pub(crate) fn continue_value_match<'a, F>(
     r#type: ScalarType,
     scrutinee_type: ScalarType,
     arms: &'a [super::types::TypedScalarValueMatchArm],
     environment: &(impl ScalarEvaluationEnvironment + ?Sized),
     work: &mut Vec<EvalWork<'a>>,
     output: &mut Vec<ScalarEvaluation>,
-) {
+    observer: Option<&mut F>,
+) where
+    F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
+{
     let scrutinee = output
         .pop()
         .expect("value-match scrutinee must already be resolved before its continuation");
@@ -687,6 +690,7 @@ pub(crate) fn continue_value_match<'a>(
             binder_id,
             binder_type.clone(),
             present_value,
+            observer,
         );
         output.push(selected);
         finish_value_match(r#type, output);
