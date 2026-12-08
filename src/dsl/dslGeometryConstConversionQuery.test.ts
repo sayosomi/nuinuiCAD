@@ -99,12 +99,41 @@ describe("geometry const conversion compiler proof", () => {
     }
   });
 
+  it("rejects an ambiguous authored use instead of routing it to a different owner (N3)", () => {
+    const valid = ["nui 1", "point A = coordinate(x: 3, y: 4)", "point Use = offset(from: A, dx: 1, dy: 0)"].join("\n");
+    const compare = (text: string) => {
+      const { source, compiled } = compile(text, 1);
+      return verifyGeometryConstConversionSemantics(source, compiled, text.indexOf("A ="), "to-const").status;
+    };
+    expect(compare(valid)).toBe("candidate");
+    const ambiguous = valid.replace("point Use", "point A = coordinate(x: 5, y: 6)\npoint Use");
+    expect(compile(ambiguous, 1).compiled.diagnostics).not.toEqual([]);
+    expect(compare(ambiguous)).toBe("rejected");
+  });
+
+  it("does not discard a drawable-bound placement origin used by print and SVG (N3)", () => {
+    const prefix = ["nui 1", "group Pattern {", "  point A = coordinate(x: 3, y: 4)", "}"];
+    const text = [...prefix, "layout L {", "  place Pattern(origin: Pattern::A, at: (10, 20))", "}",
+      "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)",
+      "svg Vector(layout: L, layers: [default], margin: 0)"].join("\n");
+    const input = compile(text, 1);
+    expect(input.compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    expect(input.compiled.document?.layouts[0]?.placements[0]?.origin).toMatchObject({ kind: "point" });
+    expect(input.compiled.document?.printOutputs).toHaveLength(1);
+    expect(input.compiled.document?.svgOutputs).toHaveLength(1);
+    expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A ="), "to-const").status).toBe("rejected");
+  });
+
   it("fails closed when a recovered error has no exact owner proof (B2)", () => {
     const text = source.replace("const broken: number = missing\n", "") + "\npoint Bad = coordinate(x: 10, y: )";
-    const input = compile(text, 1);
-    expect(input.compiled.document).not.toBeNull();
-    expect(input.compiled.diagnostics.some(diagnostic => diagnostic.code === "missing-attribute-value" && !diagnostic.physicalSpan?.segments.length)).toBe(true);
-    expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A ="), "to-const").status).toBe("rejected");
+    const constant = text.replace("point A =", "const A: point =");
+    for (const [caseSource, marker, direction] of [[text, "A =", "to-const"], [constant, "A:", "to-drawable"]] as const) {
+      const input = compile(caseSource, 1);
+      expect(input.compiled.document).not.toBeNull();
+      expect(input.compiled.diagnostics.some(diagnostic => diagnostic.code === "missing-attribute-value" &&
+        !diagnostic.physicalSpan?.segments.length)).toBe(true);
+      expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, caseSource.indexOf(marker), direction).status).toBe("rejected");
+    }
   });
 
   it("cannot obtain proof when the unresolved binding feeds the target or parsing is fatal", () => {
