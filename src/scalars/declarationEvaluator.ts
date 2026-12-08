@@ -638,12 +638,18 @@ export const createLazyScalarProgramEvaluator = (
   resolveCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined,
   resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver,
   serviceGeometryDemand?: GeometryMaterializationService,
-  inspection?: ScalarInspectionCapture
-): LazyScalarProgramEvaluator => {
-  const statementByBindingId = new Map<BindingId, ScalarProgramStatement>();
-  for (const statement of program.statements) {
-    statementByBindingId.set(statement.bindingId, statement);
+  inspection?: ScalarInspectionCapture,
+  context?: {
+    statements: ReadonlyMap<BindingId, ScalarProgramStatement>;
+    iteration?: {
+      scopes: ReadonlySet<string>;
+      lookupOutsideFrame: (bindingId: BindingId) => ScalarEvaluation;
+    };
   }
+): LazyScalarProgramEvaluator => {
+  const iteration = context?.iteration;
+  const statementByBindingId = context?.statements ??
+    new Map(program.statements.map(statement => [statement.bindingId, statement]));
 
   const cache = new Map<BindingId, ScalarEvaluation>();
   // Defense-in-depth only (see module comment): a compiled program is already
@@ -678,6 +684,9 @@ export const createLazyScalarProgramEvaluator = (
     const cached = cache.get(bindingId) ?? requestResults.get(bindingId);
     if (cached) return cached;
     const statement = statementByBindingId.get(bindingId);
+    if (iteration && (!statement || !iteration.scopes.has(statement.scopeId))) {
+      return iteration.lookupOutsideFrame(bindingId);
+    }
     if (!statement) return { status: "error", type: { kind: "number" }, issueCode: "evaluation-binding-unavailable", bindingId };
     if (inProgressBindingIds.has(bindingId)) {
       return { status: "error", type: statement.declaration.declaredType, issueCode: "evaluation-binding-cycle-guard", bindingId };

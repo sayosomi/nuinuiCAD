@@ -7,7 +7,9 @@
 
 use std::collections::HashMap;
 
-use super::bindings::{scalar_evaluation_json, ScalarBindingResolver};
+use super::bindings::{
+    scalar_evaluation_json, ScalarBindingResolver, ScalarDocumentBindingResolver,
+};
 use super::program_payload::{ValidatedScalarProgram, ValidatedScalarProgramStatement};
 use super::types::{
     ScalarEvaluation, ScalarEvaluationErrorContext, ScalarExpressionResolvedOptionalMemberTarget,
@@ -334,6 +336,7 @@ fn declare(
 ) -> ValidatedScalarProgramStatement {
     ValidatedScalarProgramStatement {
         binding_id: binding_id.to_owned(),
+        scope_id: "root".to_owned(),
         source_order,
         declared_type: ScalarType::Number,
         initializer: Ok(initializer),
@@ -345,6 +348,62 @@ fn program(statements: Vec<ValidatedScalarProgramStatement>) -> ValidatedScalarP
         statements,
         collection_values: Vec::new(),
     }
+}
+
+#[test]
+fn iteration_declarations_are_admitted_by_scope_and_never_cached_in_the_document() {
+    let binder_id = "binding:iteration:loop";
+    let local = |id, scope, initializer| {
+        let mut statement = declare(id, 2, initializer);
+        statement.scope_id = String::from(scope);
+        statement
+    };
+    let p = program(vec![
+        declare("global", 1, number_literal(99.0)),
+        local("local", "for:loop", reference("i", binder_id)),
+        // A literal in a different loop would succeed in the document resolver,
+        // so refusal cannot be satisfied by merely failing its initializer.
+        local("foreign", "for:other", number_literal(500.0)),
+    ]);
+    let state = empty_state();
+    let document = ScalarBindingResolver::new(&p);
+    let number = |value| ScalarEvaluation::Ok {
+        r#type: ScalarType::Number,
+        value: ScalarValue::Number(value),
+    };
+    let frame = |value| {
+        document
+            .iteration_declaration_resolver(
+                ["for:loop".to_owned()].into_iter().collect(),
+                [(binder_id.to_owned(), number(value))]
+                    .into_iter()
+                    .collect(),
+            )
+            .expect("active declaration scope")
+    };
+    let first = frame(12.0);
+    let second = frame(13.0);
+    for (resolver, expected) in [(&first, 12.0), (&second, 13.0), (&first, 12.0)] {
+        assert!(matches!(
+            resolver.resolve_binding("local", &state),
+            ScalarEvaluation::Ok { value: ScalarValue::Number(value), .. } if value == expected
+        ));
+        assert!(matches!(
+            resolver.resolve_binding("global", &state),
+            ScalarEvaluation::Ok {
+                value: ScalarValue::Number(99.0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            resolver.resolve_binding("foreign", &state),
+            ScalarEvaluation::Error { issue_code, .. } if issue_code == "evaluation-binding-unavailable"
+        ));
+    }
+    assert!(matches!(
+        document.resolve_binding("local", &state),
+        ScalarEvaluation::Error { issue_code, .. } if issue_code == "evaluation-binding-unavailable"
+    ));
 }
 
 fn empty_state() -> EvaluationState {

@@ -22,7 +22,7 @@ import {
   type LinearMutationEvaluation
 } from "../scalars/linearMutationEvaluator";
 import type { ForGroupExecutionRunOutcome } from "@nuinuicad/nui-language";
-import type { ScalarProgram, ScalarProgramCollection } from "@nuinuicad/nui-language";
+import type { ScalarProgram, ScalarProgramCollection, ScalarProgramStatement } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { ScalarEvaluation, ScalarExpressionResolvedOptionalMemberTarget, ScalarExpressionType } from "@nuinuicad/nui-language";
 import type { ScalarExpressionResolvedGeometryTarget, TypedScalarGeometryPropertyReferenceNode, TypedScalarExpression } from "@nuinuicad/nui-language";
@@ -44,6 +44,10 @@ import { transformationStageKey } from "@nuinuicad/nui-language";
  */
 export type ScalarBindingResolver = {
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation;
+  forIteration?: (
+    scopes: ReadonlySet<string>,
+    binders: ReadonlyMap<BindingId, ScalarEvaluation>
+  ) => (bindingId: BindingId) => ScalarEvaluation;
   resolveGeometryCollectionEndpoint?: (
     target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>,
     index: number,
@@ -660,15 +664,26 @@ export const createDocumentScalarBindingResolver = (
     ? (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number): ScalarEvaluation =>
         resolveDocumentGeometryProperty(geometry, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint)
     : undefined;
-  const evaluator = createLazyScalarProgramEvaluator(
+  const statements = new Map<BindingId, ScalarProgramStatement>();
+  const forScopes = new Set<string>();
+  for (const statement of program.statements) {
+    statements.set(statement.bindingId, statement);
+    if (statement.scopeId.startsWith("for:")) forScopes.add(statement.scopeId);
+  }
+  const makeEvaluator = (
+    capture?: ScalarInspectionCapture,
+    iteration?: NonNullable<Parameters<typeof createLazyScalarProgramEvaluator>[7]>["iteration"]
+  ) => createLazyScalarProgramEvaluator(
     program,
     resolveGeometryProperty,
     resolveGeometryTarget,
     resolveGeometryCollectionLength,
     resolveGeometryCollectionEndpoint,
     geometry?.serviceGeometryDemand,
-    inspection
+    capture,
+    { statements, ...(iteration ? { iteration } : {}) }
   );
+  const evaluator = makeEvaluator(inspection);
   const collectionResolver = evaluator.collectionResolver;
   const environmentFor: (sourceOrder: number) => ScalarEvaluationEnvironment = (sourceOrder) => ({
     ...collectionResolver?.environmentFor(sourceOrder),
@@ -682,6 +697,20 @@ export const createDocumentScalarBindingResolver = (
 
   return {
     resolveBinding: evaluator.resolve,
+    forIteration: (scopes, binders) => {
+      if (![...scopes].some(scope => forScopes.has(scope))) return evaluator.resolve;
+      return makeEvaluator(undefined, {
+        scopes,
+        lookupOutsideFrame: (bindingId) => {
+          const binder = binders.get(bindingId);
+          if (binder) return binder;
+          const scope = statements.get(bindingId)?.scopeId;
+          return scope && forScopes.has(scope)
+            ? { status: "error", type: { kind: "number" }, issueCode: "evaluation-binding-unavailable", bindingId }
+            : evaluator.resolve(bindingId);
+        }
+      }).resolve;
+    },
     resolveGeometryCollectionEndpoint,
     ...(collectionResolver ? {
       resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder) =>

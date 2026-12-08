@@ -158,6 +158,20 @@ impl<'a> GenericForGroupRuntime<'a> {
                     }
                 }
             }
+            // The resolver is owned by this actual iteration, including
+            // shadowing binder identities and all of its lazy results.
+            let iteration_resolver = self.active_scalar_binding_resolver.map(|resolver| {
+                IterationScalarBindingResolver::new(
+                    resolver,
+                    &child_ancestor_iteration_variables,
+                    &child_ancestor_iteration_binding_ids,
+                    &child_ancestor_iteration_value_overrides,
+                )
+                .with_local_declarations(&child_ancestor_iteration_binding_ids)
+            });
+            let active_resolver = iteration_resolver
+                .as_ref()
+                .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver);
             for (generated_element, template_id) in generated {
                 if !owned_template_ids.contains(&template_id) {
                     continue;
@@ -173,6 +187,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     &child_ancestor_iteration_value_overrides,
                     &child_ancestor_element_id_map,
                     &occurrence_path,
+                    active_resolver,
                     state,
                 );
             }
@@ -198,6 +213,7 @@ impl<'a> GenericForGroupRuntime<'a> {
         ancestor_iteration_value_overrides: &[Option<scalars::ScalarEvaluation>],
         ancestor_element_id_map: &HashMap<ElementId, ElementId>,
         occurrence_path: &[types::ForGroupGeneratedOccurrenceStep],
+        active_resolver: Option<&dyn ScalarDocumentBindingResolver>,
         state: &mut EvaluationState,
     ) {
         let Some(generated_id) = element_id(&generated_element) else {
@@ -243,19 +259,6 @@ impl<'a> GenericForGroupRuntime<'a> {
             self.effective_enabled_order.push(generated_id.clone());
         }
         let local_variables = iteration_local_variables(ancestor_iteration_variables);
-        let local_binding_resolver = self.active_scalar_binding_resolver.map(|resolver| {
-            IterationScalarBindingResolver::new(
-                resolver,
-                ancestor_iteration_variables,
-                ancestor_iteration_binding_ids,
-                ancestor_iteration_value_overrides,
-            )
-        });
-        let active_resolver: Option<&dyn ScalarDocumentBindingResolver> = local_binding_resolver
-            .as_ref()
-            .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
-            .or(self.active_scalar_binding_resolver);
-
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
             let resolver = active_resolver
                 .expect("scalar_binding_resolver must exist when numeric bindings exist");
