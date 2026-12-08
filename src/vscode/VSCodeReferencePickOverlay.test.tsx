@@ -466,6 +466,67 @@ describe("VSCodeReferencePickOverlay", () => {
     viewport.remove();
   });
 
+  it.each([
+    { label: "body", x: 320, key: null },
+    { label: "start endpoint", x: 220, key: "start" },
+    { label: "end endpoint", x: 420, key: "end" }
+  ] as const)("#1601 excludes a coincident hidden line from numeric $label picking", ({ x, key }) => {
+    const ids = ["Finish", "Draft"] as const;
+    const layers = [
+      { id: "finish", name: "finish", label: "finish", isDefault: false },
+      { id: "draft", name: "draft", label: "draft", isDefault: false }
+    ];
+    const elements = ids.map(id => ({ ...numericLineElement, id, name: id }));
+    const evaluation: EvaluationResult = {
+      ...emptyEvaluationResult(elements),
+      computedGeometry: new Map(ids.map(id => [id, {
+        ...numericLineGeometry, elementId: id, name: id, start: { ...numericLineGeometry.start, elementId: `${id}:start` },
+        end: { ...numericLineGeometry.end, elementId: `${id}:end` }
+      }])),
+      evaluatedElementIds: new Set(ids),
+      effectiveVisibleElementIds: new Set(ids),
+      effectiveEnabledElementIds: new Set(ids)
+    };
+    const candidates = ids.map(id => ({
+      ...numericLineStartCandidate, elementId: id,
+      options: numericLineStartCandidate.options.filter(option => option.kind === "numericProperty" && (
+        key === null ? option.subgeometry.kind === "body" :
+          option.subgeometry.kind === "point" && option.subgeometry.anchor.mode === "derived" && option.subgeometry.anchor.pointKey === key
+      )).map(option => ({
+        ...option, label: id, reference: { base: id },
+        ...(option.kind === "numericProperty" && option.subgeometry.kind === "point" && option.subgeometry.anchor.mode === "derived"
+          ? { subgeometry: { ...option.subgeometry, anchor: { ...option.subgeometry.anchor, elementId: id } } } : {})
+      }))
+    }));
+    const presentation: CanvasLayerPresentation = {
+      layers,
+      hiddenLayerIds: new Set(["draft"]),
+      layerIdByElementId: new Map([["Finish", "finish"], ["Draft", "draft"]]),
+      unmappedModuleDrawableIds: new Set()
+    };
+    const session = sessionFor({ expectedGeometryInterface: "path", role: "numericPropertyBase", candidates });
+    const { viewport, callbacks, view } = renderOverlay(session, {}, { elements, evaluation, canvasLayerPresentation: presentation });
+    try {
+      fireEvent.pointerDown(viewport, { button: 0, clientX: x, clientY: 240 });
+      const properties = screen.getAllByRole("option");
+      expect(properties.map(option => option.querySelector("small")?.textContent)).toEqual(
+        properties.map(() => "Finish")
+      );
+      expect(properties.map(option => option.querySelector("strong")?.textContent)).toContain(
+        key === null ? "length" : `${key}Point.x`
+      );
+      expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        candidateElementId: "Finish", reference: { base: "Finish" },
+        numericSubgeometry: key === null ? { kind: "body" } : {
+          kind: "point", anchor: { mode: "derived", elementId: "Finish", pointKey: key }
+        }
+      }));
+    } finally {
+      view.unmount();
+      viewport.remove();
+    }
+  });
+
   it("selects an unambiguous geometry option in one click", () => {
     const candidate: ReferencePickCandidate = { elementId: "Base", actualGeometryInterface: "line",
       options: [{ kind: "geometry", label: "Base", reference: { base: "Base" } }] };

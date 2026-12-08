@@ -1083,6 +1083,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const {
       session: referencePickSession,
       candidateSnapshot: referencePickCandidateSnapshot,
+      pickLayerPresentation: referencePickLayerPresentation,
       rankPointHits: rankReferencePickPointHits,
       setHover: setReferencePickHover,
       select: selectReferencePick,
@@ -1711,6 +1712,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         ...(commandId === "fitDrawing" ? {
           getCanvasFitDrawingPresentation: () => pick ? ({
             elements: pickDocument?.elements ?? canvasPresentation.elements,
+            canvasLayerPresentation: referencePickLayerPresentation
           }) : ({
             elements: canvasPresentation.elements,
             canvasLayerPresentation
@@ -1722,7 +1724,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         focusCanvas: () => canvasFocusRef.current?.focus()
       });
       canvasFocusRef.current?.focus();
-    }, [canvasFocusRef, canvasLayerPresentation, canvasPresentation, evaluation, referencePickCandidateSnapshot, referencePickSession]);
+    }, [canvasFocusRef, canvasLayerPresentation, canvasPresentation, evaluation, referencePickCandidateSnapshot, referencePickLayerPresentation, referencePickSession]);
 
     const executeRibbonCommand = useCallback((item: CommandRibbonPresentationActionItem) => {
       const currentUiState = useCadUiStore.getState();
@@ -2365,7 +2367,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           canvasTheme={canvasTheme}
           elements={referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements}
           evaluation={referencePickCandidateSnapshot?.evaluation ?? canvasPresentation.renderEvaluation}
-          canvasLayerPresentation={canvasLayerPresentation}
+          canvasLayerPresentation={referencePickLayerPresentation}
           session={referencePickSession}
           rankPointHits={rankReferencePickPointHits}
           showCanvasGeometryNames={showCanvasGeometryNames}
@@ -2476,6 +2478,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       rankReferencePickPointHits,
       setReferencePickHover,
       referencePickCandidateSnapshot,
+      referencePickLayerPresentation,
       selectReferencePick,
       selectReferencePickNumericProperty,
       moveReferencePickDraftEntry,
