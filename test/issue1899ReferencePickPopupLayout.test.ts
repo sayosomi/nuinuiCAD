@@ -2024,13 +2024,16 @@ describe("Issue #1899 actual-browser popup layout", () => {
 
   it.each(["Layers", "ribbon"] as const)("#1834 ordinary pointer list wins where a row intersects %s", async (occluder) => {
     const fixture = ordinaryBrowserFixture();
-    const { page, pageErrors } = await mountCanvas();
+    // Keep the narrow width, but leave a separate bottom band for the exposed
+    // control. The separate resized-split case exercises the short viewport.
+    const { page, pageErrors } = await mountCanvas(320, 400);
+    const displayRibbonHomeY = 362;
     try {
-      await page.evaluate(payload => {
+      await page.evaluate(({ payload, displayRibbonHomeY }) => {
         window.issue1899Fixture.installLegalFixture(payload);
-        window.issue1899Fixture.setOrdinaryRibbonPositions({ viewport: { x: 8, y: 16 }, display: { x: 8, y: 202 }, grid: { x: 8, y: 54 } });
+        window.issue1899Fixture.setOrdinaryRibbonPositions({ viewport: { x: 8, y: 16 }, display: { x: 8, y: displayRibbonHomeY }, grid: { x: 8, y: 54 } });
         window.issue1899Fixture.setScenario("ordinaryProduction");
-      }, fixture.payload);
+      }, { payload: fixture.payload, displayRibbonHomeY });
       await page.locator(".canvas-mode-chrome").waitFor({ state: "detached" });
       await waitForHostControlsSettled(page);
 
@@ -2095,13 +2098,11 @@ describe("Issue #1899 actual-browser popup layout", () => {
       if (occluder === "Layers") {
         await dragLayers(dx, dy);
       } else {
-        // Give Layers a nonintersecting spot for the exposed-control check.
-        const b = (await layer.boundingBox())!;
-        await dragLayers(canvas.x + canvas.width * 0.65 - b.x, canvas.y + canvas.height * 0.85 - b.y);
+        // Layers remains parked in the bottom band as the exposed control.
         // Pass the real ribbon its normal saved position, not test styling.
-        await page.evaluate(({ dx, dy }) => window.issue1899Fixture.setOrdinaryRibbonPositions({
-          viewport: { x: 8, y: 16 }, display: { x: 8 + dx, y: 202 + dy }, grid: { x: 8, y: 54 }
-        }), { dx, dy });
+        await page.evaluate(({ dx, dy, displayRibbonHomeY }) => window.issue1899Fixture.setOrdinaryRibbonPositions({
+          viewport: { x: 8, y: 16 }, display: { x: 8 + dx, y: displayRibbonHomeY + dy }, grid: { x: 8, y: 54 }
+        }), { dx, dy, displayRibbonHomeY });
       }
       await waitForHostControlsSettled(page);
       const positioned = await control.boundingBox();
@@ -2142,7 +2143,24 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(await layer.isChecked()).toBe(true);
 
       await open();
-      // The nonintersecting control remains usable in each scene.
+      // Verify geometric separation and the normal hit before exercising the
+      // exposed control, without forcing or bypassing its pointer action.
+      const exposedControl = occluder === "Layers" ? pointsButton : layer;
+      const exposed = await exposedControl.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        const menu = el.closest(".canvas-viewport")
+          ?.querySelector(".canvas-overlap-candidate-menu--ordinary")?.getBoundingClientRect();
+        const x = box.left + box.width / 2, y = box.top + box.height / 2;
+        return {
+          menuPresent: Boolean(menu),
+          intersects: Boolean(menu && box.left < menu.right && box.right > menu.left &&
+            box.top < menu.bottom && box.bottom > menu.top),
+          hit: el.contains(document.elementFromPoint(x, y)),
+          controlBounds: box.toJSON(),
+          menuBounds: menu?.toJSON()
+        };
+      });
+      expect(exposed, JSON.stringify(exposed)).toMatchObject({ menuPresent: true, intersects: false, hit: true });
       if (occluder === "Layers") {
         await pointsButton.click();
         expect(await page.evaluate(() => window.issue1899Fixture.ribbonCommandActivations)).toEqual(["toggleCanvasPoints"]);
