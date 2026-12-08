@@ -38,7 +38,7 @@ describe("queryDslCanvasRevealSourceTarget", () => {
     expect(result.target.ownerSourceStatementIndex).not.toBeNull();
   });
 
-  it("keeps a geometry reference semantic through a pre-comma caret boundary only", () => {
+  it("keeps a geometry reference semantic at the pre-comma terminal", () => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -210,7 +210,7 @@ describe("queryDslCanvasRevealSourceTarget", () => {
     });
   });
 
-  it("does not extend a geometry reference to a non-comma endpoint", () => {
+  it("keeps reference semantics at the exact terminal before a close paren", () => {
     const source = [
       "nui 1",
       "module Shift(input: point) {",
@@ -230,7 +230,8 @@ describe("queryDslCanvasRevealSourceTarget", () => {
       position: tokenStart + token.length
     });
 
-    expect(result).toEqual({ status: "resolved", target: { kind: "statement-owner", sourceStatementIndex: 5 } });
+    expect(result).toMatchObject({ status: "resolved", target: { kind: "semantic",
+      semantic: { kind: "geometry-reference", referenceText: "P1" }, ownerSourceStatementIndex: 5 } });
   });
 
   it("keeps a normal scalar reference in a root numeric element parameter on statement-owner fallback", () => {

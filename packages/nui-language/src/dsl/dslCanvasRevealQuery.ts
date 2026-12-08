@@ -1,3 +1,4 @@
+import { dslAuthoredStatementOwnsCaret, preferredDslCaretHits } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
@@ -120,9 +121,6 @@ const exactRange = (
   ) return null;
   return range;
 };
-
-const semanticRangeContains = (source: SourceSnapshot, range: SourceRange, position: number): boolean =>
-  range.from <= position && (position < range.to || (position === range.to && source.normalizedSource[range.to] === ","));
 
 const statementIndexForId = (compiled: CompiledDslDocument, statementId: string): number | null =>
   compiled.statementMap?.statementIndexByStatementId?.get(statementId) ?? null;
@@ -289,12 +287,10 @@ const ownerAt = (
   for (const [statementIndex, statement] of compiled.statements.entries()) {
     if (!runtimeStatementIndexes.has(statementIndex) || statement.sourceRevision !== source.sourceRevision) continue;
     const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-    const finalCodeEnd = logical?.segments.at(-1)?.to;
-    const finalPhysicalLineEnd = logical?.range.to;
-    if (finalCodeEnd === undefined || finalPhysicalLineEnd === undefined) continue;
+    if (!logical?.segments.length) continue;
     const ownsPosition = statementOwnerEnvelope === "authored-code"
-      ? statement.documentRange.from <= position && position < finalCodeEnd
-      : statement.documentRange.from <= position && position <= finalPhysicalLineEnd;
+      ? dslAuthoredStatementOwnsCaret(logical.segments, position, source.normalizedSource.length)
+      : statement.documentRange.from <= position && position <= logical.range.to;
     if (ownsPosition) return statementIndex;
   }
   return null;
@@ -320,15 +316,18 @@ export const queryDslCanvasRevealSourceTarget = ({
   const ownerSourceStatementIndex = ownerAt(source, compiled, position, statementOwnerEnvelope);
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (analysis) {
-    const matches = semanticCandidates(source, compiled, analysis)
-      .filter((candidate) => semanticRangeContains(source, candidate.range, position))
+    const matches = preferredDslCaretHits(
+      semanticCandidates(source, compiled, analysis), candidate => candidate.range,
+      position, source.normalizedSource.length
+    )
       .sort((left, right) =>
         (left.range.to - left.range.from) - (right.range.to - right.range.from) ||
         left.range.from - right.range.from ||
         left.sourceStatementIndex - right.sourceStatementIndex
       );
     const semantic = matches[0];
-    if (semantic) {
+    const length = (candidate: SemanticCandidate) => candidate.range.to - candidate.range.from;
+    if (semantic && (!matches[1] || length(matches[1]) > length(semantic))) {
       const target: DslCanvasRevealSemanticTarget = semantic.kind === "geometry-reference"
         ? {
             kind: semantic.kind,

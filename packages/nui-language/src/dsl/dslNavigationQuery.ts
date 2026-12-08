@@ -1,3 +1,4 @@
+import { dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
 import { sourceOwnerByRuntimeElementId, sourceOwnerForRuntimeElementId, type SourceOwner } from "./sourceOwnership";
 import { readDslReferencePathSegments } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -94,10 +95,7 @@ const physicalSpanContains = (
   span: DslPhysicalSpan | undefined,
   position: number
 ): boolean =>
-  Boolean(safePhysicalSegments(source, span)?.some((segment) =>
-    segment.from <= position &&
-    position < segment.to
-  ));
+  dslAuthoredStatementOwnsCaret(safePhysicalSegments(source, span) ?? [], position, source.normalizedSource.length);
 
 /**
  * Resolve a selected runtime element to the exact authored identifier (or

@@ -195,6 +195,9 @@ describe("DSL Canvas navigation queries", () => {
     expect(queryDslCanvasSourceTarget({ source: snapshot, compiled, position: first!.from })).toEqual({
       sourceStatementIndex: compiled.statements.indexOf(statement)
     });
+    expect(queryDslCanvasSourceTarget({ source: snapshot, compiled, position: source.length })).toEqual({
+      sourceStatementIndex: compiled.statements.indexOf(statement)
+    });
     expect(queryDslCanvasSourceTarget({ source: snapshot, compiled, position: second!.from })).toEqual({
       sourceStatementIndex: compiled.statements.indexOf(statement)
     });

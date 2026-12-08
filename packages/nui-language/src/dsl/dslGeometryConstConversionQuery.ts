@@ -1,3 +1,4 @@
+import { dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { OutputLayerReference } from "../model/cadDocumentTypes";
@@ -52,7 +53,7 @@ export const proposeGeometryConstConversionHeader = (
     compiled.spans.sourceMap.source !== text || compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return null;
   const owners = compiled.statements.flatMap((statement, index) =>
     statement.sourceRevision === source.sourceRevision &&
-      statement.physicalSpan.segments.some(segment => segment.from <= caretOffset && caretOffset < segment.to)
+      dslAuthoredStatementOwnsCaret(statement.physicalSpan.segments, caretOffset, text.length)
       ? [{ statement, index }] : []
   );
   if (owners.length !== 1) return null;
