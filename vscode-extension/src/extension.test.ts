@@ -18082,11 +18082,16 @@ it.each([
     "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
     ...(mode === "instance" ? ["instance Use = lib::Public()"] : []),
     "group Front {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 5, y: 0)",
-    `  line L = segment(start: ${operand}, end: B) // unchanged`, "}", ""
+    `  line L = segment(start: ${operand}, end: B) // unchanged`, "}",
+    "style ProbeInk {", "  color: accent,", "}",
+    "point Probe[ProbeInk] = coordinate(x: 3, y: 4)", ""
   ].join("\n");
   const source = sourceFor(from);
   const nativePath = (raw: string) => raw.indexOf("start: ") + "start: ".length;
   let context: ReturnType<typeof setup> | undefined;
+  let hover: vscode.HoverProvider | undefined;
+  const previousHoverRegistration = mocks.registerHoverProvider;
+  mocks.registerHoverProvider = (_selector, provider) => { hover = provider; return disposable(); };
   try {
     await writeFile(path, source);
     if (imported) await writeFile(library, dependency);
@@ -18146,26 +18151,49 @@ it.each([
         })).toEqual(observe.empty());
         // The ordinary Host may do its own work. Only new spelling work
         // (query or saved-graph authority) is prohibited on these events.
-        const ordinary = await observe.run(() => {
+        const ordinary = await observe.run(async () => {
           emitDocumentOpen(doc);
+          const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
+          const publishedBeforeEdit = diagnostics.set.mock.calls.length;
+          // Force an actual new diagnostic generation, and keep the observer
+          // active until the new graph and its diagnostic publication arrive.
+          doc.version++;
+          doc.setSourceText(source + "// ordinary edit\n");
           emitDocumentChange(doc);
           for (const listener of mocks.documentSaveListeners) listener(doc);
           for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor });
+          await vi.waitFor(() => {
+            expect(host.diagnosticsStateFor(native)).toMatchObject({
+              status: "current", owner: "multi-document", documentVersion: doc.version,
+              snapshot: { graph: { rootSource: { normalizedSource: doc.getText() } } }
+            });
+            expect(diagnostics.set.mock.calls.slice(publishedBeforeEdit).some(([uri]) =>
+              uri.toString() === native.uri.toString())).toBe(true);
+            expect((diagnostics.entries.get(native.uri.toString()) as readonly vscode.Diagnostic[]).map(item => item.code))
+              .toEqual(mode === "import-only" ? ["unused-import"] : []);
+          });
+          if (!hover) throw new Error("Expected the registered Source Hover provider");
+          const result = await hover.provideHover(native, doc.positionAt(source.indexOf("accent") + 1) as vscode.Position,
+            { isCancellationRequested: false } as vscode.CancellationToken);
+          expect(result?.contents).toMatchObject({ value: expect.stringContaining("Theme role: accent") });
+          doc.version++;
+          doc.setSourceText(source);
+          emitDocumentChange(doc);
+          prove(await compiledFor());
         });
-        expect(ordinary).toMatchObject({ spelling: [], proofOrder: [], saved: 0 });
-        prove(await compiledFor());
+        expect(ordinary).toMatchObject({ authorityReads: 0, spelling: [], proofOrder: [], saved: 0 });
       }
       if (mode === "instance" && direction === "shorten") {
         observe.afterProof(() => { editor.selection.anchor = doc.positionAt(nativePath(source) - 1); });
         try {
-          expect(await observe.run(command)).toEqual({ ...observe.empty(), saved: 1, proofOrder: ["start", "done"] });
+          expect(await observe.run(command)).toEqual({ ...observe.empty(), authorityReads: 1, saved: 1, proofOrder: ["start", "done"] });
           expect(editor.edit).not.toHaveBeenCalled();
         } finally {
           editor.selection.anchor = at;
         }
       }
       expect(await observe.run(command)).toEqual({
-        ...observe.empty(), saved: imported ? 1 : 0,
+        ...observe.empty(), authorityReads: 1, saved: imported ? 1 : 0,
         proofOrder: imported ? ["start", "done", "query"] : ["query"],
         spelling: [[source, nativePath(source)]]
       });
@@ -18197,6 +18225,7 @@ it.each([
       expect(editor.edit).not.toHaveBeenCalled();
     }
   } finally {
+    mocks.registerHoverProvider = previousHoverRegistration;
     try {
       for (const subscription of context?.subscriptions ?? []) subscription.dispose();
     } finally {
@@ -18208,10 +18237,19 @@ it.each([
 const observeReferenceSpellingWork = (host: VscodeMultiDocumentHost) => {
   const ordinary = observeFindUnusedCommandWork(host);
   const empty = () => ({
-    compile: 0, graph: 0, sessions: 0, saved: 0, evaluation: 0, rustRequests: 0, index: 0, semanticReads: 0,
+    compile: 0, graph: 0, sessions: 0, saved: 0, evaluation: 0, rustRequests: 0, index: 0, semanticReads: 0, authorityReads: 0,
     spelling: [] as Array<[string, number]>, proofOrder: [] as string[]
   });
   const context = new AsyncLocalStorage<ReturnType<typeof empty>>();
+  // Only the acquisition peek in the new execution adapter counts here;
+  // the same Host method remains freely usable for ordinary diagnostics,
+  // Hover and the existing synchronous local Refactor listing.
+  const diagnostics = host.diagnosticsStateFor.bind(host);
+  const authority = vi.spyOn(host, "diagnosticsStateFor").mockImplementation(document => {
+    const work = context.getStore();
+    if (work && /(?:Object\.)?readExecutionAuthority \(/.test(new Error().stack ?? "")) work.authorityReads++;
+    return diagnostics(document);
+  });
   const originalVerify = host.verifySavedPickGraph.bind(host);
   let afterProof: (() => void) | undefined;
   const verify = vi.spyOn(host, "verifySavedPickGraph").mockImplementation(async (...args) => {
@@ -18261,6 +18299,7 @@ const observeReferenceSpellingWork = (host: VscodeMultiDocumentHost) => {
       verify.mockRestore();
       semantic.mockRestore();
       runtime.mockRestore();
+      authority.mockRestore();
       ordinary.dispose();
     }
   };
