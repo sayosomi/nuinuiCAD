@@ -228,3 +228,61 @@ describe("runtimeScalarDiagnostics", () => {
     expect(structuredClone(namedDiagnostics[0])).toEqual(namedDiagnostics[0]);
   });
 });
+
+describe("compiler-owned poisoned declaration echoes", () => {
+  const source = ["nui 1", "const broken: number = missing", "const valid: number = 1"].join("\n");
+
+  it("removes only the exact diagnosed binding's declaration echo", () => {
+    const compiled = compile(source);
+    const broken = bindingIdFor(compiled, "broken"), valid = bindingIdFor(compiled, "valid");
+    const marks = compiled.bindingIssueDiagnostics!;
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatchObject({ code: "undefined-binding", bindingId: broken });
+    expect(source.slice(marks[0]!.physicalSpan!.segments[0]!.from, marks[0]!.physicalSpan!.segments[0]!.to)).toBe("missing");
+    const errors = new Map([[broken, errorEvaluation("poisoned-binding")], [valid, errorEvaluation("poisoned-binding")]]);
+    expect(runtimeScalarDiagnostics({ ...baseInput(compiled, errors), bindingIssueDiagnostics: marks }))
+      .toMatchObject([{ bindingId: valid, code: "poisoned-binding", navigationTarget: { kind: "binding" } }]);
+    expect(runtimeScalarDiagnostics({
+      ...baseInput(compiled, new Map([[broken, errorEvaluation("evaluation-divide-by-zero")]])),
+      bindingIssueDiagnostics: marks
+    })).toMatchObject([{ bindingId: broken, code: "evaluation-divide-by-zero" }]);
+  });
+
+  it("does not remove the runtime error if the compiler diagnostic lacks its current exact span", () => {
+    const compiled = compile(source);
+    const broken = bindingIdFor(compiled, "broken");
+    const input = baseInput(compiled, new Map([[broken, errorEvaluation("poisoned-binding")]]));
+    const mark = compiled.bindingIssueDiagnostics![0]!;
+    const span = mark.physicalSpan!;
+    for (const bindingIssueDiagnostics of [
+      undefined, [],
+      [{ ...mark, physicalSpan: undefined }],
+      [{ ...mark, physicalSpan: { ...span, sourceRevision: span.sourceRevision + 1 } }],
+      [{ ...mark, physicalSpan: { ...span, segments: [{ from: 12, to: 18 }] } }]
+    ]) {
+      expect(runtimeScalarDiagnostics({ ...input, bindingIssueDiagnostics }))
+        .toMatchObject([{ bindingId: broken, code: "poisoned-binding" }]);
+    }
+  });
+
+  it("keeps the same-code runtime failure at a live numeric consumer", () => {
+    const src = source + "\npoint P = coordinate(x: broken, y: 0)";
+    const compiled = compile(src);
+    const broken = bindingIdFor(compiled, "broken");
+    // The real compiler prunes this invalid numeric consumer. Exercise the
+    // projection boundary with a live occurrence from a same-length healthy
+    // compile at the same statement and token span, plus the invalid binding's
+    // compiler proof. The runtime diagnostic must still use the consumer.
+    const healthy = compile(src.replace("missing", "2000000"));
+    const consumers = healthy.numericConsumerReferencesByBindingId;
+    expect(consumers?.get(broken)).toHaveLength(1);
+    const runtime = runtimeScalarDiagnostics({
+      ...baseInput(compiled, new Map([[broken, errorEvaluation("poisoned-binding")]])),
+      numericConsumerReferencesByBindingId: consumers,
+      bindingIssueDiagnostics: compiled.bindingIssueDiagnostics
+    });
+    expect(runtime).toMatchObject([{ bindingId: broken, code: "poisoned-binding", navigationTarget: { kind: "property" } }]);
+    const segment = runtime[0]!.physicalSpan!.segments[0]!;
+    expect(segment.from).toBe(src.lastIndexOf("broken"));
+  });
+});

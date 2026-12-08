@@ -18400,22 +18400,20 @@ it.each([
     })));
     await vi.waitFor(() => expect(emissions).toContainEqual(expect.objectContaining({
       type: "runtimeDiagnosticsPublication", documentVersion: 2,
-      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "poisoned-binding" })])
-    })));
-    await vi.waitFor(() => expect(mandatory()).toContainEqual(expect.objectContaining({
-      code: "poisoned-binding", range: expect.objectContaining({
-        start: expect.objectContaining({ line: 8, character: 6 }),
-        end: expect.objectContaining({ line: 8, character: 12 })
-      })
+      diagnostics: []
     })));
     const beforeCommand = mandatory();
-    expect(beforeCommand.map(diagnostic => diagnostic.code).sort()).toEqual(["poisoned-binding", "undefined-binding"]);
+    expect(beforeCommand.map(diagnostic => diagnostic.code)).toEqual(["undefined-binding"]);
     await vi.waitFor(() => expect(emissions).toContainEqual(expect.objectContaining({
       type: "surfaceDiagnosticsPublication", documentVersion: 2,
       canvasUpdate: expect.objectContaining({ outcome: "terminal" }),
       diagnostics: expect.arrayContaining([expect.objectContaining({ id: "canvas-update-stale" })])
     })));
     await vi.waitFor(() => expect(progress()).toBe(false));
+    expect(emissions.filter(message => message.type === "runtimeDiagnosticsPublication" && message.documentVersion === 2)
+      .flatMap(message => message.type === "runtimeDiagnosticsPublication" ? message.diagnostics : []))
+      .not.toContainEqual(expect.objectContaining({ code: "poisoned-binding" }));
+    expect(mandatory()).toEqual(beforeCommand);
     const progressBeforeCommand = progress();
     const spinnerBeforeCommand = canvasUpdateStatusItemFor().visible;
     expect(spinnerBeforeCommand).toBe(false);
