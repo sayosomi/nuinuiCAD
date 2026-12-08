@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslEvaluationResult, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslEvaluationResult, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -275,6 +275,143 @@ it("#1940 publishes nested shadowed match arms only after a forward scalar depen
     if (inspectionResult?.status !== "ok") throw new Error("Missing nested binder inspection proof");
     expect(inspectionResult.nodes.map(row => row.value.value)).toEqual([15, 15, 7, 8, 8, 8, 3, 5]);
     expect(evaluateElementsReferencePayload(fixture.elements, selected).inspectionResult).toEqual(inspectionResult);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);
+
+it.each([
+  [false, "B.x", "x", [3]],
+  [false, "B.y", "y", [4]],
+  [false, "AB.length", "length", [5]],
+  [false, "distance(A, B)", "distance", [5]],
+  [false, "angle(A, Up)", "angle", [90]],
+  [false, "distance(AB.start, C)", "distance", [7]],
+  [false, "distance(Arc.center, C)", "distance", [7]],
+  [false, "lineDistance(E, H)", "lineDistance", [3]],
+  [false, "lineAngle(H.start, V.end)", "lineAngle", [90]],
+  [false, "pathDistance(point2: Q, path: Long, point1: P)", "pathDistance", [50]],
+  [false, "abs(AB.length - 10)", "abs", [5, -5, 5, 10]],
+  [true, "loc.x", "x", [3]],
+  [true, "edge.length", "length", [5]],
+  [true, "fresh.x", "x", [3]],
+  [true, "segmentValue.length", "length", [5]],
+  [true, "distance(A, fresh)", "distance", [5]]
+] as const)("#2149 observes actual geometry expression values (ordered=%s, %s)", async (ordered, expr, token, values) => {
+  const line = `const result: number = ${expr}`;
+  const lines = [
+    "nui 1",
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 3, y: 4)",
+    "point Up = coordinate(x: 0, y: 1)",
+    "point C = coordinate(x: 0, y: 7)",
+    "line AB = segment(start: A, end: B)",
+    "line H = segment(start: A, end: (1, 0))",
+    "line V = segment(start: A, end: Up)",
+    "point E = coordinate(x: 10, y: 3)",
+    "line Long = segment(start: A, end: (100, 0))",
+    "arc Arc = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "point P = coordinate(x: 20, y: 0)",
+    "point Q = coordinate(x: 70, y: 0)",
+    ...(ordered ? [
+      "const loc: point = B", "const edge: line = AB",
+      "const fresh: point = coordinate(x: 3, y: 4)",
+      "const segmentValue: line = segment(start: A, end: B)",
+      "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : []),
+    line
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  const options = optionsFor(fixture);
+  const plainInput = buildRustEvaluationInput(fixture.elements, options);
+  expect(Boolean(plainInput.bindingVersions)).toBe(ordered);
+  expect(Boolean(plainInput.scalarProgram)).toBe(!ordered);
+  const target = queryDslEvaluationResult(fixture.compiled!.doc, {
+    line: lines.length - 1, character: line.lastIndexOf(token)
+  });
+  expect(target?.requiresExecutionOrdering).toBe(ordered);
+  expect(target?.selector?.targetPath).toEqual([]);
+  const selector = target!.selector!;
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const baseline = await rust.evaluateInput(plainInput);
+    const selected = await rust.evaluateInput({ ...plainInput, inspectionSelector: selector });
+    const { inspectionResult, ...canonical } = selected;
+    expect(canonical).toEqual(baseline);
+    expect(inspectionResult).toMatchObject({ status: "ok", selector, ownerRoot: { kind: "number", value: values[0] } });
+    if (inspectionResult?.status !== "ok") throw new Error("Missing geometry inspection proof");
+    expect(inspectionResult.nodes.map(row => row.value.value)).toEqual(values);
+    const rows = readDslScalarInspectionRows(fixture.compiled!.doc, target!, inspectionResult, {
+      kind: "number", value: values[0]
+    });
+    expect(rows?.map(row => row.expression)).toEqual(values.length === 1 ? [expr] : [expr, "AB.length - 10", "AB.length", "10"]);
+    if (expr.startsWith("fresh.") || expr.startsWith("segmentValue.")) {
+      expect(target!.authored?.node).toMatchObject({
+        kind: "geometryProperty", elementId: null,
+        geometryValueOccurrence: { instancePath: [] }
+      });
+    }
+    if (/^(distance|angle|lineDistance|lineAngle|pathDistance)\(/.test(expr)) {
+      const child: ScalarInspectionSelector = { ...selector, targetPath: [{ role: "argument", index: 0 }] };
+      const result = await rust.evaluateInput({ ...plainInput, inspectionSelector: child });
+      expect(result.inspectionResult).toMatchObject({ status: "unavailable", reason: "not-provable" });
+    }
+    expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: selector }).inspectionResult)
+      .toEqual(inspectionResult);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);
+
+it.each([
+  ["hidden", "line Edge = segment(start: A, end: B, visible: false)", "Edge.length", 5],
+  ["disabled", "line Edge = segment(start: A, end: B, enabled: false)", "Edge.length", null],
+  ["failed", "line Edge = segment(start: A, end: A)", "lineDistance(B, Edge)", null],
+  ["degenerate tangent", "line Edge = segment(start: A, end: A)", "lineAngle(Edge.start, Edge.end)", null],
+  ["forward", "", "Later.length", 5],
+  ["unrelated failure", "point Broken = coordinate(x: 1 / 0, y: 0)", "distance(A, B)", 5],
+  ["unreached", "", "if (false) { distance(A, B) } else { 12 }", null],
+  ["reached", "", "if (true) { distance(A, B) } else { 12 }", 5],
+  ["off path", "line Edge = segment(start: A, end: (100, 0))", "pathDistance(path: Edge, point1: A, point2: B)", null]
+] as const)("#2149 requires a reached successful result (%s)", async (scenario, declaration, expression, value) => {
+  const line = `const result: number = ${expression}`;
+  const fixture = fixtureFromSource([
+    "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)",
+    declaration, line, "point Out = coordinate(x: result, y: 0)",
+    ...(scenario === "forward" ? ["line Later = segment(start: A, end: B)"] : [])
+  ].join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  const token = scenario === "hidden" || scenario === "disabled" || scenario === "forward" ? "length" :
+    scenario === "failed" ? "lineDistance" : scenario === "degenerate tangent" ? "lineAngle" :
+      scenario === "off path" ? "pathDistance" : "distance";
+  const target = queryDslEvaluationResult(fixture.compiled!.doc, { line: 4, character: line.indexOf(token) });
+  const selector = target?.selector;
+  expect(selector).toBeDefined();
+  const options = optionsFor(fixture);
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  expect(input.scalarProgram).toBeDefined();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const base = await rust.evaluateInput(input);
+    const { inspectionResult, ...canonical } = await rust.evaluateInput({ ...input, inspectionSelector: selector });
+    expect(canonical).toEqual(base);
+    expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: selector }).inspectionResult)
+      .toEqual(inspectionResult);
+    if (value === null) {
+      expect(inspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
+    } else {
+      expect(inspectionResult).toMatchObject({
+        selector, status: "ok", nodes: [{ value: { kind: "number", value } }]
+      });
+      expect(base.computedGeometry).toContainEqual(expect.objectContaining({ kind: "point", name: "Out", x: value, y: 0 }));
+    }
+    if (scenario === "unrelated failure") expect(base.errors).not.toHaveLength(0);
   } finally {
     await rust.dispose();
   }

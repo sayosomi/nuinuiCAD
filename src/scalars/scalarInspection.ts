@@ -2,7 +2,7 @@ import type {
   ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
-import { scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 const MAX_NODES = 20_000;
 const MAX_BYTES = 1_048_576;
@@ -94,7 +94,7 @@ const valueFor = (evaluation: ScalarEvaluation, node: TypedScalarExpression): Va
 const sameValue = (a: Value, b: ScalarValue) =>
   b.kind !== "none" && a.kind === b.kind && Object.is(a.value, b.value);
 
-const childrenFor = (node: TypedScalarExpression): Child[] | null => {
+const childrenFor = (node: TypedScalarExpression, ordinaryNumeric: boolean): Child[] | null => {
   if (node.type?.kind !== "number" && node.type?.kind !== "boolean" && node.type?.kind !== "string") return null;
   switch (node.kind) {
     case "numberLiteral": case "booleanLiteral": case "stringLiteral": return [];
@@ -112,14 +112,16 @@ const childrenFor = (node: TypedScalarExpression): Child[] | null => {
     ];
     case "call": {
       if (!node.target || node.args.length >= MAX_NODES) return null;
+      if (node.args.some(argument => argument.kind !== "scalar") &&
+          (!ordinaryNumeric || !canInspectOrdinaryGeometryCall(node))) return null;
       const children: Child[] = [];
       for (const [index, argument] of node.args.entries()) {
-        if (argument.kind !== "scalar") return null;
-        children.push({ role: { role: "argument", index }, node: argument.expression });
+        if (argument.kind === "scalar") children.push({ role: { role: "argument", index }, node: argument.expression });
       }
       return children;
     }
     case "geometryProperty":
+      if (ordinaryNumeric) return canInspectOrdinaryGeometryProperty(node) ? [] : null;
       return node.elementId && !node.collectionValueId && !node.forGroupOccurrenceTemplateElementId &&
         !node.geometryCollectionPropertyArgument && !node.geometryValueOccurrence && !node.geometryValueBinderId &&
         !node.geometryCarryBindingId ? [] : null;
@@ -163,7 +165,7 @@ export const createScalarInspectionCapture = (selector: ScalarInspectionSelector
         const node = pending.pop()!;
         if (childrenByNode.size + controlWitnesses.size >= MAX_NODES || childrenByNode.has(node) || controlWitnesses.has(node) || !spanValid(node.span) ||
             node.span.start < root.span.start || node.span.end > root.span.end) return undefined;
-        const children = childrenFor(node);
+        const children = childrenFor(node, root.type?.kind === "number");
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witness = node.kind === "valueMatch" ? node.scrutinee :

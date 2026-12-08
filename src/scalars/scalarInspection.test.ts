@@ -284,3 +284,40 @@ it("#1939 applies the conservative UTF-16 JSON bound to argument paths, selector
     }
   }
 });
+
+it("#2149 admits the exact immutable occurrence only and never indexes it as a scalar child", () => {
+  const lines = [
+    "nui 1",
+    "const xform: point = coordinate(x: 3, y: 4)",
+    "point Base = coordinate(x: 0, y: 0)",
+    "const value: number = distance(Base, xform)"
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"));
+  const target = queryDslEvaluationResult(fixture.compiled!.doc, { line: 3, character: 25 })!;
+  const selector = target.selector!;
+  const root = target.authored?.node;
+  if (root?.kind !== "call") throw new Error("Expected authored geometry call");
+  const [first, second] = root.args;
+  if (!first || second?.kind !== "geometryReference" || second.target?.kind !== "geometryValue") {
+    throw new Error("Expected compiler-resolved immutable geometry");
+  }
+  const owner = { ...target.owner, sourceOrder: selector.sourceOrder };
+  const capture = () => inspection.createScalarInspectionCapture(selector);
+  expect(capture().frame(owner, root)).toBeDefined();
+  const wrongChild: ScalarInspectionSelector = { ...selector, targetPath: [{ role: "argument", index: 1 }] };
+  expect(inspection.createScalarInspectionCapture(wrongChild).frame(owner, root)).toBeUndefined();
+  const actual = second.target;
+  for (const occurrence of [
+    { ...actual.occurrence, sourceStatementId: "different-owner" },
+    { ...actual.occurrence, instancePath: ["module"] },
+    { ...actual.occurrence, mappedMemberIndex: 0 },
+    { ...actual.occurrence, runtimeGeneration: 1 }
+  ]) {
+    expect(capture().frame(owner, { ...root, args: [first, { ...second, target: { ...actual, occurrence } }] }))
+      .toBeUndefined();
+  }
+  expect(capture().frame(owner, { ...root, args: [first, { ...second, target: { ...actual, stagePath: ["base"] } }] }))
+    .toBeUndefined();
+  expect(capture().frame(owner, { ...root, args: [first, { ...second, target: null }] })).toBeUndefined();
+  expect(capture().frame({ ...owner, sourceOrder: owner.sourceOrder + 1 }, root)).toBeUndefined();
+});
