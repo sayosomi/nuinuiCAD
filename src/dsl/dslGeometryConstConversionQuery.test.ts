@@ -86,6 +86,27 @@ describe("geometry const conversion compiler proof", () => {
     if (back.status === "candidate") expect(back.change.proposedSource).toBe(source);
   });
 
+  it("does not discard explicit layer assignment or drawable-only transformations", () => {
+    const fixtures = [
+      ["nui 1", "layer Visible", "point A in Visible = coordinate(x: 3, y: 4)"],
+      ["nui 1", "point A = coordinate(x: 3, y: 4)", "move A (from: (0, 0), to: (1, 0))"]
+    ];
+    for (const lines of fixtures) {
+      const text = lines.join("\n");
+      const input = compile(text, 1);
+      const plan = verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("point A") + 6, "to-const");
+      expect(plan.status).toBe("rejected");
+    }
+  });
+
+  it("fails closed when a recovered error has no exact owner proof (B2)", () => {
+    const text = source.replace("const broken: number = missing\n", "") + "\npoint Bad = coordinate(x: 10, y: )";
+    const input = compile(text, 1);
+    expect(input.compiled.document).not.toBeNull();
+    expect(input.compiled.diagnostics.some(diagnostic => diagnostic.code === "missing-attribute-value" && !diagnostic.physicalSpan?.segments.length)).toBe(true);
+    expect(verifyGeometryConstConversionSemantics(input.source, input.compiled, text.indexOf("A ="), "to-const").status).toBe("rejected");
+  });
+
   it("cannot obtain proof when the unresolved binding feeds the target or parsing is fatal", () => {
     for (const text of [source.replace("x: 3", "x: broken"), source + "\npoint Bad = coordinate("]) {
       const input = compile(text, 1);

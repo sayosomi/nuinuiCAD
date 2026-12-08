@@ -1,0 +1,191 @@
+import { geometryValueOccurrenceKey, type GeometryConstConversionSemanticCandidate } from "@nuinuicad/nui-language";
+import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "./productionEvaluationContext";
+import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
+import { EPSILON } from "./offsetPathMath";
+import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
+import type { ComputedGeometry, ComputedGeometryValue, EvaluationResult } from "./evaluationTypes";
+
+type Shape = ComputedGeometry | ComputedGeometryValue;
+type Point = { x: number; y: number };
+const xy = (point: Point | null) => point && [point.x, point.y];
+
+const segments = (items: readonly (
+  { start: Point; end: Point; length: number } |
+  { start: Point; control1: Point; control2: Point; end: Point; length?: number } |
+  { start: Point; center: Point; end: Point; radius: number; sweepAngleDeg: number; startAngleDeg: number; length: number }
+)[]) => items.map(item => [
+  xy(item.start), xy(item.end),
+  "control1" in item ? [xy(item.control1), xy(item.control2)] : null,
+  "center" in item ? [xy(item.center), item.radius, item.startAngleDeg, item.sweepAngleDeg] : null,
+  item.length ?? null
+]);
+
+// This compares the kernel's geometry representation, not samples or names.
+// Source/selector identity has already been proved at the compiler boundary.
+const shape = (value: Shape, crossRepresentation: boolean): unknown => {
+  switch (value.kind) {
+    case "point":
+      return [value.kind, value.x, value.y];
+    case "line":
+      return [value.kind, xy(value.start), xy(value.end), value.length, value.startAngleDeg,
+        value.endAngleDeg, value.startTangentAngleDeg, value.endTangentAngleDeg];
+    case "arcLine":
+      return [value.kind, xy(value.center), xy(value.start), xy(value.end), value.radius, value.sweepAngleDeg,
+        value.length, value.startAngleDeg, value.endAngleDeg, value.startTangentAngleDeg, value.endTangentAngleDeg];
+    case "bezierCurve":
+      return [value.kind, segments(value.segments), value.length,
+        !crossRepresentation && "startHandleLength" in value
+          ? [value.startTangentAngleDeg, value.endTangentAngleDeg, value.startHandleAngleDeg, value.startHandleLength,
+            value.endHandleAngleDeg, value.endHandleLength]
+          : null];
+    case "polyline":
+    case "offsetLine":
+    case "joinedPath":
+      return [value.kind, value.closed, xy(value.start), xy(value.end), segments(value.segments),
+        value.length, value.startTangentAngleDeg, value.endTangentAngleDeg,
+        "extractionStations" in value ? value.extractionStations ?? null : null];
+    default:
+      return crossRepresentation ? undefined : value;
+  }
+};
+
+const equivalent = (a: unknown, b: unknown): boolean => {
+  if (typeof a === "number" || typeof b === "number") {
+    return typeof a === "number" && typeof b === "number" && Number.isFinite(a) && Number.isFinite(b) &&
+      Math.abs(a - b) <= EPSILON;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => equivalent(v, b[i]));
+  }
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const left = Object.entries(a).filter(([, entry]) => entry !== undefined).sort(([x], [y]) => x.localeCompare(y));
+    const right = Object.entries(b).filter(([, entry]) => entry !== undefined).sort(([x], [y]) => x.localeCompare(y));
+    return equivalent(left, right);
+  }
+  return a === b;
+};
+
+const runtimeIssues = (
+  document: LastGoodDslDocument, result: EvaluationResult, affected: ReadonlySet<number>,
+  edit?: GeometryConstConversionSemanticCandidate["header"]
+) => {
+  const keys: string[] = [];
+  const elementOwners = new Map([...document.statementMap.elementIdByStatementIndex].map(([index, id]) => [id, index]));
+  const record = (owner: number | undefined, payload: unknown) => {
+    const id = owner === undefined ? undefined : document.statementMap.statementIdByStatementIndex?.get(owner);
+    if (owner === undefined || !id || affected.has(owner)) return false;
+    keys.push(JSON.stringify([id, payload]));
+    return true;
+  };
+  for (const issue of result.errors) {
+    if (!record(elementOwners.get(issue.elementId), ["element", issue])) return null;
+  }
+  for (const warning of result.warnings) {
+    if (!record(elementOwners.get(warning.elementId), ["warning", warning])) return null;
+  }
+  for (const issue of result.geometryValueErrors ?? []) {
+    const owner = document.geometryValueProgram?.find(entry =>
+      geometryValueOccurrenceKey(entry.occurrence) === geometryValueOccurrenceKey(issue.occurrence));
+    if (!record(owner?.sourceStatementIndex, ["value", issue])) return null;
+  }
+  if ([...result.computedScalarBindings?.values() ?? []].some(value => value.status === "error")) {
+    if (!document.bindingAnalysis) return null;
+    const publication = {
+      computedScalarBindings: result.computedScalarBindings,
+      bindingAnalysis: document.bindingAnalysis, statements: document.statements, spans: document.spans,
+      elementIdByStatementIndex: document.statementMap.elementIdByStatementIndex,
+      propertySourcesByOccurrenceKey: document.propertyBindings ?? new Map(),
+      occurrenceKeysByBindingId: document.occurrenceKeysByBindingId ?? new Map(),
+      numericConsumerReferencesByBindingId: document.numericConsumerReferencesByBindingId,
+      elements: document.document.elements,
+      freshness: { isSourceDirty: false, isEvaluationStale: false }
+    };
+    const projected = runtimeScalarDiagnostics({ ...publication, bindingIssueDiagnostics: document.bindingIssueDiagnostics });
+    const attributable = new Set(runtimeScalarDiagnostics(publication).map(diagnostic => diagnostic.bindingId));
+    for (const [binding, value] of result.computedScalarBindings ?? []) {
+      const owner = document.bindingAnalysis.catalog.bindingsById.get(binding)?.statementIndex;
+      if (value.status === "error" && (owner === undefined || affected.has(owner) || !attributable.has(binding))) return null;
+    }
+    for (const diagnostic of projected) {
+      const bindingOwner = document.bindingAnalysis.catalog.bindingsById.get(diagnostic.bindingId)?.statementIndex;
+      const markedOwner = diagnostic.elementId ? elementOwners.get(diagnostic.elementId) : bindingOwner;
+      const span = diagnostic.physicalSpan;
+      if (span?.sourceRevision !== document.spans.sourceMap.sourceRevision || !span?.segments.length) return null;
+      const mapped = span.segments.map(segment => {
+        if (!edit || segment.to <= edit.from) return [segment.from, segment.to];
+        if (segment.from < edit.to) return null;
+        const delta = edit.newText.length - edit.expectedText.length;
+        return [segment.from + delta, segment.to + delta];
+      });
+      if (mapped.some(segment => segment === null) || !record(markedOwner, ["scalar", diagnostic.bindingId,
+        diagnostic.code, diagnostic.severity, diagnostic.propertyKey, diagnostic.presentation,
+        diagnostic.runtimeContext, diagnostic.navigationTarget, mapped])) return null;
+    }
+  }
+  return keys.sort();
+};
+
+const mapMatches = <K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>, compare: (a: V, b: V) => boolean) =>
+  a.size === b.size && [...a].every(([key, value]) => b.has(key) && compare(value, b.get(key)!));
+
+type ProofResult = { status: "proven" } | {
+  status: "rejected";
+  reason: "stale" | "rust-unavailable" | "runtime-proof-failed";
+};
+
+export const proveGeometryConstConversion = async (
+  plan: GeometryConstConversionSemanticCandidate,
+  transport: RustEvaluationTransport,
+  isCurrent: () => boolean
+): Promise<ProofResult> => {
+  const evaluate = async (document: LastGoodDslDocument) => {
+    const prepared = prepareRustEvaluation(document.document.elements, buildEvaluationOptions({
+      compiledDocument: document, evaluationLimitIndex: document.document.evaluationLimitIndex
+    }));
+    return prepared.rustEligible ? evaluatePreparedRust(prepared, transport) : null;
+  };
+  if (!isCurrent()) return { status: "rejected", reason: "stale" };
+  let before: EvaluationResult | null;
+  let after: EvaluationResult | null;
+  try {
+    before = await evaluate(plan.before);
+    if (!isCurrent()) return { status: "rejected", reason: "stale" };
+    if (!before) return { status: "rejected", reason: "rust-unavailable" };
+    after = await evaluate(plan.candidate);
+  } catch {
+    return { status: "rejected", reason: isCurrent() ? "rust-unavailable" : "stale" };
+  }
+  if (!isCurrent()) return { status: "rejected", reason: "stale" };
+  if (!after) return { status: "rejected", reason: "rust-unavailable" };
+
+  const fail = { status: "rejected", reason: "runtime-proof-failed" } as const;
+  const beforeIssues = runtimeIssues(plan.before, before, plan.affectedStatementIndices, plan.header);
+  const afterIssues = runtimeIssues(plan.candidate, after, plan.affectedStatementIndices);
+  if (!beforeIssues || !afterIssues || !equivalent(beforeIssues, afterIssues)) return fail;
+  const beforeElements = new Map(before.computedGeometry);
+  const afterElements = new Map(after.computedGeometry);
+  const beforeValues = new Map(before.computedGeometryValues ?? []);
+  const afterValues = new Map(after.computedGeometryValues ?? []);
+  const valueKey = plan.valueKey as Parameters<typeof beforeValues.get>[0];
+  const toConst = plan.before.statementMap.elementIdByStatementIndex.has(plan.header.statementIndex);
+  const drawable = (toConst ? beforeElements : afterElements).get(plan.drawableId);
+  const immutable = (toConst ? afterValues : beforeValues).get(valueKey)?.value;
+  if (!drawable || !immutable || (toConst ? afterElements : beforeElements).has(plan.drawableId) ||
+    (toConst ? beforeValues : afterValues).has(valueKey)) return fail;
+  const a = shape(drawable, true), b = shape(immutable, true);
+  if (a === undefined || b === undefined || !equivalent(a, b)) return fail;
+  (toConst ? beforeElements : afterElements).delete(plan.drawableId);
+  (toConst ? afterValues : beforeValues).delete(valueKey);
+  if (!mapMatches(beforeElements, afterElements, (x, y) => equivalent(shape(x, false), shape(y, false))) ||
+    !mapMatches(beforeValues, afterValues, (x, y) => equivalent(shape(x.value, false), shape(y.value, false)))) return fail;
+  const visible = (result: EvaluationResult) => new Set([...(result.effectiveVisibleElementIds ?? [])].filter(id => id !== plan.drawableId));
+  const enabled = (result: EvaluationResult) => new Set([...(result.effectiveEnabledElementIds ?? [])].filter(id => id !== plan.drawableId));
+  const scalarSuccesses = (result: EvaluationResult) => new Map(
+    [...result.computedScalarBindings ?? []].filter(([, value]) => value.status === "ok")
+  );
+  if (!equivalent([...visible(before)].sort(), [...visible(after)].sort()) ||
+    !equivalent([...enabled(before)].sort(), [...enabled(after)].sort()) ||
+    !mapMatches(scalarSuccesses(before), scalarSuccesses(after), equivalent)) return fail;
+  return { status: "proven" };
+};

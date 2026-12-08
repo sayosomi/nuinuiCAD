@@ -232,6 +232,26 @@ const graphKeys = (compiled: LastGoodDslDocument, target: number, drawableId: st
   return result.sort();
 };
 
+const preservesSavedGraph = (before: LastGoodDslDocument, after: LastGoodDslDocument) => {
+  const oldGraph = before.moduleRuntimeContext?.graph;
+  const graph = after.moduleRuntimeContext?.graph;
+  if (!oldGraph || !graph) return oldGraph === graph;
+  if (!oldGraph.valid || !graph.valid || oldGraph.rootDocumentId !== graph.rootDocumentId ||
+      oldGraph.nodes.size !== graph.nodes.size || oldGraph.edges.length !== graph.edges.length) return false;
+  for (const [id, node] of oldGraph.nodes) {
+    if (id !== oldGraph.rootDocumentId && graph.nodes.get(id) !== node) return false;
+  }
+  const catalogKeys = (current: typeof graph) => {
+    const root = current.nodes.get(current.rootDocumentId);
+    if (!root?.publicApi.valid) return null;
+    return [...root.publicApi.publicEntriesByName].map(([name, entry]) => JSON.stringify([
+      name, entry.family, entry.identity, entry.reExportPath.map(location => location.source.documentId)
+    ])).sort();
+  };
+  const oldKeys = catalogKeys(oldGraph), keys = catalogKeys(graph);
+  return oldKeys !== null && keys !== null && JSON.stringify(oldKeys) === JSON.stringify(keys);
+};
+
 /** Proves the compiler boundary only. The caller must still obtain the
  * independent Rust geometry/error proof against both artifacts before editing. */
 export const verifyGeometryConstConversionSemantics = (
@@ -260,6 +280,11 @@ export const verifyGeometryConstConversionSemantics = (
     return { status: "rejected", reason: "candidate-unavailable" };
   }
   const reject = { status: "rejected", reason: "semantic-proof-failed" } as const;
+  if (!preservesSavedGraph(compiled, after)) return reject;
+  const outputOwners = (doc: LastGoodDslDocument) => JSON.stringify([
+    doc.document.layouts, doc.document.printOutputs, doc.document.svgOutputs
+  ]);
+  if (outputOwners(compiled) !== outputOwners(after)) return reject;
   const index = edit.statementIndex;
   const drawable = direction === "to-const" ? compiled : after;
   const constant = direction === "to-const" ? after : compiled;
@@ -281,10 +306,44 @@ export const verifyGeometryConstConversionSemantics = (
   const afterDiagnostics = keepDiagnosticKeys(after, affected, null);
   if (!beforeDiagnostics || !afterDiagnostics || JSON.stringify(beforeDiagnostics) !== JSON.stringify(afterDiagnostics)) return reject;
 
+  // The existing drawable occurrence index does not emit polyline point
+  // array slots. Prove the same ordered point owners using the compiler's
+  // drawable points and immutable program, then reconcile only those omitted
+  // const references inside this exact initializer. Never ignore consumers.
+  const polylineOmissions = new Set<string>();
+  const drawableElement = drawable.document.elements.find(element => element.id === drawableId);
+  const program = immutable[0]!.construction;
+  if (drawableElement?.type === "polyline" && program.kind === "polyline") {
+    const owner = constant.statements[index];
+    const initial = owner?.payloadPhysicalSpans?.initializer?.segments;
+    const constantReferences = createDslSemanticOccurrenceIndex(constant, constant.bindingAnalysis).occurrences
+      .filter(ref => ref.kind === "reference" && initial?.some(segment => ref.from >= segment.from && ref.to <= segment.to));
+    const drawableOwner = drawable.statements[index];
+    const points = drawableOwner?.payloadPhysicalSpans?.points?.segments;
+    const drawableReferences = createDslSemanticOccurrenceIndex(drawable, drawable.bindingAnalysis).occurrences
+      .filter(ref => ref.kind === "reference" && points?.some(segment => ref.from >= segment.from && ref.to <= segment.to));
+    if (points?.length && !drawableReferences.length && program.points.length === drawableElement.points.length) {
+      const references: string[] = [];
+      for (const [slot, point] of drawableElement.points.entries()) {
+        const counterpart = program.points[slot];
+        if (point.mode === "reference" && counterpart?.kind === "target" &&
+          "statementId" in counterpart.target && counterpart.target.statementId === point.pointId &&
+          counterpart.target.stagePath?.length === 1 && counterpart.target.stagePath[0] === "final") references.push(point.pointId);
+        else if (point.mode !== "coordinate" || counterpart?.kind !== "coordinate") return reject;
+      }
+      if (references.length === constantReferences.length && references.every((id, slot) => {
+        const reference = constantReferences[slot];
+        return reference?.identity.kind === "element" && reference.identity.elementId === id;
+      })) {
+        for (const ref of constantReferences) polylineOmissions.add(`${ref.from}:${ref.to}`);
+      }
+    }
+  }
   const references = (doc: LastGoodDslDocument, map: boolean) => {
     const occurrences = createDslSemanticOccurrenceIndex(doc, doc.bindingAnalysis).occurrences;
     const refs: string[] = [];
     for (const ref of occurrences) {
+      if (doc === constant && ref.kind === "reference" && polylineOmissions.has(`${ref.from}:${ref.to}`)) continue;
       const isTarget = (ref.identity.kind === "element" && ref.identity.elementId === drawableId) ||
         (ref.identity.kind === "module" && ref.identity.target.kind === "moduleSource" &&
           ref.identity.target.statementId === edit.statementId);

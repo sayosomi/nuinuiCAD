@@ -4,6 +4,7 @@ import {
   referenceSpellingTitle,
   type registerVscodeReferenceSpellingFeature
 } from "./referenceSpellingCommandFeature";
+import { conversionTicketFor, geometryConstConversionCommands, geometryConstConversionTitle } from "./geometryConstConversionCommandFeature";
 import { VSCODE_EXTRACT_MODULE_COMMAND_ID } from "./extractModuleCommandFeature";
 import { VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID } from "./inlineModuleCommandFeature";
 import { VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID } from "./geometryReferenceRetargetCommandFeature";
@@ -144,6 +145,17 @@ export const createNuiRefactorCodeActionProvider = ({
           VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID
         )
       );
+    }
+
+    if (requested(vscode.CodeActionKind.RefactorRewrite) && context.triggerKind === vscode.CodeActionTriggerKind.Invoke &&
+        editor.selections.length === 1) {
+      const ticket = conversionTicketFor(editor);
+      for (const direction of ["to-const", "to-drawable"] as const) {
+        const title = geometryConstConversionTitle(direction, displayLanguageFor());
+        const action = new vscode.CodeAction(title, vscode.CodeActionKind.RefactorRewrite);
+        action.command = { title, command: geometryConstConversionCommands[direction], arguments: [ticket] };
+        actions.push(action);
+      }
     }
 
     if (referenceSpellingFor && context.only &&

@@ -26,6 +26,8 @@ import type { ScalarEvaluationErrorContext } from "@nuinuicad/nui-language";
 export type RuntimeScalarDiagnosticsInput = {
   computedScalarBindings: EvaluationResult["computedScalarBindings"];
   bindingAnalysis: BindingAnalysis;
+  /** Exact-current compiler diagnostics already published by this Source host. */
+  bindingIssueDiagnostics?: readonly DslDiagnostic[];
   statements: readonly DslStatement[];
   spans: DiagnosticSpanContext;
   elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
@@ -134,10 +136,43 @@ const consumerDiagnostic = (
   };
 };
 
+const provenCompilerDeclarationErrors = (input: RuntimeScalarDiagnosticsInput): ReadonlySet<BindingId> => {
+  const declared = new Set<BindingId>();
+  if (!input.bindingIssueDiagnostics?.length) return declared;
+  const diagnosticsByBinding = new Map<BindingId, DslDiagnostic[]>();
+  for (const diagnostic of input.bindingIssueDiagnostics) {
+    const id = diagnostic.bindingId;
+    if (!id || diagnostic.origin !== undefined || diagnostic.severity !== "error" ||
+      !diagnostic.exactSpanOnly || diagnostic.physicalSpan?.sourceRevision !== input.spans.sourceMap.sourceRevision) continue;
+    const previous = diagnosticsByBinding.get(id) ?? [];
+    previous.push(diagnostic);
+    diagnosticsByBinding.set(id, previous);
+  }
+  for (const issue of input.bindingAnalysis.issues) {
+    const matching = diagnosticsByBinding.get(issue.bindingId);
+    const status = input.bindingAnalysis.entriesById.get(issue.bindingId)?.status;
+    const binding = input.bindingAnalysis.catalog.bindingsById.get(issue.bindingId);
+    const statement = binding && input.statements[binding.statementIndex];
+    if (!matching || status?.kind !== "invalid" || status.reason !== issue.code || !statement || !issue.span) continue;
+    const span = exactPhysicalSpan(input.spans, statement, issue.span);
+    if (!span?.segments.length) continue;
+    if (matching.some(diagnostic => {
+      const site = diagnostic.physicalSpan;
+      return diagnostic.code === issue.code && site && site.segments.length === span.segments.length &&
+        site.segments.every((segment, index) => {
+          const expected = span.segments[index];
+          return expected?.from === segment.from && expected.to === segment.to;
+        });
+    })) declared.add(issue.bindingId);
+  }
+  return declared;
+};
+
 export const runtimeScalarDiagnostics = (input: RuntimeScalarDiagnosticsInput): readonly RuntimeScalarDiagnostic[] => {
   if (!isRuntimeBindingDisplayFresh(input.freshness) || !input.computedScalarBindings) return [];
 
   const diagnostics: RuntimeScalarDiagnostic[] = [];
+  let compilerDeclarationErrors: ReadonlySet<BindingId> | undefined;
   // computedScalarBindings' own iteration order is insertion order from the
   // evaluation payload decode, i.e. document/catalog order - never re-sorted
   // here, matching the deterministic-order contract compile diagnostics use.
@@ -173,6 +208,14 @@ export const runtimeScalarDiagnostics = (input: RuntimeScalarDiagnosticsInput): 
         if (diagnostic) diagnostics.push(diagnostic);
       }
       continue;
+    }
+    // A plain poisoned declaration may be materialized merely because the
+    // evaluator switched execution paths. Keep consumer and any genuinely
+    // distinct runtime diagnostic; suppress only a proven compiler-owned echo.
+    if (evaluation.issueCode === "poisoned-binding" && !evaluation.context &&
+      (evaluation.bindingId === undefined || evaluation.bindingId === bindingId)) {
+      compilerDeclarationErrors ??= provenCompilerDeclarationErrors(input);
+      if (compilerDeclarationErrors.has(bindingId)) continue;
     }
     const diagnostic = declarationDiagnostic(bindingId, evaluation.issueCode, evaluation.context, input);
     if (diagnostic) diagnostics.push(diagnostic);

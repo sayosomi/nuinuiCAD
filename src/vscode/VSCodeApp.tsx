@@ -1881,6 +1881,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       ? runtimeScalarDiagnostics({
           computedScalarBindings: evaluationRef.current.computedScalarBindings,
           bindingAnalysis,
+          bindingIssueDiagnostics: current.compiled.bindingIssueDiagnostics,
           statements: current.compiled.statements,
           spans: current.compiled.spans,
           elementIdByStatementIndex: current.compiled.statementMap.elementIdByStatementIndex,

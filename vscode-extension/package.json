@@ -302,6 +302,14 @@
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
         },
         {
+          "command": "nuinuiCAD.convertGeometryToConst",
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+        },
+        {
+          "command": "nuinuiCAD.convertConstToDrawableGeometry",
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+        },
+        {
           "command": "nuinuiCAD.stepSourceValueForward",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
         },
@@ -781,6 +789,18 @@
       {
         "command": "nuinuiCAD.expandReference",
         "title": "%command.expandReference.title%",
+        "category": "nuinuiCAD",
+        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
+      },
+      {
+        "command": "nuinuiCAD.convertGeometryToConst",
+        "title": "%command.convertGeometryToConst.title%",
+        "category": "nuinuiCAD",
+        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
+      },
+      {
+        "command": "nuinuiCAD.convertConstToDrawableGeometry",
+        "title": "%command.convertConstToDrawableGeometry.title%",
         "category": "nuinuiCAD",
         "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
       },

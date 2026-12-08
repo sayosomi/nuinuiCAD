@@ -81,6 +81,8 @@ const commandIds = [
   "nuinuiCAD.replaceGeometryReferences",
   "nuinuiCAD.shortenReference",
   "nuinuiCAD.expandReference",
+  "nuinuiCAD.convertGeometryToConst",
+  "nuinuiCAD.convertConstToDrawableGeometry",
   "nuinuiCAD.stepSourceValueForward",
   "nuinuiCAD.stepSourceValueBackward",
   "nuinuiCAD.canvasUndo",
@@ -177,6 +179,8 @@ const canonicalCommandsWithCategory = new Set<string>([
   ...sourceContextTitles.map(([id]) => id),
   "nuinuiCAD.shortenReference",
   "nuinuiCAD.expandReference",
+  "nuinuiCAD.convertGeometryToConst",
+  "nuinuiCAD.convertConstToDrawableGeometry",
   "nuinuiCAD.zoomInCanvas",
   "nuinuiCAD.zoomOutCanvas"
 ]);
@@ -397,6 +401,7 @@ describe("VS Code extension manifest command contributions", () => {
         expect(japanese[titleKey]).not.toMatch(/^nuinuiCAD: /);
       } else if (command.command === "nuinuiCAD.zoomInCanvas" || command.command === "nuinuiCAD.zoomOutCanvas"
         || command.command === "nuinuiCAD.shortenReference" || command.command === "nuinuiCAD.expandReference"
+        || command.command === "nuinuiCAD.convertGeometryToConst" || command.command === "nuinuiCAD.convertConstToDrawableGeometry"
         || sourceContextTitles.some(([id]) => id === command.command)) {
         expect(command.category).toBe("nuinuiCAD");
         expect(japanese[titleKey]).not.toMatch(/^nuinuiCAD: /);
@@ -501,6 +506,8 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD: Replace Geometry References",
       "Shorten Reference",
       "Expand Reference",
+      "Convert Geometry to Const",
+      "Convert Const to Drawable Geometry",
       "Step Source Value Forward",
       "Step Source Value Backward",
       "nuinuiCAD: Undo Canvas Transition",
@@ -840,6 +847,8 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.replaceGeometryReferences", when: sourcePaletteWhen },
       { command: "nuinuiCAD.shortenReference", when: sourcePaletteWhen },
       { command: "nuinuiCAD.expandReference", when: sourcePaletteWhen },
+      { command: "nuinuiCAD.convertGeometryToConst", when: sourcePaletteWhen },
+      { command: "nuinuiCAD.convertConstToDrawableGeometry", when: sourcePaletteWhen },
       { command: "nuinuiCAD.stepSourceValueForward", when: sourcePaletteWhen },
       { command: "nuinuiCAD.stepSourceValueBackward", when: sourcePaletteWhen },
       { command: "nuinuiCAD.clearCanvasSelection", when: canvasPaletteWhen },
@@ -957,7 +966,7 @@ describe("VS Code extension manifest command contributions", () => {
     expect(editorContextCommands).not.toContain("nuinuiCAD.extractModule");
     expect(editorContextCommands).not.toContain("nuinuiCAD.convertPoint");
     expect(editorContextCommands).not.toContain("nuinuiCAD.replaceGeometryReferences");
-    for (const id of ["nuinuiCAD.shortenReference", "nuinuiCAD.expandReference"]) {
+    for (const id of ["nuinuiCAD.shortenReference", "nuinuiCAD.expandReference", "nuinuiCAD.convertGeometryToConst", "nuinuiCAD.convertConstToDrawableGeometry"]) {
       expect(editorContextCommands).not.toContain(id);
       expect(manifest.contributes?.keybindings?.some(({ command }) => command === id)).toBe(false);
     }

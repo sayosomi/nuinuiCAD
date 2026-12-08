@@ -60,6 +60,7 @@ import {
 } from "./refactorCodeActionProvider";
 
 type TestDocument = {
+  version: number;
   languageId: string;
   fileName: string;
   uri: { scheme: string; toString: () => string };
@@ -70,6 +71,7 @@ type TestDocument = {
 type TestEditor = {
   document: TestDocument;
   selection: { active: { line: number; character: number } };
+  selections: readonly unknown[];
 };
 
 const documentFor = (
@@ -77,6 +79,7 @@ const documentFor = (
   scheme = "file",
   languageId = "nui"
 ): TestDocument => ({
+  version: 1,
   languageId,
   fileName,
   uri: { scheme, toString: () => `${scheme}://${fileName}` },
@@ -86,6 +89,7 @@ const documentFor = (
 
 const editorFor = (document: TestDocument): TestEditor => ({
   document,
+  selections: [{}],
   selection: { active: { line: 1, character: 0 } }
 });
 
@@ -125,7 +129,7 @@ describe("VS Code Refactor Code Action provider", () => {
     ]);
   });
 
-  it("projects all five canonical Source transformations with localized titles and commands", async () => {
+  it("projects the legacy Source transformations and both explicit geometry conversions with localized titles and commands", async () => {
     const document = documentFor();
     mocks.activeTextEditor = editorFor(document);
 
@@ -135,9 +139,14 @@ describe("VS Code Refactor Code Action provider", () => {
       ["nuinuiCAD: Inline Module Instance", "refactor.inline", "nuinuiCAD.inlineModuleInstance"],
       ["nuinuiCAD: Replace Geometry References", "refactor.rewrite", "nuinuiCAD.replaceGeometryReferences"],
       ["nuinuiCAD: XY Offset…", "refactor.rewrite", "nuinuiCAD.convertPointToXYOffset"],
-      ["nuinuiCAD: Angle-Distance Offset…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"]
+      ["nuinuiCAD: Angle-Distance Offset…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"],
+      ["Convert Geometry to Const", "refactor.rewrite", "nuinuiCAD.convertGeometryToConst"],
+      ["Convert Const to Drawable Geometry", "refactor.rewrite", "nuinuiCAD.convertConstToDrawableGeometry"]
     ]);
     expect(english.every((action) => action.edit === undefined)).toBe(true);
+    for (const action of english.slice(-2)) {
+      expect(action.command?.arguments).toEqual([{ uri: document.uri.toString(), version: 1, caret: 0 }]);
+    }
 
     const japanese = await actionsFor(providerFor("ja"), document);
     expect(japanese.map((action) => action.title)).toEqual([
@@ -145,7 +154,9 @@ describe("VS Code Refactor Code Action provider", () => {
       "nuinuiCAD: Module instanceをインライン化",
       "nuinuiCAD: ジオメトリ参照を置換",
       "nuinuiCAD: XYオフセット…",
-      "nuinuiCAD: 角度と距離のオフセット…"
+      "nuinuiCAD: 角度と距離のオフセット…",
+      "constに変換",
+      "描画ジオメトリに変換"
     ]);
 
   });
@@ -181,7 +192,9 @@ describe("VS Code Refactor Code Action provider", () => {
               .toEqual(only === "quickfix" ? [] : [
                 "nuinuiCAD.replaceGeometryReferences",
                 "nuinuiCAD.convertPointToXYOffset",
-                "nuinuiCAD.convertPointToAngleDistanceOffset"
+                "nuinuiCAD.convertPointToAngleDistanceOffset",
+                ...(triggerKind === vscode.CodeActionTriggerKind.Invoke
+                  ? ["nuinuiCAD.convertGeometryToConst", "nuinuiCAD.convertConstToDrawableGeometry"] : [])
               ]);
           }
         }
@@ -206,6 +219,8 @@ describe("VS Code Refactor Code Action provider", () => {
       "refactor.inline",
       "refactor.rewrite",
       "refactor.rewrite",
+      "refactor.rewrite",
+      "refactor.rewrite",
       "refactor.rewrite"
     ]);
     expect((await actionsFor(provider, document, "refactor.extract")).map((action) => action.command?.command))
@@ -216,7 +231,9 @@ describe("VS Code Refactor Code Action provider", () => {
       .toEqual([
         "nuinuiCAD.replaceGeometryReferences",
         "nuinuiCAD.convertPointToXYOffset",
-        "nuinuiCAD.convertPointToAngleDistanceOffset"
+        "nuinuiCAD.convertPointToAngleDistanceOffset",
+        "nuinuiCAD.convertGeometryToConst",
+        "nuinuiCAD.convertConstToDrawableGeometry"
       ]);
     expect(await actionsFor(provider, document, "quickfix")).toEqual([]);
   });

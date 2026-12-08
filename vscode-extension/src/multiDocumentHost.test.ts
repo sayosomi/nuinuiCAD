@@ -205,6 +205,8 @@ import {
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
+import { proveGeometryConstConversion } from "../../src/geometry/geometryConstConversionProof";
+import { verifyGeometryConstConversionSemantics } from "@nuinuicad/nui-language";
 import { createNuiDefinitionProvider } from "./definitionProvider";
 import { registerVscodeGeometryReferenceRetargetFeature } from "./geometryReferenceRetargetCommandFeature";
 import { createNuiReferenceProvider } from "./referenceProvider";
@@ -8090,3 +8092,69 @@ it.each([1,2,3,4])("#1490 R%i complete saved-workspace reverse discovery preserv
   expect(actual).toEqual(expected);expect(mocks.findFiles).toHaveBeenCalledWith("**/*.nui");
  }finally{host.dispose();}
 },30000);
+
+it("#1624 proves both conversions on the same saved Marker graph and rejects changed dependency bytes", async () => {
+  const dependencyPath = "/workspace/conversion-library.nui";
+  const initial = [
+    "nui 1", "export module Marker(base: point) {",
+    "  export point Tip = offset(from: base, dx: 10, dy: 0)", "}"
+  ].join("\n");
+  const source = [
+    "nui 1", 'import "./conversion-library.nui" as lib',
+    "point A = coordinate(x: 3, y: 4)", "instance B = lib::Marker(base: A)",
+    "point C = offset(from: B::Tip, dx: 0, dy: 10)"
+  ].join("\n");
+  const root = documentFor("/workspace/conversion-root.nui", source);
+  mocks.files.set(dependencyPath, encoder.encode(initial));
+  mocks.textDocuments = [root];
+  const host = createVscodeModuleMultiDocumentHost();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("missing Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  host.start();
+  try {
+    const doc = root as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(doc)).toMatchObject({ status: "current", owner: "multi-document" }));
+    const state = host.diagnosticsStateFor(doc);
+    if (state.status !== "current" || state.owner !== "multi-document" || !state.snapshot.compiled) throw new Error("missing graph");
+    const { snapshot } = state;
+    const compiled = snapshot.compiled;
+    if (!compiled) throw new Error("missing graph compiler result");
+    const fresh = () => host.isSavedGraphSnapshotCurrent(doc, snapshot);
+    expect(await fresh()).toBe(true);
+    const revision = compiled.spans.sourceMap.sourceRevision;
+    const before = { normalizedSource: source, sourceRevision: revision };
+    const result = verifyGeometryConstConversionSemantics(before, compiled, source.indexOf("A ="), "to-const");
+    expect(result.status, JSON.stringify(result.status === "rejected" ? result : {})).toBe("candidate");
+    if (result.status !== "candidate") return;
+    const candidate = result.change;
+    expect(candidate.candidate.moduleRuntimeContext?.graph.rootSource.sourceRevision).toBe(revision + 1);
+    expect(candidate.proposedSource).toBe(source.replace("point A =", "const A: point ="));
+    const reverse = verifyGeometryConstConversionSemantics(
+      { normalizedSource: candidate.proposedSource, sourceRevision: revision + 1 },
+      candidate.candidate, candidate.proposedSource.indexOf("A:"), "to-drawable"
+    );
+    expect(reverse.status).toBe("candidate");
+    if (reverse.status !== "candidate") return;
+    expect(reverse.change.proposedSource).toBe(source);
+    for (const proof of [candidate, reverse.change]) {
+      const outputs: Array<{ x: number; y: number }> = [];
+      expect(await proveGeometryConstConversion(proof, async input => {
+        const payload = await rust.evaluateInput(input);
+        const point = payload.computedGeometry.find(item => item.kind === "point" && item.name === "C");
+        if (!point || point.kind !== "point") throw new Error("missing evaluated consumer C");
+        outputs.push({x: point.x, y: point.y});
+        return payload;
+      }, () => true)).toEqual({ status: "proven" });
+      expect(outputs).toEqual([{ x: 13, y: 14 }, { x: 13, y: 14 }]);
+    }
+    expect(await fresh()).toBe(true);
+    const written = root.getText();
+    mocks.files.set(dependencyPath, encoder.encode(initial.replace("dx: 10", "dx: 12")));
+    expect(await fresh()).toBe(false);
+    expect(root.getText()).toBe(written);
+  } finally {
+    rust.dispose();
+    host.dispose();
+  }
+});
