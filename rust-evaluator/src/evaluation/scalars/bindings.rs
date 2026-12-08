@@ -3,6 +3,7 @@
 use super::inspection::{InspectionFrame, InspectionSelector};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use serde_json::{json, Value};
 
@@ -169,6 +170,16 @@ pub(crate) trait ScalarDocumentBindingResolver {
     /// The existing generated frame owns template -> runtime identity. An
     /// unindexed ancestor reference may consume that exact identity directly.
     fn current_geometry_element_id(&self, _template_id: &str) -> Option<String> {
+        None
+    }
+
+    // Only the ordinary declaration resolver owns an iteration-local scalar
+    // program. Ordered evaluation keeps its own frame mechanics.
+    fn iteration_declaration_resolver<'frame>(
+        &'frame self,
+        _scopes: HashSet<String>,
+        _binders: HashMap<BindingId, ScalarEvaluation>,
+    ) -> Option<Box<dyn ScalarDocumentBindingResolver + 'frame>> {
         None
     }
 
@@ -352,6 +363,12 @@ type BindingEvaluationFrame<'a> = (
     Option<InspectionFrame>,
 );
 
+struct IterationDeclarationFrame<'a> {
+    document: &'a dyn ScalarDocumentBindingResolver,
+    scopes: HashSet<String>,
+    binders: HashMap<BindingId, ScalarEvaluation>,
+}
+
 pub(crate) struct ScalarBindingResolver<'a> {
     geometry_requests: super::geometry_builtin_runtime::GeometryMaterializationRequests,
     suspended_frames: RefCell<Option<Vec<BindingEvaluationFrame<'a>>>>,
@@ -359,7 +376,9 @@ pub(crate) struct ScalarBindingResolver<'a> {
     inspection: RefCell<Option<InspectionFrame>>,
 
     program: &'a ValidatedScalarProgram,
-    statement_by_binding_id: HashMap<&'a str, &'a ValidatedScalarProgramStatement>,
+    statement_by_binding_id: Rc<HashMap<&'a str, &'a ValidatedScalarProgramStatement>>,
+    iteration_scopes: Rc<HashSet<&'a str>>,
+    iteration: Option<IterationDeclarationFrame<'a>>,
     cache: RefCell<HashMap<BindingId, ScalarEvaluation>>,
     in_progress: RefCell<HashSet<BindingId>>,
     deferred_binding: RefCell<Option<BindingId>>,
@@ -410,9 +429,27 @@ impl ScalarRecordMapBinderContext {
 impl<'a> ScalarBindingResolver<'a> {
     pub(crate) fn new(program: &'a ValidatedScalarProgram) -> Self {
         let mut statement_by_binding_id = HashMap::new();
+        let mut iteration_scopes = HashSet::new();
         for statement in &program.statements {
             statement_by_binding_id.insert(statement.binding_id.as_str(), statement);
+            if statement.scope_id.starts_with("for:") {
+                iteration_scopes.insert(statement.scope_id.as_str());
+            }
         }
+        Self::with_index(
+            program,
+            Rc::new(statement_by_binding_id),
+            Rc::new(iteration_scopes),
+            None,
+        )
+    }
+
+    fn with_index(
+        program: &'a ValidatedScalarProgram,
+        statement_by_binding_id: Rc<HashMap<&'a str, &'a ValidatedScalarProgramStatement>>,
+        iteration_scopes: Rc<HashSet<&'a str>>,
+        iteration: Option<IterationDeclarationFrame<'a>>,
+    ) -> Self {
         Self {
             program,
             geometry_requests: Default::default(),
@@ -420,6 +457,8 @@ impl<'a> ScalarBindingResolver<'a> {
             inspection_selector: None,
             inspection: RefCell::new(None),
             statement_by_binding_id,
+            iteration_scopes,
+            iteration,
             cache: RefCell::new(HashMap::new()),
             in_progress: RefCell::new(HashSet::new()),
             deferred_binding: RefCell::new(None),
@@ -457,6 +496,18 @@ impl<'a> ScalarBindingResolver<'a> {
                 .set(self.peak_native_depth.get().max(self.native_depth.get()));
             NativeResolutionDepth(&self.native_depth)
         };
+        if let Some(iteration) = &self.iteration {
+            if let Some(value) = iteration.binders.get(binding_id) {
+                return value.clone();
+            }
+            match self.statement_by_binding_id.get(binding_id) {
+                Some(statement) if iteration.scopes.contains(&statement.scope_id) => {}
+                Some(statement) if self.iteration_scopes.contains(statement.scope_id.as_str()) => {
+                    return unavailable_binding(binding_id);
+                }
+                _ => return iteration.document.resolve_binding(binding_id, state),
+            }
+        }
         if let Some(cached) = self.cache.borrow().get(binding_id) {
             return cached.clone();
         }
@@ -566,7 +617,7 @@ impl<'a> ScalarBindingResolver<'a> {
                 })
             };
             let Some(evaluation) = evaluation else {
-                if self.geometry_requests.is_pending() {
+                if self.has_geometry_materialization_demand() {
                     *self.suspended_frames.borrow_mut() = Some(frames);
                     return unavailable_binding(binding_id);
                 }
@@ -1513,11 +1564,43 @@ impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
     }
     fn has_geometry_materialization_demand(&self) -> bool {
         self.geometry_requests.is_pending()
+            || self
+                .iteration
+                .as_ref()
+                .is_some_and(|iteration| iteration.document.has_geometry_materialization_demand())
     }
     fn take_geometry_materialization_demand(
         &self,
     ) -> Option<super::geometry_builtin_runtime::GeometryMaterializationDemand> {
-        self.geometry_requests.take()
+        self.geometry_requests.take().or_else(|| {
+            self.iteration
+                .as_ref()?
+                .document
+                .take_geometry_materialization_demand()
+        })
+    }
+
+    fn iteration_declaration_resolver<'frame>(
+        &'frame self,
+        scopes: HashSet<String>,
+        binders: HashMap<BindingId, ScalarEvaluation>,
+    ) -> Option<Box<dyn ScalarDocumentBindingResolver + 'frame>> {
+        if !scopes
+            .iter()
+            .any(|scope| self.iteration_scopes.contains(scope.as_str()))
+        {
+            return None;
+        }
+        Some(Box::new(ScalarBindingResolver::with_index(
+            self.program,
+            Rc::clone(&self.statement_by_binding_id),
+            Rc::clone(&self.iteration_scopes),
+            Some(IterationDeclarationFrame {
+                document: self,
+                scopes,
+                binders,
+            }),
+        )))
     }
 
     fn resolve_binding(&self, binding_id: &str, state: &EvaluationState) -> ScalarEvaluation {
@@ -1714,7 +1797,7 @@ impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
 
     fn has_deferred_binding(&self) -> bool {
         self.resolver.deferred_binding.borrow().is_some()
-            || self.resolver.geometry_requests.is_pending()
+            || self.resolver.has_geometry_materialization_demand()
     }
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
         if let Some(context) = self.record_map_context {

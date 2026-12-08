@@ -173,6 +173,115 @@ it("preserves selected stages through immutable geometry aliases", async () => {
 }, runRustParity ? 30000 : undefined);
 
 describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", () => {
+  describe("#2109 ordinary for local scalar declarations", () => {
+    const loop = (body: string, max = 1) => [
+      `for i in range(min: 0, max: ${max}, step: 1) {`,
+      ...body.split("\n").map(line => `  ${line}`),
+      "}"
+    ].join("\n");
+    const used = "const v: number = i + 12\npoint P = coordinate(x: v, y: 0)";
+    const orderedControl = [
+      "for j in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1",
+      "}"
+    ].join("\n");
+    const failing = "const bad: number = 1 / (i - i)\npoint P = coordinate(x: bad, y: 0)";
+    const cases = [
+      { name: "one iteration", body: loop(used, 0), points: [[12, 0]], frames: [[[12, 0]]] },
+      { name: "two iterations", body: loop(used), points: [[12, 0], [13, 0]], frames: [[[12, 0], [13, 0]]] },
+      { name: "two dependent declarations", body: loop("const v: number = i + 12\nconst w: number = v * 2\npoint P = coordinate(x: w, y: 0)"), points: [[24, 0], [26, 0]], frames: [[[24, 0], [26, 0]]] },
+      { name: "two loops with the same authored names", body: loop(used) + "\n" + loop("const v: number = 100 - i\npoint P = coordinate(x: v, y: 1)"), points: [[12, 0], [13, 0], [99, 1], [100, 1]], frames: [[[12, 0], [13, 0]], [[100, 1], [99, 1]]] },
+      { name: "direct binder control", body: loop("point P = coordinate(x: i + 12, y: 0)"), points: [[12, 0], [13, 0]], frames: [[[12, 0], [13, 0]]] },
+      { name: "ordered route control", body: orderedControl + "\n" + loop(used), points: [[12, 0], [13, 0]], ordered: true, frames: [[[12, 0], [13, 0]]] },
+      { name: "unreferenced failing declaration", body: loop("const bad: number = 1 / (i - i)\n" + used), points: [[12, 0], [13, 0]], frames: [[[12, 0], [13, 0]]] },
+      { name: "direct arithmetic failure control", body: loop("point P = coordinate(x: 1 / (i - i), y: 0)"), points: [], dividesByZero: true, frames: [[null, null]] },
+      { name: "ordered route failure control", body: orderedControl + "\n" + loop(failing), points: [], ordered: true, dividesByZero: true, frames: [[null, null]] },
+      { name: "reached failing declaration", body: loop(failing), points: [], dividesByZero: true, frames: [[null, null]] },
+      { name: "local declaration falls back to the authored document binding", body: "const offset: number = 3\n" + loop("const v: number = offset + i\npoint P = coordinate(x: v, y: 0)"), points: [[3, 0], [4, 0]], frames: [[[3, 0], [4, 0]]] },
+      { name: "local declaration keeps document geometry lookup", body: "point Seed = coordinate(x: 4, y: 5)\n" + loop("const v: number = Seed.x + i\npoint P = coordinate(x: v, y: 0)"), points: [[4, 0], [4, 5], [5, 0]], frames: [[[4, 0], [5, 0]]] },
+      { name: "failure in first iteration does not poison the second", body: loop("const v: number = 12 / i\npoint P = coordinate(x: v, y: 0)"), points: [[12, 0]], dividesByZero: true, errorCount: 1, frames: [[null, [12, 0]]] },
+      { name: "existing binding-unavailable fixture", body: readFileSync(join(repoRoot, "test/fixtures/evaluation/nui1-binding-unavailable-parity.nui"), "utf8"), points: [[0, 0], [2, 0], [4, 0]], frames: [[[0, 0], [2, 0], [4, 0]]] }
+    ];
+    it.each(cases)("$name", async ({ body, points, frames, ordered = false, dividesByZero = false, errorCount = 2 }) => {
+      const fixture = fixtureFromSource(body.startsWith("nui 1") ? body : "nui 1\n" + body);
+      expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      expect(Boolean(input.bindingVersions)).toBe(ordered);
+      expect(Boolean(input.scalarProgram)).toBe(!ordered);
+      expect(input.inspectionSelector).toBeUndefined();
+
+      const resolvedLocalIds = input.scalarProgram?.statements
+        .filter(statement => statement.scopeId.startsWith("for:"))
+        .map(statement => statement.bindingId) ?? [];
+      // Derive only the authored IDs from the compiler. Each fixture
+      // independently states which point or failure belongs to every frame.
+      // Geometry/error order and symmetric multisets cannot prove ownership.
+      const pointLoops = fixture.elements.flatMap(loop => {
+        if (loop.type !== "forGroup") return [];
+        const templates = fixture.elements.filter(element => element.type === "freePoint" && element.parentGroupId === loop.id);
+        if (templates.length === 0) return [];
+        expect(templates).toHaveLength(1);
+        return [{ loop, template: templates[0]! }];
+      });
+      expect(pointLoops).toHaveLength(frames.length);
+      const expectedByFrame = pointLoops.flatMap(({ loop, template }, loopIndex) =>
+        frames[loopIndex]!.map((point, iterationIndex) => ({
+          point,
+          row: {
+            forGroupId: loop.id,
+            templateElementId: template.id,
+            generatedElementId: `${template.id}@${loop.id}:${iterationIndex}`,
+            iterationIndex,
+            occurrencePath: [{ templateForGroupId: loop.id, iterationIndex }],
+            variableName: "i",
+            variableValue: iterationIndex
+          }
+        }))
+      );
+      const results = [
+        ["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+        ["Rust stdio", await rustStdio!.evaluateInput(input)]
+      ] as const;
+      for (const [engine, result] of results) {
+        const generatedPoints = result.computedGeometry
+          .filter(point => point.kind === "point")
+          .map(point => [point.x, point.y] as const)
+          .sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+        expect(generatedPoints, engine).toEqual(points);
+        if (dividesByZero) {
+          expect(result.errors, engine).toHaveLength(errorCount);
+          expect(result.errors?.every(error => error.message.includes("0での除算")), engine).toBe(true);
+        } else {
+          expect(result.errors ?? [], engine).toEqual([]);
+        }
+        const pointRows = (result.forGroupGeneratedRows ?? []).filter(row => row.elementType === "freePoint");
+        expect(pointRows, engine).toHaveLength(expectedByFrame.length);
+        for (const { row, point } of expectedByFrame) {
+          const matchingRows = pointRows.filter(candidate => candidate.forGroupId === row.forGroupId &&
+            candidate.templateElementId === row.templateElementId && candidate.iterationIndex === row.iterationIndex);
+          expect(matchingRows, engine).toHaveLength(1);
+          expect(matchingRows[0], engine).toMatchObject(row);
+          const geometry = result.computedGeometry.filter(candidate => candidate.elementId === row.generatedElementId);
+          const errors = result.errors?.filter(error => error.elementId === row.generatedElementId) ?? [];
+          if (point === null) {
+            expect(geometry, engine).toEqual([]);
+            expect(errors, engine).toHaveLength(1);
+            expect(errors[0]!.message, engine).toContain("0での除算");
+          } else {
+            expect(errors, engine).toEqual([]);
+            expect(geometry, engine).toHaveLength(1);
+            expect(geometry[0], engine).toMatchObject({ kind: "point", x: point[0], y: point[1] });
+          }
+        }
+        for (const id of resolvedLocalIds) {
+          expect(result.computedScalarBindings?.find(binding => binding.bindingId === id)?.evaluation.status, engine)
+            .not.toBe("ok");
+        }
+      }
+    });
+  });
+
   it("#1831 does not send numeric editing annotations to the Rust evaluator", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

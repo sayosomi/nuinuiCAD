@@ -851,22 +851,39 @@ export const evaluateElements = (
     type: { kind: "number" },
     issueCode: "evaluation-binding-unavailable"
   });
+  // Keys are the arrays owned by a single generated iteration, never an
+  // authored loop id or its numeric value. Results cannot escape that frame.
+  const frameBindingLookups = new WeakMap<readonly ForGroupIterationBinding[], (bindingId: BindingId) => ScalarEvaluation>();
   const scalarBindingLookupFor = (
     iterationVariables: readonly ForGroupIterationBinding[]
   ): ((bindingId: BindingId) => ScalarEvaluation) => {
     const base: (bindingId: BindingId) => ScalarEvaluation =
       scalarBindingResolver?.resolveBinding ?? (() => unavailableScalarBinding());
     if (iterationVariables.length === 0) return base;
-    return (bindingId) => {
-      const binding = [...iterationVariables].reverse().find((candidate) =>
-        candidate.bindingId === bindingId || candidate.id === bindingId ||
-        `binding:iteration:${candidate.id.replace(/:iteration$/, "")}` === bindingId ||
-        candidate.name === bindingId
-      );
-      return binding
-        ? binding.scalarValueOverride ?? { status: "ok", type: { kind: "number" }, value: { kind: "number", value: binding.value } }
-        : base(bindingId);
+    const cached = frameBindingLookups.get(iterationVariables);
+    if (cached) return cached;
+
+    const iterationValue = (binding: ForGroupIterationBinding): ScalarEvaluation =>
+      binding.scalarValueOverride ?? { status: "ok", type: { kind: "number" }, value: { kind: "number", value: binding.value } };
+    const prefix = "binding:iteration:";
+    const scopes = new Set<string>();
+    const binders = new Map<BindingId, ScalarEvaluation>();
+    for (const binding of iterationVariables) {
+      if (binding.bindingId.startsWith(prefix)) scopes.add(`for:${binding.bindingId.slice(prefix.length)}`);
+      binders.set(binding.bindingId, iterationValue(binding));
+    }
+    const resolve = declarationResolver?.forIteration?.(scopes, binders) ?? base;
+    const lookup = (bindingId: BindingId): ScalarEvaluation => {
+      for (let index = iterationVariables.length - 1; index >= 0; index--) {
+        const candidate = iterationVariables[index]!;
+        if (candidate.bindingId === bindingId || candidate.id === bindingId ||
+            `binding:iteration:${candidate.id.replace(/:iteration$/, "")}` === bindingId ||
+            candidate.name === bindingId) return iterationValue(candidate);
+      }
+      return resolve(bindingId);
     };
+    frameBindingLookups.set(iterationVariables, lookup);
+    return lookup;
   };
   const resolveGeometryTargetForEvaluation = (
     target: Parameters<typeof resolveDocumentGeometryTarget>[1],

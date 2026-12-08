@@ -204,6 +204,7 @@ pub(crate) struct IterationScalarBindingResolver<'a> {
     base: &'a dyn ScalarDocumentBindingResolver,
     values: HashMap<String, f64>,
     typed_values: HashMap<String, ScalarEvaluation>,
+    declarations: Option<Box<dyn ScalarDocumentBindingResolver + 'a>>,
     geometry_element_ids: Option<&'a HashMap<ElementId, ElementId>>,
 }
 
@@ -234,9 +235,42 @@ impl<'a> IterationScalarBindingResolver<'a> {
             base,
             values,
             typed_values,
+            declarations: None,
             geometry_element_ids: None,
         }
     }
+    pub(crate) fn with_local_declarations(mut self, iteration_binding_ids: &[String]) -> Self {
+        let scopes = iteration_binding_ids
+            .iter()
+            .filter_map(|id| id.strip_prefix("binding:iteration:"))
+            .map(|owner| format!("for:{owner}"))
+            .collect();
+        let binders = iteration_binding_ids
+            .iter()
+            .filter_map(|id| {
+                self.typed_values
+                    .get(id)
+                    .cloned()
+                    .or_else(|| {
+                        self.values
+                            .get(id)
+                            .copied()
+                            .map(|value| ScalarEvaluation::Ok {
+                                r#type: ScalarType::Number,
+                                value: ScalarValue::Number(value),
+                            })
+                    })
+                    .map(|value| (id.clone(), value))
+            })
+            .collect();
+        self.declarations = self.base.iteration_declaration_resolver(scopes, binders);
+        self
+    }
+
+    fn declaration_resolver(&self) -> &dyn ScalarDocumentBindingResolver {
+        self.declarations.as_deref().unwrap_or(self.base)
+    }
+
     pub(crate) fn with_geometry_element_ids(
         mut self,
         ids: Option<&'a HashMap<ElementId, ElementId>>,
@@ -251,15 +285,18 @@ impl ScalarDocumentBindingResolver for IterationScalarBindingResolver<'_> {
         &self,
         demand: super::scalars::geometry_builtin_runtime::GeometryMaterializationDemand,
     ) {
-        self.base.defer_geometry_materialization(demand);
+        self.declaration_resolver()
+            .defer_geometry_materialization(demand);
     }
     fn has_geometry_materialization_demand(&self) -> bool {
-        self.base.has_geometry_materialization_demand()
+        self.declaration_resolver()
+            .has_geometry_materialization_demand()
     }
     fn take_geometry_materialization_demand(
         &self,
     ) -> Option<super::scalars::geometry_builtin_runtime::GeometryMaterializationDemand> {
-        self.base.take_geometry_materialization_demand()
+        self.declaration_resolver()
+            .take_geometry_materialization_demand()
     }
 
     fn resolve_optional_collection_member(
@@ -291,7 +328,10 @@ impl ScalarDocumentBindingResolver for IterationScalarBindingResolver<'_> {
                         value: ScalarValue::Number(value),
                     })
             })
-            .unwrap_or_else(|| self.base.resolve_binding(binding_id, state))
+            .unwrap_or_else(|| {
+                self.declaration_resolver()
+                    .resolve_binding(binding_id, state)
+            })
     }
 
     fn resolve_collection_index(

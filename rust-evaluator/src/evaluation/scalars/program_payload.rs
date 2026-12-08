@@ -141,6 +141,7 @@ pub(crate) enum ValidatedScalarProgramCollectionMember {
 #[derive(Debug)]
 pub(crate) struct ValidatedScalarProgramStatement {
     pub(crate) binding_id: BindingId,
+    pub(crate) scope_id: String,
     pub(crate) source_order: usize,
     pub(crate) declared_type: ScalarType,
     /// An initializer error becomes a typed poison only after the statement's
@@ -979,7 +980,7 @@ fn decode_statement(
             "scalar program bindingId must be unique",
         ));
     }
-    non_empty_string(
+    let scope_id = non_empty_string(
         require_field(object, "scopeId", "scalar program statement")?,
         "scalar program statement scopeId",
     )?;
@@ -998,6 +999,7 @@ fn decode_statement(
     )?)?;
     Ok(ValidatedScalarProgramStatement {
         binding_id: binding_id.to_owned(),
+        scope_id: scope_id.to_owned(),
         source_order,
         declared_type,
         initializer,
