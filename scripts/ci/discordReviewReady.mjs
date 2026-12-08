@@ -85,7 +85,7 @@ export const notifyDiscordReviewReady = async ({ event, environment = process.en
   };
   const current = async stage => {
     const pr = await api(stage, `/pulls/${number}`);
-    return pr?.number === number && pr.state === "open" && pr.draft === false &&
+    return pr?.number === number && pr.state === "open" && typeof pr.draft === "boolean" &&
       pr.base?.ref === base && pr.base.repo?.full_name === repo && pr.head?.sha === head;
   };
   if (!await current("pr-read")) return "stale";
