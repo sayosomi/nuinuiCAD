@@ -96,6 +96,22 @@ test("posts only a short review-ready notice and deduplicates current and new ex
   assert.match(state.sent[1].content, /bbbbbbbbbbbb/u);
 });
 
+test("an explicit review request notifies once and leaves the PR in draft", async () => {
+  const { state, run } = fixture();
+  state.draft = true;
+  const event = eventFor(old);
+  assert.equal(await run({ ...event, comment: { ...event.comment, body: "WIP" } }), "ignored");
+  assert.equal(await run({ ...event, comment: { ...event.comment, author_association: "COLLABORATOR" } }), "ignored");
+  assert.deepEqual(state.calls, []);
+  assert.equal(await run(event), "sent");
+  assert.equal(await run(event), "duplicate");
+  assert.equal(state.sent.length, 1);
+  assert.equal(state.sent[0].content, "🔎 レビュー待ち: PR #42 · HEAD `aaaaaaaaaaaa`\nhttps://github.com/sayosomi/nuinuiCAD/pull/42");
+  assert.equal(state.draft, true);
+  assert.equal(state.comments[0].body, marker(old, "sent"));
+  assert.ok(state.calls.filter(call => call.path.endsWith("/pulls/42")).every(call => call.method === "GET"));
+});
+
 test("unrelated or untrusted GitHub events never make any requests", async () => {
   const { state, run } = fixture();
   const event = eventFor(old);
@@ -117,8 +133,11 @@ test("unrelated or untrusted GitHub events never make any requests", async () =>
   assert.deepEqual(state.calls, []);
 });
 
-test("stale, closed, draft and wrong-base PRs do not claim or send", async () => {
-  for (const flag of [{ head: next }, { open: false }, { draft: true }, { base: "release" }]) {
+test("stale, closed, wrong-base and malformed PRs do not claim or send", async () => {
+  for (const flag of [
+    { draft: true, head: next }, { draft: true, open: false }, { draft: true, base: "release" },
+    { draft: undefined }, { draft: "true" }, { draft: null }
+  ]) {
     const { state, run } = fixture();
     Object.assign(state, flag);
     assert.equal(await run(), "stale");
@@ -128,10 +147,13 @@ test("stale, closed, draft and wrong-base PRs do not claim or send", async () =>
 });
 
 test("a head change after the claim cannot send a stale notification", async () => {
-  const { state, run } = fixture({ moveAfterClaim: true });
-  assert.equal(await run(), "stale");
-  assert.equal(state.comments[0].body, marker(old, "stale"));
-  assert.deepEqual(state.sent, []);
+  for (const draft of [false, true]) {
+    const { state, run } = fixture({ moveAfterClaim: true });
+    state.draft = draft;
+    assert.equal(await run(), "stale");
+    assert.equal(state.comments[0].body, marker(old, "stale"));
+    assert.deepEqual(state.sent, []);
+  }
 });
 
 test("only a bot marker counts, including beyond the first page of comments", async () => {
