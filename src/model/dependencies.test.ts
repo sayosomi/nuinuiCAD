@@ -62,7 +62,7 @@ describe("dependencies", () => {
     expect(getDirectParentIds(elements[3])).toEqual(["a", "b"]);
   });
 
-  it("uses compiled templates to exclude literals and typed holes from text geometry parents", () => {
+  it("keeps typed template geometry edges separate from legacy numeric geometry parents", () => {
     const compiled = compileDslDocument([
       "nui 1",
       "const length: number = 12.3456",
@@ -91,7 +91,31 @@ describe("dependencies", () => {
     expect(getDirectParentIds(label, { textTemplatesByElementId: templates })).toEqual([]);
     expect(createDependencyIndex(compiledElements, { textTemplatesByElementId: templates })
       .parentIdsByElementId.get(label.id)).toEqual([]);
-    expect(getDirectParentIds(geometry, { textTemplatesByElementId: templates })).toEqual([line.id]);
+    const dependencyOptions = { textTemplatesByElementId: templates };
+    const geometryTemplate = templates.get(geometry.id)!;
+    // The legacy collector still owns raw numeric holes supplied to it, but
+    // the canonical compiler no longer emits one for this geometry property.
+    const legacyTemplates = new Map(templates).set(geometry.id, {
+      ...geometryTemplate,
+      segments: geometryTemplate.segments.map(segment => segment.kind === "hole"
+        ? { ...segment, holeKind: "numeric" as const, raw: "AB.length" }
+        : segment)
+    });
+    expect(getDirectParentIds(geometry, { textTemplatesByElementId: legacyTemplates })).toEqual([line.id]);
+    expect(getDirectParentIds(geometry, dependencyOptions)).toEqual([]);
+    expect(geometryTemplate.segments).toContainEqual(expect.objectContaining({
+      kind: "hole",
+      holeKind: "number",
+      expression: expect.objectContaining({ kind: "geometryProperty", elementId: line.id, property: "length" })
+    }));
+    const geometryEdges = compiled.typedDependencyGraph?.edges.filter(edge =>
+      edge.from.kind === "element" && edge.from.id === geometry.id &&
+      (edge.kind === "geometry" || edge.kind === "geometry-property"));
+    expect(geometryEdges).toEqual([expect.objectContaining({
+      kind: "geometry-property",
+      to: expect.objectContaining({ kind: "geometry-stage", ownerId: line.id, stagePath: ["final"] }),
+      requiredness: "required"
+    })]);
   });
 
   it("returns Bezier curve point references as direct parent ids", () => {

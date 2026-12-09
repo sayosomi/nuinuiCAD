@@ -823,11 +823,9 @@ export const evaluateElements = (
     })
   );
   /**
-   * A typed text hole can only exist when a typed declaration exists, which
-   * implies `scalarProgram` exists (see EvaluateElementsOptions's doc
-   * comment on textTemplateEntriesByElementId) - so this is only ever
-   * called when scalarBindingResolver is defined. Throws instead of
-   * silently mis-evaluating if that invariant is ever violated.
+   * A document binding referenced by a typed text hole requires a scalar
+   * program. Iteration frames use their existing occurrence-scoped lookup
+   * instead; geometry-only holes do not need a binding lookup at all.
    */
   const resolveScalarBindingForText = scalarBindingResolver
     ? scalarBindingResolver.resolveBinding
@@ -3393,7 +3391,11 @@ export const evaluateElements = (
         ? { geometryInputTargets: materializedGeometryInputTargets }
         : {}),
       ...(textTemplateForElement
-        ? { textTemplate: textTemplateForElement, resolveScalarBinding: resolveScalarBindingForText, resolveScalarGeometryProperty }
+        ? {
+            textTemplate: textTemplateForElement,
+            resolveScalarBinding: ancestorIterationVariables.length > 0 ? lookupBinding : resolveScalarBindingForText,
+            resolveScalarGeometryProperty
+          }
         : {})
     }, { mirrorCopyPreviews });
     if (errors.length > errorCountBeforeElementEvaluation) {

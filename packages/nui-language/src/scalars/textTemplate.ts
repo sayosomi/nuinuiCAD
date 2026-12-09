@@ -14,6 +14,7 @@
 // used by the other scalar frontends.
 
 import { scanDslNumericLiteralMetadata } from "../dsl/dslNumericLiteralMetadata";
+import { scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { scanDslNesting } from "../dsl/dslArgScanner";
 import { numericExpressionSyntaxIsValid } from "../geometry/numericExpressionParser";
 import { lowerAuthoredGeometryNumeric } from "../geometry/numericExpressions";
@@ -142,22 +143,17 @@ const optionLikeListSpans = (expression: string): Array<ScalarSpan & { afterNumb
   }).sort((a, b) => a.start - b.start);
 };
 
-const scalarPropertySpanStarts = (
+const recordPropertySpanStartsFor = (
   ast: ScalarExpressionAst,
   bindingAnalysis: BindingAnalysis | undefined,
   statementIndex: number
-): {
-  recordPropertySpanStarts: ReadonlySet<number>;
-  qualifiedGeometryPropertySpanStarts: ReadonlySet<number>;
-} => {
+): ReadonlySet<number> => {
   const catalog = bindingAnalysis?.catalog;
   const scopeId = catalog?.scopeIndex.scopeOfStatement.get(statementIndex) ?? catalog?.scopeIndex.rootScopeId;
   const recordPropertySpanStarts = new Set<number>();
-  const qualifiedGeometryPropertySpanStarts = new Set<number>();
   const visit = (node: ScalarExpressionAst): void => {
     switch (node.kind) {
       case "geometryProperty": {
-        if (node.elementName.includes("::")) qualifiedGeometryPropertySpanStarts.add(node.span.start);
         const lookup = catalog?.sourceNamespaceBindingResolver?.(`${node.elementName}.${node.property}`, statementIndex, scopeId!);
         if (lookup?.kind === "resolved" || (lookup?.kind === "blocked" && lookup.declarationKind === "recordValue")) {
           recordPropertySpanStarts.add(node.span.start);
@@ -174,7 +170,7 @@ const scalarPropertySpanStarts = (
     }
   };
   visit(ast);
-  return { recordPropertySpanStarts, qualifiedGeometryPropertySpanStarts };
+  return recordPropertySpanStarts;
 };
 
 /**
@@ -318,11 +314,11 @@ export const analyzeTextTemplate = (
       continue;
     }
     const ast = hole.ast;
-    const propertySpanStarts = scalarPropertySpanStarts(ast, bindingAnalysis, statementIndex);
+    const recordPropertySpanStarts = recordPropertySpanStartsFor(ast, bindingAnalysis, statementIndex);
     const geometryResolution = resolveGeometryPropertyMetadata(ast, elements, sourceOrderByElementId, {
       currentElement,
       currentSourceOrder: statementIndex,
-      skipPropertySpanStarts: propertySpanStarts.recordPropertySpanStarts,
+      skipPropertySpanStarts: recordPropertySpanStarts,
       resolveStageSelection: resolveGeometryStageSelection
     });
     if (geometryResolution.issues.length > 0) {
@@ -336,23 +332,15 @@ export const analyzeTextTemplate = (
     }
     const hasChoiceGeometryProperty = [...geometryResolution.geometryPropertyReferences.values()]
       .some((reference) => reference?.type.kind === "choice");
-    const hasResolvedQualifiedNumericGeometryProperty = [...geometryResolution.geometryPropertyReferences.entries()]
-      .some(([spanStart, reference]) =>
-        propertySpanStarts.qualifiedGeometryPropertySpanStarts.has(spanStart) &&
-        reference?.type.kind === "number"
-      );
-    const ownsRecordProperty = propertySpanStarts.recordPropertySpanStarts.size > 0;
+    const hasNumericGeometryProperty = [...geometryResolution.geometryPropertyReferences.values()]
+      .some((reference) => reference?.type.kind === "number");
 
-    // A valid qualified numeric geometry-property read with no binding
-    // references must retain its resolved identity in the typed expression
-    // path. Unqualified same-scope property reads remain on their established
-    // numeric path. Other reference-free numeric syntax, non-typed catalog
-    // references, and expressions without a binding catalog keep the existing
-    // local numeric path.
+    // Preserve the compiler's lexical owner and selected stage. A raw numeric
+    // expression would leave the runtime to resolve the authored name again.
     const isNumericEligible =
       !hole.raw.stringOperand &&
-      !(hole.references.length === 0 && hasResolvedQualifiedNumericGeometryProperty) &&
-      !ownsRecordProperty &&
+      !hasNumericGeometryProperty &&
+      recordPropertySpanStarts.size === 0 &&
       !hasChoiceGeometryProperty &&
       !containsScalarNamedCall(ast, call => call.args.some(arg => arg.kind === "named") &&
         (getBuiltinFunctionDefinition(call.name)?.signatures.some(signature => signature.callingStyle === "named") ?? false)) &&
@@ -369,17 +357,11 @@ export const analyzeTextTemplate = (
       continue;
     }
 
-    // Typed hole references must resolve to typed bindings.
+    // Canonical geometry holes may also read a resolved numeric iteration binding.
     let hasReferenceDiagnostic = false;
     const referenceResolutions: BindingResolution[] = [];
     hole.references.forEach((reference, referenceIndex) => {
       const resolution = canResolve ? resolutionAt(holeIndex, referenceIndex) : undefined;
-      // `resolution.kind !== "resolved"` also catches a
-      // "resolved"-but-non-typed reference reaching this strict typed-hole
-      // path: isNumericEligible already routes an all-non-typed hole to the
-      // numeric-expression path above, so this only fires for a hole mixing
-      // a typed reference with a non-typed one - the same
-      // TEXT_TEMPLATE_HOLE_UNRESOLVED_CODE fail-closed diagnostic applies.
       if (!resolution || resolution.kind !== "resolved") {
         diagnostics.push({
           span: reference.span,
@@ -390,7 +372,11 @@ export const analyzeTextTemplate = (
         hasReferenceDiagnostic = true;
         return;
       }
-      if (resolution.binding.kind !== "typed") {
+      const isCanonicalNumericIteration =
+        hasNumericGeometryProperty &&
+        resolution.binding.kind === "iteration" &&
+        scalarTypeOfDslValueType(resolution.binding.declaredType)?.kind === "number";
+      if (resolution.binding.kind !== "typed" && !isCanonicalNumericIteration) {
         diagnostics.push({
           span: reference.span,
           code: TEXT_TEMPLATE_HOLE_UNRESOLVED_CODE,
