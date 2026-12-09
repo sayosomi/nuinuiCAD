@@ -1770,7 +1770,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     context: { kind: "keyword", ...local.range, options: local.names, candidateKind: "literal" },
     category: "keyword",
     replacementRange: local.range,
-    candidates: local.names.map(label => ({ kind: "literal", label, detail: "number · earlier Bézier argument" }))
+    candidates: local.names.map(label => ({ kind: "literal", label, detail: "number · earlier argument in this call" }))
   };
   const modifierContext = dslModifierCompletionContextAt(source.normalizedSource, position, semantic?.compiled);
   if (modifierContext) {

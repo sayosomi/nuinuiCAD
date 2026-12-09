@@ -1,4 +1,6 @@
-import { bezierLocalArgumentParameter, containsCallLocalArgument, parseBezierLocalArgumentExpression } from "./callLocalArgumentReferences";
+import { bezierKnotScalarArguments, parseBezierKnots } from "../dsl/dslBezierKnots";
+import { constructionFor } from "../dsl/dslConstructions";
+import { geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
 // Compiles numeric inputs with canonical binding and geometry operand
 // identities. Typed construction expressions share scalar evaluation;
 // remaining legacy expressions retain their source-splice binding sidecars.
@@ -419,7 +421,7 @@ export const compileNumericBindings = ({
     if (value === undefined || (!isNumericExpression(value) && !localArgumentSources) || !valueSpan) return;
     const source = logicalText.slice(valueSpan.start, valueSpan.end);
     const scalarParseResult = localArgumentSources
-      ? parseBezierLocalArgumentExpression(source)
+      ? parseCallLocalArgumentExpression(source)
       : parseScalarExpression(source, { start: 0, end: source.length });
     const refs = referencesIn(scalarParseResult.ast, source, valueSpan);
     candidates.push({
@@ -454,20 +456,44 @@ export const compileNumericBindings = ({
       const logical = spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
       if (!element || !logical) return;
       const localArguments = new Set<string>();
-      if (statement.kind === "element" && element.type === "bezierCurve" && statement.construction === "bezier") {
-        const slots = statement.attrs.filter(arg => bezierLocalArgumentParameter(arg.key));
-        if (slots.some(arg => containsCallLocalArgument(parseBezierLocalArgumentExpression(arg.value)))) {
+      const construction = statement.kind === "element" ? constructionFor(statement.category, statement.construction) : null;
+      if (statement.kind === "element" && construction) {
+        const localArgumentSlots = geometryLocalArgumentParameters(construction, element);
+        const slots = statement.attrs.filter(arg => localArgumentSlots.has(arg.key));
+        if (slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
           const seen = new Map<string, string>();
           const unique = new Set(slots.filter(arg => slots.filter(other => other.key === arg.key).length === 1).map(arg => arg.key));
           for (const slot of slots) {
             if (!unique.has(slot.key)) continue; // The construction scanner rejects duplicate keys.
-            const parameterKey = bezierLocalArgumentParameter(slot.key)!;
+            const parameterKey = localArgumentSlots.get(slot.key)!;
             const key = propertyBindingOccurrenceKey(statementIndex, parameterKey);
             localArguments.add(parameterKey);
             pushCandidate(key, statement, statementIndex, parameterKey,
               getParameterValue(element, parameterKey) as NumericValue, logical.logicalText,
               { start: slot.valueStart, end: slot.valueEnd }, element.id, undefined, new Map(seen));
             seen.set(slot.key, key);
+          }
+        }
+      }
+      if (statement.kind === "element" && statement.construction === "bezier" && element.type === "bezierCurve") {
+        const knotSpan = statement.payloadSpans.intermediates;
+        if (knotSpan) {
+          for (const [index, knot] of parseBezierKnots(logical.logicalText, knotSpan).knots.entries()) {
+            const slots = bezierKnotScalarArguments(knot.args);
+            if (!slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) continue;
+            const seen = new Map<string, string>();
+            for (const slot of slots) {
+              if (slots.filter(other => other.key === slot.key).length !== 1) continue;
+              const point = element.intermediatePoints[index];
+              if (!point) continue;
+              const parameter = "intermediate:" + point.id + ":" + slot.parameter;
+              const key = propertyBindingOccurrenceKey(statementIndex, parameter);
+              localArguments.add(parameter);
+              pushCandidate(key, statement, statementIndex, parameter,
+                getParameterValue(element, parameter) as NumericValue, logical.logicalText,
+                slot.valueSpan, element.id, undefined, new Map(seen));
+              seen.set(slot.key, key);
+            }
           }
         }
       }

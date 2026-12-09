@@ -80,7 +80,7 @@ describe("#1661 authored-order Bezier lowering", () => {
     expect(compile(receiver("startLength: 6, startLength: 8, endLength: .startLength")).status).toBe("fatal");
     expect(compile(receiver("startLength: .5, endLength: .8")).status).toBe("valid");
     expect(compile("const X: number = .startLength").status).toBe("fatal");
-    expect(compile("point X = coordinate(x: 1, y: .x)").status).toBe("fatal");
+    expect(compile("point X = coordinate(y: .x, x: 1)").status).toBe("fatal");
   });
 });
 
@@ -208,4 +208,134 @@ it("#1661 inherits geometry dependencies without inventing Source occurrences in
   if (result.status === "ok") {
     expect(result.plan.edits.map(edit => edit.from).sort((a, b) => a - b)).toEqual([geometryKey, authored]);
   }
+});
+
+describe("#1677 authored-order construction lowering", () => {
+  it.each([
+    ["point Probe = coordinate(x: 30, y: .x * 2)", 30, 60],
+    ["point Base = coordinate(x: 5, y: 7)\npoint Probe = offset(from: Base, dx: 10, dy: .dx * 2)", 15, 27]
+  ] as const)("evaluates the authored local input in %s", (source, x, y) => {
+    const compiled = compile(source);
+    expect(compiled.status, JSON.stringify(compiled.diagnostics)).toBe("valid");
+    if (compiled.status === "fatal") return;
+    const result = evaluateElements(compiled.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled.doc, evaluationLimitIndex: undefined
+    }));
+    expect(result.errors).toEqual([]);
+    expect([...result.computedGeometry.values()].at(-1)).toMatchObject({ kind: "point", x, y });
+  });
+});
+
+describe("#1677 typed construction scopes", () => {
+  it.each([
+    ["const P: point = coordinate(x: 30, y: .x * 2)\nline Probe = segment(start: P, end: (100, 100))", "line", { start: { x: 30, y: 60 } }],
+    ["module M() {\n  export point P = coordinate(x: 30, y: .x * 2)\n}\ninstance I = M()", "point", { x: 30, y: 60 }]
+  ] as const)("evaluates %s", (source, kind, expected) => {
+    const compiled = compile(source);
+    expect(compiled.status, JSON.stringify(compiled.diagnostics)).toBe("valid");
+    if (compiled.status === "fatal") return;
+    const result = evaluateElements(compiled.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled.doc, evaluationLimitIndex: undefined
+    }));
+    expect(result.errors).toEqual([]);
+    expect([...result.computedGeometry.values()].filter(geometry => geometry.kind === kind))
+      .toMatchObject([expected]);
+  });
+});
+
+describe("#1677 knot scopes", () => {
+  const knots = "intermediates: [knot(point: (25, 10), angle: 0, incoming: 4, outgoing: .incoming), " +
+    "knot(point: (75, 10), angle: 0, incoming: 8, outgoing: .incoming)]";
+  it.each([
+    (args: string) => receiver(args),
+    (args: string) => "module M() {\n  export " + receiver(args) + "\n}\ninstance I = M()",
+    (args: string) => receiver(args).replace("curve Probe", "const Probe: path")
+  ] as const)("uses each knot's own earlier input", make => {
+    // Compare independently authored literal handles, never other local-scope results.
+    const project = (source: string) => {
+      const compiled = compile(source);
+      expect(compiled.status, JSON.stringify(compiled.diagnostics)).toBe("valid");
+      if (compiled.status === "fatal") throw new Error("not compiled");
+      const result = evaluateElements(compiled.doc.document.elements, buildEvaluationOptions({
+        compiledDocument: compiled.doc, evaluationLimitIndex: undefined
+      }));
+      expect(result.errors).toEqual([]);
+      const curve = [...result.computedGeometry.values(),
+        ...[...(result.computedGeometryValues?.values() ?? [])].map(entry => entry.value)]
+        .find(geometry => geometry.kind === "bezierCurve");
+      expect(curve).toBeDefined();
+      return curve?.segments.map(segment => [segment.control1.x, segment.control1.y, segment.control2.x, segment.control2.y]);
+    };
+    const control = make(knots.replace("outgoing: .incoming", "outgoing: 4").replace("outgoing: .incoming", "outgoing: 8"));
+    expect(project(make(knots))).toEqual(project(control));
+  });
+  it("rejects access to an outside Bezier argument and to a later knot argument", () => {
+    expect(compile(receiver("startLength: 4, " + knots.replace(".incoming", ".startLength"))).status).toBe("fatal");
+    expect(compile(receiver(knots.replace("incoming: 4, outgoing: .incoming", "outgoing: .incoming, incoming: 4"))).status).toBe("fatal");
+  });
+});
+
+it.each([
+  ["point Probe = coordinate(x: 30, y: .x)", ".x", "x", ["x"]],
+  ["point Origin = coordinate(x: 0, y: 0)\nconst Probe: point = polar(from: Origin, angle: 45, distance: .angle)", ".angle", "angle", ["angle"]],
+  ["line Probe = polar(start: (0, 0), angle: 45, length: .angle)", ".angle", "angle", ["angle"]],
+  ["curve C = bezier(start: (0, 0), end: (20, 0), startLength: 3, intermediates: " +
+    "[knot(point: (10, 0), angle: 0, incoming: 4, outgoing: .incoming)])",
+    ".incoming", "incoming", ["angle", "incoming"]]
+] as const)("#1677 provides hover, definition and completion for %s", (line, token, key, candidates) => {
+  const source = "nui 1\n" + line;
+  const from = source.indexOf(token) + 1;
+  const target = source.indexOf(key + ":");
+  const session = createNuiLanguageSession(source);
+  expect(session.completion(from)?.candidates.map(candidate => candidate.label)).toEqual(candidates);
+  expect(session.definition(from + 1)).toEqual({
+    referenceRange: { from, to: from + key.length },
+    declarationRange: { from: target, to: target + key.length }
+  });
+  expect(session.localArgumentHover(from + 1)?.markdown).toContain("number");
+  expect(session.prepareRename(from + 1)).toBeNull();
+});
+
+it.each([
+  ["point P = polar(from: (0, 0), distance: 12, angle: .distance * 0)", "angle: .distance * 0", "angle: 0"],
+  ["line L = polar(start: (0, 0), length: 45, angle: .length)", "angle: .length", "angle: 45"],
+  ["arc A = arc(center: (0, 0), radius: 30, start: .radius, end: .start * 3)", "start: .radius, end: .start * 3", "start: 30, end: 90"],
+  ['text T = label(text: "Ref", anchor: (0, 0), size: 10, angleDeg: .size)', "angleDeg: .size", "angleDeg: 10"],
+  ['image I = image(source: "guide.png", origin: (0, 0), scale: 2, angleDeg: .scale)', "angleDeg: .scale", "angleDeg: 2"],
+  ["point P = coordinate(x: 5, y: (.x * 2))", "y: (.x * 2)", "y: 10"],
+  ["arc A = through(point1: (0, 0), point2: (5, 5), point3: (10, 0), start: 15, end: .start * 4)", "end: .start * 4", "end: 60"],
+  ["line Base = segment(start: (0, 0), end: (100, 0))\npoint T = tangentOffset(line: Base, base: (0, 0), angle: 15, distance: .angle)", "distance: .angle", "distance: 15"],
+  ["curve Base = bezier(start: (0, 0), end: (100, 0))\npoint Tip = bezierExtremePoint(source: Base, segmentIndex: 0, direction: .segmentIndex)", "direction: .segmentIndex", "direction: 0"],
+  ["line A = segment(start: (0, 0), end: (90, 0))\nline B = segment(start: (90, 0), end: (90, 70))\narc C = corner(end1: A.end, end2: B.start, radius: 12, index: .radius * 0)", "index: .radius * 0", "index: 0"],
+] as const)("#1677 matches a manually computed literal control for %s", (source, localValue, literalValue) => {
+  const control = source.replace(localValue, literalValue);
+  expect(control).not.toBe(source);
+  const geometry = (text: string) => {
+    const compiled = compile(text);
+    expect(compiled.status, JSON.stringify(compiled.diagnostics)).toBe("valid");
+    if (compiled.status === "fatal") throw new Error("invalid fixture");
+    const result = evaluateElements(compiled.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled.doc, evaluationLimitIndex: undefined
+    }));
+    expect(result.errors).toEqual([]);
+    const targetId = compiled.doc.document.elements.at(-1)?.id ?? "";
+    const evaluated = result.computedGeometry.get(targetId);
+    expect(evaluated).toBeDefined();
+    return JSON.parse(JSON.stringify(evaluated, (key, value) =>
+      key === "elementId" || key.endsWith("Id") || key.endsWith("Ids") ? undefined : value));
+  };
+  expect(geometry(source)).toEqual(geometry(control));
+});
+
+it.each([
+  "point P = coordinate(x: .x, y: 3)",
+  "point P = coordinate(x: 10, y: .missing)",
+  "point P = coordinate(y: .x)",
+  "point P = coordinate(x: 2, x: 3, y: .x)",
+  "point P = coordinate(x: 2, y: abs(.x))",
+  "point P = polar(from: (0, 0), angle: 30, distance: .from)",
+  "point P = between(start: (0, 0), end: (10, 0), distance: 2, ratio: .distance)",
+  "const N: number = .x",
+])("#1677 rejects ineligible local reference in %s", source => {
+  expect(compile(source).status).toBe("fatal");
 });

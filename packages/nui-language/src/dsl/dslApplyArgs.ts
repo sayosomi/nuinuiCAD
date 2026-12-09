@@ -1,4 +1,4 @@
-import { bezierLocalArgumentParameter, containsCallLocalArgument, parseBezierLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
+import { geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
@@ -283,6 +283,7 @@ export const applyArgs = (
   const resolveAnchor = resolvers.resolveAnchor ?? resolveAnchorFromDsl;
   const resolveEndpoint = resolvers.resolveEndpoint ?? resolveEndpointFromDsl;
   let next = { ...element, ...spec.preset } as CadElement;
+  let localArgumentSlots: ReturnType<typeof geometryLocalArgumentParameters> | undefined;
 
   const rejectMirrorCopyPreviewReference = (targetId: ElementId | null, sourceSpan?: DslSpan) => {
     const target = targetId ? resolvers.index.elementsById.get(targetId) : undefined;
@@ -651,10 +652,10 @@ export const applyArgs = (
         ) {
           break;
         }
-        const inspected = value.includes(".") ? parseBezierLocalArgumentExpression(value) : null;
+        const inspected = value.includes(".") ? parseCallLocalArgumentExpression(value) : null;
         const usesLocalArgument = inspected && containsCallLocalArgument(inspected);
-        const admitsLocalArgument = next.type === "bezierCurve" && scanned.key &&
-          bezierLocalArgumentParameter(scanned.key) === parameterKey;
+        const admitsLocalArgument = usesLocalArgument && scanned.key &&
+          (localArgumentSlots ??= geometryLocalArgumentParameters(spec, next)).get(scanned.key) === parameterKey;
         if (usesLocalArgument && !admitsLocalArgument) {
           const relative = (inspected.ast && collectScalarExpressionReferences(inspected.ast, { includeCallLocalArguments: true })
             .find(reference => reference.callLocalArgument)?.span) ?? inspected.diagnostics[0]?.span;
@@ -662,7 +663,7 @@ export const applyArgs = (
             ? { start: scanned.valueSpan.start + relative.start, end: scanned.valueSpan.start + relative.end }
             : scanned.valueSpan;
           diagnostics.push({
-            ...diagnostic(resolvers.line, "同じBezierの数値引数内でのみ .name を参照できます。", "local-argument-unavailable"),
+            ...diagnostic(resolvers.line, "同じ図形構築の数値引数内でのみ .name を参照できます。", "local-argument-unavailable"),
             column: span.start + 1, logicalSpan: span
           });
           break;

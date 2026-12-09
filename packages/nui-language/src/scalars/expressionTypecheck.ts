@@ -505,7 +505,7 @@ const checkNode = (
         addDiagnostic(state, {
           code: "local-argument-unavailable",
           span: node.span,
-          message: `先に記述された同じBezierの数値引数「${node.name}」を指定してください。`
+          message: `同じ呼び出し内で先に記述された数値引数「${node.name}」を指定してください。`
         });
         return { kind: "noneLiteral", span: node.span, type: null };
       }

@@ -1297,22 +1297,27 @@ failures are reported against the value occurrence and do not create a drawable 
 synthetic `ElementId`; the geometry algorithm and validation semantics remain
 aligned with the drawable construction.
 
-### Bezier call-local numeric arguments
+### Call-local numeric arguments in geometry constructions
 
-In a drawable or pure `bezier(...)` call, each of `startAngle`, `startLength`,
-`endAngle`, and `endLength` can refer to another of these numeric arguments
-with a leading dot, such as `endLength: .startLength * 0.8`. The target must
-be explicitly authored earlier in the same call, regardless of the argument
-order in the signature. An omitted argument's default is not a target. A
-self-reference, forward reference, duplicate, or nonnumeric target is invalid.
+A named numeric argument can use a leading dot to refer to a numeric argument
+explicitly written earlier in the same geometry construction. For example,
+`coordinate(x: 30, y: .x * 2)` produces `(30, 60)`. This works in drawable
+constructions and their supported pure geometry value forms, including
+inside Modules. The selected construction's signature determines the
+available arguments. Omitted defaults, nonnumeric arguments, duplicate
+labels, self references, and forward references are not targets.
 
-Parentheses used for arithmetic grouping do not change the scope. Nested
-calls (including `knot(...)` and scalar functions) cannot capture these
-references. The leading dot here does not change decimal or member syntax.
-The earlier argument's typed expression is reused with its original
-dependencies, not frozen to a sampled value. Source completion after the dot
-offers eligible earlier argument names; Go to Definition goes to the authored
-argument label in that call. The labels are fixed and cannot be renamed.
+Arithmetic grouping does not introduce scope. Another call cannot capture
+the outer call's arguments. Each `knot(...)` has its own scope, with eligible
+`angle`, `incoming`, and `outgoing` arguments; for example,
+`knot(point: B, angle: 0, incoming: 8, outgoing: .incoming)`.
+Neither another knot nor the surrounding Bezier call can supply the target.
+This does not change decimal or member syntax. Module instance calls, record
+constructors, scalar functions, and transformations do not use this feature.
+
+The earlier argument's typed expression is reused with its dependencies.
+Source completion offers eligible earlier labels, and Go to Definition goes
+to the matching authored label. The labels are fixed and cannot be renamed.
 
 ### Bezier intermediate knots
 
