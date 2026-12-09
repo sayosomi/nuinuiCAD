@@ -2817,8 +2817,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             rootUri: message.hostDocumentUri, documentVersion: message.documentVersion,
             sourceRevision: message.graph.rootSource.sourceRevision, graphRevision: message.graph.revision
           }, message.graph.rootSource.normalizedSource);
-        } else if (message.documentVersion !== null) {
-          nativeReleaseCaptureRef.current?.invalidateGraph(message.documentVersion);
+        } else if (nativeReleaseCaptureRef.current && message.status !== "current") {
+          const rootUri = message.hostDocumentUri ?? openRoot;
+          const documentVersion = message.documentVersion ?? latestHostDocumentVersionRef.current;
+          if (rootUri && documentVersion !== null) {
+            nativeReleaseCaptureRef.current.invalidateGraph({ rootUri, documentVersion });
+          }
         }
         multiDocumentRuntimePresentationRef.current = null;
         setMultiDocumentGraphPublication(message);

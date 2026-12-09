@@ -102,8 +102,13 @@ export class NativeCanvasReleaseWebview {
     this.trial?.trace.observeGraph(identity, source);
   }
 
-  invalidateGraph(documentVersion: number): void {
-    if (this.graph && this.graph.identity.documentVersion <= documentVersion) this.graph = null;
+  invalidateGraph(document: NativeReleaseDocument): void {
+    const current = this.graph?.identity;
+    if (current?.rootUri === document.rootUri && current.documentVersion <= document.documentVersion) {
+      this.graph = null;
+      this.settledFrame = null;
+    }
+    this.trial?.trace.invalidateGraph(document);
   }
 
   observeProjection(): void { this.trial?.trace.observeProjection(); }
@@ -117,7 +122,14 @@ export class NativeCanvasReleaseWebview {
     evaluation: EvaluationResult,
     onNextFrame: (callback: () => void) => void
   ): void {
-    onNextFrame(() => { this.settledFrame = { identity, evaluation }; });
+    const graph = this.graph;
+    if (!graph || graph.identity.rootUri !== identity.rootUri ||
+        graph.identity.documentVersion !== identity.documentVersion ||
+        graph.identity.sourceRevision !== identity.sourceRevision ||
+        graph.identity.graphRevision !== identity.graphRevision) return;
+    onNextFrame(() => {
+      if (this.graph === graph) this.settledFrame = { identity, evaluation };
+    });
     const trial = this.trial;
     if (!trial?.posted) return;
     const accepted = trial.trace.observeDraw({
@@ -125,7 +137,7 @@ export class NativeCanvasReleaseWebview {
       geometryMatches: trial.expectedGeometry(evaluation)
     });
     if (accepted) onNextFrame(() => {
-      if (this.trial === trial) trial.trace.observeAnimationFrame(identity);
+      if (this.trial === trial && this.graph === graph) trial.trace.observeAnimationFrame(identity);
     });
   }
 }

@@ -32,8 +32,11 @@ describe("native release capture Webview boundary", () => {
     const trace = capture.arm({ document: before, originalSource, elementId: "point", expectedGeometry: () => true, expectedSource: source });
     capture.takeReleaseCommit({ document: before, elementId: "point", operationId: -12, source: next });
     capture.observeSource(after, next);
+    capture.invalidateGraph(after); // Normal building before the matched publication.
     capture.observeGraph(after, next);
     capture.observeRustReady(after);
+    capture.invalidateGraph(before); // A stale predecessor must not revoke the new graph.
+    capture.invalidateGraph({ ...after, rootUri: "file:///unrelated.nui" });
     const frameCallbacks: Array<() => void> = [];
     capture.observeFormalDraw(after, evaluation, callback => frameCallbacks.push(callback));
     expect(trace.complete()).toBeNull();
@@ -56,6 +59,40 @@ describe("native release capture Webview boundary", () => {
     expect(capture.hostEvidenceFor(trace, 8, 6)).toBeNull();
     expect(capture.hostEvidenceFor(trace, 8, 5)).toEqual(host);
   });
+
+  it.each(["before rAF", "before late ACK"] as const)(
+    "revokes the matched graph for a same-version dependency invalidation %s", order => {
+      let clock = 0;
+      const capture = new NativeCanvasReleaseWebview("capture-1", () => ++clock);
+      capture.observeSource(before, originalSource);
+      const trace = capture.arm({
+        document: before, originalSource, elementId: "point", expectedGeometry: () => true, expectedSource: source
+      });
+      capture.takeReleaseCommit({ document: before, elementId: "point", operationId: -12, source: next });
+      capture.observeSource(after, next);
+      capture.observeGraph(after, next);
+      capture.observeRustReady(after);
+      if (order === "before rAF") capture.observeAck(-12, 8, true);
+      const callbacks: Array<() => void> = [];
+      capture.observeFormalDraw(after, evaluation, callback => callbacks.push(callback));
+      expect(callbacks).toHaveLength(2);
+      const advanceFrame = () => callbacks.splice(0).forEach(callback => callback());
+      if (order === "before late ACK") {
+        advanceFrame();
+        expect(capture.settled()).not.toBeNull();
+      }
+      expect(trace.complete()).toBeNull();
+
+      capture.invalidateGraph(after);
+      expect(capture.settled()).toBeNull();
+      if (order === "before rAF") advanceFrame();
+      else capture.observeAck(-12, 8, true);
+
+      expect(trace.complete()).toBeNull();
+      expect(trace.failure).toBe("graph invalidated before release sample completed");
+      expect(capture.settled()).toBeNull();
+    }
+  );
 
   it("does not accept a changed offset anchor or unrelated edit", () => {
     const before = "nui 1\npoint CurveEnd = offset(from: DragPoint, dx: 120, dy: 40)";

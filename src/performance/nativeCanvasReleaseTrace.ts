@@ -139,6 +139,15 @@ export class NativeCanvasReleaseTrace {
     this.graph ??= { identity, at: this.now() };
   }
 
+  invalidateGraph(document: NativeReleaseDocument): void {
+    const matched = this.graph?.identity;
+    // A pre-publication building message is normal. Once the trial has
+    // correlated a graph, invalidation revokes that proof irrevocably.
+    if (matched?.rootUri === document.rootUri && matched.documentVersion <= document.documentVersion) {
+      this.fail("graph invalidated before release sample completed");
+    }
+  }
+
   observeRustReady(identity: NativeReleaseEvaluationIdentity): void {
     if (this.terminal || !this.graph || !sameGraph(this.graph.identity, identity)) return;
     if (!this.requests.has(identity.evaluationRequestRevision)) {
