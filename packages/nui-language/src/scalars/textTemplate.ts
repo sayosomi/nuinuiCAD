@@ -14,6 +14,7 @@
 // used by the other scalar frontends.
 
 import { scanDslNumericLiteralMetadata } from "../dsl/dslNumericLiteralMetadata";
+import { scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { scanDslNesting } from "../dsl/dslArgScanner";
 import { numericExpressionSyntaxIsValid } from "../geometry/numericExpressionParser";
 import { lowerAuthoredGeometryNumeric } from "../geometry/numericExpressions";
@@ -356,17 +357,11 @@ export const analyzeTextTemplate = (
       continue;
     }
 
-    // Typed hole references must resolve to typed bindings.
+    // Canonical geometry holes may also read a resolved numeric iteration binding.
     let hasReferenceDiagnostic = false;
     const referenceResolutions: BindingResolution[] = [];
     hole.references.forEach((reference, referenceIndex) => {
       const resolution = canResolve ? resolutionAt(holeIndex, referenceIndex) : undefined;
-      // `resolution.kind !== "resolved"` also catches a
-      // "resolved"-but-non-typed reference reaching this strict typed-hole
-      // path: isNumericEligible already routes an all-non-typed hole to the
-      // numeric-expression path above, so this only fires for a hole mixing
-      // a typed reference with a non-typed one - the same
-      // TEXT_TEMPLATE_HOLE_UNRESOLVED_CODE fail-closed diagnostic applies.
       if (!resolution || resolution.kind !== "resolved") {
         diagnostics.push({
           span: reference.span,
@@ -377,7 +372,11 @@ export const analyzeTextTemplate = (
         hasReferenceDiagnostic = true;
         return;
       }
-      if (resolution.binding.kind !== "typed") {
+      const isCanonicalNumericIteration =
+        hasNumericGeometryProperty &&
+        resolution.binding.kind === "iteration" &&
+        scalarTypeOfDslValueType(resolution.binding.declaredType)?.kind === "number";
+      if (resolution.binding.kind !== "typed" && !isCanonicalNumericIteration) {
         diagnostics.push({
           span: reference.span,
           code: TEXT_TEMPLATE_HOLE_UNRESOLVED_CODE,

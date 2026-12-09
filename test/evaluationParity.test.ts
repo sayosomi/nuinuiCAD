@@ -424,6 +424,70 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     }
   }, 30000);
 
+  it.each([false, true])("#1704 keeps canonical geometry and iteration identities in one label (shadowed=%s)", async (shadowed) => {
+    const body = [
+      "const First: number = 1",
+      "line Edge = segment(start: (0, 0), end: (10, 0))",
+      "for i in range(min: First, max: 2, step: 1) {",
+      '  text Probe = label(text: "${Edge.length + i}", anchor: (0, 10), size: 3)',
+      '  text Legacy = label(text: "${i + 100}", anchor: (0, 20), size: 3)',
+      "}"
+    ];
+    const fixture = fixtureFromSource([
+      "nui 1",
+      ...(shadowed ? [
+        "group Front {",
+        "  line Edge = segment(start: (0, 0), end: (30, 0))",
+        "}",
+        "group Back {",
+        ...body.map(line => "  " + line),
+        "}"
+      ] : body)
+    ].join("\n"));
+    const doc = fixture.compiled!.doc;
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const ownerGroup = fixture.elements.find(element => element.name === "Back");
+    const owner = fixture.elements.find(element => element.name === "Edge" &&
+      (!shadowed || element.parentGroupId === ownerGroup!.id))!;
+    const iteration = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.kind === "iteration" && binding.name === "i")!;
+    expect(iteration?.id).toBeDefined();
+    const probe = fixture.elements.find(element => element.name === "Probe")!;
+    const legacy = fixture.elements.find(element => element.name === "Legacy")!;
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const hole = input.textTemplates?.find(entry => entry.elementId === probe.id)?.segments.find(segment => segment.kind === "hole");
+    expect(input.textTemplates?.find(entry => entry.elementId === legacy.id)?.segments).toEqual([
+      expect.objectContaining({ kind: "hole", holeKind: "numeric", raw: "i + 100" })
+    ]);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(input));
+    for (const [engine, result] of [["TypeScript", ts], ["Rust stdio", rust]] as const) {
+      expect.soft(result.errors, engine).toEqual([]);
+      const values = [...result.computedGeometry.values()].flatMap(geometry => geometry.kind === "text" ? [geometry.text] : []);
+      expect.soft(values.sort(), engine).toEqual(["101", "102", "11", "12"]);
+    }
+    expect.soft(hole).toMatchObject({
+      holeKind: "number",
+      expression: {
+        kind: "binary",
+        left: { kind: "geometryProperty", elementId: owner.id, property: "length", stagePath: ["final"] },
+        right: { kind: "reference", bindingId: iteration.id }
+      }
+    });
+    expect.soft(doc.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
+      kind: "template-hole",
+      from: expect.objectContaining({ kind: "element", id: probe.id }),
+      to: expect.objectContaining({ kind: "binding", id: iteration.id })
+    }));
+    expect.soft(doc.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
+      kind: "geometry-property",
+      from: expect.objectContaining({ kind: "element", id: probe.id }),
+      to: expect.objectContaining({ kind: "geometry-stage", ownerId: owner.id, stagePath: ["final"] }),
+      requiredness: "required"
+    }));
+  }, 30000);
+
   it("#1831 does not send numeric editing annotations to the Rust evaluator", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
