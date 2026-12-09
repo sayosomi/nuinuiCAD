@@ -1297,6 +1297,23 @@ failures are reported against the value occurrence and do not create a drawable 
 synthetic `ElementId`; the geometry algorithm and validation semantics remain
 aligned with the drawable construction.
 
+### Bezier call-local numeric arguments
+
+In a drawable or pure `bezier(...)` call, each of `startAngle`, `startLength`,
+`endAngle`, and `endLength` can refer to another of these numeric arguments
+with a leading dot, such as `endLength: .startLength * 0.8`. The target must
+be explicitly authored earlier in the same call, regardless of the argument
+order in the signature. An omitted argument's default is not a target. A
+self-reference, forward reference, duplicate, or nonnumeric target is invalid.
+
+Parentheses used for arithmetic grouping do not change the scope. Nested
+calls (including `knot(...)` and scalar functions) cannot capture these
+references. The leading dot here does not change decimal or member syntax.
+The earlier argument's typed expression is reused with its original
+dependencies, not frozen to a sampled value. Source completion after the dot
+offers eligible earlier argument names; Go to Definition goes to the authored
+argument label in that call. The labels are fixed and cannot be renamed.
+
 ### Bezier intermediate knots
 
 Both `curve Curve = bezier(...)` and `const outline: path = bezier(...)`

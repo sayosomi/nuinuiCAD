@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { collectScalarExpressionReferences, parseScalarExpression } from "@nuinuicad/nui-language";
+import {
+  collectScalarExpressionReferences, compileDslDocument, createNuiLanguageSession, emptyDocument, parseScalarExpression,
+  queryDslDefinition, queryDslFormatting, queryDslLocalArgumentHoverTarget
+} from "@nuinuicad/nui-language";
+import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
+import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 
 const parse = (text: string, admitted = true) =>
   parseScalarExpression(text, { start: 0, end: text.length }, { allowLocalArgumentReference: admitted });
@@ -27,10 +33,6 @@ describe("#1661 local argument syntax boundary", () => {
   });
 });
 
-import { emptyDocument } from "@nuinuicad/nui-language";
-import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
-import { evaluateElements } from "../geometry/evaluate";
-import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 
 const compile = (text: string) => compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), `nui 1\n${text}`);
 const endpoints = "start: (0, 0), end: (100, 0)";
@@ -80,4 +82,84 @@ describe("#1661 authored-order Bezier lowering", () => {
     expect(compile("const X: number = .startLength").status).toBe("fatal");
     expect(compile("point X = coordinate(x: 1, y: .x)").status).toBe("fatal");
   });
+});
+
+
+describe("#1661 Source tooling through the production language session", () => {
+  it.each([
+    (args: string) => receiver(args),
+    (args: string) => receiver(args).replace("curve Probe", "const Probe: path"),
+    (args: string) => `module M() {\n  ${receiver(args)}\n}\n`,
+    (args: string) => `module M(L: number) {\n  export const Probe: path = if (L > 0) { ${receiver(args).split(" = ")[1]} } else { bezier(${endpoints}) }\n}\n`
+  ])("offers authored earlier numeric labels and navigates within the owning call", makeDeclaration => {
+    const source = `nui 1\n${makeDeclaration("endAngle: 45, startLength: 6, endLength: (.startLength * 0.8), startAngle: 0")}`;
+    const session = createNuiLanguageSession(source);
+    const dot = source.indexOf(".startLength");
+    expect(session.completion(dot + 1)).toMatchObject({
+      replacementRange: { from: dot + 1, to: dot + 12 },
+      candidates: [{ label: "endAngle" }, { label: "startLength" }]
+    });
+    expect(session.completion(dot + 4)?.candidates.map(candidate => candidate.label)).toEqual(["startLength"]);
+    const declaration = source.indexOf("startLength:");
+    expect(session.definition(dot + 4)).toEqual({
+      referenceRange: { from: dot + 1, to: dot + 12 },
+      declarationRange: { from: declaration, to: declaration + 11 }
+    });
+    expect(session.localArgumentHover(dot + 4)?.markdown).toContain("number");
+    expect(session.prepareRename(dot + 4)).toBeNull();
+  });
+
+  it("does not navigate from stale, unavailable, self, or duplicated argument targets", () => {
+    const original = `nui 1\n${receiver("startLength: 6, endLength: .startLength")}`;
+    const compiled = compileDslDocument(original);
+    const changed = original.replace("startLength: 6", "startLength: 8");
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const input = {
+      source: { normalizedSource: changed, sourceRevision },
+      position: changed.lastIndexOf(".") + 3,
+      semantic: { sourceRevision, compiled }
+    };
+    expect(queryDslDefinition(input)).toBeNull();
+    expect(queryDslLocalArgumentHoverTarget(input)).toBeNull();
+    for (const args of [
+      "endLength: .startLength, startLength: 6",
+      "endLength: .endLength",
+      "startLength: 6, startLength: 8, endLength: .startLength"
+    ]) {
+      const source = `nui 1\n${receiver(args)}`;
+      const session = createNuiLanguageSession(source);
+      expect(session.definition(source.lastIndexOf(".") + 3)).toBeNull();
+      expect(session.localArgumentHover(source.lastIndexOf(".") + 3)).toBeNull();
+    }
+  });
+
+  it("supports a bare period on a separate row without treating a numeric literal or normal member as local", () => {
+    const source = [
+      "nui 1", "curve C = bezier(", "  start: (0, 0), end: (100, 0),",
+      "  startLength: 6, // keep the authored argument first",
+      "  endLength: .", ")"
+    ].join("\n");
+    const session = createNuiLanguageSession(source);
+    const dot = source.lastIndexOf(".");
+    expect(session.completion(dot + 1)).toMatchObject({
+      replacementRange: { from: dot + 1, to: dot + 1 }, candidates: [{ label: "startLength" }]
+    });
+    for (const rhs of [".8", "Curve.length", "abs(.startLength)", "Value?.startLength"]) {
+      const body = `nui 1\n${receiver(`startLength: 6, endLength: ${rhs}`)}`;
+      const other = createNuiLanguageSession(body);
+      const position = body.lastIndexOf(".") + 1;
+      expect(other.completion(position)?.candidates.some(candidate => candidate.kind === "literal" && candidate.label === "startLength")).not.toBe(true);
+      expect(other.localArgumentHover(position)).toBeNull();
+    }
+  });
+});
+
+
+it("#1661 preserves authored argument order and neighboring comments on format", () => {
+  const source = "nui 1\ncurve C = bezier(\n start: (0, 0), end: (20, 0),\n endLength: 6, // keep this note\n startLength: (.endLength * 0.5)\n)\n";
+  const edits = queryDslFormatting({ normalizedSource: source, options: { tabSize: 2, insertSpaces: true } });
+  const formatted = [...edits].sort((a, b) => b.range.from - a.range.from)
+    .reduce((text, edit) => text.slice(0, edit.range.from) + edit.newText + text.slice(edit.range.to), source);
+  expect(formatted).toMatch(/endLength: 6,\s*\/\/ keep this note\n\s*startLength: \(\.endLength \* 0\.5\)/);
+  expect(createNuiLanguageSession(formatted).definition(formatted.lastIndexOf(".endLength") + 4)).not.toBeNull();
 });

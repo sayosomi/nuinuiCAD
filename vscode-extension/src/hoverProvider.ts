@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import type { NuiLanguageSession } from "@nuinuicad/nui-language";
-import type { SourceSnapshot } from "@nuinuicad/nui-language";
+import { mayHaveDslLocalArgumentAt, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor } from "@nuinuicad/nui-language/workspace";
 import {
   geometryHoverMarkdown,
@@ -178,6 +178,19 @@ export const createNuiHoverProvider = (
     // whether this particular token is an accessible numeric input.
     let memberStart = rawOffset;
     while (memberStart > 0 && /[A-Za-z0-9_]/.test(rawSource[memberStart - 1]!)) memberStart -= 1;
+    if (mayHaveDslLocalArgumentAt(rawSource, rawOffset)) {
+      const documentVersion = document.version;
+      const compiled = currentCompiledSemanticSnapshotFor(session);
+      const graph = !compiled || compiled.compiled.statements.some(statement => statement.kind === "import")
+        ? activeVscodeMultiDocumentHost() : null;
+      const graphHover = graph ? await graph.localArgumentHoverFor(document, normalizedOffset) : null;
+      if (graph && (token.isCancellationRequested || document.version !== documentVersion || document.getText() !== rawSource)) return undefined;
+      const argument = graphHover?.handled ? graphHover.value : session.localArgumentHover(normalizedOffset);
+      if (argument) return new vscode.Hover(
+        new vscode.MarkdownString(argument.markdown),
+        vscodeRangeForNormalized(document, rawSource, argument.range)
+      );
+    }
     const inputPrefix = ".input.";
     const onInputMember = memberStart >= inputPrefix.length &&
       rawSource.slice(memberStart - inputPrefix.length, memberStart) === inputPrefix;

@@ -1,3 +1,4 @@
+import { queryDslLocalArgumentUse } from "./dslLocalArgumentQueries";
 import { classifyDslCaretHit } from "./dslCaretTarget";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { parsePropertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
@@ -507,6 +508,8 @@ export const queryDslDefinition = ({ source, position, semantic }: DslDefinition
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
   if (!semanticIsExact(source, semantic) || !semantic?.compiled) return null;
 
+  const local = queryDslLocalArgumentUse(source, position, semantic.compiled);
+  if (local) return { referenceRange: local.referenceRange, declarationRange: local.declarationRange };
   const length = source.normalizedSource.length;
   const input = numericConstructionInputReferenceAt(
     semantic.compiled.numericConstructionInputReferences, source.normalizedSource, position, "caret"

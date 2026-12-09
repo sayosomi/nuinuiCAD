@@ -1254,3 +1254,13 @@ describe("#1648 native numeric construction-input completion", () => {
     expect(incomplete.slice(0, caret) + candidate!.insertText + incomplete.slice(caret)).toBe(complete);
   });
 });
+
+
+it("completes a Bezier label after the dot without replacing the dot or trailing expression", () => {
+  const line = "curve C = bezier(start: (0, 0), end: (20, 0), endLength: 6, startLength: .en * 2)";
+  const from = line.indexOf(".en") + 1;
+  const matches = itemsFor("nui 1\n" + line, 1, from + 2);
+  expect(matches).toMatchObject([{ label: "endLength", insertText: "endLength", range: {
+    start: { line: 1, character: from }, end: { line: 1, character: from + 2 }
+  } }]);
+});

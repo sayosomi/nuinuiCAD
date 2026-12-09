@@ -1,3 +1,4 @@
+import { queryDslLocalArgumentUse } from "./dslLocalArgumentQueries";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { elementTypeCategories, type CadElement, type ElementId } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -320,3 +321,15 @@ export const queryDslGeometryHoverDeclarationRange = ({
 };
 
 export type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
+
+
+export const queryDslLocalArgumentHoverTarget = ({
+  source, position, semantic
+}: DslGeometryHoverQueryInput): DslPlaceMirrorHoverTarget | null => {
+  if (!semanticIsExact(source, semantic) || !semantic?.compiled) return null;
+  const use = queryDslLocalArgumentUse(source, position, semantic.compiled);
+  return use ? {
+    range: use.referenceRange,
+    markdown: '`.' + use.name + '` · `number`\n\nReferences the earlier argument in this Bézier call.'
+  } : null;
+};
