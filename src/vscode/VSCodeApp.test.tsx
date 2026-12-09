@@ -1,13 +1,14 @@
+import type { CanvasDragReleaseHostStatus, CanvasDragReleaseTarget } from "./VSCodeDrawingCanvas";
 import type { CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import type { VscodeMultiDocumentCanvasRuntimeSnapshot } from "./multiDocumentRuntimeTransport";
 import type { VscodeCanvasImageResources } from "./protocol";
-import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { RefObject } from "react";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectDslRevealRuntimeStatementOwner } from "@nuinuicad/nui-language";
 import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
-import { replaceCanvasSelection, selectElement } from "../commands/selectionCommands";
+import { replaceCanvasSelection, selectCanvasElement, selectElement } from "../commands/selectionCommands";
 import * as commandRegistry from "../commands/commands";
 import * as evaluationEngineRouting from "../geometry/evaluationEngineRouting";
 import { planInlineModule } from "@nuinuicad/nui-language/document";
@@ -23,6 +24,8 @@ import {
   moduleDeclarationContributor,
   savedSourceFingerprintFromHost
 } from "@nuinuicad/nui-language/workspace";
+import { evaluateElements } from "../geometry/evaluate";
+import { evaluationResultToPayload } from "../geometry/evaluationPayload";
 import type { CadElement, ComputedGeometry, EvaluationResult } from "../types/geometry";
 import type { CanvasGridSettings } from "../components/canvasGrid";
 import { effectiveCompiledDocument, initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
@@ -67,6 +70,8 @@ const drawingCanvasProps = vi.hoisted(() => ({
   imageResources: {} as VscodeCanvasImageResources,
   postCanvasCommit: null as ((operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
   postCanonicalSourceText: null as ((sourceText: string, operationId?: number, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
+  postTrackedGeometryRelease: null as ((sourceText: string, operationId: number, graphAuthority?: undefined, target?: CanvasDragReleaseTarget) => boolean) | null,
+  canvasDragReleaseHostStatus: null as CanvasDragReleaseHostStatus | null,
   postCoordinatePointCreationClick: null as ((pointer: { x: number; y: number }) => void) | null,
   evaluateReferencePickCandidate: null as ((compiled: unknown) => Promise<EvaluationResult>) | null,
   onFinishCoordinatePointCreation: null as (() => void) | null,
@@ -91,6 +96,10 @@ const drawingCanvasProps = vi.hoisted(() => ({
   presentedEvaluation: { computedGeometry: new Map(), errors: [], warnings: [] } as EvaluationResult
 }));
 
+const dragReleaseIntegration = vi.hoisted(() => ({
+  useRealCanvas: false,
+  draw: vi.fn<(frame: { isCurrentDraw: boolean; isProjectedDraw: boolean; drawablePrimitiveCount: number }) => void>()
+}));
 const evaluationStateControl = vi.hoisted(() => ({ isCurrent: true }));
 const localEvaluationStateControl = vi.hoisted(() => ({ enabled: false }));
 const evaluationRevisionCapture = vi.hoisted(() => ({ revisions: [] as number[] }));
@@ -136,32 +145,40 @@ vi.mock("../geometry/evaluationEngine", () => ({
   }),
 }));
 
-vi.mock("../geometry/useEvaluationEngine", () => ({
-  evaluationStateIsCurrentFor: (_state: unknown, revision: number) => {
-    evaluationRevisionCapture.revisions.push(revision);
-    return evaluationStateControl.isCurrent;
-  },
-  useEvaluationEngine: (elements: unknown, _options: unknown, revision: unknown, transport: unknown, active = true) => {
-    evaluationTransportCapture.local = transport ?? null;
-    evaluationTransportCapture.localElements = Array.isArray(elements) ? elements : [];
-    evaluationTransportCapture.localActive = active;
-    return {
-      evaluation: drawingCanvasProps.evaluation,
-      ...(localEvaluationStateControl.enabled ? {
-        evaluationRevision: typeof revision === "number" ? revision : 0,
-        evaluationRequestRevision: 1,
-        mode: "rust",
-        source: "rust",
-        status: "ready",
-        rustEligible: true,
-        isStale: false,
-        error: null
-      } : {})
-    };
-  }
-}));
+vi.mock("../geometry/useEvaluationEngine", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../geometry/useEvaluationEngine")>();
+  return {
+    evaluationStateIsCurrentFor: (state: Parameters<typeof actual.evaluationStateIsCurrentFor>[0], revision: number) => {
+      if (dragReleaseIntegration.useRealCanvas) return actual.evaluationStateIsCurrentFor(state, revision);
+      evaluationRevisionCapture.revisions.push(revision);
+      return evaluationStateControl.isCurrent;
+    },
+    useEvaluationEngine: (elements: unknown, _options: unknown, revision: unknown, transport: unknown, active = true) => {
+      evaluationTransportCapture.local = transport ?? null;
+      evaluationTransportCapture.localElements = Array.isArray(elements) ? elements : [];
+      evaluationTransportCapture.localActive = active;
+      const localResult = useMemo(() => dragReleaseIntegration.useRealCanvas && localEvaluationStateControl.enabled
+        ? evaluateElements(elements as CadElement[])
+        : null, [elements]);
+      return {
+        evaluation: localResult ?? drawingCanvasProps.evaluation,
+        ...(localEvaluationStateControl.enabled ? {
+          evaluationRevision: typeof revision === "number" ? revision : 0,
+          evaluationRequestRevision: dragReleaseIntegration.useRealCanvas ? revision : 1,
+          mode: "rust",
+          source: "rust",
+          status: "ready",
+          rustEligible: true,
+          isStale: false,
+          error: null
+        } : {})
+      };
+    }
+  };
+});
 
-vi.mock("./VSCodeDrawingCanvas", async () => {
+vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./VSCodeDrawingCanvas")>();
   const React = await import("react");
   type TestCanvasHandle = {
     clearPendingCanvasPointerIntent: () => void;
@@ -176,6 +193,8 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     canvasFocusRef: RefObject<HTMLDivElement | null>;
     postCanvasCommit: (operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
     postCanonicalSourceText: (sourceText: string, operationId?: number, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
+    postTrackedGeometryRelease: NonNullable<typeof drawingCanvasProps.postTrackedGeometryRelease>;
+    canvasDragReleaseHostStatus: CanvasDragReleaseHostStatus | null;
     currentReferencePickAuthorityFor: VscodeReferencePickAuthorityFor;
     multiDocumentRuntimePresentation?: VscodeMultiDocumentCanvasRuntimePresentation | null;
     hostRootDocumentId: string | null;
@@ -195,12 +214,13 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     compilerFailureMessage?: string | null;
     suppressUnverifiedGeometry?: boolean;
   };
-  return {
-  VSCodeDrawingCanvas: React.forwardRef<TestCanvasHandle, TestCanvasProps>(({
+  const MockCanvas = React.forwardRef<TestCanvasHandle, TestCanvasProps>(({
     imageResources,
     canvasFocusRef,
     postCanvasCommit,
     postCanonicalSourceText,
+    postTrackedGeometryRelease,
+    canvasDragReleaseHostStatus,
     currentReferencePickAuthorityFor,
     multiDocumentRuntimePresentation,
     hostRootDocumentId,
@@ -232,6 +252,8 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     drawingCanvasProps.imageResources = imageResources ?? {};
     drawingCanvasProps.postCanvasCommit = postCanvasCommit;
     drawingCanvasProps.postCanonicalSourceText = postCanonicalSourceText;
+    drawingCanvasProps.postTrackedGeometryRelease = postTrackedGeometryRelease;
+    drawingCanvasProps.canvasDragReleaseHostStatus = canvasDragReleaseHostStatus;
     drawingCanvasProps.currentReferencePickAuthorityFor = currentReferencePickAuthorityFor;
     drawingCanvasProps.multiDocumentRuntimePresentation = multiDocumentRuntimePresentation ?? null;
     drawingCanvasProps.hostRootDocumentId = hostRootDocumentId;
@@ -252,7 +274,16 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     drawingCanvasProps.suppressUnverifiedGeometry = suppressUnverifiedGeometry ?? false;
     drawingCanvasProps.presentedEvaluation = evaluation;
     return <div ref={canvasFocusRef} data-testid="canvas" tabIndex={-1} />;
-  })
+  });
+  return {
+    VSCodeDrawingCanvas: React.forwardRef<import("./VSCodeDrawingCanvas").VSCodeDrawingCanvasHandle,
+      React.ComponentProps<typeof actual.VSCodeDrawingCanvas>>((props, ref) =>
+      dragReleaseIntegration.useRealCanvas
+        ? React.createElement(actual.VSCodeDrawingCanvas, { ...props, ref, onProductionDrawCompleted: frame => {
+          dragReleaseIntegration.draw(frame);
+          props.onProductionDrawCompleted?.(frame);
+        } })
+        : React.createElement(MockCanvas, { ...props, ref } as unknown as TestCanvasProps & { ref: React.Ref<TestCanvasHandle> }))
   };
 });
 
@@ -260,26 +291,33 @@ vi.mock("./VSCodeBenchmarkCaptureRunner", () => ({
   VSCodeBenchmarkCaptureRunner: () => null
 }));
 
-vi.mock("./useVscodeMultiDocumentRuntimeEvaluation", () => ({
-  useVscodeMultiDocumentRuntimeEvaluation: (snapshot: VscodeMultiDocumentCanvasRuntimeSnapshot | null, transport: unknown) => {
-    evaluationTransportCapture.multiDocument = transport;
-    if (snapshot && !snapshot.staleForCurrent) {
-      evaluationTransportCapture.multiDocumentSnapshot = snapshot;
-      evaluationTransportCapture.currentGraphTransport = transport;
+vi.mock("./useVscodeMultiDocumentRuntimeEvaluation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./useVscodeMultiDocumentRuntimeEvaluation")>();
+  return {
+    useVscodeMultiDocumentRuntimeEvaluation: (snapshot: VscodeMultiDocumentCanvasRuntimeSnapshot | null,
+      transport: Parameters<typeof actual.useVscodeMultiDocumentRuntimeEvaluation>[1]) => {
+      const realState = actual.useVscodeMultiDocumentRuntimeEvaluation(
+        dragReleaseIntegration.useRealCanvas ? snapshot : null, transport);
+      if (dragReleaseIntegration.useRealCanvas) return realState;
+      evaluationTransportCapture.multiDocument = transport;
+      if (snapshot && !snapshot.staleForCurrent) {
+        evaluationTransportCapture.multiDocumentSnapshot = snapshot;
+        evaluationTransportCapture.currentGraphTransport = transport;
+      }
+      return {
+        evaluation: drawingCanvasProps.evaluation,
+        evaluationRevision: snapshot?.graphRevision ?? 0,
+        evaluationRequestRevision: snapshot?.graphRevision ?? 0,
+        mode: "rust",
+        source: "rust",
+        status: "ready",
+        rustEligible: true,
+        isStale: false,
+        error: null
+      };
     }
-    return {
-      evaluation: drawingCanvasProps.evaluation,
-      evaluationRevision: snapshot?.graphRevision ?? 0,
-      evaluationRequestRevision: snapshot?.graphRevision ?? 0,
-      mode: "rust",
-      source: "rust",
-      status: "ready",
-      rustEligible: true,
-      isStale: false,
-      error: null
-    };
-  }
-}));
+  };
+});
 
 const sourceForSelectionChronology = (x: number) => dslTextForElements([
   { id: "a", name: "A", type: "freePoint", activity: "visible", x, y: 0 },
@@ -6208,4 +6246,343 @@ it("supplies the open Host root across a graph gap and rejects a superseded publ
   });
   expect(drawingCanvasProps.hostRootDocumentId).toBeNull();
   view.unmount();
+});
+
+it.each(["ack-first", "source-first", "reject", "unrelated-source", "wrong-ack-version"] as const)(
+  "#2227 keeps native source, exact operation ack and rejection independent (%s)", async (order) => {
+    const source = "nui 1\npoint P = coordinate(x: 0, y: 0)";
+    const updated = source.replace("x: 0", "x: 22");
+    const api = { postMessage: vi.fn() };
+    const send = async (data: unknown) => {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    render(<VSCodeAppForTest api={api} />);
+    await send({ type: "replaceTextDocument", sourceText: source, documentVersion: 10 });
+    act(() => {
+      useCadDocumentStore.getState().commitText(updated, "command");
+      expect(drawingCanvasProps.postTrackedGeometryRelease!(updated, -21, undefined, { elementId: useCadDocumentStore.getState().elements[0]!.id })).toBe(true);
+    });
+    expect(api.postMessage.mock.calls.filter(([m]) => m?.type === "canvasCommit")).toEqual([[expect.objectContaining({
+      operationId: -21, expectedDocumentVersion: 10, sourceText: updated
+    })]]);
+    const status = () => drawingCanvasProps.canvasDragReleaseHostStatus;
+    expect(status()).toMatchObject({ operationId: -21, authoritativeDocumentVersion: null, acknowledgedDocumentVersion: null });
+    const ack = { type: "canvasCommitResult", operationId: -21, status: "accepted", documentVersion: 11 };
+    const sourceObserved = { type: "commitText", sourceText: updated, reason: "edit", documentVersion: 11 };
+    await send({ ...ack, operationId: -20, status: "rejected" });
+    expect(status()?.operationId).toBe(-21);
+    if (order === "reject") {
+      await send({ ...ack, status: "rejected", documentVersion: 10 });
+      expect(status()).toBeNull();
+      await send(ack);
+      expect(status()).toBeNull();
+      return;
+    }
+    if (order === "unrelated-source") {
+      const replacement = source.replace("x: 0", "x: 9");
+      await send({ type: "replaceTextDocument", sourceText: replacement, documentVersion: 11 });
+      expect(status()).toBeNull();
+      await send(ack);
+      expect(status()).toBeNull();
+      return;
+    }
+    if (order === "wrong-ack-version") {
+      await send({ ...ack, documentVersion: 12 });
+      await send(sourceObserved);
+      expect(status()).toBeNull();
+      return;
+    }
+    if (order === "ack-first") {
+      await send(ack);
+      expect(status()).toMatchObject({ operationId: -21, authoritativeDocumentVersion: null, acknowledgedDocumentVersion: 11 });
+      await send(sourceObserved);
+    } else {
+      await send(sourceObserved);
+      expect(status()).toMatchObject({ operationId: -21, authoritativeDocumentVersion: 11, acknowledgedDocumentVersion: null });
+      await send(ack);
+    }
+    expect(status()).toMatchObject({ operationId: -21, authoritativeDocumentVersion: 11, acknowledgedDocumentVersion: 11 });
+  }
+);
+
+describe("#2227 release through native Host messages and DrawingCanvas", () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    dragReleaseIntegration.useRealCanvas = false;
+    dragReleaseIntegration.draw.mockClear();
+    localEvaluationStateControl.enabled = false;
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    act(() => {
+      useCadUiStore.setState(initialCadUiState());
+      useCadDocumentStore.setState(initialCadDocumentState());
+    });
+  });
+
+  it.each([
+    ["root point", "source-first"], ["root point", "predecessor before ACK and Source"],
+    ["root point", "predecessor after ACK before Source"], ["point", "ack-first"], ["point", "source-first"],
+    ["handle", "ack-first"], ["handle", "source-first"],
+    ["point", "changed dependency at commit"], ["point", "superseding dependency"],
+    ["point", "superseding Source"], ["handle", "reopen"]
+  ] as const)("preserves each rendered %s frame until %s", async (kind, order) => {
+    dragReleaseIntegration.useRealCanvas = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // Advance the native source quiet window explicitly; do not sleep.
+    const flushSourceQuietWindow = async () => { await act(async () => vi.advanceTimersByTimeAsync(200)); };
+    const rootOnly = kind === "root point";
+    localEvaluationStateControl.enabled = rootOnly;
+    const baseFixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
+    const uri = issue1651RootDocumentUri;
+    const initialVersion = issue1651DocumentVersion;
+    const source = (rootOnly ? "nui 1\npoint A = coordinate(x: 0, y: 0)" : baseFixture.source) +
+      "\npoint B = coordinate(x: 100, y: 0)" +
+      "\ncurve Bend = bezier(start: A, startAngle: 0, startLength: 25, end: B, endAngle: 0, endLength: 20)";
+    let rootIdentities: ReadonlyMap<number, string> | undefined;
+    const publicationFor = async (text: string, documentVersion: number, revision: number, changedDependency = false) => {
+      const rootId = documentIdFromHost(uri);
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId: rootId, normalizedSource: text, sourceRevision: revision },
+        rootStatementIdByStatementIndex: rootIdentities,
+        declarationContributors: [moduleDeclarationContributor],
+        loader: { loadSavedDependency: async () => ({
+          status: "loaded",
+          snapshot: {
+            kind: "dependency-saved", documentId: documentIdFromHost("file:///workspace/module_test_lib.nui"),
+            normalizedSource: changedDependency ? baseFixture.librarySource.replace("x: 50", "x: 60") : baseFixture.librarySource,
+            savedSourceFingerprint: savedSourceFingerprintFromHost(changedDependency ? "sha256:changed" : "sha256:original")
+          }
+        }) }
+      });
+      const root = graph.nodes.get(rootId)!;
+      rootIdentities ??= root.artifact.statementIdByStatementIndex;
+      const compiled = compileDslDocument(text, {
+        preparsed: root.artifact.parsed, assignedStatementIds: root.artifact.statementIdByStatementIndex,
+        sourceRevision: revision,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      });
+      expect(graph.valid).toBe(true);
+      const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: revision });
+      if (!rootOnly && !runtime) throw new Error("Expected an actual imported runtime");
+      return {
+        type: "multiDocumentGraphPublication", status: "current", hostDocumentUri: uri, documentVersion,
+        graph: vscodeMultiDocumentGraphSnapshot(graph, revision), canvasRuntime: rootOnly ? undefined : runtime
+      } as const;
+    };
+    const canvas = {
+      arc: vi.fn(), bezierCurveTo: vi.fn(), clearRect: vi.fn(),
+      beginPath: vi.fn(), closePath: vi.fn(), fill: vi.fn(), fillRect: vi.fn(),
+      lineTo: vi.fn(), moveTo: vi.fn(), setLineDash: vi.fn(), setTransform: vi.fn(), stroke: vi.fn()
+    };
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 400));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(canvas as unknown as CanvasRenderingContext2D);
+    let redraw!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly update: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains("canvas-viewport")) redraw = this.update;
+      }
+      disconnect() {}
+    });
+    const api = { postMessage: vi.fn() };
+    const send = async (data: unknown) => {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    const initial = await publicationFor(source, initialVersion, 41);
+    const rustRequest = (revision: number) => {
+      const message = api.postMessage.mock.calls.map(([value]) => value).find(value =>
+        value.type === "rustEvaluationRequest" && value.canvasGraphIdentity?.graphRevision === revision);
+      if (!message) throw new Error(`No real Canvas Rust request for graph ${revision}: ${JSON.stringify(
+        api.postMessage.mock.calls.map(([m]) => m).filter(m => m.type === "rustEvaluationRequest")
+          .map(m => [m.id, m.canvasGraphIdentity]))}`);
+      return message;
+    };
+    const complete = async (publication: typeof initial) => {
+      const request = rustRequest(publication.graph.revision);
+      const evaluation = evaluateElements(publication.canvasRuntime!.preparedRustEvaluation.input.elements);
+      expect(evaluation.errors).toEqual([]);
+      await send({ type: "rustEvaluationResponse", id: request.id, payload: evaluationResultToPayload(evaluation) });
+    };
+    const view = render(<VSCodeAppForTest api={api} />);
+    await send({ type: "replaceTextDocument", sourceText: source, documentVersion: initialVersion, hostDocumentUri: uri });
+    if (rootOnly) {
+      // Preserve the authored statement identities across the local edit and
+      // host publication, as the native compiler does for an edited literal.
+      rootIdentities = useCadDocumentStore.getState().currentCompiled.statementMap?.statementIdByStatementIndex;
+      expect(rootIdentities?.size).toBeGreaterThan(0);
+    } else {
+      await send(initial);
+      await flushSourceQuietWindow();
+      await complete(initial);
+    }
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    if (kind === "handle") {
+      const elements = initial.canvasRuntime!.preparedRustEvaluation.input.elements;
+      const bend = elements.find(element => element.name === "Bend")!;
+      await act(async () => { expect(selectCanvasElement(bend.id, "replace", false, elements)).toBe(true); });
+      expect(viewport.querySelector(".overlay-bezier-handle-point")).toHaveAttribute("cx", "275");
+    }
+    viewport.setPointerCapture = vi.fn();
+    viewport.releasePointerCapture = vi.fn();
+    viewport.hasPointerCapture = vi.fn(() => true);
+    const startX = kind === "handle" ? 275 : 250;
+    const renderer = kind === "handle" ? canvas.bezierCurveTo : canvas.arc;
+    const surroundingX = rootOnly ? 350 : 300;
+    expect(renderer.mock.calls.some(([x, y]) => x === startX && y === 200)).toBe(true);
+    await act(async () => {
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: startX, clientY: 200, pointerId: 1 });
+      fireEvent.pointerMove(viewport, { buttons: 1, clientX: startX + 15, clientY: 200, pointerId: 1 });
+    });
+    expect(viewport).toHaveClass(kind === "handle" ? "is-bezier-handle-dragging" : "is-point-dragging");
+    expect(renderer.mock.calls.some(([x, y]) => x === startX + 15 && y === 200)).toBe(true);
+    const clear = () => {
+      canvas.arc.mockClear();
+      canvas.bezierCurveTo.mockClear();
+      canvas.clearRect.mockClear();
+      dragReleaseIntegration.draw.mockClear();
+    };
+    const assertFrames = (target: number, surrounding: number, authority: "projected" | "formal" | "retained", required = true) => {
+      const frames = canvas.clearRect.mock.invocationCallOrder;
+      if (required) expect(frames.length).toBeGreaterThan(0);
+      frames.forEach((frame, index) => {
+        const within = (call: number) => call > frame && call < (frames[index + 1] ?? Infinity);
+        const coordinates = renderer.mock.calls.filter((_, i) => within(renderer.mock.invocationCallOrder[i]!));
+        const matches = (x: number) => coordinates.some(([px, y]) => px === x && y === 200);
+        expect(matches(target)).toBe(true);
+        expect(matches(target === startX ? startX + 22 : startX)).toBe(false);
+        expect(canvas.arc.mock.calls.some(([x, y], i) => x === surrounding && y === 200 &&
+          within(canvas.arc.mock.invocationCallOrder[i]!))).toBe(true);
+        const draws = dragReleaseIntegration.draw.mock.calls.filter((_, i) =>
+          within(dragReleaseIntegration.draw.mock.invocationCallOrder[i]!));
+        expect(draws).toEqual([[expect.objectContaining({
+          isProjectedDraw: authority === "projected", isCurrentDraw: authority === "formal"
+        })]]);
+      });
+    };
+    const redrawFrame = async () => { await act(async () => redraw()); };
+    clear();
+    await act(async () => {
+      fireEvent.pointerUp(viewport, { buttons: 0, clientX: startX + 22, clientY: 200, pointerId: 1 });
+    });
+    assertFrames(startX + 22, surroundingX, "projected");
+    const commits = api.postMessage.mock.calls.map(([msg]) => msg).filter(msg => msg.type === "canvasCommit");
+    expect(commits).toHaveLength(1);
+    const commit = commits[0]!;
+    expect(commit).toMatchObject({ expectedDocumentVersion: initialVersion, hostDocumentUri: uri });
+    expect(commit.graphAuthority).toEqual(rootOnly ? undefined : { rootDocumentId: uri, graphRevision: 41 });
+    const updated = useCadDocumentStore.getState().sourceText;
+    expect(commit.sourceText).toBe(updated);
+    const nextVersion = initialVersion + 1;
+    const sourceMessage = { type: "commitText", sourceText: updated, documentVersion: nextVersion, hostDocumentUri: uri, reason: "edit" };
+    const ack = { type: "canvasCommitResult", operationId: commit.operationId, status: "accepted", documentVersion: nextVersion };
+    const predecessorAfterAck = order === "predecessor after ACK before Source";
+    const stages: unknown[] = [];
+    if (predecessorAfterAck) stages.push(ack);
+    const building = (version: number) => ({
+      type: "multiDocumentGraphPublication", documentVersion: version,
+      hostDocumentUri: uri, status: "building", graph: null
+    });
+    if (order === "predecessor before ACK and Source" || predecessorAfterAck) {
+      // The first graph for V travels independently of the write/ACK for V+1.
+      stages.push(building(initialVersion), await publicationFor(source, initialVersion, 41));
+    }
+    // The actual Host publishes this advisory before its Source callback.
+    stages.push(building(nextVersion));
+    stages.push(...(predecessorAfterAck ? [sourceMessage] :
+      order === "ack-first" ? [ack, sourceMessage] : [sourceMessage, ack]));
+    for (const message of stages) {
+      clear();
+      await send(message);
+      await redrawFrame();
+      assertFrames(startX + 22, surroundingX, "projected");
+    }
+
+    if (rootOnly) {
+      // Local evaluation has finished, but no Host graph has ever been sent.
+      // Its pixels match the release, so the draw's authority is the oracle.
+      clear();
+      await redrawFrame();
+      assertFrames(startX + 22, surroundingX, "projected");
+      const committedStatements = useCadDocumentStore.getState().currentCompiled.statementMap!;
+      const point = useCadDocumentStore.getState().elements.find(element => element.name === "A")!;
+      const statement = committedStatements.byElementId.get(point.id)!;
+      expect(committedStatements.statementIdByStatementIndex?.get(statement.statementIndex))
+        .toBe(rootIdentities?.get(statement.statementIndex));
+      clear();
+      await send(await publicationFor(updated, nextVersion, 42));
+      await redrawFrame();
+      assertFrames(startX + 22, surroundingX, "formal");
+      return;
+    }
+
+    const changedBeforeEvaluation = order === "changed dependency at commit";
+    const formal = await publicationFor(updated, nextVersion, 42, changedBeforeEvaluation);
+    clear();
+    await send(formal);
+    await flushSourceQuietWindow();
+    const oldRequest = rustRequest(42); // Keep the commit's evaluation in flight.
+    await redrawFrame();
+    if (!changedBeforeEvaluation) assertFrames(startX + 22, surroundingX, "projected");
+
+    if (changedBeforeEvaluation) {
+      // The changed dependency makes a projected release invalid, even when
+      // this is the first graph that matches the accepted root revision.
+      assertFrames(startX, surroundingX, "retained");
+      clear();
+      await complete(formal);
+      assertFrames(startX + 22, 310, "formal");
+      return;
+    }
+
+    if (order === "superseding dependency" || order === "superseding Source" || order === "reopen") {
+      const changeDependency = order === "superseding dependency";
+      const replacementText = changeDependency ? updated : source;
+      const replacementVersion = changeDependency ? nextVersion : nextVersion + 1;
+      if (order === "reopen") {
+        await send({ type: "replaceTextDocument", sourceText: source, documentVersion: replacementVersion, hostDocumentUri: uri });
+      } else if (order === "superseding Source") {
+        await send({ ...sourceMessage, sourceText: source, documentVersion: replacementVersion });
+      }
+      const replacement = await publicationFor(replacementText, replacementVersion, 43, changeDependency);
+      await send(replacement);
+      await flushSourceQuietWindow();
+      clear();
+      // This is a real late completion of the superseded request (not a late
+      // ACK). Transport admits the response while the runtime hook discards
+      // the obsolete evaluation and advances the queued request.
+      await complete(formal);
+      expect(rustRequest(43).id).not.toBe(oldRequest.id);
+      await redrawFrame();
+      expect(dragReleaseIntegration.draw.mock.calls.every(([draw]) => !draw.isProjectedDraw && !draw.isCurrentDraw)).toBe(true);
+      if (order !== "reopen") assertFrames(startX, surroundingX, "retained");
+      clear();
+      await complete(replacement);
+      const replacementX = changeDependency ? startX + 22 : startX;
+      const replacementOtherX = changeDependency ? 310 : surroundingX;
+      assertFrames(replacementX, replacementOtherX, "formal");
+      clear();
+      await complete(formal);
+      await send(ack);
+      await redrawFrame();
+      assertFrames(replacementX, replacementOtherX, "formal");
+      return;
+    }
+
+    clear();
+    await complete(formal);
+    assertFrames(startX + 22, surroundingX, "formal");
+    expect(api.postMessage.mock.calls.filter(([msg]) => msg.type === "canvasCommit")).toHaveLength(1);
+    if (kind === "point") {
+      // The next interaction is admitted by the current formal frame.
+      await act(async () => {
+        fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: startX + 22, clientY: 200, pointerId: 2 });
+      });
+      expect(viewport).toHaveClass("is-point-dragging");
+      await act(async () => fireEvent.pointerCancel(viewport, { pointerId: 2 }));
+      expect(api.postMessage.mock.calls.filter(([msg]) => msg.type === "canvasCommit")).toHaveLength(1);
+    }
+  });
 });
