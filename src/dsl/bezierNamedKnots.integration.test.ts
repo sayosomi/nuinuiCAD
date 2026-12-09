@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, inject, it } from "vitest";
 import {
@@ -9,9 +10,10 @@ import {
   serializeDocumentToDsl, queryDslReferencePickTarget, queryDslCompletion,
   planDslRenameEdits, resolveParameterValueSpan,
 } from "@nuinuicad/nui-language";
-import { evaluateWithRustFixture, fixtureFromSource, normalizeParityPayload, optionsFor } from "../../test/evaluationParitySupport";
+import { createRustStdioParityClient, evaluateWithRustFixture, fixtureFromSource, normalizeParityPayload, optionsFor } from "../../test/evaluationParitySupport";
 import { evaluateElementsReferencePayload } from "../geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { buildRustEvaluationInput } from "../geometry/rustEvaluationInput";
 import type { CadElement } from "../types/geometry";
 
 const knot = (point = "B", angle = "90", incoming = "2", outgoing = "4") => `knot(point: ${point}, angle: ${angle}, incoming: ${incoming}, outgoing: ${outgoing})`;
@@ -319,3 +321,72 @@ instance Two = Shape()`;
     expect(next.intermediatePoints[0]!.id).toBe(curve.intermediatePoints[0]!.id);
   });
 });
+
+it.each([
+  ["literal", "(5, 7)", false], ["x-expression", "(n + 3, 7)", false],
+  ["y-expression", "(5, n + 5)", false], ["both expressions", "(n + 3, n + 5)", false],
+  ["point reference", "B", false], ["multiple knots", "(n + 3, n + 5)", true]
+] as const)("#2113 evaluates actual authored intermediate coordinates: %s", async (label, point, multiple) => {
+  const source = sourceFor(`[${knot(point)}${multiple ? `, ${knot("(9, 4)", "0", "3", "5")}` : ""}]`)
+    .replace("nui 1\n", "nui 1\nconst n: number = 2\n");
+  const fixture = fixtureFromSource(source);
+  const diagnostics = fixture.compiled?.diagnostics ?? [];
+  const curve = fixture.elements.find(e => e.type === "bezierCurve" && e.name === "Curve");
+  expect(diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  if (curve?.type !== "bezierCurve" || !fixture.compiled) throw new Error("missing compiled curve");
+  expect(curve.intermediatePoints.map(p => p.point.mode)).toEqual([
+    label === "point reference" ? "reference" : "coordinate", ...(multiple ? ["coordinate"] : [])
+  ]);
+  const opt = optionsFor(fixture);
+  const input = buildRustEvaluationInput(fixture.elements, opt);
+  const expected = [
+    ...(label === "x-expression" || label === "both expressions" || multiple ? [["x", "n + 3"]] as const : []),
+    ...(label === "y-expression" || label === "both expressions" || multiple ? [["y", "n + 5"]] as const : [])
+  ];
+  const keys = expected.map(([axis]) => `intermediate:${curve.intermediatePoints[0]!.id}:point:${axis}`);
+  const wire = input.elements.find(element => element.id === curve.id);
+  if (wire?.type !== "bezierCurve") throw new Error("missing wire curve");
+  expect(wire.intermediatePoints.map(k => k.id)).toEqual(curve.intermediatePoints.map(k => k.id));
+  const compiled = fixture.compiled.doc;
+  const statementIndex = compiled.statementMap!.byElementId.get(curve.id)!.statementIndex;
+  const runtimeBindings = input.scalarExpressionPayload?.numericBindings.filter(binding => binding.elementId === curve.id) ?? [];
+  expect(runtimeBindings.map(binding => binding.parameterKey).sort()).toEqual([...keys].sort());
+  expect(input.propertyBindings?.filter(binding => binding.elementId === curve.id) ?? []).toEqual([]);
+  for (const [i, [axis, expression]] of expected.entries()) {
+    const key = keys[i]!;
+    expect(compiled.numericBindings?.get(`${statementIndex}:${key}`)).toMatchObject({ parameterKey: key, expression });
+    expect(runtimeBindings.find(binding => binding.parameterKey === key)).toMatchObject({ expression });
+    const point = wire.intermediatePoints[0]!.point;
+    if (point.mode !== "coordinate") throw new Error("missing wire coordinate point");
+    expect(point[axis]).toEqual({ kind: "expression", expression });
+  }
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, opt));
+    const ru = evaluationPayloadToResult(await rust.evaluateInput(input));
+    const near = (p: { x: number; y: number }, x: number, y: number) => {
+      expect(p.x).toBeCloseTo(x, 9);
+      expect(p.y).toBeCloseTo(y, 9);
+    };
+    for (const result of [ts, ru]) {
+      expect(result.errors).toEqual([]);
+      const value = result.computedGeometry.get(curve.id);
+      if (value?.kind !== "bezierCurve") throw new Error("no canonical curve");
+      expect(value.segments).toHaveLength(multiple ? 3 : 2);
+      near(value.segments[0]!.end, 5, 7);
+      near(value.segments[0]!.control2, 5, 5);
+      near(value.segments[1]!.start, 5, 7);
+      near(value.segments[1]!.control1, 5, 11);
+      if (multiple) {
+        near(value.segments[1]!.end, 9, 4);
+        near(value.segments[1]!.control2, 6, 4);
+        near(value.segments[2]!.start, 9, 4);
+        near(value.segments[2]!.control1, 14, 4);
+      }
+    }
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);

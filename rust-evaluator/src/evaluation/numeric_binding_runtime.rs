@@ -52,6 +52,35 @@ fn utf16_byte_offset(value: &str, offset: usize) -> Option<usize> {
     (units == offset).then_some(value.len())
 }
 
+enum IntermediateNumericField<'a> {
+    Flat(&'a str),
+    CoordinateAxis(&'a str),
+}
+
+fn intermediate_numeric_slot<'a>(
+    knots: &[Value],
+    key: &'a str,
+) -> Option<(usize, IntermediateNumericField<'a>)> {
+    let (id, field) = key.split_once(':')?;
+    let mut matches = knots
+        .iter()
+        .enumerate()
+        .filter(|(_, knot)| knot.get("id").and_then(Value::as_str) == Some(id));
+    let (index, knot) = matches.next()?;
+    if let Some(axis) = field.strip_prefix("point:") {
+        if !matches!(axis, "x" | "y") || matches.next().is_some() {
+            return None;
+        }
+        let point = knot.get("point")?;
+        if point.get("mode").and_then(Value::as_str) != Some("coordinate") {
+            return None;
+        }
+        Some((index, IntermediateNumericField::CoordinateAxis(axis)))
+    } else {
+        Some((index, IntermediateNumericField::Flat(field)))
+    }
+}
+
 fn numeric_expression<'a>(element: &'a Value, parameter_key: &str) -> Option<&'a str> {
     let object = element.as_object()?;
     let value = if let Some(rest) = parameter_key.strip_prefix("points:") {
@@ -65,13 +94,13 @@ fn numeric_expression<'a>(element: &'a Value, parameter_key: &str) -> Option<&'a
             .get(index.parse::<usize>().ok()?)?
             .get(axis)?
     } else if let Some(rest) = parameter_key.strip_prefix("intermediate:") {
-        let (id, field) = rest.split_once(':')?;
-        object
-            .get("intermediatePoints")?
-            .as_array()?
-            .iter()
-            .find(|item| item.get("id").and_then(Value::as_str) == Some(id))?
-            .get(field)?
+        let knots = object.get("intermediatePoints")?.as_array()?;
+        let (index, field) = intermediate_numeric_slot(knots, rest)?;
+        let knot = knots.get(index)?;
+        match field {
+            IntermediateNumericField::Flat(key) => knot.get(key)?,
+            IntermediateNumericField::CoordinateAxis(axis) => knot.get("point")?.get(axis)?,
+        }
     } else if matches!(parameter_key, "distance" | "ratio") && object.get("placement").is_some() {
         object.get("placement")?.get("value")?
     } else if let Some((anchor, axis)) = parameter_key.rsplit_once(':') {
@@ -107,13 +136,13 @@ fn numeric_expression_mut<'a>(
             .get_mut(axis);
     }
     if let Some(rest) = parameter_key.strip_prefix("intermediate:") {
-        let (id, field) = rest.split_once(':')?;
-        return object
-            .get_mut("intermediatePoints")?
-            .as_array_mut()?
-            .iter_mut()
-            .find(|item| item.get("id").and_then(Value::as_str) == Some(id))?
-            .get_mut(field);
+        let knots = object.get_mut("intermediatePoints")?.as_array_mut()?;
+        let (index, field) = intermediate_numeric_slot(knots, rest)?;
+        let knot = knots.get_mut(index)?;
+        return match field {
+            IntermediateNumericField::Flat(key) => knot.get_mut(key),
+            IntermediateNumericField::CoordinateAxis(axis) => knot.get_mut("point")?.get_mut(axis),
+        };
     }
     if matches!(parameter_key, "distance" | "ratio") && object.get("placement").is_some() {
         return object.get_mut("placement")?.get_mut("value");
@@ -1593,5 +1622,62 @@ mod tests {
         }
         assert_eq!(numeric_literal_for_expression(-0.0).as_deref(), Some("-0"));
         assert_eq!(numeric_literal_for_expression(f64::NAN), None);
+    }
+
+    #[test]
+    fn intermediate_coordinate_read_and_write_share_the_exact_knot_and_axis() {
+        let expr = |expression: &str| json!({"kind": "expression", "expression": expression});
+        let mut curve = json!({
+            "intermediatePoints": [
+                {"id":"a","point":{"mode":"coordinate","x":expr("n + 3"),"y":expr("n + 5")},
+                 "handleAngleDeg":expr("n")},
+                {"id":"b","point":{"mode":"coordinate","x":expr("n + 7"),"y":4}},
+                {"id":"ref","point":{"mode":"reference","pointId":"p","x":expr("n")}}
+            ]
+        });
+        let x = "intermediate:a:point:x";
+        let y = "intermediate:a:point:y";
+        assert_eq!(numeric_expression(&curve, x), Some("n + 3"));
+        assert_eq!(numeric_expression(&curve, y), Some("n + 5"));
+        assert_eq!(
+            numeric_expression(&curve, "intermediate:b:point:x"),
+            Some("n + 7")
+        );
+        assert_eq!(
+            numeric_expression(&curve, "intermediate:a:handleAngleDeg"),
+            Some("n")
+        );
+        for key in [
+            "intermediate:missing:point:x",
+            "intermediate:a:point:z",
+            "intermediate:a:point:x:extra",
+            "intermediate:ref:point:x",
+        ] {
+            assert!(numeric_expression(&curve, key).is_none());
+            assert!(numeric_expression_mut(&mut curve, key).is_none());
+        }
+        let same_id = curve["intermediatePoints"][0].clone();
+        curve["intermediatePoints"]
+            .as_array_mut()
+            .unwrap()
+            .push(same_id);
+        assert!(numeric_expression(&curve, x).is_none());
+        assert!(numeric_expression_mut(&mut curve, x).is_none());
+        assert!(curve["intermediatePoints"]
+            .as_array_mut()
+            .unwrap()
+            .pop()
+            .is_some());
+        *numeric_expression_mut(&mut curve, x).unwrap() = json!(5);
+        assert_eq!(curve["intermediatePoints"][0]["point"]["x"], json!(5));
+        assert_eq!(numeric_expression(&curve, y), Some("n + 5"));
+        assert_eq!(
+            numeric_expression(&curve, "intermediate:b:point:x"),
+            Some("n + 7")
+        );
+        assert_eq!(
+            numeric_expression(&curve, "intermediate:a:handleAngleDeg"),
+            Some("n")
+        );
     }
 }
