@@ -20474,7 +20474,7 @@ it.each([
 
     const beforeExplicit = trace.length;
     await commandContext.run(true, () => run());
-    expect(pickers[0]?.items[0]).toMatchObject({ label: "15", description: "width" });
+    expect(pickers[0]?.items[0]).toMatchObject({ label: "15", description: "= width" });
     const explicit = trace.slice(beforeExplicit).filter(call => call.fromFeature);
     expect(explicit.filter(call => call.operation === "Rust request")).toHaveLength(1);
     expect(explicit.filter(call => call.operation === "runtime factory")).toHaveLength(1);
@@ -20655,13 +20655,13 @@ it("#2167 wires the actual saved graph to the native picker and real Rust; rejec
     expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
     await writeFile(dependency, library);
     const selected = await show("Width + 1");
-    expect(selected.items).toEqual([expect.objectContaining({ label: "12", description: "Width" })]);
+    expect(selected.items).toEqual([expect.objectContaining({ label: "12", description: "= Width" })]);
     await choose(selected);
     const flag = await show("Flag");
-    expect(flag.items).toEqual([expect.objectContaining({ label: "false", description: "false" })]);
+    expect(flag.items).toEqual([expect.objectContaining({ label: "false", description: "= false" })]);
     await choose(flag);
     const word = await show("Text");
-    expect(word.items).toEqual([expect.objectContaining({ label: '"cotton"', description: '"cotton"' })]);
+    expect(word.items).toEqual([expect.objectContaining({ label: '"cotton"', description: '= "cotton"' })]);
     await choose(word);
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["12"], ["false"], ["cotton"]]);
     corrupt = true;
