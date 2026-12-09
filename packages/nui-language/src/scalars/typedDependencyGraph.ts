@@ -20,6 +20,7 @@ import type { BindingVersionGraph, ImmutableGeometryCarryTargetPlan, ImmutableFo
 import type { ScalarValueSource } from "./propertyBindingCompiler";
 import type { CompiledNumericBinding, CompiledTransformationNumericBinding } from "./numericBindingCompiler";
 import type { TextTemplateAst } from "./textTemplate";
+import { inheritedCallLocalArgument } from "./typedExpressionAst";
 import type {
   ScalarExpressionResolvedGeometryTarget,
   TypedBuiltinArgument,
@@ -387,7 +388,10 @@ export const referencesIn = (
   return result;
 };
 
-export const geometryPropertiesIn = (expression: TypedScalarExpression): readonly TypedDependencyGeometryPropertyNode[] => {
+export const geometryPropertiesIn = (
+  expression: TypedScalarExpression,
+  options?: { readonly authoredOnly?: boolean }
+): readonly TypedDependencyGeometryPropertyNode[] => {
   const result: TypedDependencyGeometryPropertyNode[] = [];
   const visit = (node: TypedScalarExpression, lazy = false, activation?: TypedDependencyActivation): void => {
     if (node.kind === "geometryProperty") {
@@ -445,7 +449,11 @@ export const geometryPropertiesIn = (expression: TypedScalarExpression): readonl
         }));
       } else visit(node.right, lazy, activation);
     }
-    else if (node.kind === "group") visit(node.expression, lazy, activation);
+    else if (node.kind === "group") {
+      // All inherited properties are still required for evaluation/dependencies.
+      // Only Source consumers must stay within the originating span carrier.
+      if (!options?.authoredOnly || !node[inheritedCallLocalArgument]) visit(node.expression, lazy, activation);
+    }
     else if (node.kind === "valueIf") {
       visit(node.condition, lazy, activation);
       const selection = node.condition.kind === "booleanLiteral" ? node.condition.value : undefined;

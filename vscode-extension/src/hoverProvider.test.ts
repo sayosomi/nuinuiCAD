@@ -135,6 +135,26 @@ const deferred = <T,>() => {
 };
 
 describe("VS Code native nui Hover provider", () => {
+  it("shows a Bezier argument's static number type without asking for an evaluated value", async () => {
+    const line = "curve C = bezier(start: (0, 0), end: (9, 0), startLength: 3, endLength: .startLength)";
+    const source = ["nui 1", "// 🧵", line].join("\r\n");
+    const document = documentFor(source);
+    const session = createLanguageAnalysisSession(source);
+    const evaluateCurrent = vi.fn();
+    const provider = createNuiHoverProvider(() => session, { evaluateCurrent } as NuiHoverRuntimeEvaluationService);
+    const from = line.lastIndexOf(".startLength") + 1;
+    const to = from + 11;
+    for (const caret of [from, from + 2, to]) {
+      const hover = await provider.provideHover(document as vscode.TextDocument, new vscode.Position(2, caret), tokenFor());
+      expect(hover?.range).toMatchObject({ start: { line: 2, character: from }, end: { line: 2, character: to } });
+      expect((hover?.contents as unknown as vscode.MarkdownString).value).toContain('`number`');
+    }
+    for (const caret of [from - 1, to + 1]) {
+      expect(await provider.provideHover(document as vscode.TextDocument, new vscode.Position(2, caret), tokenFor())).toBeUndefined();
+    }
+    expect(evaluateCurrent).not.toHaveBeenCalled();
+  });
+
   it("uses the file-scoped nui selector", () => {
     expect(nuiHoverSelector).toEqual({ language: "nui", scheme: "file" });
   });

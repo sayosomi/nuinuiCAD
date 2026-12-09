@@ -130,6 +130,23 @@ beforeEach(() => {
 });
 
 describe("VS Code native nui definition provider", () => {
+  it("jumps from a call-local Bezier use to the exact earlier authored argument key", () => {
+    const declaration = "  endAngle: 30,";
+    const use = "  startAngle: (.endAngle / 2)";
+    const source = ["nui 1", "curve C = bezier(start: (0, 0), end: (100, 0),", declaration, use, ")"].join("\r\n");
+    const from = use.indexOf(".endAngle") + 1;
+    const to = from + 8;
+    for (const caret of [from, from + 2, to]) {
+      const links = definitionFor(source, 3, caret);
+      expect(links?.[0]?.originSelectionRange).toMatchObject({
+        start: { line: 3, character: from }, end: { line: 3, character: to }
+      });
+      expect(links?.[0]?.targetSelectionRange).toMatchObject({ start: { line: 2, character: 2 }, end: { line: 2, character: 10 } });
+    }
+    expect(definitionFor(source, 3, from - 1)).toBeUndefined();
+    expect(definitionFor(source, 3, to + 1)).toBeUndefined();
+  });
+
   it("jumps from a named instance Style selector to the local definition", () => {
     const source = [
       "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",

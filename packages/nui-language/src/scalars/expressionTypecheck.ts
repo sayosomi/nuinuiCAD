@@ -27,6 +27,7 @@ import {
   type BuiltinParameterType,
   type BuiltinScalarParameterType
 } from "./builtinFunctions";
+import { inheritedCallLocalArgument, type TypedScalarGroupExpressionNode } from "./typedExpressionAst";
 import type {
   ScalarExpressionResolvedGeometryTarget,
   ScalarExpressionResolvedGeometryProperty,
@@ -87,6 +88,7 @@ interface TraversalState {
   cursor: number;
   readonly diagnostics: ScalarExpressionTypecheckDiagnostic[];
   readonly resolveChoiceLiteral?: ScalarExpressionTypecheckContext["resolveChoiceLiteral"];
+  readonly resolveLocalArgument?: ScalarExpressionTypecheckContext["resolveLocalArgument"];
   readonly localBindings: Map<string, { id: string; type: ScalarType } | { id: string; collectionValueType: import("../dsl/dslValueTypes").DslArrayValueType }>;
 }
 
@@ -491,6 +493,22 @@ const checkNode = (
     }
 
     case "reference": {
+      if (node.localArgumentDotSpan) {
+        const prior = state.resolveLocalArgument?.(node.name, node.span);
+        if (prior?.type?.kind === "number") {
+          // The transparent group records the use span without turning the
+          // earlier subtree's external references into new source occurrences.
+          return {
+            kind: "group", span: node.span, expression: prior, type: prior.type, [inheritedCallLocalArgument]: true
+          } satisfies TypedScalarGroupExpressionNode;
+        }
+        addDiagnostic(state, {
+          code: "local-argument-unavailable",
+          span: node.span,
+          message: `先に記述された同じBezierの数値引数「${node.name}」を指定してください。`
+        });
+        return { kind: "noneLiteral", span: node.span, type: null };
+      }
       const local = state.localBindings.get(node.name);
       if (local) {
         if ("collectionValueType" in local) {
@@ -1105,6 +1123,7 @@ export const typecheckScalarExpression = (
     cursor: 0,
     diagnostics: [],
     resolveChoiceLiteral: context.resolveChoiceLiteral,
+    resolveLocalArgument: context.resolveLocalArgument,
     localBindings: new Map()
   };
   const typed = checkNode(ast, context.expectedType, state);

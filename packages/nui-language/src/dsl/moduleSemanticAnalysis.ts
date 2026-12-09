@@ -1,3 +1,4 @@
+import { bezierLocalArgumentParameter, containsCallLocalArgument, parseBezierLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
 import { knotSpans, knotField } from "./dslBezierKnots";
@@ -1649,7 +1650,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     bareResolver?: (reference: { name: string; span: DslSpan }) => ReferenceResolution | null,
     geometryPropertyResolver?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution,
     geometryBuiltinResolver?: ModuleGeometryBuiltinReferenceResolver,
-    expectedTypeRelatedSources: readonly DiagnosticRelatedSource[] = []
+    expectedTypeRelatedSources: readonly DiagnosticRelatedSource[] = [],
+    earlierBezierArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>
   ) => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const local: LocalDiagnostic[] = [];
@@ -1679,6 +1681,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ? (reference) => optionalMemberResolver.current!(statementIndex, ownerIndex, reference)
         : undefined,
       resolveGeometryBuiltin: geometryBuiltinResolver,
+      earlierBezierArguments,
       diagnostics: local
     });
     const statement = statements[statementIndex];
@@ -3989,6 +3992,25 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: "bezier" } }
         }));
       }
+      const authoredBezierArguments = invocation.args.filter(arg => arg.key && bezierLocalArgumentParameter(arg.key));
+      const checkedArguments = new Map<string, ModuleScalarExpressionSemantic | null>();
+      if (authoredBezierArguments.some(arg => containsCallLocalArgument(parseBezierLocalArgumentExpression(arg.value)))) {
+        const earlier = new Map<string, ModuleScalarExpressionSemantic>();
+        const unique = new Set(authoredBezierArguments.filter(arg =>
+          authoredBezierArguments.filter(other => other.key === arg.key).length === 1).map(arg => arg.key));
+        for (const arg of authoredBezierArguments) {
+          if (!arg.key || !unique.has(arg.key)) continue;
+          const checked = analyzeExpression(
+            statementIndex, ownerIndex, source.slice(arg.valueSpan.start, arg.valueSpan.end), arg.valueSpan, { kind: "number" },
+            options.scalarResolver ?? (reference => resolveSourceScalar(statementIndex, ownerIndex, reference.name, ownerIndex, reference.span)),
+            options.bareScalarResolver, geometryPropertyResolver, options.geometryBuiltinResolver, [], earlier
+          );
+          checkedArguments.set(arg.key, checked);
+          if (checked?.type?.kind === "number") earlier.set(arg.key, checked);
+        }
+      }
+      const bezierScalar = (arg: typeof startAngleArgument, fallback: string) =>
+        arg?.key && checkedArguments.has(arg.key) ? checkedArguments.get(arg.key) ?? null : scalar(arg, { kind: "number" }, fallback);
       const intermediates = knotSpans(source, intermediatesArgument?.valueSpan ?? { start: 0, end: 0 })?.map((record) => {
         const pointSpan = knotField(source, record, 0);
         const point = pointSpan
@@ -4021,10 +4043,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         span: { start: constructionSpan.start, end: initializerSpan.end },
         start: endpoint(startArgument),
         end: endpoint(endArgument),
-        startAngle: scalar(startAngleArgument, { kind: "number" }, "0"),
-        startLength: scalar(startLengthArgument, { kind: "number" }, "30"),
-        endAngle: scalar(endAngleArgument, { kind: "number" }, "0"),
-        endLength: scalar(endLengthArgument, { kind: "number" }, "30"),
+        startAngle: bezierScalar(startAngleArgument, "0"),
+        startLength: bezierScalar(startLengthArgument, "30"),
+        endAngle: bezierScalar(endAngleArgument, "0"),
+        endLength: bezierScalar(endLengthArgument, "30"),
         intermediates
       };
     }

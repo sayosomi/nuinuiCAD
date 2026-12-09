@@ -1,3 +1,4 @@
+import { bezierLocalArgumentParameter, containsCallLocalArgument, parseBezierLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
@@ -650,7 +651,24 @@ export const applyArgs = (
         ) {
           break;
         }
-        if (parameterKey !== "condition" && rejectUntypedNumericExpression(value, scanned.valueSpan)) break;
+        const inspected = value.includes(".") ? parseBezierLocalArgumentExpression(value) : null;
+        const usesLocalArgument = inspected && containsCallLocalArgument(inspected);
+        const admitsLocalArgument = next.type === "bezierCurve" && scanned.key &&
+          bezierLocalArgumentParameter(scanned.key) === parameterKey;
+        if (usesLocalArgument && !admitsLocalArgument) {
+          const relative = (inspected.ast && collectScalarExpressionReferences(inspected.ast, { includeCallLocalArguments: true })
+            .find(reference => reference.callLocalArgument)?.span) ?? inspected.diagnostics[0]?.span;
+          const span = relative
+            ? { start: scanned.valueSpan.start + relative.start, end: scanned.valueSpan.start + relative.end }
+            : scanned.valueSpan;
+          diagnostics.push({
+            ...diagnostic(resolvers.line, "同じBezierの数値引数内でのみ .name を参照できます。", "local-argument-unavailable"),
+            column: span.start + 1, logicalSpan: span
+          });
+          break;
+        }
+        if (parameterKey !== "condition" && !usesLocalArgument &&
+            rejectUntypedNumericExpression(value, scanned.valueSpan)) break;
         next = setParameterValue(next, parameterKey, numeric(value));
         break;
       }

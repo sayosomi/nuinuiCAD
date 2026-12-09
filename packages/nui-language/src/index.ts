@@ -13,6 +13,7 @@ export * from "./dsl/dslDefinitionQuery";
 export * from "./dsl/dslReferencesQuery";
 export * from "./dsl/dslRenameQuery";
 export * from "./dsl/dslHoverQuery";
+export { mayHaveDslLocalArgumentAt } from "./dsl/dslLocalArgumentQueries";
 export * from "./dsl/dslNavigationQuery";
 export * from "./dsl/dslCanvasRevealQuery";
 export * from "./dsl/dslRevealRuntimeProjection";
