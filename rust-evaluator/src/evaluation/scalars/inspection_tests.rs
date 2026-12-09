@@ -249,3 +249,96 @@ fn ordinary_geometry_call_rejects_unproved_carriers_and_does_not_expose_operands
         );
     }
 }
+
+#[test]
+fn coordinate_and_declaration_descriptors_are_closed_and_disjoint() {
+    use super::inspection::DrawableNumericInspectionSelector;
+    let descriptor = json!({
+        "ownerKind":"drawableNumeric", "mode":"ordinary", "elementId":"point-1", "parameterKey":"x",
+        "rootSpan":{"start":0,"end":5}, "targetSpan":{"start":0,"end":1}, "targetPath":[{"role":"left"}]
+    });
+    let accepted = DrawableNumericInspectionSelector::parse(&descriptor).unwrap();
+    assert_eq!(accepted.element_id, "point-1");
+    assert_eq!(accepted.parameter_key(), "x");
+    assert_eq!(accepted.unavailable().unwrap()["selector"], descriptor);
+    assert!(InspectionSelector::parse(&descriptor).is_none());
+    let mut invalid = descriptor.clone();
+    invalid["bindingId"] = json!("invented");
+    assert!(DrawableNumericInspectionSelector::parse(&invalid).is_none());
+    invalid = descriptor.clone();
+    invalid["parameterKey"] = json!("radius");
+    assert!(DrawableNumericInspectionSelector::parse(&invalid).is_none());
+    invalid = descriptor;
+    invalid["targetPath"] = json!([{"role":"left", "ignored": 0}]);
+    assert!(DrawableNumericInspectionSelector::parse(&invalid).is_none());
+}
+
+#[test]
+fn coordinate_literal_is_a_closed_empty_route_with_one_finite_row() {
+    use super::inspection::DrawableNumericInspectionSelector;
+    let address = json!({
+        "ownerKind":"drawableNumericLiteral", "mode":"ordinary", "elementId":"point-1", "parameterKey":"x",
+        "rootSpan":{"start":0,"end":4}, "targetSpan":{"start":0,"end":4}, "targetPath":[]
+    });
+    let parsed = DrawableNumericInspectionSelector::parse(&address).unwrap();
+    assert!(parsed.is_literal());
+    assert!(InspectionSelector::parse(&address).is_none());
+    assert_eq!(
+        parsed.literal_result(-2.5),
+        Some(
+            json!({ "selector": address, "status": "ok", "ownerRoot": {"kind":"number","value":-2.5},
+            "nodes":[{"path":[],"span":{"start":0,"end":4},"value":{"kind":"number","value":-2.5}}] })
+        )
+    );
+    assert!(parsed.literal_result(f64::INFINITY).is_none());
+    let mut wrong = address.clone();
+    wrong["targetPath"] = json!([{"role":"left"}]);
+    assert!(DrawableNumericInspectionSelector::parse(&wrong).is_none());
+    wrong = address;
+    wrong["targetSpan"]["end"] = json!(3);
+    assert!(DrawableNumericInspectionSelector::parse(&wrong).is_none());
+}
+
+#[test]
+fn flat_numeric_descriptors_check_type_active_placement_and_actual_literal_field() {
+    use super::inspection::DrawableNumericInspectionSelector;
+    let mut address = json!({
+        "ownerKind":"drawableNumeric", "mode":"ordinary", "elementId":"point-1", "parameterKey":"distance",
+        "rootSpan":{"start":0,"end":5}, "targetSpan":{"start":0,"end":5}, "targetPath":[]
+    });
+    let distance = DrawableNumericInspectionSelector::parse(&address).unwrap();
+    assert_eq!(
+        distance.terminal_kind(&json!({"type":"polarOffsetPoint"})),
+        Some("point")
+    );
+    assert_eq!(
+        distance.terminal_kind(
+            &json!({"type":"divisionPoint","placement":{"kind":"distance","value":5}})
+        ),
+        Some("point")
+    );
+    assert!(distance
+        .terminal_kind(&json!({"type":"divisionPoint","placement":{"kind":"ratio","value":0.5}}))
+        .is_none());
+    assert!(distance
+        .terminal_kind(&json!({"type":"freePoint"}))
+        .is_none());
+    address["ownerKind"] = json!("drawableNumericLiteral");
+    let literal = DrawableNumericInspectionSelector::parse(&address).unwrap();
+    assert!(literal.matches_finite_literal_slot(
+        &json!({"type":"divisionPoint","placement":{"kind":"distance","value":5}})
+    ));
+    assert!(!literal.matches_finite_literal_slot(
+        &json!({"type":"divisionPoint","placement":{"kind":"ratio","value":0.5}})
+    ));
+    assert!(!literal.matches_finite_literal_slot(
+        &json!({"type":"polarOffsetPoint","distance":{"kind":"expression","expression":"5"}})
+    ));
+    address["ownerKind"] = json!("drawableNumeric");
+    address["parameterKey"] = json!("fontSize");
+    let size = DrawableNumericInspectionSelector::parse(&address).unwrap();
+    assert_eq!(size.terminal_kind(&json!({"type":"text"})), Some("text"));
+    assert!(size
+        .terminal_kind(&json!({"type":"polarOffsetPoint"}))
+        .is_none());
+}

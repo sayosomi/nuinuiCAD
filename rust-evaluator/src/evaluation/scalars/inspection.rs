@@ -117,6 +117,179 @@ pub(crate) struct InspectionSelector {
     target_span: Span,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum DrawableNumericOwnerKind {
+    DrawableNumeric,
+    DrawableNumericLiteral,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum DrawableNumericKey {
+    X,
+    Y,
+    AngleDeg,
+    Distance,
+    Ratio,
+    FontSize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct DrawableNumericInspectionSelector {
+    owner_kind: DrawableNumericOwnerKind,
+    pub(crate) mode: InspectionMode,
+    pub(crate) element_id: String,
+    parameter_key: DrawableNumericKey,
+    root_span: Span,
+    target_path: Vec<Role>,
+    target_span: Span,
+}
+
+impl DrawableNumericInspectionSelector {
+    pub(crate) fn parameter_key(&self) -> &'static str {
+        match self.parameter_key {
+            DrawableNumericKey::X => "x",
+            DrawableNumericKey::Y => "y",
+            DrawableNumericKey::AngleDeg => "angleDeg",
+            DrawableNumericKey::Distance => "distance",
+            DrawableNumericKey::Ratio => "ratio",
+            DrawableNumericKey::FontSize => "fontSize",
+        }
+    }
+
+    pub(crate) fn is_literal(&self) -> bool {
+        matches!(
+            self.owner_kind,
+            DrawableNumericOwnerKind::DrawableNumericLiteral
+        )
+    }
+
+    pub(crate) fn owner_is_ordinary(&self, state: &EvaluationState) -> bool {
+        drawable_provenance(state)(&self.element_id)
+    }
+
+    pub(crate) fn terminal_kind(&self, element: &Value) -> Option<&'static str> {
+        let key = self.parameter_key();
+        match (element_type(element)?, key) {
+            ("freePoint", "x" | "y") | ("polarOffsetPoint", "angleDeg" | "distance") => {
+                Some("point")
+            }
+            ("divisionPoint", "ratio" | "distance")
+                if element.pointer("/placement/kind").and_then(Value::as_str) == Some(key) =>
+            {
+                Some("point")
+            }
+            ("text", "fontSize" | "angleDeg") => Some("text"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn parse(input: &Value) -> Option<Self> {
+        let fields = input.as_object()?;
+        if fields.len() != 7
+            || !matches!(
+                fields.get("ownerKind")?.as_str()?,
+                "drawableNumeric" | "drawableNumericLiteral"
+            )
+        {
+            return None;
+        }
+        let id = fields.get("elementId")?.as_str()?;
+        if id.is_empty() || id.len() > MAX_BYTES {
+            return None;
+        }
+        let route = fields.get("targetPath")?.as_array()?;
+        if route.len() >= MAX_NODES {
+            return None;
+        }
+        let mut path = 2;
+        for (index, raw) in route.iter().enumerate() {
+            path = append_role_bound(path, Role::from_closed_json(raw)?, index > 0)?;
+            if path > MAX_BYTES {
+                return None;
+            }
+        }
+        let selector = Self::deserialize(input).ok()?;
+        if selector.root_span.end as u64 > MAX_SAFE_INTEGER
+            || !selector.root_span.contains(selector.target_span)
+            || selector.is_literal()
+                && (selector.root_span.start != 0
+                    || selector.root_span != selector.target_span
+                    || !selector.target_path.is_empty())
+            || selector.bound()? > MAX_BYTES
+        {
+            return None;
+        }
+        (serde_json::to_vec(&selector).ok()?.len() <= MAX_BYTES).then_some(selector)
+    }
+
+    fn bound(&self) -> Option<usize> {
+        let path = self
+            .target_path
+            .iter()
+            .enumerate()
+            .try_fold(2, |bytes, (index, role)| {
+                append_role_bound(bytes, *role, index > 0)
+            })?;
+        object_bound(&[
+            ("mode", string_bound("ordinary")?),
+            (
+                "ownerKind",
+                string_bound(if self.is_literal() {
+                    "drawableNumericLiteral"
+                } else {
+                    "drawableNumeric"
+                })?,
+            ),
+            ("elementId", string_bound(&self.element_id)?),
+            ("parameterKey", string_bound(self.parameter_key())?),
+            ("rootSpan", span_bound()?),
+            ("targetSpan", span_bound()?),
+            ("targetPath", path),
+        ])
+    }
+
+    pub(crate) fn matches_finite_literal_slot(&self, element: &Value) -> bool {
+        if !self.is_literal() || self.terminal_kind(element).is_none() {
+            return false;
+        }
+        let slot = if element_type(element) == Some("divisionPoint") {
+            element.pointer("/placement/value")
+        } else {
+            element.get(self.parameter_key())
+        };
+        slot.and_then(Value::as_f64).is_some_and(f64::is_finite)
+    }
+
+    pub(crate) fn literal_result(&self, applied: f64) -> Option<Value> {
+        if !self.is_literal() || !applied.is_finite() || self.bound()?.checked_add(256)? > MAX_BYTES
+        {
+            return None;
+        }
+        let value = json!({ "kind": "number", "value": applied });
+        let result = json!({
+            "selector": self, "status": "ok", "ownerRoot": value,
+            "nodes": [{ "path": [], "span": self.root_span, "value": value }]
+        });
+        (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
+    }
+
+    pub(crate) fn unavailable(&self) -> Option<Value> {
+        if object_bound(&[
+            ("selector", self.bound()?),
+            ("status", string_bound("unavailable")?),
+            ("reason", string_bound("not-provable")?),
+        ])? > MAX_BYTES
+        {
+            return None;
+        }
+        let result = json!({ "selector": self, "status": "unavailable", "reason": "not-provable" });
+        (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
+    }
+}
+
 fn string_bound(value: &str) -> Option<usize> {
     2usize.checked_add(value.encode_utf16().count().checked_mul(6)?)
 }
@@ -453,6 +626,41 @@ fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> boo
     }
 }
 
+fn is_static_drawable_numeric_node(node: &Node) -> bool {
+    match node {
+        Node::GeometryProperty {
+            element_id,
+            property,
+            geometry_value_occurrence,
+            ..
+        } => {
+            !element_id.is_empty()
+                && matches!(property.as_str(), "x" | "y" | "length")
+                && geometry_value_occurrence.is_none()
+        }
+        Node::Call { name, args, .. }
+            if args
+                .iter()
+                .any(|arg| !matches!(arg, TypedBuiltinArgument::Scalar { .. })) =>
+        {
+            matches!(name.as_str(), "distance" | "angle")
+                && args.iter().all(|argument| match argument {
+                    TypedBuiltinArgument::Scalar { .. } => true,
+                    TypedBuiltinArgument::GeometryReference {
+                        target: Some(target),
+                        ..
+                    }
+                    | TypedBuiltinArgument::GeometryEndpoint {
+                        target: Some(target),
+                        ..
+                    } => target.geometry_value_occurrence.is_none(),
+                    _ => false,
+                })
+        }
+        _ => true,
+    }
+}
+
 fn shape(node: &Node, ordinary_numeric: bool) -> Option<NodeShape<'_>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
@@ -700,12 +908,50 @@ impl InspectionFrame {
     pub(super) fn with_drawable_proof(
         selector: &InspectionSelector,
         root: &Node,
+        prove_drawable: impl FnMut(&str) -> bool,
+    ) -> Option<Self> {
+        Self::with_address(
+            selector.root_span,
+            &selector.target_path,
+            selector.target_span,
+            root,
+            prove_drawable,
+            false,
+        )
+    }
+
+    pub(crate) fn for_drawable_numeric(
+        selector: &DrawableNumericInspectionSelector,
+        root: &Node,
+        state: &EvaluationState,
+    ) -> Option<Self> {
+        if super::expression_evaluator::static_expression_type(root) != Some(ScalarType::Number)
+            || !drawable_provenance(state)(&selector.element_id)
+        {
+            return None;
+        }
+        Self::with_address(
+            selector.root_span,
+            &selector.target_path,
+            selector.target_span,
+            root,
+            drawable_provenance(state),
+            true,
+        )
+    }
+
+    fn with_address(
+        root_span: Span,
+        target_path: &[Role],
+        target_span: Span,
+        root: &Node,
         mut prove_drawable: impl FnMut(&str) -> bool,
+        static_drawable_only: bool,
     ) -> Option<Self> {
         let ordinary_numeric =
             super::expression_evaluator::static_expression_type(root) == Some(ScalarType::Number);
         let (span, _, _) = shape(root, ordinary_numeric)?;
-        if span != selector.root_span {
+        if span != root_span {
             return None;
         }
         let root_key = identity(root);
@@ -715,7 +961,8 @@ impl InspectionFrame {
         let mut static_bytes = 0usize;
         while let Some((node, parent)) = pending.pop() {
             let (span, ty, children) = shape(node, ordinary_numeric)?;
-            if !parent.contains(span)
+            if static_drawable_only && !is_static_drawable_numeric_node(node)
+                || !parent.contains(span)
                 || ordinary_numeric && !geometry_provenance(node, &mut prove_drawable)
                 || control_witnesses.contains_key(&identity(node))
                 || nodes.len() + control_witnesses.len() + pending.len() + children.len()
@@ -799,7 +1046,7 @@ impl InspectionFrame {
             }
         }
         let mut target = root_key;
-        for role in &selector.target_path {
+        for role in target_path {
             target = nodes
                 .get(&target)?
                 .children
@@ -807,7 +1054,7 @@ impl InspectionFrame {
                 .find(|(step, _)| step == role)?
                 .1;
         }
-        if nodes.get(&target)?.span != selector.target_span {
+        if nodes.get(&target)?.span != target_span {
             return None;
         }
         #[cfg(test)]
@@ -882,9 +1129,30 @@ impl InspectionFrame {
         selector: &InspectionSelector,
         published_owner: &Value,
     ) -> Option<Value> {
+        self.result_for(selector, selector.bound()?, published_owner)
+    }
+
+    pub(crate) fn drawable_numeric_result(
+        &self,
+        selector: &DrawableNumericInspectionSelector,
+        applied: f64,
+    ) -> Option<Value> {
+        if !applied.is_finite() {
+            return None;
+        }
+        let published = json!({"status":"ok", "type":{"kind":"number"}, "value":{"kind":"number", "value": applied}});
+        self.result_for(selector, selector.bound()?, &published)
+    }
+
+    fn result_for(
+        &self,
+        selector: &impl Serialize,
+        selector_bytes: usize,
+        published_owner: &Value,
+    ) -> Option<Value> {
         let owner = self.nodes.get(&self.root)?.value.as_ref()?;
         let mut bytes = object_bound(&[
-            ("selector", selector.bound()?),
+            ("selector", selector_bytes),
             ("status", string_bound("ok")?),
             ("ownerRoot", value_bound(owner)?),
             ("nodes", 2),

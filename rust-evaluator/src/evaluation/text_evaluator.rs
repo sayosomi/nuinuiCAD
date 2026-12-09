@@ -7,6 +7,7 @@ use super::point_anchor::point_anchor_or_error;
 use super::scalars::{ScalarDocumentBindingResolver, ValidatedTextTemplate};
 use super::text_template_runtime::resolve_text_template;
 use super::types::{element_id, element_name, insert_geometry, ElementId, EvaluationState};
+use super::{observe_literal_numeric, LiteralNumericObserver};
 
 pub(crate) fn text_number(value: f64) -> String {
     if (value - value.round()).abs() < 0.000_000_001 {
@@ -136,6 +137,7 @@ pub(crate) fn evaluate_text(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     template_context: TextTemplateContext,
     state: &mut EvaluationState,
+    literal_observer: Option<LiteralNumericObserver<'_>>,
 ) {
     let Some(font_size) = evaluate_numeric_or_push(
         element.get("fontSize").unwrap_or(&Value::Null),
@@ -237,6 +239,12 @@ pub(crate) fn evaluate_text(
             "angleDeg": angle_deg
         }),
     );
+    if let Some(observer) = literal_observer {
+        observe_literal_numeric(
+            observer,
+            &[("fontSize", font_size), ("angleDeg", angle_deg)],
+        );
+    }
 }
 
 #[cfg(test)]

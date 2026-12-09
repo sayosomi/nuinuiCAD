@@ -1,5 +1,6 @@
+import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
-import { createScalarInspectionCapture, isScalarInspectionSelector } from "../scalars/scalarInspection";
+import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
 import type {
   CadElement,
@@ -681,6 +682,7 @@ export const evaluateElements = (
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
+  let publishedDrawableInspection: ScalarEvaluation | undefined;
   const linearMutationResolver = linearMutationEnabled
     ? createDocumentLinearScalarBindingResolver(
         options.bindingVersions!,
@@ -688,7 +690,7 @@ export const evaluateElements = (
         options.scalarProgram?.collectionValues,
         options.typedDependencyGraph ? () => bindingVersionDependencyExecutionPositionById : undefined,
         () => earlyNumericDependencyVersionIds,
-        inspectionSelector?.mode === "ordered" ? inspection : undefined
+        inspectionSelector?.ownerKind === undefined && inspectionSelector?.mode === "ordered" ? inspection : undefined
     )
     : undefined;
   const knownConditionalMutationOwnerIds = new Set(
@@ -698,7 +700,7 @@ export const evaluateElements = (
   );
   const declarationResolver = !linearMutationResolver && options.scalarProgram
     ? createDocumentScalarBindingResolver(options.scalarProgram, geometryRuntime,
-        inspectionSelector?.mode === "ordinary" ? inspection : undefined)
+        inspectionSelector?.ownerKind === undefined && inspectionSelector?.mode === "ordinary" ? inspection : undefined)
     : undefined;
   const scalarBindingResolver = linearMutationResolver ?? declarationResolver;
   const propertyBindingEntriesByElementId = options.propertyBindingEntries
@@ -2452,6 +2454,12 @@ export const evaluateElements = (
     effectiveEnabledIds.add(element.id);
 
     const sourceElementId = (sourceElement ?? element).id;
+    const selectedCoordinate = inspectionSelector?.ownerKind !== undefined &&
+      inspectionSelector.elementId === element.id &&
+      inspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
+      acceptsDrawableNumericInspectionKey(element, inspectionSelector.parameterKey) &&
+      !sourceElement && !ancestorOccurrencePath.length && inspection?.beginDrawableAttempt(element.id)
+      ? inspectionSelector : undefined;
     const unavailableModulePrerequisite = unavailableModulePrerequisiteForElement(sourceElementId);
     if (unavailableModulePrerequisite) {
       if (unavailableModulePrerequisite.failed) failedElementIds.add(element.id);
@@ -2490,7 +2498,18 @@ export const evaluateElements = (
         result.value.kind === "boolean" && result.value.value);
     }
 
+    let inspectedCoordinate: { frame: ScalarInspectionFrame; value: ScalarEvaluation } | undefined;
+    let inspectedLiteral: number | undefined;
+    const inspectionErrorCount = selectedCoordinate ? errors.length : undefined;
+    const previousInspectedGeometry = selectedCoordinate ? computedGeometry.get(element.id) : undefined;
     const numericEntriesForElement = numericBindingEntriesByElementId?.get((sourceElement ?? element).id);
+    const rawLiteralSlot = selectedCoordinate?.ownerKind === "drawableNumericLiteral"
+      ? getParameterValue(element, selectedCoordinate.parameterKey) : undefined;
+    const canObserveLiteral = selectedCoordinate?.ownerKind === "drawableNumericLiteral" &&
+      typeof rawLiteralSlot === "number" && Number.isFinite(rawLiteralSlot) &&
+      !numericEntriesForElement?.some(entry => entry.parameterKey === selectedCoordinate.parameterKey) &&
+      inspection?.canObserveLiteral();
+
     if (numericEntriesForElement?.length && !hasFailedGeometryPrerequisite((sourceElement ?? element).id)) {
       const numericSourceId = (sourceElement ?? element).id;
       const numericSourceOrder = options.scalarExecutionPositionByElementId?.get(numericSourceId) ??
@@ -2515,7 +2534,12 @@ export const evaluateElements = (
         runtimeElements,
         collectionLookupsForEvaluation(numericSourceOrder ?? sourceOrder),
         sourceElement,
-        geometryRuntime.serviceGeometryDemand
+        geometryRuntime.serviceGeometryDemand,
+        selectedCoordinate?.ownerKind === "drawableNumeric" && inspection ? {
+          key: selectedCoordinate.parameterKey,
+          capture: inspection,
+          applied: (frame, value) => { inspectedCoordinate = { frame, value }; }
+        } : undefined
       );
       if (!materialized.ok) {
         errors.push(...materialized.errors);
@@ -3304,6 +3328,12 @@ export const evaluateElements = (
       disabledByGroupId,
       localVariables,
       elements: runtimeElements,
+      ...(selectedCoordinate?.ownerKind === "drawableNumericLiteral" && canObserveLiteral
+        ? { observeLiteralNumericParameter: {
+            key: selectedCoordinate.parameterKey,
+            applied: (value: number) => { inspectedLiteral = value; }
+          } }
+        : {}),
       ...(materializedGeometryInputTargets
         ? { geometryInputTargets: materializedGeometryInputTargets }
         : {}),
@@ -3317,6 +3347,19 @@ export const evaluateElements = (
       // consumers. Disabled and inactive descendants use their existing
       // terminal paths above.
       computedGeometry.delete(elementToEvaluate.id);
+    }
+    if ((inspectedCoordinate || inspectedLiteral !== undefined) && errors.length === inspectionErrorCount) {
+      const geometry = computedGeometry.get(elementToEvaluate.id);
+      if (geometry && geometry.kind === (elementToEvaluate.type === "text" ? "text" : "point") &&
+          geometry !== previousInspectedGeometry) {
+        if (inspectedCoordinate) {
+          inspection?.accept(inspectedCoordinate.frame, true);
+          publishedDrawableInspection = inspectedCoordinate.value;
+        } else if (inspectedLiteral !== undefined) {
+          publishedDrawableInspection = { status: "ok", type: { kind: "number" },
+            value: { kind: "number", value: inspectedLiteral } };
+        }
+      }
     }
     if (mutationTargetIds.length > 0 && errors.length === errorCountBeforeElementEvaluation) {
       geometryMutationExecutions.push({
@@ -4310,7 +4353,9 @@ export const evaluateElements = (
     : undefined;
 
   let inspectionResult;
-  if (inspection && inspectionSelector) {
+  if (inspection && inspectionSelector?.ownerKind !== undefined) {
+    inspectionResult = inspection.result(publishedDrawableInspection);
+  } else if (inspection && inspectionSelector?.ownerKind === undefined && inspectionSelector) {
     const binding = publishedComputedScalarBindings?.get(inspectionSelector.bindingId);
     if (inspectionSelector.mode === "ordinary") {
       inspectionResult = inspection.result(!linearMutationEnabled ? binding : undefined);

@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value};
 
 use super::errors::geometry_error;
-use super::scalar_expression_runtime::evaluate_document_typed_expression_with_geometry_demands;
+use super::scalar_expression_runtime::evaluate_document_typed_expression_with_optional_observer;
+use super::scalars::inspection::{DrawableNumericInspectionSelector, InspectionFrame};
 use super::scalars::{
     declared_scalar_expression_type, validate_typed_expression_payload,
     ScalarDocumentBindingResolver, ScalarEvaluation, ScalarEvaluationErrorContext, ScalarType,
@@ -650,6 +651,49 @@ pub(crate) fn apply_numeric_bindings_in_frame(
     state: &mut EvaluationState,
     geometry_element_ids: Option<&HashMap<String, String>>,
 ) -> Result<Value, Vec<DependencyError>> {
+    apply_numeric_bindings_with_inspection(
+        element,
+        entries,
+        resolver,
+        current_source_order,
+        state,
+        geometry_element_ids,
+        None,
+    )
+}
+
+pub(crate) fn apply_numeric_bindings_for_drawable_inspection(
+    element: &Value,
+    entries: Option<&Vec<ValidatedNumericBinding>>,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    current_source_order: Option<usize>,
+    state: &mut EvaluationState,
+    selector: &DrawableNumericInspectionSelector,
+    observed: &mut Option<(InspectionFrame, f64)>,
+) -> Result<Value, Vec<DependencyError>> {
+    apply_numeric_bindings_with_inspection(
+        element,
+        entries,
+        resolver,
+        current_source_order,
+        state,
+        None,
+        Some((selector, observed)),
+    )
+}
+
+fn apply_numeric_bindings_with_inspection(
+    element: &Value,
+    entries: Option<&Vec<ValidatedNumericBinding>>,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    current_source_order: Option<usize>,
+    state: &mut EvaluationState,
+    geometry_element_ids: Option<&HashMap<String, String>>,
+    mut inspection: Option<(
+        &DrawableNumericInspectionSelector,
+        &mut Option<(InspectionFrame, f64)>,
+    )>,
+) -> Result<Value, Vec<DependencyError>> {
     let Some(entries) = entries else {
         return Ok(element.clone());
     };
@@ -678,12 +722,20 @@ pub(crate) fn apply_numeric_bindings_in_frame(
             return Err(errors);
         }
         if let Some(expression) = entry.typed_expression.as_ref() {
-            let evaluation = evaluate_document_typed_expression_with_geometry_demands(
+            let mut frame = inspection.as_ref().and_then(|(selector, _)| {
+                (selector.element_id == entry.element_id
+                    && selector.parameter_key() == entry.parameter_key
+                    && selector.terminal_kind(&materialized).is_some())
+                .then(|| InspectionFrame::for_drawable_numeric(selector, expression, state))
+                .flatten()
+            });
+            let evaluation = evaluate_document_typed_expression_with_optional_observer(
                 expression,
                 resolver,
                 state,
                 current_source_order.map(|order| order as f64),
                 geometry_element_ids,
+                frame.as_mut(),
             );
             let value = match evaluation {
                 ScalarEvaluation::Ok {
@@ -702,6 +754,14 @@ pub(crate) fn apply_numeric_bindings_in_frame(
                 return Err(errors);
             };
             *target = Value::from(value);
+            if let (Some(frame), Some((_, observed))) = (frame, inspection.as_mut()) {
+                if target
+                    .as_f64()
+                    .is_some_and(|actual| actual.to_bits() == value.to_bits())
+                {
+                    **observed = Some((frame, value));
+                }
+            }
             continue;
         }
         let mut expression = current.to_owned();

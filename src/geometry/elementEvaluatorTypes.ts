@@ -6,7 +6,7 @@ import type {
   EvaluationWarning
 } from "../types/geometry";
 import type { GeometryInputTarget } from "../types/geometry";
-import type { BindingId } from "@nuinuicad/nui-language";
+import type { BindingId, DrawableNumericInspectionKey } from "@nuinuicad/nui-language";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import type { TextTemplateAst } from "@nuinuicad/nui-language";
 import type { ComputedGeometryValueEntry } from "./evaluationTypes";
@@ -20,6 +20,7 @@ export type LocalVariableEvaluation = {
 
 export type ElementEvaluationContext = {
   computedGeometry: Map<ElementId, ComputedGeometry>;
+  observeLiteralNumericParameter?: { key: DrawableNumericInspectionKey; applied: (value: number) => void };
   resolveGeometrySnapshot?: (
     elementId: ElementId,
     stagePath?: readonly string[]

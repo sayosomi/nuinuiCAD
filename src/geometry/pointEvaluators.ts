@@ -84,6 +84,9 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
           name: element.name,
           ...structural
         });
+        const observer = context.observeLiteralNumericParameter;
+        if (observer?.key === "x") observer.applied(x);
+        if (observer?.key === "y") observer.applied(y);
         break;
       }
       case "offsetPoint": {
@@ -145,6 +148,9 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
           name: element.name,
           ...end
         });
+        const observer = context.observeLiteralNumericParameter;
+        if (observer?.key === "angleDeg") observer.applied(angleDeg);
+        if (observer?.key === "distance") observer.applied(distance);
         break;
       }
       case "divisionPoint": {
@@ -177,6 +183,8 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
             x: point.x,
             y: point.y
           });
+          const observer = context.observeLiteralNumericParameter;
+          if (observer?.key === "distance") observer.applied(distance);
           break;
         }
 
@@ -192,6 +200,8 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
           x: point.x,
           y: point.y
         });
+        const observer = context.observeLiteralNumericParameter;
+        if (observer?.key === "ratio") observer.applied(ratio);
         break;
       }
       case "lineDivisionPoint": {

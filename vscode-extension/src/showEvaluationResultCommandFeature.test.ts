@@ -614,3 +614,101 @@ it.each([
     expect(pickers[0]?.items.map(item => item.label)).toEqual([expected]);
   }
 });
+
+it.each([false, true])("#2148 shows authored coordinate expression rows and copies only the selected value (ordered=%s)", async ordered => {
+  const point = "point P = coordinate(x: n + 3, y: n * 4)";
+  const lines = ["nui 1", "const n: number = 2", ...(ordered
+    ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}"] : []), point];
+  const { fixture, run, pickers, request } = setup(lines.join("\n"));
+  fixture.editor.selection.active = { line: lines.length - 1, character: point.indexOf("*") };
+  expect(request).not.toHaveBeenCalled();
+  await run();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+    ownerKind: "drawableNumeric", mode: ordered ? "ordered" : "ordinary", parameterKey: "y"
+  });
+  expect(pickers[0]?.items.map(row => row.label)).toEqual(["8", "2", "4"]);
+  expect(pickers[0]?.items[0]?.description).toBe("n * 4");
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledWith("8");
+});
+
+it("#2148 refuses an echoed result for a different axis, even if it evaluates equally", async () => {
+  const point = "point P = coordinate(x: n + 3, y: n + 3)";
+  const { fixture, run, request, payload, pickers } = setup(`nui 1\nconst n: number = 2\n${point}`);
+  fixture.editor.selection.active = { line: 2, character: point.indexOf("+") };
+  request.mockImplementationOnce(async input => {
+    const original = payload(input);
+    const result = original.inspectionResult;
+    if (result?.status !== "ok" || result.selector.ownerKind !== "drawableNumeric") throw new Error("Missing current coordinate result");
+    return { ...original, inspectionResult: { ...result, selector: { ...result.selector, parameterKey: "y" } } };
+  });
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers[0]?.items.some(row => row.label === "5")).toBe(false);
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it("#2148 shows the one true coordinate literal result and copies its value, not authored spelling", async () => {
+  const point = "point P = coordinate(x: 1e2, y: -2.5)";
+  const { fixture, run, pickers, request } = setup("nui 1\n" + point);
+  fixture.editor.selection.active = { line: 1, character: point.indexOf("1e2") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+    ownerKind: "drawableNumericLiteral", parameterKey: "x", targetPath: []
+  });
+  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["100", "1e2"]]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("100");
+});
+
+it("#2148 displays and copies the applied label size rather than label text", async () => {
+  const label = 'text L = label(text: "probe", anchor: A, size: n * 3)';
+  const { fixture, run, pickers, request } = setup(["nui 1", "const n: number = 2",
+    "point A = coordinate(x: 0, y: 0)", label].join("\n"));
+  fixture.editor.selection.active = { line: 3, character: label.indexOf("*") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+    ownerKind: "drawableNumeric", parameterKey: "fontSize", targetPath: []
+  });
+  expect(pickers[0]?.items.map(row => row.label)).toEqual(["6", "2", "3"]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("6");
+});
+
+it("#2148 shows the static property leaf rather than the receiving drawable or the outer sum", async () => {
+  const point = "point C = coordinate(x: offset + AB.length, y: 0)";
+  const { fixture, run, pickers, request } = setup(["nui 1", "const offset: number = 2",
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)",
+    "line AB = segment(start: A, end: B)", point].join("\n"));
+  fixture.editor.selection.active = { line: 5, character: point.indexOf("length") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+    ownerKind: "drawableNumeric", parameterKey: "x", targetPath: [{ role: "right" }]
+  });
+  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["5", "AB.length"]]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("5");
+});
+
+it("#2148 reads the applied flat label literal and copies a single numeric row", async () => {
+  const label = 'text L = label(text: "probe", anchor: A, size: 6, angleDeg: -30)';
+  const { fixture, run, pickers, request } = setup(["nui 1", "point A = coordinate(x: 0, y: 0)", label].join("\n"));
+  fixture.editor.selection.active = { line: 2, character: label.indexOf("-30") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+    ownerKind: "drawableNumericLiteral", parameterKey: "angleDeg", targetPath: []
+  });
+  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["-30", "-30"]]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("-30");
+});

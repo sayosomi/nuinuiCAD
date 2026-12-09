@@ -3,7 +3,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
-import type { SourceSnapshot } from "@nuinuicad/nui-language";
+import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, type SourceSnapshot } from "@nuinuicad/nui-language";
 import {
   createLanguageAnalysisSession,
   currentCompiledSemanticSnapshotFor,
@@ -274,4 +274,217 @@ describe("VS Code current runtime evaluation service", () => {
     }))).toBeUndefined();
     expect(scalarRequestRust).toHaveBeenCalledTimes(1);
   });
+});
+
+
+it("#2148 rejects stale slot or subtree proof before dispatching an evaluator", async () => {
+  const source = "nui 1\nconst n: number = 2\npoint A = coordinate(x: n + 3, y: 7)\n";
+  const session = createLanguageAnalysisSession(source);
+  const request = requestFor({ session, source, sourceRevision: session.getSourceRevision() });
+  const semantic = session.runtimeEvaluationSnapshot()!;
+  const selector = queryDslDrawableNumericEvaluationResult(semantic.compiled, {
+    line: 2, character: source.split("\n")[2]!.indexOf("+")
+  })!.selector;
+  expect(selector.parameterKey).toBe("x");
+  const rust = vi.fn();
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: rust } as never, isDocumentCurrent: () => true
+  });
+  for (const inspectionSelector of [
+    { ...selector, parameterKey: "y" as const },
+    { ...selector, elementId: "another-document" },
+    { ...selector, targetSpan: { start: 1, end: 4 } },
+    { ...selector, targetPath: [{ role: "argument" as const, index: 0 }] }
+  ]) {
+    expect(await service.evaluateCurrent({ ...request, inspectionSelector })).toBeUndefined();
+  }
+  expect(rust).not.toHaveBeenCalled();
+  service.dispose();
+});
+
+it.each([false, true])("#2148 dispatches one exact typed coordinate through the real Host service (ordered=%s)", async ordered => {
+  const lines = [
+    "nui 1", "const n: number = 2",
+    ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"] : []),
+    "point A = coordinate(x: n + 3, y: n * 4)"
+  ];
+  const source = lines.join("\n");
+  const session = createLanguageAnalysisSession(source);
+  const request = requestFor({ session, source, sourceRevision: session.getSourceRevision() });
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  const line = lines.length - 1;
+  const x = queryDslDrawableNumericEvaluationResult(compiled, { line, character: lines[line]!.indexOf("+") })!.selector;
+  const y = queryDslDrawableNumericEvaluationResult(compiled, { line, character: lines[line]!.indexOf("*") })!.selector;
+  expect(x.mode).toBe(ordered ? "ordered" : "ordinary");
+  const payload = (inspectionSelector: typeof x) => evaluationResultToPayload(
+    evaluateElementsReference(compiled.document.elements, { ...options, inspectionSelector })
+  );
+
+  const inspect = async (rust: ReturnType<typeof vi.fn>) => {
+    const service = createNuiRuntimeEvaluationService({
+      rustProcessOwner: { get: () => ({ request: rust }) } as never,
+      isDocumentCurrent: () => true
+    });
+    try {
+      return await service.evaluateCurrent({ ...request, inspectionSelector: x });
+    } finally {
+      service.dispose();
+    }
+  };
+  const successful = vi.fn().mockResolvedValue(payload(x));
+  const snapshot = await inspect(successful);
+  expect(successful).toHaveBeenCalledTimes(1);
+  expect(successful.mock.calls[0]![0]).toMatchObject({ inspectionSelector: x });
+  expect(Boolean(successful.mock.calls[0]![0].scalarProgram)).toBe(!ordered);
+  expect(Boolean(successful.mock.calls[0]![0].bindingVersions)).toBe(ordered);
+  expect(snapshot).toMatchObject({ source: "rust", rustEligible: true,
+    evaluation: { inspectionResult: { selector: x, status: "ok", ownerRoot: { kind: "number", value: 5 } } } });
+
+  const wrongSlot = vi.fn().mockResolvedValue(payload(y));
+  expect(await inspect(wrongSlot)).toBeUndefined();
+  expect(wrongSlot).toHaveBeenCalledTimes(1);
+  const failure = vi.fn().mockRejectedValue(new Error("stdio unavailable"));
+  expect(await inspect(failure)).toBeUndefined();
+  expect(failure).toHaveBeenCalledTimes(1);
+});
+
+it.each(["no-program", "ordinary-program", "ordered"] as const)(
+  "#2148 dispatches a proved literal exactly once through the Host Rust route (%s)", async mode => {
+    const point = "point P = coordinate(x: -2.5, y: 0)";
+    const lines = ["nui 1",
+      ...(mode === "ordinary-program" ? ["const n: number = 2"] : []),
+      ...(mode === "ordered" ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+        "  next total = total + 1", "}"] : []),
+      point
+    ];
+    const source = lines.join("\n");
+    const session = createLanguageAnalysisSession(source);
+    const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+    const inspectionSelector = queryDslDrawableNumericLiteralEvaluationResult(compiled, {
+      line: lines.length - 1, character: point.indexOf("-2.5")
+    })!.selector;
+    const request = { ...requestFor({ session, source, sourceRevision: session.getSourceRevision() }), inspectionSelector };
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+    expect(!!options.scalarProgram).toBe(mode !== "no-program");
+    const payload = evaluationResultToPayload(evaluateElementsReference(compiled.document.elements, {
+      ...options, inspectionSelector
+    }));
+    const result = payload.inspectionResult;
+    if (result?.status !== "ok" || result.selector.ownerKind !== "drawableNumericLiteral") throw new Error("missing literal result");
+    const wrongEcho = { ...payload, inspectionResult: { ...result, selector: { ...result.selector, parameterKey: "y" } } };
+    const rust = vi.fn().mockResolvedValueOnce(payload).mockResolvedValueOnce(wrongEcho)
+      .mockRejectedValueOnce(new Error("stdio unavailable"));
+    const service = createNuiRuntimeEvaluationService({
+      rustProcessOwner: { get: () => ({ request: rust }) } as never, isDocumentCurrent: () => true
+    });
+    try {
+      expect(await service.evaluateCurrent({ ...request, inspectionSelector: { ...inspectionSelector, parameterKey: "y" } }))
+        .toBeUndefined();
+      expect(rust).not.toHaveBeenCalled();
+      expect(await service.evaluateCurrent(request)).toMatchObject({ source: "rust", evaluation: {
+        inspectionResult: { status: "ok", selector: inspectionSelector, ownerRoot: { kind: "number", value: -2.5 } }
+      } });
+      expect(rust).toHaveBeenCalledTimes(1);
+      expect(rust.mock.calls[0]?.[0]).toMatchObject({ inspectionSelector });
+      expect(Boolean(rust.mock.calls[0]?.[0].scalarProgram)).toBe(mode === "ordinary-program");
+      expect(Boolean(rust.mock.calls[0]?.[0].bindingVersions)).toBe(mode === "ordered");
+      service.invalidateDocument(request.documentKey);
+      expect(await service.evaluateCurrent(request)).toBeUndefined();
+      expect(rust).toHaveBeenCalledTimes(2);
+      service.invalidateDocument(request.documentKey);
+      expect(await service.evaluateCurrent(request)).toBeUndefined();
+      expect(rust).toHaveBeenCalledTimes(3);
+    } finally {
+      service.dispose();
+    }
+  }
+);
+
+it("#2148 sends only the active between key through the typed Host route", async () => {
+  const lines = ["nui 1", "const n: number = 2", "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 10, y: 0)", "point Q = between(start: A, end: B, ratio: n / 4)"];
+  const source = lines.join("\n");
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  const inspectionSelector = queryDslDrawableNumericEvaluationResult(compiled, {
+    line: 4, character: lines[4]!.indexOf("/")
+  })!.selector;
+  const request = { ...requestFor({ session, source, sourceRevision: session.getSourceRevision() }), inspectionSelector };
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  const result = evaluationResultToPayload(evaluateElementsReference(compiled.document.elements, { ...options, inspectionSelector }));
+  const rust = vi.fn().mockResolvedValue(result);
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: () => ({ request: rust }) } as never, isDocumentCurrent: () => true
+  });
+  try {
+    expect(await service.evaluateCurrent({ ...request, inspectionSelector: { ...inspectionSelector, parameterKey: "distance" } }))
+      .toBeUndefined();
+    expect(rust).not.toHaveBeenCalled();
+    expect(await service.evaluateCurrent(request)).toMatchObject({ source: "rust", evaluation: {
+      inspectionResult: { status: "ok", selector: inspectionSelector, ownerRoot: { kind: "number", value: 0.5 } }
+    } });
+    expect(rust).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ inspectionSelector }));
+  } finally {
+    service.dispose();
+  }
+});
+
+it("#2148 uses exactly one Host transport for the proven property and rejects edited Source before dispatch", async () => {
+  const point = "point C = coordinate(x: offset + AB.length, y: 0)";
+  const source = ["nui 1", "const offset: number = 2", "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 3, y: 4)", "line AB = segment(start: A, end: B)", point].join("\n");
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  const selector = queryDslDrawableNumericEvaluationResult(compiled, { line: 5, character: point.indexOf("length") })!.selector;
+  const req = { ...requestFor({ session, source, sourceRevision: session.getSourceRevision() }), inspectionSelector: selector };
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  const result = evaluationResultToPayload(evaluateElementsReference(compiled.document.elements, { ...options, inspectionSelector: selector }));
+  const rust = vi.fn().mockResolvedValue(result);
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: () => ({ request: rust }) } as never, isDocumentCurrent: () => true
+  });
+  try {
+    expect(await service.evaluateCurrent({ ...req, source: { ...req.source, normalizedSource: source.replace("AB.length", "AB.length + 1") } }))
+      .toBeUndefined();
+    expect(rust).not.toHaveBeenCalled();
+    expect(await service.evaluateCurrent(req)).toMatchObject({ source: "rust", evaluation: { inspectionResult: {
+      selector, status: "ok", ownerRoot: { kind: "number", value: 7 },
+      nodes: [{ path: [], value: { kind: "number", value: 5 } }]
+    } } });
+    expect(rust).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ inspectionSelector: selector }));
+  } finally {
+    service.dispose();
+  }
+});
+
+it("#2148 routes a flat between literal once through no-program Rust and rejects the inactive key", async () => {
+  const point = "point Q = between(start: A, end: B, ratio: 0.5)";
+  const source = ["nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)", point].join("\n");
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  const inspectionSelector = queryDslDrawableNumericLiteralEvaluationResult(compiled, {
+    line: 3, character: point.indexOf("0.5")
+  })!.selector;
+  const request = { ...requestFor({ session, source, sourceRevision: session.getSourceRevision() }), inspectionSelector };
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  expect(options.scalarProgram).toBeUndefined();
+  const result = evaluationResultToPayload(evaluateElementsReference(compiled.document.elements, { ...options, inspectionSelector }));
+  const rust = vi.fn().mockResolvedValue(result);
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: () => ({ request: rust }) } as never, isDocumentCurrent: () => true
+  });
+  try {
+    expect(await service.evaluateCurrent({ ...request, inspectionSelector: { ...inspectionSelector, parameterKey: "distance" } }))
+      .toBeUndefined();
+    expect(rust).not.toHaveBeenCalled();
+    expect(await service.evaluateCurrent(request)).toMatchObject({ source: "rust", evaluation: {
+      inspectionResult: { status: "ok", selector: inspectionSelector, ownerRoot: { kind: "number", value: 0.5 } }
+    } });
+    expect(rust).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ inspectionSelector }));
+    expect(rust.mock.calls[0]?.[0]).not.toHaveProperty("scalarProgram");
+  } finally {
+    service.dispose();
+  }
 });

@@ -1304,13 +1304,37 @@ pub(crate) fn evaluate_document_typed_expression_with_geometry_demands(
     current_source_order: Option<f64>,
     geometry_element_ids: Option<&HashMap<String, String>>,
 ) -> ScalarEvaluation {
+    evaluate_document_typed_expression_with_optional_observer(
+        expression,
+        resolver,
+        state,
+        current_source_order,
+        geometry_element_ids,
+        None,
+    )
+}
+
+pub(crate) fn evaluate_document_typed_expression_with_optional_observer(
+    expression: &TypedScalarExpression,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &mut EvaluationState,
+    current_source_order: Option<f64>,
+    geometry_element_ids: Option<&HashMap<String, String>>,
+    mut frame: Option<&mut super::scalars::inspection::InspectionFrame>,
+) -> ScalarEvaluation {
     let mut expression = super::scalars::ExpressionEvaluation::new(expression);
     drive_expression_geometry_demands(resolver, state, |state| {
-        expression.resume(&ResolverEnvironment {
+        let environment = ResolverEnvironment {
             resolver,
             state,
             current_source_order,
             geometry_element_ids,
-        })
+        };
+        if let Some(frame) = frame.as_deref_mut() {
+            expression
+                .resume_with_observer(&environment, &mut |node, value| frame.observe(node, value))
+        } else {
+            expression.resume(&environment)
+        }
     })
 }
