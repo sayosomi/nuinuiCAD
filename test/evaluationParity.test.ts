@@ -1,3 +1,4 @@
+import { issue1705HandleOracle } from "./fixtures/evaluation/issue1705HandleOracle";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -305,6 +306,19 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       expect(rust.computedGeometry.get(label.id)).toMatchObject({
         kind: "text", text: `direct=${display} current=${display} target=120`
       });
+    }
+  }, 30000);
+
+  it("#1705 checks the zero, signed negative and intermediate Canvas oracles with actual Rust", async () => {
+    for (const [name, control] of Object.entries(issue1705HandleOracle)) {
+      const fixture = fixtureFromSource(control.source);
+      expect(fixture.compiled?.diagnostics, name).toEqual([]);
+      expect(isRustEligibleFixture(fixture), name).toBe(true);
+      const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(input));
+      expect(rust.errors, name).toEqual([]);
+      const label = fixture.elements.find(element => element.name === "Readout")!;
+      expect.soft(rust.computedGeometry.get(label.id), name).toMatchObject({ kind: "text", text: control.expected });
     }
   }, 30000);
 

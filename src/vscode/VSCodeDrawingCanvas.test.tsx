@@ -1,3 +1,4 @@
+import { issue1705HandleOracle } from "../../test/fixtures/evaluation/issue1705HandleOracle";
 import { createRef, type ComponentProps, type ReactElement } from "react";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -2568,10 +2569,9 @@ describe("Canvas drag frame continuity", () => {
       return formal().label;
     });
     expect(new Set(expected).size).toBe(3);
-    loadSource(source.replace("startLength: 25", "startLength: -30"));
-    const negativeLabel = formal().label;
-    loadSource(source.replace("startLength: 25", "startLength: 0"));
-    const zeroLabel = formal().label;
+    const { negative, zero } = issue1705HandleOracle;
+    expect(source.startsWith(negative.source.replace("startLength: -30", "startLength: 25"))).toBe(true);
+    expect(source.startsWith(zero.source.replace("startLength: 0", "startLength: 25"))).toBe(true);
     loadSource(source);
     const initial = formal();
     expect(initial.label).toBe("direct=100 current=100 target=120");
@@ -2579,7 +2579,7 @@ describe("Canvas drag frame continuity", () => {
     const curve = state.elements.find(element => element.name === "Bend")!;
     const postCanonicalSourceText = vi.fn();
     const canvasFocusRef = createRef<HTMLDivElement>();
-    const props = {
+    let props = {
       evaluation: initial.evaluation,
       evaluationState: makeEvaluationState(initial.evaluation, state.compiledDocumentRevision, { status: "ready" }),
       canvasFocusRef, postCanonicalSourceText, currentReferencePickAuthorityFor: () => null,
@@ -2590,6 +2590,24 @@ describe("Canvas drag frame continuity", () => {
     const label = () => view.container.querySelector(".overlay-text")?.textContent;
     expect(label()).toBe(initial.label);
     expect(acquire).not.toHaveBeenCalled();
+    const editSourceNormally = (text: string) => {
+      act(() => useCadDocumentStore.getState().commitText(text, "editor", { cursorLineAtBurstStart: null }));
+      expect(useCadDocumentStore.getState().sourceText).toBe(text);
+      const { evaluation } = formal();
+      props = {
+        ...props,
+        evaluation,
+        evaluationState: makeEvaluationState(evaluation, useCadDocumentStore.getState().compiledDocumentRevision, { status: "ready" })
+      };
+      view.rerender(<VSCodeDrawingCanvas {...props} />);
+    };
+    editSourceNormally(source.replace("Target: number = 120", "Target: number = 121"));
+    expect(label()).toBe("direct=100 current=100 target=121");
+    editSourceNormally(source);
+    expect(label()).toBe(initial.label);
+    expect(acquire).not.toHaveBeenCalled();
+    expect(project).not.toHaveBeenCalled();
+    expect(postCanonicalSourceText).not.toHaveBeenCalled();
     // Point drag uses the same host and many-label source without entering
     // the dedicated Bezier dependency acquisition or per-frame label lane.
     fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 250, clientY: 200, pointerId: 9 });
@@ -2600,7 +2618,7 @@ describe("Canvas drag frame continuity", () => {
     fireEvent.keyDown(viewport, { key: "Escape" });
     expect(postCanonicalSourceText).not.toHaveBeenCalled();
 
-    const graph = state.doc.typedDependencyGraph!;
+    const graph = useCadDocumentStore.getState().doc.typedDependencyGraph!;
     const reverseLookup = vi.spyOn(graph.reverseByEndpointId, "get");
     const listGraphEdges = vi.spyOn(graph.reverseByEndpointId, "entries");
     act(() => useCadUiStore.getState().setSelectedElementId(curve.id));
@@ -2630,10 +2648,10 @@ describe("Canvas drag frame continuity", () => {
     fireEvent.keyDown(viewport, { key: "Shift", shiftKey: true });
     expect(label()).toBe(initial.label);
     fireEvent.pointerMove(viewport, { buttons: 1, clientX: 250, clientY: 200, pointerId: 1, shiftKey: true });
-    expect(label()).toBe(zeroLabel);
+    expect(label()).toBe(zero.expected);
     fireEvent.pointerMove(viewport, { buttons: 1, clientX: 220, clientY: 200, pointerId: 1, shiftKey: true });
-    expect(label()).toBe(negativeLabel);
-    expect(negativeLabel).not.toBe(zeroLabel);
+    expect(label()).toBe(negative.expected);
+    expect(negative.expected).not.toBe(zero.expected);
     fireEvent.pointerMove(viewport, { buttons: 1, clientX: 305, clientY: 170, pointerId: 1, shiftKey: true });
     fireEvent.keyUp(viewport, { key: "Shift" });
     expect(label()).toBe(expected[2]);
@@ -2709,14 +2727,8 @@ describe("Canvas drag frame continuity", () => {
 
   it("#1705 previews the actually drawn intermediate Bezier handle only", () => {
     const drawing = useRealCanvas();
-    const source = [
-      "nui 1",
-      "point A = coordinate(x: 0, y: 0)",
-      "point B = coordinate(x: 100, y: 0)",
-      "point Middle = coordinate(x: 50, y: 15)",
-      "curve Bend = bezier(start: A, startAngle: 0, startLength: 25, end: B, endAngle: 0, endLength: 20, intermediates: [knot(point: Middle, angle: 0, incoming: 10, outgoing: 10)])",
-      'text Readout = label(text: "middle=${Bend.length}", anchor: (0, -20), size: 3)'
-    ].join("\n");
+    const { middleBefore, middleAfter } = issue1705HandleOracle;
+    const source = middleBefore.source;
     const formal = (text: string) => {
       useCadDocumentStore.getState().replaceTextDocument(text, { currentFilePath: null, dirtySinceSave: false });
       const state = useCadDocumentStore.getState();
@@ -2729,8 +2741,10 @@ describe("Canvas drag frame continuity", () => {
       if (geometry?.kind !== "text") throw new Error("Missing formal label");
       return { state, evaluation, label: geometry.text };
     };
-    const expected = formal(source.replace("outgoing: 10", "outgoing: 26")).label;
+    expect(middleAfter.source).toBe(source.replace("outgoing: 10", "outgoing: 26"));
+    const expected = middleAfter.expected;
     const initial = formal(source);
+    expect(initial.label).toBe(middleBefore.expected);
     expect(expected).not.toBe(initial.label);
     const ref = createRef<HTMLDivElement>();
     const postCanonicalSourceText = vi.fn();
