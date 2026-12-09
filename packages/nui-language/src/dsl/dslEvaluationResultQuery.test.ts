@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
-import { queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
@@ -382,4 +382,54 @@ it("#2148 never projects typed coordinate literal metadata onto an inspection no
   expect(queryDslDrawableNumericEvaluationResult(plain, { line: 2, character: suffix - 1 })).toMatchObject({
     expression: "3", selector: { parameterKey: "x", targetPath: [{ role: "right" }] }
   });
+});
+
+it.each(["3", "-2.5", "0", "+3", "1e2"])("#2148 proves the actual plain coordinate token %s without fabricating a typed AST", spelling => {
+  const line = `  x: ${spelling},`;
+  const lines = ["nui 1", "group G {", "  point P = coordinate(", line, "  y: 4", "  )", "}"];
+  const doc = compiled(lines.join("\r\n"));
+  const at = (character: number) => queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 3, character });
+  const offset = line.indexOf(spelling);
+  const physical = lines.slice(0, 3).join("\n").length + 1 + offset;
+  const target = at(offset)!;
+  expect(target).toMatchObject({
+    token: { from: physical, to: physical + spelling.length }, expression: spelling,
+    selector: { ownerKind: "drawableNumericLiteral", mode: "ordinary", parameterKey: "x",
+      rootSpan: { start: 0, end: spelling.length }, targetSpan: { start: 0, end: spelling.length }, targetPath: [] }
+  });
+  expect(at(offset + spelling.length)).toEqual(target);
+  expect(at(offset - 1)).toBeNull();
+  const value = { kind: "number", value: 17 } as const;
+  const result: ScalarInspectionResult = { status: "ok", selector: target.selector, ownerRoot: value,
+    nodes: [{ path: [], span: target.selector.rootSpan, value }] };
+  // The row uses the evaluator value, not a parse of the token spelling.
+  expect(readDslDrawableNumericLiteralInspectionRows(doc, target, result)).toEqual([{ expression: spelling, value }]);
+  expect(readDslDrawableNumericLiteralInspectionRows(doc, target, {
+    ...result, selector: { ...target.selector, parameterKey: "y" }
+  })).toBeNull();
+});
+
+it.each(["3(step: 0.5, min: 0, max: 9)", "(3)", "3 + 4", "n + 3"])(
+  "#2148 ordinary literal proof rejects metadata or a nonliteral argument: %s", x => {
+    const line = `point P = coordinate(x: ${x}, y: 4)`;
+    const doc = compiled("nui 1\nconst n: number = 2\n" + line);
+    const start = line.indexOf(x);
+    for (let character = start; character <= start + x.length; character++) {
+      expect(queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 2, character })).toBeNull();
+    }
+    expect(queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 2, character: line.lastIndexOf("4") })
+      ?.selector.parameterKey).toBe("y");
+  }
+);
+
+it("#2148 literal inspection excludes generated coordinate and never invents a default slot", () => {
+  const lines = [
+    "nui 1", "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+    "  point P = coordinate(x: 3, y: 4)", "}"
+  ];
+  const doc = compiled(lines.join("\n"));
+  expect(queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 2, character: lines[2]!.indexOf("3") }))
+    .toBeNull();
+  expect(queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 2, character: lines[2]!.indexOf("coordinate") }))
+    .toBeNull();
 });

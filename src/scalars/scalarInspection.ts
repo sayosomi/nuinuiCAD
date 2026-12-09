@@ -46,7 +46,7 @@ const appendedRoleBytes = (pathBytes: number, role: ScalarInspectionRole, depth:
 const selectorBytes = (selector: ScalarInspectionSelector) => jsonObjectBytes([
   ["mode", jsonStringBytes(selector.mode)], ["rootSpan", spanBytes], ["targetSpan", spanBytes],
   ["targetPath", selector.targetPath.reduce((size, role, index) => appendedRoleBytes(size, role, index), 2)],
-  ...(selector.ownerKind === "drawableNumeric"
+  ...(selector.ownerKind !== undefined
     ? [["ownerKind", jsonStringBytes(selector.ownerKind)], ["elementId", jsonStringBytes(selector.elementId)],
         ["parameterKey", jsonStringBytes(selector.parameterKey)]] as const
     : [["bindingId", jsonStringBytes(selector.bindingId)], ["sourceOrder", jsonNumberBytes],
@@ -80,8 +80,10 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
       wire.targetSpan.start < wire.rootSpan.start || wire.targetSpan.end > wire.rootSpan.end ||
       !Array.isArray(wire.targetPath) || wire.targetPath.length >= MAX_NODES) return false;
   if (drawable) {
-    if (wire.ownerKind !== "drawableNumeric" || typeof wire.elementId !== "string" || !wire.elementId ||
+    if (wire.ownerKind !== "drawableNumeric" && wire.ownerKind !== "drawableNumericLiteral" || typeof wire.elementId !== "string" || !wire.elementId ||
         (wire.parameterKey !== "x" && wire.parameterKey !== "y")) return false;
+    if (wire.ownerKind === "drawableNumericLiteral" &&
+        (wire.rootSpan.start !== 0 || !sameSpan(wire.rootSpan, wire.targetSpan) || wire.targetPath.length)) return false;
   } else if (typeof wire.bindingId !== "string" || !wire.bindingId || !natural(wire.sourceOrder) ||
       wire.mode === "ordinary" && Object.hasOwn(wire, "statementId") ||
       wire.mode === "ordered" &&
@@ -175,6 +177,7 @@ export type ScalarInspectionFrame = {
 
 export type ScalarInspectionCapture = {
   beginDrawableAttempt: (elementId: string) => boolean;
+  canObserveLiteral: () => boolean;
   frame: (owner: { bindingId: string; sourceOrder: number; versionId?: string; statementId?: string } |
     { elementId: string; parameterKey: string },
     node: TypedScalarExpression) => ScalarInspectionFrame | undefined;
@@ -193,12 +196,15 @@ export const createScalarInspectionCapture = (
   const unavailable = { selector, status: "unavailable", reason: "not-provable" } as const;
   return {
     beginDrawableAttempt: (elementId) => {
-      if (selector.ownerKind !== "drawableNumeric" || selector.elementId !== elementId) return false;
+      if (selector.ownerKind === undefined || selector.elementId !== elementId) return false;
       drawableAttempts = Math.min(2, drawableAttempts + 1);
       if (drawableAttempts !== 1) accepted = undefined;
       return drawableAttempts === 1;
     },
+    canObserveLiteral: () => selector.ownerKind === "drawableNumericLiteral" && drawableAttempts === 1 &&
+      runtimeDrawableProof(elements)(selector.elementId),
     frame: (owner, root) => {
+      if (selector.ownerKind === "drawableNumericLiteral") return undefined;
       if (selector.ownerKind === "drawableNumeric") {
         if (!("elementId" in owner) || owner.elementId !== selector.elementId ||
             owner.parameterKey !== selector.parameterKey || drawableAttempts !== 1) return undefined;
@@ -334,10 +340,20 @@ export const createScalarInspectionCapture = (
       };
     },
     accept: (frame, stable) => { accepted = stable ? frame : undefined; },
-    result: (published) => (!ambiguousDrawable && (selector.ownerKind !== "drawableNumeric" || drawableAttempts === 1) &&
-      published && accepted?.finish(published)) ||
-      (unavailableBytes(selector) <= MAX_BYTES &&
-        new TextEncoder().encode(JSON.stringify(unavailable)).length <= MAX_BYTES ? unavailable : undefined)
+    result: (published) => {
+      const absent = () => unavailableBytes(selector) <= MAX_BYTES &&
+        new TextEncoder().encode(JSON.stringify(unavailable)).length <= MAX_BYTES ? unavailable : undefined;
+      if (selector.ownerKind === "drawableNumericLiteral") {
+        if (drawableAttempts !== 1 || published?.status !== "ok" || published.type.kind !== "number" ||
+            published.value.kind !== "number" || !Number.isFinite(published.value.value)) return absent();
+        const value = published.value;
+        const literal = { selector, status: "ok", ownerRoot: value,
+          nodes: [{ path: [], span: selector.rootSpan, value }] } as const;
+        return new TextEncoder().encode(JSON.stringify(literal)).length <= MAX_BYTES ? literal : absent();
+      }
+      return (!ambiguousDrawable && (selector.ownerKind === undefined || drawableAttempts === 1) &&
+        published && accepted?.finish(published)) || absent();
+    }
   };
 };
 
@@ -346,9 +362,9 @@ export const sameScalarInspectionSelector = (
 ): boolean =>
   left === right || !!left && !!right &&
   left.mode === right.mode &&
-  (left.ownerKind === "drawableNumeric"
-    ? right.ownerKind === "drawableNumeric" && left.elementId === right.elementId && left.parameterKey === right.parameterKey
-    : right.ownerKind !== "drawableNumeric" && left.bindingId === right.bindingId && left.sourceOrder === right.sourceOrder &&
+  (left.ownerKind !== undefined
+    ? right.ownerKind === left.ownerKind && left.elementId === right.elementId && left.parameterKey === right.parameterKey
+    : right.ownerKind === undefined && left.bindingId === right.bindingId && left.sourceOrder === right.sourceOrder &&
       (left.mode !== "ordered" || right.mode === "ordered" &&
         left.versionId === right.versionId && left.statementId === right.statementId)) &&
   sameSpan(left.rootSpan, right.rootSpan) && sameSpan(left.targetSpan, right.targetSpan) &&
@@ -372,7 +388,7 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
   if (!keys(value, ["selector", "status", "ownerRoot", "nodes"])) return undefined;
   const { selector, status, ownerRoot, nodes } = value;
   if (status !== "ok" || !isScalarInspectionSelector(selector) || !valueValid(ownerRoot) ||
-      (selector.ownerKind === "drawableNumeric" && ownerRoot.kind !== "number") ||
+      (selector.ownerKind !== undefined && ownerRoot.kind !== "number") ||
       !Array.isArray(nodes) || !nodes.length || nodes.length > MAX_NODES) return undefined;
   let bytes = resultShellBytes(selector, ownerRoot);
   const seen = new Set<string>();
@@ -403,6 +419,8 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
     seen.add(identity);
     retained.push({ path, span: node.span, value: node.value });
   }
+  if (selector.ownerKind === "drawableNumericLiteral" &&
+      (retained.length !== 1 || retained[0]!.path.length || !sameValue(ownerRoot, retained[0]!.value))) return undefined;
   const result = { selector, status, ownerRoot, nodes: retained } as const;
   return new TextEncoder().encode(JSON.stringify(result)).length <= MAX_BYTES ? result : undefined;
 };

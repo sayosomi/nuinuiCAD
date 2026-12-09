@@ -20,6 +20,7 @@ export type LocalVariableEvaluation = {
 
 export type ElementEvaluationContext = {
   computedGeometry: Map<ElementId, ComputedGeometry>;
+  observeLiteralCoordinate?: { key: "x" | "y"; applied: (value: number) => void };
   resolveGeometrySnapshot?: (
     elementId: ElementId,
     stagePath?: readonly string[]

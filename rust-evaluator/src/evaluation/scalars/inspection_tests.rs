@@ -272,3 +272,29 @@ fn coordinate_and_declaration_descriptors_are_closed_and_disjoint() {
     invalid["targetPath"] = json!([{"role":"left", "ignored": 0}]);
     assert!(DrawableNumericInspectionSelector::parse(&invalid).is_none());
 }
+
+#[test]
+fn coordinate_literal_is_a_closed_empty_route_with_one_finite_row() {
+    use super::inspection::DrawableNumericInspectionSelector;
+    let address = json!({
+        "ownerKind":"drawableNumericLiteral", "mode":"ordinary", "elementId":"point-1", "parameterKey":"x",
+        "rootSpan":{"start":0,"end":4}, "targetSpan":{"start":0,"end":4}, "targetPath":[]
+    });
+    let parsed = DrawableNumericInspectionSelector::parse(&address).unwrap();
+    assert!(parsed.is_literal());
+    assert!(InspectionSelector::parse(&address).is_none());
+    assert_eq!(
+        parsed.literal_result(-2.5),
+        Some(
+            json!({ "selector": address, "status": "ok", "ownerRoot": {"kind":"number","value":-2.5},
+            "nodes":[{"path":[],"span":{"start":0,"end":4},"value":{"kind":"number","value":-2.5}}] })
+        )
+    );
+    assert!(parsed.literal_result(f64::INFINITY).is_none());
+    let mut wrong = address.clone();
+    wrong["targetPath"] = json!([{"role":"left"}]);
+    assert!(DrawableNumericInspectionSelector::parse(&wrong).is_none());
+    wrong = address;
+    wrong["targetSpan"]["end"] = json!(3);
+    assert!(DrawableNumericInspectionSelector::parse(&wrong).is_none());
+}

@@ -1,6 +1,7 @@
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { isNumericExpression } from "../geometry/numericExpressions";
 import { argNameForParameter } from "./dslConstructions";
+import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars/expressionTokenizer";
@@ -41,7 +42,13 @@ export type DrawableNumericInspectionSelector = ScalarInspectionAddress & {
   parameterKey: "x" | "y";
 };
 
-export type ScalarInspectionSelector = DeclarationScalarInspectionSelector | DrawableNumericInspectionSelector;
+export type DrawableNumericLiteralInspectionSelector = Omit<DrawableNumericInspectionSelector, "ownerKind" | "targetPath"> & {
+  ownerKind: "drawableNumericLiteral";
+  targetPath: readonly [];
+};
+
+export type ScalarInspectionSelector = DeclarationScalarInspectionSelector | DrawableNumericInspectionSelector |
+  DrawableNumericLiteralInspectionSelector;
 
 export type ScalarInspectionNode = {
   path: readonly ScalarInspectionRole[];
@@ -593,6 +600,100 @@ export const queryDslDrawableNumericEvaluationResult = (
   return hit ? { selector: hit.selector, token: hit.token, expression: hit.expression, authored: hit.authored } : null;
 };
 
+export type DslDrawableNumericLiteralResultTarget = {
+  selector: DrawableNumericLiteralInspectionSelector;
+  token: { from: number; to: number };
+  expression: string;
+};
+
+const numericLiteralCoordinateFor = (
+  compiled: CompiledDslDocument,
+  index: number,
+  parameterKey: "x" | "y",
+  proveDrawable: DrawableProof
+): DslDrawableNumericLiteralResultTarget | null => {
+  const statement = compiled.statements[index];
+  const id = compiled.statementMap?.elementIdByStatementIndex.get(index);
+  const element = compiled.sourceElementsByStatementIndex.get(index);
+  if (compiled.moduleRuntimeContext || statement?.kind !== "element" || statement.type !== "freePoint" ||
+      !id || element?.id !== id || element.type !== "freePoint" || !proveDrawable(id) ||
+      compiled.numericBindings?.has(propertyBindingOccurrenceKey(index, parameterKey)) ||
+      typeof element[parameterKey] !== "number" || !Number.isFinite(element[parameterKey])) return null;
+
+  const argName = argNameForParameter(element.type, parameterKey);
+  const arg = argName && statement.payloadSpans[argName];
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if (!logical || !arg || arg.start < 0 || arg.start >= arg.end || arg.end > logical.logicalText.length ||
+      arg.end - arg.start > maxInspectionBytes) return null;
+  const expression = logical.logicalText.slice(arg.start, arg.end);
+  const authored = authoredNumericLiteralParts(expression);
+  if (!authored || authored.metadata) return null;
+  const physical = physicalSpanForLogicalRange(compiled.spans.sourceMap, logical, arg);
+  const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+  if (!token || compiled.spans.sourceMap.source.slice(token.from, token.to) !== expression) return null;
+  const span = { start: 0, end: expression.length };
+  return {
+    selector: {
+      ownerKind: "drawableNumericLiteral", mode: compiled.bindingVersions?.requiresExecutionOrdering ? "ordered" : "ordinary",
+      elementId: id, parameterKey, rootSpan: span, targetSpan: span, targetPath: []
+    },
+    token,
+    expression
+  };
+};
+
+export const queryDslDrawableNumericLiteralEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslDrawableNumericLiteralResultTarget | null => {
+  const site = locateCaret(compiled, caret);
+  if (!site) return null;
+  let index: number | undefined;
+  for (let i = site.start; i < site.end; i++) {
+    const statement = compiled.statements[i];
+    if (statement?.kind !== "element" || statement.type !== "freePoint") continue;
+    if (index !== undefined) return null;
+    index = i;
+  }
+  if (index === undefined) return null;
+  const prove = sourceDrawableProof(compiled);
+  const hits = (["x", "y"] as const).flatMap(key => {
+    const target = numericLiteralCoordinateFor(compiled, index, key, prove);
+    return target ? [{ ...target, span: target.token }] : [];
+  });
+  const hit = selectDslCaretTarget(hits, site.offset, site.map.source.length);
+  return hit ? { selector: hit.selector, token: hit.token, expression: hit.expression } : null;
+};
+
+const exactNumericLiteralSelector = (
+  left: DrawableNumericLiteralInspectionSelector, right: DrawableNumericLiteralInspectionSelector
+) => left.elementId === right.elementId && left.parameterKey === right.parameterKey && left.mode === right.mode &&
+  left.targetPath.length === 0 && right.targetPath.length === 0 &&
+  sameSpan(left.rootSpan, right.rootSpan) && sameSpan(left.targetSpan, right.targetSpan);
+
+export const isCurrentDrawableNumericLiteralInspectionSelector = (
+  compiled: CompiledDslDocument, selector: DrawableNumericLiteralInspectionSelector
+): boolean => {
+  const owner = compiled.statementMap?.byElementId.get(selector.elementId);
+  const target = owner && numericLiteralCoordinateFor(compiled, owner.statementIndex, selector.parameterKey, sourceDrawableProof(compiled));
+  return !!target && exactNumericLiteralSelector(selector, target.selector);
+};
+
+export const readDslDrawableNumericLiteralInspectionRows = (
+  compiled: CompiledDslDocument, target: DslDrawableNumericLiteralResultTarget, result: ScalarInspectionResult | undefined
+): readonly { expression: string; value: EvaluationValue }[] | null => {
+  const selector = target.selector;
+  const owner = compiled.statementMap?.byElementId.get(selector.elementId);
+  const current = owner && numericLiteralCoordinateFor(compiled, owner.statementIndex, selector.parameterKey, sourceDrawableProof(compiled));
+  if (result?.status !== "ok" || result.selector.ownerKind !== "drawableNumericLiteral" ||
+      !exactNumericLiteralSelector(selector, result.selector) || !current || !exactNumericLiteralSelector(selector, current.selector) ||
+      current.token.from !== target.token.from || current.token.to !== target.token.to || current.expression !== target.expression ||
+      result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value) || result.nodes.length !== 1) return null;
+  const node = result.nodes[0]!;
+  return !node.path.length && sameSpan(node.span, target.selector.rootSpan) && node.value.kind === "number" &&
+    Object.is(node.value.value, result.ownerRoot.value)
+    ? [{ expression: target.expression, value: node.value }] : null;
+};
+
 type RuntimeScalarResults = {
   computedScalarBindings?: ReadonlyMap<string, ScalarEvaluation>;
   computedScalarBindingVersions?: ReadonlyMap<string, {
@@ -697,7 +798,7 @@ export const readDslScalarInspectionRows = (
     provedRoot = result.ownerRoot;
     argumentOffset = authored.argumentSpan.start;
   } else {
-    if (!declarationProof || echo.ownerKind === "drawableNumeric" || selector.bindingId !== echo.bindingId ||
+    if (!declarationProof || echo.ownerKind !== undefined || selector.bindingId !== echo.bindingId ||
         selector.sourceOrder !== echo.sourceOrder ||
         selector.mode === "ordered" && (echo.mode !== "ordered" ||
           selector.versionId !== echo.versionId || selector.statementId !== echo.statementId) ||

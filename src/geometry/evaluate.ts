@@ -689,7 +689,7 @@ export const evaluateElements = (
         options.scalarProgram?.collectionValues,
         options.typedDependencyGraph ? () => bindingVersionDependencyExecutionPositionById : undefined,
         () => earlyNumericDependencyVersionIds,
-        inspectionSelector?.ownerKind !== "drawableNumeric" && inspectionSelector?.mode === "ordered" ? inspection : undefined
+        inspectionSelector?.ownerKind === undefined && inspectionSelector?.mode === "ordered" ? inspection : undefined
     )
     : undefined;
   const knownConditionalMutationOwnerIds = new Set(
@@ -699,7 +699,7 @@ export const evaluateElements = (
   );
   const declarationResolver = !linearMutationResolver && options.scalarProgram
     ? createDocumentScalarBindingResolver(options.scalarProgram, geometryRuntime,
-        inspectionSelector?.ownerKind !== "drawableNumeric" && inspectionSelector?.mode === "ordinary" ? inspection : undefined)
+        inspectionSelector?.ownerKind === undefined && inspectionSelector?.mode === "ordinary" ? inspection : undefined)
     : undefined;
   const scalarBindingResolver = linearMutationResolver ?? declarationResolver;
   const propertyBindingEntriesByElementId = options.propertyBindingEntries
@@ -2453,7 +2453,7 @@ export const evaluateElements = (
     effectiveEnabledIds.add(element.id);
 
     const sourceElementId = (sourceElement ?? element).id;
-    const selectedCoordinate = inspectionSelector?.ownerKind === "drawableNumeric" &&
+    const selectedCoordinate = inspectionSelector?.ownerKind !== undefined &&
       inspectionSelector.elementId === element.id &&
       inspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
       element.type === "freePoint" && !sourceElement && !ancestorOccurrencePath.length &&
@@ -2498,9 +2498,15 @@ export const evaluateElements = (
     }
 
     let inspectedCoordinate: { frame: ScalarInspectionFrame; value: ScalarEvaluation } | undefined;
+    let inspectedLiteral: number | undefined;
     const inspectionErrorCount = selectedCoordinate ? errors.length : undefined;
     const previousInspectedGeometry = selectedCoordinate ? computedGeometry.get(element.id) : undefined;
     const numericEntriesForElement = numericBindingEntriesByElementId?.get((sourceElement ?? element).id);
+    const canObserveLiteral = selectedCoordinate?.ownerKind === "drawableNumericLiteral" && element.type === "freePoint" &&
+      typeof element[selectedCoordinate.parameterKey] === "number" &&
+      !numericEntriesForElement?.some(entry => entry.parameterKey === selectedCoordinate.parameterKey) &&
+      inspection?.canObserveLiteral();
+
     if (numericEntriesForElement?.length && !hasFailedGeometryPrerequisite((sourceElement ?? element).id)) {
       const numericSourceId = (sourceElement ?? element).id;
       const numericSourceOrder = options.scalarExecutionPositionByElementId?.get(numericSourceId) ??
@@ -2526,7 +2532,7 @@ export const evaluateElements = (
         collectionLookupsForEvaluation(numericSourceOrder ?? sourceOrder),
         sourceElement,
         geometryRuntime.serviceGeometryDemand,
-        selectedCoordinate && inspection ? {
+        selectedCoordinate?.ownerKind === "drawableNumeric" && inspection ? {
           key: selectedCoordinate.parameterKey,
           capture: inspection,
           applied: (frame, value) => { inspectedCoordinate = { frame, value }; }
@@ -3319,6 +3325,12 @@ export const evaluateElements = (
       disabledByGroupId,
       localVariables,
       elements: runtimeElements,
+      ...(selectedCoordinate?.ownerKind === "drawableNumericLiteral" && canObserveLiteral
+        ? { observeLiteralCoordinate: {
+            key: selectedCoordinate.parameterKey,
+            applied: (value: number) => { inspectedLiteral = value; }
+          } }
+        : {}),
       ...(materializedGeometryInputTargets
         ? { geometryInputTargets: materializedGeometryInputTargets }
         : {}),
@@ -3333,11 +3345,16 @@ export const evaluateElements = (
       // terminal paths above.
       computedGeometry.delete(elementToEvaluate.id);
     }
-    if (inspectedCoordinate && errors.length === inspectionErrorCount) {
+    if ((inspectedCoordinate || inspectedLiteral !== undefined) && errors.length === inspectionErrorCount) {
       const geometry = computedGeometry.get(elementToEvaluate.id);
       if (geometry?.kind === "point" && geometry !== previousInspectedGeometry) {
-        inspection?.accept(inspectedCoordinate.frame, true);
-        publishedDrawableInspection = inspectedCoordinate.value;
+        if (inspectedCoordinate) {
+          inspection?.accept(inspectedCoordinate.frame, true);
+          publishedDrawableInspection = inspectedCoordinate.value;
+        } else if (inspectedLiteral !== undefined) {
+          publishedDrawableInspection = { status: "ok", type: { kind: "number" },
+            value: { kind: "number", value: inspectedLiteral } };
+        }
       }
     }
     if (mutationTargetIds.length > 0 && errors.length === errorCountBeforeElementEvaluation) {
@@ -4332,9 +4349,9 @@ export const evaluateElements = (
     : undefined;
 
   let inspectionResult;
-  if (inspection && inspectionSelector?.ownerKind === "drawableNumeric") {
+  if (inspection && inspectionSelector?.ownerKind !== undefined) {
     inspectionResult = inspection.result(publishedDrawableInspection);
-  } else if (inspection && inspectionSelector && inspectionSelector.ownerKind !== "drawableNumeric") {
+  } else if (inspection && inspectionSelector?.ownerKind === undefined && inspectionSelector) {
     const binding = publishedComputedScalarBindings?.get(inspectionSelector.bindingId);
     if (inspectionSelector.mode === "ordinary") {
       inspectionResult = inspection.result(!linearMutationEnabled ? binding : undefined);

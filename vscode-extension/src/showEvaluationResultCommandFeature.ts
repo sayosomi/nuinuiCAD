@@ -2,9 +2,11 @@ import * as vscode from "vscode";
 import {
   queryDslConditionEvaluationResult,
   queryDslDrawableNumericEvaluationResult,
+  queryDslDrawableNumericLiteralEvaluationResult,
   queryDslEvaluationResult,
   readDslConditionEvaluationResult,
   readDslEvaluationResult,
+  readDslDrawableNumericLiteralInspectionRows,
   readDslScalarInspectionRows,
   type ScalarInspectionSelector,
   type NuiEvaluableDocumentSnapshot,
@@ -222,9 +224,11 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const declaration = queryDslEvaluationResult(semantic, caret);
     const condition = declaration ? null : queryDslConditionEvaluationResult(semantic, caret);
     const drawable = declaration || condition ? null : queryDslDrawableNumericEvaluationResult(semantic, caret);
+    const literal = declaration || condition || drawable ? null : queryDslDrawableNumericLiteralEvaluationResult(semantic, caret);
     const target = declaration ? { kind: "declaration" as const, value: declaration }
       : condition ? { kind: "condition" as const, value: condition }
-      : drawable ? { kind: "drawableNumeric" as const, value: drawable } : null;
+      : drawable ? { kind: "drawableNumeric" as const, value: drawable }
+      : literal ? { kind: "drawableNumericLiteral" as const, value: literal } : null;
     if (!target) return setReason(text.unsupported);
     const selector = target.value.selector;
 
@@ -240,6 +244,10 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (target.kind === "condition") {
       const value = readDslConditionEvaluationResult(target.value, evaluated.evaluation.conditionEvaluationTraces);
       return value ? setItems([resultItemFor(value, target.value.expression)], true) : setReason(text.noValue);
+    }
+    if (target.kind === "drawableNumericLiteral") {
+      const rows = readDslDrawableNumericLiteralInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
+      return rows?.length ? setItems(rows.map(row => resultItemFor(row.value, row.expression)), true) : setReason(text.noValue);
     }
     if (target.kind === "drawableNumeric") {
       const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);

@@ -121,6 +121,7 @@ pub(crate) struct InspectionSelector {
 #[serde(rename_all = "camelCase")]
 enum DrawableNumericOwnerKind {
     DrawableNumeric,
+    DrawableNumericLiteral,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -150,9 +151,25 @@ impl DrawableNumericInspectionSelector {
         }
     }
 
+    pub(crate) fn is_literal(&self) -> bool {
+        matches!(
+            self.owner_kind,
+            DrawableNumericOwnerKind::DrawableNumericLiteral
+        )
+    }
+
+    pub(crate) fn literal_owner_is_ordinary(&self, state: &EvaluationState) -> bool {
+        self.is_literal() && drawable_provenance(state)(&self.element_id)
+    }
+
     pub(crate) fn parse(input: &Value) -> Option<Self> {
         let fields = input.as_object()?;
-        if fields.len() != 7 || fields.get("ownerKind")?.as_str()? != "drawableNumeric" {
+        if fields.len() != 7
+            || !matches!(
+                fields.get("ownerKind")?.as_str()?,
+                "drawableNumeric" | "drawableNumericLiteral"
+            )
+        {
             return None;
         }
         let id = fields.get("elementId")?.as_str()?;
@@ -173,6 +190,10 @@ impl DrawableNumericInspectionSelector {
         let selector = Self::deserialize(input).ok()?;
         if selector.root_span.end as u64 > MAX_SAFE_INTEGER
             || !selector.root_span.contains(selector.target_span)
+            || selector.is_literal()
+                && (selector.root_span.start != 0
+                    || selector.root_span != selector.target_span
+                    || !selector.target_path.is_empty())
             || selector.bound()? > MAX_BYTES
         {
             return None;
@@ -190,13 +211,33 @@ impl DrawableNumericInspectionSelector {
             })?;
         object_bound(&[
             ("mode", string_bound("ordinary")?),
-            ("ownerKind", string_bound("drawableNumeric")?),
+            (
+                "ownerKind",
+                string_bound(if self.is_literal() {
+                    "drawableNumericLiteral"
+                } else {
+                    "drawableNumeric"
+                })?,
+            ),
             ("elementId", string_bound(&self.element_id)?),
             ("parameterKey", string_bound(self.parameter_key())?),
             ("rootSpan", span_bound()?),
             ("targetSpan", span_bound()?),
             ("targetPath", path),
         ])
+    }
+
+    pub(crate) fn literal_result(&self, applied: f64) -> Option<Value> {
+        if !self.is_literal() || !applied.is_finite() || self.bound()?.checked_add(256)? > MAX_BYTES
+        {
+            return None;
+        }
+        let value = json!({ "kind": "number", "value": applied });
+        let result = json!({
+            "selector": self, "status": "ok", "ownerRoot": value,
+            "nodes": [{ "path": [], "span": self.root_span, "value": value }]
+        });
+        (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
     }
 
     pub(crate) fn unavailable(&self) -> Option<Value> {

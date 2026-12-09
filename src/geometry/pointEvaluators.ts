@@ -84,6 +84,11 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
           name: element.name,
           ...structural
         });
+        const coordinate = context.observeLiteralCoordinate;
+        if (coordinate && typeof element[coordinate.key] === "number" && Number.isFinite(element[coordinate.key])) {
+          const value = coordinate.key === "x" ? x : y;
+          if (Number.isFinite(value)) coordinate.applied(value);
+        }
         break;
       }
       case "offsetPoint": {

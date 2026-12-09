@@ -17,6 +17,7 @@ pub(crate) fn evaluate_free_point(
     element: &Value,
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
+    literal_observer: Option<(&str, &mut Option<f64>)>,
 ) {
     let x = evaluate_numeric_or_push(
         element.get("x").unwrap_or(&Value::Null),
@@ -42,6 +43,18 @@ pub(crate) fn evaluate_free_point(
         id.clone(),
         computed_point(id, element_name(element), point.x, point.y),
     );
+    if let Some((key, observed)) = literal_observer {
+        if element
+            .get(key)
+            .and_then(Value::as_f64)
+            .is_some_and(f64::is_finite)
+        {
+            let selected = if key == "x" { x } else { y };
+            if selected.is_finite() {
+                *observed = Some(selected);
+            }
+        }
+    }
 }
 
 pub(crate) fn evaluate_offset_point(

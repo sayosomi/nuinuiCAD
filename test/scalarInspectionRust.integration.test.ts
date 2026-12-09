@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -592,6 +592,77 @@ it.each([false, true])("#2148 inspects only the typed coordinate slot applied by
     ]) {
       const result = await rust.evaluateInput({ ...input, inspectionSelector: invalid as unknown as ScalarInspectionSelector });
       expect(result).toEqual(noSelector);
+    }
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);
+
+it.each([
+  ["no-program", "3", "4", 3, 4],
+  ["ordinary-program", "-2.5", "1e2", -2.5, 100],
+  ["ordered", "0", "0", 0, 0]
+] as const)("#2148 observes actual plain coordinate x/y once through Rust stdio (%s)", async (mode, x, y, xValue, yValue) => {
+  const point = `  point P = coordinate(x: ${x}, y: ${y}, visible: false)`;
+  const lines = [
+    "nui 1",
+    ...(mode === "ordered" ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"] : []),
+    "group G {", point, `  point Q = coordinate(x: ${x}, y: ${y})`,
+    "  point Disabled = coordinate(x: 7, y: 9, enabled: false)", "}"
+  ];
+  const f = fixtureFromSource(lines.join("\n"));
+  const doc = f.compiled!.doc;
+  const options = optionsFor(f);
+  expect(f.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const input = buildRustEvaluationInput(f.elements, options);
+  expect(!!input.scalarProgram).toBe(mode === "ordinary-program");
+  expect(!!input.bindingVersions).toBe(mode === "ordered");
+  const prebuilt = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof prebuilt !== "string" || !isAbsolute(prebuilt)) throw new Error("Missing exact immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: prebuilt });
+  try {
+    const base = await rust.evaluateInput(input);
+    expect(base.inspectionResult).toBeUndefined();
+    expect(base.computedGeometry).toContainEqual(expect.objectContaining({ name: "P", kind: "point", x: xValue, y: yValue }));
+    const find = (name: string, key: "x" | "y") => {
+      const line = lines.findIndex(text => text.includes(`point ${name} =`));
+      const character = lines[line]!.indexOf(`${key}: `) + 3;
+      return queryDslDrawableNumericLiteralEvaluationResult(doc, { line, character })!;
+    };
+    for (const [name, key, expected] of [["P", "x", xValue], ["P", "y", yValue], ["Q", "x", xValue]] as const) {
+      const target = find(name, key);
+      const { selector } = target;
+      const request = buildRustEvaluationInput(f.elements, { ...options, inspectionSelector: selector });
+      expect(request.inspectionSelector).toEqual(selector);
+      const { inspectionResult, ...unmodified } = await rust.evaluateInput(request);
+      expect(unmodified).toEqual(base);
+      const value = { kind: "number", value: expected };
+      expect(inspectionResult).toEqual({ selector, status: "ok", ownerRoot: value,
+        nodes: [{ path: [], span: selector.rootSpan, value }] });
+      expect(evaluateElementsReferencePayload(f.elements, { ...options, inspectionSelector: selector }).inspectionResult)
+        .toEqual(inspectionResult);
+      expect(readDslDrawableNumericLiteralInspectionRows(doc, target,
+        evaluationPayloadToResult({ ...unmodified, inspectionResult }).inspectionResult))
+        .toEqual([{ expression: key === "x" ? x : y, value }]);
+    }
+    const disabled = find("Disabled", "x").selector;
+    const checked = await rust.evaluateInput({ ...input, inspectionSelector: disabled });
+    expect(checked.inspectionResult).toEqual({ selector: disabled, status: "unavailable", reason: "not-provable" });
+    const selected = find("P", "x").selector;
+    const wrongMode = { ...selected, mode: mode === "ordered" ? "ordinary" : "ordered" } as const;
+    expect((await rust.evaluateInput({ ...input, inspectionSelector: wrongMode })).inspectionResult)
+      .toEqual({ selector: wrongMode, status: "unavailable", reason: "not-provable" });
+    if (mode === "no-program") {
+      const selectedElement = input.elements.find(element => element.id === selected.elementId)!;
+      const duplicate = await rust.evaluateInput({ ...input,
+        elements: [...input.elements, selectedElement], inspectionSelector: selected });
+      expect(duplicate.inspectionResult).toEqual({ selector: selected, status: "unavailable", reason: "not-provable" });
+      const broken = await rust.evaluateInput({ ...input,
+        elements: input.elements.map(element => element.id === selected.elementId ? { ...element, y: { kind: "expression", expression: "1/0" } } : element),
+        inspectionSelector: selected });
+      expect(broken.computedGeometry.some(shape => shape.name === "P")).toBe(false);
+      expect(broken.inspectionResult).toEqual({ selector: selected, status: "unavailable", reason: "not-provable" });
     }
   } finally {
     await rust.dispose();

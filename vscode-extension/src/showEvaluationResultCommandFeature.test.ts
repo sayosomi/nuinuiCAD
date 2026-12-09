@@ -649,3 +649,18 @@ it("#2148 refuses an echoed result for a different axis, even if it evaluates eq
   expect(pickers[0]?.items.some(row => row.label === "5")).toBe(false);
   expect(mocks.clipboard).not.toHaveBeenCalled();
 });
+
+it("#2148 shows the one true coordinate literal result and copies its value, not authored spelling", async () => {
+  const point = "point P = coordinate(x: 1e2, y: -2.5)";
+  const { fixture, run, pickers, request } = setup("nui 1\n" + point);
+  fixture.editor.selection.active = { line: 1, character: point.indexOf("1e2") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+    ownerKind: "drawableNumericLiteral", parameterKey: "x", targetPath: []
+  });
+  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["100", "1e2"]]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("100");
+});

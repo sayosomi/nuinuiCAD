@@ -1,4 +1,4 @@
-import { isCurrentDrawableNumericInspectionSelector, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { isScalarInspectionSelector, sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
@@ -173,7 +173,9 @@ export class NuiRuntimeEvaluationService {
       semantic.sourceRevision !== request.source.sourceRevision ||
       semantic.sourceText !== request.source.normalizedSource ||
       request.inspectionSelector?.ownerKind === "drawableNumeric" &&
-        !isCurrentDrawableNumericInspectionSelector(semantic.compiled, request.inspectionSelector)
+        !isCurrentDrawableNumericInspectionSelector(semantic.compiled, request.inspectionSelector) ||
+      request.inspectionSelector?.ownerKind === "drawableNumericLiteral" &&
+        !isCurrentDrawableNumericLiteralInspectionSelector(semantic.compiled, request.inspectionSelector)
     ) return undefined;
 
     return {
@@ -214,8 +216,7 @@ export class NuiRuntimeEvaluationService {
     });
     const selector = captured.inspectionSelector;
     const options = selector ? { ...baseOptions, inspectionSelector: selector } : baseOptions;
-    // This checkpoint supports typed drawable arguments only. A later literal
-    // owner must prove its no-program route separately; declaration rules stay unchanged.
+    // Typed drawable inspection still requires its compiler-produced program.
     if (selector?.ownerKind === "drawableNumeric" && !options.scalarProgram) return undefined;
     const prepared = prepareRustEvaluation(elements, options);
     const accepts = (evaluation: EvaluationResult) => !selector ||
@@ -233,7 +234,8 @@ export class NuiRuntimeEvaluationService {
       };
     }
 
-    const mode = prepared.input.bindingVersions ? "ordered" : prepared.input.scalarProgram ? "ordinary" : undefined;
+    const mode = prepared.input.bindingVersions ? "ordered"
+      : prepared.input.scalarProgram || selector?.ownerKind === "drawableNumericLiteral" ? "ordinary" : undefined;
     if (selector && (selector.mode !== mode || !sameScalarInspectionSelector(selector, prepared.input.inspectionSelector))) return undefined;
     const transport: RustEvaluationTransport = async (input) =>
       this.dependencies.rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
